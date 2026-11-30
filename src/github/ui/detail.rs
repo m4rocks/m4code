@@ -362,7 +362,11 @@ impl GithubView {
             }
         }
         if d.next.is_some() {
-            col = col.child(div().child(btn::text("gh-more-timeline", if ds.more_loading { "Loading…" } else { "Load more activity" }, false).on_click(go(cx, GhAct::LoadMoreTimeline))));
+            col = col.child(div().child(if ds.more_loading {
+                btn::loading("gh-more-timeline", "Loading…")
+            } else {
+                btn::text("gh-more-timeline", "Load more activity", false).on_click(go(cx, GhAct::LoadMoreTimeline))
+            }));
         }
         if let Some(pr) = &d.pr {
             col = col.child(self.render_merge_box(d, pr, cx));

@@ -98,6 +98,16 @@ pub fn disabled_leading(id: impl Into<SharedString>, glyph: Option<IconName>, la
     button(id, glyph, label, Variant::Secondary, Size::Sm).disabled(true)
 }
 
+/// A disabled action with a rotating loader before its progress label.
+pub fn loading(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Button {
+    let id = id.into();
+    let spin_id = SharedString::from(format!("{id}-spin"));
+    button(id, None, "", Variant::Secondary, Size::Sm)
+        .child(super::spinner::spinner(spin_id, 13.0))
+        .child(label.into())
+        .disabled(true)
+}
+
 /// Something that destroys work (end a session, quit).
 pub fn destructive(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Button {
     button(id, None, label, Variant::Destructive, Size::Sm)

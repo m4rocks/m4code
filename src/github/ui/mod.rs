@@ -258,12 +258,12 @@ impl GithubView {
     // --------------------------------------------------------------------------------------- not-ready states
 
     fn render_state(&self, phase: Phase, cx: &mut Context<Self>) -> AnyElement {
-        let glyph = match &phase {
-            Phase::Loading => IconName::LoaderCircle,
-            Phase::NoCli => IconName::Terminal,
-            Phase::SignedOut => IconName::Lock,
-            Phase::NotGithub => IconName::FolderGit2,
-            _ => IconName::CircleAlert,
+        let lead = match &phase {
+            Phase::Loading => crate::panels::ui::spinner::spinner("gh-connecting-spin", 17.0).into_any_element(),
+            Phase::NoCli => icon(IconName::Terminal, 17.0).into_any_element(),
+            Phase::SignedOut => icon(IconName::Lock, 17.0).into_any_element(),
+            Phase::NotGithub => icon(IconName::FolderGit2, 17.0).into_any_element(),
+            _ => icon(IconName::CircleAlert, 17.0).into_any_element(),
         };
         let (title, text, actions): (&str, String, Vec<(&str, GhAct, bool)>) = match phase {
             Phase::Loading => ("Connecting to GitHub…", format!("Looking up the repository of {}.", self.project), vec![]),
@@ -295,7 +295,7 @@ impl GithubView {
             .items_center()
             .justify_center()
             .px(px(32.0))
-            .child(empty::empty_state(glyph, title, text).child(row))
+            .child(empty::empty_state_with(lead, title, text).child(row))
             .into_any_element()
     }
 
@@ -372,7 +372,18 @@ impl GithubView {
                     .items_center()
                     .gap(px(4.0))
                     .when_some(busy, |d, b| d.child(dim(b).mr(px(4.0))))
-                    .child(icon_action("gh-refresh", if loading { IconName::LoaderCircle } else { IconName::RefreshCw }, "Refresh").on_click(go(cx, GhAct::Refresh)))
+                    .child(
+                        if loading {
+                            btn::button("gh-refresh", None, "", Variant::Ghost, Size::Icon)
+                                .text_color(theme().muted_foreground)
+                                .child(crate::panels::ui::spinner::spinner("gh-refresh-spin", 14.0))
+                                .accessibility_label("Refresh")
+                                .tooltip(tooltip("Refresh"))
+                        } else {
+                            icon_action("gh-refresh", IconName::RefreshCw, "Refresh")
+                        }
+                        .on_click(go(cx, GhAct::Refresh)),
+                    )
                     .child(icon_action("gh-web", IconName::ExternalLink, "Open on GitHub").mr(px(4.0)).on_click(go(cx, GhAct::OpenWeb(url))))
                     .child(
                         btn::button("gh-new", Some(IconName::Plus), "New", Variant::Default, Size::Sm)
@@ -496,8 +507,12 @@ impl GithubView {
         let footer = if list.next.is_some() {
             Some(
                 div().p(px(12.0)).child(
-                    btn::text("gh-more", if list.loading { "Loading…".to_string() } else { format!("Load more ({} of {})", list.items.len(), list.total) }, false)
-                        .on_click(go(cx, GhAct::LoadMore)),
+                    if list.loading {
+                        btn::loading("gh-more", "Loading…")
+                    } else {
+                        btn::text("gh-more", format!("Load more ({} of {})", list.items.len(), list.total), false)
+                            .on_click(go(cx, GhAct::LoadMore))
+                    },
                 ),
             )
         } else {
