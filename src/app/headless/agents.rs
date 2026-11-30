@@ -862,8 +862,15 @@ fn a_process_that_ends_closes_the_session_and_leaves_its_worktree() {
         gpui_kit::init(app);
         crate::panels::theme::install(app);
     });
+    let state = tempfile::tempdir().unwrap();
     let (window, ws) = cx
-        .update(|app| gpui_kit::open_window(Default::default(), app, |window, app| app.new(|cx| Workspace::new(window, vec![repo_dir.clone()], cx))))
+        .update(|app| gpui_kit::open_window(Default::default(), app, |window, app| app.new(|cx| {
+            let mut ws = Workspace::new(window, vec![], cx);
+            // Deferred restore must not open sessions persisted by parallel workspace tests.
+            ws.store = crate::store::Store::load(state.path().join("state.json"));
+            ws.store.add_project(&repo_dir);
+            ws
+        })))
         .unwrap();
     let project = ws.read_with(&cx, |ws, _| ws.store.data.projects.iter().find(|p| p.path == repo_dir).expect("the project opened").id.clone());
     let step = |cx: &mut TestAppContext, f: &dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)| {

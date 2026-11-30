@@ -172,8 +172,11 @@ impl Workspace {
         });
         let install_repo = repo.map(|repo| {
             if !state.installing.is_empty() {
-                let label = if state.installing.contains(&format!("repo:{repo}")) { "Installing repository" } else { "Install repository" };
-                btn::disabled("skills-install-repo", label).into_any_element()
+                if state.installing.contains(&format!("repo:{repo}")) {
+                    btn::loading("skills-install-repo", "Installing repository…").into_any_element()
+                } else {
+                    btn::disabled("skills-install-repo", "Install repository").into_any_element()
+                }
             } else {
                 btn::text("skills-install-repo", "Install repository", false)
                     .on_click(cx.listener(move |ws, _: &ClickEvent, window, cx| ws.act(Act::InstallSkillRepo(repo.clone()), window, cx)))
@@ -193,7 +196,7 @@ impl Workspace {
         let busy = self.skills_page.installing.contains(&key)
             || self.skills_page.installing.contains(&format!("repo:{}", entry.source));
         let action = match (busy, &status) {
-            (true, _) => btn::disabled(format!("skill-install-{key}"), "Installing").into_any_element(),
+            (true, _) => btn::loading(format!("skill-install-{key}"), "Installing…").into_any_element(),
             (_, CatalogStatus::Installed) => btn::disabled(format!("skill-install-{key}"), "Installed").into_any_element(),
             (_, CatalogStatus::NameInUse(_)) => btn::disabled(format!("skill-install-{key}"), "Name in use").into_any_element(),
             (_, CatalogStatus::Available) if !self.skills_page.installing.is_empty() => {
@@ -259,7 +262,7 @@ impl Workspace {
     fn update_skills_button(&self, id: impl Into<SharedString>, label: &'static str, names: Vec<String>, cx: &mut Context<Self>) -> gpui::AnyElement {
         let busy = names.iter().any(|n| self.skills_page.installing.contains(&Workspace::update_key(n)));
         if !self.skills_page.installing.is_empty() {
-            return btn::disabled(id, if busy { "Updating…" } else { label }).into_any_element();
+            return if busy { btn::loading(id, "Updating…") } else { btn::disabled(id, label) }.into_any_element();
         }
         btn::text(id, label, false)
             .on_click(cx.listener(move |ws, _: &ClickEvent, window, cx| ws.act(Act::UpdateSkills(names.clone()), window, cx)))

@@ -280,8 +280,10 @@ impl Workspace {
         if let Some(repo) = repo.clone() {
             // One git operation at a time: while one runs, both rows are disabled.
             let git_row = |cx: &mut Context<Self>, key: &'static str, glyph: IconName, label: &'static str, doing: &'static str, op: GitOp, make: Box<dyn Fn(PathBuf) -> Act>| {
-                if busy.is_some() {
-                    dim_row(key, glyph, if busy == Some(op) { doing } else { label })
+                if busy == Some(op) {
+                    busy_row(key, doing)
+                } else if busy.is_some() {
+                    dim_row(key, glyph, label)
                 } else {
                     let repo = repo.clone();
                     row(key, glyph, label).on_click(cx.listener(move |ws, _: &ClickEvent, window, cx| ws.act(make(repo.clone()), window, cx)))
@@ -328,7 +330,7 @@ impl Workspace {
                 actions = actions.child(dim_row("continue-fresh-session", IconName::CornerDownRight, "Continue in fresh session")
                     .tooltip(crate::panels::ui::tooltip::tooltip(refusal)));
             } else if self.continuing_fresh.contains_key(&sid) {
-                actions = actions.child(dim_row("continue-fresh-session", IconName::LoaderCircle, "Continuing in fresh session…"));
+                actions = actions.child(busy_row("continue-fresh-session", "Continuing in fresh session…"));
             } else {
                 actions = actions.child(
                     row("continue-fresh-session", IconName::CornerDownRight, "Continue in fresh session")
@@ -708,6 +710,10 @@ fn lead_row(id: impl Into<SharedString>, lead: AnyElement, label: impl IntoEleme
 }
 
 fn row(id: impl Into<SharedString>, glyph: IconName, label: impl IntoElement) -> gpui_kit::base::Button {
+    row_with_lead(id, icon(glyph, 14.0).into_any_element(), label)
+}
+
+fn row_with_lead(id: impl Into<SharedString>, lead: AnyElement, label: impl IntoElement) -> gpui_kit::base::Button {
     crate::panels::ui::button::focusable(id.into())
         .h(px(26.0))
         .px(px(8.0))
@@ -718,13 +724,20 @@ fn row(id: impl Into<SharedString>, glyph: IconName, label: impl IntoElement) ->
         .text_color(theme().foreground)
         .cursor_pointer()
         .hover(|s| s.bg(theme().row_hover))
-        .child(div().flex_none().text_color(theme().muted_foreground).child(icon(glyph, 14.0)))
+        .child(div().flex_none().text_color(theme().muted_foreground).child(lead))
         .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().line_height(gpui::relative(1.35)).child(label))
 }
 
 /// The row as it looks while its action is unavailable: no hover, no pointer (give it no click handler either).
 fn dim_row(id: impl Into<SharedString>, glyph: IconName, label: impl IntoElement) -> gpui_kit::base::Button {
     row(id, glyph, label).disabled(true)
+}
+
+/// [`dim_row`] with an animated spinner while its action is running.
+fn busy_row(id: impl Into<SharedString>, label: impl IntoElement) -> gpui_kit::base::Button {
+    let id = id.into();
+    let spin_id = SharedString::from(format!("{id}-spin"));
+    row_with_lead(id, crate::panels::ui::spinner::spinner(spin_id, 14.0).into_any_element(), label).disabled(true)
 }
 
 /// A list row that does something when clicked and has a × that removes the entry.

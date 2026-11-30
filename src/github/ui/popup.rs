@@ -245,7 +245,7 @@ impl GithubView {
             list = list.child(choices.add(row, move |v, window, cx| v.act(it.act.clone(), window, cx), cx));
         }
         if loading {
-            list = list.child(div().px(px(10.0)).py(px(6.0)).child(dim("Loading…")));
+            list = list.child(div().flex().items_center().gap(px(6.0)).px(px(10.0)).py(px(6.0)).text_color(theme().muted_foreground).child(crate::panels::ui::spinner::spinner("gh-popup-loading", 12.0)).child(dim("Loading…")));
         } else if shown == 0 {
             list = list.child(div().px(px(10.0)).py(px(6.0)).child(dim("Nothing matches")));
         }

@@ -20,6 +20,7 @@ use crate::panels::ui::button::{self as btn, focusable};
 use crate::panels::ui::button::icon_button;
 use crate::panels::ui::label::section_label;
 use crate::panels::ui::progress::limit_bar;
+use crate::panels::ui::spinner::spinner;
 
 pub const SIDEBAR_W: f32 = 284.0;
 pub const SIDEBAR_MIN: f32 = 220.0;
@@ -904,10 +905,11 @@ impl Workspace {
             .rounded(px(3.0))
             .text_color(if any_loading { theme().muted_foreground } else { theme().subtle_foreground })
             .hover(|s| s.text_color(theme().foreground))
-            .child(icon(
-                if any_loading { IconName::LoaderCircle } else { IconName::RefreshCw },
-                11.0,
-            ))
+            .child(if any_loading {
+                spinner("limits-refresh-spin", 11.0).into_any_element()
+            } else {
+                icon(IconName::RefreshCw, 11.0).into_any_element()
+            })
             .on_click(cx.listener(|ws, _: &ClickEvent, _, cx| ws.refresh_all_limits(cx)));
         let (h5, h7) = match display {
             UsageDisplay::Used => ("5 HOUR", "7 DAY"),

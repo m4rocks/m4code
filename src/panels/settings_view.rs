@@ -190,7 +190,7 @@ pub(super) fn render_settings_card(
             ];
 
             let check_btn = if ws.update.status == Status::Checking {
-                btn::disabled("settings-check-updates", "Checking…").into_any_element()
+                btn::loading("settings-check-updates", "Checking…").into_any_element()
             } else {
                 btn::text("settings-check-updates", "Check now", false)
                     .on_click(cx.listener(|ws, _: &ClickEvent, window, cx| ws.act(Act::CheckForUpdates, window, cx)))

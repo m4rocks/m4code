@@ -309,11 +309,21 @@ pub fn link_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
 }
 
 /// Remove a directory link at `path` without touching what it points to.
-/// Windows removes directory links with `RemoveDirectory`; Unix removes any symlink as a file.
+/// Windows removes even dangling directory junctions with `RemoveDirectory`; querying the target with
+/// `is_dir` would misclassify a dangling junction as a file. Unix removes any symlink as a file.
 pub fn remove_dir_link(path: &Path) -> std::io::Result<()> {
-    if cfg!(windows) && path.is_dir() {
-        std::fs::remove_dir(path)
-    } else {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTypeExt;
+        let kind = std::fs::symlink_metadata(path)?.file_type();
+        if kind.is_symlink_dir() || kind.is_dir() {
+            std::fs::remove_dir(path)
+        } else {
+            std::fs::remove_file(path)
+        }
+    }
+    #[cfg(unix)]
+    {
         std::fs::remove_file(path)
     }
 }
@@ -715,6 +725,24 @@ bye
     fn this_process_is_running_and_a_huge_pid_is_not() {
         assert!(process_running(std::process::id()));
         assert!(!process_running(u32::MAX - 1));
+    }
+
+    #[test]
+    fn directory_links_can_be_removed_with_live_or_missing_targets() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("target");
+        let link = tmp.path().join("link");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("keep.txt"), "keep").unwrap();
+        link_dir(&target, &link).unwrap();
+        remove_dir_link(&link).unwrap();
+        assert!(std::fs::symlink_metadata(&link).is_err());
+        assert_eq!(std::fs::read_to_string(target.join("keep.txt")).unwrap(), "keep");
+        std::fs::remove_dir_all(&target).unwrap();
+        link_dir(&target, &link).unwrap();
+        assert!(std::fs::symlink_metadata(&link).is_ok());
+        remove_dir_link(&link).unwrap();
+        assert!(std::fs::symlink_metadata(link).is_err());
     }
 
     #[test]

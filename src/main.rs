@@ -383,6 +383,32 @@ mod source_tests {
 "));
     }
 
+    /// Every loader uses `panels::ui::spinner::spinner` so it actually rotates; a bare `IconName::LoaderCircle`
+    /// elsewhere draws a frozen spinner.
+    #[test]
+    fn no_static_loader_circle_outside_spinner() {
+        let needle = concat!("IconName::", "LoaderCircle");
+        fn walk(dir: &std::path::Path, spinner: &std::path::Path, needle: &str, bad: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, spinner, needle, bad);
+                } else if path.extension().is_some_and(|e| e == "rs") && path != spinner {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    for (i, line) in text.lines().enumerate() {
+                        if line.split("//").next().unwrap_or_default().contains(needle) {
+                            bad.push(format!("{}:{}: {}", path.display(), i + 1, line.trim()));
+                        }
+                    }
+                }
+            }
+        }
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut bad = vec![];
+        walk(&src, &src.join("panels").join("ui").join("spinner.rs"), needle, &mut bad);
+        assert!(bad.is_empty(), "use panels::ui::spinner::spinner instead of {needle}:\n{}", bad.join("\n"));
+    }
+
     /// The unit tests share one environment for the whole run (`M4CODE_DATA_DIR` and the rest), and a headless test
     /// that changes it moves theirs while they read it (#149). Headless tests take `datadir::own_folder` or
     /// `datadir::use_throwaway_folders`.

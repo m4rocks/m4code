@@ -5,6 +5,15 @@ use gpui::{HeadlessAppContext, Keystroke, PlatformHeadlessRenderer};
 use gpui_wgpu::CosmicTextSystem;
 use std::{path::Path, sync::Arc};
 
+// Record loader geometry only in screenshot builds, so each fixture can prove its own controls animate.
+thread_local! {
+    static SPINNERS: std::cell::RefCell<std::collections::HashMap<String, gpui::Bounds<gpui::Pixels>>> = Default::default();
+}
+
+pub(crate) fn record_spinner(key: String, bounds: gpui::Bounds<gpui::Pixels>) {
+    SPINNERS.with_borrow_mut(|spinners| { spinners.insert(key, bounds); });
+}
+
 #[cfg(target_os = "macos")]
 fn renderer() -> Result<Option<Box<dyn PlatformHeadlessRenderer>>> {
     Ok(Some(Box::new(
@@ -23,9 +32,9 @@ fn renderer() -> Result<Option<Box<dyn PlatformHeadlessRenderer>>> {
 #[ignore = "requires an offscreen GPU renderer; run with just screenshot"]
 fn capture() -> Result<()> {
     let scenario = std::env::var("M4CODE_SCREENSHOT_SCENARIO").unwrap_or_else(|_| "home".into());
-    let session_scenario = matches!(scenario.as_str(), "session" | "session-short" | "session-done" | "session-auth" | "session-no-compact" | "session-scrolled" | "session-quotes" | "session-quotes-menu" | "session-events" | "toast" | "review" | "review-hover");
+    let session_scenario = matches!(scenario.as_str(), "session-loading" | "session" | "session-short" | "session-done" | "session-auth" | "session-no-compact" | "session-scrolled" | "session-quotes" | "session-quotes-menu" | "session-events" | "toast" | "review" | "review-hover");
     let shortcut = match scenario.as_str() {
-        "home" | "dashboards-disabled" | "picker" | "context-menu" | "github" | "github-wide" | "github-issues" | "editor" | "session" | "session-short" | "session-done" | "session-auth" | "session-no-compact" | "session-scrolled" | "session-quotes" | "session-quotes-menu" | "session-events" | "toast" | "harnesses" | "harness-dialog" | "review" | "review-hover" => None,
+        "home" | "dashboards-disabled" | "picker" | "context-menu" | "github" | "github-wide" | "github-issues" | "github-loading" | "github-refreshing" | "github-popup-loading" | "editor" | "session-loading" | "session" | "session-short" | "session-done" | "session-auth" | "session-no-compact" | "session-scrolled" | "session-quotes" | "session-quotes-menu" | "session-events" | "toast" | "harnesses" | "harness-dialog" | "review" | "review-hover" => None,
         "usage" => None,
         "settings" => Some(Keystroke::parse("secondary-,").expect("Settings shortcut")),
         name if name.starts_with("settings-") => None,
@@ -63,11 +72,11 @@ fn capture() -> Result<()> {
             },
         }).collect());
     }
-    if matches!(scenario.as_str(), "github" | "github-wide" | "github-issues") {
+    if matches!(scenario.as_str(), "github" | "github-wide" | "github-issues" | "github-loading" | "github-refreshing" | "github-popup-loading") {
         // Request a wide pane; github-wide also widens the window to leave it enough room.
         store.data.layout.right_gh_w = Some(900.0);
     }
-    if scenario == "github-wide" {
+    if matches!(scenario.as_str(), "github-wide" | "github-refreshing" | "github-popup-loading") {
         store.data.layout.window = Some(crate::store::WindowGeom { x: 20.0, y: 20.0, w: 1920.0, h: 1080.0, maximized: false });
     }
     crate::datadir::write_atomic(&path, &serde_json::to_string(&store.data)?)?;
@@ -87,6 +96,9 @@ fn capture() -> Result<()> {
     let project = fixture.path().join("demo");
     if scenario == "editor" || session_scenario {
         sample_project(&project)?;
+        if scenario == "session-loading" {
+            git2::Repository::init(&project)?;
+        }
     }
     let projects = if scenario == "editor" || session_scenario { vec![dunce::canonicalize(&project)?] } else { Vec::new() };
     let (window, workspace) = cx.update(|app| {
@@ -124,7 +136,7 @@ fn capture() -> Result<()> {
         })?;
         cx.run_until_parked();
     }
-    if matches!(scenario.as_str(), "github" | "github-wide" | "github-issues") {
+    if matches!(scenario.as_str(), "github" | "github-wide" | "github-issues" | "github-loading" | "github-refreshing" | "github-popup-loading") {
         let root = fixture.path().to_path_buf();
         cx.update_window(window, |_, window, app| workspace.update(app, |ws, cx| ws.open_github(root, window, cx)))?;
         cx.run_until_parked();
@@ -217,8 +229,8 @@ fn capture() -> Result<()> {
             use crate::harness::Harness;
             ws.act(Act::OpenSettings, window, cx);
             let page = match detail {
-                "general" => SettingsPage::General,
-                "skills" | "skills-browse" => SettingsPage::Skills,
+                "general" | "loading" => SettingsPage::General,
+                "skills" | "skills-browse" | "skills-installing" | "skills-updating" => SettingsPage::Skills,
                 "tools" => SettingsPage::M4codeTools,
                 "projects" => SettingsPage::Projects,
                 "keyboard" => SettingsPage::Keyboard,
@@ -291,6 +303,59 @@ fn capture() -> Result<()> {
         })?;
         cx.run_until_parked();
     }
+    // Set busy states only after startup tasks have settled; these fixtures never start an operation.
+    cx.update_window(window, |_, window, app| workspace.update(app, |ws, cx| {
+        use crate::harness::Harness;
+        if scenario == "session-loading" {
+            let id = ws.active_id().expect("session fixture").clone();
+            ws.continuing_fresh.insert(id, uuid::Uuid::new_v4());
+            ws.git_busy = Some(crate::app::GitOp::Pull);
+            ws.limits_state.get_mut(Harness::Claude).loading = true;
+            ws.store.data.settings.enabled_harnesses = Some(vec![Harness::Claude]);
+        }
+        if scenario == "settings-loading" {
+            ws.update.status = crate::updater::Status::Checking;
+        }
+        if matches!(scenario.as_str(), "settings-skills-installing" | "settings-skills-updating") {
+            use crate::skills::{InstalledSkill, registry::CatalogEntry};
+            let entry = CatalogEntry { source: "m4rocks/demo".into(), skill_id: "review".into(), name: "review".into(), installs: 42, is_official: false };
+            ws.skills_page.loading = false;
+            if scenario == "settings-skills-installing" {
+                ws.skills_page.tab = crate::app::SkillsTab::Browse;
+                ws.skills_page.search_query = Some(entry.source.clone());
+                ws.skills_page.results = Some(vec![entry]);
+                ws.skills_page.installing.insert("repo:m4rocks/demo".into());
+            } else {
+                ws.store.data.settings.skills.upsert(InstalledSkill { name: entry.name, source: entry.source, skill_id: entry.skill_id, description: "Review changes before merging".into(), installed_at: 0 });
+                ws.skills_page.installing.insert(crate::app::Workspace::update_key("review"));
+            }
+        }
+        if matches!(scenario.as_str(), "github-loading" | "github-refreshing" | "github-popup-loading") {
+            let view = ws.right_gh.as_ref().and_then(|id| ws.gh_pane(id)).expect("GitHub fixture").view.clone();
+            view.update(cx, |v, cx| {
+                if scenario == "github-loading" {
+                    v.phase = crate::github::view::Phase::Loading;
+                    for list in &mut v.lists { list.loaded = false; }
+                } else if scenario == "github-refreshing" {
+                    let list = &mut v.lists[1];
+                    list.loading = true;
+                    list.next = Some("next-page".into());
+                    if let Some(detail) = &mut v.detail {
+                        detail.loading = true;
+                        detail.more_loading = true;
+                        detail.data.as_mut().unwrap().next = Some("next-page".into());
+                    }
+                } else {
+                    v.options.labels = Some(Vec::new());
+                    v.act(crate::github::view::GhAct::Popup(crate::github::view::PopKind::FilterLabel, gpui::point(gpui::px(1000.0), gpui::px(200.0))), window, cx);
+                    v.options.labels = None;
+                }
+                cx.notify();
+            });
+        }
+        cx.notify();
+    }))?;
+    cx.run_until_parked();
     cx.update_window(window, |_, window, app| window.draw(app).clear(app))?;
     if scenario == "review-hover" {
         cx.update_window(window, |_, window, app| {
@@ -304,10 +369,20 @@ fn capture() -> Result<()> {
             assert_eq!(before, view.read(app).screenshot_review_line(), "hover must not shift the diff line");
         })?;
     }
-    // Opening overlays starts their fade on the first draw. Capture their settled state.
-    std::thread::sleep(std::time::Duration::from_millis(250));
-    cx.run_until_parked();
-    cx.update_window(window, |_, window, app| window.draw(app).clear(app))?;
+    // Pane swaps fade out before revealing and fading in the new view. Pump both stages.
+    for _ in 0..4 {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, app| window.draw(app).clear(app))?;
+    }
+    if scenario == "settings-loading" {
+        workspace.update(&mut cx, |ws, cx| {
+            ws.settings_scroll.scroll_to(gpui::point(gpui::px(0.0), gpui::px(-10000.0)));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, app| window.draw(app).clear(app))?;
+    }
     if scenario == "github-wide" {
         let width = cx.update_window(window, |_, _, app| {
             let ws = workspace.read(app);
@@ -315,6 +390,9 @@ fn capture() -> Result<()> {
         })?;
         ensure!(width.is_some_and(|w| w >= 860.0), "GitHub fixture did not reach the side-by-side breakpoint: {width:?}");
     }
+    SPINNERS.with_borrow_mut(|spinners| spinners.clear());
+    cx.update_window(window, |_, window, app| { window.refresh(); window.draw(app).clear(app); })?;
+    let before_bounds = SPINNERS.with_borrow(Clone::clone);
     let frame = cx.capture_screenshot(window)?;
     ensure!(
         frame.pixels().any(|pixel| pixel != frame.get_pixel(0, 0)),
@@ -324,9 +402,44 @@ fn capture() -> Result<()> {
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/screenshots");
     std::fs::create_dir_all(&directory)?;
     let output = directory.join(format!("{scenario}.png"));
-    let mut png = tempfile::NamedTempFile::new_in(directory)?;
+    let mut png = tempfile::NamedTempFile::new_in(&directory)?;
     frame.write_to(&mut png, image::ImageFormat::Png)?;
     png.persist(&output)?;
+    if scenario.contains("loading") || scenario == "github-refreshing" || scenario.contains("-installing") || scenario.contains("-updating") {
+        std::thread::sleep(std::time::Duration::from_millis(170));
+        cx.run_until_parked();
+        SPINNERS.with_borrow_mut(|spinners| spinners.clear());
+        cx.update_window(window, |_, window, app| { window.refresh(); window.draw(app).clear(app); })?;
+        let after_bounds = SPINNERS.with_borrow(Clone::clone);
+        let later = cx.capture_screenshot(window)?;
+        let expected: &[&str] = match scenario.as_str() {
+            "session-loading" => &["limits-refresh-spin", "continue-fresh-session-spin", "pull-spin"],
+            "github-loading" => &["gh-connecting-spin"],
+            "github-refreshing" => &["gh-refresh-spin", "gh-more-spin", "gh-refreshing", "gh-more-timeline-spin"],
+            "github-popup-loading" => &["gh-popup-loading"],
+            "settings-loading" => &["settings-check-updates-spin"],
+            "settings-skills-installing" => &["skills-install-repo-spin", "skill-install-m4rocks/demo/review-spin"],
+            "settings-skills-updating" => &["skills-update-all-spin", "skills-update-repo-m4rocks/demo-spin", "skill-update-review-spin"],
+            _ => &[],
+        };
+        for id in expected {
+            let key = format!("{:?}", gpui::ElementId::from(*id));
+            let bounds = before_bounds.get(&key).ok_or_else(|| anyhow::anyhow!("{id} was not rendered in the first frame"))?;
+            ensure!(after_bounds.get(&key) == Some(bounds), "{id} disappeared or moved between frames");
+            ensure!(f32::from(bounds.origin.x) >= 0.0 && f32::from(bounds.origin.y) >= 0.0, "{id} is outside the viewport");
+            // GPUI geometry uses logical pixels; the screenshot uses the test platform's scale factor.
+            let scale = cx.update_window(window, |_, window, _| window.scale_factor())?;
+            let x = (f32::from(bounds.origin.x) * scale).round() as u32;
+            let y = (f32::from(bounds.origin.y) * scale).round() as u32;
+            let w = (f32::from(bounds.size.width) * scale).round() as u32;
+            let h = (f32::from(bounds.size.height) * scale).round() as u32;
+            ensure!(w > 0 && h > 0 && x + w <= frame.width() && y + h <= frame.height(), "{id} is outside the viewport");
+            let before = image::imageops::crop_imm(&frame, x, y, w, h).to_image();
+            let after = image::imageops::crop_imm(&later, x, y, w, h).to_image();
+            ensure!(before != after, "{id} did not animate in its visible region");
+        }
+        later.save(directory.join(format!("{scenario}-later.png")))?;
+    }
     println!(
         "{} ({}×{})",
         output.display(),
