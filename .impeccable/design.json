@@ -1,0 +1,648 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-01T11:18:20+00:00",
+  "title": "Design System: m4code",
+  "extensions": {
+    "colorMeta": {
+      "obsidian-ground": {
+        "role": "neutral",
+        "displayName": "Obsidian Ground",
+        "canonical": "#121212",
+        "oklch": "oklch(18.2% 0 0)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
+      },
+      "inset-bay": {
+        "role": "neutral",
+        "displayName": "Inset Bay",
+        "canonical": "#101010",
+        "oklch": "oklch(17.3% 0 0)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
+      },
+      "control-rail": {
+        "role": "neutral",
+        "displayName": "Control Rail",
+        "canonical": "#141414",
+        "oklch": "oklch(19.1% 0 0)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
+      },
+      "card-slate": {
+        "role": "neutral",
+        "displayName": "Card Slate",
+        "canonical": "#161616",
+        "oklch": "oklch(20.0% 0 0)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
+      },
+      "control-graphite": {
+        "role": "neutral",
+        "displayName": "Control Graphite",
+        "canonical": "#1a1a1a",
+        "oklch": "oklch(21.8% 0 0)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
+      },
+      "selected-graphite": {
+        "role": "neutral",
+        "displayName": "Selected Graphite",
+        "canonical": "#1e1e1e",
+        "oklch": "oklch(23.5% 0 0)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
+      },
+      "control-hover": {
+        "role": "neutral",
+        "displayName": "Control Hover",
+        "canonical": "#262626",
+        "oklch": "oklch(26.9% 0 0)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
+      },
+      "input-track": {
+        "role": "neutral",
+        "displayName": "Input Track",
+        "canonical": "#2c2c2c",
+        "oklch": "oklch(29.3% 0 0)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
+      },
+      "selection-graphite": {
+        "role": "neutral",
+        "displayName": "Selection Graphite",
+        "canonical": "#383838",
+        "oklch": "oklch(34.1% 0 0)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
+      },
+      "hairline": {
+        "role": "neutral",
+        "displayName": "Hairline",
+        "canonical": "#242424",
+        "oklch": "oklch(26.0% 0 0)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
+      },
+      "hairline-strong": {
+        "role": "neutral",
+        "displayName": "Hairline Strong",
+        "canonical": "#282828",
+        "oklch": "oklch(27.7% 0 0)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
+      },
+      "focus-ring-gray": {
+        "role": "neutral",
+        "displayName": "Focus Ring Gray",
+        "canonical": "#444444",
+        "oklch": "oklch(38.7% 0 0)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "Ink",
+        "canonical": "#f0f0f0",
+        "oklch": "oklch(95.5% 0 0)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
+      },
+      "muted-ink": {
+        "role": "neutral",
+        "displayName": "Muted Ink",
+        "canonical": "#8e8e8e",
+        "oklch": "oklch(64.7% 0 0)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
+      },
+      "subtle-ink": {
+        "role": "neutral",
+        "displayName": "Subtle Ink",
+        "canonical": "#5e5e5e",
+        "oklch": "oklch(48.2% 0 0)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
+      },
+      "signal-white": {
+        "role": "primary",
+        "displayName": "Signal White",
+        "canonical": "#ffffff",
+        "oklch": "oklch(100.0% 0 0)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
+      },
+      "signal-white-hover": {
+        "role": "primary",
+        "displayName": "Signal White Hover",
+        "canonical": "#dcdcdc",
+        "oklch": "oklch(89.4% 0 0)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
+      },
+      "claude-clay": {
+        "role": "secondary",
+        "displayName": "Claude Clay",
+        "canonical": "#d97757",
+        "oklch": "oklch(67.2% 0.131 38.8)",
+        "tonalRamp": [
+          "#170603",
+          "#411607",
+          "#682f1c",
+          "#924a32",
+          "#bf6649",
+          "#e7886a",
+          "#f3baa8",
+          "#faebe6"
+        ]
+      },
+      "codex-sky": {
+        "role": "secondary",
+        "displayName": "Codex Sky",
+        "canonical": "#61afef",
+        "oklch": "oklch(73.0% 0.121 245.3)",
+        "tonalRamp": [
+          "#030c15",
+          "#07273f",
+          "#1b4567",
+          "#306691",
+          "#4788bd",
+          "#5faceb",
+          "#a3cff5",
+          "#e5f0fa"
+        ]
+      },
+      "opencode-bone": {
+        "role": "secondary",
+        "displayName": "OpenCode Bone",
+        "canonical": "#f0f0f0",
+        "oklch": "oklch(95.5% 0 0)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
+      },
+      "antigravity-orchid": {
+        "role": "secondary",
+        "displayName": "Antigravity Orchid",
+        "canonical": "#c678dd",
+        "oklch": "oklch(69.4% 0.164 318.2)",
+        "tonalRamp": [
+          "#120616",
+          "#36143f",
+          "#592c66",
+          "#7f468f",
+          "#a762bb",
+          "#ce82e4",
+          "#e2b7f0",
+          "#f5eaf9"
+        ]
+      },
+      "diff-add-moss": {
+        "role": "tertiary",
+        "displayName": "Diff Add Moss",
+        "canonical": "#16301e",
+        "oklch": "oklch(28.2% 0.046 152.4)",
+        "tonalRamp": [
+          "#040e07",
+          "#122b1a",
+          "#314937",
+          "#526758",
+          "#76887a",
+          "#9baa9e",
+          "#c4cbc5",
+          "#edefee"
+        ]
+      },
+      "review-tint": {
+        "role": "tertiary",
+        "displayName": "Review Tint",
+        "canonical": "#121a14",
+        "oklch": "oklch(20.7% 0.017 152.4)",
+        "tonalRamp": [
+          "#080c09",
+          "#1f2721",
+          "#3d443e",
+          "#5d635e",
+          "#7e8480",
+          "#a2a6a3",
+          "#c7cac8",
+          "#eeeeee"
+        ]
+      },
+      "diff-add-sage": {
+        "role": "tertiary",
+        "displayName": "Diff Add Sage",
+        "canonical": "#7fb069",
+        "oklch": "oklch(70.5% 0.112 136.5)",
+        "tonalRamp": [
+          "#060e04",
+          "#172b0d",
+          "#304b23",
+          "#4a6c3a",
+          "#669053",
+          "#85b56f",
+          "#b7d3ab",
+          "#eaf1e7"
+        ]
+      },
+      "diff-del-coral": {
+        "role": "tertiary",
+        "displayName": "Diff Del Coral",
+        "canonical": "#e06c75",
+        "oklch": "oklch(67.1% 0.145 17.0)",
+        "tonalRamp": [
+          "#180506",
+          "#441017",
+          "#6c282f",
+          "#984149",
+          "#c65c65",
+          "#ee7f86",
+          "#f8b5b7",
+          "#fce9ea"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "The hero headline only, broken into two stacked lines."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Band headings in the left column."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Sub-section heads inside split and matrix bands."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Base text; the hero lead runs at 16.5px/25px in muted ink."
+      },
+      "body-small": {
+        "displayName": "Body Small",
+        "purpose": "Most supporting prose: band descriptions, table cells, rule lists, captions."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "The uppercase rail title only."
+      },
+      "mono": {
+        "displayName": "Mono",
+        "purpose": "Status lines, message headers, handoff and review bars, key chips, readouts."
+      }
+    },
+    "shadows": [
+      {
+        "name": "thumb-lift",
+        "value": "0 1px 3px rgb(0 0 0 / 0.5)",
+        "purpose": "Range slider thumb only; every surface is flat."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease-expo-out",
+        "value": "cubic-bezier(0.16, 1, 0.3, 1)",
+        "purpose": "The single easing curve for every transition and animation."
+      },
+      {
+        "name": "duration-state",
+        "value": "160ms",
+        "purpose": "Hover, selection and link-underline color and border changes."
+      },
+      {
+        "name": "duration-accent",
+        "value": "240ms",
+        "purpose": "Status dot and context-meter fill recoloring when the harness or threshold changes."
+      },
+      {
+        "name": "duration-plate",
+        "value": "260ms",
+        "purpose": "Screenshot plate image fade-in on tab change."
+      },
+      {
+        "name": "swap",
+        "value": "380ms cubic-bezier(0.16, 1, 0.3, 1); from opacity 0.25, blur(3px), translateY(4px)",
+        "purpose": "Message cards settling after a handoff."
+      },
+      {
+        "name": "duration-tick",
+        "value": "420ms",
+        "purpose": "Compaction tick sliding along the context meter."
+      },
+      {
+        "name": "wipe",
+        "value": "520ms cubic-bezier(0.16, 1, 0.3, 1); clip-path inset(0 100% 0 0 round 6px) to inset(0)",
+        "purpose": "The handoff bar wiping in left to right; the page's one authored moment."
+      },
+      {
+        "name": "reduced-motion",
+        "value": "1ms",
+        "purpose": "All animation and transition durations collapse under prefers-reduced-motion: reduce."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "mobile",
+        "value": "759px",
+        "purpose": "Max width: single column, stage ordered intro, rail, bay; table becomes labeled blocks."
+      },
+      {
+        "name": "tablet",
+        "value": "999px",
+        "purpose": "Max width: nav links hide, bands stack heading over body."
+      },
+      {
+        "name": "laptop",
+        "value": "1199px",
+        "purpose": "Max width: stage becomes intro + rail over a full-width bay; shortcut strip 2x2."
+      },
+      {
+        "name": "desktop",
+        "value": "1200px",
+        "purpose": "Min width: full three-column stage and four-cell shortcut strip."
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Signal-white download action; the only white fill on a screen.",
+      "html": "<button class=\"ds-btn-primary\"><svg viewBox=\"0 0 16 16\" width=\"15\" height=\"15\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M8 2.5v8M4.5 7 8 10.5 11.5 7M3 13.5h10\"/></svg>Download v0.11.6</button>",
+      "css": ".ds-btn-primary { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 39px; padding: 0 19px; border-radius: 6px; border: 1px solid #282828; font-family: 'Schibsted Grotesk Variable', ui-sans-serif, system-ui, sans-serif; font-size: 15px; font-weight: 500; line-height: 1; text-decoration: none; white-space: nowrap; cursor: pointer; transition: background-color 160ms cubic-bezier(0.16, 1, 0.3, 1), border-color 160ms cubic-bezier(0.16, 1, 0.3, 1), color 160ms cubic-bezier(0.16, 1, 0.3, 1); background: #ffffff; border-color: #ffffff; color: #121212; } .ds-btn-primary:hover { background: #dcdcdc; border-color: #dcdcdc; } .ds-btn-primary:focus-visible { outline: 2px solid #ffffff; outline-offset: 2px; }"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Graphite companion beside a primary, for GitHub and file listings.",
+      "html": "<button class=\"ds-btn-secondary\">GitHub</button>",
+      "css": ".ds-btn-secondary { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 39px; padding: 0 19px; border-radius: 6px; border: 1px solid #282828; font-family: 'Schibsted Grotesk Variable', ui-sans-serif, system-ui, sans-serif; font-size: 15px; font-weight: 500; line-height: 1; text-decoration: none; white-space: nowrap; cursor: pointer; transition: background-color 160ms cubic-bezier(0.16, 1, 0.3, 1), border-color 160ms cubic-bezier(0.16, 1, 0.3, 1), color 160ms cubic-bezier(0.16, 1, 0.3, 1); background: #1a1a1a; color: #f0f0f0; } .ds-btn-secondary:hover { background: #262626; border-color: #444444; } .ds-btn-secondary:focus-visible { outline: 2px solid #ffffff; outline-offset: 2px; }"
+    },
+    {
+      "name": "Outline Button",
+      "kind": "button",
+      "refersTo": "button-outline",
+      "description": "Compact transparent header download link with a trailing arrow.",
+      "html": "<button class=\"ds-btn-outline\">Download v0.11.6<svg viewBox=\"0 0 16 16\" width=\"15\" height=\"15\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M3 8h10M9 4l4 4-4 4\"/></svg></button>",
+      "css": ".ds-btn-outline { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 39px; padding: 0 19px; border-radius: 6px; border: 1px solid #282828; font-family: 'Schibsted Grotesk Variable', ui-sans-serif, system-ui, sans-serif; font-size: 15px; font-weight: 500; line-height: 1; text-decoration: none; white-space: nowrap; cursor: pointer; transition: background-color 160ms cubic-bezier(0.16, 1, 0.3, 1), border-color 160ms cubic-bezier(0.16, 1, 0.3, 1), color 160ms cubic-bezier(0.16, 1, 0.3, 1); height: 32px; padding: 0 14px; font-size: 14px; background: transparent; border-color: #5e5e5e; color: #f0f0f0; } .ds-btn-outline:hover { background: #1a1a1a; border-color: #8e8e8e; } .ds-btn-outline:focus-visible { outline: 2px solid #ffffff; outline-offset: 2px; }"
+    },
+    {
+      "name": "Harness Tile",
+      "kind": "custom",
+      "refersTo": "harness-tile",
+      "description": "2x2 radio tiles choosing the active agent; name in its harness hue over a mono CLI line.",
+      "html": "<div class=\"ds-tiles\" role=\"radiogroup\" aria-label=\"Active harness\"><label class=\"ds-tile\" style=\"--h:#d97757\"><input type=\"radio\" name=\"ds-h\" checked><span class=\"ds-tile-name\">Claude Code</span><span class=\"ds-tile-cli\">claude CLI</span></label><label class=\"ds-tile\" style=\"--h:#61afef\"><input type=\"radio\" name=\"ds-h\"><span class=\"ds-tile-name\">Codex</span><span class=\"ds-tile-cli\">codex login</span></label><label class=\"ds-tile\" style=\"--h:#f0f0f0\"><input type=\"radio\" name=\"ds-h\"><span class=\"ds-tile-name\">OpenCode</span><span class=\"ds-tile-cli\">opencode</span></label><label class=\"ds-tile\" style=\"--h:#c678dd\"><input type=\"radio\" name=\"ds-h\"><span class=\"ds-tile-name\">Antigravity</span><span class=\"ds-tile-cli\">agy CLI</span></label></div>",
+      "css": ".ds-tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 9px 8px; width: 290px; padding: 16px; background: #141414; } .ds-tile { position: relative; display: flex; flex-direction: column; justify-content: center; gap: 1px; height: 52px; padding: 0 12px; border: 1px solid #282828; border-radius: 6px; background: #1a1a1a; cursor: pointer; transition: border-color 160ms cubic-bezier(0.16, 1, 0.3, 1), background-color 160ms cubic-bezier(0.16, 1, 0.3, 1); } .ds-tile:hover { border-color: #444444; } .ds-tile:has(input:checked) { border-color: #f0f0f0; background: #1e1e1e; } .ds-tile:has(input:focus-visible) { outline: 2px solid #ffffff; outline-offset: 2px; } .ds-tile input { position: absolute; opacity: 0; pointer-events: none; } .ds-tile-name { font-family: 'Schibsted Grotesk Variable', ui-sans-serif, system-ui, sans-serif; font-size: 13.5px; line-height: 18px; color: var(--h); } .ds-tile-cli { font-family: 'JetBrains Mono Variable', ui-monospace, 'SF Mono', Menlo, monospace; font-size: 11.5px; line-height: 16px; color: #8e8e8e; }"
+    },
+    {
+      "name": "Permission Segmented Control",
+      "kind": "custom",
+      "refersTo": "permission-segment",
+      "description": "Three-way permission boundary: Read-only, Auto, Full Access.",
+      "html": "<div class=\"ds-seg\" role=\"radiogroup\" aria-label=\"Permission boundary\"><label><input type=\"radio\" name=\"ds-p\">Read-only</label><label><input type=\"radio\" name=\"ds-p\" checked>Auto</label><label><input type=\"radio\" name=\"ds-p\">Full Access</label></div>",
+      "css": ".ds-seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; width: 290px; padding: 16px; background: #141414; } .ds-seg label { position: relative; display: grid; place-items: center; height: 31px; padding: 0 6px; border: 1px solid #282828; border-radius: 6px; background: #1a1a1a; font-family: 'Schibsted Grotesk Variable', ui-sans-serif, system-ui, sans-serif; font-size: 13px; color: #8e8e8e; white-space: nowrap; cursor: pointer; transition: border-color 160ms cubic-bezier(0.16, 1, 0.3, 1), color 160ms cubic-bezier(0.16, 1, 0.3, 1); } .ds-seg label:hover { border-color: #444444; color: #f0f0f0; } .ds-seg label:has(input:checked) { border-color: #f0f0f0; color: #ffffff; background: #1e1e1e; } .ds-seg label:has(input:focus-visible) { outline: 2px solid #ffffff; outline-offset: 2px; } .ds-seg input { position: absolute; opacity: 0; pointer-events: none; }"
+    },
+    {
+      "name": "Keyboard Chip",
+      "kind": "chip",
+      "refersTo": "keyboard-chip",
+      "description": "Mono key cap for real shortcuts, shown inline or heading a shortcut cell.",
+      "html": "<span class=\"ds-kbd-row\"><kbd class=\"ds-kbd\">Alt + P</kbd><kbd class=\"ds-kbd\">Ctrl + Shift + E</kbd><kbd class=\"ds-kbd\">Ctrl + J</kbd><span class=\"ds-chip\">refs/m4code/</span></span>",
+      "css": ".ds-kbd-row { display: inline-flex; flex-wrap: wrap; gap: 6px; } .ds-kbd, .ds-chip { display: inline-block; padding: 1px 8px; border: 1px solid #282828; border-radius: 4px; font-family: 'JetBrains Mono Variable', ui-monospace, 'SF Mono', Menlo, monospace; font-size: 12.5px; line-height: 19px; white-space: nowrap; font-variant-numeric: tabular-nums; font-variant-ligatures: none; } .ds-kbd { background: #1a1a1a; color: #f0f0f0; } .ds-chip { background: transparent; color: #8e8e8e; font-size: 12px; }"
+    },
+    {
+      "name": "Workspace Tab",
+      "kind": "nav",
+      "refersTo": "workspace-tab",
+      "description": "Tab row switching the screenshot plate between app views.",
+      "html": "<div class=\"ds-tabs\" role=\"tablist\"><button class=\"ds-tab\" role=\"tab\" aria-selected=\"true\">Session</button><button class=\"ds-tab\" role=\"tab\" aria-selected=\"false\">Review changes</button><button class=\"ds-tab\" role=\"tab\" aria-selected=\"false\">Built-in editor</button><button class=\"ds-tab\" role=\"tab\" aria-selected=\"false\">GitHub pane</button></div>",
+      "css": ".ds-tabs { display: flex; flex-wrap: wrap; gap: 8px; } .ds-tab { height: 32px; padding: 0 13px; border: 1px solid #282828; border-radius: 6px; background: #1a1a1a; color: #8e8e8e; font-family: 'Schibsted Grotesk Variable', ui-sans-serif, system-ui, sans-serif; font-size: 13.5px; cursor: pointer; transition: border-color 160ms cubic-bezier(0.16, 1, 0.3, 1), color 160ms cubic-bezier(0.16, 1, 0.3, 1); } .ds-tab:hover { color: #f0f0f0; border-color: #444444; } .ds-tab[aria-selected=\"true\"] { border-color: #f0f0f0; color: #ffffff; background: #1e1e1e; } .ds-tab:focus-visible { outline: 2px solid #ffffff; outline-offset: 2px; }"
+    },
+    {
+      "name": "Specimen Message Card",
+      "kind": "card",
+      "refersTo": "message-card",
+      "description": "Live thread card in the inset bay with harness-colored speaker, context meter and handoff/review bars.",
+      "html": "<div class=\"ds-bay\"><article class=\"ds-msg\" style=\"--h:#d97757\"><div class=\"ds-msg-head\"><span class=\"ds-msg-who\"><span class=\"ds-dot\"></span>Claude Code · Opus (Med)</span><span class=\"ds-msg-meta\">124k / 200k</span></div><p class=\"ds-msg-body\">Mapped the worktree switch race in <code>src/app/worktree.rs</code>. Ready to hand off verification to Codex.</p><div class=\"ds-meter\"><span class=\"ds-meter-fill\"></span><span class=\"ds-meter-tick\"></span></div></article><div class=\"ds-bar\"><span><b>Handoff</b>Claude Code → Codex</span><span>resumed · 0 context lost</span></div><div class=\"ds-bar ds-bar-review\"><span><b>Review changes</b><span class=\"ds-add\">+24</span> <span class=\"ds-del\">−6</span> in 2 files</span><span class=\"ds-bar-act\">Keep · Revert · Comment</span></div></div>",
+      "css": ".ds-bay { display: flex; flex-direction: column; gap: 16px; width: 520px; padding: 32px; background: #101010; } .ds-msg { position: relative; padding: 19px 20px 20px; border: 1px solid #242424; border-radius: 8px; background: #161616; overflow: hidden; transition: border-color 160ms cubic-bezier(0.16, 1, 0.3, 1); } .ds-msg:hover { border-color: #282828; } .ds-msg-head { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; font-family: 'JetBrains Mono Variable', ui-monospace, 'SF Mono', Menlo, monospace; font-size: 12.5px; line-height: 18px; white-space: nowrap; } .ds-msg-who { display: inline-flex; align-items: center; gap: 8px; color: var(--h); } .ds-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--h); } .ds-msg-meta { color: #8e8e8e; } .ds-msg-body { margin: 8px 0 0; font-family: 'Schibsted Grotesk Variable', ui-sans-serif, system-ui, sans-serif; font-size: 15px; line-height: 22px; color: #f0f0f0; } .ds-msg-body code { font-family: 'JetBrains Mono Variable', ui-monospace, 'SF Mono', Menlo, monospace; font-size: 14px; } .ds-meter { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: #242424; } .ds-meter-fill { position: absolute; inset: 0 auto 0 0; width: 62%; background: #8e8e8e; } .ds-meter-tick { position: absolute; bottom: 0; left: 75%; width: 2px; height: 6px; margin-left: -1px; background: #ffffff; } .ds-bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 39px; padding: 9px 16px; border: 1px solid #242424; border-radius: 6px; font-family: 'JetBrains Mono Variable', ui-monospace, 'SF Mono', Menlo, monospace; font-size: 12.5px; line-height: 18px; color: #8e8e8e; white-space: nowrap; } .ds-bar b { color: #f0f0f0; font-weight: 700; margin-right: 8px; } .ds-bar-review { background: #121a14; border-color: #16301e; } .ds-bar-act, .ds-add { color: #7fb069; } .ds-del { color: #e06c75; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Obsidian Control Specimen",
+    "overview": "The site is a type-foundry specimen board rebuilt in the desktop app's own dark theme. Every surface is a matte near-black plate separated from its neighbors by a single gray hairline, and the page reads as a set of ruled columns and bands rather than floating cards. The palette, the radii and the selected-state treatment come straight from the native `DARK` theme in `src/panels/theme.rs`, so the website and the app look like the same object.\n\nDensity is high but calm. Columns are fixed and partitioned edge to edge; text sits in narrow measures inside generous band padding. The specimen is interactive: controls in the right rail (harness tiles, a threshold slider, a permission selector) change the live thread in the center bay. Interaction is the ornament. There is no gradient, glow, glass or decorative illustration.\n\nColor is earned by meaning. The system is monochrome from ground to ink, pure white is reserved for the active primary control, and the four harness colors appear only where a specific agent is speaking or selected. Diff green and red appear only on real change counts.",
+    "keyCharacteristics": [
+      "Matte obsidian surfaces in five close steps, from the inset bay (#101010) up to the hover graphite (#262626).",
+      "One-pixel hairlines as the only structural device; no shadows on surfaces.",
+      "Pure white reserved for the primary call to action, the slider fill and the focus outline.",
+      "Harness hues used as data, never as decoration.",
+      "A grotesk for prose and a monospace for every readout, shortcut and status line.",
+      "One authored motion: a handoff landing in the thread."
+    ],
+    "rules": [
+      {
+        "name": "The Earned Hue Rule",
+        "body": "A harness color appears only when it identifies a specific agent in live data: a speaker, a selected tile, a logo. If removing the color would not lose information, it should not be there.",
+        "section": "colors"
+      },
+      {
+        "name": "The White Is A Verb Rule",
+        "body": "Pure white (#ffffff) marks the thing you can act on now: the primary button, the slider value, the focus outline. Text never uses it except the label of a selected control.",
+        "section": "colors"
+      },
+      {
+        "name": "The Half-Step Rule",
+        "body": "Surfaces differ by two to four hex points of gray (#101010, #121212, #141414, #161616, #1a1a1a). Depth comes from these half steps plus a hairline, never from a big jump in value.",
+        "section": "colors"
+      },
+      {
+        "name": "The Machine Facts Rule",
+        "body": "Anything a user could type, see in a terminal or count (a shortcut, a CLI name, a ref path, a token count) is set in the monospace. Prose about it stays in the grotesk.",
+        "section": "typography"
+      },
+      {
+        "name": "The One Uppercase Rule",
+        "body": "Uppercase tracking appears once per view, on the rail title. Everything else is sentence case.",
+        "section": "typography"
+      },
+      {
+        "name": "The Hairline Partition Rule",
+        "body": "Regions are divided by a 1px #242424 rule, never by a gap, a shadow or a background card. If two regions need separating, draw the line.",
+        "section": "elevation"
+      },
+      {
+        "name": "The No-Glow Rule",
+        "body": "No surface casts a shadow, no accent emits a glow, no panel is translucent. A flat obsidian plate with a hairline edge is the whole material.",
+        "section": "elevation"
+      },
+      {
+        "name": "The Square Frame Rule",
+        "body": "Layout regions have no radius and touch the viewport edges. Rounding belongs to things you can click or read as a unit.",
+        "section": "shapes"
+      }
+    ],
+    "dos": [
+      "**Do** build every surface from the five obsidian steps (#101010 to #1a1a1a) and separate regions with a 1px #242424 hairline.",
+      "**Do** reserve #ffffff for the primary button, the slider fill and thumb, the compaction tick and the focus outline.",
+      "**Do** color a harness name, dot or logo with its harness hue (#d97757, #61afef, #f0f0f0, #c678dd) and nothing else.",
+      "**Do** show selection by switching a control's border to ink (#f0f0f0) and its fill to #1e1e1e.",
+      "**Do** set shortcuts, CLI names, paths, refs and counts in JetBrains Mono with tabular figures.",
+      "**Do** keep prose in muted ink (#8e8e8e) and cap measures between 34ch and 72ch.",
+      "**Do** use the 160ms expo-out curve (cubic-bezier(0.16, 1, 0.3, 1)) for hover and selection changes, and honor reduced motion."
+    ],
+    "donts": [
+      "**Don't** add drop shadows, glows, gradients, glass or translucency to surfaces.",
+      "**Don't** use a harness color for a heading, a background wash, a border or decoration.",
+      "**Don't** wrap band content in cards; rule it with hairlines instead.",
+      "**Don't** round layout regions or inset them from the viewport edge.",
+      "**Don't** add a second accent color or brighten the neutrals beyond the theme's values.",
+      "**Don't** introduce more than one authored animation per view; state changes are color and border transitions only.",
+      "**Don't** use uppercase tracking outside the rail title."
+    ]
+  }
+}
