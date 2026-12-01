@@ -1,327 +1,269 @@
 ---
 import Layout from "../layouts/Layout.astro";
 
+const version = "0.11.6";
 const repo = "https://github.com/m4rocks/m4code";
 const latest = `${repo}/releases/latest`;
+const asset = (name: string) => `${latest}/download/${name}`;
 
-const parts = [
-    [1, "Session list"],
-    [2, "Claude Code"],
-    [3, "Shell panel"],
-    [4, "Status"],
-    [5, "Inline cards"],
-    [6, "GitHub panel"],
-    [7, "Usage limits"],
-    [8, "Linked sessions"],
+// Provider marks as the app draws them (src/panels/logos.rs), from Lobe Icons under the MIT licence in
+// assets/LICENSE-LOBE-ICONS. OpenCode's mark comes from @lobehub/icons-static-svg 1.104.0.
+const agents = [
+    {
+        name: "Claude Code",
+        color: "#d97757",
+        needs: "claude, Node, npm",
+        line: "Runs through the Claude Agent SDK on your claude sign-in: subscription, API key, Bedrock or Vertex.",
+        d: "M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z",
+    },
+    {
+        name: "Codex",
+        color: "#61afef",
+        needs: "codex login, Node",
+        line: "Runs through the Codex ACP adapter from npm on your Codex login.",
+        d: "M8.086.457a6.105 6.105 0 013.046-.415c1.333.153 2.521.72 3.564 1.7a.117.117 0 00.107.029c1.408-.346 2.762-.224 4.061.366l.063.03.154.076c1.357.703 2.33 1.77 2.918 3.198.278.679.418 1.388.421 2.126a5.655 5.655 0 01-.18 1.631.167.167 0 00.04.155 5.982 5.982 0 011.578 2.891c.385 1.901-.01 3.615-1.183 5.14l-.182.22a6.063 6.063 0 01-2.934 1.851.162.162 0 00-.108.102c-.255.736-.511 1.364-.987 1.992-1.199 1.582-2.962 2.462-4.948 2.451-1.583-.008-2.986-.587-4.21-1.736a.145.145 0 00-.14-.032c-.518.167-1.04.191-1.604.185a5.924 5.924 0 01-2.595-.622 6.058 6.058 0 01-2.146-1.781c-.203-.269-.404-.522-.551-.821a7.74 7.74 0 01-.495-1.283 6.11 6.11 0 01-.017-3.064.166.166 0 00.008-.074.115.115 0 00-.037-.064 5.958 5.958 0 01-1.38-2.202 5.196 5.196 0 01-.333-1.589 6.915 6.915 0 01.188-2.132c.45-1.484 1.309-2.648 2.577-3.493.282-.188.55-.334.802-.438.286-.12.573-.22.861-.304a.129.129 0 00.087-.087A6.016 6.016 0 015.635 2.31C6.315 1.464 7.132.846 8.086.457zm-.804 7.85a.848.848 0 00-1.473.842l1.694 2.965-1.688 2.848a.849.849 0 001.46.864l1.94-3.272a.849.849 0 00.007-.854l-1.94-3.393zm5.446 6.24a.849.849 0 000 1.695h4.848a.849.849 0 000-1.696h-4.848z",
+    },
+    {
+        name: "OpenCode",
+        color: "#f0f0f0",
+        needs: "opencode on PATH",
+        line: "Runs the opencode binary you already have, with the providers you configured.",
+        d: "M16 6H8v12h8V6zm4 16H4V2h16v20z",
+    },
+    {
+        name: "Google Antigravity",
+        color: "#c678dd",
+        needs: "agy, signed in",
+        line: "Runs the unmodified agy CLI over ACP. Credentials stay with Antigravity.",
+        d: "M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z",
+    },
 ];
 
-// where each part sits in the screenshot (2000 x 1250), and its disc outside the frame
-const zones = [
-    [1, 10, 212, 336, 275],
-    [7, 10, 1122, 336, 110],
-    [2, 360, 39, 1293, 995],
-    [3, 360, 1046, 1293, 190],
-    [5, 376, 143, 753, 270],
-    [6, 1669, 313, 315, 85],
-    [8, 1669, 415, 315, 52],
-    [4, 1669, 485, 315, 250],
+const views = [
+    {
+        id: "session",
+        label: "Session",
+        src: "/shots/session-done.webp",
+        w: 2560,
+        h: 1600,
+        alt: "m4code with a finished Claude Code turn in the chat view, the session list on the left, and the right sidebar showing context at 124k of 200k tokens",
+        cap: "A finished Claude Code turn, with context usage read straight from the agent.",
+    },
+    {
+        id: "review",
+        label: "Review",
+        src: "/shots/review.webp",
+        w: 2560,
+        h: 1600,
+        alt: "The Review changes pane showing a diff of src/main.rs with Keep and Revert buttons on the hunk",
+        cap: "Review changes against the session's latest snapshot. Keep, revert or comment per hunk.",
+    },
+    {
+        id: "editor",
+        label: "Editor",
+        src: "/shots/editor.webp",
+        w: 2560,
+        h: 1600,
+        alt: "m4code's built-in editor with a file tree, tabs and a source file open with syntax highlighting",
+        cap: "File tree, tabs, Git gutter marks and diagnostics from the language servers on your PATH.",
+    },
+    {
+        id: "github",
+        label: "GitHub",
+        src: "/shots/github-wide.webp",
+        w: 3840,
+        h: 2160,
+        alt: "m4code with the GitHub pane open beside a session, listing the project's issues and pull requests",
+        cap: "Issues and pull requests beside the session. Ask Agent hands one to the chat.",
+    },
+    {
+        id: "harnesses",
+        label: "Harnesses",
+        src: "/shots/harnesses.webp",
+        w: 2560,
+        h: 1600,
+        alt: "Settings open on Harnesses, listing Claude Code, Codex, OpenCode and Antigravity, each enabled",
+        cap: "Turn each agent on or off and choose the models it shows in the picker.",
+    },
 ];
 
-// disc position and the point on the part its leader line starts from
-const calls = [
-    [1, -50, 347, 30, 347],
-    [7, -50, 1177, 30, 1177],
-    [2, 1350, -50, 1350, 60],
-    [3, 1000, 1300, 1000, 1225],
-    [5, 750, -50, 750, 143],
-    [6, 2050, 355, 1965, 355],
-    [8, 2050, 441, 1965, 441],
-    [4, 2050, 610, 1965, 610],
-];
-
-// the logos and colours the app draws for each provider (src/panels/logos.rs, src/panels/theme.rs), from Lobe Icons
-// under the MIT licence in assets/LICENSE-LOBE-ICONS; the app shows OpenCode's name instead, so its logo comes
-// straight from @lobehub/icons-static-svg 1.104.0, in the app's colour for OpenCode
-const logos = {
-    codex: { color: "#61afef", d: "M8.086.457a6.105 6.105 0 013.046-.415c1.333.153 2.521.72 3.564 1.7a.117.117 0 00.107.029c1.408-.346 2.762-.224 4.061.366l.063.03.154.076c1.357.703 2.33 1.77 2.918 3.198.278.679.418 1.388.421 2.126a5.655 5.655 0 01-.18 1.631.167.167 0 00.04.155 5.982 5.982 0 011.578 2.891c.385 1.901-.01 3.615-1.183 5.14l-.182.22a6.063 6.063 0 01-2.934 1.851.162.162 0 00-.108.102c-.255.736-.511 1.364-.987 1.992-1.199 1.582-2.962 2.462-4.948 2.451-1.583-.008-2.986-.587-4.21-1.736a.145.145 0 00-.14-.032c-.518.167-1.04.191-1.604.185a5.924 5.924 0 01-2.595-.622 6.058 6.058 0 01-2.146-1.781c-.203-.269-.404-.522-.551-.821a7.74 7.74 0 01-.495-1.283 6.11 6.11 0 01-.017-3.064.166.166 0 00.008-.074.115.115 0 00-.037-.064 5.958 5.958 0 01-1.38-2.202 5.196 5.196 0 01-.333-1.589 6.915 6.915 0 01.188-2.132c.45-1.484 1.309-2.648 2.577-3.493.282-.188.55-.334.802-.438.286-.12.573-.22.861-.304a.129.129 0 00.087-.087A6.016 6.016 0 015.635 2.31C6.315 1.464 7.132.846 8.086.457zm-.804 7.85a.848.848 0 00-1.473.842l1.694 2.965-1.688 2.848a.849.849 0 001.46.864l1.94-3.272a.849.849 0 00.007-.854l-1.94-3.393zm5.446 6.24a.849.849 0 000 1.695h4.848a.849.849 0 000-1.696h-4.848z" },
-    opencode: { color: "#e4e4e4", d: "M16 6H8v12h8V6zm4 16H4V2h16v20z" },
-    antigravity: { color: "#c678dd", d: "M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z" },
-};
-
-// the three subagents as the Fig. 5 drawing branches them out of Claude Code
-const providers = [
-    ["codex", "Codex", "Node, codex login", 10],
-    ["opencode", "OpenCode", "opencode on PATH", 84],
-    ["antigravity", "Antigravity", "agy, signed in", 158],
+const downloads = [
+    ["Windows", "m4code-win-Setup.exe"],
+    ["macOS", "m4code-osx-Setup.pkg"],
+    ["Linux", "m4code.AppImage"],
 ];
 ---
 
 <Layout
-    title="m4code — a desktop app for juggling Claude Code sessions"
-    description="m4code runs your own Claude Code CLI in a real terminal and keeps your sessions, projects, GitHub issues and usage in one native window, with an editor beside the terminal and Codex, OpenCode and Antigravity subagents, on Windows, macOS and Linux."
+    title="m4code: one native window for Claude Code, Codex, OpenCode and Antigravity"
+    description="m4code is a native Rust and GPUI desktop app that runs Claude Code, Codex, OpenCode and Google Antigravity in one window over ACP, with mid-chat handoff, cross-agent subagents, Git worktrees, change review, a built-in LSP editor and a real shell."
 >
-    <header class="wrap head">
-        <a href="#top" class="flex items-center gap-2.5 text-[15px] font-bold text-ink no-underline">
-            <img src="/m4code.svg" alt="" width="22" height="22" />m4code
-            <span class="font-normal text-dim max-sm:hidden">Owner's manual</span>
-        </a>
-        <nav aria-label="Manual">
-            <a href="#parts" class="max-sm:hidden">Parts</a>
-            <a href="#editor" class="max-sm:hidden">Editor</a>
-            <a href="#tokens" class="max-sm:hidden">Tokens</a>
-            <a href="#subagents" class="max-sm:hidden">Subagents</a>
-            <a href="#spec" class="max-sm:hidden">Specifications</a>
-            <a href={repo}>Source</a>
+    <a class="skip" href="#main">Skip to content</a>
+
+    <header class="wrap top">
+        <a href="#main" class="brand"><img src="/m4code.svg" alt="" width="20" height="20" />m4code</a>
+        <nav aria-label="Primary">
+            <a href="#agents">Agents</a>
+            <a href="#download">Download</a>
+            <a href={repo}>GitHub</a>
         </nav>
     </header>
 
-    <main id="top">
-        <!-- cover: title, spec table, exploded drawing -->
-        <section class="wrap grid items-start gap-x-16 gap-y-12 pt-14 pb-14 lg:grid-cols-[minmax(0,4fr)_minmax(0,8fr)] lg:pt-20">
-            <div class="flex flex-col gap-7">
-                <h1 class="text-[clamp(64px,8vw,96px)] leading-[0.92] font-extrabold tracking-[-0.04em]">m4code.</h1>
-                <p class="lede">
-                    A native window for every <b>Claude Code</b> session. Your own <code>claude</code>,
-                    in a real terminal, with an editor beside it.
-                </p>
-                <div>
-                    <table class="spec">
-                        <tbody>
-                            <tr><th scope="row">Editor</th><td>built in, <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>E</kbd></td></tr>
-                            <tr><th scope="row">Platforms</th><td>Windows, macOS, Linux</td></tr>
-                            <tr><th scope="row">Login</th><td>none, Claude Code's own</td></tr>
-                            <tr><th scope="row">Your data</th><td>stays on your machine</td></tr>
-                        </tbody>
-                    </table>
-                    <a class="download" href={latest}>
-                        <span>Download <small>latest release</small></span>
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></svg>
-                    </a>
-                </div>
+    <main id="main" class="wrap">
+        <section class="hero" aria-labelledby="title">
+            <h1 id="title">One window. Every coding agent.</h1>
+            <p class="lead">
+                Claude Code, Codex, OpenCode and Google Antigravity in one native Rust and GPUI app over ACP. Hand a chat to another
+                agent mid-conversation and delegate subagents across them, on the CLI logins you already have.
+            </p>
+            <div class="actions">
+                <a class="btn" href="#download">Download v{version}</a>
+                <a href={repo}>View on GitHub</a>
+                <span class="platforms">Windows · macOS · Linux</span>
             </div>
 
-            <figure class="fig" id="parts">
-                <svg viewBox="-100 -100 2200 1450" role="img" aria-labelledby="fig1">
-                    <title id="fig1">m4code on Windows with demo sessions, the numbered parts pointed out</title>
-                    <image href="/m4code-window.webp" x="0" y="0" width="2000" height="1250" />
-                    {zones.map(([n, x, y, w, h]) => <rect class={`zone p${n}`} x={x} y={y} width={w} height={h} rx="14" />)}
-                    {calls.map(([n, cx, cy, px, py]) => (
-                        <g>
-                            <line class="lead" x1={px} y1={py} x2={cx} y2={cy} />
-                            <circle class="pin" cx={px} cy={py} r="7" />
-                            <a class="call" href={`#p${n}`} data-k={n} aria-label={`Part ${n}: ${parts[n - 1][1]}`}>
-                                <circle cx={cx} cy={cy} r="34" /><text x={cx} y={cy}>{n}</text>
-                            </a>
-                        </g>
+            <div class="shot">
+                <div class="tabs" role="tablist" aria-label="App views">
+                    {views.map((v, i) => (
+                        <button type="button" role="tab" id={`tab-${v.id}`} aria-controls={`view-${v.id}`} aria-selected={i === 0 ? "true" : "false"} tabindex={i === 0 ? 0 : -1}>{v.label}</button>
                     ))}
-                </svg>
-                <figcaption>
-                    <nav class="key" aria-label="Parts">
-                        {parts.map(([n, t]) => (
-                            <a href={`#p${n}`} data-k={n}><span class="disc">{n}</span>{t}</a>
-                        ))}
-                    </nav>
-                    <p class="cap"><b>Fig. 1</b>Point at a number to find the part.</p>
-                </figcaption>
-            </figure>
+                </div>
+                <div class="frame">
+                    {views.map((v, i) => (
+                        <div role="tabpanel" id={`view-${v.id}`} aria-labelledby={`tab-${v.id}`} hidden={i !== 0} data-cap={v.cap}>
+                            <img src={v.src} width={v.w} height={v.h} alt={v.alt} loading={i === 0 ? "eager" : "lazy"} decoding={i === 0 ? "sync" : "async"} />
+                        </div>
+                    ))}
+                </div>
+                <p class="caption" data-cap aria-live="polite">{views[0].cap}</p>
+            </div>
         </section>
 
+        <section id="agents" aria-labelledby="agents-title">
+            <h2 id="agents-title">Four agents, your own logins.</h2>
+            <p class="intro">m4code starts each agent's own CLI and talks to it over the Agent Client Protocol. It never asks for an API key or an account of its own.</p>
+            <ul class="rows">
+                {agents.map((a) => (
+                    <li class="agent">
+                        <span class="agent-name">
+                            <svg viewBox="0 0 24 24" width="16" height="16" fill={a.color} aria-hidden="true"><path d={a.d} /></svg>
+                            {a.name}
+                        </span>
+                        <code>{a.needs}</code>
+                        <span class="agent-line">{a.line}</span>
+                    </li>
+                ))}
+            </ul>
+            <p class="note">
+                Google's <a href="https://antigravity.google/terms">Antigravity terms (section 6)</a> and <a href="https://antigravity.google/docs/faq">FAQ</a> permit
+                third-party ACP interfaces, headless CLI tasks, cross-agent subagents and supported extensions around the unmodified runtime. m4code uses
+                them for sessions, handoffs, compaction and usage refresh. Using Antigravity as a raw model proxy or sharing individual entitlements is
+                still prohibited.
+            </p>
+        </section>
 
-        <div class="wrap stack"><div class="win parts"><div class="tb"><span>m4code</span><span>Fig. 2 · the parts, in order</span></div><section class="cell p1" id="p1" aria-labelledby="t1"><h2 id="t1"><span class="disc">1</span> One list. Every session.</h2><p>Running sessions on top, the rest in a Recent list at the bottom. Projects are a filter, not a tree.</p><figure><div class="panel"><div class="lbl">Running</div><div class="rowline"><span class="dot"></span>Fix the flaky sync test<span class="chip">pilotist</span></div><div class="rowline"><span class="dot"></span>Review PR 62<span class="chip">giolt</span></div><div class="lbl mt-3">Recent</div><div class="rowline"><span class="dot off"></span>Redesign<span class="chip">website</span></div></div></figure></section><section class="cell p7" id="p7" aria-labelledby="t7"><h2 id="t7"><span class="disc">7</span> Usage limits in the sidebar.</h2><p>See usage and reset times for supported agents.</p><figure><div class="panel"><div class="flex justify-between"><span class="lbl">5 hour</span><span class="text-[14px]">67% · resets in 2h 14m</span></div><div class="meter" style="--v:67%"><i></i></div><div class="mt-4 flex justify-between"><span class="lbl">7 day</span><span class="text-[14px]">34% · resets in 4d 8h</span></div><div class="meter" style="--v:34%"><i></i></div></div></figure></section><section class="cell p2" id="p2" aria-labelledby="t2"><h2 id="t2"><span class="disc">2</span> The real Claude Code.</h2><p>One real terminal per session. m4code keeps only a few keys; the rest go to Claude Code.</p><figure><table class="spec wide keys"><tbody><tr><th scope="row"><kbd>Ctrl</kbd> <kbd>J</kbd></th><td>Shell under the session</td></tr><tr><th scope="row"><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>]</kbd></th><td>Keyboard between Claude and shell</td></tr><tr><th scope="row"><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>E</kbd></th><td>Editor beside the terminal</td></tr><tr><th scope="row"><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>R</kbd></th><td>Right sidebar</td></tr></tbody></table></figure></section><section class="cell p3" id="p3" aria-labelledby="t3"><h2 id="t3"><span class="disc">3</span> A shell under each session.</h2><p>A plain shell in the session's folder. It ends with its session.</p><figure><svg class="w-full" viewBox="0 0 460 200" fill="none" aria-hidden="true"><rect x="1" y="1" width="458" height="118" rx="8" stroke="var(--color-ink)" stroke-width="1.5" /><rect x="1" y="131" width="458" height="68" rx="8" stroke="var(--color-ink)" stroke-width="1.5" /><g stroke="var(--color-faint)" stroke-width="1.5" stroke-linecap="round"><line x1="20" y1="28" x2="200" y2="28" /><line x1="20" y1="54" x2="320" y2="54" /><line x1="20" y1="158" x2="120" y2="158" /><line x1="20" y1="180" x2="240" y2="180" /></g><g stroke="var(--color-orange)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="200" y1="125" x2="260" y2="125" /><path d="m224 112 6-6 6 6" /><path d="m224 138 6 6 6-6" /></g></svg></figure></section><section class="cell p4" id="p4" aria-labelledby="t4"><h2 id="t4"><span class="disc">4</span> Status, without spending tokens.</h2><p>Context, cache, auto-compact and advisor, from Claude Code itself.</p><figure><div class="panel"><div class="flex justify-between"><span class="lbl">Context</span><span class="text-[14px]">28k of 167k</span></div><div class="meter" style="--v:17%"><i></i></div><div class="scale" aria-hidden="true"><span>0</span><span>50</span><span>100</span></div><div class="rowline mt-2">Auto-compact<span class="chip">On</span></div><div class="rowline">Advisor<span class="chip">Opus</span></div></div></figure></section><section class="cell p5" id="p5" aria-labelledby="t5"><h2 id="t5"><span class="disc">5</span> Claude draws inside the terminal.</h2><p>Markdown, charts and HTML, drawn natively under the tool call. No scripts.</p><figure><div class="panel"><div class="flex justify-between"><span class="font-semibold">Roadmap</span><span class="note">drawing…</span></div>{[["Q1", "90%"], ["Q2", "55%"], ["Q3", "20%"]].map(([q, v]) => (<div class="mt-3 flex items-center gap-3 text-[14px]"><span class="w-6 text-dim">{q}</span><div class="meter mt-0 flex-1" style={`--v:${v}`}><i></i></div></div>))}</div></figure></section><section class="cell p6" id="p6" aria-labelledby="t6"><h2 id="t6"><span class="disc">6</span> Issues and PRs, beside the work.</h2><p>The project's issues and pull requests. Claude attaches the ones it works on.</p><figure><table class="spec wide"><tbody><tr><th scope="row">#59</th><td>Resizable sidebars</td></tr><tr><th scope="row">#61</th><td>Floating panels</td></tr><tr><th scope="row">PR 62</th><td>Fix session status settings</td></tr></tbody></table></figure></section><section class="cell p8" id="p8" aria-labelledby="t8"><h2 id="t8"><span class="disc">8</span> Sessions can reach each other.</h2><p>Read another session, search projects, start one elsewhere. Only when you ask.</p><figure><svg class="w-full" viewBox="0 0 460 120" fill="none" aria-hidden="true"><rect x="1" y="15" width="170" height="90" rx="8" stroke="var(--color-ink)" stroke-width="1.5" /><rect x="289" y="15" width="170" height="90" rx="8" stroke="var(--color-ink)" stroke-width="1.5" /><line x1="171" y1="60" x2="289" y2="60" stroke="var(--color-orange)" stroke-width="1.5" /><circle cx="230" cy="60" r="5" fill="var(--color-orange)" /><text x="20" y="56" fill="var(--color-ink)" font-size="15" font-weight="600">pilotist</text><text x="20" y="80" fill="var(--color-dim)" font-size="13">sync fix</text><text x="308" y="56" fill="var(--color-ink)" font-size="15" font-weight="600">giolt</text><text x="308" y="80" fill="var(--color-dim)" font-size="13">started from pilotist</text></svg></figure></section></div>
-
-        <div class="win ed" id="editor">
-            <div class="tb"><span>m4code · editor mode</span><span>Fig. 3 · files beside the terminal</span></div>
-
-            <section class="cell e1" aria-labelledby="te1">
-                <h2 id="te1">An editor beside the terminal.</h2>
-                <p>
-                    <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>E</kbd> opens the session's folder: file tree, tabs, quick open, find in files and Git change marks. Files Claude changes reload; your unsaved edits are never overwritten.
-                </p>
-                <figure>
-                    <img class="shot" src="/m4code-editor.png" width="1600" height="540" alt="m4code in editor mode: Claude Code's terminal on the left, the session's file tree in the middle with sync.rs marked as changed, and sync.rs open on the right with highlighting and Git change marks in the gutter" loading="lazy" />
-                </figure>
-            </section>
-
-            <section class="cell l1" aria-labelledby="tl1">
-                <h2 id="tl1">The language servers you already have.</h2>
-                <p>Diagnostics, hover and go-to-definition, from the server on your <code>PATH</code>. m4code installs nothing.</p>
-                <figure>
-                    <table class="spec wide">
-                        <tbody>
-                            <tr><th scope="row">Rust</th><td><code>rust-analyzer</code></td></tr>
-                            <tr><th scope="row">TypeScript</th><td><code>tsc --lsp</code></td></tr>
-                            <tr><th scope="row">Gleam</th><td><code>gleam lsp</code></td></tr>
-                            <tr><th scope="row">Highlighting only</th><td>Markdown, TOML, YAML, Bash, HTML, CSS</td></tr>
-                        </tbody>
-                    </table>
-                </figure>
-            </section>
-
-            <section class="cell a1" aria-labelledby="ta1">
-                <h2 id="ta1">Ask Claude about what you selected.</h2>
-                <p>
-                    Right-click lines to have Claude explain, fix or test them. <kbd>Ctrl</kbd>-click a path in the terminal to open it here.
-                </p>
-                <figure>
-                    <img class="shot crop-bottom" src="/m4code-editor-menu.png" width="700" height="620" alt="The editor's right-click menu: Go to Definition, Cut, Copy, Paste, Select All, then Ask Claude to explain this, fix this, write tests for this, and fix the problem on the line" loading="lazy" />
-                </figure>
-            </section>
-        </div>
-
-        <div class="win tok" id="tokens">
-            <div class="tb"><span>m4code · token optimization</span><span>Fig. 4 · one request, drawn to scale</span></div>
-
-            <section class="cell tk" aria-labelledby="ttk">
-                <div class="tk-copy">
-                    <h2 id="ttk"><span class="tk-num">&minus;21,300</span> tokens. Every request.</h2>
+        <section aria-labelledby="how-title">
+            <h2 id="how-title">How it works.</h2>
+            <div class="grid">
+                <div>
+                    <h3>In-place handoff</h3>
                     <p>
-                        Claude Code sends its tools and instructions again with every call. The nine switches that measured
-                        highest cut a first request from 34.3k tokens to 13.0k. Over a 14-call task that works out to about
-                        300,000 tokens never sent, and the work came out just as correct.
+                        Switch to a model on another agent with <kbd>Alt + P</kbd> or <code>set_model</code>. Returning resumes its saved session with only
+                        the messages since. Queue or steer mid-turn with <kbd>Cmd/Ctrl + Enter</kbd>.
                     </p>
-                    <table class="spec wide">
-                        <tbody>
-                            <tr><th scope="row">Hidden tests</th><td>30 of 30 passed, before and after</td></tr>
-                            <tr><th scope="row">Tool calls</th><td>13–14 before, 14 after</td></tr>
-                            <tr><th scope="row">Measured on</th><td>Claude Code 2.1.319, Sonnet 5.5, one change across 7 files</td></tr>
-                        </tbody>
-                    </table>
                 </div>
-
-                <figure class="tk-fig">
-                    <svg viewBox="0 0 1000 640" role="img" aria-labelledby="fig4">
-                        <title id="fig4">A first request drawn to scale: 34.3k tokens with no trims, 13.0k with them; the 21,300 tokens cut are hatched, and the same cut repeats on each of 14 calls</title>
-                        <defs>
-                            <pattern id="hatch" width="12" height="12" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-                                <line x1="0" y1="0" x2="0" y2="12" stroke="var(--color-orange)" stroke-width="3" />
-                            </pattern>
-                            <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse">
-                                <path d="M0 0 10 5 0 10z" fill="var(--color-orange)" />
-                            </marker>
-                        </defs>
-
-                        <text class="t-lbl" x="40" y="30">No trims</text>
-                        
-                        <rect x="40" y="46" width="920" height="64" fill="var(--color-faint)" />
-                        <text class="t-in" x="940" y="89" text-anchor="end">34.3k tokens</text>
-
-                        <text class="t-lbl" x="40" y="160">Savers off</text>
-                        
-                        <rect x="40" y="176" width="349" height="64" fill="var(--color-ink)" />
-                        <text class="t-in dark" x="369" y="219" text-anchor="end">13.0k</text>
-                        <rect class="cut" x="389" y="176" width="571" height="64" fill="url(#hatch)" />
-                        <rect x="389" y="176" width="571" height="64" fill="none" stroke="var(--color-orange)" stroke-width="2" stroke-dasharray="8 6" />
-
-                        <g stroke="var(--color-faint)" stroke-width="1.5">
-                            <line x1="389" y1="244" x2="389" y2="300" />
-                            <line x1="960" y1="244" x2="960" y2="300" />
-                        </g>
-                        <line class="dim" x1="393" y1="284" x2="956" y2="284" stroke="var(--color-orange)" stroke-width="2.5" marker-start="url(#arrow)" marker-end="url(#arrow)" />
-                        <text class="t-cut" x="674" y="336" text-anchor="middle">&minus;21,300 per request</text>
-
-                        <text class="t-lbl" x="40" y="378">Each of 14 calls</text>
-                        <rect x="40" y="392" width="349" height="8" fill="var(--color-ink)" /><rect class="cut" x="389" y="392" width="571" height="8" fill="url(#hatch)" /><rect x="40" y="405" width="349" height="8" fill="var(--color-ink)" /><rect class="cut" x="389" y="405" width="571" height="8" fill="url(#hatch)" /><rect x="40" y="418" width="349" height="8" fill="var(--color-ink)" /><rect class="cut" x="389" y="418" width="571" height="8" fill="url(#hatch)" /><rect x="40" y="431" width="349" height="8" fill="var(--color-ink)" /><rect class="cut" x="389" y="431" width="571" height="8" fill="url(#hatch)" /><rect x="40" y="444" width="349" height="8" fill="var(--color-ink)" /><rect class="cut" x="389" y="444" width="571" height="8" fill="url(#hatch)" /><rect x="40" y="457" width="349" height="8" fill="var(--color-ink)" /><rect class="cut" x="389" y="457" width="571" height="8" fill="url(#hatch)" /><rect x="40" y="470" width="349" height="8" fill="var(--color-ink)" /><rect class="cut" x="389" y="470" width="571" height="8" fill="url(#hatch)" /><rect x="40" y="483" width="349" height="8" fill="var(--color-ink)" /><rect class="cut" x="389" y="483" width="571" height="8" fill="url(#hatch)" /><rect x="40" y="496" width="349" height="8" fill="var(--color-ink)" /><rect class="cut" x="389" y="496" width="571" height="8" fill="url(#hatch)" /><rect x="40" y="509" width="349" height="8" fill="var(--color-ink)" /><rect class="cut" x="389" y="509" width="571" height="8" fill="url(#hatch)" /><rect x="40" y="522" width="349" height="8" fill="var(--color-ink)" /><rect class="cut" x="389" y="522" width="571" height="8" fill="url(#hatch)" /><rect x="40" y="535" width="349" height="8" fill="var(--color-ink)" /><rect class="cut" x="389" y="535" width="571" height="8" fill="url(#hatch)" /><rect x="40" y="548" width="349" height="8" fill="var(--color-ink)" /><rect class="cut" x="389" y="548" width="571" height="8" fill="url(#hatch)" /><rect x="40" y="561" width="349" height="8" fill="var(--color-ink)" /><rect class="cut" x="389" y="561" width="571" height="8" fill="url(#hatch)" />
-                        <path d="M970 392h14v177h-14" fill="none" stroke="var(--color-orange)" stroke-width="2.5" />
-                        <text class="t-cut" x="674" y="620" text-anchor="middle">&asymp; 300,000 never sent</text>
-                    </svg>
-                    <figcaption><p class="cap"><b>Fig. 4</b>Hatched: what the trims remove from every request.</p></figcaption>
-                </figure>
-            </section>
-        </div>
-
-        <div class="win sub" id="subagents">
-            <div class="tb"><span>m4code · custom subagents</span><span>Fig. 5 · other agents, inside Claude Code</span></div>
-
-            <section class="cell s0" aria-labelledby="ts0">
-                <div class="sub-copy">
-                    <h2 id="ts0">Other agents, started by Claude Code.</h2>
+                <div>
+                    <h3>Cross-agent subagents</h3>
                     <p>
-                        Turn them on in Settings → Custom subagents. Each one streams its work into its own task; the main conversation gets only the report.
+                        Any agent can delegate work through shared MCP tools: <code>spawn_subagent</code>, <code>wait_subagent</code> and <code>stop_subagent</code>. Read-only parents cannot grant edits, and read-only Antigravity runs in an isolated folder.
                     </p>
-                    <table class="spec wide">
-                        <tbody>
-                            <tr><th scope="row">Allow edits</th><td>off is read-only; on skips Claude Code's permission rules</td></tr>
-                            <tr><th scope="row">Messages</th><td>reach a running subagent, or wait for its turn to end</td></tr>
-                        </tbody>
-                    </table>
                 </div>
-                <figure class="sub-fig">
-                    <svg viewBox="0 0 460 220" fill="none" role="img" aria-labelledby="fig5">
-                        <title id="fig5">Claude Code branching out to Codex, OpenCode and Antigravity subagents, each streaming back into its own task</title>
-                        <rect x="1" y="70" width="150" height="80" rx="8" stroke="var(--color-ink)" stroke-width="1.5" />
-                        <text x="18" y="104" fill="var(--color-ink)" font-size="15" font-weight="600">Claude Code</text>
-                        <text x="18" y="127" fill="var(--color-dim)" font-size="13">starts each one</text>
-                        <circle cx="220" cy="110" r="4.5" fill="var(--color-orange)" />
-                        {providers.map(([key, name, needs, y]) => (
-                            <g>
-                                <path class="branch" d={`M151 110H220V${y + 26}H290`} stroke="var(--color-orange)" stroke-width="1.5" stroke-linejoin="round" />
-                                <rect x="290" y={y} width="169" height="52" rx="8" stroke="var(--color-ink)" stroke-width="1.5" />
-                                {logos[key] && <svg x="302" y={y + 14} width="24" height="24" viewBox="0 0 24 24" fill={logos[key].color} fill-rule="evenodd" clip-rule="evenodd"><path d={logos[key].d} /></svg>}
-                                <text x={logos[key] ? 336 : 306} y={y + 24} fill="var(--color-ink)" font-size="14" font-weight="600">{name}</text>
-                                <text x={logos[key] ? 336 : 306} y={y + 41} fill="var(--color-dim)" font-size="12">{needs}</text>
-                            </g>
-                        ))}
-                    </svg>
-                </figure>
-            </section>
+                <div>
+                    <h3>Worktrees and snapshot review</h3>
+                    <p>
+                        Create branches or worktrees with the editor and shell in sync. Review changes diffs against the 20 newest snapshots under <code>refs/m4code/</code> without touching your index or stash.
+                    </p>
+                </div>
+                <div>
+                    <h3>Built-in LSP editor</h3>
+                    <p>
+                        <kbd>Ctrl + Shift + E</kbd> opens a file tree, tabs, Git gutter marks, syntax highlighting and diagnostics from the language servers
+                        already on your <code>PATH</code>.
+                    </p>
+                </div>
+                <div>
+                    <h3>Real PTY shell</h3>
+                    <p><kbd>Ctrl + J</kbd> opens a real shell in the session's folder. Agents never run in it, and m4code never types into it.</p>
+                </div>
+                <div>
+                    <h3>Skills and local privacy</h3>
+                    <p>
+                        Install and link skills from <code>skills.sh</code> or GitHub. m4code never calls the Anthropic API directly, never deletes
+                        transcripts and never logs terminal output.
+                    </p>
+                </div>
+            </div>
+        </section>
 
-            <section class="cell s1" aria-labelledby="ts1">
-                <h2 id="ts1" class="sub-h"><span class="ico" aria-hidden="true" style={`color:${logos.codex.color}`}><svg viewBox="0 0 24 24"><path d={logos.codex.d} /></svg></span>Codex.</h2>
-                <p>
-                    Claude picks the effort, or Codex uses its own config.
-                </p>
-                <figure>
-                    <table class="spec wide">
-                        <tbody>
-                            <tr><th scope="row">Needs</th><td>Node, <code>codex login</code></td></tr>
-                            <tr><th scope="row">Messages</th><td>reach the running task</td></tr>
-                            <tr><th scope="row">Limits</th><td>5-hour and 7-day, in the sidebar</td></tr>
-                        </tbody>
-                    </table>
-                </figure>
-            </section>
-
-            <section class="cell s2" aria-labelledby="ts2">
-                <h2 id="ts2" class="sub-h"><span class="ico" aria-hidden="true" style={`color:${logos.opencode.color}`}><svg viewBox="0 0 24 24"><path d={logos.opencode.d} /></svg></span>OpenCode.</h2>
-                <p>
-                    Runs on your own OpenCode providers.
-                </p>
-                <figure>
-                    <table class="spec wide">
-                        <tbody>
-                            <tr><th scope="row">Needs</th><td><code>opencode</code> on <code>PATH</code></td></tr>
-                            <tr><th scope="row">Messages</th><td>reach the running task on newer versions</td></tr>
-                        </tbody>
-                    </table>
-                </figure>
-            </section>
-
-            <section class="cell s3" aria-labelledby="ts3">
-                <h2 id="ts3" class="sub-h"><span class="ico" aria-hidden="true" style={`color:${logos.antigravity.color}`}><svg viewBox="0 0 24 24"><path d={logos.antigravity.d} /></svg></span>Google Antigravity.</h2>
-                <p>
-                    Read-only runs can only read and search, and skip your own rules, skills and MCP servers.
-                </p>
-                <figure>
-                    <table class="spec wide">
-                        <tbody>
-                            <tr><th scope="row">Needs</th><td><code>agy</code>, signed in</td></tr>
-                            <tr><th scope="row">Effort</th><td>Claude's pick, up to the model's highest</td></tr>
-                            <tr><th scope="row">Messages</th><td>wait for the current turn to end</td></tr>
-                            <tr><th scope="row">Limits</th><td>per model group, at no token cost</td></tr>
-                        </tbody>
-                    </table>
-                </figure>
-            </section>
-        </div>
-
-        <div class="win one">
-            <div class="tb"><span>m4code</span><span>Specifications</span></div>
-            <section class="cell sp" id="spec" aria-labelledby="tspec"><h2 id="tspec">Specifications.</h2><p>m4code owns the workspace. Claude Code owns the agent.</p><div class="mt-auto"><table class="spec wide"><tbody><tr><th scope="row">Built with</th><td>Rust and GPUI, not a web wrapper</td></tr><tr><th scope="row">Terminal</th><td>one real PTY per session; typed into only for the editor's <code>@path#L</code> reference</td></tr><tr><th scope="row">Anthropic API</th><td>never called by m4code</td></tr><tr><th scope="row">Claude Code data</th><td>transcripts never deleted; settings change only when you flip a switch</td></tr><tr><th scope="row">Network</th><td>GitHub only, plus npm and OpenAI for Codex subagents, your own OpenCode providers for OpenCode subagents, and Google for Antigravity subagents</td></tr><tr><th scope="row">Uploads</th><td>none</td></tr><tr><th scope="row">After a restart</th><td>running sessions come back</td></tr></tbody></table><a class="download" href={latest}><span>Download <small>Windows, macOS and Linux</small></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></svg></a><div class="mt-3 flex flex-wrap gap-x-6 gap-y-2 text-[15px] text-dim"><a href={`${repo}/releases/latest/download/m4code.AppImage`}>Linux AppImage</a><a href={`${repo}/releases`}>All releases</a><a href={repo}>Source on GitHub</a></div></div></section></div></div>
+        <section id="download" aria-labelledby="download-title">
+            <h2 id="download-title">Download v{version}.</h2>
+            <p class="intro">Personal project with rough edges. macOS and Linux are lightly tested, and the macOS app is ad-hoc signed and not notarized.</p>
+            <ul class="rows">
+                {downloads.map(([os, file]) => (
+                    <li class="dl">
+                        <span>{os}</span>
+                        <code>{file}</code>
+                        <a href={asset(file)}>Download</a>
+                    </li>
+                ))}
+            </ul>
+            <p class="more"><a href={latest}>All release files</a><a href={repo}>Source on GitHub</a></p>
+            <p class="note">
+                m4code reaches GitHub for updates, the GitHub pane and skill installs, <code>skills.sh</code> for browsing skills, and npm for the Claude
+                Agent SDK and the Codex ACP adapter. The agents reach OpenAI for Codex, your configured OpenCode providers, and Google for Antigravity.
+            </p>
+        </section>
     </main>
 
-    <footer class="wrap head border-t border-b-0 text-[14px]">
-        <a href="https://m4.rocks">Made with &hearts; by @m4rocks</a>
-        <a href="#top">Back to Fig. 1</a>
+    <footer class="wrap foot">
+        <p class="foot-links">
+            <a href="https://m4.rocks">m4code by @m4rocks</a>
+            <a href={repo}>Source</a>
+            <a href={`${repo}/releases`}>Releases</a>
+            <a href={`${repo}/issues`}>Issues</a>
+        </p>
+        <p>
+            m4code is an independent project. It is not affiliated with, endorsed by, or sponsored by Anthropic. Claude and Claude Code are trademarks of
+            Anthropic. Provider logos come from <a href="https://github.com/lobehub/lobe-icons">Lobe Icons</a> under the MIT license.
+        </p>
     </footer>
-    <p class="wrap text-[13px] text-dim pb-6">m4code is an independent project, not affiliated with, endorsed by or sponsored by Anthropic. Claude and Claude Code are trademarks of Anthropic. Codex, OpenCode and Antigravity belong to their owners; their logos come from <a href="https://github.com/lobehub/lobe-icons">Lobe Icons</a> (MIT).</p>
 </Layout>
+
+<script>
+    const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+    const cap = document.querySelector<HTMLElement>("[data-cap]:not([role])")!;
+
+    function select(tab: HTMLButtonElement, focus = false) {
+        for (const t of tabs) {
+            const on = t === tab;
+            t.setAttribute("aria-selected", String(on));
+            t.tabIndex = on ? 0 : -1;
+            const panel = document.getElementById(t.getAttribute("aria-controls")!)!;
+            panel.hidden = !on;
+            if (on) cap.textContent = panel.dataset.cap ?? "";
+        }
+        if (focus) tab.focus();
+    }
+
+    tabs.forEach((t, i) => {
+        t.addEventListener("click", () => select(t));
+        t.addEventListener("keydown", (e) => {
+            const last = tabs.length - 1;
+            const next =
+                e.key === "ArrowRight" ? (i + 1) % tabs.length : e.key === "ArrowLeft" ? (i + last) % tabs.length : e.key === "Home" ? 0 : e.key === "End" ? last : -1;
+            if (next < 0) return;
+            e.preventDefault();
+            select(tabs[next], true);
+        });
+    });
+</script>

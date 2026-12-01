@@ -1,0 +1,450 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-01T12:48:50+00:00",
+  "title": "Design System: m4code",
+  "extensions": {
+    "colorMeta": {
+      "obsidian-ground": {
+        "role": "neutral",
+        "displayName": "Obsidian Ground",
+        "canonical": "#121212",
+        "oklch": "oklch(18.2% 0 0)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
+      },
+      "frame-plate": {
+        "role": "neutral",
+        "displayName": "Frame Plate",
+        "canonical": "#181818",
+        "oklch": "oklch(20.9% 0 0)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
+      },
+      "header-rule": {
+        "role": "neutral",
+        "displayName": "Header Rule",
+        "canonical": "#1e1e1e",
+        "oklch": "oklch(23.5% 0 0)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
+      },
+      "hairline": {
+        "role": "neutral",
+        "displayName": "Hairline",
+        "canonical": "#222222",
+        "oklch": "oklch(25.2% 0 0)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
+      },
+      "frame-edge": {
+        "role": "neutral",
+        "displayName": "Frame Edge",
+        "canonical": "#242424",
+        "oklch": "oklch(26.0% 0 0)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
+      },
+      "hairline-strong": {
+        "role": "neutral",
+        "displayName": "Hairline Strong",
+        "canonical": "#262626",
+        "oklch": "oklch(26.9% 0 0)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
+      },
+      "selection-graphite": {
+        "role": "neutral",
+        "displayName": "Selection Graphite",
+        "canonical": "#383838",
+        "oklch": "oklch(34.1% 0 0)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "Ink",
+        "canonical": "#f0f0f0",
+        "oklch": "oklch(95.5% 0 0)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
+      },
+      "muted-ink": {
+        "role": "neutral",
+        "displayName": "Muted Ink",
+        "canonical": "#8e8e8e",
+        "oklch": "oklch(64.7% 0 0)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
+      },
+      "subtle-ink": {
+        "role": "neutral",
+        "displayName": "Subtle Ink",
+        "canonical": "#5e5e5e",
+        "oklch": "oklch(48.2% 0 0)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
+      },
+      "signal-white": {
+        "role": "primary",
+        "displayName": "Signal White",
+        "canonical": "#ffffff",
+        "oklch": "oklch(100.0% 0 0)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
+      },
+      "signal-white-hover": {
+        "role": "primary",
+        "displayName": "Signal White Hover",
+        "canonical": "#dcdcdc",
+        "oklch": "oklch(89.4% 0 0)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
+      },
+      "claude-clay": {
+        "role": "secondary",
+        "displayName": "Claude Clay",
+        "canonical": "#d97757",
+        "oklch": "oklch(67.2% 0.131 38.8)",
+        "tonalRamp": [
+          "#170603",
+          "#411607",
+          "#682f1c",
+          "#924a32",
+          "#bf6649",
+          "#e7886a",
+          "#f3baa8",
+          "#faebe6"
+        ]
+      },
+      "codex-sky": {
+        "role": "secondary",
+        "displayName": "Codex Sky",
+        "canonical": "#61afef",
+        "oklch": "oklch(73.0% 0.121 245.3)",
+        "tonalRamp": [
+          "#030c15",
+          "#07273f",
+          "#1b4567",
+          "#306691",
+          "#4788bd",
+          "#5faceb",
+          "#a3cff5",
+          "#e5f0fa"
+        ]
+      },
+      "opencode-bone": {
+        "role": "secondary",
+        "displayName": "OpenCode Bone",
+        "canonical": "#f0f0f0",
+        "oklch": "oklch(95.5% 0 0)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
+      },
+      "antigravity-orchid": {
+        "role": "secondary",
+        "displayName": "Antigravity Orchid",
+        "canonical": "#c678dd",
+        "oklch": "oklch(69.4% 0.164 318.2)",
+        "tonalRamp": [
+          "#120616",
+          "#36143f",
+          "#592c66",
+          "#7f468f",
+          "#a762bb",
+          "#ce82e4",
+          "#e2b7f0",
+          "#f5eaf9"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "The hero headline only."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Section headings for agents, how it works and download."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "The six feature headings in the how it works grid."
+      },
+      "lead": {
+        "displayName": "Lead",
+        "purpose": "The hero paragraph in muted ink, capped at 54ch."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Base text, section intros and list rows."
+      },
+      "button": {
+        "displayName": "Button",
+        "purpose": "The primary button label, the hero action row and the links under the downloads list."
+      },
+      "body-small": {
+        "displayName": "Body Small",
+        "purpose": "Nav links, tabs, the screenshot caption and the notes under each list."
+      },
+      "caption": {
+        "displayName": "Caption",
+        "purpose": "The footer."
+      },
+      "mono": {
+        "displayName": "Mono",
+        "purpose": "The hero platform list, and inline code and kbd at 0.86em."
+      }
+    },
+    "shadows": [],
+    "motion": [
+      {
+        "name": "ease",
+        "value": "cubic-bezier(0.25, 1, 0.5, 1)",
+        "purpose": "The one easing curve, used for every transition and the screenshot fade."
+      },
+      {
+        "name": "duration-state",
+        "value": "160ms",
+        "purpose": "Button fill, link underline, nav link and tab color and border changes."
+      },
+      {
+        "name": "reveal",
+        "value": "320ms cubic-bezier(0.25, 1, 0.5, 1); from opacity 0.4",
+        "purpose": "The screenshot fading in when a tab changes. The page's one authored motion."
+      },
+      {
+        "name": "scroll",
+        "value": "scroll-behavior: smooth; scroll-padding-top: 24px",
+        "purpose": "In-page anchor jumps from the nav and the hero button."
+      },
+      {
+        "name": "reduced-motion",
+        "value": "animation: none; transition: none; scroll-behavior: auto",
+        "purpose": "Applied to every element under prefers-reduced-motion: reduce."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "mobile",
+        "value": "760px",
+        "purpose": "Max width: agent and download rows become 1fr auto with the description or file name on its own line; the feature grid becomes one column with 40px gaps."
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The hero Download link, the only filled button on the page.",
+      "html": "<a class=\"ds-btn-primary\" href=\"#download\">Download v0.11.6</a>",
+      "css": ".ds-btn-primary { display: inline-flex; align-items: center; height: 40px; padding-inline: 18px; border-radius: 6px; background: var(--primary, #ffffff); color: var(--ground, #121212); font-family: var(--sans, 'Schibsted Grotesk Variable', ui-sans-serif, system-ui, sans-serif); font-size: 15px; font-weight: 500; text-decoration: none; transition: background-color 160ms var(--ease, cubic-bezier(0.25, 1, 0.5, 1)); } .ds-btn-primary:hover { background: var(--primary-hover, #dcdcdc); } .ds-btn-primary:focus-visible { outline: 2px solid var(--primary, #ffffff); outline-offset: 3px; border-radius: 4px; }"
+    },
+    {
+      "name": "Header Nav",
+      "kind": "nav",
+      "refersTo": "nav",
+      "description": "56px header with the brand on the left and three muted text links on the right.",
+      "html": "<header class=\"ds-nav\"><a class=\"ds-nav-brand\" href=\"#\"><svg viewBox=\"0 0 20 20\" width=\"20\" height=\"20\" aria-hidden=\"true\"><rect x=\"2\" y=\"2\" width=\"16\" height=\"16\" rx=\"4\" fill=\"#f0f0f0\"/></svg>m4code</a><nav aria-label=\"Primary\"><a href=\"#agents\">Agents</a><a href=\"#download\">Download</a><a href=\"#\">GitHub</a></nav></header>",
+      "css": ".ds-nav { display: flex; align-items: center; justify-content: space-between; height: 56px; padding-inline: 24px; border-bottom: 1px solid #1e1e1e; background: var(--ground, #121212); font-family: var(--sans, 'Schibsted Grotesk Variable', ui-sans-serif, system-ui, sans-serif); } .ds-nav-brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 600; color: var(--ink, #f0f0f0); text-decoration: none; } .ds-nav nav { display: flex; gap: 24px; font-size: 14px; } .ds-nav nav a { color: var(--muted, #8e8e8e); text-decoration: none; transition: color 160ms var(--ease, cubic-bezier(0.25, 1, 0.5, 1)); } .ds-nav nav a:hover { color: var(--ink, #f0f0f0); } .ds-nav a:focus-visible { outline: 2px solid var(--primary, #ffffff); outline-offset: 3px; border-radius: 4px; }"
+    },
+    {
+      "name": "Screenshot Tab",
+      "kind": "nav",
+      "refersTo": "tab",
+      "description": "Text tabs above the screenshot frame; the selected tab has an ink label and a 1px ink underline.",
+      "html": "<div class=\"ds-tabs\" role=\"tablist\" aria-label=\"App views\"><button class=\"ds-tab\" role=\"tab\" aria-selected=\"true\">Session</button><button class=\"ds-tab\" role=\"tab\" aria-selected=\"false\">Review</button><button class=\"ds-tab\" role=\"tab\" aria-selected=\"false\">Editor</button><button class=\"ds-tab\" role=\"tab\" aria-selected=\"false\">GitHub</button><button class=\"ds-tab\" role=\"tab\" aria-selected=\"false\">Harnesses</button></div>",
+      "css": ".ds-tabs { display: flex; gap: 24px; overflow-x: auto; scrollbar-width: none; } .ds-tab { padding: 8px 0; border: 0; border-bottom: 1px solid transparent; background: transparent; color: var(--muted, #8e8e8e); font-family: var(--sans, 'Schibsted Grotesk Variable', ui-sans-serif, system-ui, sans-serif); font-size: 14px; white-space: nowrap; cursor: pointer; transition: color 160ms var(--ease, cubic-bezier(0.25, 1, 0.5, 1)), border-color 160ms var(--ease, cubic-bezier(0.25, 1, 0.5, 1)); } .ds-tab:hover { color: var(--ink, #f0f0f0); } .ds-tab[aria-selected=\"true\"] { color: var(--ink, #f0f0f0); border-bottom-color: var(--ink, #f0f0f0); } .ds-tab:focus-visible { outline: 2px solid var(--primary, #ffffff); outline-offset: 3px; border-radius: 4px; }"
+    },
+    {
+      "name": "Screenshot Frame",
+      "kind": "card",
+      "refersTo": "frame",
+      "description": "The only bordered box on the page: a 10px-radius plate that clips the screenshot, with a caption below.",
+      "html": "<figure class=\"ds-frame-wrap\"><div class=\"ds-frame\"><div class=\"ds-frame-img\" role=\"img\" aria-label=\"App screenshot placeholder\"></div></div><figcaption class=\"ds-frame-cap\">A finished Claude Code turn, with context usage read straight from the agent.</figcaption></figure>",
+      "css": ".ds-frame-wrap { margin: 0; width: 480px; } .ds-frame { border: 1px solid var(--frame, #242424); border-radius: 10px; overflow: hidden; background: var(--raised, #181818); } .ds-frame-img { aspect-ratio: 16 / 10; animation: ds-reveal 320ms var(--ease, cubic-bezier(0.25, 1, 0.5, 1)); } @keyframes ds-reveal { from { opacity: 0.4; } } .ds-frame-cap { margin-top: 14px; font-family: var(--sans, 'Schibsted Grotesk Variable', ui-sans-serif, system-ui, sans-serif); font-size: 14px; line-height: 1.6; color: var(--muted, #8e8e8e); }"
+    },
+    {
+      "name": "Agent Row",
+      "kind": "custom",
+      "refersTo": "agent-row",
+      "description": "Ruled agents list: 16px colored mark and name, muted mono requirements, muted description.",
+      "html": "<ul class=\"ds-rows\"><li class=\"ds-agent-row\"><span class=\"ds-agent-name\"><svg viewBox=\"0 0 24 24\" width=\"16\" height=\"16\" fill=\"#d97757\" aria-hidden=\"true\"><path d=\"M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z\"/></svg>Claude Code</span><code>claude, Node, npm</code><span class=\"ds-agent-line\">Runs through the Claude Agent SDK on your claude sign-in.</span></li><li class=\"ds-agent-row\"><span class=\"ds-agent-name\"><svg viewBox=\"0 0 24 24\" width=\"16\" height=\"16\" fill=\"#f0f0f0\" aria-hidden=\"true\"><path d=\"M16 6H8v12h8V6zm4 16H4V2h16v20z\"/></svg>OpenCode</span><code>opencode on PATH</code><span class=\"ds-agent-line\">Runs the opencode binary you already have.</span></li></ul>",
+      "css": ".ds-rows { list-style: none; margin: 0; padding: 0; width: 760px; border-top: 1px solid var(--hair, #222222); } .ds-agent-row { display: grid; align-items: baseline; gap: 4px 24px; padding-block: 18px; border-bottom: 1px solid var(--hair, #222222); font-family: var(--sans, 'Schibsted Grotesk Variable', ui-sans-serif, system-ui, sans-serif); font-size: 16px; line-height: 1.6; color: var(--ink, #f0f0f0); grid-template-columns: 200px 170px 1fr; } .ds-agent-row code { font-family: var(--mono, 'JetBrains Mono Variable', ui-monospace, 'SF Mono', Menlo, monospace); font-size: 0.86em; font-variant-ligatures: none; font-variant-numeric: tabular-nums; color: var(--muted, #8e8e8e); } .ds-agent-name { display: inline-flex; align-items: center; gap: 10px; font-weight: 500; } .ds-agent-name svg { flex: none; } .ds-agent-line { color: var(--muted, #8e8e8e); } @media (max-width: 760px) { .ds-agent-row { grid-template-columns: 1fr auto; } .ds-agent-line { grid-column: 1 / -1; } }"
+    },
+    {
+      "name": "Download Row",
+      "kind": "custom",
+      "refersTo": "dl-row",
+      "description": "Ruled downloads list: platform in ink, muted mono file name, underlined Download link on the right.",
+      "html": "<ul class=\"ds-dl-rows\"><li class=\"ds-dl-row\"><span>Windows</span><code>m4code-win-Setup.exe</code><a href=\"#\">Download</a></li><li class=\"ds-dl-row\"><span>macOS</span><code>m4code-osx-Setup.pkg</code><a href=\"#\">Download</a></li><li class=\"ds-dl-row\"><span>Linux</span><code>m4code.AppImage</code><a href=\"#\">Download</a></li></ul>",
+      "css": ".ds-dl-rows { list-style: none; margin: 0; padding: 0; width: 760px; border-top: 1px solid var(--hair, #222222); } .ds-dl-row { display: grid; align-items: baseline; gap: 4px 24px; padding-block: 18px; border-bottom: 1px solid var(--hair, #222222); font-family: var(--sans, 'Schibsted Grotesk Variable', ui-sans-serif, system-ui, sans-serif); font-size: 16px; line-height: 1.6; color: var(--ink, #f0f0f0); grid-template-columns: 200px 1fr auto; } .ds-dl-row code { font-family: var(--mono, 'JetBrains Mono Variable', ui-monospace, 'SF Mono', Menlo, monospace); font-size: 0.86em; font-variant-ligatures: none; font-variant-numeric: tabular-nums; color: var(--muted, #8e8e8e); } .ds-dl-row a { color: inherit; text-decoration: underline 1px var(--subtle, #5e5e5e); text-underline-offset: 0.25em; transition: text-decoration-color 160ms var(--ease, cubic-bezier(0.25, 1, 0.5, 1)); } .ds-dl-row a:hover { text-decoration-color: var(--ink, #f0f0f0); } .ds-dl-row a:focus-visible { outline: 2px solid var(--primary, #ffffff); outline-offset: 3px; border-radius: 4px; } @media (max-width: 760px) { .ds-dl-row { grid-template-columns: 1fr auto; } .ds-dl-row code { grid-column: 1 / -1; order: 1; } }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Obsidian Spec Sheet",
+    "overview": "The site is one dark column of text, a screenshot and ruled lists, set in the colors of the desktop app's native `DARK` theme from `src/panels/theme.rs`. The page reads top to bottom like a product spec sheet. A headline, a lead and one download button come first. A tabbed screenshot of the real app follows, then a ruled list of agents, a grid of six short feature notes, and a ruled list of downloads.\n\nDensity is low. Content sits in a 1000px column with wide section gaps, and most prose is muted gray. There are no cards, panels, sidebars or interactive demos. The only boxed object on the page is the screenshot frame. Everything else is separated by 1px hairlines or by whitespace.\n\nColor is rare. The page is grayscale. Pure white fills the one download button. The four agent colors appear only on the 16px agent marks in the agents list.",
+    "keyCharacteristics": [
+      "One 1000px column with a fluid gutter, and no multi-column stage.",
+      "A grayscale palette taken from the app's `DARK` theme, with two plate values (#121212 ground, #181818 screenshot frame).",
+      "One white button per page, the hero Download link.",
+      "Agent colors only on the four 16px logo marks.",
+      "Ruled lists with 1px hairlines instead of cards.",
+      "A grotesk for prose and a monospace for CLI names, file names, shortcuts and platform lists.",
+      "One authored motion, a 320ms fade on the screenshot when a tab changes."
+    ],
+    "rules": [
+      {
+        "name": "The One Button Rule",
+        "body": "The page has one filled button, the hero Download link. Every other action is a text link: View on GitHub, each Download in the downloads list, All release files and the nav.",
+        "section": "colors"
+      },
+      {
+        "name": "The Earned Hue Rule",
+        "body": "An agent color appears only as the fill of that agent's 16px mark. Names, rows, borders and backgrounds stay gray.",
+        "section": "colors"
+      },
+      {
+        "name": "The Machine Facts Rule",
+        "body": "A CLI name, file name, ref path, MCP tool name or keyboard shortcut is set in the monospace. Prose about it stays in the grotesk.",
+        "section": "typography"
+      },
+      {
+        "name": "The Muted Prose Rule",
+        "body": "Ink is for headings, names and the current selection. Explanatory text is muted.",
+        "section": "typography"
+      },
+      {
+        "name": "The Hairline Partition Rule",
+        "body": "List rows, the header and the footer are separated by 1px rules. Nothing on the page uses a card or a shadow to separate content.",
+        "section": "elevation"
+      },
+      {
+        "name": "The One Box Rule",
+        "body": "The screenshot frame is the only bordered box on the page. Lists are ruled lines, not containers.",
+        "section": "shapes"
+      }
+    ],
+    "dos": [
+      "**Do** keep content in the single 1000px column with the clamp(20px, 5vw, 40px) gutter.",
+      "**Do** separate list rows with a 1px #222222 rule and 18px vertical padding.",
+      "**Do** keep #ffffff for the hero Download button, the skip link, the focus outline and the caret.",
+      "**Do** color an agent mark with its agent color (#d97757, #61afef, #f0f0f0, #c678dd) and nothing else.",
+      "**Do** set CLI names, file names, refs, MCP tool names and shortcuts in JetBrains Mono.",
+      "**Do** keep explanatory prose in #8e8e8e and cap measures at 54ch, 62ch or 72ch.",
+      "**Do** use 160ms on cubic-bezier(0.25, 1, 0.5, 1) for hover and selection changes, and turn off all animation and transitions under reduced motion."
+    ],
+    "donts": [
+      "**Don't** add a second filled button. Secondary actions are text links.",
+      "**Don't** add cards, panels, sidebars or bordered boxes other than the screenshot frame.",
+      "**Don't** add shadows, gradients, glows, glass or translucency.",
+      "**Don't** use an agent color on a name, row, border, heading or background.",
+      "**Don't** add another column layout beyond the how it works grid.",
+      "**Don't** add authored animation beyond the screenshot fade. State changes are color and border transitions only."
+    ]
+  }
+}

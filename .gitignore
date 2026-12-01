@@ -5,3 +5,8 @@
 
 # The Claude Agent SDK, when installed in the bridge folder by hand.
 bridge/node_modules/
+
+# Impeccable local build and cache state (durable specs stay tracked).
+.impeccable/build/
+.impeccable/hook.cache.json
+.impeccable/config.local.json

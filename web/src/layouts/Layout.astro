@@ -11,12 +11,17 @@ const { title, description } = Astro.props;
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#121212" />
     <link rel="icon" type="image/svg+xml" href="/m4code.svg" />
     <meta name="description" content={description} />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:image" content="/shots/session-done.webp" />
     <title>{title}</title>
   </head>
-  <body class="min-h-dvh">
+  <body>
     <slot />
   </body>
 </html>
