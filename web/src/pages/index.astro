@@ -8,60 +8,34 @@ const asset = (name: string) => `${latest}/download/${name}`;
 
 // Provider marks as the app draws them (src/panels/logos.rs), from Lobe Icons under the MIT licence in
 // assets/LICENSE-LOBE-ICONS. OpenCode's mark comes from @lobehub/icons-static-svg 1.104.0.
-const harnesses = [
+const agents = [
     {
-        id: "claude",
         name: "Claude Code",
         color: "#d97757",
-        cli: "claude CLI",
+        needs: "claude, Node, npm",
+        line: "Runs through the Claude Agent SDK on your claude sign-in: subscription, API key, Bedrock or Vertex.",
         d: "M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z",
     },
     {
-        id: "codex",
         name: "Codex",
         color: "#61afef",
-        cli: "codex login",
+        needs: "codex login, Node",
+        line: "Runs through the Codex ACP adapter from npm on your Codex login.",
         d: "M8.086.457a6.105 6.105 0 013.046-.415c1.333.153 2.521.72 3.564 1.7a.117.117 0 00.107.029c1.408-.346 2.762-.224 4.061.366l.063.03.154.076c1.357.703 2.33 1.77 2.918 3.198.278.679.418 1.388.421 2.126a5.655 5.655 0 01-.18 1.631.167.167 0 00.04.155 5.982 5.982 0 011.578 2.891c.385 1.901-.01 3.615-1.183 5.14l-.182.22a6.063 6.063 0 01-2.934 1.851.162.162 0 00-.108.102c-.255.736-.511 1.364-.987 1.992-1.199 1.582-2.962 2.462-4.948 2.451-1.583-.008-2.986-.587-4.21-1.736a.145.145 0 00-.14-.032c-.518.167-1.04.191-1.604.185a5.924 5.924 0 01-2.595-.622 6.058 6.058 0 01-2.146-1.781c-.203-.269-.404-.522-.551-.821a7.74 7.74 0 01-.495-1.283 6.11 6.11 0 01-.017-3.064.166.166 0 00.008-.074.115.115 0 00-.037-.064 5.958 5.958 0 01-1.38-2.202 5.196 5.196 0 01-.333-1.589 6.915 6.915 0 01.188-2.132c.45-1.484 1.309-2.648 2.577-3.493.282-.188.55-.334.802-.438.286-.12.573-.22.861-.304a.129.129 0 00.087-.087A6.016 6.016 0 015.635 2.31C6.315 1.464 7.132.846 8.086.457zm-.804 7.85a.848.848 0 00-1.473.842l1.694 2.965-1.688 2.848a.849.849 0 001.46.864l1.94-3.272a.849.849 0 00.007-.854l-1.94-3.393zm5.446 6.24a.849.849 0 000 1.695h4.848a.849.849 0 000-1.696h-4.848z",
     },
-    { id: "opencode", name: "OpenCode", color: "#f0f0f0", cli: "opencode", d: "M16 6H8v12h8V6zm4 16H4V2h16v20z" },
     {
-        id: "antigravity",
-        name: "Antigravity",
-        color: "#c678dd",
-        cli: "agy CLI",
-        d: "M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z",
-    },
-];
-const logo = Object.fromEntries(harnesses.map((h) => [h.id, h]));
-
-const agents = [
-    {
-        id: "claude",
-        name: "Claude Code",
-        needs: ["claude", " CLI, Node, npm"],
-        runs: "Through the Claude Agent SDK, which m4code installs into its own data folder on first run.",
-        auth: "Your claude sign-in: subscription, API key, Bedrock or Vertex.",
-    },
-    {
-        id: "codex",
-        name: "Codex",
-        needs: ["codex login", ", Node"],
-        runs: "Through the Codex ACP adapter from npm, downloaded on first run.",
-        auth: "Your Codex login.",
-    },
-    {
-        id: "opencode",
         name: "OpenCode",
-        needs: ["opencode", " on PATH"],
-        runs: "The opencode binary you already have, over ACP.",
-        auth: "The providers you configured in OpenCode.",
+        color: "#f0f0f0",
+        needs: "opencode on PATH",
+        line: "Runs the opencode binary you already have, with the providers you configured.",
+        d: "M16 6H8v12h8V6zm4 16H4V2h16v20z",
     },
     {
-        id: "antigravity",
         name: "Google Antigravity",
-        needs: ["agy", " CLI, signed in"],
-        runs: "The unmodified agy CLI, over ACP.",
-        auth: "Credentials stay with the Antigravity runtime.",
+        color: "#c678dd",
+        needs: "agy, signed in",
+        line: "Runs the unmodified agy CLI over ACP. Credentials stay with Antigravity.",
+        d: "M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z",
     },
 ];
 
@@ -72,43 +46,35 @@ const views = [
         src: "/shots/session-done.webp",
         w: 2560,
         h: 1600,
-        alt: "m4code with a finished Claude Code turn in the chat view, the session list on the left, and the right sidebar showing context at 124k of 200k tokens with auto-compact at 75%",
-        cap: "A finished Claude Code turn in the native chat view. The status panel reads context straight from the agent: 124k of 200k tokens, compacting at 75%.",
-        key: "Cmd/Ctrl + F",
-        keyNote: "search the session",
+        alt: "m4code with a finished Claude Code turn in the chat view, the session list on the left, and the right sidebar showing context at 124k of 200k tokens",
+        cap: "A finished Claude Code turn, with context usage read straight from the agent.",
     },
     {
         id: "review",
-        label: "Review changes",
+        label: "Review",
         src: "/shots/review.webp",
         w: 2560,
         h: 1600,
-        alt: "The Review changes pane showing a diff of src/main.rs with one removed and one added line, and Keep and Revert buttons on the hunk",
-        cap: "Review changes compares the working tree with the session's latest snapshot. Keep or revert each hunk, or comment on a line.",
-        key: "refs/m4code/",
-        keyNote: "snapshot refs",
+        alt: "The Review changes pane showing a diff of src/main.rs with Keep and Revert buttons on the hunk",
+        cap: "Review changes against the session's latest snapshot. Keep, revert or comment per hunk.",
     },
     {
         id: "editor",
-        label: "Built-in editor",
+        label: "Editor",
         src: "/shots/editor.webp",
         w: 2560,
         h: 1600,
         alt: "m4code's built-in editor with a file tree, tabs and a source file open with syntax highlighting",
-        cap: "File tree, tabs, breadcrumbs, syntax highlighting and Git gutter marks, with diagnostics from the language server on your PATH.",
-        key: "Ctrl + Shift + E",
-        keyNote: "open the editor",
+        cap: "File tree, tabs, Git gutter marks and diagnostics from the language servers on your PATH.",
     },
     {
         id: "github",
-        label: "GitHub pane",
+        label: "GitHub",
         src: "/shots/github-wide.webp",
         w: 3840,
         h: 2160,
         alt: "m4code with the GitHub pane open beside a session, listing the project's issues and pull requests",
-        cap: "The project's issues and pull requests beside the session. Ask Agent hands one to the chat you are in.",
-        key: "Ask Agent",
-        keyNote: "send to the session",
+        cap: "Issues and pull requests beside the session. Ask Agent hands one to the chat.",
     },
     {
         id: "harnesses",
@@ -116,442 +82,167 @@ const views = [
         src: "/shots/harnesses.webp",
         w: 2560,
         h: 1600,
-        alt: "Settings open on Harnesses, listing Claude Code, Codex, OpenCode and Antigravity, each enabled with a Configure button",
-        cap: "Settings, Harnesses: turn each agent on or off, pick the models it shows in the picker, and allow or block subagents in other agents.",
-        key: "Alt + P",
-        keyNote: "model picker",
-    },
-    {
-        id: "permissions",
-        label: "Permissions",
-        src: "/shots/picker.webp",
-        w: 2560,
-        h: 1600,
-        alt: "The permission mode menu over the composer with Read-only, Auto and Full Access",
-        cap: "Read-only plans without editing. Auto lets the adapter decide when to ask. Full Access approves commands and edits without asking.",
-        key: "Shift + Tab",
-        keyNote: "cycle while idle",
+        alt: "Settings open on Harnesses, listing Claude Code, Codex, OpenCode and Antigravity, each enabled",
+        cap: "Turn each agent on or off and choose the models it shows in the picker.",
     },
 ];
 
-const shortcuts = [
-    ["Alt + P", "Unified model picker", "Search models across all four harnesses and change effort mid-session."],
-    ["Ctrl + Shift + E", "Built-in LSP editor", "File tree, Git gutter marks, hover, diagnostics, and line comments."],
-    ["Ctrl + J", "Real PTY shell", "Follows the active worktree. Agents never run inside your shell."],
-    ["Ctrl + T", "Plans & subagents", "Inspect background shells, live plans, and cross-agent workers."],
+const downloads = [
+    ["Windows", "m4code-win-Setup.exe"],
+    ["macOS", "m4code-osx-Setup.pkg"],
+    ["Linux", "m4code.AppImage"],
 ];
-
-const arrow = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg>`;
-const download = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.5v8M4.5 7 8 10.5 11.5 7M3 13.5h10"/></svg>`;
 ---
 
 <Layout
-    title={`m4code: one native window for Claude Code, Codex, OpenCode and Antigravity`}
+    title="m4code: one native window for Claude Code, Codex, OpenCode and Antigravity"
     description="m4code is a native Rust and GPUI desktop app that runs Claude Code, Codex, OpenCode and Google Antigravity in one window over ACP, with mid-chat handoff, cross-agent subagents, Git worktrees, change review, a built-in LSP editor and a real shell."
 >
     <a class="skip" href="#main">Skip to content</a>
-    <header class="top">
-        <a href="#top" class="brand">
-            <img src="/m4code.svg" alt="" width="22" height="22" />m4code
-            <span class="brand-tag">Native Rust + GPUI Workspace</span>
-        </a>
-        <nav class="nav" aria-label="Primary">
+
+    <header class="wrap top">
+        <a href="#main" class="brand"><img src="/m4code.svg" alt="" width="20" height="20" />m4code</a>
+        <nav aria-label="Primary">
             <a href="#agents">Agents</a>
-            <a href="#handoff">Handoff</a>
-            <a href="#subagents">Subagents</a>
-            <a href="#workspace">Workspace</a>
+            <a href="#download">Download</a>
             <a href={repo}>GitHub</a>
-            <a class="btn btn-outline" href="#download">Download v{version}<Fragment set:html={arrow} /></a>
         </nav>
     </header>
 
-    <main id="main">
-        <section class="stage" id="top" aria-labelledby="title">
-            <div class="intro">
-                <h1 id="title"><span>One window.</span> <span>Every agent.</span></h1>
-                <p class="lead">
-                    Run Claude Code, Codex, OpenCode, and Google Antigravity natively in Rust and GPUI. Switch models mid-thread
-                    without losing history, spawn cross-agent subagents, and review diffs beside a built-in LSP editor.
-                </p>
-                <div class="intro-foot">
-                    <p class="status" aria-label="Protocol status"><span class="dot" data-accent></span>ACP<span class="status-sep">·</span>4 harnesses<span class="status-sep">·</span>local CLIs</p>
-                    <div class="ctas">
-                        <a class="btn btn-primary" href={latest}>Download v{version}</a>
-                        <a class="btn" href={repo}>GitHub</a>
-                    </div>
-                </div>
+    <main id="main" class="wrap">
+        <section class="hero" aria-labelledby="title">
+            <h1 id="title">One window. Every coding agent.</h1>
+            <p class="lead">
+                Claude Code, Codex, OpenCode and Google Antigravity in one native Rust and GPUI app over ACP. Hand a chat to another
+                agent mid-conversation and delegate subagents across them, on the CLI logins you already have.
+            </p>
+            <div class="actions">
+                <a class="btn" href="#download">Download v{version}</a>
+                <a href={repo}>View on GitHub</a>
+                <span class="platforms">Windows · macOS · Linux</span>
             </div>
 
-            <figure class="bay" aria-label="Live handoff specimen. It follows the session controls.">
-                <div class="thread">
-                    <article class="msg" id="m1" style="--h:#d97757">
-                        <div class="msg-head">
-                            <span class="msg-who"><span class="dot"></span><span data-m1-who>Claude Code · Opus (Med)</span></span>
-                            <span class="msg-meta" data-m1-meta>124k / 200k</span>
-                        </div>
-                        <p class="msg-body" data-m1-body>Mapped the worktree switch race in <code>src/app/worktree.rs</code>. Ready to hand off verification to Codex.</p>
-                        <div class="meter" role="meter" aria-label="Context used" aria-valuemin="0" aria-valuemax="200" aria-valuenow="124" aria-valuetext="124k of 200k tokens">
-                            <span class="meter-fill"></span><span class="meter-tick" title="Auto-compact threshold"></span>
-                        </div>
-                    </article>
-                    <div class="bar bar-handoff" id="hand" aria-live="polite">
-                        <span class="bar-l"><b>Handoff</b><span data-hand-path>Claude Code → Codex</span></span>
-                        <span class="bar-r" data-hand-state>resumed · 0 context lost</span>
-                    </div>
-                    <article class="msg" id="m2" style="--h:#61afef">
-                        <div class="msg-head">
-                            <span class="msg-who"><span class="dot"></span><span data-m2-who>Codex · High</span></span>
-                            <span class="msg-meta" data-m2-meta>spawn_subagent → Antigravity</span>
-                        </div>
-                        <p class="msg-body" data-m2-body>Running isolated read-only Antigravity review while patching the session lock release.</p>
-                    </article>
-                    <div class="bar bar-review" id="rev">
-                        <span class="bar-l" data-rev-l><b>Review changes</b><span class="add">+24</span> <span class="del">−6</span> in 2 files</span>
-                        <span class="bar-r" data-rev-r>Keep · Revert · Comment</span>
-                    </div>
-                </div>
-            </figure>
-
-            <form class="rail" id="controls" aria-labelledby="rail-title" onsubmit="return false">
-                <h2 class="rail-title" id="rail-title">Live session controls</h2>
-                <fieldset class="field">
-                    <legend class="field-head"><span>Active harness</span><span class="readout">4 enabled</span></legend>
-                    <div class="tiles">
-                        {harnesses.map((h, i) => (
-                            <label class="tile" style={`--h:${h.color}`}>
-                                <input type="radio" name="harness" value={h.id} checked={i === 0} />
-                                <span class="tile-name">{h.name}</span>
-                                <span class="tile-cli">{h.cli}</span>
-                            </label>
-                        ))}
-                    </div>
-                </fieldset>
-                <div class="field slider">
-                    <label class="field-head" for="threshold" style="margin-bottom:0"><span>Auto-compact threshold</span><output for="threshold" id="threshold-out">75%</output></label>
-                    <input class="range" id="threshold" type="range" min="50" max="95" step="1" value="75" aria-valuetext="75 percent of the context window" />
-                </div>
-                <fieldset class="field">
-                    <legend class="field-head"><span>Permission boundary</span><span class="readout" data-perm-out>Auto</span></legend>
-                    <div class="seg">
-                        <label><input type="radio" name="perm" value="read" />Read-only</label>
-                        <label><input type="radio" name="perm" value="auto" checked />Auto</label>
-                        <label><input type="radio" name="perm" value="full" />Full Access</label>
-                    </div>
-                </fieldset>
-                <p class="rail-note" data-note>Hands off to Codex on the next message. Context compacts at 150k tokens.</p>
-            </form>
-        </section>
-
-        <ul class="keys" aria-label="Keyboard shortcuts">
-            {shortcuts.map(([k, t, d]) => (
-                <li>
-                    <kbd class="kbd">{k}</kbd>
-                    <h3>{t}</h3>
-                    <p>{d}</p>
-                </li>
-            ))}
-        </ul>
-
-        <section class="band" id="tour" aria-labelledby="tour-title">
-            <div class="band-head">
-                <div class="sticky-head">
-                    <h2 id="tour-title">The app itself, at v{version}.</h2>
-                    <p>Each view is a capture of m4code's own window, rendered offscreen by GPUI with demo data. Nothing here is a mockup.</p>
-                </div>
-            </div>
-            <div class="band-body">
-                <div class="plate-bar" role="tablist" aria-label="Workspace views">
+            <div class="shot">
+                <div class="tabs" role="tablist" aria-label="App views">
                     {views.map((v, i) => (
                         <button type="button" role="tab" id={`tab-${v.id}`} aria-controls={`view-${v.id}`} aria-selected={i === 0 ? "true" : "false"} tabindex={i === 0 ? 0 : -1}>{v.label}</button>
                     ))}
                 </div>
-                <div class="plate">
+                <div class="frame">
                     {views.map((v, i) => (
-                        <div role="tabpanel" id={`view-${v.id}`} aria-labelledby={`tab-${v.id}`} hidden={i !== 0} data-cap={v.cap} data-key={v.key} data-key-note={v.keyNote}>
+                        <div role="tabpanel" id={`view-${v.id}`} aria-labelledby={`tab-${v.id}`} hidden={i !== 0} data-cap={v.cap}>
                             <img src={v.src} width={v.w} height={v.h} alt={v.alt} loading={i === 0 ? "eager" : "lazy"} decoding={i === 0 ? "sync" : "async"} />
                         </div>
                     ))}
                 </div>
-                <div class="plate-cap">
-                    <p data-plate-cap><b>{views[0].label}.</b> {views[0].cap}</p>
-                    <span class="status"><span class="kbd" data-plate-key>{views[0].key}</span><span data-plate-note>{views[0].keyNote}</span></span>
-                </div>
+                <p class="caption" data-cap aria-live="polite">{views[0].cap}</p>
             </div>
         </section>
 
-        <section class="band" id="agents" aria-labelledby="agents-title">
-            <div class="band-head">
-                <div class="sticky-head">
-                    <h2 id="agents-title">Four agents. Your own logins.</h2>
-                    <p>m4code starts each agent's own CLI and talks to it over the Agent Client Protocol. It never asks for an API key or an account of its own.</p>
-                </div>
-            </div>
-            <div class="band-body">
-                <table class="ledger">
-                    <thead>
-                        <tr><th scope="col">Agent</th><th scope="col">Needs</th><th scope="col">How it runs</th><th scope="col">Sign-in</th></tr>
-                    </thead>
-                    <tbody>
-                        {agents.map((a) => (
-                            <tr>
-                                <th scope="row">
-                                    <span class="agent"><span class="logo" style={`--h:${logo[a.id].color}`} aria-hidden="true"><svg viewBox="0 0 24 24"><path d={logo[a.id].d} /></svg></span>{a.name}</span>
-                                </th>
-                                <td data-label="Needs"><code>{a.needs[0]}</code>{a.needs[1]}</td>
-                                <td data-label="How it runs">{a.runs}</td>
-                                <td data-label="Sign-in">{a.auth}</td>
-                            </tr>
-                        ))}
-                    </tbody>
-                </table>
-                <aside class="terms" aria-labelledby="terms-title">
-                    <h3 id="terms-title">Antigravity terms note</h3>
+        <section id="agents" aria-labelledby="agents-title">
+            <h2 id="agents-title">Four agents, your own logins.</h2>
+            <p class="intro">m4code starts each agent's own CLI and talks to it over the Agent Client Protocol. It never asks for an API key or an account of its own.</p>
+            <ul class="rows">
+                {agents.map((a) => (
+                    <li class="agent">
+                        <span class="agent-name">
+                            <svg viewBox="0 0 24 24" width="16" height="16" fill={a.color} aria-hidden="true"><path d={a.d} /></svg>
+                            {a.name}
+                        </span>
+                        <code>{a.needs}</code>
+                        <span class="agent-line">{a.line}</span>
+                    </li>
+                ))}
+            </ul>
+            <p class="note">
+                Google's <a href="https://antigravity.google/terms">Antigravity terms (section 6)</a> and <a href="https://antigravity.google/docs/faq">FAQ</a> permit
+                third-party ACP interfaces, headless CLI tasks, cross-agent subagents and supported extensions around the unmodified runtime. m4code uses
+                them for sessions, handoffs, compaction and usage refresh. Using Antigravity as a raw model proxy or sharing individual entitlements is
+                still prohibited.
+            </p>
+        </section>
+
+        <section aria-labelledby="how-title">
+            <h2 id="how-title">How it works.</h2>
+            <div class="grid">
+                <div>
+                    <h3>In-place handoff</h3>
                     <p>
-                        Google's <a href="https://antigravity.google/terms">Antigravity terms (section 6)</a> and <a href="https://antigravity.google/docs/faq">FAQ</a>{" "}
-                        permit third-party ACP interfaces, headless CLI tasks, cross-agent subagents and supported extensions around the unmodified runtime.
-                        m4code uses these interfaces for sessions, handoffs, rewind, fork, compaction, text generation and usage refresh. Antigravity credentials
-                        stay with its runtime. Using it as a raw model proxy or sharing individual entitlements is still prohibited.
+                        Switch to a model on another agent with <kbd>Alt + P</kbd> or <code>set_model</code>. Returning resumes its saved session with only
+                        the messages since. Queue or steer mid-turn with <kbd>Cmd/Ctrl + Enter</kbd>.
                     </p>
-                </aside>
-            </div>
-        </section>
-
-        <section class="band" aria-label="Handoff and subagents">
-            <div class="band-head">
-                <div class="sticky-head">
-                    <h2>Switch agents mid-chat. Delegate across them.</h2>
-                    <p>The conversation stays in one thread while the agent behind it changes, and any agent can start work in another.</p>
-                </div>
-            </div>
-            <div class="band-body flush split">
-                <section id="handoff" aria-labelledby="handoff-title">
-                    <h3 id="handoff-title">Handoff in place</h3>
-                    <p class="sub">Pick a model from another agent and the conversation moves on your next message. No new session, no pasted summary.</p>
-                    <ul class="rules">
-                        <li><span>From the picker</span><span>Choose any enabled model with <kbd class="kbd">Alt + P</kbd>, across all four agents.</span></li>
-                        <li><span>From the agent</span><span>The active agent can switch itself with <code>set_model</code>.</span></li>
-                        <li><span>Coming back</span><span>Returning to an earlier agent resumes its saved session and sends only the messages since it left.</span></li>
-                        <li><span>Mid-turn</span><span>Messages sent while an agent works wait in a queue or steer the turn. <kbd class="kbd">Cmd/Ctrl + Enter</kbd> swaps the two for one message.</span></li>
-                        <li><span>Compaction</span><span>Set the context threshold globally in Settings and toggle compaction on or off per session. m4code runs the agent's own compact command at the next idle point.</span></li>
-                    </ul>
-                </section>
-                <section id="subagents" aria-labelledby="subagents-title">
-                    <h3 id="subagents-title">Subagents in any agent</h3>
-                    <p class="sub">Every session gets the same MCP tools. Subagents run in the parent's folder, show in the right sidebar and report back to the parent chat.</p>
-                    <ul class="rules">
-                        <li><code>spawn_subagent</code><span>Start a task in another enabled agent.</span></li>
-                        <li><code>list_subagents</code><span>See the children and their state.</span></li>
-                        <li><code>send_subagent_message</code><span>Follow up with a running child.</span></li>
-                        <li><code>wait_subagent</code><span>Wait for a child's report.</span></li>
-                        <li><code>stop_subagent</code><span>Cancel it. Stopping a parent stops its children.</span></li>
-                    </ul>
-                    <ul class="rules plain">
-                        <li>A read-only parent cannot grant edits. Settings has a switch per agent for cross-agent subagents and one for edits.</li>
-                        <li>Read-only Antigravity subagents run in an isolated folder with a hook that allows only reading and searching.</li>
-                        <li>Claude Code can also start Codex, OpenCode and Antigravity as native subagents through the m4code plugin, each with its own task view.</li>
-                    </ul>
-                </section>
-            </div>
-        </section>
-
-        <section class="band" id="workspace" aria-labelledby="workspace-title">
-            <div class="band-head">
-                <div class="sticky-head">
-                    <h2 id="workspace-title">The workspace around the chat.</h2>
-                    <p>Git, an editor, a shell and skills sit in the same window as the agents, and follow the session you are in.</p>
-                </div>
-            </div>
-            <div class="band-body flush cells">
-                <div>
-                    <h3>Branches and worktrees</h3>
-                    <p>Create a branch or a worktree from <code>main</code> or the current checkout in one click, and move sessions between worktrees. The editor and shell follow.</p>
-                    <div class="readouts"><span class="chip">branch chip</span><span class="chip">worktrees</span></div>
                 </div>
                 <div>
-                    <h3>Snapshot review</h3>
-                    <p>Each session keeps its 20 newest working-tree snapshots as commits under <code>refs/m4code/</code>. Your index, branches and stash stay untouched.</p>
-                    <div class="readouts"><span class="chip">refs/m4code/</span><span class="chip">Keep · Revert</span></div>
+                    <h3>Cross-agent subagents</h3>
+                    <p>
+                        Any agent can delegate work through shared MCP tools: <code>spawn_subagent</code>, <code>wait_subagent</code> and <code>stop_subagent</code>. Read-only parents cannot grant edits, and read-only Antigravity runs in an isolated folder.
+                    </p>
+                </div>
+                <div>
+                    <h3>Worktrees and snapshot review</h3>
+                    <p>
+                        Create branches or worktrees with the editor and shell in sync. Review changes diffs against the 20 newest snapshots under <code>refs/m4code/</code> without touching your index or stash.
+                    </p>
                 </div>
                 <div>
                     <h3>Built-in LSP editor</h3>
-                    <p>Diagnostics, hover, completions and go-to-definition from the language servers already on your <code>PATH</code>. m4code installs none.</p>
-                    <div class="readouts"><span class="chip">rust-analyzer</span><span class="chip">tsc --lsp</span><span class="chip">gleam lsp</span></div>
+                    <p>
+                        <kbd>Ctrl + Shift + E</kbd> opens a file tree, tabs, Git gutter marks, syntax highlighting and diagnostics from the language servers
+                        already on your <code>PATH</code>.
+                    </p>
                 </div>
                 <div>
                     <h3>Real PTY shell</h3>
-                    <p>A shell in the session's folder. Agents never run in it, and m4code never types into it.</p>
-                    <div class="readouts"><kbd class="kbd">Ctrl + J</kbd><kbd class="kbd">Ctrl + `</kbd></div>
+                    <p><kbd>Ctrl + J</kbd> opens a real shell in the session's folder. Agents never run in it, and m4code never types into it.</p>
                 </div>
                 <div>
-                    <h3>Skills</h3>
-                    <p>Browse <code>skills.sh</code> or install a GitHub repository, then link enabled skills into every active agent, globally or per project.</p>
-                    <div class="readouts"><span class="chip">skills.sh</span><span class="chip">symlinks</span></div>
-                </div>
-                <div>
-                    <h3>Sidebars and GitHub</h3>
-                    <p>Running and recent sessions with 5-hour and 7-day usage on the left. Status, turn outline, subagents and GitHub issues and pull requests on the right.</p>
-                    <div class="readouts"><span class="chip">Ask Agent</span><kbd class="kbd">Cmd/Ctrl + Z</kbd></div>
+                    <h3>Skills and local privacy</h3>
+                    <p>
+                        Install and link skills from <code>skills.sh</code> or GitHub. m4code never calls the Anthropic API directly, never deletes
+                        transcripts and never logs terminal output.
+                    </p>
                 </div>
             </div>
         </section>
 
-        <section class="band" aria-labelledby="touch-title">
-            <div class="band-head">
-                <div class="sticky-head">
-                    <h2 id="touch-title">What it touches.</h2>
-                    <p>Everything runs on your machine with the CLIs you already signed in to. These are the only places m4code reaches.</p>
-                </div>
-            </div>
-            <div class="band-body">
-                <dl class="facts">
-                    <div><dt>Anthropic API</dt><dd>Never called by m4code.</dd></div>
-                    <div><dt>Transcripts</dt><dd>Never deleted.</dd></div>
-                    <div><dt>Terminal</dt><dd>Contents never logged.</dd></div>
-                    <div><dt>Claude Code settings</dt><dd>Changed only when you flip a switch in m4code.</dd></div>
-                    <div><dt>Git</dt><dd>Snapshot commits under <code>refs/m4code/</code>. <code>git log --all</code> shows them.</dd></div>
-                    <div><dt>Network</dt><dd>GitHub for update checks, the GitHub pane and skill installs. <code>skills.sh</code> for browsing skills. npm for the Claude Agent SDK and the Codex ACP adapter. OpenAI for Codex, your configured OpenCode providers, and Google for Antigravity.</dd></div>
-                </dl>
-            </div>
-        </section>
-
-        <section class="band" id="download" aria-labelledby="download-title">
-            <div class="band-head">
-                <div class="sticky-head">
-                    <h2 id="download-title">Download v{version}.</h2>
-                    <p>A personal project with rough edges. Windows gets the most use. macOS and Linux are lightly tested.</p>
-                </div>
-            </div>
-            <div class="band-body">
-                <ul class="dl-list">
-                    <li>
-                        <span class="dl-os">Windows</span>
-                        <span class="dl-what">Installer with automatic updates.<code>m4code-win-Setup.exe</code></span>
-                        <a class="btn btn-primary" href={asset("m4code-win-Setup.exe")}><Fragment set:html={download} />Download</a>
+        <section id="download" aria-labelledby="download-title">
+            <h2 id="download-title">Download v{version}.</h2>
+            <p class="intro">Personal project with rough edges. macOS and Linux are lightly tested, and the macOS app is ad-hoc signed and not notarized.</p>
+            <ul class="rows">
+                {downloads.map(([os, file]) => (
+                    <li class="dl">
+                        <span>{os}</span>
+                        <code>{file}</code>
+                        <a href={asset(file)}>Download</a>
                     </li>
-                    <li>
-                        <span class="dl-os">macOS</span>
-                        <span class="dl-what">Universal app for Apple Silicon and Intel. Ad-hoc signed and not notarized.<code>m4code-osx-Setup.pkg</code></span>
-                        <a class="btn btn-primary" href={asset("m4code-osx-Setup.pkg")}><Fragment set:html={download} />Download</a>
-                    </li>
-                    <li>
-                        <span class="dl-os">Linux</span>
-                        <span class="dl-what">AppImage built on Ubuntu 24.04, with in-place updates.<code>m4code.AppImage</code></span>
-                        <a class="btn btn-primary" href={asset("m4code.AppImage")}><Fragment set:html={download} />Download</a>
-                    </li>
-                </ul>
-                <div class="dl-more">
-                    <a class="btn" href={latest}>All files for v{version}</a>
-                    <a class="btn" href={repo}>Source on GitHub<Fragment set:html={arrow} /></a>
-                </div>
-                <p class="honest">Then sign in through the CLI of each agent you plan to use. Issues and pull requests are welcome on GitHub.</p>
-            </div>
+                ))}
+            </ul>
+            <p class="more"><a href={latest}>All release files</a><a href={repo}>Source on GitHub</a></p>
+            <p class="note">
+                m4code reaches GitHub for updates, the GitHub pane and skill installs, <code>skills.sh</code> for browsing skills, and npm for the Claude
+                Agent SDK and the Codex ACP adapter. The agents reach OpenAI for Codex, your configured OpenCode providers, and Google for Antigravity.
+            </p>
         </section>
     </main>
 
-    <footer class="foot">
-        <div>
-            <a class="brand" href="https://m4.rocks"><img src="/m4code.svg" alt="" width="22" height="22" />m4code by @m4rocks</a>
-            <span class="foot-links"><a href={repo}>Source</a><a href={`${repo}/releases`}>Releases</a><a href={`${repo}/issues`}>Issues</a></span>
-        </div>
-        <div>
-            <p>m4code is an independent project. It is not affiliated with, endorsed by, or sponsored by Anthropic. Claude and Claude Code are trademarks of Anthropic.</p>
-            <p>Codex, OpenCode and Google Antigravity are trademarks of their owners. Provider logos come from <a href="https://github.com/lobehub/lobe-icons">Lobe Icons</a> under the MIT license.</p>
-        </div>
+    <footer class="wrap foot">
+        <p class="foot-links">
+            <a href="https://m4.rocks">m4code by @m4rocks</a>
+            <a href={repo}>Source</a>
+            <a href={`${repo}/releases`}>Releases</a>
+            <a href={`${repo}/issues`}>Issues</a>
+        </p>
+        <p>
+            m4code is an independent project. It is not affiliated with, endorsed by, or sponsored by Anthropic. Claude and Claude Code are trademarks of
+            Anthropic. Provider logos come from <a href="https://github.com/lobehub/lobe-icons">Lobe Icons</a> under the MIT license.
+        </p>
     </footer>
 </Layout>
 
 <script>
-    type Id = "claude" | "codex" | "opencode" | "antigravity";
-    const H: Record<Id, { name: string; color: string; effort: string; to: Id; sub: Id }> = {
-        claude: { name: "Claude Code", color: "#d97757", effort: "Opus (Med)", to: "codex", sub: "antigravity" },
-        codex: { name: "Codex", color: "#61afef", effort: "High", to: "claude", sub: "opencode" },
-        opencode: { name: "OpenCode", color: "#f0f0f0", effort: "Medium", to: "claude", sub: "codex" },
-        antigravity: { name: "Antigravity", color: "#c678dd", effort: "High", to: "codex", sub: "claude" },
-    };
-    const USED = 62; // 124k of 200k
-
-    const form = document.getElementById("controls") as HTMLFormElement;
-    const range = document.getElementById("threshold") as HTMLInputElement;
-    const out = document.getElementById("threshold-out") as HTMLOutputElement;
-    const q = <T extends Element = HTMLElement>(s: string) => document.querySelector(s) as T;
-    const m1 = q("#m1");
-    const m2 = q("#m2");
-    const hand = q("#hand");
-    const rev = q("#rev");
-
-    const swap = (...els: HTMLElement[]) => {
-        for (const el of els) {
-            el.classList.remove("swap");
-            void el.offsetWidth;
-            el.classList.add("swap");
-        }
-    };
-
-    let last = { harness: "claude", perm: "auto" };
-
-    function render() {
-        const data = new FormData(form);
-        const id = data.get("harness") as Id;
-        const perm = data.get("perm") as string;
-        const t = Number(range.value);
-        const from = H[id];
-        const to = H[from.to];
-        const sub = H[from.sub];
-        const compacting = USED >= t;
-
-        document.documentElement.style.setProperty("--accent", from.color);
-        range.style.setProperty("--p", `${((t - 50) / 45) * 100}%`);
-        out.value = `${t}%`;
-        range.setAttribute("aria-valuetext", `${t} percent of the context window`);
-        q("[data-perm-out]").textContent = perm === "read" ? "Read-only" : perm === "full" ? "Full Access" : "Auto";
-
-        m1.style.setProperty("--h", from.color);
-        m1.style.setProperty("--t", `${t}%`);
-        m1.toggleAttribute("data-compacting", compacting);
-        q("[data-m1-who]").textContent = `${from.name} · ${from.effort}`;
-        q("[data-m1-meta]").textContent = compacting ? "124k / 200k · compacting" : "124k / 200k";
-        q("[data-m1-body]").innerHTML = `Mapped the worktree switch race in <code>src/app/worktree.rs</code>. Ready to hand off verification to ${to.name}.`;
-
-        q("[data-hand-path]").textContent = `${from.name} → ${to.name}`;
-        q("[data-hand-state]").textContent = compacting ? "compacted at idle · session kept" : "resumed · 0 context lost";
-
-        m2.style.setProperty("--h", to.color);
-        q("[data-m2-who]").textContent = `${to.name} · ${to.effort}`;
-        q("[data-m2-meta]").textContent = `spawn_subagent → ${sub.name}`;
-        const isolated = from.sub === "antigravity" ? "isolated " : "";
-        q("[data-m2-body]").textContent =
-            perm === "read"
-                ? `Reading the session lock release with a read-only ${sub.name} subagent. A read-only parent cannot grant edits.`
-                : perm === "full"
-                  ? `Patching the session lock release without approval prompts while ${sub.name} reviews the change.`
-                  : `Running ${isolated}read-only ${sub.name} review while patching the session lock release.`;
-
-        if (perm === "read") {
-            q("[data-rev-l]").innerHTML = "<b>Review changes</b>no edits in this session";
-            q("[data-rev-r]").textContent = "Read-only";
-        } else {
-            q("[data-rev-l]").innerHTML = '<b>Review changes</b><span class="add">+24</span> <span class="del">−6</span> in 2 files';
-            q("[data-rev-r]").textContent = perm === "full" ? "Applied without asking · Revert" : "Keep · Revert · Comment";
-        }
-
-        q("[data-note]").textContent =
-            `Hands off to ${to.name} on the next message. ` +
-            (compacting ? `Context is past ${t}%, so it compacts at the next idle point.` : `Context compacts at ${t * 2}k tokens.`);
-
-        if (id !== last.harness) swap(m1, hand, m2);
-        else if (perm !== last.perm) swap(m2, rev);
-        last = { harness: id, perm };
-    }
-
-    form.addEventListener("input", render);
-    form.addEventListener("change", render);
-    render();
-
-    // workspace plate: tabs with arrow-key navigation
     const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
-    const cap = q("[data-plate-cap]");
-    const key = q("[data-plate-key]");
-    const note = q("[data-plate-note]");
+    const cap = document.querySelector<HTMLElement>("[data-cap]:not([role])")!;
+
     function select(tab: HTMLButtonElement, focus = false) {
         for (const t of tabs) {
             const on = t === tab;
@@ -559,36 +250,20 @@ const download = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" str
             t.tabIndex = on ? 0 : -1;
             const panel = document.getElementById(t.getAttribute("aria-controls")!)!;
             panel.hidden = !on;
-            if (on) {
-                const img = panel.querySelector("img")!;
-                if (!img.complete) {
-                    img.classList.add("loading");
-                    img.addEventListener("load", () => img.classList.remove("loading"), { once: true });
-                }
-                cap.innerHTML = "";
-                const b = document.createElement("b");
-                b.textContent = `${t.textContent}.`;
-                cap.append(b, " ", panel.dataset.cap ?? "");
-                key.textContent = panel.dataset.key ?? "";
-                note.textContent = panel.dataset.keyNote ?? "";
-            }
+            if (on) cap.textContent = panel.dataset.cap ?? "";
         }
         if (focus) tab.focus();
     }
+
     tabs.forEach((t, i) => {
         t.addEventListener("click", () => select(t));
         t.addEventListener("keydown", (e) => {
-            const n = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
-            if (n) {
-                e.preventDefault();
-                select(tabs[(i + n + tabs.length) % tabs.length], true);
-            } else if (e.key === "Home") {
-                e.preventDefault();
-                select(tabs[0], true);
-            } else if (e.key === "End") {
-                e.preventDefault();
-                select(tabs[tabs.length - 1], true);
-            }
+            const last = tabs.length - 1;
+            const next =
+                e.key === "ArrowRight" ? (i + 1) % tabs.length : e.key === "ArrowLeft" ? (i + last) % tabs.length : e.key === "Home" ? 0 : e.key === "End" ? last : -1;
+            if (next < 0) return;
+            e.preventDefault();
+            select(tabs[next], true);
         });
     });
 </script>
