@@ -216,7 +216,7 @@ fn capture() -> Result<()> {
         cx.update_window(window, |_, window, app| workspace.update(app, |ws, cx| {
             ws.act(crate::app::Act::OpenSettings, window, cx);
             ws.settings_page = crate::app::SettingsPage::Harnesses;
-            // Antigravity’s inline detail page and its terms warning.
+            // Antigravity’s inline detail page and capability checklist.
             if scenario == "harness-dialog" {
                 ws.open_harness_dialog(crate::harness::Harness::Antigravity, window, cx);
             }

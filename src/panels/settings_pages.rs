@@ -461,7 +461,7 @@ pub fn executable_field(input: &gpui::Entity<InputState>, ws: &Workspace) -> Div
 #[cfg(test)]
 mod tests {
     #[test]
-    fn feature_checklist_uses_adapter_capabilities_and_keeps_user_only_handoffs_distinct() {
+    fn feature_checklist_uses_adapter_capabilities() {
         for harness in Harness::registered() {
             let rows = adapter_feature_rows(harness);
             let caps = harness.adapter().capabilities;
@@ -472,7 +472,7 @@ mod tests {
         {
             let rows = adapter_feature_rows(Harness::Antigravity);
             assert!(rows.iter().find(|r| r.0 == "Hand off to another harness").unwrap().1);
-            assert!(!rows.iter().find(|r| r.0 == "Automatic outgoing handoff").unwrap().1);
+            assert!(rows.iter().find(|r| r.0 == "Automatic outgoing handoff").unwrap().1);
         }
     }
 

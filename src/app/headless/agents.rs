@@ -154,17 +154,17 @@ r#"        send({"jsonrpc": "2.0", "id": i, "result": {"modes": session_modes()}
             Entry::Notice { text, error: true, .. } if text.contains("handshake failed"))).count(), 1);
         assert!(view.thread.active_notice(crate::harness::thread::NoticeKind::Handoff).is_none());
     });
-    // Antigravity takes no conversation from another model (Google's terms), so the session stays on Claude Code.
+    // Antigravity receives a handoff with the earlier conversation through its normal ACP session.
     step(&mut cx, &|ws, window, cx| {
         ws.acp_server = Some(server_for("antigravity"));
         ws.dynamic_handoff(&id, Harness::Antigravity, None, "continue on C".into(), false, None, window, cx);
     });
-    wait(&mut cx, &id, Harness::Claude);
-    ws.read_with(&cx, |ws, app| {
-        assert_eq!(ws.store.session(&id).unwrap().agent.as_ref().unwrap().harness, Harness::Claude);
-        let view = ws.live_view(&id).unwrap().thread().unwrap().read(app);
-        assert!(view.thread.entries.iter().any(|entry| matches!(entry,
-            Entry::Notice { text, error: true, .. } if text.contains("Antigravity terms"))), "the refusal says why");
+    wait(&mut cx, &id, Harness::Antigravity);
+    ws.read_with(&cx, |ws, _| {
+        assert_eq!(ws.store.session(&id).unwrap().agent.as_ref().unwrap().harness, Harness::Antigravity);
+        let prompts = std::fs::read_to_string(work.path().join("fake_agent.py.prompts")).unwrap();
+        let last = prompts.split("\n---\n").filter(|text| !text.is_empty()).last().unwrap();
+        assert!(last.contains("initial task") && last.contains("continue on C"));
     });
     // A session that starts on Antigravity relaunches it for a permission change and keeps its provider session.
     step(&mut cx, &|ws, window, cx| {

@@ -55,7 +55,6 @@ impl Workspace {
     pub(crate) fn skills_page(&self, filter: &gpui::Entity<InputState>, search: &gpui::Entity<InputState>, cx: &mut Context<Self>) -> Div {
         let state = &self.skills_page;
         let count = self.store.data.settings.skills.installed.len();
-        let harnesses: Vec<_> = self.active_skill_harnesses(None).into_iter().map(|h| h.name()).collect();
         // Underlined tabs on a hairline, like the rest of the page's flat sections, instead of a filled segmented box.
         let tabs = Tabs::new("skills-tabs")
             .flex().items_center().gap(px(16.0))
@@ -83,7 +82,7 @@ impl Workspace {
             .border_b_1()
             .border_color(theme().border)
             .child(tabs)
-            .child(faint(format!("Syncs to {}", harnesses.join(", "))).pb(px(8.0)));
+            .child(faint("Syncs to all harnesses").pb(px(8.0)));
         let (content, key) = match state.tab {
             SkillsTab::Installed => (self.installed_skills(filter, cx), "skills-installed-content"),
             SkillsTab::Browse => (self.browse_skills(search, cx), "skills-browse-content"),

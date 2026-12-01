@@ -116,7 +116,7 @@ pub struct Settings {
     /// Output caps and turned-off skills for Claude Code (`harness/claude/trim.rs`); empty leaves Claude Code's own behavior.
     #[serde(default)]
     pub limits: crate::harness::claude::trim::Limits,
-    /// Agent types that run a task in another coding agent (Settings → Harnesses); Antigravity is opt-in.
+    /// Agent types that run a task in another coding agent (Settings → Harnesses).
     #[serde(default)]
     pub custom_subagents: crate::harness::subagents::CustomSubagents,
     #[serde(default, deserialize_with = "merged_subagent_access")]

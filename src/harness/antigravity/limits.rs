@@ -1,6 +1,6 @@
 //! Antigravity's 5-hour and weekly limits, from the CLI's own `agy -p /usage --output-format json`. Since agy 1.1.11
 //! the CLI answers `/usage` itself, without a model turn, so a reading costs no tokens; it does ask Google's servers,
-//! and Google's terms allow it on request but not on a timer, so m4code asks only when the user refreshes. The JSON is agy's own and undocumented, so anything
+//! so m4code refreshes periodically and after turns. The JSON is agy's own and undocumented, so anything
 //! that doesn't parse leaves the last reading in the sidebar.
 //!
 //! Antigravity splits its models into groups ("Gemini Models", "Claude and GPT models"), each with its own limits, so a

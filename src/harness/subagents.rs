@@ -334,20 +334,22 @@ mod tests {
     }
 
     #[test]
-    fn missing_subagent_settings_enable_edits_except_for_antigravity() {
+    fn missing_subagent_settings_enable_edits_and_cross_harness_work() {
         for choices in [CustomSubagents::default(), serde_json::from_str::<CustomSubagents>("{}").unwrap()] {
-            for agent in [Agent::Codex, Agent::OpenCode] {
+            for agent in Agent::ALL {
+                assert!(choices.get(agent).cross_harness);
                 assert!(choices.get(agent).on);
                 assert!(choices.get(agent).edits);
             }
-            assert!(!choices.get(Agent::Antigravity).on);
-            assert!(!choices.get(Agent::Antigravity).edits);
         }
-        let explicit: CustomSubagents = serde_json::from_str(r#"{"codex":false,"codex_edits":false,"opencode":true,"opencode_edits":false}"#).unwrap();
+        let explicit: CustomSubagents = serde_json::from_str(r#"{"codex":false,"codex_edits":false,"opencode":true,"opencode_edits":false,"antigravity":false,"antigravity_edits":false,"antigravity_cross_harness":false}"#).unwrap();
         assert!(!explicit.get(Agent::Codex).on);
         assert!(!explicit.get(Agent::Codex).edits);
         assert!(explicit.get(Agent::OpenCode).on);
         assert!(!explicit.get(Agent::OpenCode).edits);
+        assert!(!explicit.get(Agent::Antigravity).on);
+        assert!(!explicit.get(Agent::Antigravity).edits);
+        assert!(!explicit.get(Agent::Antigravity).cross_harness);
     }
 
     #[test]
@@ -453,8 +455,9 @@ mod tests {
     #[test]
     fn nothing_reaches_the_session_while_every_agent_is_off() {
         let mut off = choices(on(&["gpt-6.1-sol"], true), on(&["openai/gpt-6.1-sol"], true));
-        off.get_mut(Agent::Codex).on = false;
-        off.get_mut(Agent::OpenCode).on = false;
+        for agent in Agent::ALL {
+            off.get_mut(agent).on = false;
+        }
         assert_eq!(off.env_for(&crate::harness::Harness::ALL), None);
     }
 
@@ -462,7 +465,7 @@ mod tests {
     fn the_mod_gets_each_agent_on_with_its_edit_switch_and_types() {
         let both = choices(on(&["gpt-6.1-sol", "gpt-5.6-luna"], false), on(&["openai/gpt-6.1-sol"], true));
         let env: Value = serde_json::from_str(&both.env_for(&crate::harness::Harness::ALL).unwrap()).unwrap();
-        assert_eq!(env.as_object().unwrap().keys().collect::<Vec<_>>(), ["codex", "opencode"]);
+        assert_eq!(env.as_object().unwrap().keys().collect::<Vec<_>>(), ["codex", "opencode", "antigravity"]);
         assert_eq!((&env["codex"]["edits"], &env["opencode"]["edits"]), (&json!(true), &json!(true)));
         let names: Vec<&str> = env["codex"]["types"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
         assert_eq!(names, ["codex-gpt-6-1-sol", "codex-gpt-5-6-luna"]);
@@ -485,9 +488,11 @@ mod tests {
     fn enabled_agents_use_their_default_model_before_the_catalog_arrives() {
         let codex_only = choices(on(&["gpt-6.1-sol"], false), on(&[], true));
         let env: Value = serde_json::from_str(&codex_only.env_for(&crate::harness::Harness::ALL).unwrap()).unwrap();
-        assert_eq!(env.as_object().unwrap().keys().collect::<Vec<_>>(), ["codex", "opencode"]);
+        assert_eq!(env.as_object().unwrap().keys().collect::<Vec<_>>(), ["codex", "opencode", "antigravity"]);
         assert_eq!(env["opencode"]["types"][0]["name"], "opencode-default");
         assert_eq!(env["opencode"]["types"][0]["model"], "");
+        assert_eq!(env["antigravity"]["types"][0]["name"], "antigravity-default");
+        assert_eq!(env["antigravity"]["types"][0]["model"], "");
         assert!(env["opencode"]["types"][0]["description"].as_str().unwrap().contains("default model"));
         assert_eq!(codex_only.env_for(&[crate::harness::Harness::Claude]), None);
     }

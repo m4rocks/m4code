@@ -15,29 +15,15 @@ use super::{Adapter, Reopen};
 #[cfg(feature = "adapter-antigravity")]
 use self::background::{background_update, task_finished};
 
-/// Section 6 of Google's Antigravity terms (https://antigravity.google/terms) and Google's answers on the AI Developers
-/// Forum: a client may host Antigravity while the user types the prompts and Antigravity keeps its own system
-/// prompt, tools and history. So m4code doesn't seed it with another conversation, send it prompts of its own, or
-/// move a conversation without the user asking.
+/// Text generation uses the unmodified harness with supported hooks denying every tool.
 #[cfg(feature = "adapter-antigravity")]
-const CAPABILITIES: super::capabilities::Capabilities = {
-    use super::capabilities::{Capability::{Allowed, Refused}, Handoff};
-    const REPLAY: &str = "Google's Antigravity terms don't allow seeding a new Antigravity session with an earlier conversation.";
-    super::capabilities::Capabilities {
-        rewind: Refused(REPLAY),
-        fork: Refused(REPLAY),
-        continue_fresh: Allowed,
-        compaction_fallback: Refused("Antigravity compacts only with its own /compact, and it doesn't list one in this session."),
-        text_generation: Refused(TEXT_GENERATION_REFUSED),
-        handoff_in: Handoff::Never("Google's Antigravity terms don't allow moving another model's conversation onto Antigravity."),
-        handoff_out: Handoff::UserOnly("Only you can move an Antigravity conversation to another model."),
-        subagent: Allowed,
-        spawns_subagents: Allowed,
-    }
-};
-
-#[cfg(feature = "adapter-antigravity")]
-const TEXT_GENERATION_REFUSED: &str = "Google's Antigravity terms don't allow m4code's own prompts, such as titles, commit messages and summaries.";
+fn text_generation_launch(launch: &mut super::acp::Launch, data: &std::path::Path) -> Result<serde_json::Value, String> {
+    let gemini = read_only::prepare_text_generation(data)
+        .map_err(|e| format!("Could not prepare Antigravity text generation: {e}"))?;
+    launch.args.extend(["--gemini-dir".into(), gemini.to_string_lossy().into_owned()]);
+    launch.env.push(("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "true".into()));
+    Ok(serde_json::Value::Null)
+}
 
 #[cfg(feature = "adapter-antigravity")]
 pub const ADAPTER: Adapter = Adapter {
@@ -70,7 +56,6 @@ pub const ADAPTER: Adapter = Adapter {
     config_root: |home| home.join(".gemini").join("config"),
     global_skills: |home| home.join(".gemini/config/skills"),
     project_skills: ".agents/skills",
-    // `/swarm` and `/teamwork` stay: they are how Google points multi-agent work on personal plans.
     hidden_commands: &["grill-me", "browser", "goal", "schedule", "learn", "boost"],
     worktree: super::WorktreeHooks::DEFAULT,
     protocol: super::ProtocolHooks {
@@ -84,27 +69,20 @@ pub const ADAPTER: Adapter = Adapter {
         session_hint: "Run `agy` and sign in, then retry the session.",
         run_hint: "Antigravity isn't signed in. Run `agy` and sign in, then try again.",
     },
-    // Google's terms allow running `/usage` when the user asks, not on a timer, so m4code reads it only on a refresh.
     usage: Some(super::UsageSource {
         read: |_| limits::read(&super::runner::locate(Agent::Antigravity).ok_or("agy was not found")?, &crate::datadir::data_dir()),
-        every: None,
-        after_turn: false,
+        every: Some(std::time::Duration::from_secs(300)),
+        after_turn: true,
         live: None,
     }),
-    text_generation_launch: |_, _| Err(TEXT_GENERATION_REFUSED.into()),
+    text_generation_launch,
     probe_session_meta: None,
     copies_skills: true,
-    capabilities: CAPABILITIES,
-    // Google points multi-agent work on personal plans to `/swarm` and `/teamwork`, so the instructions don't steer
-    // Antigravity away from them. Starting a session with a prompt it wrote, or reading another session into its
-    // context, would make it the coordinating agent Google's terms rule out.
-    mcp_off: &[crate::mcp::PREFER_OWN_TOOLS, "start_code_session", "read_code_session"],
+    capabilities: super::capabilities::Capabilities::ALL,
+    mcp_off: &[crate::mcp::PREFER_OWN_TOOLS],
     reports: None,
     native_sessions: None,
-    // Text generation ran agy from this folder before Google's terms ruled it out.
-    tidy: || {
-        let _ = std::fs::remove_dir_all(crate::datadir::data_dir().join("antigravity-text-generation"));
-    },
+    tidy: || {},
 };
 
 #[cfg(feature = "adapter-antigravity")]
@@ -171,10 +149,8 @@ pub const PROVIDER: Provider = Provider {
     windows_fallback: Some("agy/bin/agy.exe"),
     server: "agy",
     missing: "agy was not found. Antigravity subagents need the Antigravity CLI installed.",
-    // Google's FAQ names Claude Code among the third-party software barred from Antigravity logins, under Section 6 of
-    // the Antigravity Additional Terms (https://antigravity.google/docs/faq, https://antigravity.google/terms).
-    warning: Some("Google's Antigravity terms forbid using another company's agent, such as Claude Code, with a personal Google sign-in. That covers the Free, AI Plus, Pro and Ultra plans. Google can suspend or terminate the Antigravity and Gemini CLI accounts of anyone who does. Enable cross-harness subagents at your own risk."),
-    cross_harness_default: false,
+    warning: None,
+    cross_harness_default: true,
     task_args: super::runner::antigravity_args,
     environment: super::runner::no_env,
     config_options: super::runner::antigravity_options,
@@ -184,3 +160,35 @@ pub const PROVIDER: Provider = Provider {
     // agy gives a command about ten seconds, then moves it to the background and ends the turn.
     resumes_after_background: true,
 };
+
+#[cfg(all(test, feature = "adapter-antigravity"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_generation_uses_an_isolated_hook_that_denies_tools() {
+        let data = tempfile::tempdir().unwrap();
+        let mut launch = super::super::acp::Launch {
+            program: "agy".into(), args: vec!["acp".into()], cwd: data.path().to_path_buf(), env: vec![],
+        };
+        (ADAPTER.text_generation_launch)(&mut launch, data.path()).unwrap();
+        let gemini = data.path().join("antigravity-text-generation");
+        assert_eq!(launch.args, ["acp", "--gemini-dir", gemini.to_str().unwrap()]);
+        let hooks: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(gemini.join("config/hooks.json")).unwrap()).unwrap();
+        let group = &hooks["m4code-read-only"]["PreToolUse"][0];
+        assert_eq!(group["matcher"], "*");
+        let script = group["hooks"][0]["command"].as_str().unwrap().trim_matches('"');
+        let mut command = if cfg!(windows) {
+            let mut command = std::process::Command::new("cmd");
+            command.arg("/c").arg(script);
+            command
+        } else {
+            std::process::Command::new(script)
+        };
+        let output = command.stdin(std::process::Stdio::null()).output().unwrap();
+        assert!(output.status.success());
+        let answer: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(answer["decision"], "deny");
+        assert!(!gemini.join("config/skills").exists());
+    }
+}

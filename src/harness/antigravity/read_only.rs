@@ -48,6 +48,18 @@ pub fn prepare(data_dir: &Path, m4code: &Path) -> std::io::Result<PathBuf> {
     prepare_with_hook(data_dir.join("antigravity-read-only"), &hook_script(m4code))
 }
 
+/// Isolated text-generation settings: no personal extensions and no tools, including reading tools.
+#[cfg(feature = "adapter-antigravity")]
+pub(super) fn prepare_text_generation(data_dir: &Path) -> std::io::Result<PathBuf> {
+    let denied = json!({ "decision": "deny", "reason": "Tools are disabled during text generation." });
+    let body = if cfg!(windows) {
+        format!("@echo off\r\necho {denied}\r\n")
+    } else {
+        format!("#!/bin/sh\necho '{denied}'\n")
+    };
+    prepare_with_hook(data_dir.join("antigravity-text-generation"), &body)
+}
+
 fn prepare_with_hook(gemini: PathBuf, body: &str) -> std::io::Result<PathBuf> {
     let config = gemini.join("config");
     std::fs::create_dir_all(&config)?;
