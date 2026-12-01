@@ -100,7 +100,6 @@ just screenshot home   # render the workspace to target/screenshots/home.png
 | `vendor/gpui-base/` | Patched copy of the editor crate (`Cargo.toml` documents the patch) |
 | `mod/` | Claude Code plugin loaded by each session |
 | `bridge/` | Node bridge that runs Claude Code sessions through the Claude Agent SDK |
-| `web/` | Project website (Astro and Bun) |
 
 See [AGENTS.md](AGENTS.md) for the code layout, commands, and visual testing fixtures. Debug builds store data in a separate folder so they can run alongside an installed release.
 
