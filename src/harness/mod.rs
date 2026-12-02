@@ -78,7 +78,7 @@ impl CatalogModel {
 /// How m4code drives one harness: the parts that differ between them. Each lives in its own file.
 pub struct Adapter {
     pub name: &'static str,
-    /// Program / bridge name shown in error messages when listing models.
+    /// ACP server name shown in error messages when listing models.
     pub server_name: &'static str,
     /// The ACP server's program and arguments, or why it can't start.
     pub server: fn() -> Result<Server, String>,
@@ -87,8 +87,6 @@ pub struct Adapter {
     /// Whether the empty session opened only to read `configOptions[category == "model"]` should be deleted again.
     pub delete_model_session: bool,
     pub compact_command: Option<&'static str>,
-    /// Whether the agent takes a message in the turn it is working on (`_m4code/steer`, the Claude Code bridge's own).
-    pub steers: bool,
     /// Fallback model entries shown before the adapter's ACP server reports its live catalog.
     pub default_models: fn() -> Vec<CatalogModel>,
     pub prepare: fn(&SessionInput<'_>, &mut SessionPlan) -> Result<(), String>,
@@ -174,10 +172,10 @@ pub struct SessionReport {
 
 /// Where an agent's 5-hour and weekly limits come from. No reading costs tokens.
 pub struct UsageSource {
-    /// Asks the agent's CLI, given the executable set in Settings.
+    /// Reads the agent's limits, given the executable set in Settings when it needs one.
     pub read: fn(Option<&Path>) -> Result<Vec<limits::Pool>, String>,
-    /// How often m4code asks on its own. `None` asks only when the user refreshes, for an agent whose terms allow a
-    /// reading on request but not on a timer.
+    /// How often m4code probes on its own. `None` reads only when the user refreshes; local reports
+    /// can still refresh the meters independently.
     pub every: Option<std::time::Duration>,
     /// Whether the end of a turn asks again.
     pub after_turn: bool,
@@ -216,6 +214,10 @@ pub struct SessionInput<'a> {
 
 #[derive(Default)]
 pub struct SessionPlan {
+    /// A permission policy the adapter requires before the first prompt.
+    pub permission: Option<Permission>,
+    /// Config choices to apply during setup and confirm before prompting.
+    pub options: Vec<(&'static str, String)>,
     pub env: Vec<(String, String)>,
     pub args: Vec<String>,
     pub meta: Value,
@@ -255,8 +257,6 @@ pub struct BackgroundTask {
 pub struct BackgroundHooks {
     pub from_update: fn(&thread::ToolCall, &Value) -> BackgroundUpdate,
     pub finished: fn(&str, &str) -> bool,
-    /// When true, `execute` tools left `Running` at `turn_ended` stay live until their completion update arrives.
-    pub live_execute_tools: bool,
 }
 
 #[derive(Default)]
@@ -319,7 +319,8 @@ pub(crate) fn background_output_texts(call: &thread::ToolCall, update: &Value) -
 pub struct ProtocolHooks {
     pub async_ask: Option<fn(&Value) -> Option<AsyncAsk>>,
     pub background: Option<BackgroundHooks>,
-    pub usage_limits: fn(&Value, i64) -> Option<crate::store::UsageLimits>,
+    /// Execute tools can continue after a prompt response, until their completion update.
+    pub live_execute_tools: bool,
     pub ignore_update: fn(&Value) -> bool,
 }
 
@@ -327,7 +328,7 @@ impl ProtocolHooks {
     const DEFAULT: Self = Self {
         async_ask: None,
         background: None,
-        usage_limits: |_, _| None,
+        live_execute_tools: false,
         ignore_update: |_| false,
     };
 }
@@ -377,7 +378,6 @@ static UNAVAILABLE_ADAPTER: Adapter = Adapter {
     reopen: Reopen::Load,
     delete_model_session: false,
     compact_command: None,
-    steers: false,
     default_models: Vec::new,
     prepare: |_, _| Err("This adapter is unavailable in this build.".into()),
     configure_mcp: stdio_mcp,

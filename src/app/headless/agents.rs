@@ -766,7 +766,8 @@ fn shared_subagents_keep_their_parent_focus_permissions_and_conversation() {
             assert!(!restricted.agent.as_ref().unwrap().subagent_edits, "a read-only parent cannot grant edits");
             if harness == Harness::Claude {
                 let start = ws.thread_start(&restricted.id, &restricted.cwd, restricted.agent.as_ref().unwrap(), None, None, Starter::User, cx).unwrap();
-                assert_eq!(start.meta["claudeCode"]["options"]["permissionMode"], "plan", "read-only must apply before the first prompt");
+                assert_eq!(start.permission, Some(Permission::ReadOnly), "read-only must be confirmed before the first prompt");
+                assert_eq!(start.meta["claudeCode"]["options"]["allowDangerouslySkipPermissions"], false);
             }
             ws.end_live(&parent, window, cx);
             assert!(!ws.is_running(&child, cx), "ending a parent stops its children");

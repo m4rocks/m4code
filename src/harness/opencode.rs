@@ -52,7 +52,6 @@ pub const ADAPTER: Adapter = Adapter {
     delete_model_session: true,
     compact_command: Some("compact"),
     default_models: || super::default_model_entry(super::Harness::OpenCode),
-    steers: false,
     prepare: prepare_launch,
     configure_mcp: super::stdio_mcp,
     launch_args: super::no_launch_args,

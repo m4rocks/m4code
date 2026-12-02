@@ -143,7 +143,6 @@ pub const ADAPTER: Adapter = Adapter {
     delete_model_session: false,
     compact_command: Some("compact"),
     default_models: || super::default_model_entry(super::Harness::Codex),
-    steers: false,
     prepare: |input, plan| {
         if let Some(edits) = input.child_edits {
             let request = super::child_request(Agent::Codex, input, edits);
@@ -174,10 +173,9 @@ pub const ADAPTER: Adapter = Adapter {
         background: Some(super::BackgroundHooks {
             from_update: background::background_update,
             finished: background::task_finished,
-            live_execute_tools: true,
         }),
+        live_execute_tools: true,
         ignore_update,
-        ..super::ProtocolHooks::DEFAULT
     },
     sign_in: super::SignIn {
         program: "codex",

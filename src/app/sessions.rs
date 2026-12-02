@@ -151,7 +151,7 @@ impl Workspace {
         if !adapter.capabilities.spawns_subagents.allowed() {
             plan.off.extend(mcp::SUBAGENT_TOOLS);
         }
-        let (mut permission, options) = match session_id {
+        let (mut permission, mut options) = match session_id {
             None => {
                 // Only inherit the default model id when starting on the harness that serves it.
                 let mut defaults = settings.new_session.clone();
@@ -197,6 +197,8 @@ impl Workspace {
             self.show_toast(error, Some(("Check setup".into(), Act::OpenSetup)), cx);
             return None;
         }
+        permission = plan.permission.or(permission);
+        options.extend(plan.options);
         let targets: Vec<_> = settings.enabled_harnesses_list().into_iter()
             .filter(|h| settings.subagent_access(*h).on && harness::capabilities::subagent(settings, meta.harness, *h).allowed())
             .map(Harness::key).collect();
@@ -506,9 +508,6 @@ impl Workspace {
                         ws.store.mark_dirty();
                         cx.notify();
                     }
-                }
-                ThreadEvent::UsageLimits(harness, limits) => {
-                    ws.apply_live_limits(*harness, limits.clone(), cx);
                 }
                 ThreadEvent::OpenGitPicker(at) => {
                     let (project, cwd) = (ws.store.session(&sub_id).and_then(|r| r.project_id.clone()), ws.store.session(&sub_id).map(|r| r.cwd.clone()));

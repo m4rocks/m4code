@@ -34,7 +34,6 @@ pub const ADAPTER: Adapter = Adapter {
     delete_model_session: false,
     compact_command: Some("compact"),
     default_models: || super::default_model_entry(super::Harness::Antigravity),
-    steers: false,
     prepare: |input, plan| {
         if let Some(edits) = input.child_edits {
             plan.args = super::runner::antigravity_args(&super::child_request(Agent::Antigravity, input, edits))?;
@@ -59,7 +58,8 @@ pub const ADAPTER: Adapter = Adapter {
     hidden_commands: &["grill-me", "browser", "goal", "schedule", "learn", "boost"],
     worktree: super::WorktreeHooks::DEFAULT,
     protocol: super::ProtocolHooks {
-        background: Some(super::BackgroundHooks { from_update: background_update, finished: task_finished, live_execute_tools: true }),
+        background: Some(super::BackgroundHooks { from_update: background_update, finished: task_finished }),
+        live_execute_tools: true,
         ..super::ProtocolHooks::DEFAULT
     },
     sign_in: super::SignIn {

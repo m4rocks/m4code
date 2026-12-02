@@ -39,7 +39,7 @@ Every session runs in m4code's native chat view over ACP. Open **Settings** and 
 
 | Agent | Requirements | Notes |
 | --- | --- | --- |
-| **Claude Code** | `claude` CLI, Node, npm | Runs through the [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview), installed into m4code's data folder on first run. Uses your `claude` sign-in (subscription, API key, Bedrock, or Vertex) and includes a Claude in Chrome toggle. |
+| **Claude Code** | `claude` CLI 2.1.328+, plus `claude-agent-acp` or Node 22+ and npm | Runs through [claude-agent-acp](https://github.com/agentclientprotocol/claude-agent-acp). Uses an installed adapter or downloads pinned version 0.114.0 through `npx`. Keeps your `claude` sign-in (subscription, API key, Bedrock, or Vertex), plugins, and Claude in Chrome toggle. |
 | **Codex** | Node, `codex login` | Runs through its ACP adapter from npm, downloaded on first run. |
 | **OpenCode** | `opencode` on `PATH` | Uses the providers configured in OpenCode. |
 | **Google Antigravity** | `agy` CLI, signed in | Runs the unmodified CLI through ACP and supports cross-agent subagents. |
@@ -70,7 +70,7 @@ Every session runs in m4code's native chat view over ACP. Open **Settings** and 
 - **Change review and inline comments**: Click **Review changes** to compare the working tree against the latest session snapshot, act on hunks, and comment on lines. You can also select text in chat or lines in the editor to attach quoted comments to your next message.
 - **Built-in editor (`Ctrl+Shift+E`)**: File tree, tabs, path breadcrumbs, syntax highlighting, Git gutter marks, and LSP diagnostics, hover, completions, and go-to-definition using language servers already on your `PATH`.
 - **Shell panel (`Ctrl+J` or `Ctrl+\``)**: A real PTY shell in the session's folder. Agents never run in the PTY and m4code never types into it.
-- **Sidebars and GitHub pane**: The left sidebar tracks running and recent sessions (`Cmd/Ctrl+Z` reopens the last closed session, and you can pick up terminal-started sessions in a folder) alongside usage meters for Claude Code, Codex, and Antigravity. The right sidebar shows session status, turn outline, subagents, linked sessions, and GitHub issues and pull requests with **Ask Agent**.
+- **Sidebars and GitHub pane**: The left sidebar tracks running and recent sessions (`Cmd/Ctrl+Z` reopens the last closed session, and you can pick up terminal-started sessions in a folder) alongside usage meters for Claude Code, Codex, and Antigravity. The right sidebar shows session status, turn outline, subagents, linked sessions, and GitHub issues and pull requests with **Ask Agent**. Claude usage readings refresh from session plugin reports while Claude is running. Background command output streams through ACP; ask Claude to stop a detached command.
 - **Configurable title and commit generation**: Pick any enabled model in **Settings** under **General** for automatic session titles and **Commit & Push** messages, or keep local summaries.
 
 ### Skills
@@ -81,7 +81,7 @@ In **Settings** under **Skills**, you can filter installed skills, browse or sea
 
 - **Local files and settings**: m4code never calls the Anthropic API directly, never deletes a transcript, never logs terminal contents, and changes Claude Code's settings only when you flip a switch.
 - **Git refs**: In a Git repository, each session keeps its 20 newest working-tree snapshots as commits under `refs/m4code/`. They never touch your index, branches, or stash, though `git log --all` shows them.
-- **Network**: GitHub (update checks, the GitHub pane, and installing skills), `skills.sh` (browsing and searching skills), npm (the Claude Agent SDK and Codex ACP adapter), OpenAI (Codex), your configured OpenCode providers, and Google (Antigravity).
+- **Network**: GitHub (update checks, the GitHub pane, and installing skills), `skills.sh` (browsing and searching skills), npm (the Claude and Codex ACP adapters), OpenAI (Codex), your configured OpenCode providers, and Google (Antigravity).
 
 ## Development
 
@@ -89,9 +89,9 @@ Prerequisites: stable Rust, Visual Studio Build Tools on Windows (or the system 
 
 ```sh
 just run               # run the app
-just test              # app, bridge, and mod tests
+just test              # app and mod tests
 just lint              # clippy with warnings denied
-just ci                # build, tests, and web build
+just ci                # build, app tests, and mod tests
 just screenshot home   # render the workspace to target/screenshots/home.png
 ```
 
@@ -100,7 +100,6 @@ just screenshot home   # render the workspace to target/screenshots/home.png
 | `src/` | Rust and GPUI desktop app |
 | `vendor/gpui-base/` | Patched copy of the editor crate (`Cargo.toml` documents the patch) |
 | `mod/` | Claude Code plugin loaded by each session |
-| `bridge/` | Node bridge that runs Claude Code sessions through the Claude Agent SDK |
 
 See [AGENTS.md](AGENTS.md) for the code layout, commands, and visual testing fixtures. Debug builds store data in a separate folder so they can run alongside an installed release.
 

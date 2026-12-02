@@ -224,7 +224,7 @@ pub(super) fn render_settings_card(
                 .into_any_element(),
                 row_shell(
                     "Environment setup",
-                    Some("Check your installed CLIs, Node.js, and agent bridges"),
+                    Some("Check your installed CLIs, Node.js, and ACP adapters"),
                     btn::text("settings-check-setup", "Check setup", false)
                         .on_click(cx.listener(|ws, _: &ClickEvent, window, cx| ws.act(Act::OpenSetup, window, cx)))
                         .into_any_element(),

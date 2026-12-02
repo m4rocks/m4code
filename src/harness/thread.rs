@@ -135,6 +135,8 @@ pub struct ToolDetails {
     pub output: Option<String>,
     pub elapsed_ms: Option<u64>,
     pub exit_code: Option<i64>,
+    /// A display terminal stays live after its Bash call returns, until `terminal_exit`.
+    pub terminal_running: bool,
     pub end_line: Option<u32>,
     pub server: Option<String>,
     pub request: Option<String>,
@@ -155,7 +157,6 @@ impl ToolDetails {
     fn apply(&mut self, kind: &str, update: &Value) {
         let raw = &update["rawInput"];
         let out = &update["rawOutput"];
-        let metadata = &update["_meta"]["m4code"];
         let set_text = |target: &mut Option<String>, value: &Value| {
             if let Some(text) = value.as_str() {
                 *target = Some(text.to_string());
@@ -174,6 +175,8 @@ impl ToolDetails {
                     _ => &mut self.output,
                 };
                 stream.get_or_insert_with(String::new).push_str(delta);
+            } else if let Some(output) = update["_meta"]["terminal_output"]["data"].as_str() {
+                self.output = Some(output.to_string());
             } else if out["stdout"].is_string() || out["stderr"].is_string() {
                 self.output = None;
             } else if let Some(output) = out.as_str().or_else(|| out["formatted_output"].as_str()).or_else(|| out["output"].as_str()) {
@@ -183,13 +186,16 @@ impl ToolDetails {
                 self.exit_code = Some(code);
             }
         }
-        if let Some(ms) = metadata["elapsedMs"].as_u64() {
-            self.elapsed_ms = Some(ms);
+        let server = update.pointer("/_meta/claudeCode/mcp/server").and_then(Value::as_str)
+            .or_else(|| update["name"].as_str().or_else(|| update["title"].as_str())?.strip_prefix("mcp__")?.split_once("__").map(|(server, _)| server));
+        if let Some(server) = server {
+            self.server = Some(server.to_string());
         }
-        if let Some(line) = metadata["endLine"].as_u64().and_then(|line| u32::try_from(line).ok()) {
-            self.end_line = Some(line);
+        if kind == "read" {
+            self.end_line = raw["offset"].as_u64().zip(raw["limit"].as_u64())
+                .and_then(|(offset, limit)| offset.checked_add(limit.checked_sub(1)?))
+                .and_then(|line| u32::try_from(line).ok()).or(self.end_line);
         }
-        set_text(&mut self.server, &metadata["mcpServer"]);
         if let Some(delta) = update["_meta"]["mcp_output_delta"]["data"].as_str() {
             self.response.get_or_insert_with(String::new).push_str(delta);
         }
@@ -712,14 +718,32 @@ fn merge_tool(call: &mut ToolCall, update: &Value) {
         }
     }
     call.details.apply(&call.kind, update);
+    if call.kind == "execute" {
+        if update["_meta"]["terminal_info"].is_object() {
+            call.details.terminal_running = true;
+        }
+        let exit = &update["_meta"]["terminal_exit"];
+        if exit.is_object() {
+            call.details.exit_code = exit["exit_code"].as_i64().or(call.details.exit_code);
+        }
+        if exit.is_object() || call.details.exit_code.is_some() {
+            call.details.terminal_running = false;
+            call.status = if call.details.exit_code.is_some_and(|code| code != 0)
+                || exit["signal"].as_str().is_some() || call.status == ToolStatus::Failed
+            { ToolStatus::Failed } else { ToolStatus::Done };
+        } else if call.details.terminal_running && call.status == ToolStatus::Done {
+            // A background Bash call is complete before its command exits.
+            call.status = ToolStatus::Running;
+        }
+    }
     if let Some(agent_type) = subagent_type(update) {
         call.subagent = Some(agent_type);
     }
 }
 
 /// The agent type a tool call starts, when it starts one of the harness's own subagents: Claude Code's Agent tool and
-/// OpenCode's task tool name it in `subagent_type`. Claude Code leaves it out for its general-purpose agent; m4code's
-/// bridge gives only that tool the `think` kind together with a description and a prompt.
+/// OpenCode's task tool name it in `subagent_type`. Claude Code leaves it out for its general-purpose agent; ACP reports
+/// that tool with the `think` kind together with a description and a prompt.
 fn subagent_type(update: &Value) -> Option<String> {
     let input = &update["rawInput"];
     if let Some(agent_type) = input["subagent_type"].as_str().filter(|t| !t.is_empty()) {
@@ -980,6 +1004,59 @@ mod tests {
         assert_eq!(tool.details.command.as_deref(), Some("npm test"));
         assert_eq!(tool.details.output.as_deref(), Some("first\nsecond\nfailed\n"));
         assert_eq!(tool.details.exit_code, Some(1));
+    }
+
+    #[test]
+    fn acp_terminal_output_stays_live_until_its_exit() {
+        let mut state = thread(&[
+            json!({"sessionUpdate": "tool_call", "toolCallId": "bash", "kind": "execute", "status": "in_progress",
+                "rawInput": {"command": "npm run dev"}, "_meta": {"terminal_info": {"terminal_id": "bash"}}}),
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "bash", "status": "completed",
+                "_meta": {"terminal_output_delta": {"terminal_id": "bash", "data": "Starting...\n"}}}),
+        ]);
+        assert_eq!(state.tool("bash").unwrap().status, ToolStatus::Running, "Bash returned but its terminal is still running");
+        state.apply(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "bash",
+            "_meta": {"terminal_output_delta": {"terminal_id": "bash", "data": "Ready\n"}}}));
+        assert_eq!(state.tool("bash").unwrap().details.output.as_deref(), Some("Starting...\nReady\n"));
+        state.apply(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "bash",
+            "_meta": {"terminal_output": {"terminal_id": "bash", "data": "Ready\nStopped\n"},
+                "terminal_exit": {"terminal_id": "bash", "exit_code": 0, "signal": null}}}));
+        let tool = state.tool("bash").unwrap();
+        assert_eq!(tool.status, ToolStatus::Done);
+        assert_eq!(tool.details.output.as_deref(), Some("Ready\nStopped\n"));
+        assert!(!tool.details.terminal_running);
+        assert_eq!(tool.details.exit_code, Some(0));
+    }
+
+    #[test]
+    fn a_structured_exit_code_also_finishes_a_display_terminal() {
+        let state = thread(&[
+            json!({"sessionUpdate": "tool_call", "toolCallId": "bash", "kind": "execute", "status": "in_progress",
+                "_meta": {"terminal_info": {"terminal_id": "bash"}}}),
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "bash", "status": "completed",
+                "rawOutput": {"exit_code": 0, "stdout": "done"}}),
+        ]);
+        let tool = state.tool("bash").unwrap();
+        assert_eq!(tool.status, ToolStatus::Done);
+        assert!(!tool.details.terminal_running);
+        assert_eq!(tool.details.stdout.as_deref(), Some("done"));
+    }
+
+    #[test]
+    fn acp_terminal_exit_reports_failure_or_an_unknown_exit_code() {
+        for (code, signal, expected) in [(json!(7), Value::Null, ToolStatus::Failed),
+            (Value::Null, json!("SIGTERM"), ToolStatus::Failed), (Value::Null, Value::Null, ToolStatus::Done)]
+        {
+            let state = thread(&[
+                json!({"sessionUpdate": "tool_call", "toolCallId": "bash", "kind": "execute", "status": "in_progress",
+                    "_meta": {"terminal_info": {"terminal_id": "bash"}}}),
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": "bash",
+                    "_meta": {"terminal_exit": {"terminal_id": "bash", "exit_code": code, "signal": signal}}}),
+            ]);
+            let tool = state.tool("bash").unwrap();
+            assert_eq!(tool.status, expected);
+            assert!(!tool.details.terminal_running);
+        }
     }
 
     #[test]

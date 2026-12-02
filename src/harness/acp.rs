@@ -230,7 +230,7 @@ impl Connection {
         self.closed.store(true, Ordering::Release);
         self.pending.lock().unwrap().clear();
         // Telling the writer thread to stop drops the child's stdin pipe, which is the polite shutdown signal
-        // (`bridge/claude.mjs`, `codex-acp`, and `opencode acp` all exit cleanly on stdin EOF).
+        // (`claude-agent-acp`, `codex-acp`, and `opencode acp` all exit cleanly on stdin EOF).
         let _ = self.outgoing.send(None);
         if let Some(mut child) = self.child.lock().unwrap().take() {
             // Off the UI thread: wait briefly for stdin EOF to stop the server cleanly, then force-kill the tree.
@@ -276,9 +276,20 @@ pub fn initialize_params() -> Value {
             "fs": { "readTextFile": false, "writeTextFile": false },
             "terminal": false,
             "elicitation": { "form": {} },
+            "_meta": { "terminal_output": true, "terminal_output_delta": true },
         },
         "clientInfo": { "name": "m4code", "title": "m4code", "version": env!("CARGO_PKG_VERSION") },
     })
+}
+
+/// The session-options extension sets the starting mode in the setup request. Older agents still
+/// use `session/set_mode` after setup; the caller checks the returned mode before sending a prompt.
+pub fn set_initial_mode(params: &mut Value, capabilities: &Value, mode: Option<&str>) {
+    if capabilities.pointer("/sessionCapabilities/options").is_some_and(Value::is_object)
+        && let Some(mode) = mode
+    {
+        params["configOptions"] = json!([{"configId": "mode", "value": mode}]);
+    }
 }
 
 /// The answer to an ACP/MCP elicitation request: `accept` with typed `content`, `cancel`, or `decline`.
@@ -297,6 +308,7 @@ pub fn elicitation_decline() -> Value {
 /// How an elicitation field's selected option value is serialized into `content`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ElicitationKind {
+    Text,
     Choice,
     MultiChoice,
     Boolean,
@@ -305,7 +317,7 @@ pub enum ElicitationKind {
 impl ElicitationKind {
     pub fn to_json_values(self, selected: &[&str]) -> Value {
         match self {
-            Self::Choice => Value::String(selected.first().copied().unwrap_or_default().to_string()),
+            Self::Text | Self::Choice => Value::String(selected.first().copied().unwrap_or_default().to_string()),
             Self::MultiChoice => json!(selected),
             Self::Boolean => Value::Bool(selected.first().copied() == Some("true")),
         }
@@ -353,7 +365,7 @@ fn parse_enum_options(entries: &[Value], names: Option<&Vec<Value>>) -> Vec<Elic
         .collect()
 }
 
-/// Extract all selectable question fields from an ACP form elicitation request, matching T3 Code's `parseElicitationForm`.
+/// Extract choice, text and boolean fields from an ACP form elicitation request.
 pub fn parse_elicitation(params: &Value) -> Vec<ElicitationField> {
     if params["mode"].as_str().is_some_and(|m| m != "form") {
         return vec![];
@@ -384,7 +396,16 @@ pub fn parse_elicitation(params: &Value) -> Vec<ElicitationField> {
                 } else {
                     vec![]
                 };
-                (!opts.is_empty()).then_some((ElicitationKind::Choice, opts))
+                if schema.get("oneOf").is_none() && schema.get("enum").is_none() {
+                    let required = params.pointer("/requestedSchema/required").and_then(Value::as_array)
+                        .is_some_and(|required| required.iter().any(|name| name.as_str() == Some(field)));
+                    let options = if required { vec![] } else {
+                        vec![ElicitationOption { value: String::new(), label: "Skip".into(), description: None }]
+                    };
+                    Some((ElicitationKind::Text, options))
+                } else {
+                    (!opts.is_empty()).then_some((ElicitationKind::Choice, opts))
+                }
             }
             Some("array") => {
                 let items = &schema["items"];
@@ -419,32 +440,6 @@ pub fn permission_outcome(option: Option<&str>) -> Value {
         Some(id) => json!({ "outcome": { "outcome": "selected", "optionId": id } }),
         None => json!({ "outcome": { "outcome": "cancelled" } }),
     }
-}
-
-/// A question m4code's own Claude Code bridge asks can take the user's own words instead of one of its options. ACP has
-/// no such answer, so the bridge marks the question and reads the words from the answer's `_meta` (`own_answer`).
-pub fn takes_own_answer(params: &Value) -> bool {
-    params["_meta"]["m4code"]["freeText"].as_bool() == Some(true)
-}
-
-pub fn is_multi_select(params: &Value) -> bool {
-    params["_meta"]["m4code"]["multiSelect"].as_bool() == Some(true)
-}
-
-pub fn own_answer(text: &str) -> Value {
-    json!({ "outcome": { "outcome": "selected", "optionId": "other" }, "_meta": { "m4code": { "text": text } } })
-}
-
-pub fn multi_answer(option_ids: &[String], text: Option<&str>) -> Value {
-    let mut meta = serde_json::Map::new();
-    meta.insert("optionIds".into(), json!(option_ids));
-    if let Some(t) = text.map(str::trim).filter(|s| !s.is_empty()) {
-        meta.insert("text".into(), json!(t));
-    }
-    json!({
-        "outcome": { "outcome": "selected", "optionId": option_ids.first().map(String::as_str).unwrap_or("other") },
-        "_meta": { "m4code": meta },
-    })
 }
 
 pub fn is_tool_permission(params: &Value) -> bool {
@@ -648,6 +643,33 @@ mod tests {
     }
 
     #[test]
+    fn initial_mode_uses_the_negotiated_session_options_extension() {
+        let mut params = json!({"cwd": "/work", "mcpServers": []});
+        set_initial_mode(&mut params, &json!({}), Some("plan"));
+        assert!(params.get("configOptions").is_none());
+        let capabilities = json!({"sessionCapabilities": {"options": {}}});
+        set_initial_mode(&mut params, &capabilities, None);
+        assert!(params.get("configOptions").is_none());
+        set_initial_mode(&mut params, &capabilities, Some("plan"));
+        assert_eq!(params["configOptions"], json!([{"configId": "mode", "value": "plan"}]));
+    }
+
+    #[test]
+    fn elicitation_keeps_optional_custom_answers_and_required_text() {
+        let fields = parse_elicitation(&json!({"mode": "form", "message": "Pick topics",
+            "requestedSchema": {"type": "object", "required": ["reason"], "properties": {
+                "question_0": {"type": "array", "items": {"anyOf": [{"const": "Rust"}, {"const": "Go"}]}},
+                "question_0_custom": {"type": "string", "title": "Other"},
+                "reason": {"type": "string", "title": "Why?"}
+            }}
+        }));
+        assert_eq!(fields.iter().map(|field| field.kind).collect::<Vec<_>>(),
+            [ElicitationKind::MultiChoice, ElicitationKind::Text, ElicitationKind::Text]);
+        assert_eq!(fields[1].options, [ElicitationOption { value: String::new(), label: "Skip".into(), description: None }]);
+        assert!(fields[2].options.is_empty(), "required text cannot be skipped");
+    }
+
+    #[test]
     fn elicitation_parses_one_of_and_enum_options() {
         let one_of = json!({
             "message": "Which database?",
@@ -683,19 +705,5 @@ mod tests {
         assert_eq!(elicitation_accept(content), json!({"action": "accept", "content": {"db": "pg", "confirm": true, "tags": ["fast", "safe"]}}));
         assert_eq!(elicitation_cancel(), json!({"action": "cancel"}));
         assert_eq!(elicitation_decline(), json!({"action": "decline"}));
-    }
-
-    #[test]
-    fn only_a_marked_question_takes_the_users_own_words() {
-        assert!(takes_own_answer(&json!({"_meta": {"m4code": {"freeText": true}}, "options": []})));
-        assert!(!takes_own_answer(&json!({"options": []})), "a plain ACP permission question");
-        assert!(is_multi_select(&json!({"_meta": {"m4code": {"multiSelect": true}}, "options": []})));
-        assert!(!is_multi_select(&json!({"options": []})));
-        assert_eq!(own_answer("blue")["_meta"]["m4code"]["text"], "blue");
-        assert_eq!(own_answer("blue")["outcome"]["outcome"], "selected");
-        let multi = multi_answer(&["0".into(), "2".into()], Some("extra"));
-        assert_eq!(multi["outcome"]["outcome"], "selected");
-        assert_eq!(multi["_meta"]["m4code"]["optionIds"], json!(["0", "2"]));
-        assert_eq!(multi["_meta"]["m4code"]["text"], "extra");
     }
 }
