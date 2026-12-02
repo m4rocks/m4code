@@ -8,7 +8,10 @@
   --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
 }
 * { box-sizing: border-box; }
-html, body { margin: 0; background: var(--window); }
+/* The page itself never scrolls or bounces; only the conversation, lists and sheets do, each kept to itself. */
+html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; background: var(--window); }
+body { position: fixed; inset: 0; }
+#app { height: 100%; }
 button, input, textarea, select { font: inherit; color: inherit; }
 button, a, input, textarea, select, summary { -webkit-tap-highlight-color: transparent; }
 a { color: inherit; text-decoration: none; }
@@ -64,7 +67,7 @@ form { display: flex; flex-direction: column; gap: 12px; }
 .logo-m4code { --logo: url(/logos/m4code.svg); width: 22px; height: 22px; }
 
 /* The window: a title bar over one rounded panel, with the desktop's gutters. */
-.shell { min-height: 100dvh; display: flex; flex-direction: column; padding: 0 var(--panel-gap) max(var(--panel-gap), env(safe-area-inset-bottom)); }
+.shell { height: 100%; display: flex; flex-direction: column; padding: 0 var(--panel-gap) max(var(--panel-gap), env(safe-area-inset-bottom)); }
 .titlebar { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; min-height: 44px; padding: env(safe-area-inset-top) 44px 0 8px; }
 .titlebar h1 { font-size: 14px; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .titlebar .logo-m4code { margin-left: 4px; width: 20px; height: 20px; color: var(--foreground); }
@@ -78,7 +81,7 @@ form { display: flex; flex-direction: column; gap: 12px; }
 .section-label .count { margin-left: auto; }
 
 /* Sessions, as rows of the desktop sidebar. */
-.sessions { padding: 4px 6px 8px; overflow-y: auto; }
+.sessions { padding: 4px 6px 8px; overflow-y: auto; overscroll-behavior: contain; }
 .sessions .section-label { padding-left: 10px; }
 .session-row { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 6px; min-height: 52px; }
 .session-row:active { background: var(--row-active); }
@@ -92,7 +95,7 @@ form { display: flex; flex-direction: column; gap: 12px; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
 /* The conversation. */
-.chat { height: 100dvh; min-height: 0; }
+.chat { min-height: 0; }
 .thread { position: relative; }
 .conversation { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 14px 14px 20px; display: flex; flex-direction: column; gap: 14px; }
 .user-bubble { background: var(--row-active); border: 1px solid var(--panel-border); border-radius: 9px; padding: 10px 14px; overflow-wrap: anywhere; }
@@ -125,7 +128,7 @@ form { display: flex; flex-direction: column; gap: 12px; }
 .run-steps { margin-left: 8px; padding-left: 12px; border-left: 1px solid var(--panel-border); }
 .step.failed .step-line { color: var(--destructive); }
 .step-body { padding: 2px 0 8px 21px; }
-.tool-output { margin: 0; max-height: 320px; overflow: auto; background: var(--inset); border: 1px solid var(--panel-border); border-radius: 6px; padding: 8px 10px; font-family: var(--mono); font-size: 11.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--muted-foreground); }
+.tool-output { overscroll-behavior: contain; margin: 0; max-height: 320px; overflow: auto; background: var(--inset); border: 1px solid var(--panel-border); border-radius: 6px; padding: 8px 10px; font-family: var(--mono); font-size: 11.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--muted-foreground); }
 .thought-text { font-style: italic; color: var(--muted-foreground); }
 .thought-text .markdown { font-size: 13px; }
 
@@ -141,13 +144,13 @@ form { display: flex; flex-direction: column; gap: 12px; }
 .sessions > .connection { margin: 4px; }
 
 /* Composer: the desktop's rounded box with its chip bar. */
-.composer-area { flex: 0 0 auto; padding: 0 10px 10px; display: flex; flex-direction: column; gap: 8px; }
+.composer-area { overscroll-behavior: contain; flex: 0 0 auto; padding: 0 10px 10px; display: flex; flex-direction: column; gap: 8px; }
 .composer-area > .notice-box { max-height: 22dvh; overflow-y: auto; }
 .pills { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; margin: 0 -10px; padding: 0 10px; -webkit-mask-image: linear-gradient(to right, transparent, #000 10px, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(to right, transparent, #000 10px, #000 calc(100% - 24px), transparent); }
 .pills::-webkit-scrollbar { display: none; }
 .pill { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px; max-width: 78%; min-height: 26px; padding: 0 10px; border: 1px solid var(--panel-border); border-radius: 999px; background: transparent; font-size: 12px; color: var(--muted-foreground); white-space: nowrap; }
 .pill.on { color: var(--foreground); border-color: var(--ring); background: var(--row-active); }
-.queue-list { border: 1px solid var(--panel-border); border-radius: 8px; padding: 4px 10px; font-size: 12px; color: var(--muted-foreground); display: flex; flex-direction: column; max-height: 22dvh; overflow-y: auto; }
+.queue-list { border: 1px solid var(--panel-border); border-radius: 8px; padding: 4px 10px; font-size: 12px; color: var(--muted-foreground); display: flex; flex-direction: column; max-height: 22dvh; overflow-y: auto; overscroll-behavior: contain; }
 .queue-list p { padding: 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .queue-list p + p { border-top: 1px solid var(--panel-border); }
 .queue-list button { align-self: flex-start; margin: 4px 0; }
@@ -155,7 +158,7 @@ form { display: flex; flex-direction: column; gap: 12px; }
 .composer { background: var(--card); border: 1px solid var(--panel-border); border-radius: 14px; overflow: hidden; }
 .composer:focus-within { border-color: var(--ring); }
 .composer form { gap: 0; }
-.composer textarea { border: none; background: transparent; resize: none; min-height: 48px; max-height: min(140px, 22dvh); padding: 13px 16px 6px; field-sizing: content; }
+.composer textarea { border: none; background: transparent; resize: none; overscroll-behavior: contain; min-height: 48px; max-height: min(140px, 22dvh); padding: 13px 16px 6px; field-sizing: content; }
 .composer textarea:focus-visible { outline: none; }
 .composer-bar { display: flex; align-items: center; gap: 6px; padding: 6px 8px 8px; border-top: 1px solid var(--panel-border); }
 .spacer { flex: 1; }
@@ -183,7 +186,7 @@ form { display: flex; flex-direction: column; gap: 12px; }
 
 /* Sheets, laid out like the desktop's inspector. */
 .overlay { position: fixed; inset: 0; z-index: 20; background: var(--backdrop, rgba(0, 0, 0, .7)); }
-.sheet { position: fixed; z-index: 21; top: var(--panel-gap); right: var(--panel-gap); bottom: var(--panel-gap); width: min(calc(100% - 2 * var(--panel-gap)), 420px); padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); overflow-y: auto; background: var(--background); border: 1px solid var(--panel-border); border-radius: var(--panel-radius); animation: slide .14s ease-out; }
+.sheet { overscroll-behavior: contain; position: fixed; z-index: 21; top: var(--panel-gap); right: var(--panel-gap); bottom: var(--panel-gap); width: min(calc(100% - 2 * var(--panel-gap)), 420px); padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); overflow-y: auto; background: var(--background); border: 1px solid var(--panel-border); border-radius: var(--panel-radius); animation: slide .14s ease-out; }
 @keyframes slide { from { transform: translateX(16px); opacity: 0; } }
 .sheet-heading { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; min-height: 44px; padding: 0 6px 0 14px; background: var(--background); border-bottom: 1px solid var(--panel-border); }
 .sheet-heading h2 { font-size: 14px; font-weight: 500; }
@@ -215,7 +218,7 @@ form { display: flex; flex-direction: column; gap: 12px; }
 .controls ul { padding-left: 18px; font-size: 13px; }
 
 /* Pairing and connecting screens. */
-.welcome { min-height: 100dvh; display: flex; align-items: center; justify-content: center; padding: max(24px, env(safe-area-inset-top)) var(--panel-gap) max(24px, env(safe-area-inset-bottom)); }
+.welcome { height: 100%; overflow-y: auto; overscroll-behavior: contain; display: flex; align-items: center; justify-content: center; padding: max(24px, env(safe-area-inset-top)) var(--panel-gap) max(24px, env(safe-area-inset-bottom)); }
 .welcome-card { width: min(100%, 400px); display: flex; flex-direction: column; gap: 14px; padding: 24px 20px; background: var(--background); border: 1px solid var(--panel-border); border-radius: var(--panel-radius); }
 .welcome-card h1 { font-size: 18px; }
 .welcome-card .muted { font-size: 13px; }
@@ -226,3 +229,10 @@ form { display: flex; flex-direction: column; gap: 12px; }
 
 @media (min-width: 760px) { .shell { padding-left: 12px; padding-right: 12px; } .panel { max-width: 920px; width: 100%; margin: 0 auto; } .conversation { padding: 22px 32px; } .composer-area { padding: 0 32px 16px; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; } }
+
+/* Offline screen. */
+.offline-icon { display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; border-radius: 10px; background: var(--notice); border: 1px solid var(--notice-border); color: var(--warning); }
+.checklist { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; font-size: 13px; color: var(--muted-foreground); }
+.checklist li { display: flex; gap: 8px; }
+.checklist li::before { content: ""; flex-shrink: 0; width: 5px; height: 5px; margin-top: 8px; border-radius: 50%; background: var(--subtle-foreground); }
+.connection { align-items: center; }

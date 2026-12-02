@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tan
 import { Router, Route, Switch, Link } from 'wouter-preact'
 import { useHashLocation } from 'wouter-preact/use-hash-location'
 import * as Dialog from '@radix-ui/react-dialog'
-import { ArrowUp, Bell, Check, ChevronDown, ChevronLeft, Lock, MessageSquare, PanelRight, Square, WifiOff, X } from 'lucide-preact'
+import { ArrowUp, Bell, Check, ChevronDown, ChevronLeft, Lock, MessageSquare, PanelRight, RotateCw, Square, WifiOff, X } from 'lucide-preact'
 import { api, readStorage, useLive, writeStorage } from './api'
 import { Markdown } from './markdown'
 import { Controls, type Act } from './controls'
@@ -33,12 +33,13 @@ function Pair({ refresh }: { refresh: () => void }) {
   </div></main>
 }
 function Sessions() {
-  const connected = useLive()
+  const live = useLive()
   const sessions = useQuery({ queryKey: ['sessions'], queryFn: () => api<{ epoch: string; sessions: SessionSummary[] }>('/sessions') })
   const list = sessions.data?.sessions || []
+  if (live.offline) return <Offline retry={() => { live.retry(); void sessions.refetch() }} />
   return <div class="shell"><header class="titlebar"><span class="logo logo-m4code" aria-hidden="true" /><h1>Sessions</h1><span class="faint">{list.length} open</span></header>
     <main class="panel sessions">
-      {!connected && <Connection />}{sessions.error && <p class="notice-box error" role="alert">{sessions.error.message}</p>}
+      {!live.connected && <Connection />}{sessions.error && <p class="notice-box error" role="alert">{sessions.error.message}</p>}
       {sessions.isPending && <p class="muted pad">Connecting to your computer…</p>}
       {list.length === 0 && !sessions.isPending && <div class="empty"><MessageSquare size={22} /><p>No open sessions</p><p class="faint">Start one in m4code on your computer and it shows up here.</p></div>}
       {!!list.length && <div class="section-label">Open sessions</div>}
@@ -48,7 +49,22 @@ function Sessions() {
       </Link>)}
     </main></div>
 }
-function Connection() { return <div class="notice-box warning connection" role="status"><WifiOff size={13} /><span>Connecting… Keep Tailscale on and m4code running. Controls unlock when the session is current.</span></div> }
+function Connection() { return <div class="notice-box warning connection" role="status"><LoaderSmall /><span>Reconnecting to your computer…</span></div> }
+/** Shown when the computer has not answered for a while: what to check, and a way to try again. Drafts stay on the phone. */
+function Offline({ retry, error }: { retry: () => void; error?: string }) {
+  const [trying, setTrying] = useState(false)
+  const latest = useRef(retry)
+  latest.current = retry
+  useEffect(() => { const timer = window.setInterval(() => latest.current(), 10000); return () => clearInterval(timer) }, [])
+  return <main class="welcome"><div class="welcome-card offline">
+    <span class="offline-icon"><WifiOff size={20} /></span>
+    <h1>Can't reach your computer</h1>
+    <p class="muted">{error || 'Your phone can\'t connect to m4code right now. It keeps trying in the background.'}</p>
+    <ul class="checklist"><li>m4code is open on your computer, and the computer is awake</li><li>Remote access is on in m4code Settings</li><li>Tailscale is connected on this phone</li></ul>
+    <button class="primary" disabled={trying} onClick={async () => { setTrying(true); try { retry() } finally { setTimeout(() => setTrying(false), 1500) } }}><RotateCw size={14} class={trying ? 'spin' : ''} />{trying ? 'Trying…' : 'Try again'}</button>
+    <p class="hint">Your drafts are saved on this phone.</p>
+  </div></main>
+}
 function QuestionCard({ question, act, disabled }: { question: Question; act: Act; disabled: boolean }) {
   const [selected, setSelected] = useState<string[]>([])
   const [text, setText] = useState('')
@@ -75,7 +91,8 @@ function group(entries: Entry[]) {
 }
 function Chat({ id }: { id: string }) {
   const query = useQueryClient()
-  const connected = useLive(id)
+  const live = useLive(id)
+  const connected = live.connected
   const sessionQuery = useQuery({ queryKey: ['session', id], queryFn: () => api<Session>(`/sessions/${id}`) })
   const session = sessionQuery.data
   const [draft, setDraft] = useState(() => readStorage(`draft:${id}`))
@@ -135,6 +152,7 @@ function Chat({ id }: { id: string }) {
   const doneSteps = c?.plan.filter(p => p.status === 'completed').length || 0
   const current = c?.plan.find(p => p.status !== 'completed')
   const jump = (row: number) => { setControls(false); if (document.getElementById(`entry-${row}`)) { setTail(false); requestAnimationFrame(() => document.getElementById(`entry-${row}`)?.scrollIntoView({ block: 'start' })) } else void loadOlder(row).catch(e => setError(e.message)) }
+  if (live.offline) return <Offline retry={() => { live.retry(); void sessionQuery.refetch() }} />
   return <div class="shell chat"><header class="titlebar"><Link href="/" class="icon-button" aria-label="Back to sessions"><ChevronLeft size={18} /></Link><div class="chat-heading"><h1 class="ellipsis">{session?.title || 'Session'}</h1>{session?.branch && <span class="faint ellipsis">{session.branch}</span>}</div><button class="icon-button" aria-label="Session controls" onClick={() => setControls(true)}><PanelRight size={16} /></button></header>
     <main class="panel thread">
       {!connected && <Connection />}{sessionQuery.error && <div class="notice-box error" role="alert">{sessionQuery.error.message}</div>}
@@ -213,7 +231,8 @@ function App() {
     navigator.serviceWorker.addEventListener('controllerchange', changed)
     return () => navigator.serviceWorker.removeEventListener('controllerchange', changed)
   }, [])
-  if (!info.data) return <main class="welcome"><div class="welcome-card"><span class="logo logo-m4code brand-mark" aria-hidden="true" /><h1>m4code</h1>{info.error ? <><p class="error">Could not reach your computer. Keep Tailscale on and m4code running.</p><button class="primary" onClick={() => void info.refetch()}>Reconnect</button></> : <p class="muted">Connecting to your computer…</p>}</div></main>
+  if (!info.data && info.error) return <Offline retry={() => void info.refetch()} />
+  if (!info.data) return <main class="welcome"><div class="welcome-card"><span class="logo logo-m4code brand-mark" aria-hidden="true" /><h1>m4code</h1><p class="muted">Connecting to your computer…</p></div></main>
   if (info.data.version !== 1) return <main class="welcome"><div class="welcome-card"><h1>App update needed</h1><p class="muted">Reload to match your desktop version. Your drafts are saved.</p><button class="primary" onClick={() => location.reload()}>Reload</button></div></main>
   if (!info.data.paired) return <Pair refresh={() => void info.refetch()} />
   return <><Router hook={useHashLocation}><Switch><Route path="/session/:id">{params => <Chat key={params.id} id={params.id} />}</Route><Route><Sessions /></Route></Switch></Router><DeviceMenu info={info.data} refresh={() => void info.refetch()} />{update && <button class="update" onClick={() => update.waiting?.postMessage('SKIP_WAITING')}>Update available · Reload</button>}</>

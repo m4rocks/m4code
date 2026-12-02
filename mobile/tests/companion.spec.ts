@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { fixture, session } from './fixture'
+import { fixture, host, session } from './fixture'
 
 test('mobile session, approvals, independent draft and explicit command targets', async ({ page }) => {
   const commands = await fixture(page)
@@ -37,4 +37,39 @@ test('pairing occurs inside the app and credentials are not stored in localStora
   await page.getByRole('button', { name: 'Pair this device' }).click()
   await expect(page.getByRole('heading', { name: 'Sessions', exact: true })).toBeVisible()
   expect(await page.evaluate(() => Object.keys(localStorage))).toEqual([])
+})
+
+test('an unreachable computer shows the offline screen, and Try again reconnects', async ({ page }) => {
+  await fixture(page)
+  host.down = true
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: "Can't reach your computer" })).toBeVisible()
+  await page.screenshot({ path: '/tmp/m4code-mobile-offline.png' })
+  host.down = false
+  await page.getByRole('button', { name: 'Try again' }).click()
+  await expect(page.getByRole('heading', { name: 'Sessions', exact: true })).toBeVisible()
+})
+test('a session that stops answering falls back to the offline screen and recovers', async ({ page }) => {
+  await fixture(page)
+  await page.goto(`/#/session/${session.id}`)
+  await expect(page.getByLabel('Message', { exact: true })).toBeVisible()
+  await expect(page.locator('.connection')).toHaveCount(0)
+  host.down = true
+  await expect(page.locator('.connection')).toBeVisible({ timeout: 10000 })
+  await expect(page.getByRole('heading', { name: "Can't reach your computer" })).toBeVisible({ timeout: 20000 })
+  host.down = false
+  await page.getByRole('button', { name: 'Try again' }).click()
+  await expect(page.getByLabel('Message', { exact: true })).toBeVisible()
+})
+test('dragging anywhere never moves the page itself', async ({ page }) => {
+  await fixture(page)
+  await page.goto(`/#/session/${session.id}`)
+  await expect(page.getByLabel('Message', { exact: true })).toBeVisible()
+  for (const target of ['.composer-bar', '.titlebar', '.conversation']) {
+    const box = (await page.locator(target).boundingBox())!
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+    await page.mouse.wheel(0, 600)
+  }
+  await page.evaluate(() => window.scrollTo(0, 400))
+  expect(await page.evaluate(() => [window.scrollY, document.scrollingElement!.scrollTop])).toEqual([0, 0])
 })

@@ -19,26 +19,9 @@ export const session: Session = {
   ] }, auto_compact: null, auto_compact_effective: true, precompute_compact: null, git_available: true, git_busy: false,
   links: [], children: [], outline: [{ row: 0, preview: 'Build a mobile companion', turn: 1 }],
 }
+export const host = { down: false }
 export async function fixture(page: Page, paired = true, current: Session = session, list: SessionSummary[] = [{ id: session.id, title: session.title, project: 'm4code', provider: 'Codex', harness: 'codex', status: 'waiting', parent: null }]) {
   const commands: Mutation[] = []
-  // Playwright cannot hold a routed response open, so keep each fixture stream open like the host's.
-  await page.addInitScript(() => {
-    class OpenEventSource extends EventTarget {
-      onerror: ((event: Event) => void) | null = null
-      readyState = 1
-      constructor(public url: string) {
-        super()
-        void fetch(url).then(r => r.text()).then(body => {
-          for (const block of body.split('\n\n')) {
-            const type = /^event: (.*)$/m.exec(block)?.[1]; const data = /^data: (.*)$/m.exec(block)?.[1]
-            if (type && data) this.dispatchEvent(new MessageEvent(type, { data }))
-          }
-        })
-      }
-      close() { this.readyState = 2 }
-    }
-    (window as unknown as { EventSource: unknown }).EventSource = OpenEventSource
-  })
   await page.route('**/theme.css', route => route.fulfill({ contentType: 'text/css', body: ':root{--window:#181818;--background:#121212;--inset:#101010;--card:#1a1a1a;--card-header:#161616;--popover:#1a1a1a;--foreground:#f0f0f0;--muted-foreground:#8e8e8e;--subtle-foreground:#5e5e5e;--primary:#ffffff;--primary-foreground:#121212;--primary-hover:#dcdcdc;--secondary:#1b1b1b;--secondary-hover:#262626;--muted:#1f1f21;--accent:#222222;--row-hover:#1c1c1c;--row-active:#242424;--input:#2c2c2c;--track:#252834;--border:#242424;--panel-border:#282828;--ring:#444444;--destructive:#e06c75;--destructive-subtle:#251417;--destructive-subtle-border:#55242a;--destructive-solid:#5a2327;--destructive-solid-foreground:#ffd9dc;--success:#7fb069;--warning:#e5c07b;--notice:#1d1512;--notice-border:#3a2a24;--busy:#e5c07b;--claude:#d97757;--panel-radius:8px;--panel-gap:6px}' }))
   // The desktop's own logo SVGs, read from the Rust source the server serves them from.
   const source = readFileSync(new URL('../../src/panels/logos.rs', import.meta.url), 'utf8')
@@ -46,6 +29,7 @@ export async function fixture(page: Page, paired = true, current: Session = sess
   logos.m4code = /path: "logos\/m4code.svg",\s*svg: r#"(.*?)"#/s.exec(source)![1]
   await page.route('**/logos/*.svg', route => route.fulfill({ contentType: 'image/svg+xml', body: logos[new URL(route.request().url()).pathname.split('/').pop()!.replace('.svg', '')] || '<svg xmlns="http://www.w3.org/2000/svg"/>' }))
   await page.route('**/api/v1/**', async route => {
+    if (host.down) { await route.abort('connectionrefused'); return }
     const request = route.request(); const url = new URL(request.url())
     let value: unknown = {}
     if (url.pathname.endsWith('/info')) value = { version: 1, epoch: 'test-epoch', paired, push_key: null }
