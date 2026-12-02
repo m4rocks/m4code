@@ -35,6 +35,7 @@ export async function fixture(page: Page, paired = true, current: Session = sess
     if (url.pathname.endsWith('/info')) value = { version: 1, epoch: 'test-epoch', paired, push_key: null }
     else if (url.pathname.endsWith('/pair')) { paired = true; value = { paired: true } }
     else if (url.pathname.endsWith('/commands')) { const command = request.postDataJSON() as Mutation; commands.push(command); value = { id: command.id, state: 'completed', message: 'Applied' } }
+    else if (url.pathname.includes('/operations/')) value = { id: url.pathname.split('/').pop(), state: 'completed', message: 'Applied' }
     else if (url.pathname.endsWith('/worktrees')) value = { worktrees: [{ target: current.cwd, name: current.branch, branch: current.branch, current: true }] }
     else if (url.pathname.endsWith('/events')) {
       value = url.searchParams.has('session_id') ? current : { epoch: 'test-epoch', sessions: list }

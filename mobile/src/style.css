@@ -6,6 +6,7 @@
   background: var(--window); color: var(--foreground);
   -webkit-font-smoothing: antialiased; font-synthesis: none;
   --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+  --inline-info: var(--info);
 }
 * { box-sizing: border-box; }
 /* The page itself never scrolls or bounces; only the conversation, lists and sheets do, each kept to itself. */
@@ -236,3 +237,40 @@ form { display: flex; flex-direction: column; gap: 12px; }
 .checklist li { display: flex; gap: 8px; }
 .checklist li::before { content: ""; flex-shrink: 0; width: 5px; height: 5px; margin-top: 8px; border-radius: 50%; background: var(--subtle-foreground); }
 .connection { align-items: center; }
+
+/* Interactive reply cards use the same theme tokens as desktop inline UI. */
+.agent-markdown, .inline-ui { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.inline-ui {
+  --text: var(--foreground); --dim: var(--muted-foreground); --faint: var(--subtle-foreground);
+  --accent: var(--primary); --ok: var(--success); --warn: var(--warning); --danger: var(--destructive);
+  --info: var(--inline-info, var(--primary)); --bg: var(--background); --surface: var(--card); --raised: var(--muted);
+  --border: var(--panel-border);
+  overflow: auto; overscroll-behavior: contain; font-size: 13px; overflow-wrap: anywhere;
+}
+.inline-ui :where(div, section, label, button, p, pre, svg, img) { min-width: 0; max-width: 100%; }
+.inline-ui :where(h1, h2, h3, h4, h5, h6, p, figure) { margin: 0; }
+.inline-ui :where(h1, h2, h3, h4, h5, h6) { font-size: 14px; }
+.inline-ui :where(.ui-card, .ui-callout, .ui-tabs, details) { padding: 10px; border: 1px solid var(--border); border-radius: 8px; }
+.inline-ui :where(.ui-card, .ui-callout, .ui-tabs, .ui-col) { display: flex; flex-direction: column; gap: 6px; background: var(--surface); }
+.inline-ui .ui-callout { border-left: 3px solid var(--info); }
+.inline-ui :where(.ui-row, .ui-tab-buttons) { display: flex; flex-wrap: wrap; gap: 6px; align-items: flex-start; }
+.inline-ui .ui-grid { display: grid; grid-template-columns: repeat(var(--ui-cols), minmax(0, 1fr)); gap: 6px; }
+.inline-ui .ui-badge { align-self: flex-start; width: fit-content; padding: 2px 6px; border-radius: 4px; background: var(--raised); color: var(--dim); }
+.inline-ui .ui-check { flex-direction: row; align-items: center; gap: 7px; min-height: 32px; }
+.inline-ui .ui-check input { flex: 0 0 auto; width: 15px; height: 15px; }
+.inline-ui .ui-action { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; }
+.inline-ui .ui-action small { color: var(--dim); }
+.inline-ui .ui-tab-buttons [aria-pressed=true] { background: var(--row-active); color: var(--text); }
+.inline-ui details[open] > summary { margin-bottom: 6px; }
+.inline-ui summary { cursor: pointer; }
+.inline-ui progress { max-width: 100%; accent-color: var(--accent); }
+.inline-ui :where(table, pre) { display: block; overflow: auto; overscroll-behavior: contain; }
+.inline-ui :where(th, td) { border: 1px solid var(--border); padding: 4px 7px; }
+.inline-ui img { display: block; height: auto; object-fit: contain; object-position: left; }
+.inline-ui button { height: auto; min-height: 36px; white-space: normal; }
+.ui-chart figcaption, .ui-chart-labels { display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; color: var(--dim); }
+.ui-chart svg { display: block; width: 100%; height: auto; }
+.ui-bar-group { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 3fr); gap: 6px; margin: 4px 0; }
+.ui-bar-row { display: flex; align-items: center; gap: 4px; }
+.ui-bar-track { flex: 1; position: relative; height: 8px; background: var(--raised); border-radius: 4px; overflow: hidden; }
+.ui-bar-track span { position: absolute; height: 100%; border-radius: inherit; }

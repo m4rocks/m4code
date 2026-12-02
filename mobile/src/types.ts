@@ -5,6 +5,7 @@ export interface Question { id: string; title: string; multi_select: boolean; ta
 export interface Model { id: string; name: string; provider: string; refusal: string | null }
 export interface Controls {
   generation: string; revision: string; working: boolean; waiting: boolean; loading: boolean; error: string | null; idle: boolean;
+  inline_visuals?: boolean;
   turn: number; background_work: boolean; question: Question | null; permission: string | null; permissions: string[];
   permission_pending: boolean; options_pending: boolean; model: string | null; models: Model[]; effort: string | null; efforts: [string, string][];
   context: [number, number] | null; cache: string | null; compaction: string; compact_supported: boolean; queue_held: boolean; queued: string[];

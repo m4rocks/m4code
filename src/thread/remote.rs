@@ -16,6 +16,7 @@ impl ThreadView {
         }));
         json!({
             "generation": self.remote_generation(), "revision":self.remote_revision(),
+            "inline_visuals":self.inline_visuals,
             "working":self.is_working(), "waiting":self.is_waiting(), "loading":self.is_loading(), "error":self.start_error(),
             "idle": idle, "turn":self.turn_seq(), "background_work":self.has_background_work(),
             "question":question, "permission":self.permission(), "permissions":self.permissions(),

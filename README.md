@@ -110,6 +110,8 @@ To release, bump `version` in `Cargo.toml` and push a `vX.Y.Z` tag.
 
 The mobile companion is an installable Preact SPA for open chat sessions. Read and send messages, answer approvals and questions, change models, effort and permissions, create or switch worktrees, and inspect session actions and status. Agents and Git operations run on your computer. Keep m4code running and the computer awake; minimizing the desktop window is supported. Quitting m4code stops remote access. The mobile app has no editor, terminal, or GitHub panel.
 
+With Inline UI enabled for a session, agent replies can show interactive cards, diagrams and charts on your phone. Card buttons that send text use the current session and leave your draft alone. Buttons that open workspace files require the desktop editor.
+
 1. Install Tailscale on your computer and phone and sign both in to the same tailnet. Turn on HTTPS certificates for the tailnet in the Tailscale admin console (**DNS → HTTPS Certificates**). Limit access to the computer with your tailnet's access policy.
 2. In m4code, open **Settings → Remote access** and choose **Enable remote access**. m4code finds this computer's tailnet name and runs `tailscale serve --bg --https=8734 http://127.0.0.1:8734`. The address is `https://<computer>.<tailnet>.ts.net:8734`. A Serve setup you already have on port 443 is left alone. The local server listens only on `127.0.0.1:8734`. Disabling remote access turns the Serve entry off again.
 3. On Linux, Tailscale only lets root change Serve by default. If Settings asks for permission, run `sudo tailscale set --operator=$USER` once, then enable again.

@@ -6,7 +6,7 @@ import { useHashLocation } from 'wouter-preact/use-hash-location'
 import * as Dialog from '@radix-ui/react-dialog'
 import { ArrowUp, Bell, Check, ChevronDown, ChevronLeft, Lock, MessageSquare, PanelRight, RotateCw, Square, WifiOff, X } from 'lucide-preact'
 import { api, readStorage, useLive, writeStorage } from './api'
-import { Markdown } from './markdown'
+import { AgentMarkdown, Markdown } from './markdown'
 import { Controls, type Act } from './controls'
 import { Logo, Run, StatusIcon } from './parts'
 import type { Command, Entry, Info, Mutation, Operation, Question, Session, SessionSummary } from './types'
@@ -74,10 +74,26 @@ function QuestionCard({ question, act, disabled }: { question: Question; act: Ac
     <div class="button-row end"><button type="button" class="ghost" disabled={disabled} onClick={() => void act({ kind: 'answer', question_id: question.id, options: [], text: null, decline: true })}>Decline</button><button class="primary" disabled={disabled || (!selected.length && !text.trim())}>Submit answer</button></div>
   </form></section>
 }
-function Message({ entry }: { entry: Entry }) {
+function Message({ entry, session, send, disabled }: { entry: Entry; session: Session; send: (text: string) => Promise<boolean>; disabled: boolean }) {
+  const [detail, setDetail] = useState<Entry | null>(null)
+  const [error, setError] = useState('')
   if (entry.kind === 'workspace') return <div id={`entry-${entry.index}`} class="notice-box">Moved to {entry.text}</div>
   if (entry.kind === 'notice' || entry.kind === 'error') return <div id={`entry-${entry.index}`} class={`notice-box ${entry.kind === 'error' ? 'error' : ''}`}><Markdown text={entry.text} /></div>
-  return <div id={`entry-${entry.index}`} class={entry.kind === 'user' ? 'user-bubble' : 'agent-text'}><Markdown text={entry.text} />{entry.has_more && <p class="faint small">Message shortened on the phone.</p>}</div>
+  const shown = detail || entry
+  return <div id={`entry-${entry.index}`} class={entry.kind === 'user' ? 'user-bubble' : 'agent-text'}>
+    {entry.kind === 'agent' && session.controls.inline_visuals
+      ? <AgentMarkdown text={shown.text} send={send} disabled={disabled} />
+      : <Markdown text={shown.text} />}
+    {shown.has_more && (detail || entry.kind !== 'agent'
+      ? <p class="faint small">Message shortened on the phone.</p>
+      : <button class="link-button" onClick={async () => {
+        try {
+          setDetail(await api<Entry>(`/sessions/${session.id}/entries/${entry.index}?generation=${encodeURIComponent(session.controls.generation)}`))
+          setError('')
+        } catch (e) { setError((e as Error).message) }
+      }}>Load full message</button>)}
+    {error && <p class="error" role="alert">{error}</p>}
+  </div>
 }
 /** Consecutive thoughts and tool calls fold into one run, as on the desktop. */
 function group(entries: Entry[]) {
@@ -160,7 +176,9 @@ function Chat({ id }: { id: string }) {
         {!!session && (before ?? session.page.before) > 0 && <button class="ghost load-older" onClick={() => void loadOlder().catch(e => setError(e.message))}>Load earlier messages</button>}
         {session && groups.map((g, n) => Array.isArray(g)
           ? <Run key={`${session.controls.generation}:run:${g[0].index}`} entries={g} session={session} live={n === groups.length - 1 && session.controls.working} />
-          : <Message key={`${session.controls.generation}:${g.index}`} entry={g} />)}
+          : <Message key={`${session.controls.generation}:${g.index}`} entry={g} session={session}
+            send={text => act({ kind: 'send', text, follow_up: steer ? 'steer' : 'queue' })}
+            disabled={!connected || busy || !!uncertain || !!c?.loading || !!c?.permission_pending || !!c?.error} />)}
         {c?.working && <p class="working">Working…</p>}
         {c?.error && <div class="notice-box error">{c.error}</div>}
         {c?.question && <QuestionCard key={c.question.id} question={c.question} act={act} disabled={!connected || busy || !!uncertain} />}
@@ -170,7 +188,7 @@ function Chat({ id }: { id: string }) {
       <div class="composer-area">
         {error && <div class="notice-box error" role="alert">{error}</div>}
         {uncertain && <div class="notice-box warning"><span>{session && uncertain.epoch !== session.epoch ? 'The host restarted. Check the conversation and current settings before taking another action.' : 'The previous request has an uncertain result. Checking it reuses its request ID to avoid running it twice.'}</span><div class="button-row"><button disabled={!connected || sending || uncertain.epoch !== session?.epoch} onClick={() => void dispatch(uncertain)}>Check previous request</button><button class="ghost" onClick={() => { sessionStorage.removeItem(`command:${id}`); setUncertain(null); setError('') }}>I checked the session</button></div></div>}
-        {(op || operation.error) && <div class={`notice-box ${op?.state === 'failed' || operation.error ? 'error' : ''}`} role="status"><span>{operation.error?.message || op?.message || (op?.state === 'running' ? 'Applying action…' : op?.state === 'completed' ? 'Action completed' : 'Action needs your confirmation')}</span>{op?.state === 'needs_confirmation' && <div class="button-row"><button disabled={!connected || sending} onClick={() => void act({ kind: 'confirm', operation: op.id, accept: true })}>Continue</button><button class="ghost" disabled={!connected || sending} onClick={() => void act({ kind: 'confirm', operation: op.id, accept: false })}>Cancel</button></div>}{op && ['completed', 'failed'].includes(op.state) && <button class="icon-button small-icon" aria-label="Dismiss action status" onClick={() => setOperationId('')}><X size={12} /></button>}</div>}
+        {(operation.error || (op && op.state !== 'completed')) && <div class={`notice-box ${op?.state === 'failed' || operation.error ? 'error' : ''}`} role="status"><span>{operation.error?.message || op?.message || (op?.state === 'running' ? 'Applying action…' : op?.state === 'failed' ? 'Action failed.' : 'Action needs your confirmation')}</span>{op?.state === 'needs_confirmation' && <div class="button-row"><button disabled={!connected || sending} onClick={() => void act({ kind: 'confirm', operation: op.id, accept: true })}>Continue</button><button class="ghost" disabled={!connected || sending} onClick={() => void act({ kind: 'confirm', operation: op.id, accept: false })}>Cancel</button></div>}{op?.state === 'failed' && <button class="icon-button small-icon" aria-label="Dismiss action status" onClick={() => setOperationId('')}><X size={12} /></button>}</div>}
         {(current || c?.background_work || !!c?.queued.length || c?.working) && <div class="pills">
           {c?.working && <button type="button" class={`pill ${steer ? 'on' : ''}`} onClick={() => setSteer(!steer)} aria-label="Follow-up mode">{steer ? 'Steer follow-ups' : 'Queue follow-ups'}</button>}
           {!!c?.queued.length && <button type="button" class={`pill ${showQueue ? 'on' : ''}`} aria-expanded={showQueue} onClick={() => setShowQueue(!showQueue)}>{c.queued.length} queued</button>}

@@ -14,6 +14,8 @@ test('mobile session, approvals, independent draft and explicit command targets'
   await expect.poll(() => commands.length).toBe(1)
   expect(commands[0].session_id).toBe('session-b')
   expect(commands[0].command).toEqual({ kind: 'answer', question_id: 'question-1', options: ['preact'], text: null, decline: false })
+  await expect(page.getByRole('button', { name: 'Submit answer' })).toBeEnabled()
+  await expect(page.locator('.composer-area [role="status"]')).toHaveCount(0)
   await page.getByLabel('Message', { exact: true }).fill('Keep this draft')
   await page.reload()
   await expect(page.getByLabel('Message', { exact: true })).toHaveValue('Keep this draft')
@@ -27,6 +29,55 @@ test('mobile session, approvals, independent draft and explicit command targets'
   await page.getByRole('button', { name: 'Cancel' }).click()
   expect(commands.filter(c => c.command.kind === 'model')).toHaveLength(0)
   await page.screenshot({ path: '/tmp/m4code-mobile-controls.png', fullPage: true })
+})
+
+test('agent inline UI renders and sends explicit card actions to the open session', async ({ page }) => {
+  const withCard = structuredClone(session)
+  withCard.controls.inline_visuals = true
+  withCard.page.entries[2].text = [
+    'Pick a check.',
+    '```ui',
+    '<card><tabs><tab title="Choices"><col><check label="Lint"/><check label="Tests" checked/>' +
+      '<button submit="Run" onclick="window.pwned=1">Run checks</button></col></tab>' +
+      '<tab title="Preview"><details><summary>More</summary><progress value="75"/></details>' +
+      '<chart type="bar" labels="Passed,Failed"><series name="Checks" values="3,1"/></chart>' +
+      '<svg viewBox="0 0 30 20"><rect width="20" height="10"/></svg></tab></tabs>' +
+      '<button send="Keep going">Continue work</button><button open="README.md">Open file</button>' +
+      '<img src="/never-load"><script>window.pwned=1</script></card>',
+    '```',
+    '~~~ui',
+    '<button send="too early">Unfinished card</button>',
+  ].join('\n')
+  withCard.page.entries[0].text = '```ui\n<button send="from user">User example</button>\n```'
+  const commands = await fixture(page, true, withCard)
+  const requests: string[] = []
+  page.on('request', request => requests.push(new URL(request.url()).pathname))
+  await page.goto(`/#/session/${session.id}`)
+  await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Leave this draft alone')
+  await page.getByRole('button', { name: 'Preview', exact: true }).click()
+  await page.getByText('More', { exact: true }).click()
+  await expect(page.getByRole('progressbar')).toHaveAttribute('value', '75')
+  const diagram = page.getByRole('img', { name: 'Inline diagram' })
+  await expect(diagram).toBeVisible()
+  await expect.poll(() => diagram.evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
+  await expect(page.getByText('Passed', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Choices', exact: true }).click()
+  await page.getByRole('checkbox', { name: 'Lint', exact: true }).check()
+  await page.locator('.inline-ui').screenshot({ path: '/tmp/m4code-mobile-inline-ui.png' })
+  await page.getByRole('button', { name: 'Run checks', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Run checks', exact: true })).toBeDisabled()
+  await page.getByRole('button', { name: 'Continue work', exact: true }).click()
+  await expect.poll(() => commands.length).toBe(2)
+  expect(commands.map(({ session_id, command }) => [session_id, command])).toEqual([
+    [session.id, { kind: 'send', text: 'Run Lint, Tests', follow_up: 'queue' }],
+    [session.id, { kind: 'send', text: 'Keep going', follow_up: 'queue' }],
+  ])
+  await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toHaveValue('Leave this draft alone')
+  await expect(page.getByRole('button', { name: 'Open file', exact: true })).toBeDisabled()
+  await expect(page.getByRole('button', { name: 'Unfinished card', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'User example', exact: true })).toHaveCount(0)
+  expect(await page.evaluate(() => Reflect.get(window, 'pwned'))).toBeUndefined()
+  expect(requests).not.toContain('/never-load')
 })
 test('pairing occurs inside the app and credentials are not stored in localStorage', async ({ page }) => {
   await fixture(page, false)
