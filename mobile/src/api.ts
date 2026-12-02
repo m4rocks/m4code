@@ -30,7 +30,7 @@ export function useLive(sessionId?: string) {
     let stopped = false
     let stream: AbortController | undefined
     let heard = Date.now()
-    const alive = (value: unknown) => {
+    const alive = (value?: unknown) => {
       heard = Date.now(); setLast(heard)
       if (value && typeof value === 'object' && !('error' in value)) query.setQueryData(key, value)
     }
@@ -48,13 +48,17 @@ export function useLive(sessionId?: string) {
               for (;;) {
                 const { value, done } = await reader.read()
                 if (done) break
-                buffer += value.replace(/\r\n/g, '\n')
+                buffer = (buffer + value).replace(/\r\n/g, '\n')
                 for (let end = buffer.indexOf('\n\n'); end >= 0; end = buffer.indexOf('\n\n')) {
                   const block = buffer.slice(0, end); buffer = buffer.slice(end + 2)
-                  const data = block.split('\n').filter(l => l.startsWith('data:')).map(l => l.slice(5).trimStart()).join('\n')
+                  const lines = block.split('\n')
+                  const event = lines.find(line => line.startsWith('event:'))?.slice(6).trim()
+                  if (event === 'heartbeat') { alive(); continue }
+                  if (event !== 'snapshot') continue
+                  const data = lines.filter(l => l.startsWith('data:')).map(l => l.slice(5).trimStart()).join('\n')
                   if (!data) continue
                   delay = 500
-                  try { alive(JSON.parse(data)) } catch { alive(null) }
+                  try { alive(JSON.parse(data)) } catch { /* Wait for the next snapshot. */ }
                 }
               }
             }

@@ -39,6 +39,25 @@ test('pairing occurs inside the app and credentials are not stored in localStora
   expect(await page.evaluate(() => Object.keys(localStorage))).toEqual([])
 })
 
+test('live heartbeats preserve the session list and open chat', async ({ page }) => {
+  await fixture(page)
+  // Only the stream can populate the cache, so an HTTP snapshot can't hide a bad update.
+  await page.route(/\/api\/v1\/sessions(?:\/[^/?]+)?$/, route => route.abort())
+  await page.route(/\/api\/v1\/events(?:\?|$)/, async route => {
+    const snapshot = new URL(route.request().url()).searchParams.has('session_id')
+      ? session
+      : { epoch: session.epoch, sessions: [{ id: session.id, title: session.title, status: 'waiting' }] }
+    await route.fulfill({
+      contentType: 'text/event-stream',
+      body: `event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\nevent: heartbeat\ndata: {}\n\n`,
+    })
+  })
+  await page.goto('/')
+  await expect(page.getByText('1 open', { exact: true })).toBeVisible()
+  await page.getByText(session.title, { exact: true }).click()
+  await expect(page.getByLabel('Message', { exact: true })).toBeVisible()
+})
+
 test('an unreachable computer shows the offline screen, and Try again reconnects', async ({ page }) => {
   await fixture(page)
   host.down = true

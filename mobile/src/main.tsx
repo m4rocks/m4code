@@ -37,11 +37,11 @@ function Sessions() {
   const sessions = useQuery({ queryKey: ['sessions'], queryFn: () => api<{ epoch: string; sessions: SessionSummary[] }>('/sessions') })
   const list = sessions.data?.sessions || []
   if (live.offline) return <Offline retry={() => { live.retry(); void sessions.refetch() }} />
-  return <div class="shell"><header class="titlebar"><span class="logo logo-m4code" aria-hidden="true" /><h1>Sessions</h1><span class="faint">{list.length} open</span></header>
+  return <div class="shell"><header class="titlebar"><span class="logo logo-m4code" aria-hidden="true" /><h1>Sessions</h1>{sessions.data && <span class="faint">{list.length} open</span>}</header>
     <main class="panel sessions">
       {!live.connected && <Connection />}{sessions.error && <p class="notice-box error" role="alert">{sessions.error.message}</p>}
       {sessions.isPending && <p class="muted pad">Connecting to your computer…</p>}
-      {list.length === 0 && !sessions.isPending && <div class="empty"><MessageSquare size={22} /><p>No open sessions</p><p class="faint">Start one in m4code on your computer and it shows up here.</p></div>}
+      {sessions.data?.sessions.length === 0 && <div class="empty"><MessageSquare size={22} /><p>No open sessions</p><p class="faint">Start one in m4code on your computer and it shows up here.</p></div>}
       {!!list.length && <div class="section-label">Open sessions</div>}
       {list.map(s => <Link class="session-row" href={`/session/${s.id}`} key={s.id}>
         <StatusIcon state={s.status} />
