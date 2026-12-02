@@ -519,6 +519,8 @@ impl Workspace {
                 ThreadEvent::OpenPath(path, line, end_line) => ws.open_from_terminal_range(&sub_id, path, *line, *end_line, window, cx),
                 ThreadEvent::AbortChildren => ws.end_child_sessions(&sub_id, window, cx),
                 ThreadEvent::Idle(outcome) => {
+                    if *outcome == "completed" { ws.remote.notify(&sub_id, "A session finished its work."); }
+                    if *outcome == "failed" { ws.remote.notify(&sub_id, "A session needs attention after an error."); }
                     if let Some(harness) = ws.store.session(&sub_id).and_then(|r| r.agent.as_ref()).map(|m| m.harness) {
                         ws.request_limits_refresh(harness, cx);
                     }

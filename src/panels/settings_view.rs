@@ -271,6 +271,7 @@ pub(super) fn render_settings_card(
                 .into_any_element()
         }
         SettingsPage::Keyboard => keyboard_page().into_any_element(),
+        SettingsPage::Remote => ws.remote_settings(cx).into_any_element(),
         SettingsPage::Projects => sections()
             .child(ws.projects_section(renaming.as_ref(), cx))
             .child(worktrees_section(worktrees, window, cx))

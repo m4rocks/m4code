@@ -27,10 +27,15 @@ impl Workspace {
     /// transcript and sending `message`: the user's, or with `by_agent` what the agent said to hand over.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn dynamic_handoff(&mut self, id: &str, to: Harness, model: Option<String>, message: String, by_agent: bool, effort: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.handoff_with_focus(id, to, model, message, by_agent, effort, false, window, cx);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn handoff_with_focus(&mut self, id: &str, to: Harness, model: Option<String>, message: String, by_agent: bool, effort: Option<String>, remote: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(thread) = self.live_view(id).and_then(|v| v.thread()).cloned() else { return };
         let switching_worktree = self.switching_worktree.contains_key(id);
         if switching_worktree || self.pending_handoffs.contains_key(id) || self.compacting.contains_key(id) {
-            if !by_agent {
+            if !by_agent && !remote {
                 thread.update(cx, |v, cx| v.paste_text(&message, window, cx));
             }
             let message = if switching_worktree { "Wait for the worktree switch to finish." }
@@ -57,14 +62,14 @@ impl Workspace {
             capabilities::handoff(from, to, initiator).refusal().or(crossing.refusal()).map(String::from)
         };
         if let Some(refusal) = refusal {
-            if !by_agent {
+            if !by_agent && !remote {
                 thread.update(cx, |v, cx| v.paste_text(&message, window, cx));
             }
             thread.update(cx, |v, cx| v.fail_handoff(refusal, cx));
             return;
         }
         let cwd = rec.cwd.clone();
-        let draft = (!by_agent).then(|| message.clone());
+        let draft = (!by_agent && !remote).then(|| message.clone());
         let mut meta = rec.agent.clone().unwrap_or_default();
         let target = meta.provider_sessions.get(to.key()).cloned();
         let (from_name, transcript, mut prior_entries, count, permission) = {
@@ -130,7 +135,7 @@ impl Workspace {
         thread.update(cx, |v, cx| v.hold_workspace_switch(true, cx));
         let source = self.live.remove(index);
         self.pending_handoffs.insert(id.into(), Pending { source, meta, draft, kind: Replacement::Handoff });
-        let foreground = !by_agent || self.active_id().is_some_and(|a| a == id);
+        let foreground = !remote && (!by_agent || self.active_id().is_some_and(|a| a == id));
         let shell = self.shells.remove(id);
         self.start_thread_with_focus(rec, start, false, foreground, window, cx);
         if let Some(shell) = shell {

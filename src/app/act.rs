@@ -541,7 +541,7 @@ impl Workspace {
 }
 
 /// Deterministic, harness-agnostic commit subject derived from `git diff --cached --stat --patch`.
-fn summarize_commit_diff(prompt: &str) -> String {
+pub(super) fn summarize_commit_diff(prompt: &str) -> String {
     let files: Vec<&str> = prompt
         .lines()
         .filter_map(|line| line.strip_prefix("diff --git a/").and_then(|rest| rest.split(" b/").nth(1)))

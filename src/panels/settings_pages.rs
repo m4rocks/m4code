@@ -458,6 +458,55 @@ pub fn executable_field(input: &gpui::Entity<InputState>, ws: &Workspace) -> Div
         .children(error.map(|message| div().text_size(crate::panels::scale::px(11.0)).text_color(theme().destructive).child(message)))
 }
 
+impl Workspace {
+    pub(crate) fn remote_settings(&self, cx: &mut Context<Self>) -> Div {
+        let running = self.remote.running();
+        let label = if self.remote.setting_up { "Setting up Tailscale…" } else if running { "Disable remote access" } else { "Enable remote access" };
+        let mut rows = vec![
+            div().px(px(14.0)).py(px(8.0)).flex().flex_col().gap(px(8.0))
+                .child("Private mobile companion")
+                .child(faint("Uses Tailscale on this computer and your phone. m4code finds this computer's tailnet address and sets up Tailscale Serve for you. Keep m4code running and the computer awake."))
+                .child(btn::text("remote-toggle", label, true)
+                    .on_click(cx.listener(|ws: &mut Workspace, _: &ClickEvent, _, cx| {
+                        if ws.remote.setting_up { return; }
+                        if ws.remote.running() { ws.disable_remote(cx); } else { ws.enable_remote(cx); }
+                    }))).into_any_element(),
+        ];
+        if let Some(error) = &self.remote.error {
+            // A fix the user runs themselves, such as Tailscale's operator command, is quoted in backticks.
+            let command = error.split('`').nth(1).map(str::to_string);
+            rows.push(div().px(px(14.0)).flex().flex_col().gap(px(8.0)).child(warn(error.clone()))
+                .children(command.map(|command| btn::text("remote-copy-fix", "Copy command", false).on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(command.clone()))))))
+                .into_any_element());
+        }
+        if running {
+            let url = self.remote.config.origin.clone();
+            rows.push(div().px(px(14.0)).py(px(8.0)).flex().flex_col().gap(px(8.0))
+                .child(faint(url.clone()))
+                .child(btn::text("remote-copy-address", "Copy address", false).on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(url.clone())))))
+                .child(btn::text("remote-pair", "Generate pairing code", true).on_click(cx.listener(|ws: &mut Workspace, _: &ClickEvent, _, cx| {
+                    let code = ws.remote.auth.lock().unwrap().pair_code();
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(code.clone()));
+                    ws.remote.pairing_code = Some(code);
+                    cx.notify();
+                })))
+                .children(self.remote.pairing_code.as_ref().map(|code| div().flex().flex_col().gap(px(4.0)).child(div().text_size(crate::panels::scale::px(22.0)).child(format!("{} {}", &code[..3], &code[3..]))).child(faint("Copied. Enter it in the installed phone app within 5 minutes."))))
+                .into_any_element());
+        }
+        let devices = self.remote.auth.lock().unwrap().credentials.devices.clone();
+        for device in devices {
+            let id = device.id;
+            rows.push(div().px(px(14.0)).py(px(8.0)).flex().items_center().justify_between()
+                .child(div().child(device.name).child(faint(if device.subscription.is_some() { "Notifications enrolled" } else { "Notifications off" })))
+                .child(btn::text(format!("remote-revoke-{id}"), "Revoke", false).on_click(cx.listener(move |ws: &mut Workspace, _: &ClickEvent, _, cx| {
+                    if let Err(why) = ws.remote.auth.lock().unwrap().revoke(&id) { ws.remote.error = Some(why); }
+                    cx.notify();
+                }))).into_any_element());
+        }
+        div().flex().flex_col().gap(px(16.0)).child(settings_group("REMOTE ACCESS", None, rows))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

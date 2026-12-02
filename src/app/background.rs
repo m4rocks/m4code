@@ -220,6 +220,15 @@ impl Workspace {
                     (status.map_or_else(|| v.read(cx).is_working(), |s| s == "busy"), status.is_some_and(|s| s == "waiting"), None, false, None)
                 }
             };
+            // Mobile attention is independent of which desktop tab happens to be visible.
+            if let Some(thread) = l.view.thread() {
+                if let Some(q) = thread.read(cx).pending_question() {
+                    if self.remote_questions.get(&l.id) != Some(&q.id) {
+                        self.remote.notify(&l.id, "A session needs your answer.");
+                        self.remote_questions.insert(l.id.clone(), q.id);
+                    }
+                } else { self.remote_questions.remove(&l.id); }
+            }
             let before = self.activity.get(&l.id).copied();
             let mut idle_since = self.idle_since.get(&l.id).copied();
             // A thread's turn ending is exact, and a follow-up starts before it reports idle. Only a terminal's

@@ -13,10 +13,11 @@ pub enum SettingsPage {
     Skills,
     M4codeTools,
     Keyboard,
+    Remote,
 }
 
 impl SettingsPage {
-    pub const ALL: [SettingsPage; 6] = [Self::General, Self::Harnesses, Self::Projects, Self::Skills, Self::M4codeTools, Self::Keyboard];
+    pub const ALL: [SettingsPage; 7] = [Self::General, Self::Harnesses, Self::Projects, Self::Skills, Self::M4codeTools, Self::Keyboard, Self::Remote];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -26,6 +27,7 @@ impl SettingsPage {
             Self::M4codeTools => "m4code tools",
             Self::Projects => "Projects",
             Self::Keyboard => "Keyboard",
+            Self::Remote => "Remote access",
         }
     }
 
@@ -38,6 +40,7 @@ impl SettingsPage {
             Self::M4codeTools => IconName::Brackets,
             Self::Projects => IconName::FolderOpen,
             Self::Keyboard => IconName::Keyboard,
+            Self::Remote => IconName::Link,
         }
     }
 
@@ -49,6 +52,7 @@ impl SettingsPage {
             Self::Skills => "Install SKILL.md packages from skills.sh and sync them across active harnesses.",
             Self::M4codeTools => "Built-in MCP tools exposed to sessions. Applies to new sessions and after compaction.",
             Self::Keyboard => "Every keyboard shortcut m4code has. They can't be changed yet.",
+            Self::Remote => "Control open sessions from your phone over Tailscale.",
         }
     }
 
@@ -324,7 +328,9 @@ mod tests {
         assert_eq!(Projects.next(), Skills);
         assert_eq!(Skills.next(), M4codeTools);
         assert_eq!(M4codeTools.next(), Keyboard);
-        assert_eq!(Keyboard.next(), Keyboard);
+        assert_eq!(Keyboard.next(), Remote);
+        assert_eq!(Remote.next(), Remote);
+        assert_eq!(Remote.prev(), Keyboard);
         assert_eq!(Keyboard.prev(), M4codeTools);
         assert_eq!(M4codeTools.prev(), Skills);
         assert_eq!(Projects.prev(), Harnesses);

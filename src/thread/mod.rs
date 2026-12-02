@@ -9,6 +9,7 @@ mod keys;
 mod outline;
 pub use outline::TurnOutlineItem;
 mod queue;
+mod remote;
 pub(crate) use queue::clear as clear_queue;
 mod render;
 #[cfg(test)]
@@ -371,6 +372,7 @@ struct RunCache {
 }
 
 pub struct ThreadView {
+    remote_instance: String,
     record_id: String,
     pub harness: Harness,
     /// Aggregated models from every enabled harness, shown together in one picker.
@@ -669,6 +671,7 @@ impl ThreadView {
             });
         });
         let mut view = ThreadView {
+            remote_instance: uuid::Uuid::new_v4().to_string(),
             record_id: start.record_id.clone(),
             harness: start.harness,
             all_models: start.all_models.clone(),
@@ -2146,6 +2149,10 @@ impl ThreadView {
             cx.notify();
             return;
         }
+        self.enqueue_user_message(text, follow_up, cx);
+    }
+
+    fn enqueue_user_message(&mut self, text: String, follow_up: crate::store::FollowUp, cx: &mut Context<Self>) {
         if self.can_steer(&text, follow_up) {
             self.steer(Queued::new(text, true), cx);
             return;
