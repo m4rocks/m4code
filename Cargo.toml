@@ -112,6 +112,8 @@ opt-level = 2
 # word or line.
 # Markdown quote rules use the muted text color so they stay visible on user-message bubbles, whose background
 # matches the theme's ordinary border color.
+# Long fit-content Markdown views retain paragraph heights and rebuild visible paragraphs while scrolling;
+# selection, capped previews and paragraphs with dynamic resources retain the full layout path.
 [patch.crates-io]
 gpui-base = { path = "vendor/gpui-base" }
 

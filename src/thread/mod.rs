@@ -11,6 +11,8 @@ pub use outline::TurnOutlineItem;
 mod queue;
 pub(crate) use queue::clear as clear_queue;
 mod render;
+#[cfg(test)]
+mod perf;
 mod review;
 pub(crate) use review::{REVIEW_DIFF_MAX_CHARS, build_review_prompt, clear_turn_reviews, prune_turn_reviews_from_row};
 mod timeline;
@@ -448,6 +450,10 @@ pub struct ThreadView {
     history_at: Option<usize>,
     draft: String,
     list: ListState,
+    /// Entry indices represented by list items; collapsed steps never enter the virtual list.
+    visible_rows: Vec<usize>,
+    /// Visible user entries, for footer metadata without rescanning the conversation on each frame.
+    user_rows: Vec<usize>,
     chat_glide: crate::panels::glide::SmoothList,
     screenshot: Option<std::sync::Arc<gpui::Image>>,
     screenshot_focus: FocusHandle,
@@ -716,6 +722,8 @@ impl ThreadView {
             history_at: None,
             draft: String::new(),
             list,
+            visible_rows: (0..rows).collect(),
+            user_rows: Vec::new(),
             chat_glide: Default::default(),
             screenshot: None,
             screenshot_focus: cx.focus_handle(),
@@ -797,6 +805,7 @@ impl ThreadView {
         if start.prompt.is_some() {
             view.queue_changed();
         }
+        view.remeasure(0);
         view.start(start, cx);
         view
     }
@@ -3541,7 +3550,7 @@ impl ThreadView {
                 let formatted = render::keep_line_breaks(text);
                 render::ensure_markdown_state(&mut self.markdown, ix, &formatted, cx);
             }
-            Some(Entry::Agent(text)) => {
+            Some(Entry::Agent(text) | Entry::Thought(text)) => {
                 let text = text.clone();
                 render::ensure_markdown_state(&mut self.markdown, ix, &text, cx);
             }
@@ -3590,17 +3599,53 @@ impl ThreadView {
         self.invalidate_groups(from);
         let rows = self.thread.entries.len();
         let from = self.group_start_before(from).min(from).min(self.rows).min(rows);
-        let shared = self.rows.min(rows);
-        if rows > self.rows {
-            self.list.splice(self.rows..self.rows, rows - self.rows);
-        } else if rows < self.rows {
-            self.list.splice(rows..self.rows, 0);
+        let list_from = self.visible_rows.partition_point(|&row| row < from);
+        self.user_rows.truncate(self.user_rows.partition_point(|&row| row < from));
+        let mut tail = Vec::new();
+        let mut row = from;
+        while row < rows {
+            if matches!(&self.thread.entries[row], Entry::WorkspaceBoundary(_))
+                || matches!(&self.thread.entries[row], Entry::User(text) if crate::harness::thread::is_hidden_prompt(text))
+            {
+                row += 1;
+                continue;
+            }
+            tail.push(row);
+            if user_actions::is_visible_user_entry(&self.thread.entries[row]) {
+                self.user_rows.push(row);
+            }
+            row = self.tool_run(row).filter(|run| !self.run_open(run)).map_or(row + 1, |run| run.end);
         }
-        if from < shared {
-            self.list.remeasure_items(from..shared);
+        let unchanged = self.visible_rows[list_from..].iter().zip(&tail).take_while(|(a, b)| a == b).count();
+        let splice_from = list_from + unchanged;
+        if splice_from != self.visible_rows.len() || unchanged != tail.len() {
+            let scroll = self.list.logical_scroll_top();
+            let anchor = self.visible_rows.get(scroll.item_ix).copied().unwrap_or(self.rows);
+            let following = self.list.is_following_tail();
+            self.list.splice(splice_from..self.visible_rows.len(), tail.len() - unchanged);
+            self.visible_rows.truncate(splice_from);
+            self.visible_rows.extend_from_slice(&tail[unchanged..]);
+            if !following {
+                let item_ix = self.list_row_for_entry(anchor);
+                let offset_in_item = if self.visible_rows.get(item_ix) == Some(&anchor) { scroll.offset_in_item } else { px(0.0) };
+                self.list.scroll_to(gpui::ListOffset {
+                    item_ix,
+                    offset_in_item,
+                });
+            }
+        }
+        if list_from < self.visible_rows.len() {
+            self.list.remeasure_items(list_from..self.visible_rows.len());
         }
         self.rows = rows;
         self.refresh_find(from);
+    }
+
+    fn list_row_for_entry(&self, row: usize) -> usize {
+        if row >= self.thread.entries.len() {
+            return self.visible_rows.len();
+        }
+        self.visible_rows.binary_search(&row).unwrap_or_else(|next| next.saturating_sub(1))
     }
 
     pub(super) fn show_jump_to_latest(&self) -> bool {
@@ -4053,6 +4098,18 @@ impl ThreadView {
         self.last_turn = done.then_some(Duration::from_secs(75));
         cx.notify();
     }
+
+    pub(crate) fn screenshot_thinking(&mut self, cx: &mut Context<Self>) {
+        self.thread.entries = vec![
+            Entry::User("Check Markdown formatting in thinking steps.".into()),
+            Entry::Thought("**Checking the rendering path**\n\nKeep **bold**, *italics*, and `inline code` readable.\n\n- Reuse the existing Markdown renderer.\n- Preserve [links](https://example.com) and ~~old ideas~~.\n\n> Keep the thinking text compact and muted.".into()),
+            Entry::Agent("The expanded step above uses Markdown. The next step stays collapsed.".into()),
+            Entry::Thought("**Checking the collapsed preview**\n\nThis detail stays hidden until expanded.".into()),
+        ];
+        self.expanded_tools.insert("thought:1".into());
+        self.remeasure(0);
+        cx.notify();
+    }
 }
 
 #[cfg(test)]
@@ -4064,7 +4121,7 @@ mod tests {
         super::Event::Update { session_id: None, update }
     }
 
-    fn test_start(cwd: std::path::PathBuf, harness: Harness) -> super::Start {
+    pub(super) fn test_start(cwd: std::path::PathBuf, harness: Harness) -> super::Start {
         super::Start {
             skills_ready: None,
             record_id: String::new(), harness, all_models: vec![], picked: vec![], cwd,
@@ -4337,9 +4394,10 @@ finally:
             assert_eq!(v.rows, 3, "appending a tool call must update rows immediately");
             assert_eq!(
                 v.list.item_count(),
-                v.thread.entries.len() + 1,
+                3,
                 "list must keep the trailing turn-status row immediately so it never flashes away"
             );
+            assert_eq!(v.visible_rows, [0, 1], "the new tool joins the collapsed run");
             assert!(v.pending_remeasure.is_none());
 
             // Streaming into an existing message row still coalesces behind the timer.
@@ -4347,7 +4405,8 @@ finally:
                 "sessionUpdate": "agent_message_chunk",
                 "content": { "type": "text", "text": "hello" },
             })), cx);
-            assert_eq!(v.list.item_count(), v.thread.entries.len() + 1);
+            assert_eq!(v.visible_rows, [0, 1, 3]);
+            assert_eq!(v.list.item_count(), 4, "visible entries plus turn status");
             assert!(v.pending_remeasure.is_none());
             v.on_event(update_event(serde_json::json!({
                 "sessionUpdate": "agent_message_chunk",
@@ -6198,6 +6257,37 @@ finally:
         cx.update(|window, app| window.draw(app).clear(app));
         let expanded = view.read_with(cx, |v, _| v.list.bounds_for_item(0).expect("thought row").size.height);
         assert!(expanded > collapsed, "clicking a collapsed thought should expand it: {expanded:?} vs {collapsed:?}");
+    }
+
+    #[gpui::test]
+    fn thinking_steps_parse_markdown_and_keep_the_parse_while_streaming(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let dir = tempfile::tempdir().unwrap();
+        let mut start = test_start(dir.path().into(), Harness::Codex);
+        start.prior_entries = vec![Entry::Thought("**Checking** *formatting* and `code`".into())];
+        let (view, cx) = cx.add_window_view(|window, cx| super::ThreadView::new(start, window, cx));
+        view.update(cx, |v, cx| {
+            v.phase = super::Phase::Ready;
+            v.expanded_tools.insert("thought:0".into());
+            v.remeasure(0);
+            cx.notify();
+        });
+        cx.update(|window, app| window.draw(app).clear(app));
+        let original = view.read_with(cx, |v, app| {
+            let state = &v.markdown[&0];
+            assert_eq!(state.read(app).rendered_text().as_str(), "Checking formatting and code\n");
+            assert!(!state.read(app).painted_text_bounds().is_empty(), "the expanded thought must render its Markdown view");
+            state.entity_id()
+        });
+        view.update(cx, |v, cx| {
+            v.thread.entries[0] = Entry::Thought("**Checking** *formatting* and `code` with **more**".into());
+            v.sync_markdown(0, cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |v, app| {
+            assert_eq!(v.markdown[&0].entity_id(), original);
+            assert_eq!(v.markdown[&0].read(app).rendered_text().as_str(), "Checking formatting and code with more\n");
+        });
     }
 
     #[test]

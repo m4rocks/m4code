@@ -35,6 +35,11 @@ const FOLDED_LINES: usize = 6;
 /// Shared max width for conversation entries, plan/question cards, and the bottom composer so edges align cleanly.
 pub(super) const COLUMN_MAX_W: f32 = 840.0;
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static ENTRY_RENDERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Render for ThreadView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(draft) = self.pending_edit_draft.take() {
@@ -68,7 +73,10 @@ impl Render for ThreadView {
         if let Some(review) = self.render_review(window, cx) {
             return root.child(review);
         }
-        let conversation = list(self.list.clone(), cx.processor(|v: &mut Self, ix: usize, window, cx| v.render_entry(ix, window, cx)))
+        let conversation = list(self.list.clone(), cx.processor(|v: &mut Self, ix: usize, window, cx| {
+            let row = v.visible_rows.get(ix).copied().unwrap_or(v.thread.entries.len());
+            v.render_entry(row, window, cx)
+        }))
             .size_full()
             .pt(px(14.0));
         // The conversation ends above the message box rather than under it, so everything written before a question
@@ -410,6 +418,18 @@ impl ThreadView {
     }
 
     fn render_entry(&mut self, ix: usize, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        #[cfg(test)]
+        ENTRY_RENDERS.with(|count| count.set(count.get() + 1));
+        if matches!(self.thread.entries.get(ix), Some(Entry::Thought(_))) {
+            self.sync_markdown(ix, cx);
+        }
+        // A collapsed run previews its last step even when that step's own row is hidden.
+        if let Some(run) = self.tool_run(ix)
+            && run.start == ix
+            && matches!(self.thread.entries.get(run.end - 1), Some(Entry::Thought(_)))
+        {
+            self.sync_markdown(run.end - 1, cx);
+        }
         let Some(entry) = self.thread.entries.get(ix) else { return self.render_turn_status() };
         let body = match entry {
             Entry::User(text) if crate::harness::thread::is_hidden_prompt(text) => return div().into_any_element(),
@@ -631,7 +651,7 @@ impl ThreadView {
         let duration = timing.and_then(|(_, done)| *done);
         let expanded = (self.detail && !self.collapsed_thoughts.contains(&ix))
             || self.expanded_tools.contains(&key);
-        let preview = first_line(text);
+        let preview = self.thought_preview(ix, text, cx);
         let header = elements::reasoning_header(ix, preview, streaming, duration, expanded).on_click(cx.listener(
             move |v, _: &ClickEvent, window, cx| {
                 if v.detail {
@@ -648,10 +668,20 @@ impl ThreadView {
             },
         ));
         let mut block = div().flex().flex_col().child(header);
-        if expanded && !text.trim().is_empty() {
-            block = block.child(elements::reasoning_body(text));
+        if expanded && !text.trim().is_empty()
+            && let Some(state) = self.markdown.get(&ix)
+        {
+            let content = chat_links(crate::github::ui::styled_markdown(TextView::new(state)), ix, cx);
+            block = block.child(elements::reasoning_body(content.into_any_element()));
         }
         block.into_any_element()
+    }
+
+    fn thought_preview(&self, ix: usize, text: &str, cx: &Context<Self>) -> String {
+        self.markdown.get(&ix).map_or_else(
+            || first_line(text),
+            |state| first_line(state.read(cx).rendered_text().as_str()),
+        )
     }
 
     /// Tool call row built on `Trace` + `CodeBlock`: kind icon, status badge, file location chips, and collapsible output.
@@ -898,7 +928,9 @@ impl ThreadView {
             None => ix,
         };
         self.remeasure(start);
-        self.list.scroll_to_reveal_item(ix);
+        // Newly expanded steps have no measured height yet. A pixel-based reveal cannot locate them.
+        self.chat_glide.cancel();
+        self.list.scroll_to(gpui::ListOffset { item_ix: self.list_row_for_entry(ix), offset_in_item: px(0.0) });
         cx.notify();
     }
 
@@ -910,7 +942,7 @@ impl ThreadView {
         ix.checked_sub(1).and_then(|row| self.tool_run(row)).map_or(ix, |run| run.start)
     }
 
-    fn tool_run(&self, ix: usize) -> Option<std::ops::Range<usize>> {
+    pub(super) fn tool_run(&self, ix: usize) -> Option<std::ops::Range<usize>> {
         let len = self.thread.entries.len();
         let mut cache = self.run_cache.borrow_mut();
         if cache.entries != len || cache.ranges.len() != len {
@@ -941,7 +973,7 @@ impl ThreadView {
 
     /// A run is open while Ctrl+O shows everything or after a click on its line; one step alone is always open. Runs
     /// only grow at their end, so the first entry's place names a run for as long as it lasts.
-    fn run_open(&self, run: &std::ops::Range<usize>) -> bool {
+    pub(super) fn run_open(&self, run: &std::ops::Range<usize>) -> bool {
         run.len() == 1 || self.detail || self.expanded_tools.contains(&format!("run:{}", run.start))
     }
 
@@ -956,7 +988,7 @@ impl ThreadView {
         let thoughts = steps.len() - calls.len() - reports.len();
         let latest = match steps.last() {
             Some(Entry::Tool(call)) => title_in_cwd(call, &self.cwd),
-            Some(Entry::Thought(text)) => text.clone(),
+            Some(Entry::Thought(text)) => self.thought_preview(run.end - 1, text, cx),
             Some(Entry::User(text)) => parse_subagent_report(text).map(|r| report_line(r.title, r.state)).unwrap_or_default(),
             _ => String::new(),
         };

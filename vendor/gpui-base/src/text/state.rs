@@ -98,6 +98,7 @@ pub struct TextViewState {
     entity_id: EntityId,
     pub(super) focus_handle: FocusHandle,
     pub(super) list_state: ListState,
+    fit_content_cache: super::fit_content::ParagraphCache,
 
     /// The bounds of the text view
     bounds: Bounds<Pixels>,
@@ -217,6 +218,7 @@ impl TextViewState {
             auto_scroll: AutoScroll::default(),
             selection_adapter,
             parsed_content: Default::default(),
+            fit_content_cache: Default::default(),
             stream_fade: StreamFadeTracker::default(),
             fade_tick: None,
             format,
@@ -465,6 +467,7 @@ impl TextViewState {
     /// while keeping their old sizes as hints, so the scrollbar does not
     /// collapse in the frame before the next layout measures the real heights.
     fn invalidate_measured_heights(&self) {
+        self.fit_content_cache.borrow_mut().clear();
         let count = self.list_state.item_count();
         if count > 0 {
             self.list_state.remeasure_items(0..count);
@@ -1078,6 +1081,9 @@ impl Render for TextViewState {
                     } else {
                         None
                     },
+                    (!self.scrollable && self.max_lines.is_none() && !self.is_selecting
+                        && !self.selection_adapter.is_part_of_window_selection(cx) && node_cx.reveal.is_none())
+                        .then_some(self.fit_content_cache.clone()),
                     &node_cx,
                     window,
                     cx,

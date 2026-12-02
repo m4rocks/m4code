@@ -32,9 +32,9 @@ fn renderer() -> Result<Option<Box<dyn PlatformHeadlessRenderer>>> {
 #[ignore = "requires an offscreen GPU renderer; run with just screenshot"]
 fn capture() -> Result<()> {
     let scenario = std::env::var("M4CODE_SCREENSHOT_SCENARIO").unwrap_or_else(|_| "home".into());
-    let session_scenario = matches!(scenario.as_str(), "session-loading" | "session" | "session-short" | "session-done" | "session-auth" | "session-no-compact" | "session-scrolled" | "session-quotes" | "session-quotes-menu" | "session-events" | "toast" | "review" | "review-hover");
+    let session_scenario = matches!(scenario.as_str(), "session-loading" | "session" | "session-short" | "session-done" | "session-auth" | "session-no-compact" | "session-scrolled" | "session-quotes" | "session-quotes-menu" | "session-thinking" | "session-events" | "toast" | "review" | "review-hover" | "review-long" | "session-long" | "session-long-answer");
     let shortcut = match scenario.as_str() {
-        "home" | "dashboards-disabled" | "picker" | "context-menu" | "github" | "github-wide" | "github-issues" | "github-loading" | "github-refreshing" | "github-popup-loading" | "editor" | "session-loading" | "session" | "session-short" | "session-done" | "session-auth" | "session-no-compact" | "session-scrolled" | "session-quotes" | "session-quotes-menu" | "session-events" | "toast" | "harnesses" | "harness-dialog" | "review" | "review-hover" => None,
+        "home" | "dashboards-disabled" | "picker" | "context-menu" | "github" | "github-wide" | "github-issues" | "github-loading" | "github-refreshing" | "github-popup-loading" | "editor" | "session-loading" | "session" | "session-short" | "session-done" | "session-auth" | "session-no-compact" | "session-scrolled" | "session-quotes" | "session-quotes-menu" | "session-thinking" | "session-events" | "toast" | "harnesses" | "harness-dialog" | "review" | "review-hover" | "review-long" | "session-long" | "session-long-answer" => None,
         "usage" => None,
         "settings" => Some(Keystroke::parse("secondary-,").expect("Settings shortcut")),
         name if name.starts_with("settings-") => None,
@@ -182,6 +182,9 @@ fn capture() -> Result<()> {
                 if matches!(scenario.as_str(), "session-quotes" | "session-quotes-menu") {
                     view.update(cx, |v, cx| v.screenshot_quoted_context(scenario == "session-quotes-menu", cx));
                 }
+                if scenario == "session-thinking" {
+                    view.update(cx, |v, cx| v.screenshot_thinking(cx));
+                }
                 if scenario == "session-events" {
                     let now = crate::store::now();
                     ws.store.data.claude_usage.seven_day = Some(crate::store::RateLimit { utilization: Some(1.0), resets_at: Some(now + 300), seen_at: now });
@@ -198,8 +201,16 @@ fn capture() -> Result<()> {
                     state.error = Some("Usage is stale. Sign in to refresh it.".into());
                     cx.notify();
                 }
-                if matches!(scenario.as_str(), "review" | "review-hover") {
-                    view.update(cx, |v, cx| v.screenshot_review(cx));
+                if matches!(scenario.as_str(), "review" | "review-hover" | "review-long") {
+                    view.update(cx, |v, cx| {
+                        if scenario == "review-long" { v.fixture_review(100_000, cx); } else { v.screenshot_review(cx); }
+                    });
+                }
+                if scenario == "session-long" {
+                    view.update(cx, |v, cx| v.fixture_tools(5000, cx));
+                }
+                if scenario == "session-long-answer" {
+                    view.update(cx, |v, cx| v.fixture_answer(1000, cx));
                 }
             }
             if scenario == "toast" {

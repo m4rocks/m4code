@@ -1,5 +1,6 @@
 mod document;
 mod format;
+mod fit_content;
 mod inline;
 mod inline_element;
 mod inline_flow;
