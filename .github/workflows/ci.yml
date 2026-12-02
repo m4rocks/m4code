@@ -34,9 +34,7 @@ jobs:
         run: just lint
       - name: Rust tests
         run: just test-app
-      - name: Bridge tests
-        run: just test-bridge
       - name: Install Claude Code CLI (for the mod tests)
-        run: npm install -g @anthropic-ai/claude-code@2.1.309
+        run: npm install -g @anthropic-ai/claude-code@2.1.330
       - name: Mod tests
         run: just test-mod

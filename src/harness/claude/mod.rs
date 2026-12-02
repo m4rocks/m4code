@@ -1,13 +1,8 @@
-//! Claude Code adapter, through Anthropic's Claude Agent SDK. The SDK is a Node library, so m4code ships a small script
-//! (`bridge/` in the repository) that drives it and speaks ACP like the other agents. The SDK runs the user's own
-//! `claude` binary (`CLAUDE_CODE_EXECUTABLE`), so their install, settings, plugins and sign-in apply. m4code's mod,
-//! tools and launch flags reach it through `_meta.claudeCode.options`.
-//!
-//! All Claude Code-specific logic (CLI discovery, embedded mod plugin, usage snapshots, settings trims, costly env
-//! checks, and transcript worktree inspection) lives inside this module, keeping the rest of m4code harness-agnostic.
+//! Claude Code through the upstream `claude-agent-acp` server. Like Codex, m4code uses an installed
+//! ACP executable or a pinned npm release. The adapter runs the user's `claude` CLI, preserving their
+//! sign-in, settings and plugins. Session options carry m4code's plugin and session settings.
 
 pub mod costly;
-pub mod limits;
 pub mod plugin;
 pub mod trim;
 pub mod usage;
@@ -22,30 +17,20 @@ use serde_json::{Value, json};
 use crate::platform::{find_executable, home_dir};
 use super::{Adapter, Reopen, Server};
 
-/// The bridge's files, embedded in the binary. The lockfile pins the SDK, so an SDK change reaches users only with a
-/// m4code release.
-const FILES: [(&str, &str); 4] = [
-    ("claude.mjs", include_str!("../../../bridge/claude.mjs")),
-    ("background-shells.mjs", include_str!("../../../bridge/background-shells.mjs")),
-    ("package.json", include_str!("../../../bridge/package.json")),
-    ("package-lock.json", include_str!("../../../bridge/package-lock.json")),
-];
-
-/// The SDK's own package, present once `npm ci` has finished in the bridge's folder.
-const SDK: &str = "node_modules/@anthropic-ai/claude-agent-sdk/package.json";
+// Pinned so upstream adapter changes reach users with a m4code release.
+const ACP_PACKAGE: &str = "@agentclientprotocol/claude-agent-acp@0.114.0";
 
 /// Where the SDK finds the user's Claude Code. Without it, it would look for a copy of its own.
 pub const EXECUTABLE_ENV: &str = "CLAUDE_CODE_EXECUTABLE";
 
 pub const ADAPTER: Adapter = Adapter {
     name: "Claude Code",
-    server_name: "claude-bridge",
-    server: || server(&crate::datadir::data_dir()),
+    server_name: "claude-agent-acp",
+    server,
     reopen: Reopen::Load,
     delete_model_session: false,
     compact_command: Some("compact"),
     default_models: super::CatalogModel::default_claude_models,
-    steers: true,
     prepare: prepare_launch,
     configure_mcp: super::stdio_mcp,
     launch_args: super::no_launch_args,
@@ -66,7 +51,7 @@ pub const ADAPTER: Adapter = Adapter {
     project_skills: ".claude/skills",
     hidden_commands: &["autocompact", "usage", "resume", "model", "permissions", "login", "logout"],
     protocol: super::ProtocolHooks {
-        usage_limits: limits::parse_value,
+        live_execute_tools: true,
         ..super::ProtocolHooks::DEFAULT
     },
     worktree: super::WorktreeHooks {
@@ -84,19 +69,16 @@ pub const ADAPTER: Adapter = Adapter {
         run_hint: "Sign in to Claude Code (`claude auth login`) first.",
     },
     usage: Some(super::UsageSource {
-        read: |exe| {
-            let exe = exe.ok_or("Could not find the `claude` CLI on PATH.")?;
-            Ok(vec![super::limits::Pool { name: "Claude Code".into(), usage: limits::read(exe)? }])
-        },
-        every: Some(limits::REFRESH_EVERY),
-        after_turn: true,
+        read: |_| Ok(vec![super::limits::Pool { name: "Claude Code".into(), usage: usage::latest_limits(&usage::snapshot_dir()) }]),
+        every: None,
+        after_turn: false,
         live: None,
     }),
-    text_generation_launch: |_, _| Ok(serde_json::json!({"claudeCode": {"options": {
+    text_generation_launch: |_, _| Ok(json!({"claudeCode": {"options": {
         "tools": [],
         "settingSources": [],
+        "plugins": [],
         "persistSession": false,
-        "permissionMode": "dontAsk",
         "strictMcpConfig": true
     }}})),
     probe_session_meta: Some(|| serde_json::json!({ "claudeCode": { "options": { "persistSession": false } } })),
@@ -132,7 +114,12 @@ fn prepare_launch(input: &super::SessionInput<'_>, plan: &mut super::SessionPlan
     let allow_subagent_edits = input.child_edits != Some(false);
     (plan.env, plan.meta) = prepare_session(exe, input.record, input.session_id, input.name.clone(), input.chrome, allow_subagent_edits, &mut plan.off, input.settings);
     if let Some(edits) = input.child_edits {
-        plan.meta["claudeCode"]["options"]["permissionMode"] = json!(if edits { "acceptEdits" } else { "plan" });
+        if edits {
+            plan.options.push(("mode", "acceptEdits".into()));
+        } else {
+            plan.permission = Some(super::Permission::ReadOnly);
+        }
+        plan.meta["claudeCode"]["options"]["allowDangerouslySkipPermissions"] = json!(false);
     }
     Ok(())
 }
@@ -145,37 +132,16 @@ fn inspect_session_worktree(id: &str) -> (Option<bool>, Option<PathBuf>) {
     (idle, home.and_then(|home| find_transcript(&home, id)))
 }
 
-/// Sessions starting together must not install the SDK into the same folder at once.
-static INSTALLING: Mutex<()> = Mutex::new(());
-
-/// The bridge, written to the data dir with the SDK installed beside it: `node claude.mjs`.
-fn server(data: &Path) -> Result<Server, String> {
-    let node = super::find("node").ok_or("Node.js was not found on PATH. Claude Code sessions need it for the Claude Agent SDK.")?;
-    let _one_at_a_time = INSTALLING.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = plugin::install_into(data, "claude-bridge", &FILES).map_err(|e| format!("Couldn't write the Claude Code bridge: {e}"))?;
-    if !dir.join(SDK).is_file() {
-        install_sdk(&dir)?;
+/// Prefer a separately installed server, as for Codex; otherwise let npx cache the pinned release.
+fn server() -> Result<Server, String> {
+    if let Some(program) = super::find("claude-agent-acp") {
+        return Ok((program, Vec::new()));
     }
-    Ok((node, vec![dir.join("claude.mjs").to_string_lossy().into_owned()]))
+    let npx = super::find("npx").ok_or("claude-agent-acp was not found on PATH. Install it, or install Node.js 22+ and npm to run Claude Code sessions.")?;
+    Ok((npx, vec!["-y".into(), ACP_PACKAGE.into()]))
 }
 
-/// `npm ci` from the lockfile, without the SDK's optional packages: those are its own copies of `claude` for each
-/// platform, and the user's is used instead.
-fn install_sdk(dir: &Path) -> Result<(), String> {
-    let npm = super::find("npm").ok_or("npm was not found on PATH. Claude Code sessions need it once, to install the Claude Agent SDK.")?;
-    let mut cmd = command(&npm);
-    cmd.args(["ci", "--omit=optional", "--legacy-peer-deps", "--no-audit", "--no-fund"]).current_dir(dir);
-    crate::platform::with_login_path(&mut cmd);
-    let out = cmd.output().map_err(|e| format!("Couldn't run npm: {e}"))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        let last = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("no output");
-        return Err(format!("Installing the Claude Agent SDK failed: {last}"));
-    }
-    Ok(())
-}
-
-/// The bridge's process environment for a session of `claude`.
+/// The upstream adapter's process environment for the user's `claude`.
 pub fn environment(claude: &Path) -> Vec<(String, String)> {
     vec![(EXECUTABLE_ENV.into(), claude.to_string_lossy().into_owned())]
 }
@@ -259,7 +225,7 @@ pub fn prepare_session(
     (env, session_meta)
 }
 
-/// Claude Code's part of `session/new`: the bridge passes `_meta.claudeCode.options` to the SDK. `plugin` is
+/// Claude Code's part of `session/new`: the upstream adapter passes `_meta.claudeCode.options` to the SDK. `plugin` is
 /// m4code's mod; `allowed` the tools it may use unasked; `extra` the flags given as `--name value` (None for a bare
 /// flag).
 /// `settings` is the session's own settings layer (the Agent SDK's `settings` option), such as its trims.
@@ -301,20 +267,6 @@ pub fn discover(configured: Option<&Path>) -> Option<PathBuf> {
         candidates.push(PathBuf::from(appdata).join("npm/claude.cmd"));
     }
     candidates.into_iter().find(|p| p.is_file())
-}
-
-/// A command for headless use: handles `.cmd` shims and never flashes a console window.
-pub fn command(exe: &Path) -> std::process::Command {
-    let is_script = exe.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
-    let mut cmd = if is_script {
-        let mut c = std::process::Command::new("cmd.exe");
-        c.arg("/c").arg(exe);
-        c
-    } else {
-        std::process::Command::new(exe)
-    };
-    crate::platform::no_window(&mut cmd);
-    cmd
 }
 
 /// Claude Code's data directory (`CLAUDE_CONFIG_DIR` is the documented override).
@@ -498,7 +450,7 @@ mod tests {
     }
 
     #[test]
-    fn the_bridge_runs_the_users_claude() {
+    fn the_acp_server_runs_the_users_claude() {
         assert_eq!(environment(Path::new("/opt/claude")), vec![(EXECUTABLE_ENV.to_string(), "/opt/claude".to_string())]);
     }
 

@@ -77,7 +77,7 @@ impl ThreadView {
 #[cfg(all(test, feature = "screenshots"))]
 impl ThreadView {
     pub(crate) fn screenshot_events(&mut self, cx: &mut Context<Self>) {
-        use super::{Entry, ProviderShell, Question, QuestionOption, QuestionReply, Queued};
+        use super::{Entry, Question, QuestionOption, QuestionReply, Queued};
         use crate::harness::thread::{PlanItem, ToolCall, ToolContent, ToolDetails, ToolStatus, prepend_quote, subagent_report_prompt};
         use std::{collections::{BTreeSet, VecDeque}, time::{Duration, Instant}};
         self.working = true;
@@ -118,10 +118,9 @@ impl ThreadView {
         self.authentication_required = true;
         self.stalled = true;
         self.thread.plan = vec![PlanItem { text: "Centralize notice rendering".into(), status: "completed".into() }, PlanItem { text: "Verify the event gallery".into(), status: "in_progress".into() }];
-        self.provider_shells = vec![
-            ProviderShell { id: "gallery-shell".into(), label: "Background build".into(), stopping: false },
-            ProviderShell { id: "gallery-dev".into(), label: "npm run dev".into(), stopping: true },
-        ];
+        self.background_tasks = vec![super::ProviderTask {
+            id: "gallery-shell".into(), label: "Background build".into(), log_path: None,
+        }];
         self.tray = Some(super::dock::Tray::Background);
         self.queue = VecDeque::from([Queued::new("Follow up after this turn.".into(), true)]);
         self.questions.push_back(Question {

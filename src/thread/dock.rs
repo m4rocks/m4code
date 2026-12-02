@@ -26,8 +26,6 @@ pub(super) enum Tray {
 /// Where background work came from, which decides how its output is read and whether it can be stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum BackgroundKind {
-    /// A Claude Code background shell: output and stop go through the bridge.
-    Shell,
     /// A provider's own background task: output from its log, when it has one.
     Task,
     /// A tool call still running after its turn ended: output from the call, stop interrupts the agent.
@@ -39,7 +37,6 @@ pub(super) enum BackgroundKind {
 pub(super) enum Stop {
     No,
     Ready,
-    Stopping,
 }
 
 /// One piece of work the agent left running, as the Background tray lists it.
@@ -55,7 +52,6 @@ pub(super) struct BackgroundItem {
 impl BackgroundKind {
     fn glyph(self) -> IconName {
         match self {
-            Self::Shell => IconName::Terminal,
             Self::Task => IconName::Play,
             Self::Tool => IconName::Wrench,
         }
@@ -77,16 +73,8 @@ fn count_label(n: usize, what: &str) -> String {
 }
 
 impl ThreadView {
-    /// Everything the agent left running: Claude Code shells, provider tasks, then tool calls still out after their
-    /// turn. Child subagents are not here; the right sidebar's Subagents card lists them.
+    /// Provider tasks and tool calls still running after their turn. Child subagents appear in the sidebar.
     pub(super) fn background_items(&self) -> Vec<BackgroundItem> {
-        let shells = self.provider_shells.iter().map(|shell| BackgroundItem {
-            id: shell.id.clone(),
-            kind: BackgroundKind::Shell,
-            label: shell.label.clone(),
-            output: true,
-            stop: if shell.stopping { Stop::Stopping } else { Stop::Ready },
-        });
         let tasks = self.background_tasks.iter().map(|task| BackgroundItem {
             id: task.id.clone(),
             kind: BackgroundKind::Task,
@@ -100,16 +88,16 @@ impl ThreadView {
                 kind: BackgroundKind::Tool,
                 label: title(call),
                 output: true,
-                stop: Stop::Ready,
+                // Display-terminal commands can outlive session/cancel. The agent owns their stop controls.
+                stop: if call.details.terminal_running { Stop::No } else { Stop::Ready },
             }),
             _ => None,
         });
-        shells.chain(tasks).chain(tools).collect()
+        tasks.chain(tools).collect()
     }
 
     fn show_background_output(&mut self, item: &BackgroundItem, cx: &mut Context<Self>) {
         match item.kind {
-            BackgroundKind::Shell => self.background_shell_action(&item.id, false, cx),
             BackgroundKind::Task => self.open_background_task_output(&item.id, cx),
             BackgroundKind::Tool => self.open_tool_output(&item.id, cx),
         }
@@ -117,7 +105,6 @@ impl ThreadView {
 
     fn stop_background(&mut self, item: &BackgroundItem, cx: &mut Context<Self>) {
         match item.kind {
-            BackgroundKind::Shell => self.background_shell_action(&item.id, true, cx),
             BackgroundKind::Task => {}
             BackgroundKind::Tool => {
                 self.settle_running_tools();
@@ -223,7 +210,6 @@ impl ThreadView {
         for (i, item) in items.iter().enumerate() {
             let showing = self.shell_output.as_ref().is_some_and(|out| out.task_id == item.id);
             let key = SharedString::from(format!("dock-bg-{i}"));
-            let meta = (item.stop == Stop::Stopping).then(|| SharedString::from("Stopping…"));
             let mut buttons = actions(key.clone(), showing);
             if item.output {
                 let it = item.clone();
@@ -244,7 +230,7 @@ impl ThreadView {
             }
             let it = item.clone();
             panel = panel.child(
-                row(key, icon(item.kind.glyph(), 13.0), item.label.clone(), meta)
+                row(key, icon(item.kind.glyph(), 13.0), item.label.clone(), None)
                     .when(showing, |r| r.bg(theme().row_hover))
                     .when(item.output, |r| r.cursor_pointer().on_click(cx.listener(move |v, _: &ClickEvent, _, cx| v.toggle_background_output(&it, cx))))
                     .child(buttons),

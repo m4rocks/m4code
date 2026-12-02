@@ -63,6 +63,19 @@ pub fn read_snapshots(dir: &Path) -> Vec<Snapshot> {
         .collect()
 }
 
+/// The most recent reading of each account window. Session reports refresh these while Claude runs;
+/// reading stored reports never starts a Claude process or spends tokens.
+pub fn latest_limits(dir: &Path) -> crate::store::UsageLimits {
+    let mut limits = crate::store::UsageLimits::default();
+    for report in read_snapshots(dir) {
+        crate::harness::limits::merge_usage(&mut limits, &crate::store::UsageLimits {
+            five_hour: report.five_hour,
+            seven_day: report.seven_day,
+        });
+    }
+    limits
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -75,6 +88,22 @@ mod tests {
       "seven_day": {"utilization": 0.22, "resets_at": 1793167200, "seen_at": 1000},
       "auto_compact": true, "precompute_compact": false, "advisor": "opus", "advisor_active": "opus", "compact_at": 167000
     }"#;
+
+    #[test]
+    fn latest_limits_merge_windows_across_session_reports() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, value) in [
+            ("older", serde_json::json!({"session_id": "older", "captured_at": 10,
+                "five_hour": {"utilization": 0.1, "seen_at": 10}, "seven_day": {"utilization": 0.2, "seen_at": 30}})),
+            ("newer", serde_json::json!({"session_id": "newer", "captured_at": 20,
+                "five_hour": {"utilization": 0.4, "seen_at": 20}, "seven_day": {"utilization": 0.1, "seen_at": 20}})),
+        ] {
+            std::fs::write(dir.path().join(format!("{name}.json")), value.to_string()).unwrap();
+        }
+        let limits = latest_limits(dir.path());
+        assert_eq!(limits.five_hour.unwrap().utilization, Some(0.4));
+        assert_eq!(limits.seven_day.unwrap().utilization, Some(0.2));
+    }
 
     #[test]
     fn requests_keep_rising_numbers_and_only_the_latest_few() {

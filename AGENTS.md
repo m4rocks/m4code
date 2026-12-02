@@ -13,7 +13,6 @@ m4code is a native desktop app, written in Rust with GPUI, that runs coding-agen
 - `src/store.rs` and `src/store/`: persisted app state.
 - `src/git/` and `src/github/`: local Git and the GitHub pane.
 - `src/terminal/`: the shell panel, the only PTY in the app. `src/lsp/`: language servers.
-- `bridge/`: the Node bridge Claude Code sessions run through (Claude Agent SDK).
 - `mod/`: the Claude Code plugin m4code installs, with tests in `mod/hooks/*.test.ts`.
 - `vendor/gpui-base`: vendored GPUI code. `scripts/`: packaging and icons.
 
@@ -23,8 +22,8 @@ m4code is a native desktop app, written in Rust with GPUI, that runs coding-agen
 
 - `just build`, `just run`
 - `just lint`: `cargo clippy --locked --all-targets -- -D warnings`. CI runs this.
-- `just test-app`: Rust tests. The headless tests are `#[ignore]`d; run them with `cargo test -- --ignored --test-threads=1 app::headless`.
-- `just test`: app, bridge and mod tests. The mod tests need the `claude` CLI on PATH.
+- `just test-app`: Rust tests. The headless tests are `#[ignore]`d; run them with `just test-headless`, which builds the app binary first. They start m4code's MCP server from `target/debug/m4code`, and Codex fails to start a session without it.
+- `just test`: app and mod tests. The mod tests need the `claude` CLI on PATH.
 
 ## Visual testing
 

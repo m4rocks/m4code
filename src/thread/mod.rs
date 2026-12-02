@@ -62,12 +62,6 @@ pub struct BackgroundTask {
     pub waiting: bool,
 }
 
-struct ProviderShell {
-    id: String,
-    label: String,
-    stopping: bool,
-}
-
 fn settle_running_tools(entries: &mut [Entry]) -> Option<usize> {
     settle_running_tools_filtered(entries, false)
 }
@@ -81,6 +75,7 @@ fn settle_running_tools_filtered(entries: &mut [Entry], keep_live_execute: bool)
             if keep_live_execute && call.kind == "execute" && call.status == ToolStatus::Running && call.details.exit_code.is_none() {
                 continue;
             }
+            call.details.terminal_running = false;
             call.status = match call.details.exit_code {
                 Some(0) => ToolStatus::Done,
                 Some(_) => ToolStatus::Failed,
@@ -95,7 +90,6 @@ fn settle_running_tools_filtered(entries: &mut [Entry], keep_live_execute: bool)
 struct ShellOutput {
     task_id: String,
     text: String,
-    loading: bool,
 }
 
 /// What the message box's branch chip shows; the workspace keeps it current (`Workspace::sync_git_chips`).
@@ -140,7 +134,6 @@ pub enum ThreadEvent {
     /// The harness reported per-turn token and prompt-cache usage.
     Usage(crate::harness::thread::TurnUsage),
     /// The harness reported live account rate limits (5h / 7d windows).
-    UsageLimits(Harness, crate::store::UsageLimits),
     /// A file a tool acted on or a markdown/UI link was clicked: its path, 1-based start line, and optional 1-based end line.
     OpenPath(String, Option<usize>, Option<usize>),
     ReconnectPermission(Permission),
@@ -331,8 +324,20 @@ struct Question {
     multi_select: bool,
     /// Indices of checked options when `multi_select` is true, kept in option order.
     selected: BTreeSet<usize>,
-    /// What is typed in the message box can be sent as the answer instead of an option (`acp::takes_own_answer`).
+    /// What is typed in the message box can be sent as the answer instead of an option.
     takes_own_answer: bool,
+}
+
+fn elicitation_question(id: Value, field: acp::ElicitationField, answers: serde_json::Map<String, Value>, remaining: VecDeque<acp::ElicitationField>) -> Question {
+    let multi_select = field.kind == acp::ElicitationKind::MultiChoice;
+    let options = field.options.into_iter().map(|option| QuestionOption {
+        id: option.value, name: option.label, description: option.description, kind: "allow_once".into(),
+    }).collect();
+    Question {
+        id: Uuid::new_v4(),
+        reply: QuestionReply::Elicitation { id, field: field.field, kind: field.kind, answers, remaining },
+        title: field.title, options, highlight: 0, multi_select, selected: BTreeSet::new(), takes_own_answer: true,
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -382,7 +387,6 @@ pub struct ThreadView {
     pub git: Option<GitChip>,
     /// Running child subagents / workspace background tasks attached to this session.
     pub background: Vec<BackgroundTask>,
-    provider_shells: Vec<ProviderShell>,
     background_tasks: Vec<ProviderTask>,
     seen_background_tasks: HashSet<String>,
     comment_anchor: Option<(Point<Pixels>, String)>,
@@ -483,9 +487,8 @@ pub struct ThreadView {
     /// Cached tool groups, preserving their prefix and retaining text-only updates without a rebuild.
     run_cache: std::cell::RefCell<RunCache>,
     jump_visible: Cell<bool>,
-    /// Messages steered into the running turn that the agent hasn't read yet, oldest first. They join the
-    /// conversation where the agent reads them (a `user_message_chunk` marked `_meta.m4code.steer`), because what it
-    /// was still writing when they were sent comes before them.
+    /// Messages awaiting the negotiated steering extension's receipt, oldest first. They join the
+    /// conversation when the agent confirms injection into its running turn.
     steering: VecDeque<Queued>,
     /// The running turn is a slash command (such as `/compact`), which a steer would cut short.
     running_command: bool,
@@ -670,7 +673,6 @@ impl ThreadView {
             subagent_refusals: Default::default(),
             git: None,
             background: vec![],
-            provider_shells: vec![],
             background_tasks: vec![],
             seen_background_tasks: HashSet::new(),
             comment_anchor: None,
@@ -1421,31 +1423,6 @@ impl ThreadView {
                 if (protocol.ignore_update)(&update) {
                     return;
                 }
-                if update["sessionUpdate"] == "_m4code/session_ended" {
-                    self.ended(update["error"].as_str().map(String::from), cx);
-                    return;
-                }
-                if update["sessionUpdate"] == "_m4code/usage_limits" {
-                    if let Some(limits) = (protocol.usage_limits)(&update["limits"], crate::store::now()) {
-                        cx.emit(ThreadEvent::UsageLimits(self.harness, limits));
-                    }
-                    return;
-                }
-                if update["sessionUpdate"] == "_m4code/background_shells" {
-                    let mut previous = std::mem::take(&mut self.provider_shells);
-                    self.provider_shells = update["shells"].as_array().into_iter().flatten().filter_map(|task| {
-                        let id = task["id"].as_str()?.to_string();
-                        let label = task["label"].as_str().unwrap_or("Shell command").to_string();
-                        let stopping = previous.iter().position(|shell| shell.id == id)
-                            .is_some_and(|at| previous.swap_remove(at).stopping);
-                        Some(ProviderShell { id, label, stopping })
-                    }).collect();
-                    if self.shell_output.as_ref().is_some_and(|output| !self.provider_shells.iter().any(|task| task.id == output.task_id)) {
-                        self.shell_output = None;
-                    }
-                    cx.notify();
-                    return;
-                }
                 if self.compaction.running && self.working && is_conversation_update(&update) {
                     return;
                 }
@@ -1478,12 +1455,7 @@ impl ThreadView {
                 }
                 let title = self.thread.title.clone();
                 let prev_ctx = self.thread.context;
-                // A steer arrives whole, and is a message of its own even right after another one.
-                let at = if let Some(id) = update.pointer("/_meta/m4code/steer").and_then(Value::as_str).and_then(|id| id.parse().ok()) {
-                    self.accept_steer(id, cx)
-                } else {
-                    self.thread.apply(&update)
-                };
+                let at = self.thread.apply(&update);
                 if let Some(at) = at {
                     if !self.background_tasks.is_empty() && update["sessionUpdate"] == "user_message_chunk"
                         && let Some(Entry::User(text)) = self.thread.entries.get(at)
@@ -1555,7 +1527,7 @@ impl ThreadView {
                         cx.emit(ThreadEvent::Idle(outcome));
                     }
                 }
-                if update.pointer("/_meta/m4code/backgroundShell").and_then(Value::as_bool) == Some(true) {
+                if update["_meta"]["terminal_exit"].is_object() {
                     self.persist_entries();
                 }
                 if self.thread.title != title
@@ -1610,17 +1582,15 @@ impl ThreadView {
                     })
                     .collect();
                 let title = params.pointer("/toolCall/title").and_then(Value::as_str).unwrap_or("The agent asks for permission").to_string();
-                let takes_own_answer = acp::takes_own_answer(&params);
-                let multi_select = acp::is_multi_select(&params);
                 self.questions.push_back(Question {
                     id: Uuid::new_v4(),
                     reply: QuestionReply::Acp(id),
                     title,
                     options,
                     highlight: 0,
-                    multi_select,
+                    multi_select: false,
                     selected: BTreeSet::new(),
-                    takes_own_answer,
+                    takes_own_answer: false,
                 });
             }
             Event::Elicitation { id, params } => {
@@ -1640,35 +1610,9 @@ impl ThreadView {
                     self.show_async_ask(ask, cx);
                     return;
                 }
-                let mut fields: VecDeque<acp::ElicitationField> = acp::parse_elicitation(&params).into();
+                let mut fields: VecDeque<_> = acp::parse_elicitation(&params).into();
                 if let Some(first) = fields.pop_front() {
-                    let multi_select = first.kind == acp::ElicitationKind::MultiChoice;
-                    let options = first
-                        .options
-                        .into_iter()
-                        .map(|opt| QuestionOption {
-                            id: opt.value,
-                            name: opt.label,
-                            description: opt.description,
-                            kind: "allow_once".into(),
-                        })
-                        .collect();
-                    self.questions.push_back(Question {
-                        id: Uuid::new_v4(),
-                        reply: QuestionReply::Elicitation {
-                            id,
-                            field: first.field,
-                            kind: first.kind,
-                            answers: serde_json::Map::new(),
-                            remaining: fields,
-                        },
-                        title: first.title,
-                        options,
-                        highlight: 0,
-                        multi_select,
-                        selected: BTreeSet::new(),
-                        takes_own_answer: true,
-                    });
+                    self.questions.push_back(elicitation_question(id, first, serde_json::Map::new(), fields));
                 } else if let Some(connection) = &self.connection {
                     connection.respond(id, acp::elicitation_decline());
                 }
@@ -1761,8 +1705,7 @@ impl ThreadView {
 
     fn prune_closed_shell_output(&mut self) {
         if self.shell_output.as_ref().is_some_and(|out| {
-            !self.provider_shells.iter().any(|s| s.id == out.task_id)
-                && !self.background_tasks.iter().any(|t| t.id == out.task_id)
+            !self.background_tasks.iter().any(|t| t.id == out.task_id) && self.thread.tool(&out.task_id).is_none()
         }) {
             self.shell_output = None;
         }
@@ -1804,7 +1747,7 @@ impl ThreadView {
                 joined
             }
         };
-        self.shell_output = Some(ShellOutput { task_id: call_id.to_string(), text, loading: false });
+        self.shell_output = Some(ShellOutput { task_id: call_id.to_string(), text });
         cx.notify();
     }
 
@@ -1821,48 +1764,7 @@ impl ThreadView {
             }
             Err(_) => "Live output is unavailable. Open the finished command to see its output.".into(),
         };
-        self.shell_output = Some(ShellOutput { task_id: task_id.to_string(), text, loading: false });
-        cx.notify();
-    }
-
-    fn background_shell_action(&mut self, task_id: &str, stop: bool, cx: &mut Context<Self>) {
-        let (Some(connection), Some(session)) = (&self.connection, &self.session_id) else { return };
-        let Some(shell) = self.provider_shells.iter_mut().find(|shell| shell.id == task_id) else { return };
-        if stop {
-            if shell.stopping { return; }
-            shell.stopping = true;
-        } else {
-            if self.shell_output.as_ref().is_some_and(|output| output.task_id == task_id && output.loading) {
-                return;
-            }
-            self.shell_output = Some(ShellOutput { task_id: task_id.to_string(), text: "Loading output…".into(), loading: true });
-        }
-        let task_id = task_id.to_string();
-        let action = if stop { "stop" } else { "output" };
-        let reply = connection.request("_m4code/background_shell", json!({"sessionId": session, "taskId": task_id, "action": action}));
-        cx.spawn(async move |this, cx| {
-            let result = startup_deadline("reading background shell output", reply, cx).await;
-            let _ = this.update(cx, |v, cx| {
-                if stop {
-                    if let Err(why) = result && let Some(shell) = v.provider_shells.iter_mut().find(|shell| shell.id == task_id) {
-                        shell.stopping = false;
-                        let at = v.thread.notice(format!("Could not stop background shell: {why}"), true);
-                        v.remeasure(at);
-                    }
-                } else if let Some(output) = v.shell_output.as_mut().filter(|output| output.task_id == task_id) {
-                    output.text = match result {
-                        Ok(body) => match body["output"].as_str() {
-                            Some("") => "The shell has produced no output yet.".into(),
-                            Some(text) => text.to_string(),
-                            None => "Live output is unavailable. Open the finished command to see its output.".into(),
-                        },
-                        Err(why) => why,
-                    };
-                    output.loading = false;
-                }
-                cx.notify();
-            });
-        }).detach();
+        self.shell_output = Some(ShellOutput { task_id: task_id.to_string(), text });
         cx.notify();
     }
 
@@ -2015,7 +1917,7 @@ impl ThreadView {
     /// steered into a turn would replace the agent's task; so does a message while the context is compacted.
     fn can_steer(&self, text: &str, follow_up: crate::store::FollowUp) -> bool {
         follow_up == crate::store::FollowUp::Steer
-            && (self.harness.adapter().steers || self.native_steering())
+            && self.native_steering()
             && self.working
             && !self.queue_held
             && !self.workspace_switching
@@ -2031,8 +1933,7 @@ impl ThreadView {
     }
 
     fn native_steering(&self) -> bool {
-        !self.harness.adapter().steers
-            && self.agent_meta.pointer("/steering/supported").and_then(Value::as_bool) == Some(true)
+        self.agent_meta.pointer("/steering/supported").and_then(Value::as_bool) == Some(true)
     }
 
     fn steer(&mut self, item: Queued, cx: &mut Context<Self>) {
@@ -2042,31 +1943,25 @@ impl ThreadView {
             cx.notify();
             return;
         };
-        let native = self.native_steering();
         let id = item.id;
         let text = item.text.clone();
         self.steering.push_back(item);
         self.queue_changed();
-        let reply = if native {
-            // Require a separate prompt to start a turn. Otherwise an idle adapter could begin
-            // work without a matching in-flight request or a checkpoint.
-            connection.request("_session/steering", json!({
-                "sessionId": session,
-                "prompt": [{"type": "text", "text": text}],
-                "_meta": {"steering": {"idleBehavior": "promptRequired"}}
-            }))
-        } else {
-            connection.request("_m4code/steer", json!({"sessionId": session, "text": text, "id": id.to_string()}))
-        };
+        // Require a separate prompt when idle, so work always has an in-flight turn and checkpoint.
+        let reply = connection.request("_session/steering", json!({
+            "sessionId": session,
+            "prompt": [{"type": "text", "text": text}],
+            "_meta": {"steering": {"idleBehavior": "promptRequired"}}
+        }));
         cx.spawn(async move |this, cx| {
             let result = startup_deadline("steering the session", reply, cx).await;
             let _ = this.update(cx, |v, cx| {
-                if native && result.as_ref().is_ok_and(|r| r["outcome"] == "injected") {
+                if result.as_ref().is_ok_and(|r| r["outcome"] == "injected") {
                     if let Some(at) = v.accept_steer(id, cx) {
                         v.remeasure(at);
                         v.persist_entries();
                     }
-                } else if native || result.is_err() {
+                } else {
                     v.requeue_steers([id]);
                 }
                 v.send_next(cx);
@@ -2305,8 +2200,8 @@ impl ThreadView {
         }
     }
 
-    // Tool calls in the transcript belong to the turn (real background work lives in `provider_shells`,
-    // `background_tasks`, or `background`). A missing final tool update leaves no exit status.
+    // A missing final tool update leaves no exit status. Adapters with live execute tools keep
+    // those running across turns; other background work lives in `background_tasks` or `background`.
     fn settle_running_tools(&mut self) {
         if let Some(row) = settle_running_tools(&mut self.thread.entries) {
             self.remeasure(row);
@@ -2315,7 +2210,7 @@ impl ThreadView {
 
     fn turn_ended(&mut self, result: Result<Value, String>, cx: &mut Context<Self>) {
         let keep_live_execute = result.as_ref().is_ok_and(|r| r["stopReason"] != "cancelled")
-            && self.harness.adapter().protocol.background.as_ref().is_some_and(|b| b.live_execute_tools);
+            && self.harness.adapter().protocol.live_execute_tools;
         if let Some(row) = settle_running_tools_filtered(&mut self.thread.entries, keep_live_execute) {
             self.remeasure(row);
         }
@@ -2388,10 +2283,6 @@ impl ThreadView {
         }
         if matches!(outcome, "failed" | "interrupted") {
             self.queue_held = true;
-        }
-        if self.harness.adapter().steers {
-            let ids = self.steering.iter().map(|item| item.id).collect::<Vec<_>>();
-            self.requeue_steers(ids);
         }
         self.persist_entries();
         if !self.queue_held && let Some((target, effort, message, by_agent)) = self.handoff_after_turn.take() {
@@ -2675,12 +2566,11 @@ impl ThreadView {
         };
         match q.reply {
             QuestionReply::Acp(id) => {
-                let ids: Vec<String> = chosen.iter().map(|o| o.id.clone()).collect();
                 if let Some(c) = &self.connection {
-                    c.respond(id, acp::multi_answer(&ids, extra));
+                    c.respond(id, acp::permission_outcome(chosen.first().map(|o| o.id.as_str())));
                 }
             }
-            QuestionReply::Elicitation { id, field, kind, mut answers, mut remaining } => {
+            QuestionReply::Elicitation { id, field, kind, mut answers, remaining } => {
                 if extra.is_some() {
                     if let Some(c) = &self.connection {
                         c.respond(id, acp::elicitation_decline());
@@ -2692,26 +2582,7 @@ impl ThreadView {
                 } else {
                     let ids: Vec<&str> = chosen.iter().map(|o| o.id.as_str()).collect();
                     answers.insert(field, kind.to_json_values(&ids));
-                    if let Some(next) = remaining.pop_front() {
-                        let multi_select = next.kind == acp::ElicitationKind::MultiChoice;
-                        let options = next
-                            .options
-                            .into_iter()
-                            .map(|o| QuestionOption { id: o.value, name: o.label, description: o.description, kind: "allow_once".into() })
-                            .collect();
-                        self.questions.push_front(Question {
-                            id: Uuid::new_v4(),
-                            reply: QuestionReply::Elicitation { id, field: next.field, kind: next.kind, answers, remaining },
-                            title: next.title,
-                            options,
-                            highlight: 0,
-                            multi_select,
-                            selected: BTreeSet::new(),
-                            takes_own_answer: true,
-                        });
-                    } else if let Some(c) = &self.connection {
-                        c.respond(id, acp::elicitation_accept(answers));
-                    }
+                    self.continue_elicitation(id, answers, remaining);
                 }
             }
             QuestionReply::Bridge(req_id) => crate::mcp::bridge::respond(&req_id, true, joined()),
@@ -2735,29 +2606,10 @@ impl ThreadView {
                     c.respond(id, acp::permission_outcome(option));
                 }
             }
-            QuestionReply::Elicitation { id, field, kind, mut answers, mut remaining } => {
+            QuestionReply::Elicitation { id, field, kind, mut answers, remaining } => {
                 if let Some(opt) = chosen {
                     answers.insert(field, kind.to_json_values(&[&opt.id]));
-                    if let Some(next) = remaining.pop_front() {
-                        let multi_select = next.kind == acp::ElicitationKind::MultiChoice;
-                        let options = next
-                            .options
-                            .into_iter()
-                            .map(|o| QuestionOption { id: o.value, name: o.label, description: o.description, kind: "allow_once".into() })
-                            .collect();
-                        self.questions.push_front(Question {
-                            id: Uuid::new_v4(),
-                            reply: QuestionReply::Elicitation { id, field: next.field, kind: next.kind, answers, remaining },
-                            title: next.title,
-                            options,
-                            highlight: 0,
-                            multi_select,
-                            selected: BTreeSet::new(),
-                            takes_own_answer: true,
-                        });
-                    } else if let Some(c) = &self.connection {
-                        c.respond(id, acp::elicitation_accept(answers));
-                    }
+                    self.continue_elicitation(id, answers, remaining);
                 } else if let Some(c) = &self.connection {
                     c.respond(id, acp::elicitation_cancel());
                 }
@@ -2785,22 +2637,36 @@ impl ThreadView {
         match q.reply {
             QuestionReply::Acp(id) => {
                 if let Some(c) = &self.connection {
-                    c.respond(id, acp::own_answer(text));
+                    c.respond(id, acp::permission_outcome(None));
                 }
             }
             QuestionReply::Bridge(req_id) => crate::mcp::bridge::respond(&req_id, true, text),
             QuestionReply::AsyncAsk { remaining, replies } => {
                 self.finish_async_ask(q.title, remaining, replies, Some(text.to_string()), cx);
             }
-            QuestionReply::Elicitation { id, .. } => {
-                if let Some(c) = &self.connection {
-                    c.respond(id, acp::elicitation_decline());
+            QuestionReply::Elicitation { id, field, kind, mut answers, remaining } => {
+                if kind == acp::ElicitationKind::Text {
+                    answers.insert(field, Value::String(text.to_string()));
+                    self.continue_elicitation(id, answers, remaining);
+                } else {
+                    if let Some(c) = &self.connection {
+                        c.respond(id, acp::elicitation_decline());
+                    }
+                    self.queue_quoted_answer(&q.title, text, cx);
                 }
-                self.queue_quoted_answer(&q.title, text, cx);
             }
         }
         self.send_next(cx);
         cx.notify();
+    }
+
+    /// Advance a form while keeping its typed answers in one ACP response.
+    fn continue_elicitation(&mut self, id: Value, answers: serde_json::Map<String, Value>, mut remaining: VecDeque<acp::ElicitationField>) {
+        if let Some(next) = remaining.pop_front() {
+            self.questions.push_front(elicitation_question(id, next, answers, remaining));
+        } else if let Some(connection) = &self.connection {
+            connection.respond(id, acp::elicitation_accept(answers));
+        }
     }
 
     fn queue_quoted_answer(&mut self, title: &str, answer: &str, cx: &mut Context<Self>) {
@@ -3756,8 +3622,7 @@ impl ThreadView {
     /// Work the agent left running when its turn ended: a background shell, a subagent, or a tool call still out.
     /// The agent usually wakes again when it finishes, so its turn ending isn't the session being done.
     pub fn has_background_work(&self) -> bool {
-        !self.provider_shells.is_empty()
-            || !self.background.is_empty()
+        !self.background.is_empty()
             || self.has_live_background_tasks()
     }
 
@@ -3921,7 +3786,7 @@ fn request_mode(connection: &Connection, session: &str, mode: &str, config: Opti
 }
 
 fn check_workspace(expected: &std::path::Path, result: &Value) -> Result<(), String> {
-    let Some(cwd) = result["cwd"].as_str().or_else(|| result.pointer("/_meta/m4code/cwd").and_then(Value::as_str)) else {
+    let Some(cwd) = result["cwd"].as_str() else {
         return Ok(());
     };
     let actual = std::path::Path::new(cwd);
@@ -3938,6 +3803,12 @@ async fn open(c: &Connection, harness: Harness, start: &Start, mcp_servers: &[Va
     let capabilities = initialized["agentCapabilities"].clone();
     let agent_meta = initialized["_meta"].clone();
     let mut params = json!({"cwd": start.cwd, "mcpServers": mcp_servers, "_meta": start.meta});
+    let permission = start.permission.map(|wanted| {
+        if start.starter == Starter::OtherSession && wanted == Permission::FullAccess { Permission::Auto } else { wanted }
+    });
+    let mode = start.options.iter().find(|(category, _)| *category == "mode").map(|(_, mode)| mode.as_str())
+        .or_else(|| permission.and_then(|permission| permission.native(harness)));
+    acp::set_initial_mode(&mut params, &capabilities, mode);
     match &start.session_id {
         None => {
             let result = c.request("session/new", params).await.map_err(|e| format!("{} couldn't start a session: {e}", harness.name()))?;
@@ -4579,6 +4450,45 @@ finally:
     }
 
     #[gpui::test]
+    fn claude_questions_return_choices_and_custom_text_in_one_acp_form(cx: &mut gpui::TestAppContext) {
+        use std::io::{BufRead, BufReader};
+        use serde_json::{Value, json};
+        cx.update(gpui_kit::init);
+        let dir = tempfile::tempdir().unwrap();
+        let (from_agent, keep_open) = std::io::pipe().unwrap();
+        let (from_client, to_agent) = std::io::pipe().unwrap();
+        let (tx, _events) = futures::channel::mpsc::unbounded();
+        let connection = super::Connection::connect(from_agent, to_agent, None::<std::io::Empty>, tx);
+        let (view, cx) = cx.add_window_view(|window, cx| super::ThreadView::new(test_start(dir.path().into(), Harness::Claude), window, cx));
+        cx.update(|window, app| view.update(app, |v, cx| {
+            v.connection = Some(std::rc::Rc::new(connection));
+            v.session_id = Some("s1".into());
+            v.phase = super::Phase::Ready;
+            v.working = true;
+            v.on_event(super::Event::Elicitation { id: json!("claude-form"), params: json!({
+                "mode": "form", "message": "Which topics?", "requestedSchema": {"type": "object", "properties": {
+                    "question_0": {"type": "array", "items": {"anyOf": [{"const": "Rust"}, {"const": "Go"}, {"const": "Zig"}]}},
+                    "question_0_custom": {"type": "string", "title": "Other"}
+                }}
+            }) }, cx);
+            let id = v.pending_question().unwrap().id;
+            v.toggle_question_option(id, 0, cx);
+            v.toggle_question_option(id, 2, cx);
+            assert!(v.submit_multi_question(id, cx));
+            assert_eq!(v.pending_question().unwrap().title, "Other");
+            v.set_draft("OCaml", window, cx);
+            v.submit_with(false, window, cx);
+            assert!(v.active_question().is_none());
+            assert!(v.queue.is_empty(), "the answer belongs to the form, not a follow-up prompt");
+        }));
+        let reply: Value = serde_json::from_str(&BufReader::new(from_client).lines().next().unwrap().unwrap()).unwrap();
+        assert_eq!(reply, json!({"jsonrpc": "2.0", "id": "claude-form", "result": {
+            "action": "accept", "content": {"question_0": ["Rust", "Zig"], "question_0_custom": "OCaml"}
+        }}));
+        std::mem::forget(keep_open);
+    }
+
+    #[gpui::test]
     fn multi_select_checkboxes_work_across_acp_elicitation_and_codex(cx: &mut gpui::TestAppContext) {
         use std::io::{BufRead, BufReader};
         use serde_json::{Value, json};
@@ -4591,33 +4501,13 @@ finally:
         let (tx, _events) = futures::channel::mpsc::unbounded();
         let connection = Connection::connect(from_agent, to_agent, None::<std::io::Empty>, tx);
         let (view, cx) = cx.add_window_view(|window, cx| ThreadView::new(test_start(dir.path().into(), Harness::Codex), window, cx));
-        cx.update(|window, app| view.update(app, |v, cx| {
+        cx.update(|_, app| view.update(app, |v, cx| {
             v.connection = Some(std::rc::Rc::new(connection));
             v.session_id = Some("s1".into());
             v.phase = Phase::Ready;
             v.working = true;
 
-            // 1. Claude-style ACP permission multi-select with optional free-text.
-            v.on_event(Event::Permission { id: json!("claude-multi"), params: json!({
-                "_meta": {"m4code": {"freeText": true, "multiSelect": true}},
-                "toolCall": {"title": "Pick topics", "kind": "other"},
-                "options": [
-                    {"optionId": "0", "name": "Rust", "kind": "allow_once"},
-                    {"optionId": "1", "name": "Go", "kind": "allow_once"},
-                    {"optionId": "2", "name": "Zig", "kind": "allow_once"}
-                ]
-            }) }, cx);
-            let q = v.pending_question().unwrap();
-            assert!(q.multi_select);
-            assert!(!v.submit_multi_question(q.id, cx), "cannot submit with nothing checked");
-            assert!(v.toggle_question_option(q.id, 2, cx));
-            assert!(v.toggle_question_option(q.id, 0, cx));
-            assert_eq!(v.pending_question().unwrap().selected.iter().copied().collect::<Vec<_>>(), vec![0, 2]);
-            v.set_draft("OCaml", window, cx);
-            v.submit_with(false, window, cx);
-            assert!(v.active_question().is_none());
-
-            // 2. Standard ACP form elicitation multi-select (Antigravity / sync elicitation).
+            // Standard ACP form elicitation multi-select (Claude / Antigravity).
             v.on_event(Event::Elicitation { id: json!("elicit-multi"), params: json!({
                 "mode": "form",
                 "message": "Select languages",
@@ -4647,7 +4537,7 @@ finally:
             assert!(v.submit_multi_question(q.id, cx));
             assert!(v.active_question().is_none());
 
-            // 3. Codex async multi-select elicitation.
+            // Codex async multi-select elicitation.
             v.on_event(Event::Elicitation { id: json!("codex-multi"), params: json!({
                 "mode": "form",
                 "_meta": {"codex": {"delivery": "async"}},
@@ -4677,11 +4567,6 @@ finally:
         }));
 
         let mut wire = BufReader::new(from_client).lines();
-        let claude_reply: Value = serde_json::from_str(&wire.next().unwrap().unwrap()).unwrap();
-        assert_eq!(claude_reply["id"], "claude-multi");
-        assert_eq!(claude_reply["result"]["_meta"]["m4code"]["optionIds"], json!(["0", "2"]));
-        assert_eq!(claude_reply["result"]["_meta"]["m4code"]["text"], "OCaml");
-
         let elicit_reply: Value = serde_json::from_str(&wire.next().unwrap().unwrap()).unwrap();
         assert_eq!(elicit_reply["id"], "elicit-multi");
         assert_eq!(elicit_reply["result"], json!({"action": "accept", "content": {"langs": ["rs", "py"]}}));
@@ -5571,14 +5456,14 @@ finally:
     }
 
     #[gpui::test]
-    fn codex_uses_the_advertised_steering_extension_without_cancelling(cx: &mut gpui::TestAppContext) {
+    fn claude_uses_the_advertised_steering_extension_without_cancelling(cx: &mut gpui::TestAppContext) {
         use std::io::{BufRead, BufReader};
         use serde_json::{Value, json};
         use super::{Connection, Phase, ThreadView};
 
         cx.update(gpui_kit::init);
         let dir = tempfile::tempdir().unwrap();
-        let (view, cx) = cx.add_window_view(|window, cx| ThreadView::new(test_start(dir.path().into(), Harness::Codex), window, cx));
+        let (view, cx) = cx.add_window_view(|window, cx| ThreadView::new(test_start(dir.path().into(), Harness::Claude), window, cx));
         let (from_agent, to_client) = std::io::pipe().unwrap();
         let (from_client, to_agent) = std::io::pipe().unwrap();
         std::mem::forget(to_client);
@@ -5812,15 +5697,15 @@ finally:
             v.session_id = Some("s1".into());
             v.phase = super::Phase::Ready;
             v.working = true;
+            v.agent_meta = json!({"steering": {"supported": true}});
             v.thread.entries.clear();
             v.on_event(update_event(chunk("agent_message_chunk", "Hello wor")), cx);
             v.send_as("stop".into(), FollowUp::Steer, cx);
             assert_eq!(v.unread_steers().collect::<Vec<_>>(), ["stop"], "waits above the message box");
             // What the agent was still writing when the steer went out.
             v.on_event(update_event(chunk("agent_message_chunk", "ld.")), cx);
-            let mut read = chunk("user_message_chunk", "stop");
-            read["_meta"] = json!({"m4code": {"steer": v.steering.front().unwrap().id.to_string()}});
-            v.on_event(update_event(read), cx);
+            let id = v.steering.front().unwrap().id;
+            v.accept_steer(id, cx);
             v.on_event(update_event(chunk("agent_message_chunk", "Stopping.")), cx);
             assert_eq!(v.thread.entries, [Entry::Agent("Hello world.".into()), Entry::User("stop".into()), Entry::Agent("Stopping.".into())]);
             assert_eq!(v.unread_steers().count(), 0);
@@ -5828,17 +5713,17 @@ finally:
             v.send_as("do X".into(), FollowUp::Steer, cx);
             v.send_as("do Y".into(), FollowUp::Steer, cx);
             for text in ["do X", "do Y"] {
-                let mut read = chunk("user_message_chunk", text);
-                read["_meta"] = json!({"m4code": {"steer": v.steering.front().unwrap().id.to_string()}});
-                v.on_event(update_event(read), cx);
+                assert_eq!(v.steering.front().unwrap().text, text);
+                let id = v.steering.front().unwrap().id;
+                v.accept_steer(id, cx);
             }
             assert_eq!(v.thread.entries[3..], [Entry::User("do X".into()), Entry::User("do Y".into())]);
             v.send_as("older".into(), FollowUp::Queue, cx);
             v.send_as("unread".into(), FollowUp::Steer, cx);
             v.send_as("later".into(), FollowUp::Queue, cx);
-            v.turn_ended(Err("Claude Code stopped.".into()), cx);
+            v.ended(Some("Claude Code stopped.".into()), cx);
             assert_eq!(v.unread_steers().count(), 0);
-            assert!(v.queue_held);
+            assert!(matches!(v.phase, super::Phase::Ended));
             assert_eq!(v.waiting_messages().map(|(_, text)| text).collect::<Vec<_>>(), ["older", "unread", "later"]);
         });
     }
@@ -5848,7 +5733,7 @@ finally:
         use crate::store::FollowUp;
         cx.update(gpui_kit::init);
         let dir = tempfile::tempdir().unwrap();
-        for harness in [Harness::Codex, Harness::OpenCode, Harness::Antigravity] {
+        for harness in Harness::ALL {
             let (view, cx) = cx.add_window_view(|window, cx| super::ThreadView::new(test_start(dir.path().into(), harness), window, cx));
             let (from_agent, to_client) = std::io::pipe().unwrap();
             let (from_client, to_agent) = std::io::pipe().unwrap();
@@ -5958,28 +5843,30 @@ finally:
     }
 
     #[gpui::test]
-    fn background_shells_and_leftover_tools_share_one_list_with_the_same_actions(cx: &mut gpui::TestAppContext) {
+    fn acp_background_terminals_and_tasks_share_one_list(cx: &mut gpui::TestAppContext) {
         use super::dock::{BackgroundKind, Stop};
         cx.update(gpui_kit::init);
         let dir = tempfile::tempdir().unwrap();
         let (view, cx) = cx.add_window_view(|window, cx| super::ThreadView::new(test_start(dir.path().into(), Harness::Claude), window, cx));
         view.update(cx, |v, cx| {
             v.phase = super::Phase::Ready;
+            v.background_tasks.push(super::ProviderTask { id: "task-1".into(), label: "Background task".into(), log_path: None });
             v.on_event(update_event(serde_json::json!({
-                "sessionUpdate": "_m4code/background_shells",
-                "shells": [{ "id": "sh-1", "label": "npm run dev" }]
-            })), cx);
-            v.on_event(update_event(serde_json::json!({
-                "sessionUpdate": "tool_call", "toolCallId": "t-1", "title": "Watch", "kind": "execute", "status": "in_progress"
+                "sessionUpdate": "tool_call", "toolCallId": "t-1", "title": "Watch", "kind": "execute", "status": "in_progress", "_meta": {"terminal_info": {"terminal_id": "t-1"}}
             })), cx);
             v.working = false;
             let items: Vec<_> = v.background_items().into_iter().map(|i| (i.id, i.kind, i.output, i.stop)).collect();
             assert_eq!(items, [
-                ("sh-1".to_string(), BackgroundKind::Shell, true, Stop::Ready),
-                ("t-1".to_string(), BackgroundKind::Tool, true, Stop::Ready),
+                ("task-1".to_string(), BackgroundKind::Task, false, Stop::No),
+                ("t-1".to_string(), BackgroundKind::Tool, true, Stop::No),
             ]);
-            v.working = true;
-            assert_eq!(v.background_items().len(), 1, "a running tool belongs to the turn while it is open");
+            v.open_tool_output("t-1", cx);
+            v.retire_background_task("task-1");
+            assert!(v.shell_output.is_some(), "retiring another task must not close a terminal's output");
+            v.on_event(update_event(serde_json::json!({"sessionUpdate": "tool_call_update", "toolCallId": "t-1",
+                "_meta": {"terminal_exit": {"terminal_id": "t-1", "exit_code": 0, "signal": null}}
+            })), cx);
+            assert!(v.background_items().is_empty());
         });
     }
 

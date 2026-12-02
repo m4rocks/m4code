@@ -171,7 +171,7 @@ impl Workspace {
         }
     }
 
-    /// Merge live streamed limits (e.g. from `bridge/claude.mjs` or Codex rollout logs) immediately.
+    /// Merge live limits from local session reports, such as Codex rollout logs.
     pub(crate) fn apply_live_limits(&mut self, harness: Harness, usage: UsageLimits, cx: &mut Context<Self>) {
         if harness.adapter().usage.is_none() || !self.store_pools(harness, vec![Pool { name: harness.name().into(), usage }]) {
             return;
