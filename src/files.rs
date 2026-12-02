@@ -662,7 +662,7 @@ mod tests {
     }
     #[test]
     fn quick_open_prefers_the_file_name_and_letters_in_a_row() {
-        let paths: Vec<String> = ["src/app/mod.rs", "src/main.rs", "README.md", "src/panels/sidebar.rs", "web/src/pages/index.astro", "modules/a.rs"].map(String::from).into();
+        let paths: Vec<String> = ["src/app/mod.rs", "src/main.rs", "README.md", "src/panels/sidebar.rs", "docs/index.md", "modules/a.rs"].map(String::from).into();
         let ranked = |q: &str| rank_paths(q, &paths, 10).into_iter().map(|i| paths[i].as_str()).collect::<Vec<_>>();
         assert_eq!(ranked("main")[0], "src/main.rs");
         assert_eq!(ranked("side")[0], "src/panels/sidebar.rs");

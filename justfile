@@ -37,28 +37,10 @@ test-bridge:
 test-mod:
     claude plugin test mod
 
-# ---- Web (Astro site in web/, Bun) ----------------------------------------------------------------
-
-# Install the web dependencies from bun.lock.
-web-install:
-    bun install --cwd web --frozen-lockfile
-
-# Run the web dev server (installs dependencies first).
-web: web-install
-    bun --cwd web run dev
-
-# Build the web site.
-web-build: web-install
-    bun --cwd web run build
-
-# Serve the built web site.
-web-preview:
-    bun --cwd web run preview
-
 # ---- Everything -----------------------------------------------------------------------------------
 
 # Every test: the app and the mod.
 test: test-app test-bridge test-mod
 
-# What CI checks, plus the mod and the web build.
-ci: build test-app test-bridge web-build test-mod
+# What CI checks, plus the mod.
+ci: build test-app test-bridge test-mod
