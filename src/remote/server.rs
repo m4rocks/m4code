@@ -51,6 +51,7 @@ pub struct State {
     rpc_jobs: tokio::sync::mpsc::Sender<RpcJob>,
     notifications: tokio::sync::broadcast::Sender<HostNotification>,
     slots: Arc<tokio::sync::Semaphore>,
+    ws_slots: Arc<tokio::sync::Semaphore>,
     streams: Mutex<std::collections::HashMap<String, usize>>,
     theme: String,
     pub shutdown: tokio::sync::watch::Receiver<bool>,
@@ -77,6 +78,7 @@ impl State {
             rpc_jobs,
             notifications,
             slots: Arc::new(tokio::sync::Semaphore::new(32)),
+            ws_slots: Arc::new(tokio::sync::Semaphore::new(16)),
             streams: Mutex::default(),
             theme: config.theme,
             shutdown,
@@ -146,9 +148,13 @@ async fn boundary(ExtractState(state): ExtractState<Arc<State>>, request: axum::
     let accepted_host = host == expected
         || default_port && host == name
         || host == format!("127.0.0.1:{}", super::PORT)
-        || host == format!("localhost:{}", super::PORT)
-        || host.starts_with("127.0.0.1:");
+        || host == format!("localhost:{}", super::PORT);
     if !accepted_host { return error(StatusCode::FORBIDDEN, "Unexpected host."); }
+
+    let ts_login = request.headers().get("tailscale-user-login").and_then(|h| h.to_str().ok());
+    if !auth::validate_tailscale_login(state.tailscale_login.as_deref(), ts_login) {
+        return error(StatusCode::FORBIDDEN, "Tailscale user does not match this host.");
+    }
 
     let req_origin = request.headers().get(header::ORIGIN).and_then(|h| h.to_str().ok()).map(str::to_string);
     if request.method() != axum::http::Method::GET && request.method() != axum::http::Method::HEAD {
@@ -182,7 +188,7 @@ pub fn router(state: Arc<State>) -> Router {
     Router::new()
         .route("/m4code/info", get(host_info))
         .route("/m4code", get(ws_upgrade))
-        .route("/web", get(web_index))
+        .route("/web", get(|| async { axum::response::Redirect::permanent("/web/") }))
         .route("/web/", get(web_index))
         .route("/web/{*path}", get(web_asset))
         .route("/api/v1/info", get(info))
@@ -213,12 +219,15 @@ async fn ws_upgrade(
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
-    let ts_login = headers.get("tailscale-user-login").and_then(|h| h.to_str().ok());
-    if !auth::validate_tailscale_login(s.tailscale_login.as_deref(), ts_login) {
-        return error(StatusCode::FORBIDDEN, "Tailscale user does not match this host.");
-    }
+    let Ok(permit) = s.ws_slots.clone().try_acquire_owned() else {
+        return error(StatusCode::TOO_MANY_REQUESTS, "Too many open connections.");
+    };
     let cookie_device = device(&s, &headers).ok();
-    ws.on_upgrade(move |socket| handle_ws(socket, s, cookie_device))
+    ws.max_message_size(1024 * 1024)
+        .on_upgrade(move |socket| async move {
+            let _permit = permit;
+            handle_ws(socket, s, cookie_device).await;
+        })
 }
 
 async fn send_frame(socket: &mut WebSocket, frame: HostFrame) -> bool {
@@ -291,22 +300,32 @@ async fn handle_ws(mut socket: WebSocket, state: Arc<State>, cookie_device: Opti
                             }).await;
                             break;
                         }
-                        match &client_frame.call {
-                            Call::WorkspaceSubscribe => { subscribed_workspace = true; }
+                        let sub_action = match &client_frame.call {
+                            Call::WorkspaceSubscribe => Some((true, None)),
                             Call::WorkspaceUnsubscribe => {
                                 subscribed_workspace = false;
                                 if !send_frame(&mut socket, HostFrame::Response { id: client_frame.id, result: Ok(Reply::Ok) }).await { break; }
                                 continue;
                             }
-                            Call::SessionSubscribe { session } => { subscribed_sessions.insert(session.clone()); }
+                            Call::SessionSubscribe { session } => Some((false, Some(session.clone()))),
                             Call::SessionUnsubscribe { session } => {
                                 subscribed_sessions.remove(session);
                                 if !send_frame(&mut socket, HostFrame::Response { id: client_frame.id, result: Ok(Reply::Ok) }).await { break; }
                                 continue;
                             }
-                            _ => {}
-                        }
+                            _ => None,
+                        };
                         let result = state.call_rpc(device_id.clone(), client_frame.call).await;
+                        if result.is_ok()
+                            && let Some((is_ws, sess)) = sub_action
+                        {
+                            if is_ws {
+                                subscribed_workspace = true;
+                            }
+                            if let Some(s) = sess {
+                                subscribed_sessions.insert(s);
+                            }
+                        }
                         if !send_frame(&mut socket, HostFrame::Response { id: client_frame.id, result }).await {
                             break;
                         }
@@ -319,6 +338,10 @@ async fn handle_ws(mut socket: WebSocket, state: Arc<State>, cookie_device: Opti
                 }
             }
             notif = notif_rx.recv() => {
+                if !state.auth.lock().unwrap().credentials.devices.iter().any(|d| d.id == device_id) {
+                    let _ = socket.send(Message::Close(None)).await;
+                    break;
+                }
                 match notif {
                     Ok(notification) => {
                         let interested = match &notification {
@@ -331,9 +354,9 @@ async fn handle_ws(mut socket: WebSocket, state: Arc<State>, cookie_device: Opti
                         }
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        // Drop subscriptions so the client sees a gap and re-subscribes cleanly.
-                        subscribed_workspace = false;
-                        subscribed_sessions.clear();
+                        // Close so the client reconnects and re-subscribes cleanly instead of going silent.
+                        let _ = socket.send(Message::Close(None)).await;
+                        break;
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
@@ -348,13 +371,23 @@ async fn info(ExtractState(s): ExtractState<Arc<State>>, headers: HeaderMap) -> 
     Json(json!({"version": protocol::VERSION, "epoch":s.epoch, "paired":paired, "push_key":key})).into_response()
 }
 #[derive(Deserialize)]
-struct Pair { code: String, name: String }
+struct Pair {
+    code: String,
+    name: String,
+    #[serde(default)]
+    return_token: bool,
+}
 async fn pair(ExtractState(s): ExtractState<Arc<State>>, Json(pair): Json<Pair>) -> Response {
     let result = s.auth.lock().unwrap().pair(&pair.code, &pair.name);
     match result {
         Ok(token) => {
             let secure = if s.origin.starts_with("https:") { "; Secure" } else { "" };
-            let mut response = Json(json!({"paired":true, "token": token})).into_response();
+            let body = if pair.return_token {
+                json!({"paired": true, "token": token})
+            } else {
+                json!({"paired": true})
+            };
+            let mut response = Json(body).into_response();
             response.headers_mut().insert(header::SET_COOKIE, format!("m4code_device={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000{secure}").parse().unwrap());
             response
         }

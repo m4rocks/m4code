@@ -152,8 +152,12 @@ impl ThreadView {
             turn: self.turn_seq(),
             background_work: self.has_background_work(),
             queue_held: self.queue_held,
-            permission: self.permission().map(|p| format!("{p:?}").to_lowercase()),
-            permissions: self.permissions().into_iter().map(|p| format!("{p:?}").to_lowercase()).collect(),
+            permission: self.permission().and_then(|p| serde_json::to_value(p).ok()?.as_str().map(str::to_string)),
+            permissions: self
+                .permissions()
+                .into_iter()
+                .filter_map(|p| serde_json::to_value(p).ok()?.as_str().map(str::to_string))
+                .collect(),
             permission_pending: self.permission_changing || self.read_only_unconfirmed,
             options_pending: !self.pending_options.is_empty(),
             model: self.current_model().map(|m| format!("{}:{}", m.harness.key(), m.id)),

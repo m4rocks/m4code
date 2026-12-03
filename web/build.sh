@@ -9,4 +9,5 @@ RUSTFLAGS="-C target-feature=+atomics,+bulk-memory,+mutable-globals \
  -C link-arg=--export=__tls_align -C link-arg=--export=__tls_base" \
   cargo +nightly build --lib --target wasm32-unknown-unknown --release -Z build-std=std,panic_abort
 wasm-bindgen --target web --out-dir dist target/wasm32-unknown-unknown/release/m4code_web.wasm
-cp index.html dist/
+cp index.html main.js dist/
+touch ../build.rs

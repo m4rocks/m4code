@@ -690,7 +690,7 @@ impl Render for Workspace {
                 .child(self.render_sidebar(window, cx))
                 .child(div().flex_none().w(px(theme::PANEL_GAP)))
         });
-        let sidebar_drawer = (narrow && self.store.data.layout.sidebar_visible && !self.editing()).then(|| {
+        let sidebar_drawer = (narrow && self.narrow_drawer_open && !self.editing()).then(|| {
             div()
                 .id("narrow-sidebar-scrim")
                 .absolute()
@@ -698,7 +698,7 @@ impl Render for Workspace {
                 .flex()
                 .bg(theme().window.opacity(0.65))
                 .on_mouse_down(MouseButton::Left, cx.listener(|ws, _: &MouseDownEvent, _w, cx| {
-                    ws.store.data.layout.sidebar_visible = false;
+                    ws.narrow_drawer_open = false;
                     cx.notify();
                 }))
                 .child(

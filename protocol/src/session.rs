@@ -171,19 +171,29 @@ pub enum Notification {
     /// A client answered the request, or the host withdrew it.
     #[serde(rename = "session/resolved")]
     Resolved { session: String, seq: u64, id: String },
+    /// The conversation changed on the host; subscribed clients should refresh their snapshot.
+    #[serde(rename = "session/resync")]
+    Resync { session: String, seq: u64 },
 }
 
 impl Notification {
     pub fn seq(&self) -> u64 {
         match self {
-            Self::Update { seq, .. } | Self::State { seq, .. } | Self::Request { seq, .. } | Self::Resolved { seq, .. } => *seq,
+            Self::Update { seq, .. }
+            | Self::State { seq, .. }
+            | Self::Request { seq, .. }
+            | Self::Resolved { seq, .. }
+            | Self::Resync { seq, .. } => *seq,
         }
     }
 
     pub fn session(&self) -> &str {
         match self {
-            Self::Update { session, .. } | Self::State { session, .. } | Self::Request { session, .. }
-                | Self::Resolved { session, .. } => session,
+            Self::Update { session, .. }
+            | Self::State { session, .. }
+            | Self::Request { session, .. }
+            | Self::Resolved { session, .. }
+            | Self::Resync { session, .. } => session,
         }
     }
 }
@@ -326,6 +336,7 @@ impl Mirror {
                 self.snapshot.requests.retain(|request| &request.id != id);
                 None
             }
+            Notification::Resync { .. } => return Err(Gap { expected, got: got.saturating_add(1) }),
         })
     }
 }

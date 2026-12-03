@@ -94,7 +94,7 @@ pub async fn pair_with_host(origin: &str, code: &str, client_name: &str) -> Resu
         .timeout(Duration::from_secs(5))
         .build()
         .map_err(|e| e.to_string())?;
-    let payload = serde_json::json!({ "code": code.trim(), "name": client_name }).to_string();
+    let payload = serde_json::json!({ "code": code.trim(), "name": client_name, "return_token": true }).to_string();
     let resp = client
         .post(format!("{base}/api/v1/pair"))
         .header("origin", base)
@@ -225,7 +225,7 @@ impl RemoteClient {
             for (_, waiter) in pending_bg.lock().unwrap().drain() {
                 let _ = waiter.send(Err(Error::failed("Host disconnected.")));
             }
-            let _ = events.try_send(RemoteEvent::Disconnected { host_id });
+            let _ = events.send(RemoteEvent::Disconnected { host_id }).await;
         });
 
         Ok(Self {

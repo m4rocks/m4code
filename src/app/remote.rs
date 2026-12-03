@@ -53,7 +53,11 @@ impl Workspace {
                     }
                     ws.poll_remote_operations(cx);
                     ws.broadcast_remote_changes(cx);
-                    if ws.remote_hosts.drain_events() {
+                    let (changed, resync) = ws.remote_hosts.drain_events();
+                    for key in resync {
+                        ws.refresh_remote_session(key, cx);
+                    }
+                    if changed {
                         cx.notify();
                     }
                     let (rev, has_qr) = {
@@ -82,8 +86,11 @@ impl Workspace {
                     Ok(origin)=>crate::remote::auth::validated_origin(&origin).map(|o| (o, None, None)),
                     Err(_)=> {
                         let origin = crate::remote::tailscale::setup()?;
-                        let disc = crate::remote::tailscale::discover().ok();
-                        Ok((origin, disc.as_ref().and_then(|d| d.login.clone()), disc.and_then(|d| d.machine)))
+                        let disc = crate::remote::tailscale::discover()?;
+                        if disc.login.is_none() {
+                            return Err("Tailscale did not report a user login for this computer.".into());
+                        }
+                        Ok((origin, disc.login, disc.machine))
                     }
                 }
             }).await;
@@ -550,10 +557,13 @@ impl Workspace {
                     .as_deref()
                     .and_then(|k| crate::harness::Harness::ALL.into_iter().find(|h| h.key() == k))
                     .unwrap_or(crate::harness::Harness::Claude);
-                let target_cwd = cwd
+                let Some(target_cwd) = cwd
                     .map(|p| PathBuf::from(p.0))
                     .or_else(|| project_id.as_deref().and_then(|pid| self.store.project(pid)).map(|p| p.path.clone()))
-                    .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+                else {
+                    let _ = job.reply.send(Err(Error::failed("Specify a project_id or cwd.")));
+                    return;
+                };
                 let parsed_effort = effort.as_deref().and_then(|e| serde_json::from_value(json!(e)).ok());
                 let started = self.new_session_from_home(chosen_harness, model, target_cwd, None, parsed_effort, None, window, cx);
                 if started && let Some(id) = self.active_id().cloned() {
@@ -579,9 +589,18 @@ impl Workspace {
                 let p = PathBuf::from(path.0);
                 cx.background_executor()
                     .spawn(async move {
-                        let res = std::fs::read_to_string(&p)
-                            .map(|text| Reply::FileText { text })
-                            .map_err(|e| Error::failed(e.to_string()));
+                        const MAX_READ_BYTES: u64 = 4 * 1024 * 1024;
+                        let res = std::fs::metadata(&p)
+                            .map_err(|e| Error::failed(e.to_string()))
+                            .and_then(|meta| {
+                                if meta.len() > MAX_READ_BYTES {
+                                    Err(Error::failed("File exceeds 4 MB remote read limit."))
+                                } else {
+                                    std::fs::read_to_string(&p)
+                                        .map(|text| Reply::FileText { text })
+                                        .map_err(|e| Error::failed(e.to_string()))
+                                }
+                            });
                         let _ = job.reply.send(res);
                     })
                     .detach();
@@ -640,22 +659,64 @@ impl Workspace {
 
         let live_ids: Vec<String> = self.live.iter().map(|l| l.id.clone()).collect();
         for id in live_ids {
-            let Ok(ssnap) = self.session_snapshot(&id, cx) else { continue };
-            let state_digest = serde_json::to_string(&(&ssnap.state, &ssnap.requests, ssnap.thread.entries.len())).unwrap_or_default();
+            let Some(record) = self.store.session(&id) else { continue };
+            let Some(thread) = self.live_view(&id).and_then(SessionView::thread).map(|v| v.read(cx)) else { continue };
+            let git_available = record
+                .project_id
+                .as_ref()
+                .and_then(|p| self.store.project(p))
+                .is_some_and(|p| p.git.is_some());
+            let (state, requests) = thread.protocol_state_and_requests(record, git_available, self.git_busy.is_some());
+            let entry_len = thread.thread.entries.len();
+            let last_entry_bytes = thread.thread.entries.last().map_or(0, |e| match e {
+                m4code_protocol::thread::Entry::User(s)
+                | m4code_protocol::thread::Entry::Agent(s)
+                | m4code_protocol::thread::Entry::Thought(s) => s.len(),
+                m4code_protocol::thread::Entry::Tool(t) => t.content.len() + t.title.len(),
+                m4code_protocol::thread::Entry::Notice { text, .. } => text.len(),
+                m4code_protocol::thread::Entry::WorkspaceBoundary(p) => p.as_os_str().len(),
+            });
+            let entries_sig = format!("{entry_len}:{last_entry_bytes}:{}", requests.len());
+            let state_sig = serde_json::to_string(&state).unwrap_or_default();
+            let combined = format!("{entries_sig}|{state_sig}");
             let entry = self.remote.session_seqs.entry(id.clone()).or_insert_with(|| (0, String::new()));
-            if entry.1 != state_digest {
+            if entry.1 != combined {
+                let prev_entries_sig = entry.1.split_once('|').map(|(a, _)| a).unwrap_or("");
+                let entries_changed = prev_entries_sig != entries_sig;
                 entry.0 += 1;
-                entry.1 = state_digest;
                 let seq = entry.0;
-                self.remote.emit(m4code_protocol::rpc::HostNotification::Session(Box::new(
-                    m4code_protocol::session::Notification::State {
-                        session: id,
-                        seq,
-                        state: ssnap.state,
-                    },
-                )));
+                entry.1 = combined;
+                let notif = if entries_changed {
+                    m4code_protocol::session::Notification::Resync { session: id, seq }
+                } else {
+                    m4code_protocol::session::Notification::State { session: id, seq, state }
+                };
+                self.remote.emit(m4code_protocol::rpc::HostNotification::Session(Box::new(notif)));
             }
         }
+    }
+
+    fn refresh_remote_session(&mut self, key: m4code_protocol::path::SessionKey, cx: &mut Context<Self>) {
+        let Some(client) = self.remote_hosts.hosts.get(key.host.as_str()).and_then(|h| h.client.clone()) else {
+            return;
+        };
+        let session_id = key.id.clone();
+        cx.spawn(async move |this, cx| {
+            let (tx, rx) = futures::channel::oneshot::channel();
+            crate::remote::runtime().spawn(async move {
+                let res = client
+                    .call(m4code_protocol::rpc::Call::SessionSubscribe { session: session_id })
+                    .await;
+                let _ = tx.send(res);
+            });
+            if let Ok(Ok(m4code_protocol::rpc::Reply::Session(snap))) = rx.await {
+                let _ = this.update(cx, |ws, cx| {
+                    ws.remote_hosts.mirrors.insert(key, m4code_protocol::session::Mirror::new(*snap));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     /// Connect to all saved paired remote desktop hosts in the background.
@@ -672,16 +733,17 @@ impl Workspace {
         let origin = host.origin.clone();
         let token = host.token.clone();
         cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    crate::remote::runtime().block_on(async move {
-                        let client = crate::remote::client::RemoteClient::connect(&origin, &token, events_tx).await?;
-                        let snap = client.subscribe_workspace().await.map_err(|e| e.message)?;
-                        Ok::<_, String>((client, snap))
-                    })
-                })
+            let (tx, rx) = futures::channel::oneshot::channel();
+            crate::remote::runtime().spawn(async move {
+                let res = async move {
+                    let client = crate::remote::client::RemoteClient::connect(&origin, &token, events_tx).await?;
+                    let snap = client.subscribe_workspace().await.map_err(|e| e.message)?;
+                    Ok::<_, String>((client, snap))
+                }
                 .await;
+                let _ = tx.send(res);
+            });
+            let Ok(result) = rx.await else { return };
             let _ = this.update(cx, |ws, cx| {
                 match result {
                     Ok((client, snap)) => ws.remote_hosts.mark_connected(&host_id, client, snap),
@@ -698,12 +760,11 @@ impl Workspace {
     pub(crate) fn pair_remote_host(&mut self, origin: String, code: String, cx: &mut Context<Self>) {
         let name = self.remote.machine.clone();
         cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    crate::remote::runtime().block_on(crate::remote::client::pair_with_host(&origin, &code, &name))
-                })
-                .await;
+            let (tx, rx) = futures::channel::oneshot::channel();
+            crate::remote::runtime().spawn(async move {
+                let _ = tx.send(crate::remote::client::pair_with_host(&origin, &code, &name).await);
+            });
+            let Ok(result) = rx.await else { return };
             let _ = this.update(cx, |ws, cx| match result {
                 Ok(paired) => {
                     let _ = ws.remote_hosts.add_paired(paired.clone());
@@ -731,29 +792,7 @@ impl Workspace {
         let key = m4code_protocol::path::SessionKey::new(host_id.clone(), session_id.clone());
         self.remote_hosts.active_remote = Some(key.clone());
         self.main = Main::Terminals;
-        let Some(client) = self.remote_hosts.hosts.get(&host_id).and_then(|h| h.client.clone()) else {
-            cx.notify();
-            return;
-        };
-        cx.spawn(async move |this, cx| {
-            let res = cx
-                .background_executor()
-                .spawn(async move {
-                    crate::remote::runtime().block_on(async move {
-                        client
-                            .call(m4code_protocol::rpc::Call::SessionSubscribe { session: session_id })
-                            .await
-                    })
-                })
-                .await;
-            let _ = this.update(cx, |ws, cx| {
-                if let Ok(m4code_protocol::rpc::Reply::Session(snap)) = res {
-                    ws.remote_hosts.mirrors.insert(key, m4code_protocol::session::Mirror::new(*snap));
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+        self.refresh_remote_session(key, cx);
         cx.notify();
     }
 
@@ -769,23 +808,20 @@ impl Workspace {
         };
         let session_id = key.id.clone();
         cx.spawn(async move |this, cx| {
-            let res = cx
-                .background_executor()
-                .spawn(async move {
-                    crate::remote::runtime().block_on(async move {
-                        let _ = client.call(m4code_protocol::rpc::Call::SessionCommand(cmd)).await;
-                        client
-                            .call(m4code_protocol::rpc::Call::SessionSubscribe { session: session_id })
-                            .await
-                    })
-                })
-                .await;
-            let _ = this.update(cx, |ws, cx| {
-                if let Ok(m4code_protocol::rpc::Reply::Session(snap)) = res {
+            let (tx, rx) = futures::channel::oneshot::channel();
+            crate::remote::runtime().spawn(async move {
+                let _ = client.call(m4code_protocol::rpc::Call::SessionCommand(cmd)).await;
+                let res = client
+                    .call(m4code_protocol::rpc::Call::SessionSubscribe { session: session_id })
+                    .await;
+                let _ = tx.send(res);
+            });
+            if let Ok(Ok(m4code_protocol::rpc::Reply::Session(snap))) = rx.await {
+                let _ = this.update(cx, |ws, cx| {
                     ws.remote_hosts.mirrors.insert(key, m4code_protocol::session::Mirror::new(*snap));
                     cx.notify();
-                }
-            });
+                });
+            }
         })
         .detach();
     }

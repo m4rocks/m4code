@@ -111,14 +111,15 @@ impl Remote {
         self.epoch = uuid::Uuid::new_v4().to_string();
 
         let mut extra_origins = Vec::new();
-        if !self.config.web_origin.trim().is_empty() {
-            extra_origins.push(self.config.web_origin.trim().trim_end_matches('/').to_string());
+        if !self.config.web_origin.trim().is_empty()
+            && let Ok(valid) = auth::validated_origin(&self.config.web_origin)
+        {
+            extra_origins.push(valid);
         }
-        if let Ok(env_web) = std::env::var("M4CODE_WEB_ORIGIN") {
-            let trimmed = env_web.trim().trim_end_matches('/');
-            if !trimmed.is_empty() {
-                extra_origins.push(trimmed.to_string());
-            }
+        if let Ok(env_web) = std::env::var("M4CODE_WEB_ORIGIN")
+            && let Ok(valid) = auth::validated_origin(&env_web)
+        {
+            extra_origins.push(valid);
         }
 
         let state = server::State::new(
@@ -163,7 +164,9 @@ impl Remote {
         self.notifications = None;
         self.push = None;
         if let Some(server) = self.server.take() {
-            server.abort();
+            runtime().block_on(async {
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(1), server).await;
+            });
         }
         self.auth.lock().unwrap().clear_pair_code();
         *self.qr_cache.lock().unwrap() = None;

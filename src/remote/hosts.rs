@@ -112,9 +112,11 @@ impl RemoteHosts {
         self.mirrors.retain(|k, _| k.host.as_str() != host_id);
     }
 
-    /// Drain incoming notifications from all connected remote hosts. Returns `true` if UI state changed.
-    pub fn drain_events(&mut self) -> bool {
+    /// Drain incoming notifications from all connected remote hosts.
+    /// Returns `(changed, resync_keys)` where `resync_keys` are sessions that hit a gap/resync and need a fresh snapshot.
+    pub fn drain_events(&mut self) -> (bool, Vec<SessionKey>) {
         let mut changed = false;
+        let mut resync = Vec::new();
         while let Ok(ev) = self.events_rx.try_recv() {
             changed = true;
             match ev {
@@ -127,8 +129,11 @@ impl RemoteHosts {
                     }
                     HostNotification::Session(notif) => {
                         let key = SessionKey::new(host_id, notif.session());
-                        if let Some(mirror) = self.mirrors.get_mut(&key) {
-                            let _ = mirror.apply(&notif);
+                        if let Some(mirror) = self.mirrors.get_mut(&key)
+                            && mirror.apply(&notif).is_err()
+                            && !resync.contains(&key)
+                        {
+                            resync.push(key);
                         }
                     }
                     HostNotification::TerminalScreen(_)
@@ -140,7 +145,7 @@ impl RemoteHosts {
                 }
             }
         }
-        changed
+        (changed, resync)
     }
 
     /// True when at least one remote host is connected (machine badges are hidden when only local is connected).

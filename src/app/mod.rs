@@ -541,6 +541,7 @@ pub struct Workspace {
     pub remote: crate::remote::Remote,
     pub remote_hosts: crate::remote::hosts::RemoteHosts,
     pub remote_composer: Entity<InputState>,
+    pub narrow_drawer_open: bool,
     pub(crate) remote_operations: HashMap<String, remote::Operation>,
     remote_questions: HashMap<Id, uuid::Uuid>,
     pub store: Store,
@@ -725,7 +726,7 @@ impl Workspace {
         let remote_hosts = crate::remote::hosts::RemoteHosts::default();
         let remote_composer = cx.new(|cx| InputState::new(window, cx).placeholder("Send a message to remote session…"));
         let mut ws = Self {
-            remote, remote_hosts, remote_composer, remote_operations: HashMap::new(), remote_questions: HashMap::new(),
+            remote, remote_hosts, remote_composer, narrow_drawer_open: false, remote_operations: HashMap::new(), remote_questions: HashMap::new(),
             executables: Default::default(),
             acp_server: None,
             shell: platform::default_shell(store.data.settings.shell.as_deref()),
