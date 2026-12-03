@@ -1,0 +1,69 @@
+# Remote control and the web client
+
+Status: proposed. Nothing here is built yet.
+
+## Goal
+
+A user with m4code on two machines can see and drive the sessions of both from either one. A browser at m4code's public address shows the same m4code UI and drives the same machines. The browser runs no agent, stores no project and writes no file. Until it connects to a desktop, it can do nothing.
+
+The model follows t3code (`pingdotgg/t3code`). Its desktop app bundles a server, its own window is one client of that server, and `app.t3.codes` is a client that connects straight to each server with no proxy.
+
+## Terms
+
+- **Host**: the part of a running m4code desktop app that owns sessions, harness processes, git, files, the terminal, language servers and stored state.
+- **Client**: the part that draws the workspace and sends the user's actions to a host.
+- **Machine**: one desktop running m4code. Every machine runs one host.
+
+## Decisions
+
+**One code path.** The app splits into a host core and a client. The desktop window is a client of its own in-process host and talks to it through the same protocol that remote clients use over the network. No feature works only locally.
+
+**Every desktop hosts.** There is no headless host and no client-only desktop. Closing m4code on a machine ends that machine's sessions for every client.
+
+**The browser is a client only.** GPUI's web backend (`gpui-pre-web`, WebGPU with a WebGL fallback) draws the same client compiled to `wasm32-unknown-unknown`. The public address serves this build. The browser keeps its list of hosts in local storage.
+
+**Everything goes over the protocol.** Remote clients get chat, permissions and questions, review, git, editor mode, the terminal, language servers and the GitHub pane.
+
+**Transport.** WebSocket over Tailscale. Each host exposes `wss://<machine>.<tailnet>.ts.net` through `tailscale serve`, so the browser can reach it from an https page. The installed `tailscale` daemon does this. m4code does not embed `tsnet`.
+
+**Auth.** The tailnet holds only the user's own devices. The host accepts a connection when the `Tailscale-User-Login` header that `tailscale serve` adds matches the host's own Tailscale login. The host listens on loopback only, so every remote connection passes through `tailscale serve`. There is no m4code login or pairing step.
+
+**Discovery.** A desktop reads `tailscale status` and asks each of the user's peers whether `https://<peer>.ts.net` serves an m4code host. The browser asks the user for one machine's name once, and that host reports the user's other m4code hosts.
+
+**Sync.** A client gets a snapshot of a session when it opens it, then live updates. Clients cache nothing. A machine that is asleep or closed shows as offline with no sessions.
+
+**Concurrency.** Any connected client can send a prompt, and the host queues prompts in arrival order. The first answer to a permission or question wins, and the other clients see it resolved.
+
+**Sidebar.** Projects from all machines are merged by their normalized `origin` remote, for example `github.com/m4rocks/m4code`. Each session shows a badge for its machine. A repository with no remote stays a separate project per machine. A session always runs on the machine that owns it.
+
+**Versions.** The public address serves one client build, and machines run whatever version they have installed. The host advertises a protocol version and a set of capabilities. The client hides what a host lacks and asks the user to update a host that is too old.
+
+## Protocol
+
+Chat already crosses a process boundary as ACP. The protocol reuses ACP session updates for chat and adds `_m4code/*` messages for the rest:
+
+- workspace: projects, sessions, worktrees, settings
+- git: status, diff, stage, commit, branches
+- files: read, write, list and watch inside a project
+- terminal: open, a byte stream each way, resize, close
+- language servers: either proxy the LSP messages, or run the server on the host and send its results
+- GitHub: the queries behind the GitHub pane
+
+Attachments upload to the host. File links in remote sessions open the host's file through the files messages.
+
+## Work order
+
+1. **Wasm spike.** Done in [spikes/web](../../spikes/web/README.md). GPUI and gpui-kit draw a fake thread in a browser. The web build needs nightly Rust, cross-origin isolation headers and bundled fonts. `gpui-component` leaves out tree-sitter on wasm, so the host sends highlighted spans for the browser.
+2. **Protocol.** Write down the messages and capabilities above.
+3. **Split.** Move harness runners, git, the terminal, files and language servers behind the host. The desktop UI moves to the in-process transport. Behavior does not change in this step.
+4. **Network.** Add the WebSocket transport, `tailscale serve` setup, the login check and discovery.
+5. **Web client.** Build the client for wasm and serve it at the public address.
+6. **Merged projects.** Group projects by remote and add machine badges.
+
+## Known costs
+
+- The UI calls the runtime directly today. For example, `src/thread/review.rs` and `src/panels/attachments.rs` read files with `std::fs`. Step 3 touches most of the app.
+- Each host needs MagicDNS and HTTPS certificates enabled on the tailnet.
+- The terminal and language servers send a lot of traffic. Their latency needs measuring.
+- The web client downloads about 5.3 MB gzipped before it draws anything.
+- The web build needs a nightly toolchain, so CI needs one too.
