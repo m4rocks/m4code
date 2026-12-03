@@ -22,6 +22,8 @@ The model follows t3code (`pingdotgg/t3code`). Its desktop app bundles a server,
 
 **The browser is a client only.** GPUI's web backend (`gpui-pre-web`, WebGPU with a WebGL fallback) draws the same client compiled to `wasm32-unknown-unknown`. The public address serves this build. The browser keeps its list of hosts in local storage.
 
+**Responsive UI replaces the mobile companion.** The GPUI workspace will adapt to narrow viewports so the web client works on phones as well as desktop browsers. On mobile screens the sidebar collapses into a drawer and panes switch one at a time. Once the responsive web client and host protocol reach parity, they replace the separate Preact SPA in `mobile/` and its companion server in `src/remote/`.
+
 **Everything goes over the protocol.** Remote clients get chat, permissions and questions, review, git, editor mode, the terminal, language servers and the GitHub pane.
 
 **Transport.** WebSocket over Tailscale. Each host exposes `wss://<machine>.<tailnet>.ts.net` through `tailscale serve`, so the browser can reach it from an https page. The installed `tailscale` daemon does this. m4code does not embed `tsnet`.
@@ -57,7 +59,7 @@ Attachments upload to the host. File links in remote sessions open the host's fi
 2. **Protocol.** Drafted in [remote-protocol.md](remote-protocol.md).
 3. **Split.** Started: the `protocol/` crate holds the conversation model, `host/hello` and the session messages, with a `Mirror` a client keeps current. Next, move harness runners, git, the terminal, files and language servers behind the host. The desktop UI moves to the in-process transport. Behavior does not change in this step.
 4. **Network.** Add the WebSocket transport, `tailscale serve` setup, the login check and discovery.
-5. **Web client.** Build the client for wasm and serve it at the public address.
+5. **Web client.** Make the UI responsive for mobile screens, build the client for wasm, serve it at the public address, and retire `mobile/` once it reaches parity.
 6. **Merged projects.** Group projects by remote and add machine badges.
 
 ## Known costs
@@ -67,3 +69,4 @@ Attachments upload to the host. File links in remote sessions open the host's fi
 - The terminal and language servers send a lot of traffic. Their latency needs measuring.
 - The web client downloads about 5.3 MB gzipped before it draws anything.
 - The web build needs a nightly toolchain, so CI needs one too.
+- Mobile browser behavior in `gpui-pre-web` (touch scrolling, soft keyboards, safe areas, and WebGPU or WebGL2 on iOS Safari and Android Chrome) is not tested yet.
