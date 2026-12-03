@@ -257,7 +257,7 @@ fn capture() -> Result<()> {
             ws.set_settings_page(page, cx);
             if detail == "remote-error" { ws.remote.error = Some("Tailscale needs permission to set up Serve. Run `sudo tailscale set --operator=$USER` once in a terminal, then try again.".into()); }
             if detail == "remote-running" {
-                ws.remote.fixture_running("https://workstation.tail-scale.ts.net:8734", "482917", &[("iPhone 16 Pro", true), ("iPad Mini", false)]);
+                ws.remote.fixture_running("https://workstation.tail-scale.ts.net:8734", "0123456789abcdef0123456789abcdef", &[("iPhone 16 Pro", true), ("iPad Mini", false)]);
             }
             if detail == "skills-browse" { ws.skills_page.tab = crate::app::SkillsTab::Browse; }
             let harness = match detail {

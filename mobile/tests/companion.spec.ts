@@ -79,14 +79,16 @@ test('agent inline UI renders and sends explicit card actions to the open sessio
   expect(await page.evaluate(() => Reflect.get(window, 'pwned'))).toBeUndefined()
   expect(requests).not.toContain('/never-load')
 })
-test('pairing occurs inside the app and credentials are not stored in localStorage', async ({ page }) => {
+test('QR pairing completes automatically without PIN input or localStorage credentials', async ({ page }) => {
   await fixture(page, false)
   await page.goto('/')
   await expect(page.getByRole('heading', { name: 'Pair this phone' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Scan QR code' })).toBeVisible()
+  await expect(page.getByLabel('Pairing code')).toHaveCount(0)
   await page.screenshot({ path: '/tmp/m4code-mobile-pair.png' })
-  await page.getByLabel('Pairing code').fill('123456')
-  await page.getByRole('button', { name: 'Pair this device' }).click()
+  await page.goto('/#pair=0123456789abcdef0123456789abcdef')
   await expect(page.getByRole('heading', { name: 'Sessions', exact: true })).toBeVisible()
+  expect(page.url()).not.toContain('pair=')
   expect(await page.evaluate(() => Object.keys(localStorage))).toEqual([])
 })
 

@@ -4,8 +4,10 @@ import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tan
 import { Router, Route, Switch, Link } from 'wouter-preact'
 import { useHashLocation } from 'wouter-preact/use-hash-location'
 import * as Dialog from '@radix-ui/react-dialog'
-import { ArrowUp, Bell, Check, ChevronDown, ChevronLeft, ChevronRight, Lock, MessageSquare, PanelRight, RotateCw, Square, WifiOff, X } from 'lucide-preact'
+import { ArrowUp, Bell, Check, ChevronDown, ChevronLeft, ChevronRight, Lock, MessageSquare, PanelRight, QrCode, RotateCw, Square, WifiOff, X } from 'lucide-preact'
+import jsQR from 'jsqr'
 import { ApiError, api, readStorage, useLive, writeStorage } from './api'
+import { defaultDeviceName, extractPairToken, takeHashPairToken } from './pair'
 import { AgentMarkdown, Markdown } from './markdown'
 import { Controls, type Act } from './controls'
 import { Logo, Run, StatusIcon } from './parts'
@@ -75,21 +77,106 @@ function useSwipeClose(onClose: () => void) {
   }
 }
 function Pair({ refresh }: { refresh: () => void }) {
-  const [code, setCode] = useState('')
-  const [name, setName] = useState('My phone')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [scanning, setScanning] = useState(false)
+  const videoRef = useRef<HTMLVideoElement>(null)
+  const streamRef = useRef<MediaStream | null>(null)
+  const frameRef = useRef<number>(0)
+  const pairingRef = useRef(false)
+
+  const stopScan = () => {
+    if (frameRef.current) { cancelAnimationFrame(frameRef.current); frameRef.current = 0 }
+    streamRef.current?.getTracks().forEach(t => t.stop())
+    streamRef.current = null
+    if (videoRef.current) videoRef.current.srcObject = null
+    setScanning(false)
+  }
+
+  const pairWithToken = async (token: string) => {
+    if (pairingRef.current) return
+    pairingRef.current = true
+    stopScan()
+    setBusy(true); setError('')
+    try {
+      await api('/pair', { code: token, name: defaultDeviceName() })
+      refresh()
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      pairingRef.current = false
+      setBusy(false)
+    }
+  }
+
+  useEffect(() => {
+    const consumeHash = () => {
+      const token = takeHashPairToken()
+      if (token) void pairWithToken(token)
+    }
+    consumeHash()
+    window.addEventListener('hashchange', consumeHash)
+    return () => { window.removeEventListener('hashchange', consumeHash); stopScan() }
+  }, [])
+
+  const startScan = async () => {
+    setError('')
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setError("Camera access is unavailable here. Scan the QR code with your phone's Camera app instead.")
+      return
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false })
+      streamRef.current = stream
+      setScanning(true)
+      requestAnimationFrame(() => {
+        const video = videoRef.current
+        if (!video || !streamRef.current) return
+        video.srcObject = stream
+        void video.play().catch(() => {})
+        const canvas = document.createElement('canvas')
+        const ctx = canvas.getContext('2d', { willReadFrequently: true })
+        let lastScan = 0
+        const tick = (now: number) => {
+          if (!streamRef.current) return
+          if (ctx && video.readyState >= video.HAVE_CURRENT_DATA && video.videoWidth > 0 && now - lastScan >= 160) {
+            lastScan = now
+            canvas.width = video.videoWidth
+            canvas.height = video.videoHeight
+            ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
+            const frame = ctx.getImageData(0, 0, canvas.width, canvas.height)
+            const decoded = jsQR(frame.data, frame.width, frame.height, { inversionAttempts: 'dontInvert' })
+            if (decoded?.data) {
+              const parsed = extractPairToken(decoded.data, location.origin)
+              if ('token' in parsed) { void pairWithToken(parsed.token); return }
+              stopScan()
+              setError(parsed.error)
+              return
+            }
+          }
+          frameRef.current = requestAnimationFrame(tick)
+        }
+        frameRef.current = requestAnimationFrame(tick)
+      })
+    } catch {
+      stopScan()
+      setError("Could not open the camera. Allow camera access or scan the QR code with your phone's Camera app.")
+    }
+  }
+
   return <main class="welcome"><div class="welcome-card">
     <span class="logo logo-m4code brand-mark" aria-hidden="true" />
     <h1>Pair this phone</h1>
-    <p class="muted">In m4code on your computer, open Settings → Remote access and generate a code.</p>
-    <form onSubmit={async e => { e.preventDefault(); setBusy(true); setError(''); try { await api('/pair', { code, name }); refresh() } catch (e) { setError((e as Error).message) } finally { setBusy(false) } }}>
-      <label>Pairing code<input class="pair-code" value={code} onInput={e => setCode(e.currentTarget.value.replace(/\D/g, '').slice(0, 6))} inputMode="numeric" pattern="[0-9]*" autoComplete="one-time-code" placeholder="000000" maxLength={6} required /></label>
-      <label>Device name<input value={name} onInput={e => setName(e.currentTarget.value)} maxLength={60} required /></label>
-      {error && <p class="error" role="alert">{error}</p>}
-      <button class="primary" disabled={busy || code.length !== 6}>{busy ? 'Pairing…' : 'Pair this device'}</button>
-    </form>
-    {!isStandalone() && <p class="install-hint">On iPhone, add this page to your Home Screen first (Share → Add to Home Screen) and pair from the installed app.</p>}
+    <p class="muted">In m4code on your computer, open Settings → Remote access and show a QR code.</p>
+    {scanning && <div class="scanner">
+      <video ref={videoRef} playsInline muted aria-label="QR code camera" />
+      <div class="scanner-frame" aria-hidden="true" />
+    </div>}
+    {error && <p class="error" role="alert">{error}</p>}
+    {scanning
+      ? <button type="button" class="ghost" onClick={stopScan}>Cancel</button>
+      : <button type="button" class="primary" disabled={busy} onClick={() => void startScan()}><QrCode size={15} />{busy ? 'Pairing…' : 'Scan QR code'}</button>}
+    {!isStandalone() && <p class="install-hint">On iPhone, add this page to your Home Screen first (Share → Add to Home Screen), then open the installed app to scan.</p>}
   </div></main>
 }
 function Sessions() {
@@ -351,6 +438,9 @@ function App() {
     navigator.serviceWorker.addEventListener('controllerchange', changed)
     return () => navigator.serviceWorker.removeEventListener('controllerchange', changed)
   }, [])
+  useEffect(() => {
+    if (info.data?.paired) takeHashPairToken()
+  }, [info.data?.paired])
   if (!info.data && info.error) return <Offline retry={() => void info.refetch()} />
   if (!info.data) return <main class="welcome"><div class="welcome-card"><span class="logo logo-m4code brand-mark" aria-hidden="true" /><h1>m4code</h1><p class="muted">Connecting to your computer…</p></div></main>
   if (info.data.version !== 1) return <main class="welcome"><div class="welcome-card"><h1>App update needed</h1><p class="muted">Reload to match your desktop version. Your drafts are saved.</p><button class="primary" onClick={() => location.reload()}>Reload</button></div></main>

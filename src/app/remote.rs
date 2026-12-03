@@ -45,6 +45,15 @@ impl Workspace {
                         let _=job.reply.send(result);
                     }
                     ws.poll_remote_operations(cx);
+                    let (rev, has_qr) = {
+                        let auth = ws.remote.auth.lock().unwrap();
+                        (auth.revision, auth.active_pair_code().is_some())
+                    };
+                    if rev != ws.remote.last_auth_revision || has_qr != ws.remote.had_active_qr {
+                        ws.remote.last_auth_revision = rev;
+                        ws.remote.had_active_qr = has_qr;
+                        cx.notify();
+                    }
                 }).is_err() {break;}
             }
         }).detach();

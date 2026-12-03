@@ -2,6 +2,7 @@
 pub mod auth;
 pub mod protocol;
 mod push;
+pub mod qr;
 mod server;
 pub mod tailscale;
 
@@ -22,12 +23,15 @@ pub struct Remote {
     stop: Option<tokio::sync::watch::Sender<bool>>,
     server: Option<std::thread::JoinHandle<()>>,
     push: Option<tokio::sync::mpsc::Sender<push::Notice>>,
+    qr_cache: Mutex<Option<(String, Arc<gpui::Image>)>>,
+    pub last_auth_revision: u64,
+    pub had_active_qr: bool,
 }
 impl Default for Remote {
     fn default() -> Self {
         let base = crate::datadir::data_dir();
         let config = std::fs::read(base.join("remote.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Self { config, auth: Arc::new(Mutex::new(Auth::load(base.join("remote-credentials.json")))), error: None, setting_up: false, epoch: uuid::Uuid::new_v4().to_string(), jobs: None, stop: None, server: None, push: None }
+        Self { config, auth: Arc::new(Mutex::new(Auth::load(base.join("remote-credentials.json")))), error: None, setting_up: false, epoch: uuid::Uuid::new_v4().to_string(), jobs: None, stop: None, server: None, push: None, qr_cache: Mutex::default(), last_auth_revision: 0, had_active_qr: false }
     }
 }
 impl Remote {
@@ -64,6 +68,20 @@ impl Remote {
         self.push = None;
         if let Some(server) = self.server.take() { let _ = server.join(); }
         self.auth.lock().unwrap().clear_pair_code();
+        *self.qr_cache.lock().unwrap() = None;
+    }
+    /// Current active pairing URL and its cached QR image, if a pairing token is live.
+    pub fn pairing_qr(&self) -> Option<(String, Arc<gpui::Image>)> {
+        let code = self.auth.lock().unwrap().active_pair_code()?;
+        let url = qr::pairing_url(&self.config.origin, &code);
+        let mut cache = self.qr_cache.lock().unwrap();
+        if let Some((cached_url, image)) = cache.as_ref() && cached_url == &url {
+            return Some((url, image.clone()));
+        }
+        let png = qr::render_png(&url).ok()?;
+        let image = Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, png));
+        *cache = Some((url.clone(), image.clone()));
+        Some((url, image))
     }
     pub fn notify(&self, session: &str, body: &str) {
         if let Some(push) = &self.push { let _ = push.try_send(push::Notice { session: session.into(), body: body.into() }); }

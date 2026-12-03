@@ -597,29 +597,25 @@ impl Workspace {
             .child(settings_group("TAILSCALE", None, connection_rows));
 
         if running {
-            let active_code = self.remote.auth.lock().unwrap().active_pair_code();
+            let active_qr = self.remote.pairing_qr();
             let mut pair_rows: Vec<AnyElement> = vec![
                 remote_row(
-                    "Pairing code",
-                    faint("Single-use 6-digit code, valid for 5 minutes."),
+                    "Pairing QR code",
+                    faint("Single-use QR code, valid for 5 minutes."),
                     btn::text(
                         "remote-pair",
-                        if active_code.is_some() { "New code" } else { "Generate code" },
+                        if active_qr.is_some() { "New QR code" } else { "Show QR code" },
                         true,
                     )
                     .flex_none()
                     .on_click(cx.listener(|ws: &mut Workspace, _: &ClickEvent, _, cx| {
-                        let code = ws.remote.auth.lock().unwrap().pair_code();
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(code));
-                        ws.toast("Pairing code copied to clipboard", cx);
+                        ws.remote.auth.lock().unwrap().pair_code();
                         cx.notify();
                     })),
                 )
                 .into_any_element(),
             ];
-            if let Some(code) = &active_code {
-                let formatted = if code.len() == 6 { format!("{} {}", &code[..3], &code[3..]) } else { code.clone() };
-                let copy_code = code.clone();
+            if let Some((pair_url, qr_image)) = active_qr {
                 pair_rows.push(
                     div()
                         .px(px(14.0))
@@ -635,27 +631,41 @@ impl Workspace {
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .gap(px(12.0))
+                                .gap(px(16.0))
                                 .child(
                                     div()
                                         .flex()
-                                        .flex_col()
-                                        .gap(px(4.0))
+                                        .items_center()
+                                        .gap(px(14.0))
+                                        .min_w_0()
+                                        .child(
+                                            gpui::img(qr_image)
+                                                .size(px(132.0))
+                                                .flex_none()
+                                                .rounded(px(6.0)),
+                                        )
                                         .child(
                                             div()
-                                                .text_size(scaled(24.0))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(theme().foreground)
-                                                .child(formatted),
-                                        )
-                                        .child(faint("Copied to clipboard · Enter this in the installed phone app within 5 minutes.")),
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(4.0))
+                                                .min_w_0()
+                                                .child(
+                                                    div()
+                                                        .text_size(scaled(13.0))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(theme().foreground)
+                                                        .child("Scan with your phone to pair"),
+                                                )
+                                                .child(faint("Use your phone camera or the installed app. Pairs automatically and expires in 5 minutes.")),
+                                        ),
                                 )
                                 .child(
-                                    btn::leading("remote-copy-code", IconName::Copy, "Copy", false)
+                                    btn::leading("remote-copy-link", IconName::Copy, "Copy link", false)
                                         .flex_none()
                                         .on_click(cx.listener(move |ws: &mut Workspace, _: &ClickEvent, _, cx| {
-                                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_code.clone()));
-                                            ws.toast("Pairing code copied to clipboard", cx);
+                                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(pair_url.clone()));
+                                            ws.toast("Pairing link copied to clipboard", cx);
                                         })),
                                 ),
                         )
@@ -671,7 +681,7 @@ impl Workspace {
                     .child(
                         div()
                             .px(px(14.0))
-                            .child(faint("On iPhone, open the Tailscale address in Safari, tap Share → Add to Home Screen, then pair inside the installed app.")),
+                            .child(faint("On iPhone, add the Tailscale address to your Home Screen (Share → Add to Home Screen), then open the installed app to scan.")),
                     ),
             );
         }
@@ -679,9 +689,9 @@ impl Workspace {
         let devices = self.remote.auth.lock().unwrap().credentials.devices.clone();
         let device_rows: Vec<AnyElement> = if devices.is_empty() {
             let empty_text = if running {
-                "No paired devices yet. Generate a pairing code above to connect your phone."
+                "No paired devices yet. Show a QR code above and scan it with your phone."
             } else {
-                "No paired devices yet. Enable remote access and generate a pairing code to connect your phone."
+                "No paired devices yet. Enable remote access and show a QR code to connect your phone."
             };
             vec![
                 div()
