@@ -95,13 +95,19 @@ pub fn peers(status: &Value) -> Vec<Peer> {
     out
 }
 
+pub struct Discovery {
+    pub login: Option<String>,
+    pub machine: Option<String>,
+    pub peers: Vec<Peer>,
+}
+
 /// Read `tailscale status --json` once and return `(login, machine_name, peers)`. Blocks on the CLI.
-pub fn discover() -> Result<(Option<String>, Option<String>, Vec<Peer>), String> {
+pub fn discover() -> Result<Discovery, String> {
     let cli = cli()?;
     let (ok, text) = run(&cli, &["status", "--json"])?;
     let status: Value = serde_json::from_str(&text)
         .map_err(|_| if ok { "Tailscale returned an unreadable status.".to_string() } else { "Tailscale is not running on this computer.".into() })?;
-    Ok((identity(&status), machine_name(&status), peers(&status)))
+    Ok(Discovery { login: identity(&status), machine: machine_name(&status), peers: peers(&status) })
 }
 
 /// Detect the address and turn Serve on. Blocks on the CLI, so call it off the main thread.

@@ -152,7 +152,7 @@ pub enum Reply {
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum HostNotification {
     WorkspaceChanged(WorkspaceSnapshot),
-    Session(session::Notification),
+    Session(Box<session::Notification>),
     TerminalScreen(TerminalScreen),
     TerminalExited { id: String, code: Option<i32> },
     LspMessage { id: String, message: Value },

@@ -22,6 +22,7 @@ enum Wait {
 impl Workspace {
     pub(crate) fn start_remote(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.remote.config.enabled { self.enable_remote(cx); }
+        self.connect_paired_hosts(cx);
         cx.spawn_in(window,async move |this,cx| {
             loop {
                 cx.background_executor().timer(Duration::from_millis(100)).await;
@@ -52,6 +53,9 @@ impl Workspace {
                     }
                     ws.poll_remote_operations(cx);
                     ws.broadcast_remote_changes(cx);
+                    if ws.remote_hosts.drain_events() {
+                        cx.notify();
+                    }
                     let (rev, has_qr) = {
                         let auth = ws.remote.auth.lock().unwrap();
                         (auth.revision, auth.active_pair_code().is_some())
@@ -78,8 +82,8 @@ impl Workspace {
                     Ok(origin)=>crate::remote::auth::validated_origin(&origin).map(|o| (o, None, None)),
                     Err(_)=> {
                         let origin = crate::remote::tailscale::setup()?;
-                        let (login, machine, _) = crate::remote::tailscale::discover().unwrap_or((None, None, vec![]));
-                        Ok((origin, login, machine))
+                        let disc = crate::remote::tailscale::discover().ok();
+                        Ok((origin, disc.as_ref().and_then(|d| d.login.clone()), disc.and_then(|d| d.machine)))
                     }
                 }
             }).await;
@@ -449,8 +453,8 @@ impl Workspace {
                 cx.background_executor()
                     .spawn(async move {
                         let peers = crate::remote::tailscale::discover()
-                            .map(|(_, _, peers)| {
-                                peers
+                            .map(|d| {
+                                d.peers
                                     .into_iter()
                                     .map(|p| m4code_protocol::workspace::PeerHost {
                                         host: m4code_protocol::path::HostId::from(p.dns_name),
@@ -643,14 +647,146 @@ impl Workspace {
                 entry.0 += 1;
                 entry.1 = state_digest;
                 let seq = entry.0;
-                self.remote.emit(m4code_protocol::rpc::HostNotification::Session(
+                self.remote.emit(m4code_protocol::rpc::HostNotification::Session(Box::new(
                     m4code_protocol::session::Notification::State {
                         session: id,
                         seq,
                         state: ssnap.state,
                     },
-                ));
+                )));
             }
         }
+    }
+
+    /// Connect to all saved paired remote desktop hosts in the background.
+    pub(crate) fn connect_paired_hosts(&mut self, cx: &mut Context<Self>) {
+        let paired: Vec<_> = self.remote_hosts.file.hosts.clone();
+        for host in paired {
+            self.connect_one_host(host, cx);
+        }
+    }
+
+    pub(crate) fn connect_one_host(&mut self, host: crate::remote::client::PairedHost, cx: &mut Context<Self>) {
+        let events_tx = self.remote_hosts.events_tx.clone();
+        let host_id = host.host_id.clone();
+        let origin = host.origin.clone();
+        let token = host.token.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::remote::runtime().block_on(async move {
+                        let client = crate::remote::client::RemoteClient::connect(&origin, &token, events_tx).await?;
+                        let snap = client.subscribe_workspace().await.map_err(|e| e.message)?;
+                        Ok::<_, String>((client, snap))
+                    })
+                })
+                .await;
+            let _ = this.update(cx, |ws, cx| {
+                match result {
+                    Ok((client, snap)) => ws.remote_hosts.mark_connected(&host_id, client, snap),
+                    Err(why) => ws.remote_hosts.mark_offline(&host_id, Some(why)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Pair with another m4code desktop host by origin + single-use code, then connect immediately.
+    #[allow(dead_code)]
+    pub(crate) fn pair_remote_host(&mut self, origin: String, code: String, cx: &mut Context<Self>) {
+        let name = self.remote.machine.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::remote::runtime().block_on(crate::remote::client::pair_with_host(&origin, &code, &name))
+                })
+                .await;
+            let _ = this.update(cx, |ws, cx| match result {
+                Ok(paired) => {
+                    let _ = ws.remote_hosts.add_paired(paired.clone());
+                    ws.connect_one_host(paired, cx);
+                    cx.notify();
+                }
+                Err(why) => {
+                    ws.remote.error = Some(why);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Remove a paired remote host.
+    #[allow(dead_code)]
+    pub(crate) fn remove_remote_host(&mut self, host_id: &str, cx: &mut Context<Self>) {
+        let _ = self.remote_hosts.remove_paired(host_id);
+        cx.notify();
+    }
+
+    /// Open and subscribe to a session running on a connected remote host.
+    pub(crate) fn open_remote_session(&mut self, host_id: String, session_id: String, cx: &mut Context<Self>) {
+        let key = m4code_protocol::path::SessionKey::new(host_id.clone(), session_id.clone());
+        self.remote_hosts.active_remote = Some(key.clone());
+        self.main = Main::Terminals;
+        let Some(client) = self.remote_hosts.hosts.get(&host_id).and_then(|h| h.client.clone()) else {
+            cx.notify();
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::remote::runtime().block_on(async move {
+                        client
+                            .call(m4code_protocol::rpc::Call::SessionSubscribe { session: session_id })
+                            .await
+                    })
+                })
+                .await;
+            let _ = this.update(cx, |ws, cx| {
+                if let Ok(m4code_protocol::rpc::Reply::Session(snap)) = res {
+                    ws.remote_hosts.mirrors.insert(key, m4code_protocol::session::Mirror::new(*snap));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Send a session command (prompt, cancel, answer, etc.) to a remote host and refresh its snapshot.
+    pub(crate) fn send_remote_command(
+        &mut self,
+        key: m4code_protocol::path::SessionKey,
+        cmd: m4code_protocol::session::Command,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(client) = self.remote_hosts.hosts.get(key.host.as_str()).and_then(|h| h.client.clone()) else {
+            return;
+        };
+        let session_id = key.id.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::remote::runtime().block_on(async move {
+                        let _ = client.call(m4code_protocol::rpc::Call::SessionCommand(cmd)).await;
+                        client
+                            .call(m4code_protocol::rpc::Call::SessionSubscribe { session: session_id })
+                            .await
+                    })
+                })
+                .await;
+            let _ = this.update(cx, |ws, cx| {
+                if let Ok(m4code_protocol::rpc::Reply::Session(snap)) = res {
+                    ws.remote_hosts.mirrors.insert(key, m4code_protocol::session::Mirror::new(*snap));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 }

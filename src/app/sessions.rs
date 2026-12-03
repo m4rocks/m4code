@@ -643,6 +643,7 @@ impl Workspace {
 
     /// Make `id` the session shown.
     pub(super) fn activate(&mut self, id: &Id, cx: &App) {
+        self.remote_hosts.active_remote = None;
         self.active = Some(id.clone());
         self.prune_live(cx);
     }

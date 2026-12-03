@@ -539,6 +539,8 @@ pub struct QuestionPopover {
 
 pub struct Workspace {
     pub remote: crate::remote::Remote,
+    pub remote_hosts: crate::remote::hosts::RemoteHosts,
+    pub remote_composer: Entity<InputState>,
     pub(crate) remote_operations: HashMap<String, remote::Operation>,
     remote_questions: HashMap<Id, uuid::Uuid>,
     pub store: Store,
@@ -720,8 +722,10 @@ impl Workspace {
         let home_effort = store.data.settings.new_session.effort;
         let home_permission = store.data.settings.new_session.permission_mode;
         let remote = crate::remote::Remote::default();
+        let remote_hosts = crate::remote::hosts::RemoteHosts::default();
+        let remote_composer = cx.new(|cx| InputState::new(window, cx).placeholder("Send a message to remote session…"));
         let mut ws = Self {
-            remote, remote_operations: HashMap::new(), remote_questions: HashMap::new(),
+            remote, remote_hosts, remote_composer, remote_operations: HashMap::new(), remote_questions: HashMap::new(),
             executables: Default::default(),
             acp_server: None,
             shell: platform::default_shell(store.data.settings.shell.as_deref()),

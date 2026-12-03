@@ -1,5 +1,7 @@
 //! Remote host server & client plumbing. The axum server owns HTTP/WebSocket, credentials, and push; GPUI owns sessions.
 pub mod auth;
+pub mod client;
+pub mod hosts;
 pub mod protocol;
 mod push;
 pub mod qr;

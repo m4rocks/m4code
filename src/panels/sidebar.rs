@@ -789,6 +789,7 @@ impl Workspace {
                     .bg(theme().sidebar)
                     .child(self.render_sidebar_header(cx))
                     .child(list)
+                    .children(self.remote_section(cx))
                     .children(self.recent_section(window, cx))
                     .children(self.render_footer(cx)),
             )
@@ -1053,6 +1054,111 @@ impl Workspace {
                 .border_color(theme().border)
                 .child(limits),
         )
+    }
+
+    fn remote_section(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.remote_hosts.hosts.is_empty() {
+            return None;
+        }
+        let palette = [
+            gpui::rgb(0x3b82f6),
+            gpui::rgb(0x10b981),
+            gpui::rgb(0xf59e0b),
+            gpui::rgb(0xec4899),
+            gpui::rgb(0x8b5cf6),
+            gpui::rgb(0x06b6d4),
+        ];
+        let mut section = div()
+            .flex()
+            .flex_col()
+            .gap(px(3.0))
+            .px(px(8.0))
+            .py(px(6.0))
+            .border_t_1()
+            .border_color(theme().border)
+            .child(section_label("REMOTE MACHINES"));
+
+        for (host_id, machine, session) in self.remote_hosts.remote_sessions() {
+            let sid = session.id.clone();
+            let hid = host_id.clone();
+            let active = self
+                .remote_hosts
+                .active_remote
+                .as_ref()
+                .is_some_and(|k| k.host.as_str() == host_id && k.id == session.id);
+            let badge_color = palette[crate::remote::hosts::host_badge_color_index(&host_id)];
+            let status_color = match session.status {
+                m4code_protocol::workspace::SessionStatus::Working => theme().accent,
+                m4code_protocol::workspace::SessionStatus::Waiting => theme().warning,
+                m4code_protocol::workspace::SessionStatus::Failed => theme().destructive,
+                _ => theme().muted_foreground,
+            };
+            section = section.child(
+                div()
+                    .id(SharedString::from(format!("remote-session-{host_id}-{sid}")))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.0))
+                    .px(px(8.0))
+                    .py(px(5.0))
+                    .rounded(px(6.0))
+                    .cursor_pointer()
+                    .when(active, |d| d.bg(theme().row_active))
+                    .hover(|s| s.bg(theme().row_hover))
+                    .on_click(cx.listener(move |ws, _: &ClickEvent, _w, cx| {
+                        ws.open_remote_session(hid.clone(), sid.clone(), cx);
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .min_w_0()
+                            .flex_1()
+                            .child(div().flex_none().w(px(6.0)).h(px(6.0)).rounded_full().bg(status_color))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .truncate()
+                                    .text_size(crate::panels::scale::px(12.5))
+                                    .text_color(theme().foreground)
+                                    .child(session.title.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .px(px(5.0))
+                            .py(px(1.0))
+                            .rounded(px(4.0))
+                            .bg(badge_color.opacity(0.18))
+                            .text_size(crate::panels::scale::px(10.5))
+                            .text_color(badge_color)
+                            .child(machine),
+                    ),
+            );
+        }
+
+        let mut offline: Vec<_> = self.remote_hosts.hosts.values().filter(|h| !h.online).collect();
+        offline.sort_by(|a, b| a.paired.machine.cmp(&b.paired.machine));
+        for host in offline {
+            section = section.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .text_size(crate::panels::scale::px(11.5))
+                    .text_color(theme().muted_foreground)
+                    .child(host.paired.machine.clone())
+                    .child("offline"),
+            );
+        }
+
+        Some(section.into_any_element())
     }
 }
 

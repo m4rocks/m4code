@@ -149,7 +149,7 @@ impl ThreadView {
             loading: self.is_loading(),
             error: self.start_error(),
             idle: self.can_move_workspace() && !self.workspace_switching,
-            turn: self.turn_seq() as u64,
+            turn: self.turn_seq(),
             background_work: self.has_background_work(),
             queue_held: self.queue_held,
             permission: self.permission().map(|p| format!("{p:?}").to_lowercase()),
