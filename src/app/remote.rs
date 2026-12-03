@@ -44,7 +44,14 @@ impl Workspace {
                         let result=ws.remote_request(job.request,window,cx);
                         let _=job.reply.send(result);
                     }
+                    for _ in 0..16 {
+                        let job = ws.remote.rpc_jobs.as_mut().and_then(|q| q.try_recv().ok());
+                        let Some(job) = job else { break };
+                        if job.reply.is_closed() { continue; }
+                        ws.handle_rpc_job(job, window, cx);
+                    }
                     ws.poll_remote_operations(cx);
+                    ws.broadcast_remote_changes(cx);
                     let (rev, has_qr) = {
                         let auth = ws.remote.auth.lock().unwrap();
                         (auth.revision, auth.active_pair_code().is_some())
@@ -68,13 +75,21 @@ impl Workspace {
         cx.spawn(async move |this,cx| {
             let found=cx.background_executor().spawn(async {
                 match std::env::var("M4CODE_REMOTE_ORIGIN") {
-                    Ok(origin)=>crate::remote::auth::validated_origin(&origin),
-                    Err(_)=>crate::remote::tailscale::setup(),
+                    Ok(origin)=>crate::remote::auth::validated_origin(&origin).map(|o| (o, None, None)),
+                    Err(_)=> {
+                        let origin = crate::remote::tailscale::setup()?;
+                        let (login, machine, _) = crate::remote::tailscale::discover().unwrap_or((None, None, vec![]));
+                        Ok((origin, login, machine))
+                    }
                 }
             }).await;
             let _=this.update(cx,|ws,cx| {
                 ws.remote.setting_up=false;
-                let started=found.and_then(|origin| ws.remote.start(origin.clone(),crate::panels::theme::mobile_css()).map(|()|origin));
+                let started=found.and_then(|(origin, login, machine)| {
+                    ws.remote.tailscale_login = login;
+                    if let Some(m) = machine { ws.remote.machine = m; }
+                    ws.remote.start(origin.clone(),crate::panels::theme::mobile_css()).map(|()|origin)
+                });
                 match started {
                     Ok(origin)=> { ws.remote.config.origin=origin; ws.remote.config.enabled=true; ws.remote_operations.clear(); }
                     // `enabled` stays as it was, so a computer that starts before Tailscale connects tries again next launch.
@@ -286,5 +301,356 @@ impl Workspace {
             "links":self.links_of(id).iter().take(100).map(|(id,title)|json!({"id":id,"title":title})).collect::<Vec<_>>(),
             "children":self.remote_sessions(cx).into_iter().filter(|s|s["parent"]==id).collect::<Vec<_>>(),
             "outline":thread.turn_outline().iter().rev().take(200).map(|o|json!({"row":o.row,"preview":o.preview,"turn":o.turn})).collect::<Vec<_>>() }))
+    }
+
+    pub(crate) fn workspace_snapshot(&self, cx: &App) -> m4code_protocol::workspace::WorkspaceSnapshot {
+        use m4code_protocol::path::{HostId, HostPath};
+        use m4code_protocol::session::Phase;
+        use m4code_protocol::workspace::{ProjectSummary, SessionStatus, SessionSummary, WorkspaceSnapshot};
+
+        let projects = self
+            .store
+            .data
+            .projects
+            .iter()
+            .map(|p| ProjectSummary {
+                id: p.id.clone(),
+                name: p.name.clone(),
+                path: HostPath::from(p.path.display().to_string()),
+                branch: p.git.as_ref().and_then(|g| g.branch.clone()),
+                remote: p.git.as_ref().and_then(|g| g.remote.clone()),
+            })
+            .collect();
+
+        let mut sessions = Vec::new();
+        for live in &self.live {
+            let Some(record) = self.store.session(&live.id) else { continue };
+            let Some(thread) = live.view.thread().map(|v| v.read(cx)) else { continue };
+            let status = if thread.start_error().is_some() {
+                SessionStatus::Failed
+            } else if thread.is_loading() {
+                SessionStatus::Reconnecting
+            } else if thread.is_waiting() {
+                SessionStatus::Waiting
+            } else if thread.is_working() {
+                SessionStatus::Working
+            } else {
+                SessionStatus::Idle
+            };
+            let phase = if thread.is_loading() {
+                Phase::Starting
+            } else if thread.start_error().is_some() {
+                Phase::Ended
+            } else {
+                Phase::Ready
+            };
+            sessions.push(SessionSummary {
+                id: record.id.clone(),
+                title: record.display_title().to_string(),
+                project_id: record.project_id.clone(),
+                project_name: record.project_id.as_ref().and_then(|pid| self.store.project(pid)).map(|p| p.name.clone()),
+                cwd: HostPath::from(record.cwd.display().to_string()),
+                provider: thread.harness.name().to_string(),
+                harness: thread.harness.key().to_string(),
+                phase,
+                status,
+                working: thread.is_working(),
+                parent: record.agent.as_ref().and_then(|m| m.parent_session.clone()),
+                open: true,
+                updated_at: record.created_at,
+            });
+        }
+
+        WorkspaceSnapshot {
+            seq: self.remote.workspace_seq,
+            host: HostId::from(self.remote.host_id()),
+            machine: self.remote.machine.clone(),
+            projects,
+            sessions,
+        }
+    }
+
+    pub(crate) fn session_snapshot(&self, id: &str, cx: &App) -> Result<m4code_protocol::session::Snapshot, m4code_protocol::rpc::Error> {
+        use m4code_protocol::rpc::Error;
+        use m4code_protocol::session::Snapshot;
+        use m4code_protocol::thread::{Entry, ToolContent};
+
+        let record = self.store.session(id).ok_or_else(|| Error::not_found("Session is no longer open."))?;
+        let thread = self
+            .live_view(id)
+            .and_then(SessionView::thread)
+            .ok_or_else(|| Error::not_found("This session has no chat view."))?
+            .read(cx);
+
+        const MAX_TOOL_BYTES: usize = 64 * 1024;
+        let mut cloned = thread.thread.clone();
+        let mut truncated_entries = Vec::new();
+        for (idx, entry) in cloned.entries.iter_mut().enumerate() {
+            if let Entry::Tool(tool) = entry {
+                let mut total = 0usize;
+                let mut cut = false;
+                for content in &mut tool.content {
+                    match content {
+                        ToolContent::Text(t) => {
+                            if total + t.len() > MAX_TOOL_BYTES {
+                                let keep = MAX_TOOL_BYTES.saturating_sub(total);
+                                let mut end = keep.min(t.len());
+                                while end > 0 && !t.is_char_boundary(end) { end -= 1; }
+                                t.truncate(end);
+                                t.push_str("\n… (truncated)");
+                                cut = true;
+                            }
+                            total = total.saturating_add(t.len());
+                        }
+                        ToolContent::Diff { old, new, .. } => {
+                            let old_len = old.as_deref().map_or(0, str::len);
+                            if total + old_len + new.len() > MAX_TOOL_BYTES {
+                                *old = None;
+                                let keep = MAX_TOOL_BYTES.saturating_sub(total);
+                                let mut end = keep.min(new.len());
+                                while end > 0 && !new.is_char_boundary(end) { end -= 1; }
+                                new.truncate(end);
+                                cut = true;
+                            }
+                            total = total.saturating_add(old.as_deref().map_or(0, str::len) + new.len());
+                        }
+                        ToolContent::Image { .. } => {}
+                    }
+                }
+                if cut {
+                    truncated_entries.push(idx);
+                }
+            }
+        }
+
+        let git_available = record
+            .project_id
+            .as_ref()
+            .and_then(|p| self.store.project(p))
+            .is_some_and(|p| p.git.is_some());
+        let (state, requests) = thread.protocol_state_and_requests(record, git_available, self.git_busy.is_some());
+        let seq = self.remote.session_seqs.get(id).map_or(0, |(s, _)| *s);
+        Ok(Snapshot { seq, thread: cloned, state, requests, truncated_entries })
+    }
+
+    fn handle_rpc_job(&mut self, job: crate::remote::rpc::RpcJob, window: &mut Window, cx: &mut Context<Self>) {
+        use m4code_protocol::rpc::{Call, Error, ErrorKind, Reply};
+        use m4code_protocol::session::{Command as SCommand, FollowUpMode};
+
+        match job.call {
+            Call::WorkspaceSubscribe => {
+                let snap = self.workspace_snapshot(cx);
+                let _ = job.reply.send(Ok(Reply::Workspace(snap)));
+            }
+            Call::WorkspaceUnsubscribe | Call::SessionUnsubscribe { .. } => {
+                let _ = job.reply.send(Ok(Reply::Ok));
+            }
+            Call::HostsList => {
+                cx.background_executor()
+                    .spawn(async move {
+                        let peers = crate::remote::tailscale::discover()
+                            .map(|(_, _, peers)| {
+                                peers
+                                    .into_iter()
+                                    .map(|p| m4code_protocol::workspace::PeerHost {
+                                        host: m4code_protocol::path::HostId::from(p.dns_name),
+                                        machine: p.host_name,
+                                        origin: p.origin,
+                                        version: String::new(),
+                                        protocol: m4code_protocol::host::PROTOCOL,
+                                        online: p.online,
+                                        paired: false,
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let _ = job.reply.send(Ok(Reply::Hosts(peers)));
+                    })
+                    .detach();
+            }
+            Call::SessionSubscribe { session } => {
+                let _ = job.reply.send(self.session_snapshot(&session, cx).map(|s| Reply::Session(Box::new(s))));
+            }
+            Call::SessionCommand(SCommand::Entry { session, index }) => {
+                let result = self
+                    .live_view(&session)
+                    .and_then(SessionView::thread)
+                    .ok_or_else(|| Error::not_found("Session is no longer open."))
+                    .and_then(|v| {
+                        v.read(cx)
+                            .thread
+                            .entries
+                            .get(index)
+                            .cloned()
+                            .map(|e| Reply::Entry(Box::new(e)))
+                            .ok_or_else(|| Error::not_found("Entry not found."))
+                    });
+                let _ = job.reply.send(result);
+            }
+            Call::SessionCommand(cmd) => {
+                let session_id = cmd.session().to_string();
+                let mapped: Result<Command, Error> = match cmd {
+                    SCommand::Prompt { text, follow_up, .. } => Ok(Command::Send {
+                        text,
+                        follow_up: match follow_up {
+                            FollowUpMode::Queue => crate::store::FollowUp::Queue,
+                            FollowUpMode::Steer => crate::store::FollowUp::Steer,
+                        },
+                    }),
+                    SCommand::Steer { text, .. } => Ok(Command::Send { text, follow_up: crate::store::FollowUp::Steer }),
+                    SCommand::Cancel { .. } => Ok(Command::Interrupt),
+                    SCommand::ResumeQueue { .. } => Ok(Command::ResumeQueue),
+                    SCommand::Answer { request, options, text, decline, .. } => {
+                        match uuid::Uuid::parse_str(&request) {
+                            Ok(question_id) => Ok(Command::Answer { question_id, options, text, decline }),
+                            Err(_) => Err(Error::new(ErrorKind::Conflict, "Invalid question id.")),
+                        }
+                    }
+                    SCommand::SetPermission { permission, .. } => {
+                        serde_json::from_value(json!(permission))
+                            .map(|permission| Command::Permission { permission })
+                            .map_err(|_| Error::failed("Unknown permission mode."))
+                    }
+                    SCommand::SetModel { model, effort, .. } => Ok(Command::Model { model, effort }),
+                    SCommand::Worktree { target, create, .. } => Ok(Command::Worktree { target: target.0, create }),
+                    SCommand::AutoCompact { enabled, .. } => Ok(Command::AutoCompact { enabled }),
+                    SCommand::PrecomputeCompact { enabled, .. } => Ok(Command::PrecomputeCompact { enabled }),
+                    SCommand::ContinueFresh { .. } => Ok(Command::ContinueFresh),
+                    SCommand::CommitPush { .. } => Ok(Command::CommitPush),
+                    SCommand::Pull { .. } => Ok(Command::Pull),
+                    SCommand::SetMode { .. } | SCommand::SetConfig { .. } | SCommand::Entry { .. } => {
+                        Err(Error::new(ErrorKind::Unsupported, "Command not yet wired."))
+                    }
+                };
+                let reply = mapped.and_then(|command| {
+                    let generation = self
+                        .live_view(&session_id)
+                        .and_then(SessionView::thread)
+                        .map(|v| v.read(cx).remote_generation())
+                        .ok_or_else(|| Error::not_found("Session is no longer open."))?;
+                    let mutation = Mutation {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        epoch: self.remote.epoch.clone(),
+                        session_id,
+                        generation,
+                        command,
+                    };
+                    self.remote_request(Request::Mutate { device: job.device_id, mutation }, window, cx)
+                        .map(Reply::Json)
+                        .map_err(Error::failed)
+                });
+                let _ = job.reply.send(reply);
+            }
+            Call::SessionNew { project_id, cwd, harness, model, effort } => {
+                let chosen_harness = harness
+                    .as_deref()
+                    .and_then(|k| crate::harness::Harness::ALL.into_iter().find(|h| h.key() == k))
+                    .unwrap_or(crate::harness::Harness::Claude);
+                let target_cwd = cwd
+                    .map(|p| PathBuf::from(p.0))
+                    .or_else(|| project_id.as_deref().and_then(|pid| self.store.project(pid)).map(|p| p.path.clone()))
+                    .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+                let parsed_effort = effort.as_deref().and_then(|e| serde_json::from_value(json!(e)).ok());
+                let started = self.new_session_from_home(chosen_harness, model, target_cwd, None, parsed_effort, None, window, cx);
+                if started && let Some(id) = self.active_id().cloned() {
+                    let _ = job.reply.send(Ok(Reply::SessionCreated { id }));
+                } else {
+                    let _ = job.reply.send(Err(Error::failed("Could not start session.")));
+                }
+            }
+            Call::SessionRename { session, title } => {
+                if let Some(record) = self.store.data.sessions.iter_mut().find(|s| s.id == session) {
+                    record.custom_title = Some(title);
+                    self.store.mark_dirty();
+                    self.store.save_if_dirty();
+                    cx.notify();
+                }
+                let _ = job.reply.send(Ok(Reply::Ok));
+            }
+            Call::SessionDelete { session } => {
+                self.close_live(&session, window, cx);
+                let _ = job.reply.send(Ok(Reply::Ok));
+            }
+            Call::FilesRead { path, .. } => {
+                let p = PathBuf::from(path.0);
+                cx.background_executor()
+                    .spawn(async move {
+                        let res = std::fs::read_to_string(&p)
+                            .map(|text| Reply::FileText { text })
+                            .map_err(|e| Error::failed(e.to_string()));
+                        let _ = job.reply.send(res);
+                    })
+                    .detach();
+            }
+            Call::FilesList { path } => {
+                let p = PathBuf::from(path.0);
+                cx.background_executor()
+                    .spawn(async move {
+                        let res = std::fs::read_dir(&p)
+                            .map(|rd| {
+                                let entries: Vec<Value> = rd
+                                    .flatten()
+                                    .map(|e| json!({
+                                        "name": e.file_name().to_string_lossy(),
+                                        "path": e.path().display().to_string(),
+                                        "dir": e.file_type().map(|t| t.is_dir()).unwrap_or(false),
+                                    }))
+                                    .collect();
+                                Reply::Json(json!({ "entries": entries }))
+                            })
+                            .map_err(|e| Error::failed(e.to_string()));
+                        let _ = job.reply.send(res);
+                    })
+                    .detach();
+            }
+            Call::Git { action, cwd, .. } => {
+                let p = PathBuf::from(cwd.0);
+                cx.background_executor()
+                    .spawn(async move {
+                        let res = match action.as_str() {
+                            "info" => Ok(Reply::Json(serde_json::to_value(crate::git::detect(&p)).unwrap_or(Value::Null))),
+                            _ => Err(Error::new(ErrorKind::Unsupported, format!("Unsupported git action: {action}"))),
+                        };
+                        let _ = job.reply.send(res);
+                    })
+                    .detach();
+            }
+            _ => {
+                let _ = job.reply.send(Err(Error::new(ErrorKind::Unsupported, "Method not yet implemented on this host.")));
+            }
+        }
+    }
+
+    fn broadcast_remote_changes(&mut self, cx: &App) {
+        if self.remote.notifications.as_ref().is_none_or(|tx| tx.receiver_count() == 0) {
+            return;
+        }
+        let mut snap = self.workspace_snapshot(cx);
+        let digest = serde_json::to_string(&snap).unwrap_or_default();
+        if digest != self.remote.last_workspace_digest {
+            self.remote.workspace_seq += 1;
+            snap.seq = self.remote.workspace_seq;
+            self.remote.last_workspace_digest = serde_json::to_string(&snap).unwrap_or_default();
+            self.remote.emit(m4code_protocol::rpc::HostNotification::WorkspaceChanged(snap));
+        }
+
+        let live_ids: Vec<String> = self.live.iter().map(|l| l.id.clone()).collect();
+        for id in live_ids {
+            let Ok(ssnap) = self.session_snapshot(&id, cx) else { continue };
+            let state_digest = serde_json::to_string(&(&ssnap.state, &ssnap.requests, ssnap.thread.entries.len())).unwrap_or_default();
+            let entry = self.remote.session_seqs.entry(id.clone()).or_insert_with(|| (0, String::new()));
+            if entry.1 != state_digest {
+                entry.0 += 1;
+                entry.1 = state_digest;
+                let seq = entry.0;
+                self.remote.emit(m4code_protocol::rpc::HostNotification::Session(
+                    m4code_protocol::session::Notification::State {
+                        session: id,
+                        seq,
+                        state: ssnap.state,
+                    },
+                ));
+            }
+        }
     }
 }

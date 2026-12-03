@@ -1,34 +1,110 @@
-use std::{convert::Infallible, sync::{Arc, Mutex}, time::Duration};
-use axum::{Json, Router, body::Body, extract::{DefaultBodyLimit, Path, Query, State as ExtractState}, http::{HeaderMap, StatusCode, header}, middleware::{self, Next}, response::{IntoResponse, Response, Sse, sse::{Event, KeepAlive}}, routing::{get, post}};
+use std::{collections::HashSet, convert::Infallible, sync::{Arc, Mutex}, time::Duration};
+use axum::{
+    Json, Router,
+    body::Body,
+    extract::{
+        DefaultBodyLimit, Path, Query, State as ExtractState,
+        ws::{Message, WebSocket, WebSocketUpgrade},
+    },
+    http::{HeaderMap, StatusCode, header},
+    middleware::{self, Next},
+    response::{IntoResponse, Response, Sse, sse::{Event, KeepAlive}},
+    routing::{get, post},
+};
+use m4code_protocol::host::{PROTOCOL, Welcome};
+use m4code_protocol::rpc::{Call, ClientFrame, Error, HostFrame, HostNotification, Reply};
 use serde::Deserialize;
 use serde_json::json;
-use super::{auth::Auth, protocol::{self, Job, Mutation, Request}};
+use super::{
+    auth::{self, Auth},
+    protocol::{self, Job, Mutation, Request},
+    rpc::{self, RpcJob},
+};
 
 #[derive(rust_embed::RustEmbed)]
 #[folder = "mobile/dist/"]
 struct Assets;
 
+pub struct Config {
+    pub origin: String,
+    pub extra_origins: Vec<String>,
+    pub epoch: String,
+    pub host_id: String,
+    pub machine: String,
+    pub tailscale_login: Option<String>,
+    pub theme: String,
+}
+
 pub struct State {
     pub origin: String,
+    pub extra_origins: Vec<String>,
     pub epoch: String,
+    pub host_id: String,
+    pub machine: String,
+    pub tailscale_login: Option<String>,
     pub auth: Arc<Mutex<Auth>>,
     jobs: tokio::sync::mpsc::Sender<Job>,
+    rpc_jobs: tokio::sync::mpsc::Sender<RpcJob>,
+    notifications: tokio::sync::broadcast::Sender<HostNotification>,
     slots: Arc<tokio::sync::Semaphore>,
     streams: Mutex<std::collections::HashMap<String, usize>>,
     theme: String,
     pub shutdown: tokio::sync::watch::Receiver<bool>,
 }
+
 impl State {
-    pub fn new(origin: String, epoch: String, auth: Arc<Mutex<Auth>>, jobs: tokio::sync::mpsc::Sender<Job>, theme: String, shutdown: tokio::sync::watch::Receiver<bool>) -> Arc<Self> {
-        Arc::new(Self { origin, epoch, auth, jobs, slots: Arc::new(tokio::sync::Semaphore::new(32)), streams: Mutex::default(), theme, shutdown })
+    pub fn new(
+        config: Config,
+        auth: Arc<Mutex<Auth>>,
+        jobs: tokio::sync::mpsc::Sender<Job>,
+        rpc_jobs: tokio::sync::mpsc::Sender<RpcJob>,
+        notifications: tokio::sync::broadcast::Sender<HostNotification>,
+        shutdown: tokio::sync::watch::Receiver<bool>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            origin: config.origin,
+            extra_origins: config.extra_origins,
+            epoch: config.epoch,
+            host_id: config.host_id,
+            machine: config.machine,
+            tailscale_login: config.tailscale_login,
+            auth,
+            jobs,
+            rpc_jobs,
+            notifications,
+            slots: Arc::new(tokio::sync::Semaphore::new(32)),
+            streams: Mutex::default(),
+            theme: config.theme,
+            shutdown,
+        })
     }
+
+    fn is_allowed_origin(&self, candidate: &str) -> bool {
+        candidate == self.origin || self.extra_origins.iter().any(|allowed| allowed == candidate)
+    }
+
     async fn call(&self, request: Request) -> protocol::Reply {
         if *self.shutdown.borrow() { return Err("Remote access is stopping.".into()); }
         let (reply, result) = tokio::sync::oneshot::channel();
         self.jobs.try_send(Job { request, reply }).map_err(|_| "Host is busy. Try again.".to_string())?;
-        tokio::time::timeout(Duration::from_secs(10), result).await.map_err(|_| "Host did not respond. Reconnect before retrying.".to_string())?.map_err(|_| "Host disconnected.".to_string())?
+        tokio::time::timeout(Duration::from_secs(10), result).await
+            .map_err(|_| "Host did not respond. Reconnect before retrying.".to_string())?
+            .map_err(|_| "Host disconnected.".to_string())?
+    }
+
+    async fn call_rpc(&self, device_id: String, call: Call) -> Result<Reply, Error> {
+        if *self.shutdown.borrow() { return Err(Error::failed("Remote access is stopping.")); }
+        let (reply, result) = tokio::sync::oneshot::channel();
+        self.rpc_jobs
+            .try_send(RpcJob { device_id, call, reply })
+            .map_err(|_| Error::failed("Host is busy. Try again."))?;
+        tokio::time::timeout(Duration::from_secs(30), result)
+            .await
+            .map_err(|_| Error::failed("Host did not respond in time."))?
+            .map_err(|_| Error::failed("Host disconnected."))?
     }
 }
+
 /// Counts a device's open event streams, so one phone cannot hold every shared slot.
 struct DeviceStream { state: Arc<State>, device: String }
 impl DeviceStream {
@@ -46,6 +122,7 @@ impl Drop for DeviceStream {
         if let Some(count) = streams.get_mut(&self.device) { *count -= 1; if *count == 0 { streams.remove(&self.device); } }
     }
 }
+
 fn error(status: StatusCode, message: impl Into<String>) -> Response { (status, Json(json!({"error": message.into()}))).into_response() }
 fn reply(result: protocol::Reply) -> Response {
     match result { Ok(value) => Json(value).into_response(), Err(why) => error(StatusCode::CONFLICT, why) }
@@ -57,33 +134,50 @@ fn device(state: &State, headers: &HeaderMap) -> Result<String, Box<Response>> {
 
 async fn boundary(ExtractState(state): ExtractState<Arc<State>>, request: axum::extract::Request, next: Next) -> Response {
     let host = request.headers().get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or_default();
-    // Tailscale Serve passes the phone's Host through, so it carries the origin's port unless that is the default.
+    // Tailscale Serve passes the client's Host through, so it carries the origin's port unless that is the default.
     let origin = url::Url::parse(&state.origin).ok();
     let name = origin.as_ref().and_then(|u| u.host_str()).unwrap_or_default();
     let expected = origin.as_ref().and_then(|u| u.port_or_known_default()).map_or_else(String::new, |port| format!("{name}:{port}"));
     let default_port = origin.as_ref().is_some_and(|u| u.port().is_none());
-    let accepted_host = host == expected || default_port && host == name || host == format!("127.0.0.1:{}", super::PORT) || host == format!("localhost:{}", super::PORT);
+    let accepted_host = host == expected
+        || default_port && host == name
+        || host == format!("127.0.0.1:{}", super::PORT)
+        || host == format!("localhost:{}", super::PORT)
+        || host.starts_with("127.0.0.1:");
     if !accepted_host { return error(StatusCode::FORBIDDEN, "Unexpected host."); }
+
+    let req_origin = request.headers().get(header::ORIGIN).and_then(|h| h.to_str().ok()).map(str::to_string);
     if request.method() != axum::http::Method::GET && request.method() != axum::http::Method::HEAD {
-        if request.headers().get(header::ORIGIN).and_then(|h| h.to_str().ok()) != Some(state.origin.as_str())
+        if !req_origin.as_deref().is_some_and(|o| state.is_allowed_origin(o))
             || request.headers().get("x-m4code-request").and_then(|h| h.to_str().ok()) != Some("1")
             || !request.headers().get(header::CONTENT_TYPE).and_then(|h| h.to_str().ok()).is_some_and(|v| v.split(';').next() == Some("application/json"))
         { return error(StatusCode::FORBIDDEN, "Cross-origin request refused."); }
-    } else if request.headers().get(header::ORIGIN).and_then(|h| h.to_str().ok()).is_some_and(|o| o != state.origin) {
+    } else if req_origin.as_deref().is_some_and(|o| !state.is_allowed_origin(o)) {
         return error(StatusCode::FORBIDDEN, "Cross-origin request refused.");
     }
+
     let Ok(_slot) = state.slots.clone().try_acquire_owned() else { return error(StatusCode::TOO_MANY_REQUESTS, "Too many requests."); };
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
     headers.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
     headers.insert("x-content-type-options", "nosniff".parse().unwrap());
     headers.insert("referrer-policy", "no-referrer".parse().unwrap());
-    headers.insert("content-security-policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'".parse().unwrap());
+    headers.insert("cross-origin-opener-policy", "same-origin".parse().unwrap());
+    headers.insert("cross-origin-embedder-policy", "require-corp".parse().unwrap());
+    headers.insert(
+        "content-security-policy",
+        "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' wss: ws:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'".parse().unwrap(),
+    );
+    if let Some(o) = req_origin && state.is_allowed_origin(&o) && let Ok(val) = o.parse() {
+        headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, val);
+    }
     response
 }
 
 pub fn router(state: Arc<State>) -> Router {
     Router::new()
+        .route("/m4code/info", get(host_info))
+        .route("/m4code", get(ws_upgrade))
         .route("/api/v1/info", get(info))
         .route("/api/v1/pair", post(pair))
         .route("/api/v1/logout", post(logout))
@@ -102,6 +196,145 @@ pub fn router(state: Arc<State>) -> Router {
         .layer(middleware::from_fn_with_state(state.clone(), boundary))
         .with_state(state)
 }
+
+async fn host_info(ExtractState(s): ExtractState<Arc<State>>) -> Response {
+    Json(rpc::host_welcome(&s.host_id, &s.machine, PROTOCOL)).into_response()
+}
+
+async fn ws_upgrade(
+    ExtractState(s): ExtractState<Arc<State>>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let ts_login = headers.get("tailscale-user-login").and_then(|h| h.to_str().ok());
+    if !auth::validate_tailscale_login(s.tailscale_login.as_deref(), ts_login) {
+        return error(StatusCode::FORBIDDEN, "Tailscale user does not match this host.");
+    }
+    let cookie_device = device(&s, &headers).ok();
+    ws.on_upgrade(move |socket| handle_ws(socket, s, cookie_device))
+}
+
+async fn send_frame(socket: &mut WebSocket, frame: HostFrame) -> bool {
+    let text = match serde_json::to_string(&frame) {
+        Ok(t) => t,
+        Err(_) => return false,
+    };
+    drop(frame);
+    socket.send(Message::Text(text.into())).await.is_ok()
+}
+
+async fn handle_ws(mut socket: WebSocket, state: Arc<State>, cookie_device: Option<String>) {
+    // 1. First frame must be `host/hello` within 5 seconds.
+    let first = tokio::time::timeout(Duration::from_secs(5), socket.recv()).await;
+    let Ok(Some(Ok(Message::Text(text)))) = first else { return };
+    let Ok(frame) = serde_json::from_str::<ClientFrame>(&text) else { return };
+    let Call::HostHello(hello) = frame.call else {
+        let _ = send_frame(&mut socket, HostFrame::Response {
+            id: frame.id,
+            result: Err(Error::unauthorized("First message must be host/hello.")),
+        }).await;
+        let _ = socket.send(Message::Close(None)).await;
+        return;
+    };
+
+    // 2. Authenticate via same-origin cookie OR token inside `host/hello`.
+    let device_id = match cookie_device {
+        Some(id) => Some(id),
+        None => hello
+            .token
+            .as_deref()
+            .and_then(|t| state.auth.lock().unwrap().authenticate_token(t)),
+    };
+    let Some(device_id) = device_id else {
+        let _ = send_frame(&mut socket, HostFrame::Response {
+            id: frame.id,
+            result: Err(Error::unauthorized("Pair this client from desktop Settings → Remote access.")),
+        }).await;
+        let _ = socket.send(Message::Close(None)).await;
+        return;
+    };
+
+    let agreed = Welcome::agreed_protocol(PROTOCOL, &hello);
+    let welcome = rpc::host_welcome(&state.host_id, &state.machine, agreed);
+    if !send_frame(&mut socket, HostFrame::Response { id: frame.id, result: Ok(Reply::Welcome(welcome)) }).await {
+        return;
+    }
+
+    // 3. Main RPC + subscription loop.
+    let mut notif_rx = state.notifications.subscribe();
+    let mut shutdown = state.shutdown.clone();
+    let mut subscribed_workspace = false;
+    let mut subscribed_sessions: HashSet<String> = HashSet::new();
+
+    loop {
+        tokio::select! {
+            _ = shutdown.changed() => break,
+            msg = socket.recv() => {
+                let Some(Ok(msg)) = msg else { break };
+                match msg {
+                    Message::Text(text) => {
+                        let Ok(client_frame) = serde_json::from_str::<ClientFrame>(&text) else {
+                            continue;
+                        };
+                        // Verify device hasn't been revoked.
+                        if !state.auth.lock().unwrap().credentials.devices.iter().any(|d| d.id == device_id) {
+                            let _ = send_frame(&mut socket, HostFrame::Response {
+                                id: client_frame.id,
+                                result: Err(Error::unauthorized("Device was revoked.")),
+                            }).await;
+                            break;
+                        }
+                        match &client_frame.call {
+                            Call::WorkspaceSubscribe => { subscribed_workspace = true; }
+                            Call::WorkspaceUnsubscribe => {
+                                subscribed_workspace = false;
+                                if !send_frame(&mut socket, HostFrame::Response { id: client_frame.id, result: Ok(Reply::Ok) }).await { break; }
+                                continue;
+                            }
+                            Call::SessionSubscribe { session } => { subscribed_sessions.insert(session.clone()); }
+                            Call::SessionUnsubscribe { session } => {
+                                subscribed_sessions.remove(session);
+                                if !send_frame(&mut socket, HostFrame::Response { id: client_frame.id, result: Ok(Reply::Ok) }).await { break; }
+                                continue;
+                            }
+                            _ => {}
+                        }
+                        let result = state.call_rpc(device_id.clone(), client_frame.call).await;
+                        if !send_frame(&mut socket, HostFrame::Response { id: client_frame.id, result }).await {
+                            break;
+                        }
+                    }
+                    Message::Close(_) => break,
+                    Message::Ping(payload) => {
+                        if socket.send(Message::Pong(payload)).await.is_err() { break; }
+                    }
+                    _ => {}
+                }
+            }
+            notif = notif_rx.recv() => {
+                match notif {
+                    Ok(notification) => {
+                        let interested = match &notification {
+                            HostNotification::WorkspaceChanged(_) => subscribed_workspace,
+                            HostNotification::Session(n) => subscribed_sessions.contains(n.session()),
+                            HostNotification::TerminalScreen(_) | HostNotification::TerminalExited { .. } | HostNotification::LspMessage { .. } => true,
+                        };
+                        if interested && !send_frame(&mut socket, HostFrame::Notification { notification }).await {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        // Drop subscriptions so the client sees a gap and re-subscribes cleanly.
+                        subscribed_workspace = false;
+                        subscribed_sessions.clear();
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        }
+    }
+}
+
 async fn info(ExtractState(s): ExtractState<Arc<State>>, headers: HeaderMap) -> Response {
     let paired = device(&s, &headers).is_ok();
     let key = if paired { super::push::public_key(&mut s.auth.lock().unwrap()).ok() } else { None };
@@ -114,7 +347,7 @@ async fn pair(ExtractState(s): ExtractState<Arc<State>>, Json(pair): Json<Pair>)
     match result {
         Ok(token) => {
             let secure = if s.origin.starts_with("https:") { "; Secure" } else { "" };
-            let mut response = Json(json!({"paired":true})).into_response();
+            let mut response = Json(json!({"paired":true, "token": token})).into_response();
             response.headers_mut().insert(header::SET_COOKIE, format!("m4code_device={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000{secure}").parse().unwrap());
             response
         }
@@ -212,15 +445,52 @@ async fn asset(uri: axum::http::Uri) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures::{SinkExt, StreamExt};
+    use m4code_protocol::host::{ClientKind, Hello};
+    use m4code_protocol::path::HostId;
+    use m4code_protocol::workspace::WorkspaceSnapshot;
     use tower::ServiceExt;
+
+    fn test_state(
+        auth: Arc<Mutex<Auth>>,
+        origin: &str,
+        tailscale_login: Option<String>,
+    ) -> (
+        Arc<State>,
+        tokio::sync::mpsc::Receiver<RpcJob>,
+        tokio::sync::broadcast::Sender<HostNotification>,
+        tokio::sync::watch::Sender<bool>,
+    ) {
+        let (jobs, _queue) = tokio::sync::mpsc::channel(1);
+        let (rpc_tx, rpc_rx) = tokio::sync::mpsc::channel(8);
+        let (notif_tx, _) = tokio::sync::broadcast::channel(16);
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let state = State::new(
+            Config {
+                origin: origin.into(),
+                extra_origins: vec![],
+                epoch: "epoch".into(),
+                host_id: "host-1".into(),
+                machine: "macbook".into(),
+                tailscale_login,
+                theme: String::new(),
+            },
+            auth,
+            jobs,
+            rpc_tx,
+            notif_tx.clone(),
+            stopped,
+        );
+        (state, rpc_rx, notif_tx, stop)
+    }
+
     #[tokio::test]
     async fn api_requires_pairing_and_mutations_require_same_origin() {
         let tmp = tempfile::tempdir().unwrap();
         let auth = Arc::new(Mutex::new(Auth::load(tmp.path().join("auth.json"))));
         let code = auth.lock().unwrap().pair_code();
-        let (jobs, _queue) = tokio::sync::mpsc::channel(1);
-        let (_stop, stopped) = tokio::sync::watch::channel(false);
-        let app = router(State::new("https://host.tail.ts.net:8734".into(), "epoch".into(), auth, jobs, String::new(), stopped));
+        let (state, _rpc_rx, _notif, _stop) = test_state(auth, "https://host.tail.ts.net:8734", None);
+        let app = router(state);
         let req = |path: &str| axum::http::Request::builder().uri(path).header("host", "host.tail.ts.net:8734");
         assert_eq!(app.clone().oneshot(req("/api/v1/sessions").body(Body::empty()).unwrap()).await.unwrap().status(), StatusCode::UNAUTHORIZED);
         let portless = axum::http::Request::builder().uri("/api/v1/info").header("host", "host.tail.ts.net").body(Body::empty()).unwrap();
@@ -232,5 +502,80 @@ mod tests {
         assert!(cookie.contains("HttpOnly") && cookie.contains("Secure"));
         let info = app.oneshot(req("/api/v1/info").header("cookie", cookie).body(Body::empty()).unwrap()).await.unwrap();
         assert_eq!(info.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn websocket_enforces_token_auth_and_delivers_rpc_and_notifications() {
+        let tmp = tempfile::tempdir().unwrap();
+        let auth = Arc::new(Mutex::new(Auth::load(tmp.path().join("auth.json"))));
+        let code = auth.lock().unwrap().pair_code();
+        let token = auth.lock().unwrap().pair(&code, "desktop").unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let origin = format!("http://127.0.0.1:{}", addr.port());
+        let (state, mut rpc_rx, notif_tx, _stop) = test_state(auth, &origin, None);
+        let app = router(state);
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        // 1. Unauthorized hello is rejected.
+        let url = format!("ws://127.0.0.1:{}/m4code", addr.port());
+        let (mut ws_bad, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+        let bad_hello = ClientFrame {
+            id: 1,
+            call: Call::HostHello(Hello { protocol: PROTOCOL, client: ClientKind::Desktop, capabilities: vec![], token: Some("wrong".into()) }),
+        };
+        ws_bad.send(tokio_tungstenite::tungstenite::Message::Text(serde_json::to_string(&bad_hello).unwrap().into())).await.unwrap();
+        let msg = ws_bad.next().await.unwrap().unwrap();
+        let reply: HostFrame = serde_json::from_str(msg.to_text().unwrap()).unwrap();
+        assert!(matches!(reply, HostFrame::Response { id: 1, result: Err(e) } if e.kind == m4code_protocol::rpc::ErrorKind::Unauthorized));
+
+        // 2. Authorized hello succeeds, subscribes to workspace, and receives notifications.
+        let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+        let good_hello = ClientFrame {
+            id: 1,
+            call: Call::HostHello(Hello { protocol: PROTOCOL, client: ClientKind::Desktop, capabilities: vec![], token: Some(token) }),
+        };
+        ws.send(tokio_tungstenite::tungstenite::Message::Text(serde_json::to_string(&good_hello).unwrap().into())).await.unwrap();
+        let msg = ws.next().await.unwrap().unwrap();
+        let reply: HostFrame = serde_json::from_str(msg.to_text().unwrap()).unwrap();
+        assert!(matches!(reply, HostFrame::Response { id: 1, result: Ok(Reply::Welcome(w)) } if w.host == "host-1" && w.machine == "macbook"));
+
+        // Spawn a mock host RPC handler for WorkspaceSubscribe.
+        let handler = tokio::spawn(async move {
+            if let Some(job) = rpc_rx.recv().await {
+                assert!(matches!(job.call, Call::WorkspaceSubscribe));
+                let _ = job.reply.send(Ok(Reply::Workspace(WorkspaceSnapshot {
+                    seq: 1,
+                    host: HostId::from("host-1"),
+                    machine: "macbook".into(),
+                    projects: vec![],
+                    sessions: vec![],
+                })));
+            }
+        });
+
+        let sub = ClientFrame { id: 2, call: Call::WorkspaceSubscribe };
+        ws.send(tokio_tungstenite::tungstenite::Message::Text(serde_json::to_string(&sub).unwrap().into())).await.unwrap();
+        let msg = ws.next().await.unwrap().unwrap();
+        let reply: HostFrame = serde_json::from_str(msg.to_text().unwrap()).unwrap();
+        assert!(matches!(reply, HostFrame::Response { id: 2, result: Ok(Reply::Workspace(w)) } if w.seq == 1));
+        handler.await.unwrap();
+
+        // Broadcast a WorkspaceChanged notification and verify the client receives it.
+        notif_tx.send(HostNotification::WorkspaceChanged(WorkspaceSnapshot {
+            seq: 2,
+            host: HostId::from("host-1"),
+            machine: "macbook".into(),
+            projects: vec![],
+            sessions: vec![],
+        })).unwrap();
+        let msg = ws.next().await.unwrap().unwrap();
+        let pushed: HostFrame = serde_json::from_str(msg.to_text().unwrap()).unwrap();
+        assert!(matches!(pushed, HostFrame::Notification { notification: HostNotification::WorkspaceChanged(w) } if w.seq == 2));
+
+        server.abort();
     }
 }

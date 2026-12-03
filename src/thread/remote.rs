@@ -100,6 +100,104 @@ impl ThreadView {
         if self.pending_rewind.is_some() || self.pending_model.is_some() { return Err("Finish or cancel the staged desktop composer action before changing models remotely.".into()); }
         Ok(())
     }
+
+    /// Build the protocol `session::State` and normalized active `Request`s from this live `ThreadView`.
+    pub(crate) fn protocol_state_and_requests(
+        &self,
+        record: &crate::store::SessionRecord,
+        git_available: bool,
+        git_busy: bool,
+    ) -> (m4code_protocol::session::State, Vec<m4code_protocol::session::Request>) {
+        use m4code_protocol::path::HostPath;
+        use m4code_protocol::session::{
+            ModelInfo, Phase as ProtoPhase, Question as ProtoQuestion, QuestionOption, QueuedPrompt,
+            Request as ProtoRequest, RequestKind, State,
+        };
+
+        let phase = if self.is_loading() {
+            ProtoPhase::Starting
+        } else if self.start_error().is_some() {
+            ProtoPhase::Ended
+        } else {
+            ProtoPhase::Ready
+        };
+        let meta = record.agent.as_ref();
+        let queue = self
+            .queue
+            .iter()
+            .enumerate()
+            .filter(|(_, q)| q.by_user)
+            .map(|(i, q)| QueuedPrompt { id: format!("q-{i}"), text: q.text.clone() })
+            .collect();
+        let models = self
+            .unified_models()
+            .into_iter()
+            .take(300)
+            .map(|m| ModelInfo {
+                id: format!("{}:{}", m.harness.key(), m.id),
+                name: m.name,
+                provider: m.harness.name().to_string(),
+                refusal: self.handoff_refusal(m.harness).map(str::to_string),
+            })
+            .collect();
+        let efforts = self.thread.option("thought_level").map(|o| o.choices.clone()).unwrap_or_default();
+        let state = State {
+            phase,
+            working: self.is_working(),
+            queue,
+            waiting: self.is_waiting(),
+            loading: self.is_loading(),
+            error: self.start_error(),
+            idle: self.can_move_workspace() && !self.workspace_switching,
+            turn: self.turn_seq() as u64,
+            background_work: self.has_background_work(),
+            queue_held: self.queue_held,
+            permission: self.permission().map(|p| format!("{p:?}").to_lowercase()),
+            permissions: self.permissions().into_iter().map(|p| format!("{p:?}").to_lowercase()).collect(),
+            permission_pending: self.permission_changing || self.read_only_unconfirmed,
+            options_pending: !self.pending_options.is_empty(),
+            model: self.current_model().map(|m| format!("{}:{}", m.harness.key(), m.id)),
+            models,
+            effort: self.thread.option("thought_level").map(|o| o.current.clone()),
+            efforts,
+            elapsed_ms: None,
+            compact_supported: self.harness.adapter().compact_command.is_some(),
+            auto_compact: meta.and_then(|m| m.auto_compact_override),
+            auto_compact_effective: self.compaction.enabled,
+            precompute_compact: meta.and_then(|m| m.precompute_compact),
+            continue_refusal: self.harness.adapter().capabilities.continue_fresh.refusal().map(str::to_string),
+            git_available,
+            git_busy,
+            branch: self.git.as_ref().map(|g| g.primary.clone()),
+            cwd: Some(HostPath::from(record.cwd.display().to_string())),
+        };
+        let requests = self
+            .active_question()
+            .map(|q| {
+                vec![ProtoRequest {
+                    id: q.id.to_string(),
+                    kind: if q.takes_own_answer { RequestKind::Question } else { RequestKind::Permission },
+                    question: ProtoQuestion {
+                        id: q.id.to_string(),
+                        title: q.title.clone(),
+                        options: q
+                            .options
+                            .iter()
+                            .map(|o| QuestionOption {
+                                id: o.id.clone(),
+                                name: o.name.clone(),
+                                description: o.description.clone(),
+                                kind: (!o.kind.is_empty()).then(|| o.kind.clone()),
+                            })
+                            .collect(),
+                        multi_select: q.multi_select,
+                        takes_own_answer: q.takes_own_answer,
+                    },
+                }]
+            })
+            .unwrap_or_default();
+        (state, requests)
+    }
 }
 
 fn remote_entry(index: usize, entry: &Entry, limit: usize) -> Value {

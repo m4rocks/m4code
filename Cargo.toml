@@ -67,7 +67,8 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 p256 = { version = "0.13", features = ["pem"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 mime_guess = "2"
-axum = "0.8"
+axum = { version = "0.8", features = ["ws"] }
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros"] }
 openssl = { version = "0.10.82", features = ["vendored"] }
 qrcode = { version = "0.15.0", default-features = false }
