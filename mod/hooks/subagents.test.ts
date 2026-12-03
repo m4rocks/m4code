@@ -218,7 +218,7 @@ test('what a custom subagent did so far is written where the Claude bridge reads
   await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
   await $.agent.spawn({ subagentType: 'm4code:codex-gpt-5-5', prompt: 'Find the bug' })
   const chunks = await step($, 't1', 0, 'a1')
-  const logs = writes.filter(w => w.path === '/tmp/logs/a1.log')
+  const logs = writes.filter(w => w.path.replace(/\\/g, '/').endsWith('/tmp/logs/a1.log'))
   expect(logs.length).toBeGreaterThan(0)
   expect(logs.at(-1)!.text).toBe(progress(chunks))
 })
