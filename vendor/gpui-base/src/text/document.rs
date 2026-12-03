@@ -189,14 +189,30 @@ impl ParsedDocument {
     pub(super) fn render_root(
         &self,
         list_state: Option<ListState>,
+        paragraph_cache: Option<super::fit_content::ParagraphCache>,
         node_cx: &NodeContext,
         window: &mut Window,
         cx: &mut App,
     ) -> impl IntoElement {
         let Some(list_state) = list_state else {
             let blocks_len = self.blocks.len();
+            let paragraph_cache = paragraph_cache.filter(|_| blocks_len > 64);
+            if let Some(cache) = &paragraph_cache {
+                cache.borrow_mut().prepare(&self.blocks, &node_cx.style);
+            }
+            let context = std::rc::Rc::new(node_cx.clone());
             return div().children(self.blocks.iter().enumerate().map(move |(ix, node)| {
                 let is_last = ix + 1 == blocks_len;
+                if let Some(cache) = &paragraph_cache
+                    && super::fit_content::cacheable(node)
+                {
+                    return super::fit_content::MeasuredParagraph {
+                        blocks: self.blocks.clone(),
+                        options: NodeRenderOptions { ix, is_last, ..Default::default() },
+                        context: context.clone(),
+                        cache: cache.clone(),
+                    }.into_any_element();
+                }
                 node.render_block(
                     NodeRenderOptions {
                         ix,

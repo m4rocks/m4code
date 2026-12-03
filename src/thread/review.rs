@@ -191,7 +191,9 @@ impl Review {
     }
 
     fn has_diff(&self) -> bool {
-        self.files.as_ref().is_some_and(|files| !files.is_empty()) && !self.diff_patch().trim().is_empty()
+        self.files.as_ref().is_some_and(|files| !files.is_empty()
+            && (self.patch.as_deref().is_some_and(|patch| !patch.trim().is_empty())
+                || files.iter().flat_map(|file| &file.hunks).any(|hunk| !hunk.patch.trim().is_empty())))
     }
 
     fn rebuild_rows(&mut self) {
@@ -325,6 +327,17 @@ pub fn comments_message(comments: &[Comment]) -> String {
 }
 
 impl ThreadView {
+    #[cfg(test)]
+    pub(crate) fn fixture_review(&mut self, lines: usize, cx: &mut Context<Self>) {
+        let patch = format!("diff --git a/large.rs b/large.rs\n--- a/large.rs\n+++ b/large.rs\n@@ -0,0 +1,{lines} @@\n{}", "+let value = compute_something(); // A representative changed source line for the scrolling fixture.\n".repeat(lines));
+        let mut review = Review::new(Uuid::new_v4(), Some("offline-fixture".into()));
+        review.files = Some(snapshot::parse(&patch));
+        review.patch = Some(patch);
+        review.rebuild_rows();
+        self.review = Some(review);
+        cx.notify();
+    }
+
     /// End the turn at once, then keep what it changed for review once git has worked that out, which can take a
     /// few seconds in a large tree.
     pub(super) fn capture_turn_review(&mut self, result: Result<Value, String>, cx: &mut Context<Self>) {
@@ -1009,6 +1022,25 @@ impl ThreadView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_availability_handles_cached_empty_and_binary_patches() {
+        let mut review = Review::new(Uuid::new_v4(), None);
+        assert!(!review.has_diff());
+        review.files = Some(vec![FileChange { path: "image.png".into(), hunks: vec![] }]);
+        assert!(!review.has_diff(), "a binary-only file has no textual hunk");
+        review.patch = Some("Binary files differ\n".into());
+        assert!(review.has_diff(), "a cached patch can still be reviewed");
+        review.patch = Some(" \n\t".into());
+        assert!(!review.has_diff());
+        review.files = Some(snapshot::parse("diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n+new\n"));
+        assert!(review.has_diff(), "an empty cached patch falls back to hunks");
+        review.patch = None;
+        assert!(review.has_diff());
+        review.files = Some(vec![]);
+        review.patch = Some("cached patch".into());
+        assert!(!review.has_diff(), "files must be loaded and nonempty");
+    }
 
     #[test]
     fn comments_go_back_naming_their_lines() {

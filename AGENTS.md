@@ -15,7 +15,7 @@ m4code is a native desktop app, written in Rust with GPUI, that runs coding-agen
 - `src/terminal/`: the shell panel, the only PTY in the app. `src/lsp/`: language servers.
 - `bridge/`: the Node bridge Claude Code sessions run through (Claude Agent SDK).
 - `mod/`: the Claude Code plugin m4code installs, with tests in `mod/hooks/*.test.ts`.
-- `web/`: the Astro site (Bun). `vendor/gpui-base`: vendored GPUI code. `scripts/`: packaging and icons.
+- `vendor/gpui-base`: vendored GPUI code. `scripts/`: packaging and icons.
 
 ## Commands
 

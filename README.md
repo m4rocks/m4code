@@ -55,6 +55,7 @@ Every session runs in m4code's native chat view over ACP. Open **Settings** and 
 - **Queue or steer mid-turn**: Choose in **Settings** under **General** whether messages sent while an agent is working wait in a queue or steer the current turn on agents that support live steering. Press `Cmd/Ctrl+Enter` to swap Queue and Steer for a single message.
 - **Context compaction**: Set the global default and context threshold in **Settings** under **General**, then choose On, Off, or Use global setting per session in the right sidebar. When reported context reaches the threshold, m4code runs the agent's native compact command at the next idle boundary while keeping the session.
 - **Plans, questions, and background tasks**: Answer agent questions inline with the keyboard or mouse, or type your own answer. Every agent can ask through m4code's `ask_user` tool, which waits for the answer, or `ask_user_async`, which goes on while the question stays open and sends your answer as your next message. Inspect or stop background shells and tasks from chips above the composer, open the plan with `Ctrl+T`, and search chat history and tool output with `Cmd/Ctrl+F`.
+- **Formatted thinking steps**: Expand thinking steps to read Markdown, including bold, italics, inline code, links, and lists. Collapsed previews show readable text without the formatting markers.
 - **Keyboard shortcuts**: `Esc` stops a turn, double `Esc` edits the last message, `Shift+Tab` cycles permission modes when idle, `Up` recalls message history, and `Shift+Enter` inserts a newline. **Settings** under **Keyboard** lists every binding.
 
 ### Cross-agent subagents
@@ -100,7 +101,6 @@ just screenshot home   # render the workspace to target/screenshots/home.png
 | `vendor/gpui-base/` | Patched copy of the editor crate (`Cargo.toml` documents the patch) |
 | `mod/` | Claude Code plugin loaded by each session |
 | `bridge/` | Node bridge that runs Claude Code sessions through the Claude Agent SDK |
-| `web/` | Project website (Astro and Bun) |
 
 See [AGENTS.md](AGENTS.md) for the code layout, commands, and visual testing fixtures. Debug builds store data in a separate folder so they can run alongside an installed release.
 

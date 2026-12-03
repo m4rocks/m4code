@@ -296,14 +296,13 @@ pub fn reasoning_header(ix: usize, preview: String, streaming: bool, duration: O
 }
 
 /// Body of a `Reasoning` block: muted, readable thinking text indented along the trace rail.
-pub fn reasoning_body(text: &str) -> AnyElement {
+pub fn reasoning_body(content: AnyElement) -> AnyElement {
     trace_content(
         div()
             .py(px(2.0))
-            .italic()
             .text_size(scale::px(12.0))
             .text_color(theme().muted_foreground)
-            .child(text.trim().to_string())
+            .child(content)
             .into_any_element(),
     )
 }

@@ -80,7 +80,7 @@ impl ThreadView {
         self.chat_glide.cancel();
         self.list.pause_following_tail();
         self.list.scroll_to(gpui::ListOffset {
-            item_ix: row,
+            item_ix: self.list_row_for_entry(row),
             offset_in_item: px(0.0),
         });
         cx.notify();

@@ -1165,7 +1165,7 @@ impl ThreadView {
     }
 
     pub(super) fn render_user_header(&self, row: usize) -> Option<AnyElement> {
-        let ordinal = visible_user_ordinal(&self.thread.entries, row)?;
+        let ordinal = self.user_rows.binary_search(&row).ok()?;
         let notice = self.user_notices.get(&ordinal)?;
         Some(crate::panels::ui::notice::notice(notice.text(), crate::panels::ui::alert::Tone::Default).into_any_element())
     }
@@ -1220,7 +1220,7 @@ impl ThreadView {
     }
 
     pub(super) fn render_user_footer(&self, row: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let ordinal = visible_user_ordinal(&self.thread.entries, row)?;
+        let ordinal = self.user_rows.binary_search(&row).ok()?;
         let sent_ts = self.user_timestamps.get(&ordinal).copied();
         let actions = self.user_actions_for(row);
         if sent_ts.is_none() && actions.is_empty() {

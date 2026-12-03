@@ -1,5 +1,5 @@
 # Generates assets/m4code.png (512x512) and assets/m4code.ico from the `<m4/>` mark.
-# Windows PowerShell + System.Drawing only. Mirrors web/public/m4code.svg.
+# Windows PowerShell + System.Drawing only. Mirrors assets/m4code.png.
 Add-Type -AssemblyName System.Drawing
 $root = Split-Path $PSScriptRoot
 $assets = Join-Path $root "assets"
