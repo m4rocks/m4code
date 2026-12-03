@@ -639,7 +639,7 @@ impl Render for Workspace {
             )
             .children(menu)
             .children(modal)
-            .children(self.render_palette(cx))
+            .children(self.render_palette(window, cx))
             .children(picker_dialog)
             .children(question_popover)
             .children(toast)

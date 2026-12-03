@@ -1304,10 +1304,10 @@ impl ThreadView {
                 "Restore files".to_string(),
             ),
         };
-        let (confirm_bg, confirm_hover) = if restores_files {
-            (theme().destructive, theme().destructive.opacity(0.8))
+        let confirm = if restores_files {
+            btn::destructive("retry-confirm", confirm_label)
         } else {
-            (theme().primary, theme().primary_hover)
+            btn::text("retry-confirm", confirm_label, true)
         };
         Some(
             AlertDialog::new(cx)
@@ -1322,44 +1322,36 @@ impl ThreadView {
                     AlertDialogPopup::new()
                         .w(px(440.0))
                         .max_w_full()
-                        .p(px(20.0))
+                        .p(px(22.0))
                         .flex()
                         .flex_col()
-                        .gap(px(10.0))
-                        .rounded(px(10.0))
+                        .gap(px(12.0))
+                        .rounded(px(12.0))
                         .bg(theme().background)
                         .border_1()
                         .border_color(theme().panel_border)
+                        .shadow_lg()
                         .child(
                             AlertDialogTitle::new()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_size(scale::px(16.0))
+                                .text_size(scale::px(15.0))
                                 .child(title),
                         )
-                        .child(AlertDialogDescription::new().text_color(theme().muted_foreground).child(detail))
+                        .child(AlertDialogDescription::new().text_size(scale::px(13.0)).text_color(theme().muted_foreground).child(detail))
                         .child(
                             div()
                                 .flex()
                                 .justify_end()
                                 .gap(px(8.0))
-                                .pt(px(6.0))
+                                .mt(px(4.0))
                                 .child(
                                     btn::text("retry-cancel", "Cancel", false)
                                         .debug_selector(|| "retry-cancel".into())
                                         .on_click(cx.listener(|v, _: &ClickEvent, window, cx| v.cancel_retry_turn(window, cx))),
                                 )
                                 .child(
-                                    btn::colored(
-                                        "retry-confirm",
-                                        None,
-                                        confirm_label,
-                                        confirm_bg,
-                                        theme().background,
-                                        confirm_hover,
-                                        None,
-                                        true,
-                                    )
-                                    .debug_selector(|| "retry-confirm".into())
+                                    confirm
+                                        .debug_selector(|| "retry-confirm".into())
                                     .on_click(cx.listener(|v, _: &ClickEvent, window, cx| v.confirm_retry_turn(window, cx))),
                                 ),
                         ),

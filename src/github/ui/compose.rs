@@ -70,8 +70,8 @@ impl GithubView {
                                 .text_size(crate::panels::scale::px(12.0))
                                 .hover(|s| s.bg(theme().row_hover).text_color(theme().foreground))
                                 .text_color(theme().muted_foreground)
-                                .child(div().text_color(check_color(&ck.result)).child(icon(check_icon(check_color(&ck.result)), 13.0)))
-                                .child(ck.name.clone())
+                                .child(div().flex_none().text_color(check_color(&ck.result)).child(icon(check_icon(check_color(&ck.result)), 13.0)))
+                                .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(ck.name.clone()))
                                 .on_click(go(cx, GhAct::OpenWeb(url))),
                         );
                     }
@@ -207,8 +207,8 @@ impl GithubView {
                 div()
                     .flex()
                     .gap(px(10.0))
-                    .child(div().flex_1().child(field("MERGE BRANCH", Input::new(&self.new_head).h(px(30.0)).into_any_element())))
-                    .child(div().flex_1().child(field("INTO", Input::new(&self.new_base).h(px(30.0)).into_any_element()))),
+                    .child(div().flex_1().min_w_0().child(field("MERGE BRANCH", Input::new(&self.new_head).h(px(30.0)).into_any_element())))
+                    .child(div().flex_1().min_w_0().child(field("INTO", Input::new(&self.new_base).h(px(30.0)).into_any_element()))),
             );
         }
         form = form

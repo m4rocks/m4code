@@ -216,8 +216,6 @@ impl Workspace {
         let card = popover::content("sidebar-question-popover")
             .w(px(pop_w))
             .p(px(12.0))
-            .bg(theme().card)
-            .border_color(theme().ring)
             .flex()
             .flex_col()
             .gap(px(8.0))
@@ -238,17 +236,7 @@ impl Workspace {
                     .justify_between()
                     .gap(px(8.0))
                     .child(div().min_w_0().flex_1().truncate().text_size(scaled(11.0)).text_color(theme().muted_foreground).child(session_title))
-                    .child(
-                        div()
-                            .flex_none()
-                            .px(px(6.0))
-                            .py(px(1.5))
-                            .rounded(px(4.0))
-                            .bg(theme().row_active)
-                            .text_size(scaled(10.0))
-                            .text_color(theme().primary)
-                            .child("Needs answer"),
-                    ),
+                    .child(ui::badge::status(None, "Needs answer", theme().primary)),
             )
             .child(div().text_size(scaled(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme().foreground).child(question.title))
             .child(self.sidebar_question_scroll.wire(div().id("sidebar-q-options").max_h(px(220.0)), window).child(options))
@@ -257,11 +245,11 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .pt(px(4.0))
+                    .pt(px(6.0))
                     .border_t_1()
                     .border_color(theme().border)
                     .child(
-                        btn::text("sidebar-q-decline", "Decline", false).h(px(24.0)).on_click(cx.listener(move |ws, _: &ClickEvent, window, cx| {
+                        btn::text("sidebar-q-decline", "Decline", false).on_click(cx.listener(move |ws, _: &ClickEvent, window, cx| {
                             cx.stop_propagation();
                             ws.answer_session_question(&decline_id, question_id, None, cx);
                             ws.focus_active(window, cx);
@@ -282,7 +270,7 @@ impl Workspace {
                                 d.child(btn)
                             })
                             .child(
-                                btn::text("sidebar-q-open", "Open session", false).h(px(24.0)).on_click(cx.listener(move |ws, _: &ClickEvent, window, cx| {
+                                btn::text("sidebar-q-open", "Open session", false).on_click(cx.listener(move |ws, _: &ClickEvent, window, cx| {
                                     cx.stop_propagation();
                                     ws.question_popover = None;
                                     ws.question_popover_hovered = false;

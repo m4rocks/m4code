@@ -789,7 +789,17 @@ impl ThreadView {
             .items_center()
             .border_t_1()
             .border_color(theme().panel_border)
-            .child(div().flex_1().text_color(theme().muted_foreground).child(if review.snapshot.is_some() { "Changes since your last message" } else { "Changes captured at the end of this turn" }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(scale::px(12.0))
+                    .text_color(theme().muted_foreground)
+                    .child(if review.snapshot.is_some() { "Changes since your last message" } else { "Changes captured at the end of this turn" }),
+            )
             .when_some(turn, |footer, turn| {
                 let (id, end) = (turn.id, turn.end);
                 let fork_refusal = self.capabilities().fork.refusal();
@@ -828,17 +838,16 @@ impl ThreadView {
                     }
                 })
                 .backdrop(div().absolute().inset_0().bg(theme().backdrop))
-                .popup(AlertDialogPopup::new().w(px(420.0)).max_w_full().p(px(20.0))
-                    .flex().flex_col().gap(px(10.0)).rounded(px(10.0))
-                    .bg(theme().background).border_1().border_color(theme().panel_border)
-                    .child(AlertDialogTitle::new().font_weight(FontWeight::SEMIBOLD).text_size(scale::px(16.0)).child("Restore this checkpoint?"))
-                    .child(AlertDialogDescription::new().text_color(theme().muted_foreground)
+                .popup(AlertDialogPopup::new().w(px(440.0)).max_w_full().p(px(22.0))
+                    .flex().flex_col().gap(px(12.0)).rounded(px(12.0))
+                    .bg(theme().background).border_1().border_color(theme().panel_border).shadow_lg()
+                    .child(AlertDialogTitle::new().font_weight(FontWeight::SEMIBOLD).text_size(scale::px(15.0)).child("Restore this checkpoint?"))
+                    .child(AlertDialogDescription::new().text_size(scale::px(13.0)).text_color(theme().muted_foreground)
                         .child("This puts files changed in this turn back to their earlier state. Restore is blocked if those files have changed since."))
-                    .child(div().flex().justify_end().gap(px(8.0)).pt(px(6.0))
+                    .child(div().flex().justify_end().gap(px(8.0)).mt(px(4.0))
                         .child(btn::text("restore-cancel", "Cancel", false).debug_selector(|| "restore-cancel".into())
                             .on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.cancel_restore(cx))))
-                        .child(btn::colored("restore-confirm", None, "Restore checkpoint", theme().destructive,
-                            theme().background, theme().destructive.opacity(0.8), None, true)
+                        .child(btn::destructive("restore-confirm", "Restore checkpoint")
                             .on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
                                 v.restore_turn(id, cx);
                                 v.cancel_restore(cx);
@@ -903,9 +912,9 @@ impl ThreadView {
                     .when(review.snapshot.is_some(), |header| {
                         header
                             .child(if *kept {
-                                div().text_color(theme().success).child("Kept").into_any_element()
+                                crate::panels::ui::badge::status(Some(IconName::Check), "Kept", theme().success).into_any_element()
                             } else {
-                                btn::text(SharedString::from(format!("review-keep-{file_ix}-{hunk_ix}")), "Keep", false)
+                                btn::button(SharedString::from(format!("review-keep-{file_ix}-{hunk_ix}")), None, "Keep", btn::Variant::Secondary, btn::Size::Xs)
                                     .on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
                                         if let Some(hunk) = current_hunk(v) {
                                             v.keep_hunk(hunk.patch, cx);
@@ -914,7 +923,7 @@ impl ThreadView {
                                     .into_any_element()
                             })
                             .child(
-                                btn::text(SharedString::from(format!("review-revert-{file_ix}-{hunk_ix}")), "Revert", false)
+                                btn::button(SharedString::from(format!("review-revert-{file_ix}-{hunk_ix}")), None, "Revert", btn::Variant::Secondary, btn::Size::Xs)
                                     .on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
                                         if let Some(hunk) = current_hunk(v) {
                                             v.revert_hunk(hunk, cx);

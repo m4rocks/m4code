@@ -156,7 +156,7 @@ impl Workspace {
                 }))
                 .into_any_element()
             }
-            None => centered(IconName::FileCode, "Pick a file on the left, or press Ctrl+P.".into()),
+            None => centered(IconName::FileCode, format!("Pick a file on the left, or press {}.", crate::panels::widgets::shortcut("P"))),
         };
         let picker = pane.picker.as_ref().map(|p| render_picker(p, &pane.root, cx));
         let comment = pane.comment.as_ref().map(|c| render_comment(c, cx));
@@ -581,7 +581,7 @@ fn render_picker(p: &Picker, root: &std::path::Path, cx: &mut Context<Workspace>
         let glyph = file_icon(&hit.path);
         command::highlighted(command::item(SharedString::from(format!("picked-{i}"))), i == p.selected)
             .cursor_pointer()
-            .when(i != p.selected, |d| d.hover(|s| s.bg(theme().row_hover)))
+            .on_mouse_move(cx.listener(move |ws, _, _, cx| ws.pick(i, cx)))
             .child(icon(glyph, 13.0).text_color(theme().subtle_foreground))
             .child(
                 div()
@@ -611,7 +611,7 @@ fn render_picker(p: &Picker, root: &std::path::Path, cx: &mut Context<Workspace>
             }
             cx.stop_propagation();
         }))
-        .child(Input::new(&p.input).prefix(div().text_color(theme().subtle_foreground).child(icon(IconName::Search, 14.0))))
+        .child(Input::new(&p.input).h(px(28.0)).text_size(crate::panels::scale::px(12.5)).prefix(div().text_color(theme().subtle_foreground).child(icon(IconName::Search, 14.0))))
         .child(div().flex().flex_col().gap(px(2.0)).children(rows))
         .when(p.hits.is_empty(), |d| d.child(div().px(px(8.0)).py(px(6.0)).text_size(crate::panels::scale::px(12.0)).text_color(theme().subtle_foreground).child("No matches")));
     floating("picker", list, |ws, window, cx| ws.close_picker(window, cx), cx)

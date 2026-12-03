@@ -32,9 +32,9 @@ fn renderer() -> Result<Option<Box<dyn PlatformHeadlessRenderer>>> {
 #[ignore = "requires an offscreen GPU renderer; run with just screenshot"]
 fn capture() -> Result<()> {
     let scenario = std::env::var("M4CODE_SCREENSHOT_SCENARIO").unwrap_or_else(|_| "home".into());
-    let session_scenario = matches!(scenario.as_str(), "session-loading" | "session" | "session-short" | "session-done" | "session-auth" | "session-no-compact" | "session-scrolled" | "session-quotes" | "session-quotes-menu" | "session-thinking" | "session-events" | "toast" | "review" | "review-hover" | "review-long" | "session-long" | "session-long-answer");
+    let session_scenario = matches!(scenario.as_str(), "session-loading" | "session" | "session-find" | "palette" | "session-short" | "session-done" | "session-auth" | "session-no-compact" | "session-scrolled" | "session-quotes" | "session-quotes-menu" | "session-thinking" | "session-events" | "toast" | "review" | "review-hover" | "review-long" | "session-long" | "session-long-answer");
     let shortcut = match scenario.as_str() {
-        "home" | "dashboards-disabled" | "picker" | "context-menu" | "github" | "github-wide" | "github-issues" | "github-loading" | "github-refreshing" | "github-popup-loading" | "editor" | "session-loading" | "session" | "session-short" | "session-done" | "session-auth" | "session-no-compact" | "session-scrolled" | "session-quotes" | "session-quotes-menu" | "session-thinking" | "session-events" | "toast" | "harnesses" | "harness-dialog" | "review" | "review-hover" | "review-long" | "session-long" | "session-long-answer" => None,
+        "home" | "dashboards-disabled" | "picker" | "context-menu" | "github" | "github-wide" | "github-issues" | "github-loading" | "github-refreshing" | "github-popup-loading" | "editor" | "session-loading" | "session" | "session-find" | "palette" | "session-short" | "session-done" | "session-auth" | "session-no-compact" | "session-scrolled" | "session-quotes" | "session-quotes-menu" | "session-thinking" | "session-events" | "toast" | "harnesses" | "harness-dialog" | "review" | "review-hover" | "review-long" | "session-long" | "session-long-answer" => None,
         "usage" => None,
         "settings" => Some(Keystroke::parse("secondary-,").expect("Settings shortcut")),
         name if name.starts_with("settings-") => None,
@@ -205,6 +205,12 @@ fn capture() -> Result<()> {
                     view.update(cx, |v, cx| {
                         if scenario == "review-long" { v.fixture_review(100_000, cx); } else { v.screenshot_review(cx); }
                     });
+                }
+                if scenario == "session-find" {
+                    view.update(cx, |v, cx| v.screenshot_find("workspace", window, cx));
+                }
+                if scenario == "palette" {
+                    ws.open_palette(window, cx);
                 }
                 if scenario == "session-long" {
                     view.update(cx, |v, cx| v.fixture_tools(5000, cx));

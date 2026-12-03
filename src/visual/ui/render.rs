@@ -6,11 +6,11 @@ use gpui::{
     AnyElement, App, Div, ElementId, Font, FontStyle, FontWeight, Hsla, InteractiveElement, InteractiveText, IntoElement, Length, ParentElement,
     StatefulInteractiveElement, StrikethroughStyle, prelude::FluentBuilder, Styled, StyledText, TextRun, UnderlineStyle, Window, div, img, px, relative,
 };
-use gpui_kit::base::SelectableText;
+use gpui_kit::{assets::IconName, base::SelectableText};
 
 use super::parse::{Ax, Color, Css, Dir, Display, El, Len, Node, Svg, TextAlign, Tree, token};
 use super::{CardUi, OpenFile, Scope, SendText};
-use crate::panels::theme::{self, theme};
+use crate::panels::{theme::{self, theme}, widgets::icon};
 
 /// The longest message the mod sends for a button (`PROMPT_MAX` in `mod/hooks/register.js`).
 const SEND_MAX: usize = 20_000;
@@ -207,7 +207,18 @@ impl R {
         let ui = self.scope.ui.clone();
         let toggle_key = key.clone();
         let toggle_label = label.clone();
-        let mark = if checked { "☑" } else { "☐" };
+        let box_mark = div()
+            .flex_none()
+            .size(px(14.0))
+            .rounded(px(3.5))
+            .border_1()
+            .border_color(tok(if checked { "accent" } else { "border" }))
+            .bg(if checked { tok("accent") } else { gpui::transparent_black() })
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(theme().primary_foreground)
+            .when(checked, |d| d.child(icon(IconName::Check, 10.0)));
         let kids = if e.children.is_empty() {
             vec![div().text_size(crate::panels::scale::px(12.5)).text_color(hsla(ctx.color)).child(label).into_any_element()]
         } else {
@@ -226,7 +237,8 @@ impl R {
             .border_color(tok(if checked { "accent" } else { "border" }))
             .bg(tok(if checked { "raised" } else { "surface" }))
             .cursor_pointer()
-            .child(div().text_color(tok(if checked { "accent" } else { "dim" })).child(mark))
+            .hover(|s| s.bg(theme().row_hover))
+            .child(box_mark)
             .children(kids)
             .on_click(move |_, _, cx| {
                 ui.update(cx, |ui, cx| ui.set_checked(&toggle_key, toggle_label.clone(), !checked, cx));
@@ -315,8 +327,10 @@ impl R {
             .flex_row()
             .items_center()
             .gap(px(6.0))
+            .rounded(px(4.0))
             .cursor_pointer()
-            .child(div().flex_none().text_color(tok("dim")).child(if open { "▾" } else { "▸" }))
+            .hover(|s| s.bg(theme().row_hover))
+            .child(div().flex_none().text_color(tok("dim")).child(icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 13.0)))
             .child(div().flex_1().min_w(px(0.0)).children(title))
             .on_click(move |_, _, cx| ui.update(cx, |ui, cx| ui.set_open(&toggle_key, !open, cx)));
         let mut body = vec![];
@@ -352,6 +366,7 @@ impl R {
                     .cursor_pointer()
                     .text_color(tok(if n == chosen { "text" } else { "dim" }))
                     .when(n == chosen, |d| d.bg(tok("raised")))
+                    .when(n != chosen, |d| d.hover(|s| s.bg(theme().row_hover).text_color(tok("text"))))
                     .child(title)
                     .on_click(move |_, _, cx| ui.update(cx, |ui, cx| ui.set_tab(&tab_key, n, cx))),
             );

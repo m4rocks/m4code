@@ -31,6 +31,8 @@ pub struct CommandPalette {
     pub items: Vec<PaletteItem>,
     pub filtered: Vec<usize>,
     pub selected: usize,
+    pub scroll: crate::panels::glide::Smooth,
+    pub rows: std::rc::Rc<std::cell::RefCell<Vec<gpui::Bounds<gpui::Pixels>>>>,
     _sub: Subscription,
 }
 
@@ -49,7 +51,15 @@ impl Workspace {
         let items = self.build_palette_items(cx);
         let filtered: Vec<usize> = (0..items.len().min(40)).collect();
         input.update(cx, |i, cx| i.focus(window, cx));
-        self.palette = Some(CommandPalette { input, items, filtered, selected: 0, _sub: sub });
+        self.palette = Some(CommandPalette {
+            input,
+            items,
+            filtered,
+            selected: 0,
+            scroll: Default::default(),
+            rows: Default::default(),
+            _sub: sub,
+        });
         cx.notify();
     }
 
@@ -68,13 +78,17 @@ impl Workspace {
         }
         let len = p.filtered.len() as isize;
         p.selected = (p.selected as isize + by).rem_euclid(len) as usize;
+        crate::panels::ui::command::reveal_row(&p.scroll, &p.rows.borrow(), p.selected);
         cx.notify();
     }
 
     pub fn pick_palette(&mut self, ix: usize, cx: &mut Context<Self>) {
         if let Some(p) = self.palette.as_mut() {
-            p.selected = ix.min(p.filtered.len().saturating_sub(1));
-            cx.notify();
+            let next = ix.min(p.filtered.len().saturating_sub(1));
+            if p.selected != next {
+                p.selected = next;
+                cx.notify();
+            }
         }
     }
 
@@ -185,6 +199,7 @@ impl Workspace {
             p.filtered = scored.into_iter().map(|(_, i)| i).collect();
         }
         p.selected = 0;
+        p.scroll.scroll_to_item(0);
         cx.notify();
     }
 

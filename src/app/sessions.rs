@@ -145,9 +145,6 @@ impl Workspace {
             off: mcp::tools_off(&settings.m4code_tools_off, adapter.mcp_off),
             ..Default::default()
         };
-        if !adapter.fallback_question {
-            plan.off.push("ask_user");
-        }
         if !adapter.capabilities.spawns_subagents.allowed() {
             plan.off.extend(mcp::SUBAGENT_TOOLS);
         }

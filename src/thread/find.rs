@@ -1,10 +1,12 @@
-use gpui::{AppContext, ClickEvent, Context, Div, Focusable, Keystroke, ParentElement, Styled, Subscription, Window, div, px};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui::{AppContext, ClickEvent, Context, Div, Focusable, Keystroke, ParentElement, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px};
+use gpui_kit::{assets::IconName, component::input::{Input, InputEvent, InputState}};
 
 use super::ThreadView;
 use crate::harness::thread::{Entry, ToolContent, parse_subagent_report};
+use crate::panels::scale;
 use crate::panels::theme::theme;
-use crate::panels::ui::button as btn;
+use crate::panels::ui::{button as btn, separator, tooltip::tooltip};
+use crate::panels::widgets::icon;
 
 pub(super) struct Find {
     input: gpui::Entity<InputState>,
@@ -131,21 +133,86 @@ impl ThreadView {
     pub(super) fn render_find(&self, cx: &mut Context<Self>) -> Option<Div> {
         let find = self.find.as_ref()?;
         let count = find.matches.len();
-        let label = if count == 0 { "0 matches".to_string() } else { format!("{} of {count}", find.selected + 1) };
-        let arrows = [(true, "Previous"), (false, "Next")].into_iter().map(|(previous, label)| {
-            if count == 0 {
-                btn::disabled(label, label)
+        let has_query = !find.query.is_empty();
+        let status = has_query.then(|| {
+            let (text, color) = if count == 0 {
+                ("No matches".to_string(), theme().subtle_foreground)
             } else {
-                btn::text(label, label, false).on_click(cx.listener(move |v, _: &ClickEvent, _, cx| v.step_find(previous, cx)))
-            }
+                (format!("{} of {count}", find.selected + 1), theme().muted_foreground)
+            };
+            div()
+                .flex_none()
+                .px(px(4.0))
+                .whitespace_nowrap()
+                .text_size(scale::px(11.5))
+                .text_color(color)
+                .child(text)
         });
-        Some(div().flex().items_center().gap(px(6.0)).p(px(8.0))
-            .bg(theme().background).border_b_1().border_color(theme().panel_border)
-            .child(div().flex_1().child(Input::new(&find.input)))
-            .child(div().text_color(theme().muted_foreground).child(label))
-            .children(arrows)
-            .child(btn::text("thread-find-close", "Close", false)
-                .on_click(cx.listener(|v, _: &ClickEvent, window, cx| v.close_find(window, cx)))))
+        let nav_button = |id: &'static str, glyph: IconName, hint: &'static str, previous: bool| {
+            let button = if count == 0 {
+                btn::icon_button_disabled(id, glyph)
+            } else {
+                btn::icon_button(id, glyph)
+                    .on_click(cx.listener(move |v, _: &ClickEvent, _, cx| v.step_find(previous, cx)))
+            };
+            button.accessibility_label(hint).tooltip(tooltip(hint))
+        };
+        let bar = div()
+            .w_full()
+            .max_w(px(super::render::COLUMN_MAX_W))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(
+                div().flex_1().min_w_0().child(
+                    Input::new(&find.input)
+                        .h(px(28.0))
+                        .text_size(scale::px(12.5))
+                        .prefix(div().text_color(theme().subtle_foreground).child(icon(IconName::Search, 13.0))),
+                ),
+            )
+            .when_some(status, |d, status| d.child(status))
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.0))
+                    .child(nav_button("thread-find-prev", IconName::ChevronUp, "Previous match (Shift+Enter)", true))
+                    .child(nav_button("thread-find-next", IconName::ChevronDown, "Next match (Enter)", false)),
+            )
+            .child(separator::vertical().h(px(14.0)))
+            .child(
+                btn::icon_button("thread-find-close", IconName::X)
+                    .accessibility_label("Close find")
+                    .tooltip(tooltip("Close (Esc)"))
+                    .on_click(cx.listener(|v, _: &ClickEvent, window, cx| v.close_find(window, cx))),
+            );
+        Some(
+            div()
+                .flex_none()
+                .w_full()
+                .flex()
+                .justify_center()
+                .px(px(16.0))
+                .py(px(7.0))
+                .bg(theme().background)
+                .border_b_1()
+                .border_color(theme().border)
+                .child(bar),
+        )
+    }
+    #[cfg(all(test, feature = "screenshots"))]
+    pub(crate) fn screenshot_find(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_find(window, cx);
+        if let Some(find) = &mut self.find {
+            let input = find.input.clone();
+            find.query = query.trim().to_lowercase();
+            find.matches.clear();
+            input.update(cx, |input, cx| input.set_value(query.to_string(), window, cx));
+        }
+        self.remeasure(0);
+        self.reveal_find(cx);
     }
 }
 

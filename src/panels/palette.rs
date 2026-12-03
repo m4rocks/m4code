@@ -1,67 +1,42 @@
 //! Command Palette (`Ctrl+K` / `Cmd+K`) overlay rendering.
 
-use gpui::{AnyElement, ClickEvent, Context, KeyDownEvent, MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, InteractiveElement, div, px, prelude::*};
-use gpui_kit::component::input::Input;
+use gpui::{AnyElement, ClickEvent, Context, InteractiveElement, KeyDownEvent, MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, deferred, div, px, prelude::*};
+use gpui_kit::{assets::IconName, component::input::Input};
 
 use crate::app::Workspace;
 use crate::panels::scale;
 use crate::panels::theme::theme;
+use crate::panels::ui::{badge, command, empty::empty_panel, kbd::kbd, popover};
+use crate::panels::widgets::icon;
 
 impl Workspace {
-    pub(super) fn render_palette(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_palette(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let palette = self.palette.as_ref()?;
-        let mut list = div().flex().flex_col().gap(px(2.0)).p(px(6.0));
-        if palette.filtered.is_empty() {
-            list = list.child(
-                div()
-                    .px(px(10.0))
-                    .py(px(14.0))
-                    .text_size(scale::px(12.5))
-                    .text_color(theme().muted_foreground)
-                    .child("No matching commands, sessions, or files."),
-            );
+        let body: AnyElement = if palette.filtered.is_empty() {
+            empty_panel(IconName::Search, "No matching commands, sessions, or files").into_any_element()
         } else {
-            let total = palette.filtered.len();
-            let visible = 12usize;
-            let start = if total <= visible {
-                0
-            } else {
-                palette.selected.saturating_sub(visible - 1).min(total - visible)
-            };
-            for (row_ix, &item_ix) in palette.filtered.iter().enumerate().skip(start).take(visible) {
+            let mut list = palette
+                .scroll
+                .wire(div().id("palette-list").max_h(px(360.0)), window)
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .p(px(6.0));
+            for (row_ix, &item_ix) in palette.filtered.iter().enumerate() {
                 let item = &palette.items[item_ix];
                 let active = row_ix == palette.selected;
                 list = list.child(
-                    div()
-                        .id(SharedString::from(format!("palette-row-{row_ix}")))
+                    command::highlighted(command::item(SharedString::from(format!("palette-row-{row_ix}"))), active)
+                        .relative()
                         .w_full()
-                        .px(px(10.0))
-                        .py(px(6.0))
-                        .rounded(px(6.0))
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
                         .cursor_pointer()
-                        .when(active, |d| d.bg(theme().accent))
-                        .hover(|s| s.bg(theme().row_hover))
+                        .child(command::track_row(palette.rows.clone(), row_ix))
                         .on_mouse_move(cx.listener(move |ws, _, _, cx| ws.pick_palette(row_ix, cx)))
                         .on_click(cx.listener(move |ws, _: &ClickEvent, window, cx| {
                             ws.pick_palette(row_ix, cx);
                             ws.run_palette_selected(window, cx);
                         }))
-                        .child(
-                            div()
-                                .flex_none()
-                                .px(px(6.0))
-                                .py(px(1.5))
-                                .rounded(px(4.0))
-                                .bg(theme().background)
-                                .border_1()
-                                .border_color(theme().panel_border)
-                                .text_size(scale::px(10.5))
-                                .text_color(theme().muted_foreground)
-                                .child(item.badge),
-                        )
+                        .child(badge::badge(item.badge, badge::Variant::Outline).text_color(theme().muted_foreground))
                         .child(
                             div()
                                 .flex_1()
@@ -69,33 +44,61 @@ impl Workspace {
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .text_ellipsis()
-                                .text_size(scale::px(13.0))
+                                .text_size(scale::px(12.5))
                                 .text_color(theme().foreground)
                                 .child(item.title.clone()),
                         )
-                        .child(
-                            div()
-                                .flex_none()
-                                .max_w(px(210.0))
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .text_size(scale::px(11.5))
-                                .text_color(theme().subtle_foreground)
-                                .child(item.subtitle.clone()),
-                        ),
+                        .when(!item.subtitle.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .max_w(px(220.0))
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_size(scale::px(11.5))
+                                    .text_color(theme().subtle_foreground)
+                                    .child(item.subtitle.clone()),
+                            )
+                        }),
                 );
             }
-        }
+            list.into_any_element()
+        };
 
-        let box_el = div()
-            .id("command-palette-dialog")
-            .w(px(580.0))
+        let hint = |keys: &'static str, label: &'static str| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .child(kbd(keys))
+                .child(div().text_size(scale::px(11.0)).text_color(theme().subtle_foreground).child(label))
+        };
+
+        let footer = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .px(px(12.0))
+            .py(px(7.0))
+            .bg(theme().card_header)
+            .border_t_1()
+            .border_color(theme().border)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.0))
+                    .child(hint("↑↓", "navigate"))
+                    .child(hint("↵", "open")),
+            )
+            .child(hint("Esc", "close"));
+
+        let box_el = popover::dialog("command-palette-dialog")
+            .w(px(600.0))
             .max_w(gpui::relative(0.9))
-            .rounded(px(10.0))
-            .bg(theme().card)
-            .border_1()
-            .border_color(theme().ring)
             .overflow_hidden()
             .flex()
             .flex_col()
@@ -117,26 +120,37 @@ impl Workspace {
             }))
             .child(
                 div()
-                    .p(px(8.0))
+                    .flex_none()
+                    .p(px(10.0))
                     .border_b_1()
-                    .border_color(theme().panel_border)
-                    .child(Input::new(&palette.input)),
+                    .border_color(theme().border)
+                    .child(
+                        Input::new(&palette.input)
+                            .h(px(30.0))
+                            .text_size(scale::px(13.0))
+                            .prefix(div().text_color(theme().subtle_foreground).child(icon(IconName::Search, 14.0))),
+                    ),
             )
-            .child(list);
+            .child(body)
+            .child(footer);
 
         Some(
-            div()
-                .id("command-palette-backdrop")
-                .absolute()
-                .inset_0()
-                .flex()
-                .justify_center()
-                .items_start()
-                .pt(px(84.0))
-                .bg(theme().backdrop)
-                .on_mouse_down(MouseButton::Left, cx.listener(|ws, _, window, cx| ws.close_palette(window, cx)))
-                .child(box_el)
-                .into_any_element(),
+            deferred(
+                div()
+                    .id("command-palette-backdrop")
+                    .occlude()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .justify_center()
+                    .items_start()
+                    .pt(px(84.0))
+                    .bg(theme().backdrop)
+                    .on_mouse_down(MouseButton::Left, cx.listener(|ws, _, window, cx| ws.close_palette(window, cx)))
+                    .child(box_el),
+            )
+            .with_priority(22)
+            .into_any_element(),
         )
     }
 }

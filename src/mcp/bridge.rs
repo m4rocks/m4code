@@ -11,6 +11,13 @@ use serde_json::Value;
 /// How long a request stays valid: the helper gives up after this, and m4code ignores older files.
 pub const PATIENCE: Duration = Duration::from_secs(300);
 
+/// The request a helper files when it stops waiting for an `ask_user` answer (`args.id` names the question's
+/// request): m4code keeps the question open, and the answer reaches the session as the user's message instead.
+pub const DETACH_ASK: &str = "ask_user_detach";
+
+/// What the model reads when `ask_user` stopped waiting before the user answered.
+pub const DETACHED_ASK: &str = "The user hasn't answered yet. The question stays open in m4code, and their answer will reach you as their next message. Don't ask again; end your turn or go on with work that doesn't need the answer.";
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Request {
     pub id: String,
@@ -54,9 +61,19 @@ fn ask_in(base: &Path, from: &str, tool: &str, args: &Value, cancelled: Option<&
     let (req_path, res_path) = (dir(base, "req").join(format!("{}.json", stem(&id))), dir(base, "res").join(format!("{}.json", stem(&id))));
     let body = serde_json::to_string(&req).map_err(|e| e.to_string())?;
     crate::datadir::write_atomic(&req_path, &body).map_err(|e| format!("could not reach m4code: {e}"))?;
+    // A question m4code already shows stays open when this stops waiting; its answer then comes as a message.
+    let detach = || {
+        if tool == "ask_user" && !req_path.exists() {
+            let detach = Request { id: crate::store::new_id(), from: from.into(), tool: DETACH_ASK.into(), args: serde_json::json!({ "id": id }), deadline: crate::store::now() + PATIENCE.as_secs() as i64 };
+            if let Ok(body) = serde_json::to_string(&detach) {
+                let _ = crate::datadir::write_atomic(&dir(base, "req").join(format!("{}.json", stem(&detach.id))), &body);
+            }
+        }
+    };
     let start = Instant::now();
     while start.elapsed() < PATIENCE {
         if cancelled.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            detach();
             let _ = std::fs::remove_file(&req_path);
             return Err("m4code closed the session.".into());
         }
@@ -67,7 +84,11 @@ fn ask_in(base: &Path, from: &str, tool: &str, args: &Value, cancelled: Option<&
             return if reply.ok { Ok(reply.text) } else { Err(reply.text) };
         }
     }
+    detach();
     let _ = std::fs::remove_file(&req_path);
+    if tool == "ask_user" {
+        return Err(DETACHED_ASK.into());
+    }
     Err("m4code got no answer from the user in time.".into())
 }
 

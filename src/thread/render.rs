@@ -1261,28 +1261,27 @@ impl ThreadView {
             let mut menu = self.command_scroll.wire(div().id("thread-commands").max_h(px(240.0)), window)
                 .flex()
                 .flex_col()
+                .gap(px(2.0))
                 .p(px(4.0))
                 .rounded(px(ui::dock::RADIUS))
-                .bg(theme().background)
+                .bg(theme().popover)
                 .border_1()
                 .border_color(theme().panel_border)
+                .shadow_md()
                 .text_size(scale::px(12.5));
             for (n, c) in commands.into_iter().enumerate() {
                 let name = c.name.clone();
                 menu = menu.child(
-                    div()
-                        .id(SharedString::from(format!("thread-cmd-{n}")))
-                        .flex()
-                        .items_center()
-                        .gap(px(10.0))
-                        .h(px(26.0))
-                        .px(px(8.0))
-                        .rounded(px(ui::dock::RADIUS - 1.0))
+                    ui::command::highlighted(ui::command::item(SharedString::from(format!("thread-cmd-{n}"))), n == highlight)
                         .cursor_pointer()
-                        .when(n == highlight, |d| d.bg(theme().accent))
-                        .hover(|s| s.bg(theme().row_hover))
-                        .child(div().flex_none().text_color(theme().foreground).child(format!("/{}", c.name)))
-                        .child(div().flex_1().truncate().text_color(theme().muted_foreground).child(c.description.clone()))
+                        .on_mouse_move(cx.listener(move |v, _, _, cx| {
+                            if v.command_highlight != n {
+                                v.command_highlight = n;
+                                cx.notify();
+                            }
+                        }))
+                        .child(div().flex_none().font_weight(FontWeight::MEDIUM).text_color(theme().foreground).child(format!("/{}", c.name)))
+                        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(scale::px(11.5)).text_color(theme().muted_foreground).child(c.description.clone()))
                         .on_click(cx.listener(move |v, _: &ClickEvent, window, cx| {
                             v.replace_active_command(&name, true, window, cx);
                             v.focus_composer(window, cx);
@@ -1698,6 +1697,7 @@ mod tests {
             locations: vec![],
             details: Default::default(),
             subagent: None,
+            background: false,
         };
         assert_eq!(title_in_cwd(&call, cwd), "Read src/main.rs");
     }

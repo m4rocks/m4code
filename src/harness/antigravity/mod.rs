@@ -49,7 +49,6 @@ pub const ADAPTER: Adapter = Adapter {
     mode_aliases: &[("default", super::Permission::Auto), ("accept-edits", super::Permission::Auto)],
     full_access_relaunch: true,
     native_compaction_managed: false,
-    fallback_question: false,
     discover: |_| super::runner::locate(Agent::Antigravity),
     custom_path: false,
     probe_env: super::no_probe_env,

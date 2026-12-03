@@ -154,7 +154,12 @@ pub fn keyboard<V: 'static>(
 
 /// Uniform search input at the top of a filterable picker dialog.
 pub fn search_input(input: &gpui::Entity<InputState>) -> impl IntoElement {
-    div().flex_none().child(Input::new(input).h(px(28.0)).text_size(scale::px(12.0)))
+    div().flex_none().child(
+        Input::new(input)
+            .h(px(28.0))
+            .text_size(scale::px(12.0))
+            .prefix(div().text_color(theme().subtle_foreground).child(crate::panels::widgets::icon(IconName::Search, 13.0))),
+    )
 }
 
 /// Horizontal divider between sections inside a picker dialog.

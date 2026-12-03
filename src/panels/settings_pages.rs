@@ -357,7 +357,7 @@ impl Workspace {
             options.push(div().px(px(14.0)).py(px(10.0)).flex().flex_col().gap(px(6.0))
                 .child(div().text_size(crate::panels::scale::px(13.0)).child("Hidden skills"))
                 .child(faint("Comma-separated names. Claude Code’s settings.json takes precedence."))
-                .child(Input::new(skills_field)).into_any_element());
+                .child(Input::new(skills_field).h(px(28.0)).text_size(crate::panels::scale::px(12.0))).into_any_element());
             for found in costly { options.push(div().px(px(14.0)).child(warn(format!("{} is set in {}. {}", found.name, found.source, found.effect))).into_any_element()); }
             body = body.child(settings_group("CLAUDE CODE", None, options));
         }
@@ -404,10 +404,10 @@ impl Workspace {
             let id = p.id.clone();
             let editing = renaming.filter(|(r, _)| *r == p.id);
             let name = match editing {
-                Some((_, input)) => Input::new(input).into_any_element(),
+                Some((_, input)) => Input::new(input).h(px(26.0)).text_size(crate::panels::scale::px(12.5)).into_any_element(),
                 None => div().text_size(crate::panels::scale::px(13.0)).font_weight(FontWeight::MEDIUM).child(p.name.clone()).into_any_element(),
             };
-            let mut buttons = div().flex().flex_none().gap(px(5.0));
+            let mut buttons = div().flex().flex_none().items_center().gap(px(4.0));
             buttons = if editing.is_some() {
                 buttons
                     .child(pressed(btn::text(format!("project-cancel-{i}"), "Cancel", false), Act::CancelProjectRename, cx))
@@ -415,9 +415,23 @@ impl Workspace {
             } else {
                 buttons.child(pressed(btn::text(format!("project-rename-{i}"), "Rename", false), Act::RenameProject(id.clone()), cx))
             };
+            let up = if i == 0 {
+                btn::icon_button_disabled(format!("project-up-{i}"), IconName::ChevronUp)
+            } else {
+                pressed(btn::icon_button(format!("project-up-{i}"), IconName::ChevronUp), Act::MoveProject(id.clone(), true), cx)
+            }
+            .accessibility_label("Move project up")
+            .tooltip(crate::panels::ui::tooltip::tooltip("Move up"));
+            let down = if i == last {
+                btn::icon_button_disabled(format!("project-down-{i}"), IconName::ChevronDown)
+            } else {
+                pressed(btn::icon_button(format!("project-down-{i}"), IconName::ChevronDown), Act::MoveProject(id.clone(), false), cx)
+            }
+            .accessibility_label("Move project down")
+            .tooltip(crate::panels::ui::tooltip::tooltip("Move down"));
             buttons = buttons
-                .child(if i == 0 { btn::disabled(format!("project-up-{i}"), "Up") } else { pressed(btn::text(format!("project-up-{i}"), "Up", false), Act::MoveProject(id.clone(), true), cx) })
-                .child(if i == last { btn::disabled(format!("project-down-{i}"), "Down") } else { pressed(btn::text(format!("project-down-{i}"), "Down", false), Act::MoveProject(id.clone(), false), cx) })
+                .child(up)
+                .child(down)
                 .child(pressed(btn::text(format!("project-remove-{i}"), "Remove", false), Act::RemoveProject(id), cx));
             rows.push(
                 div()

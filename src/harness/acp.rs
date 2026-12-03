@@ -62,6 +62,8 @@ pub enum Event {
     /// A `session/prompt`'s reply. The thread queues it itself once the reply arrives, which is after the reader
     /// queued every update the agent sent before replying, so a turn never ends ahead of its last words.
     TurnEnded(Result<Value, String>),
+    /// A notification of the agent's own (an ACP extension method); its adapter may read it (`ProtocolHooks::extension`).
+    Extension { method: String, params: Value },
 }
 
 impl Event {
@@ -69,7 +71,8 @@ impl Event {
         match self {
             Self::Update { session_id, .. } => session_id.as_deref(),
             Self::Permission { params, .. } | Self::Elicitation { params, .. } => params["sessionId"].as_str(),
-            Self::Exited(_) | Self::ProcessExited { .. } | Self::TurnEnded(_) | Self::RequestFailed(_) | Self::Authentication(_) => None,
+            Self::Exited(_) | Self::ProcessExited { .. } | Self::TurnEnded(_) | Self::RequestFailed(_) | Self::Authentication(_)
+                | Self::Extension { .. } => None,
         }
     }
 }
@@ -270,7 +273,12 @@ impl Drop for Connection {
 /// agent, so the agent does those on its own. Advertising `elicitation.form` enables native structured questions
 /// (e.g. Codex's `request_user_input` through `codex-acp`).
 pub fn initialize_params() -> Value {
-    json!({
+    initialize_params_with(&Value::Null)
+}
+
+/// `initialize_params` with `meta` in `clientCapabilities._meta`: extensions an adapter's agent offers on request.
+pub fn initialize_params_with(meta: &Value) -> Value {
+    let mut params = json!({
         "protocolVersion": 1,
         "clientCapabilities": {
             "fs": { "readTextFile": false, "writeTextFile": false },
@@ -278,7 +286,11 @@ pub fn initialize_params() -> Value {
             "elicitation": { "form": {} },
         },
         "clientInfo": { "name": "m4code", "title": "m4code", "version": env!("CARGO_PKG_VERSION") },
-    })
+    });
+    if meta.is_object() {
+        params["clientCapabilities"]["_meta"] = meta.clone();
+    }
+    params
 }
 
 /// The answer to an ACP/MCP elicitation request: `accept` with typed `content`, `cancel`, or `decline`.
@@ -300,16 +312,42 @@ pub enum ElicitationKind {
     Choice,
     MultiChoice,
     Boolean,
+    /// Words the user types: a string field without choices.
+    Text,
+    /// A number the user types (`number`, or `integer` when `whole`).
+    Number { whole: bool },
 }
 
 impl ElicitationKind {
     pub fn to_json_values(self, selected: &[&str]) -> Value {
         match self {
-            Self::Choice => Value::String(selected.first().copied().unwrap_or_default().to_string()),
+            Self::Choice | Self::Text => Value::String(selected.first().copied().unwrap_or_default().to_string()),
             Self::MultiChoice => json!(selected),
             Self::Boolean => Value::Bool(selected.first().copied() == Some("true")),
+            Self::Number { whole } => {
+                let text = selected.first().copied().unwrap_or_default().trim();
+                let number = if whole { text.parse::<i64>().ok().map(Value::from) } else { text.parse::<f64>().ok().and_then(|n| serde_json::Number::from_f64(n).map(Value::Number)) };
+                number.unwrap_or_else(|| Value::String(text.to_string()))
+            }
         }
     }
+
+    /// The field takes what the user types rather than one of its options.
+    pub fn is_typed(self) -> bool {
+        matches!(self, Self::Text | Self::Number { .. })
+    }
+}
+
+/// Given a form field's name and schema, the field it holds a typed answer to and the value that field then takes
+/// (`ProtocolHooks::elicitation_note`).
+pub type NoteField = fn(&str, &Value) -> Option<(String, Option<String>)>;
+
+/// A field of the same form that holds a typed answer to another field, which then takes `value`, as an agent offers
+/// for an answer of the user's own (`ProtocolHooks::elicitation_note`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ElicitationNote {
+    pub field: String,
+    pub value: Option<String>,
 }
 
 /// One parsed option from an ACP form elicitation request.
@@ -327,6 +365,8 @@ pub struct ElicitationField {
     pub field: String,
     pub kind: ElicitationKind,
     pub options: Vec<ElicitationOption>,
+    /// Where a typed answer to this field goes, when the form has a field for it.
+    pub note: Option<ElicitationNote>,
 }
 
 fn parse_titled_options(entries: &[Value]) -> Vec<ElicitationOption> {
@@ -353,17 +393,27 @@ fn parse_enum_options(entries: &[Value], names: Option<&Vec<Value>>) -> Vec<Elic
         .collect()
 }
 
-/// Extract all selectable question fields from an ACP form elicitation request, matching T3 Code's `parseElicitationForm`.
-pub fn parse_elicitation(params: &Value) -> Vec<ElicitationField> {
+/// Extract the question fields of an ACP form elicitation request, matching T3 Code's `parseElicitationForm`, plus
+/// fields the user types into. `note` names the fields that hold a typed answer to another (`ElicitationNote`); they
+/// are not questions of their own.
+pub fn parse_elicitation(params: &Value, note: NoteField) -> Vec<ElicitationField> {
     if params["mode"].as_str().is_some_and(|m| m != "form") {
         return vec![];
     }
     let Some(props) = params.pointer("/requestedSchema/properties").and_then(Value::as_object) else {
         return vec![];
     };
+    let notes: std::collections::HashMap<String, ElicitationNote> = props.iter()
+        .filter_map(|(field, schema)| note(field, schema).map(|(of, value)| (of, ElicitationNote { field: field.clone(), value })))
+        .filter(|(of, _)| props.contains_key(of))
+        .collect();
+    let is_note = |field: &str| notes.values().any(|n| n.field == field);
     let top_message = params["message"].as_str().map(str::trim).filter(|s| !s.is_empty());
     let mut fields = Vec::new();
     for (field, schema) in props {
+        if is_note(field) {
+            continue;
+        }
         let field_title = schema["title"]
             .as_str()
             .or_else(|| schema["description"].as_str())
@@ -384,8 +434,9 @@ pub fn parse_elicitation(params: &Value) -> Vec<ElicitationField> {
                 } else {
                     vec![]
                 };
-                (!opts.is_empty()).then_some((ElicitationKind::Choice, opts))
+                Some(if opts.is_empty() { (ElicitationKind::Text, opts) } else { (ElicitationKind::Choice, opts) })
             }
+            Some(kind @ ("number" | "integer")) => Some((ElicitationKind::Number { whole: kind == "integer" }, vec![])),
             Some("array") => {
                 let items = &schema["items"];
                 let opts = if let Some(any_of) = items["anyOf"].as_array() {
@@ -407,7 +458,7 @@ pub fn parse_elicitation(params: &Value) -> Vec<ElicitationField> {
             _ => None,
         };
         if let Some((kind, options)) = parsed {
-            fields.push(ElicitationField { title, field: field.clone(), kind, options });
+            fields.push(ElicitationField { title, field: field.clone(), kind, options, note: notes.get(field).cloned() });
         }
     }
     fields
@@ -496,6 +547,9 @@ fn handle(message: Value, pending: &Pending, outgoing: &mpsc::Sender<Option<Valu
                 session_id: params["sessionId"].as_str().map(String::from),
                 update: params["update"].clone(),
             });
+        }
+        (Some(method), None) => {
+            let _ = events.unbounded_send(Event::Extension { method: method.to_string(), params: message["params"].clone() });
         }
         _ => {}
     }
@@ -664,7 +718,7 @@ mod tests {
                 }
             }
         });
-        let fields = parse_elicitation(&one_of);
+        let fields = parse_elicitation(&one_of, |_, _| None);
         assert_eq!(fields.len(), 1);
         assert_eq!(fields[0].title, "Which database?");
         assert_eq!(fields[0].field, "db");
