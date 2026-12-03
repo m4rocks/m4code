@@ -13,6 +13,9 @@ pub fn prepend_quote(context: &str, text: &str) -> String {
 }
 
 /// One block of the conversation, in the order it arrived.
+///
+/// `Thread` goes over the protocol in session snapshots, and older clients reject a variant they don't know. Adding a
+/// variant here, or to `ToolStatus`, `ToolContent` or `NoticeKind`, means raising `host::PROTOCOL`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Entry {
     User(String),

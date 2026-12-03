@@ -338,7 +338,9 @@ mod source_tests {
             }
         }
         let mut bad = vec![];
-        walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut bad);
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        walk(&root.join("src"), &mut bad);
+        walk(&root.join("protocol").join("src"), &mut bad);
         assert!(bad.is_empty(), "NUL byte in {bad:?}; write '\0' instead");
     }
 

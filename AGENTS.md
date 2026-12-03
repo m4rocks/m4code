@@ -24,7 +24,7 @@ m4code is a native desktop app, written in Rust with GPUI, that runs coding-agen
 `just` lists every recipe. The main ones:
 
 - `just build`, `just run`
-- `just lint`: `cargo clippy --locked --all-targets -- -D warnings`. CI runs this.
+- `just lint`: `cargo clippy --locked --workspace --all-targets -- -D warnings`. CI runs this.
 - `just test-app`: Rust tests. The headless tests are `#[ignore]`d; run them with `cargo test -- --ignored --test-threads=1 app::headless`.
 - `just test`: app, bridge and mod tests. The mod tests need the `claude` CLI on PATH.
 

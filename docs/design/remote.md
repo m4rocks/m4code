@@ -26,9 +26,9 @@ The model follows t3code (`pingdotgg/t3code`). Its desktop app bundles a server,
 
 **Transport.** WebSocket over Tailscale. Each host exposes `wss://<machine>.<tailnet>.ts.net` through `tailscale serve`, so the browser can reach it from an https page. The installed `tailscale` daemon does this. m4code does not embed `tsnet`.
 
-**Auth.** The tailnet holds only the user's own devices. The host accepts a connection when the `Tailscale-User-Login` header that `tailscale serve` adds matches the host's own Tailscale login. The host listens on loopback only, so every remote connection passes through `tailscale serve`. There is no m4code login or pairing step.
+**Auth.** The tailnet holds only the user's own devices, but the Tailscale login alone is not enough. Any web page open on one of those devices can open a WebSocket to a host, and `tailscale serve` would add the user's login to it. Any local process can also reach the host's loopback port and write that header itself. So a client needs three things. Its request must carry the `Tailscale-User-Login` of the host's own user. Its `Origin` must be the public address or the host's own `ts.net` name, when it sends one. And it must present a token the host issued to it. A client gets its token once, from the host's own `ts.net` page, after the user confirms the connection on that page. The host keeps a list of issued tokens and can revoke each one.
 
-**Discovery.** A desktop reads `tailscale status` and asks each of the user's peers whether `https://<peer>.ts.net` serves an m4code host. The browser asks the user for one machine's name once, and that host reports the user's other m4code hosts.
+**Discovery.** A desktop reads `tailscale status` and asks each of the user's peers whether `https://<peer>.<tailnet>.ts.net` serves an m4code host. The browser asks the user for one machine's name once, and that host reports the user's other m4code hosts.
 
 **Sync.** A client gets a snapshot of a session when it opens it, then live updates. Clients cache nothing. A machine that is asleep or closed shows as offline with no sessions.
 
@@ -40,13 +40,13 @@ The model follows t3code (`pingdotgg/t3code`). Its desktop app bundles a server,
 
 ## Protocol
 
-Chat already crosses a process boundary as ACP. The protocol reuses ACP session updates for chat and adds `_m4code/*` messages for the rest:
+Chat already crosses a process boundary as ACP. The protocol forwards ACP session updates for chat and adds methods grouped by area for the rest:
 
 - workspace: projects, sessions, worktrees, settings
 - git: status, diff, stage, commit, branches
 - files: read, write, list and watch inside a project
-- terminal: open, a byte stream each way, resize, close
-- language servers: either proxy the LSP messages, or run the server on the host and send its results
+- terminal: open, keystrokes in, changed screen rows out, resize, close
+- language servers: the host runs the server and passes its messages through
 - GitHub: the queries behind the GitHub pane
 
 Attachments upload to the host. File links in remote sessions open the host's file through the files messages.

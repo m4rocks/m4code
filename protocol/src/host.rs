@@ -21,6 +21,9 @@ pub struct Hello {
 pub enum ClientKind {
     Desktop,
     Web,
+    /// A kind of client from a newer build. The host serves it like any other.
+    #[serde(other)]
+    Other,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -60,34 +60,43 @@ pub struct Snapshot {
     pub requests: Vec<Request>,
 }
 
-/// What a host sends about a session after the snapshot. Each carries the next `seq`.
+/// What a host sends about a session after the snapshot. Each names its session and carries that session's next `seq`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params")]
 pub enum Notification {
     /// An ACP `session/update`'s `update`, after the host's adapter rewrote it.
     #[serde(rename = "session/update")]
-    Update { seq: u64, update: Value },
+    Update { session: String, seq: u64, update: Value },
     #[serde(rename = "session/state")]
     State {
+        session: String,
         seq: u64,
         #[serde(flatten)]
         state: State,
     },
     #[serde(rename = "session/request")]
     Request {
+        session: String,
         seq: u64,
         #[serde(flatten)]
         request: Request,
     },
     /// A client answered the request, or the host withdrew it.
     #[serde(rename = "session/resolved")]
-    Resolved { seq: u64, id: String },
+    Resolved { session: String, seq: u64, id: String },
 }
 
 impl Notification {
     pub fn seq(&self) -> u64 {
         match self {
             Self::Update { seq, .. } | Self::State { seq, .. } | Self::Request { seq, .. } | Self::Resolved { seq, .. } => *seq,
+        }
+    }
+
+    pub fn session(&self) -> &str {
+        match self {
+            Self::Update { session, .. } | Self::State { session, .. } | Self::Request { session, .. }
+                | Self::Resolved { session, .. } => session,
         }
     }
 }
@@ -99,27 +108,29 @@ pub enum Command {
     /// Adds a prompt to the host's queue. Attachments are paths `files/upload` returned.
     #[serde(rename = "session/prompt")]
     Prompt {
+        session: String,
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<PathBuf>,
     },
     #[serde(rename = "session/cancel")]
-    Cancel,
+    Cancel { session: String },
     #[serde(rename = "session/steer")]
-    Steer { text: String },
+    Steer { session: String, text: String },
     #[serde(rename = "session/set_mode")]
-    SetMode { mode: String },
+    SetMode { session: String, mode: String },
     #[serde(rename = "session/set_model")]
     SetModel {
+        session: String,
         model: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effort: Option<String>,
     },
     #[serde(rename = "session/set_config")]
-    SetConfig { id: String, value: String },
+    SetConfig { session: String, id: String, value: String },
     /// Answers a request with the result the agent gets. The first answer wins.
     #[serde(rename = "session/answer")]
-    Answer { request: String, result: Value },
+    Answer { session: String, request: String, result: Value },
 }
 
 /// A notification arrived out of order: the client's copy is stale and it must subscribe again.
@@ -141,11 +152,14 @@ impl Mirror {
         Self { snapshot }
     }
 
-    /// Takes in the next notification. Returns the first conversation entry that changed, as `Thread::apply` does,
-    /// or a `Gap` when it isn't the next one; the mirror is then unchanged.
+    /// Takes in the next notification. Returns the first conversation entry that changed, as `Thread::apply` does.
+    /// One the mirror already has changes nothing. One past the next is a `Gap`, and the mirror is then unchanged.
     pub fn apply(&mut self, notification: &Notification) -> Result<Option<usize>, Gap> {
         let expected = self.snapshot.seq + 1;
         let got = notification.seq();
+        if got < expected {
+            return Ok(None);
+        }
         if got != expected {
             return Err(Gap { expected, got });
         }
@@ -197,7 +211,7 @@ mod tests {
         let mut host = Mirror::default();
         let mut client: Option<Mirror> = None;
         for (at, update) in updates.iter().enumerate() {
-            let notification = Notification::Update { seq: host.snapshot.seq + 1, update: update.clone() };
+            let notification = Notification::Update { session: "s1".into(), seq: host.snapshot.seq + 1, update: update.clone() };
             host.apply(&notification).unwrap();
             if let Some(client) = &mut client {
                 let wire: Notification = serde_json::from_value(serde_json::to_value(&notification).unwrap()).unwrap();
@@ -210,7 +224,7 @@ mod tests {
             }
         }
         let client = client.unwrap();
-        assert_eq!(client.snapshot.thread.entries, host.snapshot.thread.entries);
+        assert_eq!(client, host, "the whole snapshot, streaming state included");
         assert_eq!(client.snapshot.thread.entries.last(), Some(&crate::thread::Entry::Agent("The lockfile is stale.".into())));
         assert_eq!(client.snapshot.thread.title.as_deref(), Some("Build fix"));
         assert_eq!(client.snapshot.thread.context, Some((1200, 200000)));
@@ -218,45 +232,48 @@ mod tests {
     }
 
     #[test]
-    fn a_skipped_notification_is_a_gap_and_changes_nothing() {
+    fn a_skipped_notification_is_a_gap_and_a_repeated_one_is_ignored() {
         let mut mirror = Mirror::default();
-        mirror.apply(&Notification::Update { seq: 1, update: chunk("user_message_chunk", "hi", "u1") }).unwrap();
+        let first = Notification::Update { session: "s1".into(), seq: 1, update: chunk("user_message_chunk", "hi", "u1") };
+        mirror.apply(&first).unwrap();
         let before = mirror.clone();
-        let late = Notification::Update { seq: 3, update: chunk("agent_message_chunk", "lost", "a1") };
+        let late = Notification::Update { session: "s1".into(), seq: 3, update: chunk("agent_message_chunk", "lost", "a1") };
         assert_eq!(mirror.apply(&late), Err(Gap { expected: 2, got: 3 }));
         assert_eq!(mirror, before);
-        let repeat = Notification::Resolved { seq: 1, id: "r".into() };
-        assert_eq!(mirror.apply(&repeat), Err(Gap { expected: 2, got: 1 }));
+        assert_eq!(mirror.apply(&first), Ok(None));
+        assert_eq!(mirror, before, "a repeat doesn't add the message twice");
     }
 
     #[test]
     fn requests_stay_open_until_resolved() {
         let mut mirror = Mirror::default();
         let request = Request { id: "r1".into(), kind: RequestKind::Permission, params: json!({ "options": [] }) };
-        mirror.apply(&Notification::Request { seq: 1, request: request.clone() }).unwrap();
+        mirror.apply(&Notification::Request { session: "s1".into(), seq: 1, request: request.clone() }).unwrap();
         assert_eq!(mirror.snapshot.requests, vec![request]);
-        mirror.apply(&Notification::Resolved { seq: 2, id: "r1".into() }).unwrap();
+        mirror.apply(&Notification::Resolved { session: "s1".into(), seq: 2, id: "r1".into() }).unwrap();
         assert!(mirror.snapshot.requests.is_empty());
     }
 
     #[test]
     fn messages_match_the_documented_shape() {
         let state = Notification::State {
+            session: "s1".into(),
             seq: 4,
             state: State { phase: Phase::Ready, working: true, queue: vec![QueuedPrompt { id: "q1".into(), text: "next".into() }] },
         };
         assert_eq!(serde_json::to_value(&state).unwrap(), json!({
             "method": "session/state",
-            "params": { "seq": 4, "phase": "ready", "working": true, "queue": [{ "id": "q1", "text": "next" }] },
+            "params": { "session": "s1", "seq": 4, "phase": "ready", "working": true, "queue": [{ "id": "q1", "text": "next" }] },
         }));
-        let request = Notification::Request { seq: 5, request: Request { id: "r1".into(), kind: RequestKind::Question, params: json!({}) } };
+        let request = Notification::Request { session: "s1".into(), seq: 5, request: Request { id: "r1".into(), kind: RequestKind::Question, params: json!({}) } };
         assert_eq!(serde_json::to_value(&request).unwrap(), json!({
-            "method": "session/request", "params": { "seq": 5, "id": "r1", "kind": "question", "params": {} },
+            "method": "session/request", "params": { "session": "s1", "seq": 5, "id": "r1", "kind": "question", "params": {} },
         }));
-        assert_eq!(serde_json::to_value(Command::Cancel).unwrap(), json!({ "method": "session/cancel" }));
-        let prompt: Command = serde_json::from_value(json!({ "method": "session/prompt", "params": { "text": "go" } })).unwrap();
-        assert_eq!(prompt, Command::Prompt { text: "go".into(), attachments: vec![] });
-        let answer = Command::Answer { request: "r1".into(), result: json!({ "outcome": "allow" }) };
+        let cancel = Command::Cancel { session: "s1".into() };
+        assert_eq!(serde_json::to_value(&cancel).unwrap(), json!({ "method": "session/cancel", "params": { "session": "s1" } }));
+        let prompt: Command = serde_json::from_value(json!({ "method": "session/prompt", "params": { "session": "s1", "text": "go" } })).unwrap();
+        assert_eq!(prompt, Command::Prompt { session: "s1".into(), text: "go".into(), attachments: vec![] });
+        let answer = Command::Answer { session: "s1".into(), request: "r1".into(), result: json!({ "outcome": "allow" }) };
         let back: Command = serde_json::from_value(serde_json::to_value(&answer).unwrap()).unwrap();
         assert_eq!(back, answer);
     }

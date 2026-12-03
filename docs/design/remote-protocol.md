@@ -12,7 +12,7 @@ A client sends requests and gets responses. A host sends notifications. A host n
 
 ## Connecting
 
-The client opens `wss://<machine>.<tailnet>.ts.net/m4code`. `tailscale serve` forwards it to the host on loopback and adds `Tailscale-User-Login`. The host closes the socket when that login differs from its own.
+The client opens `wss://<machine>.<tailnet>.ts.net/m4code` with its token. `tailscale serve` forwards it to the host on loopback and adds `Tailscale-User-Login`. The host closes the socket unless the login is its own user's, the `Origin` is absent or allowed, and the token is one it issued. [remote.md](remote.md) explains why all three are needed.
 
 The first request is `host/hello`.
 
@@ -38,13 +38,13 @@ A client capability tells the host what the client can't do itself. `highlight` 
 
 ## Subscriptions and ordering
 
-Live state reaches a client through subscriptions. Each `*/subscribe` request returns a snapshot with a sequence number `seq`. Each later notification for that subscription carries the next `seq`. A client that sees a gap drops its copy and subscribes again. `*/unsubscribe` ends one subscription. Closing the socket ends them all.
+Live state reaches a client through subscriptions. Each `*/subscribe` request returns a snapshot with a sequence number `seq`. Each later notification names what it belongs to, such as its `session`, and carries the next `seq` for it. A client ignores a notification it already has. A client that sees a gap drops its copy and subscribes again. `*/unsubscribe` ends one subscription. Closing the socket ends them all.
 
 Clients cache nothing between connections. When a host goes away, its projects and sessions leave the client's sidebar.
 
 ## Workspace
 
-`workspace/subscribe` returns the host's projects and session list. Projects are today's `store::Project`, with `git.remote` normalized for merging across machines. Sessions are today's `SessionRecord` plus a live state: `starting`, `ready`, `working` or `ended`.
+`workspace/subscribe` returns the host's projects and session list. Projects are today's `store::Project`, with `git.remote` normalized for merging across machines. Sessions are today's `SessionRecord` plus a live state: a phase of `starting`, `ready` or `ended`, and whether a turn is `working`.
 
 `workspace/changed` notifies the client when a project or session is added, removed or changed. It carries the whole new record, not a patch.
 
@@ -65,17 +65,16 @@ Client preferences such as theme, layout and key bindings stay in the client. Th
 
 `session/subscribe` returns a snapshot of one session:
 
-- `thread`: the `harness::thread::Thread` state. It has entries, plan, commands, title, modes, mode, config and context. `Thread` gets `Serialize` for this.
+- `thread`: the `m4code_protocol::thread::Thread` state. It has entries, plan, commands, title, modes, mode, config, context, cache usage, and the message being written, so a client can join mid-message.
 - `phase` and `working`.
-- `queue`: the prompts waiting to send, as today's `Queued` items.
+- `queue`: the prompts the user queued, as id and text. Prompts m4code sends on its own, such as hidden system prompts, stay on the host.
 - `requests`: the open permission requests and questions.
-- `capabilities`: what this session's harness supports, from `harness::capabilities`.
 
-After the snapshot, the host forwards each ACP `session/update` to the client unchanged, as `session/update { seq, update }`. The client applies it with the same `Thread::apply` the desktop uses today. The host applies it to its own copy first, so a later snapshot matches.
+After the snapshot, the host forwards each ACP `session/update` to the client as `session/update { session, seq, update }`, after the harness's adapter has rewritten it as it does today. The client applies it with the same `Thread::apply` the desktop uses today. The host applies it to its own copy first, so a later snapshot matches.
 
 The host also sends `session/state { seq, phase, working, queue }` whenever one of those changes.
 
-Requests:
+Requests name their session in a `session` field, as notifications do, so one socket can carry many sessions:
 
 | Method | Does | Replaces |
 | --- | --- | --- |
@@ -166,6 +165,12 @@ The host sends `lsp/message { id, message }` for each message from the server. U
 ## Errors
 
 A failed request returns a JSON-RPC error with a message the client can show. The `data` field holds a `kind`: `not_found`, `unsupported`, `already_answered`, `conflict` or `failed`.
+
+## Compatibility
+
+Older clients reject a conversation entry or tool status they don't know. Adding a variant to the conversation model therefore raises the protocol version. Capability lists and client kinds accept unknown values, so adding one of those does not.
+
+Paths are sent as the host writes them. A client never splits a host path into parts with its own platform's rules.
 
 ## Open questions
 
