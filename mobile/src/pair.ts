@@ -33,9 +33,10 @@ export function defaultDeviceName(
   ua = typeof navigator !== 'undefined' ? navigator.userAgent : '',
   platform = typeof navigator !== 'undefined' ? navigator.platform : '',
   touchPoints = typeof navigator !== 'undefined' ? navigator.maxTouchPoints : 0,
+  standalone = typeof window !== 'undefined' && Boolean((navigator as Navigator & { standalone?: boolean }).standalone || window.matchMedia?.('(display-mode: standalone)').matches),
 ): string {
-  if (/iPad/i.test(ua) || (platform === 'MacIntel' && touchPoints > 1)) return 'iPad'
-  if (/iPhone|iPod/i.test(ua)) return 'iPhone'
+  if (/iPad/i.test(ua) || (platform === 'MacIntel' && touchPoints > 1)) return standalone ? 'iPad' : 'iPad (Safari)'
+  if (/iPhone|iPod/i.test(ua)) return standalone ? 'iPhone' : 'iPhone (Safari)'
   if (/Android/i.test(ua)) return 'Android phone'
   if (/Mac/i.test(ua)) return 'Mac'
   return 'Phone'

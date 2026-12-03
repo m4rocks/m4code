@@ -8,7 +8,8 @@ pub fn pairing_url(origin: &str, token: &str) -> String {
 }
 
 /// Encode `data` into a monochrome PNG with a 4-module quiet zone so phone cameras scan reliably on dark themes.
-pub fn render_png(data: &str) -> Result<Vec<u8>, String> {
+/// Returns `(png_bytes, pixel_side)` so the UI can size it at an integer ratio (`side / 2`) without blurring.
+pub fn render_png(data: &str) -> Result<(Vec<u8>, u32), String> {
     let code = QrCode::with_error_correction_level(data.as_bytes(), EcLevel::M).map_err(|e| e.to_string())?;
     let modules = code.width();
     let quiet = 4usize;
@@ -32,7 +33,7 @@ pub fn render_png(data: &str) -> Result<Vec<u8>, String> {
     PngEncoder::new(&mut out)
         .write_image(img.as_raw(), side, side, ColorType::L8.into())
         .map_err(|e| e.to_string())?;
-    Ok(out)
+    Ok((out, side))
 }
 
 #[cfg(test)]
@@ -43,9 +44,10 @@ mod tests {
     fn pairing_url_uses_fragment_and_png_has_quiet_zone() {
         let url = pairing_url("https://box.tail.ts.net:8734/", "0123456789abcdef0123456789abcdef");
         assert_eq!(url, "https://box.tail.ts.net:8734/#pair=0123456789abcdef0123456789abcdef");
-        let bytes = render_png(&url).unwrap();
+        let (bytes, side) = render_png(&url).unwrap();
         let decoded = image::load_from_memory(&bytes).unwrap().to_luma8();
-        assert_eq!(decoded.width(), decoded.height());
+        assert_eq!(decoded.width(), side);
+        assert_eq!(decoded.height(), side);
         assert_eq!(decoded.get_pixel(0, 0).0, [255], "top-left corner must be white quiet zone");
         assert!(decoded.pixels().any(|p| p.0 == [0]), "QR must contain dark modules");
     }

@@ -41,8 +41,8 @@ pub struct Credentials {
 pub struct Auth {
     path: PathBuf,
     pub credentials: Credentials,
-    /// The current token, when it expires, and how many wrong tokens were tried against it.
-    pairing: Option<(String, Instant, u8)>,
+    /// The current single-use token and when it expires.
+    pairing: Option<(String, Instant)>,
     /// Bumped whenever devices or pairing state change so desktop Settings redraws live.
     pub revision: u64,
 }
@@ -76,35 +76,29 @@ impl Auth {
     }
     pub fn save(&self) -> Result<(), String> { write_private(&self.path, &self.credentials) }
     pub fn pair_code(&mut self) -> String {
-        // 128-bit single-use token carried in the QR code URL fragment; burns after five wrong tries.
+        // 122-bit single-use token carried in the QR code URL fragment.
         let code = uuid::Uuid::new_v4().simple().to_string();
-        self.pairing = Some((code.clone(), Instant::now() + Duration::from_secs(300), 0));
+        self.pairing = Some((code.clone(), Instant::now() + Duration::from_secs(300)));
         self.revision = self.revision.wrapping_add(1);
         code
     }
     pub fn active_pair_code(&self) -> Option<String> {
-        self.pairing.as_ref().filter(|(_, until, _)| *until > Instant::now()).map(|(code, _, _)| code.clone())
+        self.pairing.as_ref().filter(|(_, until)| *until > Instant::now()).map(|(code, _)| code.clone())
     }
     pub fn clear_pair_code(&mut self) {
         if self.pairing.take().is_some() { self.revision = self.revision.wrapping_add(1); }
     }
     #[cfg(feature = "screenshots")]
     pub fn set_fixture_pair_code(&mut self, code: &str) {
-        self.pairing = Some((code.into(), Instant::now() + Duration::from_secs(300), 0));
+        self.pairing = Some((code.into(), Instant::now() + Duration::from_secs(300)));
         self.revision = self.revision.wrapping_add(1);
     }
     pub fn pair(&mut self, code: &str, name: &str) -> Result<String, String> {
         let typed = code.trim();
-        let Some((expected, _, wrong)) = self.pairing.as_mut().filter(|(_, until, _)| *until > Instant::now()) else {
+        let Some((expected, _)) = self.pairing.as_ref().filter(|(_, until)| *until > Instant::now()) else {
             return Err("This QR code expired. Generate a new one in desktop Settings.".into());
         };
         if typed != *expected {
-            *wrong += 1;
-            if *wrong >= 5 {
-                self.pairing = None;
-                self.revision = self.revision.wrapping_add(1);
-                return Err("Too many invalid pairing attempts. Generate a new QR code in desktop Settings.".into());
-            }
             return Err("That QR code is not valid. Generate a new one in desktop Settings and try again.".into());
         }
         if self.credentials.devices.len() >= 16 { return Err("Revoke an old device before pairing another.".into()); }
@@ -147,7 +141,7 @@ mod tests {
         let code = auth.pair_code();
         let wrong = "00000000000000000000000000000000";
         for _ in 0..5 { assert!(auth.pair(wrong, "guess").is_err()); }
-        assert!(auth.pair(&code, "phone").is_err(), "five wrong attempts burn the active token");
+        assert!(auth.pair(&code, "phone").is_ok(), "wrong attempts do not DoS a live 122-bit QR token");
         let cookie = format!("other=1; m4code_device={token}");
         let id = auth.authenticate(&cookie).unwrap();
         assert!(!std::fs::read_to_string(&auth.path).unwrap().contains(&token));

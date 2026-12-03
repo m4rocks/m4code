@@ -615,7 +615,7 @@ impl Workspace {
                 )
                 .into_any_element(),
             ];
-            if let Some((pair_url, qr_image)) = active_qr {
+            if let Some((pair_url, qr_image, qr_side)) = active_qr {
                 pair_rows.push(
                     div()
                         .px(px(14.0))
@@ -640,7 +640,7 @@ impl Workspace {
                                         .min_w_0()
                                         .child(
                                             gpui::img(qr_image)
-                                                .size(px(132.0))
+                                                .size(px((qr_side / 2) as f32))
                                                 .flex_none()
                                                 .rounded(px(6.0)),
                                         )

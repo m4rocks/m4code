@@ -23,7 +23,7 @@ pub struct Remote {
     stop: Option<tokio::sync::watch::Sender<bool>>,
     server: Option<std::thread::JoinHandle<()>>,
     push: Option<tokio::sync::mpsc::Sender<push::Notice>>,
-    qr_cache: Mutex<Option<(String, Arc<gpui::Image>)>>,
+    qr_cache: Mutex<Option<(String, Arc<gpui::Image>, u32)>>,
     pub last_auth_revision: u64,
     pub had_active_qr: bool,
 }
@@ -70,18 +70,18 @@ impl Remote {
         self.auth.lock().unwrap().clear_pair_code();
         *self.qr_cache.lock().unwrap() = None;
     }
-    /// Current active pairing URL and its cached QR image, if a pairing token is live.
-    pub fn pairing_qr(&self) -> Option<(String, Arc<gpui::Image>)> {
+    /// Current active pairing URL, cached QR image, and PNG pixel side, if a pairing token is live.
+    pub fn pairing_qr(&self) -> Option<(String, Arc<gpui::Image>, u32)> {
         let code = self.auth.lock().unwrap().active_pair_code()?;
         let url = qr::pairing_url(&self.config.origin, &code);
         let mut cache = self.qr_cache.lock().unwrap();
-        if let Some((cached_url, image)) = cache.as_ref() && cached_url == &url {
-            return Some((url, image.clone()));
+        if let Some((cached_url, image, side)) = cache.as_ref() && cached_url == &url {
+            return Some((url, image.clone(), *side));
         }
-        let png = qr::render_png(&url).ok()?;
+        let (png, side) = qr::render_png(&url).ok()?;
         let image = Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, png));
-        *cache = Some((url.clone(), image.clone()));
-        Some((url, image))
+        *cache = Some((url.clone(), image.clone(), side));
+        Some((url, image, side))
     }
     pub fn notify(&self, session: &str, body: &str) {
         if let Some(push) = &self.push { let _ = push.try_send(push::Notice { session: session.into(), body: body.into() }); }

@@ -79,11 +79,13 @@ function useSwipeClose(onClose: () => void) {
 function Pair({ refresh }: { refresh: () => void }) {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [starting, setStarting] = useState(false)
   const [scanning, setScanning] = useState(false)
   const videoRef = useRef<HTMLVideoElement>(null)
   const streamRef = useRef<MediaStream | null>(null)
   const frameRef = useRef<number>(0)
   const pairingRef = useRef(false)
+  const mountedRef = useRef(true)
 
   const stopScan = () => {
     if (frameRef.current) { cancelAnimationFrame(frameRef.current); frameRef.current = 0 }
@@ -105,35 +107,57 @@ function Pair({ refresh }: { refresh: () => void }) {
       setError((e as Error).message)
     } finally {
       pairingRef.current = false
-      setBusy(false)
+      if (mountedRef.current) setBusy(false)
     }
   }
 
   useEffect(() => {
+    mountedRef.current = true
     const consumeHash = () => {
       const token = takeHashPairToken()
       if (token) void pairWithToken(token)
     }
+    const onHidden = () => { if (document.visibilityState === 'hidden') stopScan() }
     consumeHash()
     window.addEventListener('hashchange', consumeHash)
-    return () => { window.removeEventListener('hashchange', consumeHash); stopScan() }
+    document.addEventListener('visibilitychange', onHidden)
+    return () => {
+      mountedRef.current = false
+      window.removeEventListener('hashchange', consumeHash)
+      document.removeEventListener('visibilitychange', onHidden)
+      stopScan()
+    }
   }, [])
 
   const startScan = async () => {
+    if (starting || scanning || pairingRef.current) return
     setError('')
     if (!navigator.mediaDevices?.getUserMedia) {
       setError("Camera access is unavailable here. Scan the QR code with your phone's Camera app instead.")
       return
     }
+    setStarting(true)
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false })
+      if (!mountedRef.current || pairingRef.current) {
+        stream.getTracks().forEach(t => t.stop())
+        return
+      }
+      stream.getVideoTracks()[0]?.addEventListener('ended', stopScan)
       streamRef.current = stream
       setScanning(true)
       requestAnimationFrame(() => {
         const video = videoRef.current
-        if (!video || !streamRef.current) return
+        if (!video || !streamRef.current) {
+          stopScan()
+          if (mountedRef.current) setError("Could not start the camera preview. Try again or scan with your phone's Camera app.")
+          return
+        }
         video.srcObject = stream
-        void video.play().catch(() => {})
+        void video.play().catch(() => {
+          stopScan()
+          if (mountedRef.current) setError("Could not start the camera preview. Try again or scan with your phone's Camera app.")
+        })
         const canvas = document.createElement('canvas')
         const ctx = canvas.getContext('2d', { willReadFrequently: true })
         let lastScan = 0
@@ -141,17 +165,16 @@ function Pair({ refresh }: { refresh: () => void }) {
           if (!streamRef.current) return
           if (ctx && video.readyState >= video.HAVE_CURRENT_DATA && video.videoWidth > 0 && now - lastScan >= 160) {
             lastScan = now
-            canvas.width = video.videoWidth
-            canvas.height = video.videoHeight
+            const scale = Math.min(1, 640 / Math.max(video.videoWidth, video.videoHeight))
+            canvas.width = Math.max(1, Math.round(video.videoWidth * scale))
+            canvas.height = Math.max(1, Math.round(video.videoHeight * scale))
             ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
             const frame = ctx.getImageData(0, 0, canvas.width, canvas.height)
             const decoded = jsQR(frame.data, frame.width, frame.height, { inversionAttempts: 'dontInvert' })
             if (decoded?.data) {
               const parsed = extractPairToken(decoded.data, location.origin)
               if ('token' in parsed) { void pairWithToken(parsed.token); return }
-              stopScan()
               setError(parsed.error)
-              return
             }
           }
           frameRef.current = requestAnimationFrame(tick)
@@ -160,7 +183,9 @@ function Pair({ refresh }: { refresh: () => void }) {
       })
     } catch {
       stopScan()
-      setError("Could not open the camera. Allow camera access or scan the QR code with your phone's Camera app.")
+      if (mountedRef.current) setError("Could not open the camera. Allow camera access or scan the QR code with your phone's Camera app.")
+    } finally {
+      if (mountedRef.current) setStarting(false)
     }
   }
 
@@ -175,7 +200,7 @@ function Pair({ refresh }: { refresh: () => void }) {
     {error && <p class="error" role="alert">{error}</p>}
     {scanning
       ? <button type="button" class="ghost" onClick={stopScan}>Cancel</button>
-      : <button type="button" class="primary" disabled={busy} onClick={() => void startScan()}><QrCode size={15} />{busy ? 'Pairing…' : 'Scan QR code'}</button>}
+      : <button type="button" class="primary" disabled={busy || starting} onClick={() => void startScan()}><QrCode size={15} />{busy ? 'Pairing…' : starting ? 'Opening camera…' : 'Scan QR code'}</button>}
     {!isStandalone() && <p class="install-hint">On iPhone, add this page to your Home Screen first (Share → Add to Home Screen), then open the installed app to scan.</p>}
   </div></main>
 }
