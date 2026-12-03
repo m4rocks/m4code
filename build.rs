@@ -2,6 +2,14 @@
 
 fn main() {
     println!("cargo:rerun-if-changed=assets/m4code.ico");
+    println!("cargo:rerun-if-changed=web/dist/index.html");
+    println!("cargo:rerun-if-changed=web/placeholder/index.html");
+    let web_dir = if std::path::Path::new("web/dist/index.html").is_file() {
+        "web/dist"
+    } else {
+        "web/placeholder"
+    };
+    println!("cargo:rustc-env=M4CODE_WEB_DIST={web_dir}");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("assets/m4code.ico");

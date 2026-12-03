@@ -25,6 +25,10 @@ use super::{
 #[folder = "mobile/dist/"]
 struct Assets;
 
+#[derive(rust_embed::RustEmbed)]
+#[folder = "$M4CODE_WEB_DIST/"]
+struct WebAssets;
+
 pub struct Config {
     pub origin: String,
     pub extra_origins: Vec<String>,
@@ -178,6 +182,9 @@ pub fn router(state: Arc<State>) -> Router {
     Router::new()
         .route("/m4code/info", get(host_info))
         .route("/m4code", get(ws_upgrade))
+        .route("/web", get(web_index))
+        .route("/web/", get(web_index))
+        .route("/web/{*path}", get(web_asset))
         .route("/api/v1/info", get(info))
         .route("/api/v1/pair", post(pair))
         .route("/api/v1/logout", post(logout))
@@ -434,6 +441,20 @@ async fn theme(ExtractState(s): ExtractState<Arc<State>>) -> Response { ([(heade
 async fn logo(Path(file): Path<String>) -> Response {
     let Some(logo) = crate::panels::logos::ALL.iter().find(|l| l.path.strip_prefix("logos/") == Some(file.as_str())) else { return error(StatusCode::NOT_FOUND, "Not found."); };
     ([(header::CONTENT_TYPE, "image/svg+xml")], logo.svg).into_response()
+}
+async fn web_index() -> Response {
+    serve_web_path("index.html")
+}
+async fn web_asset(Path(path): Path<String>) -> Response {
+    let path = path.trim_start_matches('/');
+    serve_web_path(if path.is_empty() { "index.html" } else { path })
+}
+fn serve_web_path(path: &str) -> Response {
+    let Some(file) = WebAssets::get(path) else { return error(StatusCode::NOT_FOUND, "Not found."); };
+    Response::builder()
+        .header(header::CONTENT_TYPE, mime_guess::from_path(path).first_or_octet_stream().as_ref())
+        .body(Body::from(file.data.into_owned()))
+        .unwrap()
 }
 async fn asset(uri: axum::http::Uri) -> Response {
     let path = uri.path().trim_start_matches('/');

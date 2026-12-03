@@ -696,7 +696,7 @@ impl Render for Workspace {
                 .absolute()
                 .inset_0()
                 .flex()
-                .bg(gpui::rgba(0x00000077))
+                .bg(theme().window.opacity(0.65))
                 .on_mouse_down(MouseButton::Left, cx.listener(|ws, _: &MouseDownEvent, _w, cx| {
                     ws.store.data.layout.sidebar_visible = false;
                     cx.notify();

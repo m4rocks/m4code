@@ -1061,12 +1061,12 @@ impl Workspace {
             return None;
         }
         let palette = [
-            gpui::rgb(0x3b82f6),
-            gpui::rgb(0x10b981),
-            gpui::rgb(0xf59e0b),
-            gpui::rgb(0xec4899),
-            gpui::rgb(0x8b5cf6),
-            gpui::rgb(0x06b6d4),
+            theme().accent,
+            theme().warning,
+            theme().destructive,
+            theme().foreground,
+            theme().muted_foreground,
+            theme().accent,
         ];
         let mut section = div()
             .flex()
