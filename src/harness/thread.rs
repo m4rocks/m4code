@@ -115,6 +115,10 @@ pub struct ToolCall {
     /// The agent type, when the call runs one of the harness's own subagents (`subagent_type`).
     #[serde(default)]
     pub subagent: Option<String>,
+    /// The adapter says the call runs on after its turn ends, until an update says it ended
+    /// (`_meta.m4code.background`), as a subagent started in the background does. The turn ending doesn't settle it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub background: bool,
     #[serde(default, skip_serializing_if = "ToolDetails::is_empty")]
     pub details: Box<ToolDetails>,
 }
@@ -348,6 +352,8 @@ pub struct Thread {
     /// The agent message being written, by its ACP `messageId`, and its entry. A message the user steers in while it
     /// streams goes under it, and the rest of the message still joins the entry above.
     speaking: Option<(String, usize)>,
+    /// The `messageId` of the user message being replayed: another id starts another message, even right after it.
+    hearing: Option<String>,
 }
 
 impl Thread {
@@ -362,10 +368,18 @@ impl Thread {
         }
         match kind {
             "user_message_chunk" => {
-                let at = self.append(text(), Entry::User, |e| match e {
-                    Entry::User(t) => Some(t),
-                    _ => None,
-                });
+                let id = update["messageId"].as_str();
+                let new_message = id.is_some() && id != self.hearing.as_deref();
+                self.hearing = id.map(String::from);
+                let at = if new_message && !text().is_empty() {
+                    self.entries.push(Entry::User(text().to_string()));
+                    Some(self.entries.len() - 1)
+                } else {
+                    self.append(text(), Entry::User, |e| match e {
+                        Entry::User(t) => Some(t),
+                        _ => None,
+                    })
+                };
                 // A replayed hand-off arrives in pieces, so the whole message so far is checked each time.
                 if let Some(Entry::User(t)) = self.entries.last_mut()
                     && let Some(typed) = typed_part(t)
@@ -392,7 +406,14 @@ impl Thread {
                 }
                 return self.update_tool(id, update);
             }
-            "tool_call_update" => return self.update_tool(update["toolCallId"].as_str().unwrap_or_default(), update),
+            "tool_call_update" => {
+                let id = update["toolCallId"].as_str().unwrap_or_default();
+                // An update can come before its call, as during a replay; one that names the call starts it.
+                if !id.is_empty() && self.tool_at(id).is_none() && update["title"].as_str().is_some_and(|t| !t.is_empty()) {
+                    self.entries.push(Entry::Tool(ToolCall { id: id.to_string(), ..Default::default() }));
+                }
+                return self.update_tool(id, update);
+            }
             "plan" => {
                 self.plan = items(update, "entries")
                     .map(|e| PlanItem { text: str_of(e, "content"), status: str_of(e, "status") })
@@ -441,7 +462,7 @@ impl Thread {
                 name: str_of(o, "name"),
                 category: str_of(o, "category"),
                 current: str_of(o, "currentValue"),
-                choices: items(o, "options").map(|c| (str_of(c, "value"), str_of(c, "name"))).collect(),
+                choices: select_choices(o).map(|c| (str_of(c, "value"), str_of(c, "name"))).collect(),
             })
             .collect();
         // Claude's adapter lists the permission mode among its options too; the mode cycle reads it from either.
@@ -712,6 +733,9 @@ fn merge_tool(call: &mut ToolCall, update: &Value) {
         }
     }
     call.details.apply(&call.kind, update);
+    if let Some(background) = update["_meta"]["m4code"]["background"].as_bool() {
+        call.background = background;
+    }
     if let Some(agent_type) = subagent_type(update) {
         call.subagent = Some(agent_type);
     }
@@ -748,6 +772,15 @@ fn tool_content(item: &Value) -> Option<ToolContent> {
         }),
         _ => None,
     }
+}
+
+/// The choices of a `select` config option. ACP lets an agent group them (`{group, name, options}`); m4code lists
+/// them in order, without the groups.
+pub fn select_choices(option: &Value) -> impl Iterator<Item = &Value> {
+    items(option, "options").flat_map(|choice| match choice["options"].as_array() {
+        Some(grouped) if choice.get("value").is_none() => grouped.iter().collect::<Vec<_>>(),
+        _ => vec![choice],
+    })
 }
 
 fn items<'a>(value: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
@@ -937,6 +970,37 @@ mod tests {
     }
 
     #[test]
+    fn grouped_choices_are_listed_in_order() {
+        // As codex-acp 2.6 sends its modes when the user has permission profiles (`AgentMode.toConfigOption`).
+        let t = thread(&[json!({"sessionUpdate": "config_option_update", "configOptions": [{"id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": "auto",
+            "options": [{"group": "sandbox-modes", "name": "Sandbox Modes", "options": [{"value": "read-only", "name": "Read Only"}, {"value": "auto", "name": "Default"}]},
+                        {"group": "permission-profiles", "name": "Permission Profiles", "options": [{"value": "profile:ci", "name": "CI"}]}]}]})]);
+        let choices: Vec<&str> = t.option("mode").unwrap().choices.iter().map(|(value, _)| value.as_str()).collect();
+        assert_eq!(choices, ["read-only", "auto", "profile:ci"]);
+    }
+
+    #[test]
+    fn user_messages_with_their_own_ids_stay_apart_and_pieces_of_one_join() {
+        let t = thread(&[
+            json!({"sessionUpdate": "user_message_chunk", "messageId": "u1", "content": {"type": "text", "text": "Fix the "}}),
+            json!({"sessionUpdate": "user_message_chunk", "messageId": "u1", "content": {"type": "text", "text": "build"}}),
+            json!({"sessionUpdate": "user_message_chunk", "messageId": "u2", "content": {"type": "text", "text": "And the tests"}}),
+        ]);
+        let users: Vec<&str> = t.entries.iter().filter_map(|e| match e { Entry::User(text) => Some(text.as_str()), _ => None }).collect();
+        assert_eq!(users, ["Fix the build", "And the tests"]);
+    }
+
+    #[test]
+    fn an_update_that_names_a_call_not_seen_yet_starts_it_and_a_bare_one_is_dropped() {
+        let t = thread(&[
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "a", "title": "Read a.rs", "kind": "read", "status": "completed"}),
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "b", "status": "completed"}),
+        ]);
+        let calls: Vec<(&str, &str)> = t.entries.iter().filter_map(|e| match e { Entry::Tool(c) => Some((c.id.as_str(), c.title.as_str())), _ => None }).collect();
+        assert_eq!(calls, [("a", "Read a.rs")]);
+    }
+
+    #[test]
     fn a_call_that_starts_a_subagent_names_its_type_and_others_do_not() {
         let t = thread(&[
             json!({"sessionUpdate": "tool_call", "toolCallId": "a", "title": "Review", "kind": "think", "rawInput": {"description": "Review", "prompt": "go", "subagent_type": "m4code:codex-gpt-6"}}),
@@ -1052,6 +1116,7 @@ mod tests {
                 details: Default::default(),
                 locations: vec![(PathBuf::from("a.rs"), Some(10))],
                 subagent: Some("general-purpose".into()),
+                background: false,
             }),
             Entry::Agent("hi there".into()),
         ];

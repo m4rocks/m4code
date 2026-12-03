@@ -32,6 +32,11 @@ m4code is a native desktop app, written in Rust with GPUI, that runs coding-agen
 - The runner in `src/screenshots.rs` renders the real workspace on GPUI's test platform with temporary app data and live harness and update checks disabled. The Settings scenario opens the dialog using the normal shortcut. Add a scenario there when testing another view or interaction.
 - The renderer needs a usable Vulkan or OpenGL adapter on Windows and Linux, or a Metal device on macOS. The PNG contains the GPUI window content at its test scale. Host fonts and native window decorations can differ from a desktop capture.
 
+## Harness boundaries
+
+- Harness-specific behavior lives in that harness's adapter: `src/harness/<harness>/` (or `opencode.rs`), `bridge/` and `mod/` for Claude Code. Translate the agent's quirks there into ACP or m4code's own `_m4code/*` updates and `_meta.m4code` fields.
+- Change the app (`src/thread/`, `src/app/`, `src/panels/`, `src/mcp/`) only when an adapter can't express the behavior, and then make it general: driven by protocol data any adapter can send, never by checking which harness is running. No harness names or harness-specific branches outside the adapters.
+
 ## Things to know
 
 - Debug builds use their own data folder, so they can run next to an installed release. Only one instance runs per data folder.

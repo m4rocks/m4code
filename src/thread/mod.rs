@@ -70,17 +70,40 @@ struct ProviderShell {
     stopping: bool,
 }
 
-fn settle_running_tools(entries: &mut [Entry]) -> Option<usize> {
-    settle_running_tools_filtered(entries, false)
+/// The question that asks form field `field` of elicitation `id`, with the form's `answers` so far and the fields
+/// still to ask.
+fn elicitation_question(id: Value, field: acp::ElicitationField, answers: serde_json::Map<String, Value>, remaining: VecDeque<acp::ElicitationField>) -> Question {
+    let options = field.options.iter()
+        .map(|o| QuestionOption { id: o.value.clone(), name: o.label.clone(), description: o.description.clone(), kind: "allow_once".into() })
+        .collect();
+    Question {
+        id: Uuid::new_v4(),
+        title: field.title.clone(),
+        options,
+        highlight: 0,
+        multi_select: field.kind == acp::ElicitationKind::MultiChoice,
+        selected: BTreeSet::new(),
+        takes_own_answer: true,
+        reply: QuestionReply::Elicitation { id, current: Box::new(field), answers, remaining },
+    }
 }
 
-fn settle_running_tools_filtered(entries: &mut [Entry], keep_live_execute: bool) -> Option<usize> {
+fn settle_running_tools(entries: &mut [Entry]) -> Option<usize> {
+    settle_running_tools_filtered(entries, false, false)
+}
+
+/// Settles the calls still running. `keep_live_execute` keeps shell commands without an exit code running;
+/// `keep_background` keeps the calls the agent said go on after the turn (`ToolCall::background`).
+fn settle_running_tools_filtered(entries: &mut [Entry], keep_live_execute: bool, keep_background: bool) -> Option<usize> {
     let mut first_changed = None;
     for (row, entry) in entries.iter_mut().enumerate() {
         if let Entry::Tool(call) = entry
             && matches!(call.status, ToolStatus::Running | ToolStatus::Pending)
         {
             if keep_live_execute && call.kind == "execute" && call.status == ToolStatus::Running && call.details.exit_code.is_none() {
+                continue;
+            }
+            if keep_background && call.background && call.status == ToolStatus::Running {
                 continue;
             }
             call.status = match call.details.exit_code {
@@ -309,8 +332,8 @@ enum QuestionReply {
     Acp(Value),
     Elicitation {
         id: Value,
-        field: String,
-        kind: acp::ElicitationKind,
+        /// The field this question asks.
+        current: Box<acp::ElicitationField>,
         answers: serde_json::Map<String, Value>,
         remaining: VecDeque<acp::ElicitationField>,
     },
@@ -432,6 +455,9 @@ pub struct ThreadView {
     last_turn: Option<Duration>,
     /// When the last live conversation update arrived (outside replay), so detached/post-turn streaming still shows as working.
     last_update: Option<Instant>,
+    /// The adapter says the agent runs a turn of its own with no prompt open (`_m4code/continuation`), such as after
+    /// background work it started ended. Shown as working from its start to its end, however quiet it is in between.
+    continuing: bool,
     /// Messages typed during a turn, sent one at a time after it.
     queue: VecDeque<Queued>,
     queue_held: bool,
@@ -706,6 +732,7 @@ impl ThreadView {
             turn_started: None,
             last_turn: None,
             last_update: None,
+            continuing: false,
             queue,
             queue_held,
             workspace_switching: false,
@@ -1425,11 +1452,17 @@ impl ThreadView {
             return;
         }
         match event {
-            Event::Update { update, .. } => {
+            Event::Extension { method, params } => {
+                for update in (self.harness.adapter().protocol.extension)(&method, &params) {
+                    self.on_event(Event::Update { session_id: self.session_id.clone(), update }, cx);
+                }
+            }
+            Event::Update { mut update, .. } => {
                 let protocol = &self.harness.adapter().protocol;
                 if (protocol.ignore_update)(&update) {
                     return;
                 }
+                (protocol.rewrite_update)(&mut update);
                 if update["sessionUpdate"] == "_m4code/session_ended" {
                     self.ended(update["error"].as_str().map(String::from), cx);
                     return;
@@ -1438,6 +1471,17 @@ impl ThreadView {
                     if let Some(limits) = (protocol.usage_limits)(&update["limits"], crate::store::now()) {
                         cx.emit(ThreadEvent::UsageLimits(self.harness, limits));
                     }
+                    return;
+                }
+                if update["sessionUpdate"] == "_m4code/continuation" {
+                    let was_live_bg = self.has_live_background_tasks();
+                    self.continuing = update["running"].as_bool() == Some(true);
+                    if was_live_bg && !self.has_live_background_tasks() {
+                        self.background_settled(cx);
+                    } else if !self.continuing {
+                        self.send_next(cx);
+                    }
+                    cx.notify();
                     return;
                 }
                 if update["sessionUpdate"] == "_m4code/background_shells" {
@@ -1556,13 +1600,8 @@ impl ThreadView {
                     self.sync_markdown(at, cx);
                     self.schedule_remeasure(at, cx);
                 }
-                if was_live_bg && !self.has_live_background_tasks() && !self.working {
-                    self.last_update = None;
-                    if let Some(outcome) = self.pending_idle.take()
-                        && (self.queue.is_empty() || self.queue_held)
-                    {
-                        cx.emit(ThreadEvent::Idle(outcome));
-                    }
+                if was_live_bg && !self.has_live_background_tasks() {
+                    self.background_settled(cx);
                 }
                 if update.pointer("/_meta/m4code/backgroundShell").and_then(Value::as_bool) == Some(true) {
                     self.persist_entries();
@@ -1618,7 +1657,8 @@ impl ThreadView {
                         kind: str_of(o, "kind"),
                     })
                     .collect();
-                let title = params.pointer("/toolCall/title").and_then(Value::as_str).unwrap_or("The agent asks for permission").to_string();
+                let title = params.pointer("/toolCall/title").and_then(Value::as_str).filter(|t| !t.trim().is_empty())
+                    .or(shown.filter(|t| !t.trim().is_empty())).unwrap_or("The agent asks for permission").to_string();
                 let takes_own_answer = acp::takes_own_answer(&params);
                 let multi_select = acp::is_multi_select(&params);
                 self.questions.push_back(Question {
@@ -1649,35 +1689,10 @@ impl ThreadView {
                     self.show_async_ask(ask, cx);
                     return;
                 }
-                let mut fields: VecDeque<acp::ElicitationField> = acp::parse_elicitation(&params).into();
+                let note = self.harness.adapter().protocol.elicitation_note;
+                let mut fields: VecDeque<acp::ElicitationField> = acp::parse_elicitation(&params, note).into();
                 if let Some(first) = fields.pop_front() {
-                    let multi_select = first.kind == acp::ElicitationKind::MultiChoice;
-                    let options = first
-                        .options
-                        .into_iter()
-                        .map(|opt| QuestionOption {
-                            id: opt.value,
-                            name: opt.label,
-                            description: opt.description,
-                            kind: "allow_once".into(),
-                        })
-                        .collect();
-                    self.questions.push_back(Question {
-                        id: Uuid::new_v4(),
-                        reply: QuestionReply::Elicitation {
-                            id,
-                            field: first.field,
-                            kind: first.kind,
-                            answers: serde_json::Map::new(),
-                            remaining: fields,
-                        },
-                        title: first.title,
-                        options,
-                        highlight: 0,
-                        multi_select,
-                        selected: BTreeSet::new(),
-                        takes_own_answer: true,
-                    });
+                    self.questions.push_back(elicitation_question(id, first, serde_json::Map::new(), fields));
                 } else if let Some(connection) = &self.connection {
                     connection.respond(id, acp::elicitation_decline());
                 }
@@ -1733,6 +1748,7 @@ impl ThreadView {
         if self.compaction.running || self.thread.active_notice(NoticeKind::Compaction).is_some() { self.finish_compaction(false, cx); }
         self.settle_running_tools();
         self.background_tasks.clear();
+        self.continuing = false;
         self.pending_idle = None;
         self.shell_output = None;
         self.preserve_handoff_message();
@@ -2183,6 +2199,8 @@ impl ThreadView {
         if (self.compaction.running && !self.queue.front().is_some_and(|item| item.compact))
             || self.authentication_required || self.working || self.phase != Phase::Ready || self.workspace_switching || self.permission_changing || self.read_only_unconfirmed
             || !self.steering.is_empty() || self.is_waiting() || self.restoring_checkpoint() || self.retrying_turn || !self.options_in_flight.is_empty()
+            // The agent runs a turn of its own: the next message waits for it to end (`background_settled`).
+            || self.continuing
         {
             return;
         }
@@ -2316,6 +2334,23 @@ impl ThreadView {
 
     // Tool calls in the transcript belong to the turn (real background work lives in `provider_shells`,
     // `background_tasks`, or `background`). A missing final tool update leaves no exit status.
+    /// The work left running after a turn ended: the session is idle now, unless a turn started meanwhile.
+    fn background_settled(&mut self, cx: &mut Context<Self>) {
+        if self.working {
+            return;
+        }
+        self.last_update = None;
+        self.send_next(cx);
+        if self.working {
+            return;
+        }
+        if let Some(outcome) = self.pending_idle.take()
+            && (self.queue.is_empty() || self.queue_held)
+        {
+            cx.emit(ThreadEvent::Idle(outcome));
+        }
+    }
+
     fn settle_running_tools(&mut self) {
         if let Some(row) = settle_running_tools(&mut self.thread.entries) {
             self.remeasure(row);
@@ -2325,12 +2360,17 @@ impl ThreadView {
     fn turn_ended(&mut self, result: Result<Value, String>, cx: &mut Context<Self>) {
         let keep_live_execute = result.as_ref().is_ok_and(|r| r["stopReason"] != "cancelled")
             && self.harness.adapter().protocol.background.as_ref().is_some_and(|b| b.live_execute_tools);
-        if let Some(row) = settle_running_tools_filtered(&mut self.thread.entries, keep_live_execute) {
+        if let Some(row) = settle_running_tools_filtered(&mut self.thread.entries, keep_live_execute, true) {
             self.remeasure(row);
         }
         self.working = false;
         self.stalled = false;
         self.last_turn = self.turn_started.take().map(|t| t.elapsed());
+        // An agent may answer a cancel by failing the prompt rather than with the `cancelled` stop reason.
+        let result = match result {
+            Err(_) if self.interrupting => Ok(json!({ "stopReason": "cancelled" })),
+            result => result,
+        };
         self.interrupting = false;
         self.last_update = None;
         self.finish_open_thoughts();
@@ -2548,6 +2588,7 @@ impl ThreadView {
         if !self.working && self.has_live_background_tasks() {
             self.settle_running_tools();
             self.background_tasks.clear();
+            self.continuing = false;
             self.prune_closed_shell_output();
         }
         if !self.interrupting && let (Some(c), Some(s)) = (&self.connection, &self.session_id) {
@@ -2592,15 +2633,20 @@ impl ThreadView {
     }
 
     /// Show a multiple-choice question from m4code's MCP `ask_user` tool (works on every harness, including ones
-    /// whose native question tool isn't bridged over ACP).
-    pub fn ask_bridge_question(&mut self, req_id: String, title: String, options: Vec<QuestionOption>, multi_select: bool, cx: &mut Context<Self>) {
-        if self.interrupting {
-            crate::mcp::bridge::respond(&req_id, false, "The turn was interrupted.");
+    /// whose native question tool isn't bridged over ACP). Without a request to answer (`ask_user_async`), the answer
+    /// goes to the agent as the user's message, quoting the question.
+    pub fn ask_bridge_question(&mut self, req_id: Option<String>, title: String, options: Vec<QuestionOption>, multi_select: bool, cx: &mut Context<Self>) {
+        if self.interrupting && let Some(req_id) = &req_id {
+            crate::mcp::bridge::respond(req_id, false, "The turn was interrupted.");
             return;
         }
+        let reply = match req_id {
+            Some(req_id) => QuestionReply::Bridge(req_id),
+            None => QuestionReply::AsyncAsk { remaining: VecDeque::new(), replies: Vec::new() },
+        };
         self.questions.push_back(Question {
             id: Uuid::new_v4(),
-            reply: QuestionReply::Bridge(req_id),
+            reply,
             title,
             options,
             highlight: 0,
@@ -2611,8 +2657,22 @@ impl ThreadView {
         cx.notify();
     }
 
+    /// `ask_user` stopped waiting for the answer to request `req_id`: the question stays, and its answer goes to the
+    /// agent as the user's message.
+    pub fn detach_bridge_question(&mut self, req_id: &str, cx: &mut Context<Self>) {
+        for question in &mut self.questions {
+            if matches!(&question.reply, QuestionReply::Bridge(id) if id == req_id) {
+                question.reply = QuestionReply::AsyncAsk { remaining: VecDeque::new(), replies: Vec::new() };
+                cx.notify();
+            }
+        }
+    }
+
     fn cancel_questions(&mut self) {
-        for question in self.questions.drain(..) {
+        // A question whose answer goes as a message doesn't belong to the turn, so it stays open.
+        let (keep, drop): (VecDeque<_>, VecDeque<_>) = self.questions.drain(..).partition(|q| matches!(q.reply, QuestionReply::AsyncAsk { .. }));
+        self.questions = keep;
+        for question in drop {
             match question.reply {
                 QuestionReply::Bridge(id) => crate::mcp::bridge::respond(&id, false, "The user dismissed the question."),
                 QuestionReply::Acp(id) => {
@@ -2689,37 +2749,30 @@ impl ThreadView {
                     c.respond(id, acp::multi_answer(&ids, extra));
                 }
             }
-            QuestionReply::Elicitation { id, field, kind, mut answers, mut remaining } => {
-                if extra.is_some() {
-                    if let Some(c) = &self.connection {
-                        c.respond(id, acp::elicitation_decline());
+            QuestionReply::Elicitation { id, current, mut answers, remaining } => {
+                let mut ids: Vec<&str> = chosen.iter().map(|o| o.id.as_str()).collect();
+                match (extra, &current.note) {
+                    (Some(text), Some(note)) => {
+                        // The form has a field for the user's own words: they go there, beside the options checked.
+                        if let Some(value) = note.value.as_deref() && !ids.contains(&value) {
+                            ids.push(value);
+                        }
+                        answers.insert(current.field.clone(), current.kind.to_json_values(&ids));
+                        answers.insert(note.field.clone(), Value::String(text.to_string()));
+                        self.continue_elicitation(id, answers, remaining);
                     }
-                    let text = joined();
-                    if !text.is_empty() {
-                        self.queue_quoted_answer(&q.title, &text, cx);
+                    (Some(_), None) => {
+                        if let Some(c) = &self.connection {
+                            c.respond(id, acp::elicitation_decline());
+                        }
+                        let text = joined();
+                        if !text.is_empty() {
+                            self.queue_quoted_answer(&q.title, &text, cx);
+                        }
                     }
-                } else {
-                    let ids: Vec<&str> = chosen.iter().map(|o| o.id.as_str()).collect();
-                    answers.insert(field, kind.to_json_values(&ids));
-                    if let Some(next) = remaining.pop_front() {
-                        let multi_select = next.kind == acp::ElicitationKind::MultiChoice;
-                        let options = next
-                            .options
-                            .into_iter()
-                            .map(|o| QuestionOption { id: o.value, name: o.label, description: o.description, kind: "allow_once".into() })
-                            .collect();
-                        self.questions.push_front(Question {
-                            id: Uuid::new_v4(),
-                            reply: QuestionReply::Elicitation { id, field: next.field, kind: next.kind, answers, remaining },
-                            title: next.title,
-                            options,
-                            highlight: 0,
-                            multi_select,
-                            selected: BTreeSet::new(),
-                            takes_own_answer: true,
-                        });
-                    } else if let Some(c) = &self.connection {
-                        c.respond(id, acp::elicitation_accept(answers));
+                    (None, _) => {
+                        answers.insert(current.field.clone(), current.kind.to_json_values(&ids));
+                        self.continue_elicitation(id, answers, remaining);
                     }
                 }
             }
@@ -2744,29 +2797,10 @@ impl ThreadView {
                     c.respond(id, acp::permission_outcome(option));
                 }
             }
-            QuestionReply::Elicitation { id, field, kind, mut answers, mut remaining } => {
+            QuestionReply::Elicitation { id, current, mut answers, remaining } => {
                 if let Some(opt) = chosen {
-                    answers.insert(field, kind.to_json_values(&[&opt.id]));
-                    if let Some(next) = remaining.pop_front() {
-                        let multi_select = next.kind == acp::ElicitationKind::MultiChoice;
-                        let options = next
-                            .options
-                            .into_iter()
-                            .map(|o| QuestionOption { id: o.value, name: o.label, description: o.description, kind: "allow_once".into() })
-                            .collect();
-                        self.questions.push_front(Question {
-                            id: Uuid::new_v4(),
-                            reply: QuestionReply::Elicitation { id, field: next.field, kind: next.kind, answers, remaining },
-                            title: next.title,
-                            options,
-                            highlight: 0,
-                            multi_select,
-                            selected: BTreeSet::new(),
-                            takes_own_answer: true,
-                        });
-                    } else if let Some(c) = &self.connection {
-                        c.respond(id, acp::elicitation_accept(answers));
-                    }
+                    answers.insert(current.field, current.kind.to_json_values(&[&opt.id]));
+                    self.continue_elicitation(id, answers, remaining);
                 } else if let Some(c) = &self.connection {
                     c.respond(id, acp::elicitation_cancel());
                 }
@@ -2801,15 +2835,39 @@ impl ThreadView {
             QuestionReply::AsyncAsk { remaining, replies } => {
                 self.finish_async_ask(q.title, remaining, replies, Some(text.to_string()), cx);
             }
-            QuestionReply::Elicitation { id, .. } => {
-                if let Some(c) = &self.connection {
-                    c.respond(id, acp::elicitation_decline());
+            QuestionReply::Elicitation { id, current, mut answers, remaining } => {
+                if current.kind.is_typed() {
+                    answers.insert(current.field, current.kind.to_json_values(&[text]));
+                    self.continue_elicitation(id, answers, remaining);
+                } else if let Some(note) = current.note {
+                    if let Some(value) = note.value.as_deref() {
+                        answers.insert(current.field, current.kind.to_json_values(&[value]));
+                    }
+                    answers.insert(note.field, Value::String(text.to_string()));
+                    self.continue_elicitation(id, answers, remaining);
+                } else {
+                    // No field takes the user's own words: the form is turned down and the words go as a message.
+                    if let Some(c) = &self.connection {
+                        c.respond(id, acp::elicitation_decline());
+                    }
+                    self.queue_quoted_answer(&q.title, text, cx);
                 }
-                self.queue_quoted_answer(&q.title, text, cx);
             }
         }
         self.send_next(cx);
         cx.notify();
+    }
+
+    /// Ask the form's next field, or send its answers once none is left.
+    fn continue_elicitation(&mut self, id: Value, answers: serde_json::Map<String, Value>, mut remaining: VecDeque<acp::ElicitationField>) {
+        match remaining.pop_front() {
+            Some(next) => self.questions.push_front(elicitation_question(id, next, answers, remaining)),
+            None => {
+                if let Some(c) = &self.connection {
+                    c.respond(id, acp::elicitation_accept(answers));
+                }
+            }
+        }
     }
 
     fn queue_quoted_answer(&mut self, title: &str, answer: &str, cx: &mut Context<Self>) {
@@ -3794,7 +3852,8 @@ impl ThreadView {
 
     /// Provider background tasks or live running tool calls still in flight across turns.
     pub(crate) fn has_live_background_tasks(&self) -> bool {
-        !self.background_tasks.is_empty()
+        self.continuing
+            || !self.background_tasks.is_empty()
             || self.thread.entries.iter().any(|e| matches!(e, Entry::Tool(call) if call.status == ToolStatus::Running))
     }
 
@@ -3979,7 +4038,8 @@ fn check_workspace(expected: &std::path::Path, result: &Value) -> Result<(), Str
 }
 
 async fn open(c: &Connection, harness: Harness, start: &Start, mcp_servers: &[Value]) -> Result<Opened, String> {
-    let initialized = c.request("initialize", acp::initialize_params()).await.map_err(|e| format!("{} didn't start: {e}", harness.name()))?;
+    let meta = (harness.adapter().protocol.client_meta)();
+    let initialized = c.request("initialize", acp::initialize_params_with(&meta)).await.map_err(|e| format!("{} didn't start: {e}", harness.name()))?;
     let capabilities = initialized["agentCapabilities"].clone();
     let agent_meta = initialized["_meta"].clone();
     let mut params = json!({"cwd": start.cwd, "mcpServers": mcp_servers, "_meta": start.meta});
@@ -4748,6 +4808,46 @@ finally:
         let codex_decline: Value = serde_json::from_str(&wire.next().unwrap().unwrap()).unwrap();
         assert_eq!(codex_decline["id"], "codex-multi");
         assert_eq!(codex_decline["result"], json!({"action": "decline"}));
+    }
+
+    // codex-acp 2.6's `request_user_input` form: an own answer goes to the question's note field, and a question
+    // without options is typed.
+    #[gpui::test]
+    fn a_forms_own_answer_and_typed_fields_are_sent_in_the_form(cx: &mut gpui::TestAppContext) {
+        use std::io::{BufRead, BufReader};
+        use serde_json::{Value, json};
+        use super::{Connection, Event, Phase, ThreadView};
+
+        cx.update(gpui_kit::init);
+        let dir = tempfile::tempdir().unwrap();
+        let (from_agent, _keep_open) = std::io::pipe().unwrap();
+        let (from_client, to_agent) = std::io::pipe().unwrap();
+        let (tx, _events) = futures::channel::mpsc::unbounded();
+        let connection = Connection::connect(from_agent, to_agent, None::<std::io::Empty>, tx);
+        let (view, cx) = cx.add_window_view(|window, cx| ThreadView::new(test_start(dir.path().into(), Harness::Codex), window, cx));
+        cx.update(|_, app| view.update(app, |v, cx| {
+            v.connection = Some(std::rc::Rc::new(connection));
+            v.session_id = Some("s1".into());
+            v.phase = Phase::Ready;
+            v.working = true;
+            v.on_event(Event::Elicitation { id: json!("form"), params: json!({
+                "sessionId": "s1", "mode": "form", "message": "Codex needs your input to continue.",
+                "requestedSchema": {"type": "object", "properties": {
+                    "reviewer": {"type": "string", "title": "Which reviewer?", "oneOf": [{"const": "Neon", "title": "Neon"}, {"const": "None of the above", "title": "None of the above"}]},
+                    "reviewer_note": {"type": "string", "title": "Additional answer or note", "_meta": {"codex": {"questionId": "reviewer", "role": "user_note"}}},
+                    "why": {"type": "string", "title": "Why?"}
+                }}
+            }) }, cx);
+            assert_eq!(v.pending_question().unwrap().options.len(), 2, "the note field is no question of its own");
+            v.answer_in_own_words("gemini 4 neon", cx);
+            let typed = v.pending_question().unwrap();
+            assert_eq!((typed.title.as_str(), typed.options.len()), ("Why?", 0));
+            v.answer_in_own_words("second opinion", cx);
+            assert!(v.pending_question().is_none());
+            assert!(v.queue.is_empty(), "nothing goes as a separate message");
+        }));
+        let reply: Value = serde_json::from_str(&BufReader::new(from_client).lines().next().unwrap().unwrap()).unwrap();
+        assert_eq!(reply["result"], json!({"action": "accept", "content": {"reviewer": "None of the above", "reviewer_note": "gemini 4 neon", "why": "second opinion"}}));
     }
 
     #[cfg(debug_assertions)]
@@ -5997,6 +6097,54 @@ finally:
     }
 
     #[gpui::test]
+    fn work_the_adapter_says_outlives_the_turn_keeps_the_session_working_until_it_ends(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let dir = tempfile::tempdir().unwrap();
+        let (view, cx) = cx.add_window_view(|window, cx| super::ThreadView::new(test_start(dir.path().into(), Harness::Claude), window, cx));
+        view.update(cx, |v, cx| {
+            v.phase = super::Phase::Ready;
+            v.working = true;
+            v.on_event(update_event(serde_json::json!({"sessionUpdate": "tool_call", "toolCallId": "agent", "title": "Audit", "kind": "think", "status": "in_progress"})), cx);
+            v.on_event(update_event(serde_json::json!({"sessionUpdate": "tool_call_update", "toolCallId": "agent", "status": "in_progress",
+                "content": [{"type": "content", "content": {"type": "text", "text": "▸ Read a.rs"}}], "_meta": {"m4code": {"background": true}}})), cx);
+            v.on_event(update_event(serde_json::json!({"sessionUpdate": "tool_call", "toolCallId": "read", "title": "Read b.rs", "kind": "read", "status": "in_progress"})), cx);
+            v.turn_ended(Ok(serde_json::json!({"stopReason": "end_turn"})), cx);
+            assert_eq!(v.thread.tool("agent").unwrap().status, super::ToolStatus::Running, "the turn ending doesn't settle work that outlives it");
+            assert_eq!(v.thread.tool("read").unwrap().status, super::ToolStatus::Ended, "other calls still settle");
+            assert!(v.is_working());
+
+            // The agent's own turn after the work ended shows as working until the adapter says it ended.
+            v.on_event(update_event(serde_json::json!({"sessionUpdate": "_m4code/continuation", "running": true})), cx);
+            v.on_event(update_event(serde_json::json!({"sessionUpdate": "tool_call_update", "toolCallId": "agent", "status": "completed",
+                "_meta": {"m4code": {"background": false}}})), cx);
+            assert_eq!(v.thread.tool("agent").unwrap().status, super::ToolStatus::Done);
+            v.last_update = None;
+            assert!(v.is_working(), "a quiet stretch of the agent's own turn is still work");
+            v.on_event(update_event(serde_json::json!({"sessionUpdate": "_m4code/continuation", "running": false})), cx);
+            assert!(!v.is_working());
+        });
+    }
+
+    #[gpui::test]
+    fn a_question_answered_as_a_message_outlives_the_turn_and_its_answer_is_sent(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let dir = tempfile::tempdir().unwrap();
+        let (view, cx) = cx.add_window_view(|window, cx| super::ThreadView::new(test_start(dir.path().into(), Harness::Codex), window, cx));
+        view.update(cx, |v, cx| {
+            v.phase = super::Phase::Ready;
+            v.working = true;
+            let option = |name: &str| super::QuestionOption { id: name.into(), name: name.into(), description: None, kind: "allow_once".into() };
+            v.ask_bridge_question(None, "Which reviewer?".into(), vec![option("Neon"), option("Luna")], false, cx);
+            v.turn_ended(Ok(serde_json::json!({"stopReason": "end_turn"})), cx);
+            assert_eq!(v.active_question().map(|q| q.title.as_str()), Some("Which reviewer?"), "the turn ending leaves it open");
+            v.answer_in_own_words("use gemini 4 neon", cx);
+            assert!(v.active_question().is_none());
+            let sent: Vec<&str> = v.preparing.iter().chain(v.queue.iter()).map(|item| item.text.as_str()).collect();
+            assert!(sent.iter().any(|text| text.contains("Which reviewer?") && text.contains("use gemini 4 neon")), "{sent:?}");
+        });
+    }
+
+    #[gpui::test]
     fn post_turn_continuation_remains_interruptible_without_getting_stuck(cx: &mut gpui::TestAppContext) {
         cx.update(gpui_kit::init);
         let dir = tempfile::tempdir().unwrap();
@@ -6166,6 +6314,7 @@ finally:
                 ..Default::default()
             }),
             subagent: None,
+            background: false,
         })];
         let (view, cx) = cx.add_window_view(|window, cx| super::ThreadView::new(start, window, cx));
         view.read_with(cx, |v, _| {

@@ -14,14 +14,18 @@
 //   `$.model.complete`, on this session's own client, so m4code needs no `claude -p`.
 // - Custom subagents: registers the provider agent types `M4CODE_SUBAGENTS` lists. Claude never runs for
 //   those agents: each turn is answered here with what the agent writes through `M4CODE_EXE --acp`, and its last
-//   message is handed back with SubagentHandback.
+//   message ends the turn as the report. What the agent did so far also goes to
+//   `M4CODE_SUBAGENT_LOG_DIR/<agent id>.log`, where m4code's Claude bridge shows it while the agent runs: Claude Code
+//   passes a step on only once it ended.
 
 // ---- Constants ----------------------------------------------------------------------------------------------------
 
 const PROMPT_MAX = 20000 // characters of a message m4code asks the session to send (the editor's Ask Claude)
 const INBOX_TEXT_MAX = 20000 // UTF-16 units, matching the ACP helper
 const ASK_MODELS = ['haiku', 'sonnet', 'opus']
-const HANDBACK_TOOL = 'SubagentHandback'
+const HANDBACK_TOOL = 'SubagentHandback' // how older runs handed their report back; read from transcripts only
+const LIVE_LOG_MS = 400 // how often the log m4code reads is rewritten while an agent runs
+const LIVE_LOG_CHARS = 32000 // the tail of it that is kept
 const STEPS_LISTED = 30 // steps a custom subagent's report lists; the rest are only counted
 const STEP_CHARS = 120 // characters of each listed step, enough for a command or a path
 // The /config row for background compaction ("Precompute compaction"). Claude Code lists it only while a server-side
@@ -333,7 +337,7 @@ async function onAgentSpawn($, e, next) {
     // The agent's first turn can start before this returns, taking the run up from the agent list; it keeps that run.
     const run = customRuns.get(r.agentId)
     if (run) Object.assign(run, { prompt: e.prompt, effort: effort ?? run.effort })
-    else customRuns.set(r.agentId, { type: e.subagentType, prompt: e.prompt, effort, turnId: null, report: null, handedBack: 0, steps: [] })
+    else customRuns.set(r.agentId, { type: e.subagentType, prompt: e.prompt, effort, turnId: null, report: null, steps: [] })
   }
   return r
 }
@@ -348,7 +352,7 @@ async function customRun($, agentId) {
   if (!agent || !customTypes.has(agent.type)) return undefined
   // A first turn that starts before its spawn hook returns finds its Agent call's effort by what the list shows of it.
   const call = [...agentCalls.values()].find(c => c.type === agent.type && c.description === agent.description)
-  const run = { type: agent.type, prompt: null, effort: call?.effort ?? null, turnId: null, report: null, handedBack: 0, steps: [] }
+  const run = { type: agent.type, prompt: null, effort: call?.effort ?? null, turnId: null, report: null, steps: [] }
   customRuns.set(agentId, run)
   return run
 }
@@ -363,7 +367,9 @@ async function customTask($, run, agentId) {
   const asked = said.filter(m => m.role === 'user' && m.text?.trim())
   const message = asked.at(-1)?.text ?? run.prompt ?? ''
   if (asked.length < 2) return message
+  // The last report: an older run handed it back with the tool, a newer one ends its turn with it.
   const handedBack = said.flatMap(m => m.toolUses ?? []).filter(t => t.tool === HANDBACK_TOOL).at(-1)?.input?.message
+    ?? said.filter(m => m.role === 'assistant' && m.text?.trim()).at(-1)?.text.trim().slice(-8000)
   return [
     'This follows up on an earlier task of yours. That session is gone, so what came before is below.',
     'The task:\n' + asked[0].text,
@@ -418,22 +424,50 @@ function closeInbox(inbox) {
   inbox.ack?.(false)
 }
 
+// The log m4code's bridge reads while a custom subagent runs, rewritten at most every LIVE_LOG_MS. Best effort: a
+// failed write only leaves the call showing less.
+async function liveLog($, agentId) {
+  const dir = await $.env.get('M4CODE_SUBAGENT_LOG_DIR').catch(() => null)
+  if (!dir || !agentId || !/^[A-Za-z0-9_-]+$/.test(agentId)) return { add() {}, async close() {} }
+  const path = dir + '/' + agentId + '.log'
+  let text = ''
+  let written = ''
+  let last = 0
+  let writing = Promise.resolve()
+  const flush = () => {
+    if (text === written) return writing
+    written = text
+    last = Date.now()
+    const body = text.length > LIVE_LOG_CHARS ? text.slice(text.length - LIVE_LOG_CHARS) : text
+    writing = writing.then(() => $.fs.write(path, body)).catch(() => {})
+    return writing
+  }
+  return {
+    add(piece) {
+      text += piece
+      if (Date.now() - last >= LIVE_LOG_MS) flush()
+    },
+    close: flush,
+  }
+}
+
 // Answers one step of a custom subagent: runs the task in its agent, streams what the agent writes and does as the
-// subagent's own text (saved in its transcript, which only the person reads), and hands back the agent's last message
-// and the steps it took as the report. The agent runs once per turn; a later step of the same turn (a refused hand-back)
-// hands back the same report once more, then ends the turn with the report as plain text so a hand-back that keeps
-// being refused can't loop.
+// subagent's own text (saved in its transcript, which only the person reads), and ends the turn with the agent's last
+// message and the steps it took as the report. The agent runs once per turn; a later step of the same turn hands the
+// same report back again rather than running the agent twice.
 async function* customStep($, e, next, run) {
   if (run.turnId !== e.turnId || run.report === null) {
     const prompt = await customTask($, run, e.agentId)
     run.turnId = e.turnId
-    run.handedBack = 0
     run.steps = []
     const { agent, model, edits: configuredEdits, name } = customTypes.get(run.type)
     const rows = await $.config.list().catch(() => [])
     const mode = rows.find(r => r.key === 'permissionMode')?.value
     const edits = configuredEdits && mode !== 'plan'
-    yield { kind: 'text', index: 0, text: `${name} on ${model}, ${edits ? 'edits allowed' : 'read-only'}\n\n` }
+    const log = await liveLog($, e.agentId)
+    const heading = `${name} on ${model}, ${edits ? 'edits allowed' : 'read-only'}\n\n`
+    log.add(heading)
+    yield { kind: 'text', index: 0, text: heading }
     run.report = null
     let previousKind
     let inbox
@@ -461,10 +495,14 @@ async function* customStep($, e, next, run) {
         }
         if (event.kind === 'text' || event.kind === 'thought' || event.kind === 'output') {
           const prefix = previousKind === event.kind ? '' : { text: previousKind ? '\n\n' : '', thought: '\n\nThinking\n', output: '\n\nTool output\n' }[event.kind]
-          yield { kind: 'text', index: 0, text: prefix + displayText(event.text) }
+          const piece = prefix + displayText(event.text)
+          log.add(piece)
+          yield { kind: 'text', index: 0, text: piece }
         } else if (event.kind === 'step' || event.kind === 'progress') {
           if (event.kind === 'step') run.steps.push(event.text)
-          yield { kind: 'text', index: 0, text: `\n▸ ${displayText(event.text)}\n` }
+          const piece = `\n▸ ${displayText(event.text)}\n`
+          log.add(piece)
+          yield { kind: 'text', index: 0, text: piece }
         } else if (event.kind === 'report' || event.kind === 'failed') {
           helperEnded = !event.spawnError
           closeInbox(inbox)
@@ -473,6 +511,7 @@ async function* customStep($, e, next, run) {
         previousKind = event.kind
       }
     } finally {
+      await log.close()
       if (run.inbox === inbox) run.inbox = null
       const needsCleanup = inbox?.ack || !helperEnded
       closeInbox(inbox)
@@ -485,18 +524,11 @@ async function* customStep($, e, next, run) {
     if (next.signal?.aborted) return
     run.report ??= `${name} failed: the helper stopped without an answer.`
   }
+  // The agent type has no tools (registerSubagents), SubagentHandback included, so the turn's final text is the report.
   const message = withSteps(run.report, customTypes.get(run.type).name, run.steps)
-  if (run.handedBack >= 2) {
-    yield { kind: 'text', index: 1, text: message }
-    yield { kind: 'stop', stopReason: 'end_turn', usage: null }
-    return { turnId: e.turnId, index: e.index, answer: message, toolUses: [], stopReason: 'end_turn', usage: null }
-  }
-  run.handedBack += 1
-  const input = { message }
-  yield { kind: 'tool', index: 1, id: `toolu_custom_${e.turnId}_${e.index}`, name: HANDBACK_TOOL }
-  yield { kind: 'input', index: 1, json: JSON.stringify(input) }
-  yield { kind: 'stop', stopReason: 'tool_use', usage: null }
-  return { turnId: e.turnId, index: e.index, answer: '', toolUses: [{ name: HANDBACK_TOOL, input }], stopReason: 'tool_use', usage: null }
+  yield { kind: 'text', index: 1, text: message }
+  yield { kind: 'stop', stopReason: 'end_turn', usage: null }
+  return { turnId: e.turnId, index: e.index, answer: message, toolUses: [], stopReason: 'end_turn', usage: null }
 }
 
 // The helper's events, one per line of its output. Stops early, ending the helper and the agent, when the turn is

@@ -24,9 +24,10 @@ use super::{Adapter, Reopen, Server};
 
 /// The bridge's files, embedded in the binary. The lockfile pins the SDK, so an SDK change reaches users only with a
 /// m4code release.
-const FILES: [(&str, &str); 4] = [
+const FILES: [(&str, &str); 5] = [
     ("claude.mjs", include_str!("../../../bridge/claude.mjs")),
     ("background-shells.mjs", include_str!("../../../bridge/background-shells.mjs")),
+    ("subagents.mjs", include_str!("../../../bridge/subagents.mjs")),
     ("package.json", include_str!("../../../bridge/package.json")),
     ("package-lock.json", include_str!("../../../bridge/package-lock.json")),
 ];
@@ -57,7 +58,6 @@ pub const ADAPTER: Adapter = Adapter {
     ],
     full_access_relaunch: false,
     native_compaction_managed: false,
-    fallback_question: false,
     discover,
     custom_path: true,
     probe_env: |exe| exe.map(probe_env).ok_or_else(|| "Could not find the Claude Code CLI.".into()),
