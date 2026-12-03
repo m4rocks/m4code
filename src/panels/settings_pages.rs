@@ -597,27 +597,27 @@ impl Workspace {
             .child(settings_group("TAILSCALE", None, connection_rows));
 
         if running {
+            let active_code = self.remote.auth.lock().unwrap().active_pair_code();
             let mut pair_rows: Vec<AnyElement> = vec![
                 remote_row(
                     "Pairing code",
                     faint("Single-use 6-digit code, valid for 5 minutes."),
                     btn::text(
                         "remote-pair",
-                        if self.remote.pairing_code.is_some() { "New code" } else { "Generate code" },
+                        if active_code.is_some() { "New code" } else { "Generate code" },
                         true,
                     )
                     .flex_none()
                     .on_click(cx.listener(|ws: &mut Workspace, _: &ClickEvent, _, cx| {
                         let code = ws.remote.auth.lock().unwrap().pair_code();
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(code.clone()));
-                        ws.remote.pairing_code = Some(code);
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(code));
                         ws.toast("Pairing code copied to clipboard", cx);
                         cx.notify();
                     })),
                 )
                 .into_any_element(),
             ];
-            if let Some(code) = &self.remote.pairing_code {
+            if let Some(code) = &active_code {
                 let formatted = if code.len() == 6 { format!("{} {}", &code[..3], &code[3..]) } else { code.clone() };
                 let copy_code = code.clone();
                 pair_rows.push(

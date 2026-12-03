@@ -172,17 +172,21 @@ async fn events(ExtractState(s): ExtractState<Arc<State>>, headers: HeaderMap, Q
     let Some(owner) = DeviceStream::open(&s, &id) else { return error(StatusCode::TOO_MANY_REQUESTS, "Too many streams from this device."); };
     let Ok(slot) = s.slots.clone().try_acquire_owned() else { return error(StatusCode::TOO_MANY_REQUESTS, "Too many streams."); };
     let slot = (slot, owner);
-    let stream = futures::stream::unfold((s, id, query.session_id, String::new(), 0_u64, slot), |(s, device, selected, before, seq, slot)| async move {
-        tokio::time::sleep(Duration::from_millis(500)).await;
+    let shutdown = s.shutdown.clone();
+    let stream = futures::stream::unfold((s, id, query.session_id, String::new(), 0_u64, slot, shutdown), |(s, device, selected, before, seq, slot, mut shutdown)| async move {
+        tokio::select! {
+            _ = shutdown.changed() => return None,
+            () = tokio::time::sleep(Duration::from_millis(500)) => {}
+        }
         // A dropped phone connection behind Tailscale may never fail a write; end every stream after 10 minutes and let the browser reconnect.
         if seq >= 1200 { return None; }
-        if *s.shutdown.borrow() || !s.auth.lock().unwrap().credentials.devices.iter().any(|d| d.id == device) { return None; }
+        if *shutdown.borrow() || !s.auth.lock().unwrap().credentials.devices.iter().any(|d| d.id == device) { return None; }
         let request = selected.as_ref().map_or(protocol::Query::Sessions, |id| protocol::Query::Session { id: id.clone(), before: None });
         let value = match s.call(Request::Read(request)).await { Ok(v) => v, Err(why) => json!({"error":why}) };
         let text = serde_json::to_string(&value).unwrap_or_default();
         let next = seq + 1;
         let event = if text == before { Event::default().event("heartbeat").data("{}") } else { Event::default().event("snapshot").id(format!("{}:{next}", s.epoch)).data(text.clone()) };
-        Some((Ok::<_, Infallible>(event), (s, device, selected, text, next, slot)))
+        Some((Ok::<_, Infallible>(event), (s, device, selected, text, next, slot, shutdown)))
     });
     // Each event is a complete bounded snapshot. Reconnect always sends current state, so no delta can be missed.
     let mut response = Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))).into_response();

@@ -14,20 +14,20 @@ pub const PORT: u16 = 8734;
 pub struct Remote {
     pub config: Config,
     pub auth: Arc<Mutex<Auth>>,
-    pub pairing_code: Option<String>,
     pub error: Option<String>,
     /// Tailscale detection is running.
     pub setting_up: bool,
     pub epoch: String,
     pub jobs: Option<tokio::sync::mpsc::Receiver<Job>>,
     stop: Option<tokio::sync::watch::Sender<bool>>,
+    server: Option<std::thread::JoinHandle<()>>,
     push: Option<tokio::sync::mpsc::Sender<push::Notice>>,
 }
 impl Default for Remote {
     fn default() -> Self {
         let base = crate::datadir::data_dir();
         let config = std::fs::read(base.join("remote.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Self { config, auth: Arc::new(Mutex::new(Auth::load(base.join("remote-credentials.json")))), pairing_code: None, error: None, setting_up: false, epoch: uuid::Uuid::new_v4().to_string(), jobs: None, stop: None, push: None }
+        Self { config, auth: Arc::new(Mutex::new(Auth::load(base.join("remote-credentials.json")))), error: None, setting_up: false, epoch: uuid::Uuid::new_v4().to_string(), jobs: None, stop: None, server: None, push: None }
     }
 }
 impl Remote {
@@ -45,13 +45,14 @@ impl Remote {
         self.epoch = uuid::Uuid::new_v4().to_string();
         let state = server::State::new(origin, self.epoch.clone(), self.auth.clone(), jobs, theme, shutdown.clone());
         let app = server::router(state.clone());
-        std::thread::spawn(move || runtime.block_on(async move {
+        let server = std::thread::spawn(move || runtime.block_on(async move {
             let Ok(listener) = tokio::net::TcpListener::from_std(listener) else { return };
             let push_task = tokio::spawn(push::worker(state.auth.clone(), state.origin.clone(), notices));
             let _ = axum::serve(listener, app).with_graceful_shutdown(async move { let _ = shutdown.changed().await; }).await;
             push_task.abort();
         }));
         self.stop = Some(stop);
+        self.server = Some(server);
         self.jobs = Some(queue);
         self.push = Some(push);
         self.error = None;
@@ -61,7 +62,8 @@ impl Remote {
         if let Some(stop) = self.stop.take() { let _ = stop.send(true); }
         self.jobs = None;
         self.push = None;
-        self.pairing_code = None;
+        if let Some(server) = self.server.take() { let _ = server.join(); }
+        self.auth.lock().unwrap().clear_pair_code();
     }
     pub fn notify(&self, session: &str, body: &str) {
         if let Some(push) = &self.push { let _ = push.try_send(push::Notice { session: session.into(), body: body.into() }); }
@@ -72,8 +74,8 @@ impl Remote {
         self.stop = Some(stop);
         self.config.enabled = true;
         self.config.origin = origin.into();
-        self.pairing_code = Some(code.into());
         let mut auth = self.auth.lock().unwrap();
+        auth.set_fixture_pair_code(code);
         auth.credentials.devices = devices.iter().enumerate().map(|(i, (name, push))| {
             let sub = push.then(|| web_push::SubscriptionInfo::new("https://example.invalid/push", "key", "auth"));
             auth::Device::fixture(&format!("dev-{i}"), name, sub)

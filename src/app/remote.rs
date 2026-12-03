@@ -230,7 +230,9 @@ impl Workspace {
             if self.store.session(&id).is_none_or(|r|&r.cwd!=source) {return Err("Source checkout changed. Start the operation again.".into());}
             let thread=self.live_view(&id).and_then(SessionView::thread).ok_or("Session is no longer open.")?;
             if !thread.read(cx).can_move_workspace() || self.switching_worktree.contains_key(&id) {return Err("Wait for current work to finish.".into());}
-            self.remote_operations.get_mut(key).unwrap().result["state"]="running".into();
+            let op = self.remote_operations.get_mut(key).unwrap();
+            op.result["state"] = "running".into();
+            op.created = Instant::now();
             self.switch_session(id,target,Base::Main,true,window,cx);
         }
         Ok(self.remote_operations[key].result.clone())

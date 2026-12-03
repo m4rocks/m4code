@@ -5,7 +5,7 @@ import { Router, Route, Switch, Link } from 'wouter-preact'
 import { useHashLocation } from 'wouter-preact/use-hash-location'
 import * as Dialog from '@radix-ui/react-dialog'
 import { ArrowUp, Bell, Check, ChevronDown, ChevronLeft, ChevronRight, Lock, MessageSquare, PanelRight, RotateCw, Square, WifiOff, X } from 'lucide-preact'
-import { api, readStorage, useLive, writeStorage } from './api'
+import { ApiError, api, readStorage, useLive, writeStorage } from './api'
 import { AgentMarkdown, Markdown } from './markdown'
 import { Controls, type Act } from './controls'
 import { Logo, Run, StatusIcon } from './parts'
@@ -215,7 +215,12 @@ function Chat({ id }: { id: string }) {
       await query.invalidateQueries({ queryKey: ['session', id] })
       if (result.state === 'failed') { setError(result.message || 'Action failed.'); return false }
       return true
-    } catch (e) { setError((e as Error).message); setUncertain(mutation); return false } finally { setSending(false) }
+    } catch (e) {
+      setError((e as Error).message)
+      if (e instanceof ApiError && e.status >= 400 && e.status < 500) { sessionStorage.removeItem(`command:${id}`); setUncertain(null) }
+      else setUncertain(mutation)
+      return false
+    } finally { setSending(false) }
   }
   const act: Act = async (command: Command) => {
     if (!session || !connected) return false

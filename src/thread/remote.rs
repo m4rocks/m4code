@@ -117,7 +117,7 @@ fn remote_entry(index: usize, entry: &Entry, limit: usize) -> Value {
                 let remaining=limit-text.len();
                 match content {
                     crate::harness::thread::ToolContent::Text(t)=>text.push_str(&preview(t,remaining)),
-                    crate::harness::thread::ToolContent::Diff {path,new,..}=> { text.push_str(&preview(&format!("{}\n{}",path.display(),preview(new,remaining)),remaining)); }
+                    crate::harness::thread::ToolContent::Diff {path,new,..}=> { text.push_str(&preview(&format!("{}\n{}",path.display(),new),remaining)); }
                     crate::harness::thread::ToolContent::Image {..}=>text.push_str("[Image output]\n"),
                 }
             }

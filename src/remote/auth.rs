@@ -79,6 +79,14 @@ impl Auth {
         self.pairing = Some((code.clone(), Instant::now() + Duration::from_secs(300), 0));
         code
     }
+    pub fn active_pair_code(&self) -> Option<String> {
+        self.pairing.as_ref().filter(|(_, until, _)| *until > Instant::now()).map(|(code, _, _)| code.clone())
+    }
+    pub fn clear_pair_code(&mut self) { self.pairing = None; }
+    #[cfg(feature = "screenshots")]
+    pub fn set_fixture_pair_code(&mut self, code: &str) {
+        self.pairing = Some((code.into(), Instant::now() + Duration::from_secs(300), 0));
+    }
     pub fn pair(&mut self, code: &str, name: &str) -> Result<String, String> {
         let typed: String = code.chars().filter(char::is_ascii_digit).collect();
         let Some((expected, _, wrong)) = self.pairing.as_mut().filter(|(_, until, _)| *until > Instant::now()) else {
