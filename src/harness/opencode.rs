@@ -33,6 +33,55 @@ pub fn managed_compaction_config(inherited: Option<&str>, session: Option<&str>)
     }
     Ok(Value::Object(config).to_string())
 }
+/// OpenCode sends what a subagent (a child session) does through its own `opencode/session/child_update`, once asked
+/// to. Without it, it shows a child's steps only while the turn that started the child runs, and nothing of a child
+/// that goes on after it.
+const CHILD_UPDATES: &str = "opencode/child-session-updates";
+const CHILD_UPDATE: &str = "opencode/session/child_update";
+
+fn client_meta() -> Value {
+    json!({ CHILD_UPDATES: true })
+}
+
+/// A child's update as the conversation's own: OpenCode already gives its tool calls ids and titles of their own
+/// (`<child id>:<call id>`, `<child title>: …`). A child's start and end show as a call of its own that runs in the
+/// background until the child ends, so the session reads as working while it does.
+fn child_update(method: &str, params: &Value) -> Vec<Value> {
+    // ACP's SDK sends an extension under its name with a leading underscore.
+    if method.strip_prefix('_').unwrap_or(method) != CHILD_UPDATE {
+        return Vec::new();
+    }
+    let Some(child) = params["childSessionId"].as_str() else { return Vec::new() };
+    let id = format!("{child}:run");
+    let title = params["title"].as_str().filter(|t| !t.trim().is_empty()).unwrap_or("Subagent");
+    match (params["type"].as_str(), params["status"].as_str()) {
+        (Some("update"), _) if params["update"].is_object() => {
+            let update = &params["update"];
+            // A child's own message would read as the parent's; its tool calls carry what it does.
+            if matches!(update["sessionUpdate"].as_str(), Some("tool_call" | "tool_call_update" | "plan")) { vec![update.clone()] } else { Vec::new() }
+        }
+        (Some("status"), Some("created" | "running")) => vec![json!({
+            "sessionUpdate": "tool_call", "toolCallId": id, "title": title, "kind": "think", "status": "in_progress",
+            "_meta": { "m4code": { "background": true } },
+        })],
+        (Some("status"), Some(status @ ("completed" | "failed" | "interrupted"))) => {
+            let error = params.pointer("/error/message").and_then(Value::as_str);
+            let text = match status {
+                "completed" => "Finished.",
+                "interrupted" => "Stopped.",
+                _ => error.unwrap_or("Failed."),
+            };
+            vec![json!({
+                "sessionUpdate": "tool_call_update", "toolCallId": id, "title": title,
+                "status": if status == "completed" { "completed" } else { "failed" },
+                "content": [{ "type": "content", "content": { "type": "text", "text": text } }],
+                "_meta": { "m4code": { "background": false } },
+            })]
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// A text-generation run, with every permission denied.
 fn text_generation_launch(launch: &mut super::acp::Launch, _: &Path) -> Result<Value, String> {
     let mut config = super::text_generation::inline_config("OPENCODE_CONFIG_CONTENT")?;
@@ -60,7 +109,6 @@ pub const ADAPTER: Adapter = Adapter {
     mode_aliases: &[],
     full_access_relaunch: false,
     native_compaction_managed: true,
-    fallback_question: true,
     discover: |_| crate::platform::find_executable("opencode"),
     custom_path: false,
     probe_env: super::no_probe_env,
@@ -69,7 +117,11 @@ pub const ADAPTER: Adapter = Adapter {
     project_skills: ".opencode/skills",
     hidden_commands: &["models", "connect", "share", "unshare", "sessions"],
     worktree: super::WorktreeHooks::DEFAULT,
-    protocol: super::ProtocolHooks::DEFAULT,
+    protocol: super::ProtocolHooks {
+        client_meta,
+        extension: child_update,
+        ..super::ProtocolHooks::DEFAULT
+    },
     sign_in: super::SignIn {
         program: "opencode",
         locate: |_| super::find("opencode"),
@@ -139,5 +191,28 @@ mod tests {
         assert!(value["provider"]["local"].is_object());
         assert!(managed_compaction_config(Some("[]"), None).is_err());
         assert!(managed_compaction_config(Some(r#"{"compaction":false}"#), None).is_err());
+    }
+
+    // The shapes OpenCode 2.3.2 sends (`packages/cli/src/acp/child.ts`).
+    #[test]
+    fn a_childs_run_and_steps_show_in_the_parent_conversation() {
+        assert_eq!(client_meta()[CHILD_UPDATES], true);
+        let base = json!({"rootSessionId": "root", "childSessionId": "ses_child", "parentSessionId": "root", "depth": 1, "title": "Explore"});
+        let with = |extra: Value| { let mut p = base.clone(); p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone()); p };
+
+        let started = child_update(CHILD_UPDATE, &with(json!({"type": "status", "status": "running"})));
+        assert_eq!(started[0]["toolCallId"], "ses_child:run");
+        assert_eq!(started[0]["_meta"]["m4code"]["background"], true);
+
+        let step = json!({"sessionUpdate": "tool_call", "toolCallId": "ses_child:call_1", "title": "Explore: Read a.rs", "kind": "read"});
+        assert_eq!(child_update(CHILD_UPDATE, &with(json!({"type": "update", "update": step.clone()}))), [step]);
+        let said = json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "I found it"}});
+        assert!(child_update(CHILD_UPDATE, &with(json!({"type": "update", "update": said}))).is_empty(), "the child's words are not the parent's");
+
+        let failed = child_update(CHILD_UPDATE, &with(json!({"type": "status", "status": "failed", "error": {"type": "x", "message": "Rate limited"}})));
+        assert_eq!((failed[0]["status"].as_str(), failed[0]["_meta"]["m4code"]["background"].as_bool()), (Some("failed"), Some(false)));
+        assert_eq!(failed[0]["content"][0]["content"]["text"], "Rate limited");
+        assert_eq!(child_update(&format!("_{CHILD_UPDATE}"), &with(json!({"type": "status", "status": "created"}))).len(), 1);
+        assert!(child_update("other/method", &base).is_empty());
     }
 }

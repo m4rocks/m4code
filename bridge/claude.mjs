@@ -8,13 +8,27 @@
 // stdout carries the protocol only, so anything logged goes to stderr.
 
 import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { BackgroundShells, liveOutput, readOutput } from "./background-shells.mjs";
+import { Subagents, isAgentTool, launchedInBackground } from "./subagents.mjs";
 
 import { getSessionMessages, listSessions, query } from "@anthropic-ai/claude-agent-sdk";
 
 console.log = console.error;
 console.info = console.error;
+
+// Where m4code's mod writes what a custom subagent did so far (`subagents.mjs`). Claude Code inherits it.
+const SUBAGENT_LOG_DIR = (() => {
+  try {
+    return mkdtempSync(join(tmpdir(), "m4code-subagents-"));
+  } catch {
+    return null;
+  }
+})();
+if (SUBAGENT_LOG_DIR) process.env.M4CODE_SUBAGENT_LOG_DIR = SUBAGENT_LOG_DIR;
 
 const send = (message) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
 const update = (sessionId, body) => send({ method: "session/update", params: { sessionId, update: body } });
@@ -267,20 +281,38 @@ function plan(input) {
   return { sessionUpdate: "plan", entries: (input?.todos ?? []).map((t) => ({ content: t.content, status: t.status, priority: "medium" })) };
 }
 
-/** One message of the conversation as updates: what the user said, the reply, its thinking and its tools. */
-function* updatesOf(session, role, content) {
+/**
+ * One message of the conversation as updates: what the user said, the reply, its thinking and its tools. `live` is
+ * false while an earlier conversation is replayed, whose subagents are over; `toolUseResult` is the SDK's structured
+ * result of the message's tool call.
+ */
+function* updatesOf(session, role, content, { live = true, toolUseResult } = {}) {
   const blocks = typeof content === "string" ? [{ type: "text", text: content }] : (content ?? []);
   for (const b of blocks) {
     if (b.type === "text" && b.text) yield { sessionUpdate: role === "user" ? "user_message_chunk" : "agent_message_chunk", content: { type: "text", text: b.text } };
     else if (b.type === "thinking" && b.thinking) yield { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: b.thinking } };
     else if (b.type === "tool_use") {
       session.tools.set(b.id, { ...b, startedAt: performance.now() });
+      if (live && isAgentTool(b.name)) session.subagents.start(b.id);
       yield b.name === "TodoWrite" ? plan(b.input) : toolCall(b, "in_progress");
     } else if (b.type === "tool_result") {
       const call = session.tools.get(b.tool_use_id);
       if (call?.name === "TodoWrite") continue;
       const failed = b.is_error === true;
-      const contents = [{ type: "content", content: { type: "text", text: resultText(b.content) } }];
+      if (call && isAgentTool(call.name) && !failed && launchedInBackground(resultText(b.content), toolUseResult)) {
+        // The agent goes on in the background: its call runs until the agent's notification says it ended.
+        const agent = session.subagents.call(b.tool_use_id);
+        if (live && agent && !agent.done) {
+          agent.background = true;
+          yield agentUpdate(session, b.tool_use_id);
+        } else if (!live) {
+          yield { sessionUpdate: "tool_call_update", toolCallId: b.tool_use_id, status: "completed", content: [{ type: "content", content: { type: "text", text: "Ran in the background." } }] };
+        }
+        continue;
+      }
+      const agentLog = call && isAgentTool(call.name) && session.subagents.has(b.tool_use_id) ? session.subagents.content(b.tool_use_id, resultText(b.content)) : null;
+      if (agentLog !== null) session.subagents.forget(b.tool_use_id);
+      const contents = [{ type: "content", content: { type: "text", text: agentLog ?? resultText(b.content) } }];
       if (Array.isArray(b.content)) {
         for (const part of b.content) {
           if (part.type === "image" && part.source?.type === "base64") {
@@ -297,6 +329,91 @@ function* updatesOf(session, role, content) {
       };
     }
   }
+}
+
+/** An Agent call's state as an update: running with the agent's steps so far, or how it ended. */
+function agentUpdate(session, id, ended) {
+  const agent = session.subagents.call(id);
+  const call = session.tools.get(id);
+  const status = ended === undefined ? "in_progress" : ended === "completed" ? "completed" : "failed";
+  const text = session.subagents.content(id) || (ended === undefined ? "Running in the background." : ended === "stopped" ? "Stopped." : "");
+  return {
+    sessionUpdate: "tool_call_update",
+    toolCallId: id,
+    status,
+    content: text ? [{ type: "content", content: { type: "text", text } }] : [],
+    _meta: { m4code: { background: Boolean(agent?.background) && ended === undefined, ...(ended !== undefined && call ? { elapsedMs: Math.round(performance.now() - call.startedAt) } : {}) } },
+  };
+}
+
+/** Shows what changed in a running Agent call, at most a few times a second. */
+function showAgent(session, id) {
+  session.agentsChanged.add(id);
+  if (session.agentsTimer) return;
+  session.agentsTimer = setTimeout(() => {
+    session.agentsTimer = null;
+    for (const changed of session.agentsChanged) {
+      const agent = session.subagents.call(changed);
+      if (agent && !agent.done) update(session.id, agentUpdate(session, changed));
+    }
+    session.agentsChanged.clear();
+  }, 250);
+}
+
+/** A subagent ended: its call shows how, with what it said last. */
+function endAgent(session, id, status) {
+  // A stop the user asked for is not work to wait on.
+  if (status !== "stopped") expectWake(session);
+  session.agentsChanged.delete(id);
+  update(session.id, agentUpdate(session, id, status));
+  session.subagents.forget(id);
+}
+
+/** Reads the mod's logs of the custom subagents running in the background. */
+async function pollAgents(session) {
+  if (session.polling || !session.subagents.running().length) return;
+  session.polling = true;
+  try {
+    for (const id of await session.subagents.readLive(SUBAGENT_LOG_DIR)) showAgent(session, id);
+  } finally {
+    session.polling = false;
+  }
+}
+
+/**
+ * Claude Code starts a turn of its own when a background agent or shell ends, with no prompt open. m4code shows it as
+ * working from its first request until its result, which a quiet stretch (thinking it doesn't stream, a question
+ * being answered) would otherwise hide.
+ */
+function setContinuing(session, running) {
+  clearTimeout(session.continuingTimer);
+  session.continuingTimer = null;
+  if (session.continuing === running) return;
+  session.continuing = running;
+  update(session.id, { sessionUpdate: "_m4code/continuation", running });
+}
+
+/** How long a turn Claude is expected to start may take to begin before m4code stops showing it as working. */
+const WAKE_PATIENCE_MS = 20_000;
+
+/**
+ * Background work Claude started ended with no turn open: Claude Code tells Claude, which then starts a turn of its
+ * own. It shows as working from now, so the work's end doesn't read as the session going idle just before it.
+ */
+function expectWake(session) {
+  if (session.turn || session.preparing || session.continuing) return;
+  setContinuing(session, true);
+  session.continuingTimer = setTimeout(() => setContinuing(session, false), WAKE_PATIENCE_MS);
+  session.continuingTimer.unref?.();
+}
+
+/** Claude started the turn it was expected to, or one of its own: it ends with its result. */
+function woke(session) {
+  if (session.turn || session.preparing) return;
+  if (session.continuing) {
+    clearTimeout(session.continuingTimer);
+    session.continuingTimer = null;
+  } else setContinuing(session, true);
 }
 
 async function permission(session, name, input, options) {
@@ -448,6 +565,7 @@ function publishShells(session) {
 async function finishShell(session, message) {
   const shell = session.shells.finish(message);
   if (!shell?.backgrounded) return;
+  expectWake(session);
   publishShells(session);
   const output = await readOutput(message.output_file);
   update(session.id, {
@@ -469,6 +587,10 @@ async function pump(session) {
       if (m.type === "system") {
         if (session.shells.update(m)) publishShells(session);
         if (m.subtype === "task_notification") await finishShell(session, m);
+        const agent = m.subtype?.startsWith("task_") ? session.subagents.task(m) : null;
+        if (agent?.ended) endAgent(session, agent.id, agent.ended);
+        else if (agent) showAgent(session, agent.id);
+        if (m.subtype === "status" && m.status === "requesting") woke(session);
       }
       if (session.dropping.size && !session.turn) {
         if (m.type === "result") {
@@ -494,8 +616,13 @@ async function pump(session) {
         await steerDropped(session, m);
         continue;
       }
-      // A subagent's own steps stay inside its tool call.
-      if (m.parent_tool_use_id) continue;
+      // A subagent's own steps show inside the Agent call that started it.
+      if (m.parent_tool_use_id) {
+        const root = m.type === "assistant" || m.type === "user" ? session.subagents.message(m) : null;
+        if (root) showAgent(session, root);
+        continue;
+      }
+      if (m.type === "stream_event" && m.event.type === "message_start") woke(session);
       if (m.type === "stream_event") {
         const ev = m.event;
         if (ev.type === "message_start") {
@@ -520,14 +647,16 @@ async function pump(session) {
         for (const u of updatesOf(session, "assistant", blocks)) update(session.id, u);
       } else if (m.type === "user") {
         const blocks = Array.isArray(m.message.content) ? m.message.content.filter((b) => b.type === "tool_result") : [];
-        for (const u of updatesOf(session, "user", blocks)) update(session.id, u);
+        for (const u of updatesOf(session, "user", blocks, { toolUseResult: m.tool_use_result })) update(session.id, u);
       } else if (m.type === "system" && m.subtype === "init") {
         if (m.permissionMode && m.permissionMode !== session.mode) {
           session.mode = m.permissionMode;
           update(session.id, { sessionUpdate: "current_mode_update", currentModeId: session.mode });
         }
       } else if (m.type === "result") {
+        const own = session.turn;
         await finishTurn(session, m);
+        if (!own) setContinuing(session, false);
       }
     }
   } catch (error) {
@@ -538,6 +667,9 @@ async function pump(session) {
   // Claude Code ended with a turn still open, such as one held for a steer it never answered.
   session.turn?.reject(new Error("Claude Code stopped before it finished the turn."));
   session.turn = null;
+  clearInterval(session.agentsPoll);
+  clearTimeout(session.agentsTimer);
+  clearTimeout(session.continuingTimer);
   sessions.delete(session.id);
   update(session.id, { sessionUpdate: "_m4code/session_ended", error: errorText });
 }
@@ -545,7 +677,7 @@ async function pump(session) {
 async function open(params, resume) {
   const id = resume ?? randomUUID();
   const extra = params._meta?.claudeCode?.options ?? {};
-  const session = { id, cwd: params.cwd, inbox: new Inbox(), tools: new Map(), streamed: new Set(), speaking: undefined, shells: new BackgroundShells(), turn: null, cancelled: false, interrupted: null, dropping: new Set(), dropInterrupted: false, dropsDone: null, mode: extra.permissionMode ?? "default", model: "", effort: "medium", models: [] };
+  const session = { id, cwd: params.cwd, inbox: new Inbox(), tools: new Map(), streamed: new Set(), speaking: undefined, shells: new BackgroundShells(), turn: null, cancelled: false, interrupted: null, dropping: new Set(), dropInterrupted: false, dropsDone: null, subagents: new Subagents(titleOf), agentsChanged: new Set(), agentsTimer: null, agentsPoll: null, polling: false, continuing: false, continuingTimer: null, mode: extra.permissionMode ?? "default", model: "", effort: "medium", models: [] };
   session.query = query({
     prompt: session.inbox,
     options: {
@@ -554,6 +686,8 @@ async function open(params, resume) {
       pathToClaudeCodeExecutable: process.env.CLAUDE_CODE_EXECUTABLE || undefined,
       mcpServers: mcpServers(params.mcpServers),
       includePartialMessages: true,
+      // A subagent's text, not only its tool calls, so its call can show what it is doing.
+      forwardSubagentText: true,
       // Lets the user pick Bypass permissions later; it starts in the user's own default mode.
       allowDangerouslySkipPermissions: true,
       canUseTool: (name, input, options) => permission(session, name, input, options),
@@ -580,6 +714,8 @@ async function open(params, resume) {
     const limits = usageFromControlResponse(res);
     if (limits) update(id, { sessionUpdate: "_m4code/usage_limits", limits });
   });
+  session.agentsPoll = setInterval(() => pollAgents(session), 700);
+  session.agentsPoll.unref?.();
   pump(session);
   return session;
 }
@@ -591,6 +727,11 @@ const LOCAL_COMMAND_TAG = /^<(?:command-name|command-message|command-args|local-
 
 function isCompactSummary(m) {
   return m.type === "user" && typeof m.message?.content === "string" && m.message.content.startsWith(COMPACT_SUMMARY);
+}
+
+/** What Claude Code tells Claude when background work ends: a user message nobody typed. */
+function isTaskNotification(m) {
+  return m.type === "user" && resultText(m.message?.content).trimStart().startsWith("<task-notification>");
 }
 
 function isLocalCommandMessage(m) {
@@ -606,9 +747,12 @@ async function replay(session) {
     messages = await getSessionMessages(session.id);
   }
   for (const m of messages) {
-    if ((m.type !== "user" && m.type !== "assistant") || isCompactSummary(m) || isLocalCommandMessage(m)) continue;
+    if ((m.type !== "user" && m.type !== "assistant") || isCompactSummary(m) || isLocalCommandMessage(m) || isTaskNotification(m)) continue;
     // A tool's result arrives as a user message; it is not something the user said.
-    for (const u of updatesOf(session, m.type, m.message?.content)) update(session.id, u);
+    for (const u of updatesOf(session, m.type, m.message?.content, { live: false })) {
+      // Each message stays whole, even right after another of the same side.
+      update(session.id, m.uuid && u.sessionUpdate === "user_message_chunk" ? { ...u, messageId: m.uuid } : u);
+    }
   }
 }
 
@@ -637,6 +781,7 @@ const handlers = {
     if (s.turn || s.preparing) throw new Error("A turn is already running.");
     s.cancelled = false;
     s.preparing = true;
+    setContinuing(s, false);
     // Steers the user stopped still run in Claude Code first; this message waits until they are gone, so their
     // output and result can't be taken for its own.
     await afterDropped(s);
@@ -739,8 +884,10 @@ function cancel(p) {
     s.interrupted = s.query.interrupt().catch(() => undefined);
     return;
   }
-  // Background continuation (e.g. after a subagent or background shell woke Claude up with no open session/prompt).
+  // Background continuation (e.g. after a subagent or background shell woke Claude up with no open session/prompt),
+  // or only background work left: m4code shows that as working, so stopping it stops the agents running behind it.
   s.query.interrupt().catch(() => undefined);
+  for (const { task } of s.subagents.running()) s.query.stopTask(task).catch(() => undefined);
 }
 
 async function handle(m) {
@@ -777,5 +924,6 @@ lines.on("close", () => {
     s.inbox.close();
     s.query.close();
   }
+  if (SUBAGENT_LOG_DIR) rmSync(SUBAGENT_LOG_DIR, { recursive: true, force: true });
   process.exit(0);
 });

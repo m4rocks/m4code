@@ -7,8 +7,7 @@ pub(super) fn offered_value(offered: &Value, config: &str, wanted: &str) -> Opti
     let choices: Option<Vec<&str>> = offered
         .as_array()
         .and_then(|options| options.iter().find(|o| o["id"] == config))
-        .and_then(|option| option["options"].as_array())
-        .map(|choices| choices.iter().filter_map(|c| c["value"].as_str()).collect());
+        .map(|option| crate::harness::thread::select_choices(option).filter_map(|c| c["value"].as_str()).collect());
     let Some(choices) = choices.filter(|_| config == "thought_level") else { return Some(wanted.into()) };
     let rank = THOUGHT_LEVELS.iter().position(|l| *l == wanted)?;
     THOUGHT_LEVELS[..=rank].iter().rev().find(|l| choices.contains(l)).map(|l| l.to_string())

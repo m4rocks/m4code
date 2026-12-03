@@ -9,8 +9,8 @@ const SUBAGENTS = JSON.stringify({ codex: { name: 'Codex', edits: false, types: 
 
 // What the engine answers beneath the mod for a session with Codex on. `helper` is what `m4code --acp` writes;
 // `requests` collects what the mod sent it.
-function engine(on: any, helper: string[] | (() => AsyncGenerator<{ stream: string, text: string }, unknown>), requests: unknown[], subagents = SUBAGENTS) {
-  mock.env(on, { M4CODE_SUBAGENTS: subagents, M4CODE_EXE: '/apps/m4code' })
+function engine(on: any, helper: string[] | (() => AsyncGenerator<{ stream: string, text: string }, unknown>), requests: unknown[], subagents = SUBAGENTS, env: Record<string, string> = {}) {
+  mock.env(on, { M4CODE_SUBAGENTS: subagents, M4CODE_EXE: '/apps/m4code', ...env })
   mock.clock(on)
   on('fs.read', () => ({ value: '' }))
   on('session.id', () => ({ value: 's1' }))
@@ -71,13 +71,17 @@ test('activity streams in the subagent and leaves the main conversation alone', 
   const chunks = await step($, 't1', 0, 'a1')
 
   expect(log).toEqual([])
-  const text = chunks.filter(c => c.kind === 'text').map(c => c.text).join('')
+  const text = progress(chunks)
   expect(text).toContain('▸ Session ready.')
   expect(text).toContain('Thinking\nChecking the parser.')
   expect(text).toContain('▸ Run tests · failed')
   expect(text).toContain('Tool output\ntest failed')
-  expect(JSON.parse(chunks.find(c => c.kind === 'input').json).message).toBe('Parser test failed.\n\n---\nSteps Codex ran (1), outside Claude Code, which counts them as 0 tool uses:\n- Run tests')
+  expect(report(chunks)).toBe('Parser test failed.\n\n---\nSteps Codex ran (1), outside Claude Code, which counts them as 0 tool uses:\n- Run tests')
 })
+
+// What the agent did, streamed as the subagent's own text (block 0), and the report its turn ends with (block 1).
+const progress = (chunks: any[]) => chunks.filter(c => c.kind === 'text' && c.index === 0).map(c => c.text).join('')
+const report = (chunks: any[]) => chunks.filter(c => c.kind === 'text' && c.index === 1).map(c => c.text).join('')
 
 async function step($: any, turnId: string, index: number, agentId?: string) {
   const chunks: any[] = []
@@ -177,7 +181,7 @@ test('a delivery racing helper exit is queued by Claude and its inbox is cleaned
   expect(cleanup).toEqual([['/apps/m4code', '--acp', '--cleanup', INBOX_ID]])
 })
 
-test('a Codex subagent runs the task in Codex and hands back its last message', async ($, on) => {
+test('a Codex subagent runs the task in Codex and ends its turn with its last message', async ($, on) => {
   const requests: any[] = []
   const registered = engine(on, [
     JSON.stringify({ kind: 'text', text: 'Looking.' }),
@@ -193,25 +197,30 @@ test('a Codex subagent runs the task in Codex and hands back its last message', 
 
   expect(requests).toEqual([{ argv: ['/apps/m4code', '--acp'], input: { agent: 'codex', model: 'gpt-5.5', effort: null, edits: false, cwd: '/work/sub', prompt: 'Find the bug', live_messages: true } }])
   // What Codex writes and does is the agent's own text, which its transcript keeps; Claude gets only the report.
-  const text = chunks.filter(c => c.kind === 'text').map(c => c.text).join('')
-  expect(text).toBe('Codex on gpt-5.5, read-only\n\nLooking.\n▸ Read src/a.rs\n')
-  const tool = chunks.find(c => c.kind === 'tool')
-  expect(tool.name).toBe('SubagentHandback')
-  // The report names the steps, since Claude Code counts none of Codex's tool calls as the subagent's.
-  const report = 'The bug is on line 12.\n\n---\nSteps Codex ran (1), outside Claude Code, which counts them as 0 tool uses:\n- Read src/a.rs'
-  const input = chunks.filter(c => c.kind === 'input').map(c => c.json).join('')
-  expect(JSON.parse(input)).toEqual({ message: report })
+  expect(progress(chunks)).toBe('Codex on gpt-5.5, read-only\n\nLooking.\n▸ Read src/a.rs\n')
+  // The agent type has no tools, so the report is the turn's final text, and it names the steps, since Claude Code
+  // counts none of Codex's tool calls as the subagent's.
+  const expected = 'The bug is on line 12.\n\n---\nSteps Codex ran (1), outside Claude Code, which counts them as 0 tool uses:\n- Read src/a.rs'
+  expect(chunks.some(c => c.kind === 'tool')).toBe(false)
+  expect(report(chunks)).toBe(expected)
+  expect(chunks.at(-1)).toEqual({ kind: 'stop', stopReason: 'end_turn', usage: null })
 
-  // A second step of the same turn (a refused hand-back) hands back the same report without running Codex again.
+  // Another step of the same turn gives the same report without running Codex again.
   const again = await step($, 't1', 1, 'a1')
   expect(requests.length).toBe(1)
-  expect(JSON.parse(again.filter(c => c.kind === 'input').map(c => c.json).join(''))).toEqual({ message: report })
+  expect(report(again)).toBe(expected)
+})
 
-  // A hand-back refused again ends the turn with the report as text instead of asking forever.
-  const last = await step($, 't1', 2, 'a1')
-  expect(last.some(c => c.kind === 'tool')).toBe(false)
-  expect(last.filter(c => c.kind === 'text').map(c => c.text).join('')).toBe(report)
-  expect(requests.length).toBe(1)
+test('what a custom subagent did so far is written where the Claude bridge reads it', async ($, on) => {
+  const writes: { path: string, text: string }[] = []
+  engine(on, [JSON.stringify({ kind: 'step', text: 'Read src/a.rs' }), JSON.stringify({ kind: 'report', text: 'Done.' })], [], SUBAGENTS, { M4CODE_SUBAGENT_LOG_DIR: '/tmp/logs' })
+  on('fs.write', (_$: any, e: any) => { writes.push({ path: e.path, text: e.text ?? e.content ?? e.data }); return { value: undefined } })
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+  await $.agent.spawn({ subagentType: 'm4code:codex-gpt-5-5', prompt: 'Find the bug' })
+  const chunks = await step($, 't1', 0, 'a1')
+  const logs = writes.filter(w => w.path === '/tmp/logs/a1.log')
+  expect(logs.length).toBeGreaterThan(0)
+  expect(logs.at(-1)!.text).toBe(progress(chunks))
 })
 
 test('the effort Claude asks for in its Agent call reaches Codex', async ($, on) => {
@@ -270,7 +279,7 @@ test('a report with many steps lists the first ones, each cut short', async ($, 
   await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
   await $.agent.spawn({ subagentType: 'm4code:codex-gpt-5-5', prompt: 'Find the bug' })
   const chunks = await step($, 't1', 0, 'a1')
-  const lines = JSON.parse(chunks.filter(c => c.kind === 'input').map(c => c.json).join('')).message.split('\n')
+  const lines = report(chunks).split('\n')
   expect(lines.slice(0, 6)).toEqual(['Done.', '', '---', 'Steps Codex ran (32), outside Claude Code, which counts them as 0 tool uses:', '- ' + 'x'.repeat(119) + '…', '- bash cat <<EOF a EOF'])
   expect(lines.slice(-2)).toEqual(['- Read src/f30.rs', '- and 2 more'])
 })
@@ -323,9 +332,8 @@ test('an OpenCode subagent runs the task in OpenCode and names it', async ($, on
   const chunks = await step($, 't1', 0, 'a1')
 
   expect(requests.map(r => r.input)).toEqual([{ agent: 'opencode', model: 'openai/gpt-6.1-sol', effort: null, edits: true, cwd: '/work/sub', prompt: 'Find the bug', live_messages: true }])
-  expect(chunks.filter(c => c.kind === 'text').map(c => c.text).join('')).toBe('OpenCode on openai/gpt-6.1-sol, edits allowed\n\n')
-  const input = JSON.parse(chunks.filter(c => c.kind === 'input').map(c => c.json).join(''))
-  expect(input.message).toBe('OpenCode failed: opencode was not found on PATH. OpenCode subagents need OpenCode installed.\n\n---\nOpenCode ran no steps.')
+  expect(progress(chunks)).toBe('OpenCode on openai/gpt-6.1-sol, edits allowed\n\n')
+  expect(report(chunks)).toBe('OpenCode failed: opencode was not found on PATH. OpenCode subagents need OpenCode installed.\n\n---\nOpenCode ran no steps.')
 })
 
 test('Antigravity uses the display name supplied by m4code', async ($, on) => {
@@ -338,8 +346,8 @@ test('Antigravity uses the display name supplied by m4code', async ($, on) => {
   await $.agent.spawn({ subagentType: 'm4code:antigravity-gemini-4-neon', prompt: 'Find the bug' })
   const chunks = await step($, 't1', 0, 'a1')
   expect(requests[0].input.agent).toBe('antigravity')
-  expect(chunks.filter(c => c.kind === 'text').map(c => c.text).join('')).toBe('Antigravity on gemini-4-neon, read-only\n\n')
-  expect(JSON.parse(chunks.find(c => c.kind === 'input').json).message).toContain('Antigravity ran no steps.')
+  expect(progress(chunks)).toBe('Antigravity on gemini-4-neon, read-only\n\n')
+  expect(report(chunks)).toContain('Antigravity ran no steps.')
 })
 
 test('a provider without a display name falls back to its key', async ($, on) => {
@@ -349,17 +357,16 @@ test('a provider without a display name falls back to its key', async ($, on) =>
   await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
   await $.agent.spawn({ subagentType: 'm4code:fourth-model', prompt: 'Find the bug' })
   const chunks = await step($, 't1', 0, 'a1')
-  expect(chunks.filter(c => c.kind === 'text').map(c => c.text).join('')).toBe('fourth on model, read-only\n\n')
-  expect(JSON.parse(chunks.find(c => c.kind === 'input').json).message).toContain('fourth ran no steps.')
+  expect(progress(chunks)).toBe('fourth on model, read-only\n\n')
+  expect(report(chunks)).toContain('fourth ran no steps.')
 })
 
-test('a failure is handed back as the report', async ($, on) => {
+test('a failure is the report', async ($, on) => {
   engine(on, [JSON.stringify({ kind: 'failed', reason: "Codex isn't signed in. Run `codex login`, then try again." })], [])
   await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
   await $.agent.spawn({ subagentType: 'm4code:codex-gpt-5-5', prompt: 'Find the bug' })
   const chunks = await step($, 't1', 0, 'a1')
-  const input = JSON.parse(chunks.filter(c => c.kind === 'input').map(c => c.json).join(''))
-  expect(input.message).toBe("Codex failed: Codex isn't signed in. Run `codex login`, then try again.\n\n---\nCodex ran no steps.")
+  expect(report(chunks)).toBe("Codex failed: Codex isn't signed in. Run `codex login`, then try again.\n\n---\nCodex ran no steps.")
 })
 
 test('a helper that ends without an answer is a failure too', async ($, on) => {
@@ -367,8 +374,7 @@ test('a helper that ends without an answer is a failure too', async ($, on) => {
   await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
   await $.agent.spawn({ subagentType: 'm4code:codex-gpt-5-5', prompt: 'Find the bug' })
   const chunks = await step($, 't1', 0, 'a1')
-  const input = JSON.parse(chunks.filter(c => c.kind === 'input').map(c => c.json).join(''))
-  expect(input.message).toBe('Codex failed: the helper stopped without an answer.\n\n---\nCodex ran no steps.')
+  expect(report(chunks)).toBe('Codex failed: the helper stopped without an answer.\n\n---\nCodex ran no steps.')
 })
 
 test('other subagents still run on Claude', async ($, on) => {

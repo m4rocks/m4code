@@ -27,9 +27,9 @@ screenshot $M4CODE_SCREENSHOT_SCENARIO="home":
 lint:
     cargo clippy --locked --all-targets -- -D warnings
 
-# Test the Claude bridge's handling of background shells.
+# Test the Claude bridge's handling of background shells and subagents.
 test-bridge:
-    node bridge/background-shells.test.mjs
+    node --test bridge/background-shells.test.mjs bridge/subagents.test.mjs
 
 # ---- Mod (Claude Code plugin in mod/) -------------------------------------------------------------
 

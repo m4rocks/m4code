@@ -1666,6 +1666,7 @@ mod tests {
             locations: vec![],
             details: Default::default(),
             subagent: None,
+            background: false,
         };
         assert_eq!(title_in_cwd(&call, cwd), "Read src/main.rs");
     }

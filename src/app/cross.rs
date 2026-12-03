@@ -86,8 +86,23 @@ impl Workspace {
         for mut req in requests.into_iter().filter(|r| r.deadline > crate::store::now()) {
             let prepared = self.prepare(&mut req, cx);
             if prepared.is_ok() && req.tool == "ask_user" {
-                if let Err(why) = self.ask_user_in_thread(&req, cx) {
+                if let Err(why) = self.ask_user_in_thread(&req, false, cx) {
                     answer(&req, false, why);
+                }
+                continue;
+            }
+            if prepared.is_ok() && req.tool == "ask_user_async" {
+                match self.ask_user_in_thread(&req, true, cx) {
+                    Ok(()) => answer(&req, true, "The question is shown in m4code. The user's answer will arrive as their next message, quoting it; go on without it or end your turn."),
+                    Err(why) => answer(&req, false, why),
+                }
+                continue;
+            }
+            // The helper stopped waiting for an answer; nobody reads a reply to this.
+            if req.tool == bridge::DETACH_ASK {
+                if let (Ok(thread), Some(id)) = (self.requester_thread(&req), req.args["id"].as_str()) {
+                    let id = id.to_string();
+                    thread.update(cx, |v, cx| v.detach_bridge_question(&id, cx));
                 }
                 continue;
             }
@@ -141,8 +156,9 @@ impl Workspace {
     }
 
     /// Show an `ask_user` MCP tool call in the requester's chat view (and sidebar hover popover); `ThreadView::answer`
-    /// sends the bridge reply once the user clicks an option or declines.
-    fn ask_user_in_thread(&self, req: &Request, cx: &mut Context<Self>) -> Result<(), String> {
+    /// sends the bridge reply once the user clicks an option or declines. An `ask_user_async` one (`queued`) gets no
+    /// reply: the answer goes to the session as the user's message.
+    fn ask_user_in_thread(&self, req: &Request, queued: bool, cx: &mut Context<Self>) -> Result<(), String> {
         let thread = self.requester_thread(req)?;
         let title = req.args["question"].as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or("Give a non-empty `question`.")?.to_string();
         let raw_options = req.args["options"].as_array().ok_or("Give at least one option in `options`.")?;
@@ -167,7 +183,7 @@ impl Workspace {
             return Err("Give at least one option with a non-empty `label`.".into());
         }
         let multi_select = req.args["multi_select"].as_bool().unwrap_or(false);
-        let req_id = req.id.clone();
+        let req_id = (!queued).then(|| req.id.clone());
         thread.update(cx, |v, cx| v.ask_bridge_question(req_id, title, options, multi_select, cx));
         Ok(())
     }

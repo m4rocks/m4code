@@ -86,7 +86,7 @@ fn feature_of(tool: &str) -> Option<&'static str> {
         "attach_github" | "detach_github" => Some("github"),
         "link_session" | "unlink_session" => Some("sessions"),
         "set_model" | "list_models" => Some("model"),
-        "ask_user" => Some("ask_user"),
+        "ask_user" | "ask_user_async" => Some("ask_user"),
         _ if BRIDGE_TOOLS.contains(&tool) || SUBAGENT_TOOLS.contains(&tool) => Some("sessions"),
         _ => None,
     }
@@ -109,7 +109,7 @@ pub(crate) const SUBAGENT_TOOLS: [&str; 5] = ["spawn_subagent", "list_subagents"
 const BRIDGE_TOOLS: [&str; 6] = ["list_code_sessions", "read_code_session", "search_sessions", "search_projects", "start_code_session", "switch_worktree"];
 
 /// Interactive UI tools served by m4code across every harness (including ones whose native question tool isn't bridged over ACP).
-const INTERACTIVE_TOOLS: [&str; 1] = ["ask_user"];
+const INTERACTIVE_TOOLS: [&str; 2] = ["ask_user", "ask_user_async"];
 
 /// `mcp__<server>__<tool>` names allowed per process so Claude Code adds no prompt of its own: m4code's own tools only
 /// change what m4code shows, and the cross-session tools are limited to what the user asks of the model.
@@ -221,7 +221,9 @@ fn instructions(off: &[&str]) -> String {
         }
     }
     if on("ask_user") {
-        text += " To ask the user a multiple-choice question in m4code's UI, call ask_user with the question and options instead of any built-in question tool.";
+        text += " To ask the user a question in m4code's UI, use m4code's ask tools instead of any built-in question tool: \
+ask_user waits for the answer; ask_user_async shows the question and returns at once, and the answer arrives later as the user's next message, \
+so use it when you can go on without the answer or the user may take a while. The user can always type an answer of their own instead of an option.";
     }
     text
 }
@@ -282,7 +284,7 @@ fn serve_with_cancel(
     concurrent: bool,
     ask: impl Fn(&str, &Value, &std::sync::atomic::AtomicBool) -> Result<String, String> + Sync,
 ) {
-    use std::sync::{Mutex, atomic::{AtomicBool, AtomicUsize, Ordering}};
+    use std::sync::{Arc, Mutex, atomic::{AtomicBool, AtomicUsize, Ordering}};
     const MAX_IN_FLIGHT: usize = 8;
     struct InFlight<'a>(&'a AtomicUsize);
     impl Drop for InFlight<'_> {
@@ -307,6 +309,9 @@ fn serve_with_cancel(
     }
     let out = Mutex::new(out);
     let cancelled = AtomicBool::new(false);
+    // Each call in flight, by its JSON-RPC id, so the client cancelling one (`notifications/cancelled`, as an agent
+    // does when its tool timeout runs out) stops only that one.
+    let calls: Mutex<std::collections::HashMap<String, Arc<AtomicBool>>> = Mutex::default();
     let in_flight = AtomicUsize::new(0);
     let send = |body: Value| -> bool {
         let mut guard = out.lock().unwrap_or_else(|e| e.into_inner());
@@ -314,11 +319,18 @@ fn serve_with_cancel(
     };
     let ask = &ask;
     let cancelled_ref = &cancelled;
+    let calls_ref = &calls;
     let in_flight_ref = &in_flight;
     let send_ref = &send;
     std::thread::scope(|scope| {
         for line in input.lines().map_while(Result::ok) {
             let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+            if msg["method"] == "notifications/cancelled"
+                && let Some(call) = calls_ref.lock().unwrap_or_else(|e| e.into_inner()).get(&msg["params"]["requestId"].to_string())
+            {
+                call.store(true, Ordering::Relaxed);
+                continue;
+            }
             // Notifications (no id) and responses (no method) need no answer.
             let (Some(id), Some(method)) = (msg.get("id").cloned(), msg.get("method").and_then(Value::as_str)) else { continue };
             if method == "tools/call"
@@ -339,15 +351,22 @@ fn serve_with_cancel(
                         continue;
                     }
                     let req_id = id.clone();
+                    let call = Arc::new(AtomicBool::new(false));
+                    calls_ref.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string(), call.clone());
                     let spawned = std::thread::Builder::new().spawn_scoped(scope, move || {
                         let _guard = InFlight(in_flight_ref);
-                        let result = match ask(&tool, &args, cancelled_ref) {
+                        let result = match ask(&tool, &args, &call) {
                             Ok(text) => reply(&text, false),
                             Err(text) => reply(&text, true),
                         };
-                        let _ = send_ref(json!({ "jsonrpc": "2.0", "id": req_id, "result": result }));
+                        calls_ref.lock().unwrap_or_else(|e| e.into_inner()).remove(&req_id.to_string());
+                        // The client gave up on a cancelled call: it reads no answer.
+                        if !call.load(Ordering::Relaxed) || cancelled_ref.load(Ordering::Relaxed) {
+                            let _ = send_ref(json!({ "jsonrpc": "2.0", "id": req_id, "result": result }));
+                        }
                     });
                     if spawned.is_err() {
+                        calls_ref.lock().unwrap_or_else(|e| e.into_inner()).remove(&id.to_string());
                         in_flight_ref.fetch_sub(1, Ordering::Relaxed);
                         let err = reply("Could not start worker for m4code tool request.", true);
                         if !send_ref(json!({ "jsonrpc": "2.0", "id": id, "result": err })) {
@@ -406,6 +425,9 @@ fn serve_with_cancel(
             }
         }
         cancelled_ref.store(true, Ordering::Relaxed);
+        for call in calls_ref.lock().unwrap_or_else(|e| e.into_inner()).values() {
+            call.store(true, Ordering::Relaxed);
+        }
     });
 }
 
@@ -547,9 +569,9 @@ fn bridge_tools() -> Vec<Value> {
 }
 
 fn interactive_tools() -> Vec<Value> {
-    vec![json!({
-        "name": "ask_user",
-        "description": "Ask the user a multiple-choice question in m4code's UI and wait for their answer. Use this instead of any built-in question tool.",
+    let tool = |name: &str, description: &str| json!({
+        "name": name,
+        "description": description,
         "_meta": { "anthropic/alwaysLoad": true },
         "inputSchema": {
             "type": "object",
@@ -575,7 +597,11 @@ fn interactive_tools() -> Vec<Value> {
             },
             "required": ["question", "options"]
         }
-    })]
+    });
+    vec![
+        tool("ask_user", "Ask the user a multiple-choice question in m4code's UI and wait for their answer. Use this instead of any built-in question tool. If the user takes too long, it returns without an answer and the answer arrives later as their message."),
+        tool("ask_user_async", "Ask the user a multiple-choice question in m4code's UI without waiting: it returns at once, and the user's answer arrives later as their next message, quoting the question. Use it when you can go on with other work, or end your turn, until they answer."),
+    ]
 }
 
 fn reply(text: &str, is_error: bool) -> Value {
@@ -754,10 +780,10 @@ mod tests {
         let names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
         assert_eq!(
             names,
-            ["attach_github", "detach_github", "link_session", "unlink_session", "list_models", "set_model", "ask_user", "list_code_sessions", "read_code_session", "search_sessions", "search_projects", "start_code_session", "switch_worktree", "spawn_subagent", "list_subagents", "send_subagent_message", "wait_subagent", "stop_subagent"]
+            ["attach_github", "detach_github", "link_session", "unlink_session", "list_models", "set_model", "ask_user", "ask_user_async", "list_code_sessions", "read_code_session", "search_sessions", "search_projects", "start_code_session", "switch_worktree", "spawn_subagent", "list_subagents", "send_subagent_message", "wait_subagent", "stop_subagent"]
         );
         let upfront: Vec<_> = tools.iter().filter(|t| t["_meta"]["anthropic/alwaysLoad"] == true).map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(upfront, ["attach_github", "detach_github", "link_session", "unlink_session", "ask_user"], "the session-reaching tools stay deferred");
+        assert_eq!(upfront, ["attach_github", "detach_github", "link_session", "unlink_session", "ask_user", "ask_user_async"], "the session-reaching tools stay deferred");
         assert_eq!(r[1]["result"]["content"][0]["text"], "read_code_session \"x\"");
         assert_eq!(r[1]["result"]["isError"], false);
         assert_eq!(r[2]["result"]["content"][0]["text"], "The user declined.");
@@ -958,7 +984,7 @@ mod tests {
     #[test]
     fn with_nothing_off_the_server_offers_every_tool_and_all_the_text() {
         let (names, text) = offer(&[]);
-        assert_eq!(names.len(), 18);
+        assert_eq!(names.len(), 19);
         for part in [INTRO, GITHUB_INSTRUCTIONS, LINK_INSTRUCTIONS, VISUAL_INSTRUCTIONS, BRIDGE_INSTRUCTIONS] {
             assert!(text.contains(part));
         }
@@ -968,30 +994,30 @@ mod tests {
     #[test]
     fn each_feature_takes_its_tools_and_its_text_away() {
         let (names, text) = offer(&["visual"]);
-        assert_eq!(names.len(), 18);
+        assert_eq!(names.len(), 19);
         assert!(!text.contains("Visual:") && !text.contains("```ui"));
 
         let (names, text) = offer(&["github"]);
-        assert!(!names.iter().any(|n| n.ends_with("_github")) && names.len() == 16);
+        assert!(!names.iter().any(|n| n.ends_with("_github")) && names.len() == 17);
         assert!(!text.contains("attach_github"));
 
         let (names, text) = offer(&["sessions"]);
         for gone in ["link_session", "unlink_session", "list_code_sessions", "read_code_session", "search_sessions", "search_projects", "start_code_session", "switch_worktree", "spawn_subagent", "list_subagents", "send_subagent_message", "wait_subagent", "stop_subagent"] {
             assert!(!names.contains(&gone.to_string()), "{gone}");
         }
-        assert_eq!(names.len(), 5);
+        assert_eq!(names.len(), 6);
         assert!(!text.contains("link_session") && !text.contains("start_code_session"));
 
         let (names, text) = offer(&["model"]);
-        assert!(!names.contains(&"set_model".to_string()) && !names.contains(&"list_models".to_string()) && names.len() == 16);
+        assert!(!names.contains(&"set_model".to_string()) && !names.contains(&"list_models".to_string()) && names.len() == 17);
         assert!(!text.contains("set_model") && !text.contains("list_models") && !text.contains("Never switch models"));
     }
 
     #[test]
     fn with_every_feature_off_only_the_opening_and_ask_user_are_left() {
         let (names, text) = offer(&["visual", "github", "sessions", "model"]);
-        assert_eq!(names, ["ask_user"]);
-        assert!(text.starts_with(INTRO) && text.contains("ask_user"));
+        assert_eq!(names, ["ask_user", "ask_user_async"]);
+        assert!(text.starts_with(INTRO) && text.contains("ask_user") && text.contains("ask_user_async"));
     }
 
     #[test]
@@ -1007,8 +1033,8 @@ mod tests {
 
     #[test]
     fn allowed_tools_leaves_out_the_tools_of_features_that_are_off() {
-        assert_eq!(allowed_tools(&["github", "sessions"]), ["mcp__m4code__list_models", "mcp__m4code__set_model", "mcp__m4code__ask_user"]);
-        assert_eq!(allowed_tools(&["github", "sessions", "model"]), ["mcp__m4code__ask_user"]);
+        assert_eq!(allowed_tools(&["github", "sessions"]), ["mcp__m4code__list_models", "mcp__m4code__set_model", "mcp__m4code__ask_user", "mcp__m4code__ask_user_async"]);
+        assert_eq!(allowed_tools(&["github", "sessions", "model"]), ["mcp__m4code__ask_user", "mcp__m4code__ask_user_async"]);
     }
 
     #[test]
