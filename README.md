@@ -105,3 +105,24 @@ just screenshot home   # render the workspace to target/screenshots/home.png
 See [AGENTS.md](AGENTS.md) for the code layout, commands, and visual testing fixtures. Debug builds store data in a separate folder so they can run alongside an installed release.
 
 To release, bump `version` in `Cargo.toml` and push a `vX.Y.Z` tag.
+
+### Mobile companion
+
+The mobile companion is an installable Preact SPA for open chat sessions. Read and send messages, answer approvals and questions, change models, effort and permissions, create or switch worktrees, and inspect session actions and status. Agents and Git operations run on your computer. Keep m4code running and the computer awake; minimizing the desktop window is supported. Quitting m4code stops remote access. The mobile app has no editor, terminal, or GitHub panel.
+
+With Inline UI enabled for a session, agent replies can show interactive cards, diagrams and charts on your phone. Card buttons that send text use the current session and leave your draft alone. Buttons that open workspace files require the desktop editor.
+
+1. Install Tailscale on your computer and phone and sign both in to the same tailnet. Turn on HTTPS certificates for the tailnet in the Tailscale admin console (**DNS → HTTPS Certificates**). Limit access to the computer with your tailnet's access policy.
+2. In m4code, open **Settings → Remote access** and choose **Enable remote access**. m4code finds this computer's tailnet name and runs `tailscale serve --bg --https=8734 http://127.0.0.1:8734`. The address is `https://<computer>.<tailnet>.ts.net:8734`. A Serve setup you already have on port 443 is left alone. The local server listens only on `127.0.0.1:8734`. Disabling remote access turns the Serve entry off again.
+3. On Linux, Tailscale only lets root change Serve by default. If Settings asks for permission, run `sudo tailscale set --operator=$USER` once, then enable again.
+4. Open that address on your phone. On iPhone, use **Share → Add to Home Screen**. On Android, choose **Install app** in your browser. Open the installed app before pairing.
+5. Generate a pairing code in desktop settings and enter its six digits inside the installed app. A code expires after five minutes, works once, and stops working after five wrong tries. Desktop settings lists paired devices and lets you revoke them.
+6. Use the bell button in the mobile app to enable notifications. On iPhone, notifications require a Home Screen installation on iOS 16.4 or newer and permission granted from the app.
+
+Session commands require a live Tailscale connection. When the computer cannot be reached, the app shows an offline screen that retries on its own and has a **Try again** button. Notifications use encrypted Web Push through your browser's push provider and need outbound Internet access from the computer. The lock-screen message is generic; it contains no conversation text or tool arguments. A notification can arrive when Tailscale is disconnected, but you must reconnect to open the session or answer. OS delivery is best effort, and a sleeping/offline computer cannot send alerts.
+
+Drafts are saved separately on each device. The service worker caches the app shell, not session history or API responses. The mobile device menu can clear local drafts or unpair. Revocation prevents future access but cannot erase an offline device's stored drafts or recall an already queued push. A new tailnet name or address requires pairing and notification enrollment at the new address.
+
+Mobile controls follow the connected agent's capabilities. Permission and worktree changes wait for idle work; worktree switches preserve the conversation and warn before leaving uncommitted changes behind. Long operations show progress and errors on the phone. Commands are never queued for offline replay. If a response is lost, use **Check previous request** to reuse its request ID. After a host restart, inspect current session state before repeating an uncertain action.
+
+For development, `just build` and `just run` build the mobile assets before compiling Rust. Node 24+ is required only to build the SPA, not to run an installed m4code. For direct Cargo builds, first run `just mobile-build`. `just mobile-test` runs the frontend tests after the build; install Chromium once with `cd mobile && npx playwright install chromium`. `npm --prefix mobile run dev` provides frontend hot reload. Start m4code with `M4CODE_REMOTE_ORIGIN=http://localhost:5173` for that loopback-only workflow; it skips Tailscale. The API uses full current snapshots over SSE, so reconnects recover without depending on an old event buffer.

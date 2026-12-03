@@ -11,6 +11,7 @@ const FALLBACK_SUMMARY_MAX_BYTES: usize = 6000;
 const SUMMARY_TRANSCRIPT_ENTRIES: usize = 40;
 
 struct FreshSessionSnapshot {
+    foreground: bool,
     harness: Harness,
     model: Option<String>,
     effort: Option<String>,
@@ -24,6 +25,10 @@ impl Workspace {
     /// Start a new linked session in the same project/cwd seeded with a handoff summary of `id`.
     /// Guards active turns and in-flight operations with a toast.
     pub(super) fn continue_in_fresh_session(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.continue_fresh_with_focus(id, true, window, cx);
+    }
+
+    pub(super) fn continue_fresh_with_focus(&mut self, id: &str, foreground: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(thread) = self.live_view(id).and_then(SessionView::thread).cloned() else {
             self.toast("Open an active agent session first.", cx);
             return;
@@ -73,6 +78,7 @@ impl Workspace {
                 .filter(|e| !e.is_empty());
             let permission = t.permission_for_relaunch().or(meta.permission);
             let snapshot = FreshSessionSnapshot {
+                foreground,
                 harness: t.harness,
                 model,
                 effort,
@@ -194,7 +200,7 @@ impl Workspace {
             hidden: false,
             agent: Some(meta),
         };
-        self.start_thread(new_record, start, true, window, cx);
+        self.start_thread_with_focus(new_record, start, true, snapshot.foreground, window, cx);
         self.link(source_id, &new_record_id);
         self.store.mark_dirty();
         self.store.save_if_dirty();

@@ -86,6 +86,10 @@ impl Workspace {
             self.release_worktree_switch(&id, cx);
             let files = if checked.uncommitted == 1 { "1 uncommitted file stays".to_string() } else { format!("{} uncommitted files stay", checked.uncommitted) };
             let name = from.file_name().map_or_else(|| from.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned());
+            if self.remote_switch_question(&id, format!("{files} in the source checkout. Switching restarts the agent in the target worktree and preserves this conversation. Continue?")) {
+                cx.notify();
+                return;
+            }
             self.modal = Some(Modal::Confirm {
                 title: "Switch worktree?".into(),
                 body: format!("{files} in {name}. Your shell restarts."),

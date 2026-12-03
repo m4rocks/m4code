@@ -59,6 +59,7 @@ pub mod palette;
 pub mod picker;
 mod pickup;
 mod repo;
+mod remote;
 pub mod keymap;
 mod line_comment;
 pub use line_comment::LineComment;
@@ -537,6 +538,9 @@ pub struct QuestionPopover {
 }
 
 pub struct Workspace {
+    pub remote: crate::remote::Remote,
+    pub(crate) remote_operations: HashMap<String, remote::Operation>,
+    remote_questions: HashMap<Id, uuid::Uuid>,
     pub store: Store,
     /// Each agent's executable, as its adapter found it (`discover_executables`).
     pub executables: harness::HarnessMap<Option<PathBuf>>,
@@ -715,7 +719,9 @@ impl Workspace {
         .detach();
         let home_effort = store.data.settings.new_session.effort;
         let home_permission = store.data.settings.new_session.permission_mode;
+        let remote = crate::remote::Remote::default();
         let mut ws = Self {
+            remote, remote_operations: HashMap::new(), remote_questions: HashMap::new(),
             executables: Default::default(),
             acp_server: None,
             shell: platform::default_shell(store.data.settings.shell.as_deref()),
@@ -854,6 +860,7 @@ impl Workspace {
         ws.start_fetch_loop(cx);
         ws.start_git_watch(cx);
         ws.start_activity_poll(window, cx);
+        ws.start_remote(window, cx);
         ws.sync_skills(None, cx);
         if !cfg!(test) {
             ws.load_enabled_models(cx);

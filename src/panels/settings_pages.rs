@@ -472,6 +472,279 @@ pub fn executable_field(input: &gpui::Entity<InputState>, ws: &Workspace) -> Div
         .children(error.map(|message| div().text_size(crate::panels::scale::px(11.0)).text_color(theme().destructive).child(message)))
 }
 
+/// A Settings row with title/subtitle on the left and a trailing control on the right, matching `switch_row`.
+fn remote_row(title: impl Into<SharedString>, subtitle: impl IntoElement, trailing: impl IntoElement) -> Div {
+    let scaled = crate::panels::scale::px;
+    div()
+        .text_size(scaled(13.0))
+        .line_height(gpui::relative(1.0))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .px(px(14.0))
+        .py(px(8.0))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .gap(px(3.0))
+                .child(div().text_size(scaled(13.0)).text_color(theme().foreground).child(title.into()))
+                .child(subtitle),
+        )
+        .child(trailing)
+}
+
+impl Workspace {
+    pub(crate) fn remote_settings(&self, cx: &mut Context<Self>) -> Div {
+        let scaled = crate::panels::scale::px;
+        let running = self.remote.running();
+        let setting_up = self.remote.setting_up;
+
+        let toggle_row = if setting_up {
+            remote_row(
+                "Enable remote access",
+                faint("Finding this computer's tailnet address and configuring Tailscale Serve…"),
+                btn::loading("remote-toggle", "Setting up…").flex_none(),
+            )
+            .into_any_element()
+        } else {
+            switch_row(
+                "remote-toggle",
+                "Enable remote access",
+                Some("Expose open sessions to your phone over Tailscale Serve. Keep m4code running and this computer awake.".into()),
+                running,
+                |ws, _, cx| {
+                    if ws.remote.setting_up {
+                        return;
+                    }
+                    if ws.remote.running() {
+                        ws.disable_remote(cx);
+                    } else {
+                        ws.enable_remote(cx);
+                    }
+                },
+                cx,
+            )
+            .into_any_element()
+        };
+
+        let mut connection_rows = vec![toggle_row];
+
+        if let Some(error) = &self.remote.error {
+            // A fix the user runs themselves, such as Tailscale's operator command, is quoted in backticks.
+            let command = error.split('`').nth(1).map(str::to_string);
+            let mut body = div().flex().flex_col().gap(px(6.0)).child(error.clone());
+            if let Some(cmd) = &command {
+                body = body.child(
+                    div()
+                        .px(px(8.0))
+                        .py(px(5.0))
+                        .rounded(px(5.0))
+                        .bg(theme().inset)
+                        .border_1()
+                        .border_color(theme().panel_border)
+                        .text_size(scaled(11.5))
+                        .text_color(theme().foreground)
+                        .child(cmd.clone()),
+                );
+            }
+            let notice = crate::panels::ui::notice::content(body, crate::panels::ui::alert::Tone::Warning)
+                .children(command.map(|cmd| {
+                    btn::leading("remote-copy-fix", IconName::Copy, "Copy command", false)
+                        .flex_none()
+                        .on_click(cx.listener(move |ws: &mut Workspace, _: &ClickEvent, _, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(cmd.clone()));
+                            ws.toast("Command copied to clipboard", cx);
+                        }))
+                }));
+            connection_rows.push(div().px(px(14.0)).py(px(8.0)).child(notice).into_any_element());
+        }
+
+        if running {
+            let url = self.remote.config.origin.clone();
+            let copy_url = url.clone();
+            connection_rows.push(
+                remote_row(
+                    "Tailscale address",
+                    div()
+                        .text_size(scaled(12.0))
+                        .text_color(theme().muted_foreground)
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .child(url),
+                    btn::leading("remote-copy-address", IconName::Copy, "Copy address", false)
+                        .flex_none()
+                        .on_click(cx.listener(move |ws: &mut Workspace, _: &ClickEvent, _, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_url.clone()));
+                            ws.toast("Address copied to clipboard", cx);
+                        })),
+                )
+                .into_any_element(),
+            );
+        }
+
+        let mut page = div()
+            .flex()
+            .flex_col()
+            .gap(px(20.0))
+            .w_full()
+            .child(settings_group("TAILSCALE", None, connection_rows));
+
+        if running {
+            let mut pair_rows: Vec<AnyElement> = vec![
+                remote_row(
+                    "Pairing code",
+                    faint("Single-use 6-digit code, valid for 5 minutes."),
+                    btn::text(
+                        "remote-pair",
+                        if self.remote.pairing_code.is_some() { "New code" } else { "Generate code" },
+                        true,
+                    )
+                    .flex_none()
+                    .on_click(cx.listener(|ws: &mut Workspace, _: &ClickEvent, _, cx| {
+                        let code = ws.remote.auth.lock().unwrap().pair_code();
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(code.clone()));
+                        ws.remote.pairing_code = Some(code);
+                        ws.toast("Pairing code copied to clipboard", cx);
+                        cx.notify();
+                    })),
+                )
+                .into_any_element(),
+            ];
+            if let Some(code) = &self.remote.pairing_code {
+                let formatted = if code.len() == 6 { format!("{} {}", &code[..3], &code[3..]) } else { code.clone() };
+                let copy_code = code.clone();
+                pair_rows.push(
+                    div()
+                        .px(px(14.0))
+                        .py(px(8.0))
+                        .child(
+                            div()
+                                .px(px(14.0))
+                                .py(px(12.0))
+                                .rounded(px(8.0))
+                                .bg(theme().inset)
+                                .border_1()
+                                .border_color(theme().panel_border)
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(12.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(4.0))
+                                        .child(
+                                            div()
+                                                .text_size(scaled(24.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(theme().foreground)
+                                                .child(formatted),
+                                        )
+                                        .child(faint("Copied to clipboard · Enter this in the installed phone app within 5 minutes.")),
+                                )
+                                .child(
+                                    btn::leading("remote-copy-code", IconName::Copy, "Copy", false)
+                                        .flex_none()
+                                        .on_click(cx.listener(move |ws: &mut Workspace, _: &ClickEvent, _, cx| {
+                                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_code.clone()));
+                                            ws.toast("Pairing code copied to clipboard", cx);
+                                        })),
+                                ),
+                        )
+                        .into_any_element(),
+                );
+            }
+            page = page.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(settings_group("PAIR A DEVICE", None, pair_rows))
+                    .child(
+                        div()
+                            .px(px(14.0))
+                            .child(faint("On iPhone, open the Tailscale address in Safari, tap Share → Add to Home Screen, then pair inside the installed app.")),
+                    ),
+            );
+        }
+
+        let devices = self.remote.auth.lock().unwrap().credentials.devices.clone();
+        let device_rows: Vec<AnyElement> = if devices.is_empty() {
+            let empty_text = if running {
+                "No paired devices yet. Generate a pairing code above to connect your phone."
+            } else {
+                "No paired devices yet. Enable remote access and generate a pairing code to connect your phone."
+            };
+            vec![
+                div()
+                    .px(px(14.0))
+                    .py(px(12.0))
+                    .text_size(scaled(12.0))
+                    .text_color(theme().subtle_foreground)
+                    .child(empty_text)
+                    .into_any_element(),
+            ]
+        } else {
+            devices
+                .into_iter()
+                .map(|device| {
+                    let id = device.id;
+                    let has_push = device.subscription.is_some();
+                    div()
+                        .px(px(14.0))
+                        .py(px(10.0))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_size(scaled(13.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme().foreground)
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .whitespace_nowrap()
+                                        .child(device.name),
+                                )
+                                .child(faint(if has_push { "Push notifications on" } else { "Push notifications off" })),
+                        )
+                        .child(
+                            btn::text(format!("remote-revoke-{id}"), "Revoke", false)
+                                .flex_none()
+                                .on_click(cx.listener(move |ws: &mut Workspace, _: &ClickEvent, _, cx| {
+                                    if let Err(why) = ws.remote.auth.lock().unwrap().revoke(&id) {
+                                        ws.remote.error = Some(why);
+                                    } else {
+                                        ws.toast("Device revoked", cx);
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                        .into_any_element()
+                })
+                .collect()
+        };
+
+        page.child(settings_group("PAIRED DEVICES", None, device_rows))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

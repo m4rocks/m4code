@@ -8,11 +8,11 @@ default:
 # ---- App (Rust + GPUI) ----------------------------------------------------------------------------
 
 # Build the app.
-build:
+build: mobile-build
     cargo build --locked
 
 # Run the app.
-run:
+run: mobile-build
     cargo run --locked
 
 # Rust unit tests for the app.
@@ -44,3 +44,13 @@ test: test-app test-bridge test-mod
 
 # What CI checks, plus the mod.
 ci: build test-app test-bridge test-mod
+
+# Build the embedded mobile companion (Node is needed only while building).
+mobile-build:
+    npm --prefix mobile ci
+    npm --prefix mobile run build
+
+# Test mobile API handling and the browser UI.
+mobile-test:
+    npm --prefix mobile test
+    npm --prefix mobile run test:browser

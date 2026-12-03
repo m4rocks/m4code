@@ -59,6 +59,7 @@ for line in sys.stdin:
 
 
 mod sessions;
+mod remote;
 mod editor;
 mod language_servers;
 mod scrolling;

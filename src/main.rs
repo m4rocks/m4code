@@ -11,6 +11,7 @@ mod github;
 mod panels;
 mod platform;
 mod priority;
+mod remote;
 #[cfg(all(test, feature = "screenshots"))]
 mod screenshots;
 mod skills;
