@@ -193,7 +193,11 @@ function Chat({ id }: { id: string }) {
   const operation = useQuery({ queryKey: ['operation', operationId], queryFn: () => api<Operation>(`/operations/${encodeURIComponent(operationId)}`), enabled: !!operationId, refetchInterval: q => ['running'].includes(q.state.data?.state || '') ? 1000 : false })
   const op = operation.data
   const busy = sending || op?.state === 'running' || op?.state === 'needs_confirmation'
-  useEffect(() => { writeStorage(`draft:${id}`, draft) }, [id, draft])
+  const setAndSaveDraft = (next: string | ((current: string) => string)) => setDraft(current => {
+    const value = typeof next === 'function' ? next(current) : next
+    writeStorage(`draft:${id}`, value)
+    return value
+  })
   useEffect(() => {
     const el = composerRef.current
     if (!el) return
@@ -293,8 +297,8 @@ function Chat({ id }: { id: string }) {
         </div>}
         {showQueue && !!c?.queued.length && <div class="queue-list">{c.queued.map((text, i) => <p key={i}>{text}</p>)}{c.queue_held && <button disabled={!connected || busy} onClick={() => void act({ kind: 'resume_queue' })}>Resume queue</button>}</div>}
         <div class="composer">
-          <form onSubmit={async e => { e.preventDefault(); const text = draft; if (await act({ kind: 'send', text, follow_up: steer ? 'steer' : 'queue' })) { setDraft(current => current === text ? '' : current); setTail(true) } }}>
-            <textarea ref={composerRef} value={draft} onInput={e => setDraft(e.currentTarget.value)} onFocus={() => { if (tail) setTimeout(() => bottom.current?.scrollIntoView({ block: 'end' }), 250) }} rows={1} maxLength={65536} enterkeyhint="enter" autoCorrect="on" autoCapitalize="sentences" aria-label="Message" placeholder="Ask anything…" />
+          <form onSubmit={async e => { e.preventDefault(); const text = draft; if (await act({ kind: 'send', text, follow_up: steer ? 'steer' : 'queue' })) { setAndSaveDraft(current => current === text ? '' : current); setTail(true) } }}>
+            <textarea ref={composerRef} value={draft} onInput={e => setAndSaveDraft(e.currentTarget.value)} onFocus={() => { if (tail) setTimeout(() => bottom.current?.scrollIntoView({ block: 'end' }), 250) }} rows={1} maxLength={65536} enterkeyhint="enter" autoCorrect="on" autoCapitalize="sentences" aria-label="Message" placeholder="Ask anything…" />
             <div class="composer-bar">
               <button type="button" class="chip" onClick={() => setControls(true)} aria-label="Model and effort"><Logo harness={c?.model?.split(':')[0]} /><span class="chip-text">{model?.name || 'Agent default'}</span>{effort && <span class="badge roomy-only">{effort}</span>}<ChevronDown size={11} class="wide-only" /></button>
               <button type="button" class="chip fixed" onClick={() => setControls(true)} aria-label="Permissions"><Lock size={11} /><span class="chip-text">{permissions[c?.permission || ''] || 'Default'}</span><ChevronDown size={11} class="wide-only" /></button>
