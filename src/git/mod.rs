@@ -127,7 +127,7 @@ pub fn detect(path: &Path) -> Option<GitInfo> {
     let remote = main_repo
         .find_remote("origin")
         .ok()
-        .and_then(|r| r.url().and_then(m4code_protocol::path::normalize_remote));
+        .and_then(|r| r.url().ok().and_then(m4code_protocol::path::normalize_remote));
     Some(GitInfo { root, branch, worktrees, is_worktree, main: main_dir, worktree_branches, unborn, remote })
 }
 
