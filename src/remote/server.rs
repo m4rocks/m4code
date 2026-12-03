@@ -161,7 +161,10 @@ async fn subscription(ExtractState(s): ExtractState<Arc<State>>, headers: Header
     let id = match device(&s, &headers) { Ok(d) => d, Err(e) => return *e };
     if let Some(info) = &value.subscription && let Err(why) = super::push::validate(info) { return error(StatusCode::BAD_REQUEST, why); }
     let mut auth = s.auth.lock().unwrap();
-    if let Some(d) = auth.credentials.devices.iter_mut().find(|d| d.id == id) { d.subscription = value.subscription; }
+    if let Some(d) = auth.credentials.devices.iter_mut().find(|d| d.id == id) {
+        d.subscription = value.subscription;
+        auth.revision = auth.revision.wrapping_add(1);
+    }
     reply(auth.save().map(|()| json!({"saved":true})))
 }
 #[derive(Deserialize)]
