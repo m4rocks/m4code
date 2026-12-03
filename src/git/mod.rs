@@ -32,6 +32,9 @@ pub struct GitInfo {
     /// The repository has no commit yet, so a worktree has nothing to start from.
     #[serde(default)]
     pub unborn: bool,
+    /// Normalized `origin` remote (`host/owner/repo`), used to merge identical repos across connected hosts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
 }
 
 impl GitInfo {
@@ -121,7 +124,11 @@ pub fn detect(path: &Path) -> Option<GitInfo> {
         .filter_map(|path| Some((path.clone(), head_name(&Repository::open(path).ok()?)?)))
         .collect();
     let unborn = repo.is_empty().unwrap_or(false);
-    Some(GitInfo { root, branch, worktrees, is_worktree, main: main_dir, worktree_branches, unborn })
+    let remote = main_repo
+        .find_remote("origin")
+        .ok()
+        .and_then(|r| r.url().and_then(m4code_protocol::path::normalize_remote));
+    Some(GitInfo { root, branch, worktrees, is_worktree, main: main_dir, worktree_branches, unborn, remote })
 }
 
 #[cfg(test)]

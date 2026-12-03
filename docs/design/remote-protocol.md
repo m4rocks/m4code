@@ -12,12 +12,12 @@ A client sends requests and gets responses. A host sends notifications. A host n
 
 ## Connecting
 
-The client opens `wss://<machine>.<tailnet>.ts.net/m4code` with its token. `tailscale serve` forwards it to the host on loopback and adds `Tailscale-User-Login`. The host closes the socket unless the login is its own user's, the `Origin` is absent or allowed, and the token is one it issued. [remote.md](remote.md) explains why all three are needed.
+The client opens `wss://<machine>.<tailnet>.ts.net:8734/m4code`. `tailscale serve` forwards it to the host on `127.0.0.1:8734` and adds `Tailscale-User-Login`. The host closes the socket unless the login is its own user's, the `Origin` is absent or allowed (the host's own origin, the public address, or a paired peer's origin), and the client is authenticated. Same-origin web clients authenticate via the `HttpOnly` device cookie on the WebSocket upgrade; cross-origin web clients and remote desktops send their issued token in `host/hello` (never in the URL query). The host closes the socket if `host/hello` does not arrive within 5 seconds or if any other method arrives first.
 
 The first request is `host/hello`.
 
 ```json
-{ "method": "host/hello", "params": { "protocol": 1, "client": "web", "capabilities": ["highlight"] } }
+{ "method": "host/hello", "params": { "protocol": 1, "client": "web", "capabilities": ["highlight"], "token": "..." } }
 ```
 
 The response names the host and what it supports:
@@ -26,13 +26,14 @@ The response names the host and what it supports:
 {
   "host": "4f0c...",
   "machine": "desktop",
-  "version": "0.12.0",
+  "version": "0.12.1",
   "protocol": 1,
+  "path_style": "posix",
   "capabilities": ["chat", "git", "files", "terminal", "lsp", "github", "highlight"]
 }
 ```
 
-`host` is a UUID the host creates once and stores in its data folder. Clients key everything by it, not by the address. `protocol` is the highest version both sides speak. A host whose `protocol` is below the client's minimum gets an "update this machine" screen. The client hides every feature whose capability the host lacks.
+`host` is a UUID the host creates once and stores in its data folder. Clients key everything by `SessionKey { host, id }`, not by address. `path_style` is `posix` or `windows`, so clients format host paths without assuming their own OS rules. `protocol` is the highest version both sides speak. A host whose `protocol` is below the client's minimum gets an "update this machine" screen. The client hides every feature whose capability the host lacks.
 
 A client capability tells the host what the client can't do itself. `highlight` from a client asks the host to attach highlighted spans to file text and diffs. The wasm client sends it because `gpui-component` has no tree-sitter on wasm.
 
@@ -91,9 +92,13 @@ Every connected client can send. The host queues prompts in the order they arriv
 
 ### Permissions and questions
 
-The host gives each ACP permission request and elicitation its own id and sends `session/request { seq, id, kind, params }` to every subscriber. `kind` is `permission` or `question`, and `params` is the ACP request's params unchanged.
+The host normalizes every ACP permission request, elicitation, bridge prompt, and async ask into a `Question { id, title, options, multi_select, takes_own_answer }` and sends `session/request { session, seq, question }` to every subscriber. The host steps through multi-field elicitations itself, so clients never parse harness-specific ACP params.
 
-The first `session/answer` for an id wins. The host passes it to the agent and sends `session/resolved { seq, id }` to every subscriber. A later answer for the same id gets an error. The client then shows the request as answered.
+The first `session/answer` for an id wins. The host passes it to the agent and sends `session/resolved { session, seq, id }` to every subscriber. A later answer for the same id gets an error. The client then shows the request as answered.
+
+### Bounded snapshots
+
+`session/subscribe` truncates tool output over 64 KB and marks those entries as truncated, so initial snapshots stay bounded. `session/entry { session, index }` fetches the full entry on demand.
 
 ### Attachments
 

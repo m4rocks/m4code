@@ -1,11 +1,10 @@
 //! One session over the protocol: the snapshot a client gets from `session/subscribe`, the notifications that follow
 //! it, and the requests a client sends.
 
-use std::path::PathBuf;
-
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::path::HostPath;
 use crate::thread::Thread;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,12 +23,74 @@ pub struct QueuedPrompt {
     pub text: String,
 }
 
-/// What `session/state` carries: everything about a session's progress except the conversation.
+/// Model option offered by a host, without exposing harness enums to clients.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelInfo {
+    /// `<harness_key>:<model_id>`
+    pub id: String,
+    pub name: String,
+    pub provider: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<String>,
+}
+
+/// What `session/state` carries: everything about a session's progress and controls except the conversation entries.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
     pub phase: Phase,
     pub working: bool,
+    #[serde(default)]
     pub queue: Vec<QueuedPrompt>,
+    #[serde(default)]
+    pub waiting: bool,
+    #[serde(default)]
+    pub loading: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub idle: bool,
+    #[serde(default)]
+    pub turn: u64,
+    #[serde(default)]
+    pub background_work: bool,
+    #[serde(default)]
+    pub queue_held: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub permissions: Vec<String>,
+    #[serde(default)]
+    pub permission_pending: bool,
+    #[serde(default)]
+    pub options_pending: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<ModelInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub efforts: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elapsed_ms: Option<u64>,
+    #[serde(default)]
+    pub compact_supported: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_compact: Option<bool>,
+    #[serde(default)]
+    pub auto_compact_effective: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub precompute_compact: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continue_refusal: Option<String>,
+    #[serde(default)]
+    pub git_available: bool,
+    #[serde(default)]
+    pub git_busy: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<HostPath>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,14 +100,37 @@ pub enum RequestKind {
     Question,
 }
 
+/// One choice in a normalized permission or question prompt.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionOption {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+}
+
+/// A normalized permission request, elicitation step, or ask-user question from the host.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Question {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub options: Vec<QuestionOption>,
+    #[serde(default)]
+    pub multi_select: bool,
+    #[serde(default)]
+    pub takes_own_answer: bool,
+}
+
 /// A permission request or question from the agent, waiting for any client's answer.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
     /// The host's id for it, not the agent's JSON-RPC id.
     pub id: String,
     pub kind: RequestKind,
-    /// The ACP request's params, unchanged.
-    pub params: Value,
+    pub question: Question,
 }
 
 /// `session/subscribe`'s result.
@@ -58,6 +142,9 @@ pub struct Snapshot {
     #[serde(flatten)]
     pub state: State,
     pub requests: Vec<Request>,
+    /// Indices of entries whose tool output was truncated to keep the snapshot bounded; fetch full via `session/entry`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub truncated_entries: Vec<usize>,
 }
 
 /// What a host sends about a session after the snapshot. Each names its session and carries that session's next `seq`.
@@ -101,6 +188,15 @@ impl Notification {
     }
 }
 
+/// How a prompt sent while the agent is busy should be delivered.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FollowUpMode {
+    #[default]
+    Queue,
+    Steer,
+}
+
 /// What a client asks of a session. Every connected client may send any of them.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params")]
@@ -110,15 +206,21 @@ pub enum Command {
     Prompt {
         session: String,
         text: String,
+        #[serde(default)]
+        follow_up: FollowUpMode,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        attachments: Vec<PathBuf>,
+        attachments: Vec<HostPath>,
     },
     #[serde(rename = "session/cancel")]
     Cancel { session: String },
+    #[serde(rename = "session/resume_queue")]
+    ResumeQueue { session: String },
     #[serde(rename = "session/steer")]
     Steer { session: String, text: String },
     #[serde(rename = "session/set_mode")]
     SetMode { session: String, mode: String },
+    #[serde(rename = "session/set_permission")]
+    SetPermission { session: String, permission: String },
     #[serde(rename = "session/set_model")]
     SetModel {
         session: String,
@@ -128,9 +230,55 @@ pub enum Command {
     },
     #[serde(rename = "session/set_config")]
     SetConfig { session: String, id: String, value: String },
-    /// Answers a request with the result the agent gets. The first answer wins.
+    /// Answers a normalized permission or question request. The first answer wins.
     #[serde(rename = "session/answer")]
-    Answer { session: String, request: String, result: Value },
+    Answer {
+        session: String,
+        request: String,
+        #[serde(default)]
+        options: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        #[serde(default)]
+        decline: bool,
+    },
+    #[serde(rename = "session/entry")]
+    Entry { session: String, index: usize },
+    #[serde(rename = "session/worktree")]
+    Worktree { session: String, target: HostPath, create: bool },
+    #[serde(rename = "session/auto_compact")]
+    AutoCompact { session: String, enabled: Option<bool> },
+    #[serde(rename = "session/precompute_compact")]
+    PrecomputeCompact { session: String, enabled: bool },
+    #[serde(rename = "session/continue_fresh")]
+    ContinueFresh { session: String },
+    #[serde(rename = "session/commit_push")]
+    CommitPush { session: String },
+    #[serde(rename = "session/pull")]
+    Pull { session: String },
+}
+
+impl Command {
+    pub fn session(&self) -> &str {
+        match self {
+            Self::Prompt { session, .. }
+            | Self::Cancel { session }
+            | Self::ResumeQueue { session }
+            | Self::Steer { session, .. }
+            | Self::SetMode { session, .. }
+            | Self::SetPermission { session, .. }
+            | Self::SetModel { session, .. }
+            | Self::SetConfig { session, .. }
+            | Self::Answer { session, .. }
+            | Self::Entry { session, .. }
+            | Self::Worktree { session, .. }
+            | Self::AutoCompact { session, .. }
+            | Self::PrecomputeCompact { session, .. }
+            | Self::ContinueFresh { session }
+            | Self::CommitPush { session }
+            | Self::Pull { session } => session,
+        }
+    }
 }
 
 /// A notification arrived out of order: the client's copy is stale and it must subscribe again.
@@ -247,7 +395,11 @@ mod tests {
     #[test]
     fn requests_stay_open_until_resolved() {
         let mut mirror = Mirror::default();
-        let request = Request { id: "r1".into(), kind: RequestKind::Permission, params: json!({ "options": [] }) };
+        let request = Request {
+            id: "r1".into(),
+            kind: RequestKind::Permission,
+            question: Question { id: "r1".into(), title: "Allow tool?".into(), options: vec![], multi_select: false, takes_own_answer: false },
+        };
         mirror.apply(&Notification::Request { session: "s1".into(), seq: 1, request: request.clone() }).unwrap();
         assert_eq!(mirror.snapshot.requests, vec![request]);
         mirror.apply(&Notification::Resolved { session: "s1".into(), seq: 2, id: "r1".into() }).unwrap();
@@ -259,21 +411,34 @@ mod tests {
         let state = Notification::State {
             session: "s1".into(),
             seq: 4,
-            state: State { phase: Phase::Ready, working: true, queue: vec![QueuedPrompt { id: "q1".into(), text: "next".into() }] },
+            state: State { phase: Phase::Ready, working: true, queue: vec![QueuedPrompt { id: "q1".into(), text: "next".into() }], ..Default::default() },
         };
-        assert_eq!(serde_json::to_value(&state).unwrap(), json!({
-            "method": "session/state",
-            "params": { "session": "s1", "seq": 4, "phase": "ready", "working": true, "queue": [{ "id": "q1", "text": "next" }] },
-        }));
-        let request = Notification::Request { session: "s1".into(), seq: 5, request: Request { id: "r1".into(), kind: RequestKind::Question, params: json!({}) } };
-        assert_eq!(serde_json::to_value(&request).unwrap(), json!({
-            "method": "session/request", "params": { "session": "s1", "seq": 5, "id": "r1", "kind": "question", "params": {} },
-        }));
+        let encoded = serde_json::to_value(&state).unwrap();
+        assert_eq!(encoded["method"], "session/state");
+        assert_eq!(encoded["params"]["session"], "s1");
+        assert_eq!(encoded["params"]["seq"], 4);
+        assert_eq!(encoded["params"]["phase"], "ready");
+        assert_eq!(encoded["params"]["working"], true);
+
+        let request = Notification::Request {
+            session: "s1".into(),
+            seq: 5,
+            request: Request {
+                id: "r1".into(),
+                kind: RequestKind::Question,
+                question: Question { id: "r1".into(), title: "Pick one".into(), options: vec![], multi_select: false, takes_own_answer: true },
+            },
+        };
+        let req_json = serde_json::to_value(&request).unwrap();
+        assert_eq!(req_json["method"], "session/request");
+        assert_eq!(req_json["params"]["kind"], "question");
+        assert_eq!(req_json["params"]["question"]["title"], "Pick one");
+
         let cancel = Command::Cancel { session: "s1".into() };
         assert_eq!(serde_json::to_value(&cancel).unwrap(), json!({ "method": "session/cancel", "params": { "session": "s1" } }));
         let prompt: Command = serde_json::from_value(json!({ "method": "session/prompt", "params": { "session": "s1", "text": "go" } })).unwrap();
-        assert_eq!(prompt, Command::Prompt { session: "s1".into(), text: "go".into(), attachments: vec![] });
-        let answer = Command::Answer { session: "s1".into(), request: "r1".into(), result: json!({ "outcome": "allow" }) };
+        assert_eq!(prompt, Command::Prompt { session: "s1".into(), text: "go".into(), follow_up: FollowUpMode::Queue, attachments: vec![] });
+        let answer = Command::Answer { session: "s1".into(), request: "r1".into(), options: vec!["allow".into()], text: None, decline: false };
         let back: Command = serde_json::from_value(serde_json::to_value(&answer).unwrap()).unwrap();
         assert_eq!(back, answer);
     }

@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::path::PathStyle;
+
 /// The protocol version this build speaks. Raise it when a message changes shape; add a capability instead when a
 /// host only gains something new.
 pub const PROTOCOL: u32 = 1;
@@ -14,6 +16,9 @@ pub struct Hello {
     /// What the client asks the host to do for it.
     #[serde(default)]
     pub capabilities: Vec<ClientCapability>,
+    /// Issued bearer token for cross-origin web clients and remote desktops (same-origin web uses its cookie).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,6 +52,9 @@ pub struct Welcome {
     pub version: String,
     /// The highest protocol version both sides speak.
     pub protocol: u32,
+    /// Path separator convention on this host.
+    #[serde(default)]
+    pub path_style: PathStyle,
     #[serde(default)]
     pub capabilities: Vec<HostCapability>,
 }
@@ -85,16 +93,17 @@ mod tests {
     #[test]
     fn hello_and_welcome_match_the_documented_shape() {
         let hello: Hello = serde_json::from_value(json!({ "protocol": 1, "client": "web", "capabilities": ["highlight"] })).unwrap();
-        assert_eq!(hello, Hello { protocol: 1, client: ClientKind::Web, capabilities: vec![ClientCapability::Highlight] });
+        assert_eq!(hello, Hello { protocol: 1, client: ClientKind::Web, capabilities: vec![ClientCapability::Highlight], token: None });
         let welcome = Welcome {
             host: "4f0c".into(),
             machine: "desktop".into(),
-            version: "0.12.0".into(),
+            version: "0.12.1".into(),
             protocol: 1,
+            path_style: PathStyle::Posix,
             capabilities: vec![HostCapability::Chat, HostCapability::Git],
         };
         assert_eq!(serde_json::to_value(&welcome).unwrap(), json!({
-            "host": "4f0c", "machine": "desktop", "version": "0.12.0", "protocol": 1, "capabilities": ["chat", "git"],
+            "host": "4f0c", "machine": "desktop", "version": "0.12.1", "protocol": 1, "path_style": "posix", "capabilities": ["chat", "git"],
         }));
     }
 
@@ -113,7 +122,7 @@ mod tests {
 
     #[test]
     fn the_agreed_version_is_the_lower_one() {
-        let hello = |protocol| Hello { protocol, client: ClientKind::Desktop, capabilities: vec![] };
+        let hello = |protocol| Hello { protocol, client: ClientKind::Desktop, capabilities: vec![], token: None };
         assert_eq!(Welcome::agreed_protocol(2, &hello(1)), 1);
         assert_eq!(Welcome::agreed_protocol(1, &hello(3)), 1);
     }
