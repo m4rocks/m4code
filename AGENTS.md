@@ -8,6 +8,7 @@ m4code is a native desktop app, written in Rust with GPUI, that runs coding-agen
 - `src/app/`: workspace state and behavior. `act.rs` dispatches actions, `keymap.rs` holds the key bindings, and the other files group methods by task. `headless.rs` and `headless/` drive the workspace on GPUI's test platform.
 - `src/panels/`: workspace rendering. `workspace_view.rs` is the root view.
 - `src/harness/`: harness-agnostic core (`mod.rs`, `acp.rs`, `compaction.rs`, `defaults.rs`, `limits.rs`, `permission.rs`, `runner.rs`, `subagents.rs`, `text_generation.rs`, `thread.rs`) plus isolated per-harness adapters (`claude/`, `codex/`, `opencode.rs`, `antigravity/`).
+- `protocol/`: the `m4code-protocol` crate, the messages between a client and a host (`docs/design/remote-protocol.md`) and the conversation model (`thread.rs`) they share. No GPUI and no I/O; it must keep building for `wasm32-unknown-unknown` (`just check-wasm`).
 - `src/mcp/`: m4code's built-in MCP server (`mod.rs`) and IPC request bridge (`bridge.rs`), shared across harnesses.
 - `src/thread/`: the conversation view and its composer.
 - `src/store.rs` and `src/store/`: persisted app state.
@@ -16,6 +17,7 @@ m4code is a native desktop app, written in Rust with GPUI, that runs coding-agen
 - `bridge/`: the Node bridge Claude Code sessions run through (Claude Agent SDK).
 - `mod/`: the Claude Code plugin m4code installs, with tests in `mod/hooks/*.test.ts`.
 - `vendor/gpui-base`: vendored GPUI code. `scripts/`: packaging and icons.
+- `docs/design/`: designs for work in progress. `spikes/`: experiments outside the app build, each with its own README.
 
 ## Commands
 

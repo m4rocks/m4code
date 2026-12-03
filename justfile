@@ -15,9 +15,9 @@ build: mobile-build
 run: mobile-build
     cargo run --locked
 
-# Rust unit tests for the app.
+# Rust unit tests for the app and the protocol crate.
 test-app:
-    cargo test --locked
+    cargo test --locked --workspace
 
 # Render Home or Settings to target/screenshots/<scenario>.png without opening a desktop window.
 screenshot $M4CODE_SCREENSHOT_SCENARIO="home":
@@ -25,7 +25,11 @@ screenshot $M4CODE_SCREENSHOT_SCENARIO="home":
 
 # Check lints without changing files.
 lint:
-    cargo clippy --locked --all-targets -- -D warnings
+    cargo clippy --locked --workspace --all-targets -- -D warnings
+
+# Check that the protocol crate builds for the browser client. Needs `rustup target add wasm32-unknown-unknown`.
+check-wasm:
+    cargo check --locked -p m4code-protocol --target wasm32-unknown-unknown
 
 # Test the Claude bridge's handling of background shells and subagents.
 test-bridge:

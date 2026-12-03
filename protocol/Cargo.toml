@@ -1,0 +1,10 @@
+[package]
+name = "m4code-protocol"
+version = "0.0.0"
+edition = "2024"
+description = "The messages between an m4code client and a host (docs/design/remote-protocol.md). No GPUI and no I/O, so it also builds for wasm."
+publish = false
+
+[dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.151", features = ["preserve_order"] }

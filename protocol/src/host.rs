@@ -1,0 +1,117 @@
+//! `host/hello`: the first request on a connection, and how a client and a host agree on what they both speak.
+
+use serde::{Deserialize, Serialize};
+
+/// The protocol version this build speaks. Raise it when a message changes shape; add a capability instead when a
+/// host only gains something new.
+pub const PROTOCOL: u32 = 1;
+
+/// The client's `host/hello` params.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hello {
+    pub protocol: u32,
+    pub client: ClientKind,
+    /// What the client asks the host to do for it.
+    #[serde(default)]
+    pub capabilities: Vec<ClientCapability>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientKind {
+    Desktop,
+    Web,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientCapability {
+    /// The client has no syntax highlighter, so the host attaches highlighted spans to file text and diffs.
+    Highlight,
+    /// A capability from a newer client. The host ignores it.
+    #[serde(other)]
+    Unknown,
+}
+
+/// The host's answer to `host/hello`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Welcome {
+    /// The host's own id, created once and kept in its data folder. Clients key everything by it, not by address.
+    pub host: String,
+    /// The machine's name, as the sidebar shows it.
+    pub machine: String,
+    /// The m4code version the host runs.
+    pub version: String,
+    /// The highest protocol version both sides speak.
+    pub protocol: u32,
+    #[serde(default)]
+    pub capabilities: Vec<HostCapability>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostCapability {
+    Chat,
+    Git,
+    Files,
+    Terminal,
+    Lsp,
+    Github,
+    Highlight,
+    /// A capability from a newer host. The client treats the feature as missing.
+    #[serde(other)]
+    Unknown,
+}
+
+impl Welcome {
+    /// The version a host and a client speak: the lower of the two. The client decides whether that is too old.
+    pub fn agreed_protocol(host_protocol: u32, hello: &Hello) -> u32 {
+        host_protocol.min(hello.protocol)
+    }
+
+    pub fn has(&self, capability: HostCapability) -> bool {
+        capability != HostCapability::Unknown && self.capabilities.contains(&capability)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn hello_and_welcome_match_the_documented_shape() {
+        let hello: Hello = serde_json::from_value(json!({ "protocol": 1, "client": "web", "capabilities": ["highlight"] })).unwrap();
+        assert_eq!(hello, Hello { protocol: 1, client: ClientKind::Web, capabilities: vec![ClientCapability::Highlight] });
+        let welcome = Welcome {
+            host: "4f0c".into(),
+            machine: "desktop".into(),
+            version: "0.12.0".into(),
+            protocol: 1,
+            capabilities: vec![HostCapability::Chat, HostCapability::Git],
+        };
+        assert_eq!(serde_json::to_value(&welcome).unwrap(), json!({
+            "host": "4f0c", "machine": "desktop", "version": "0.12.0", "protocol": 1, "capabilities": ["chat", "git"],
+        }));
+    }
+
+    #[test]
+    fn capabilities_from_a_newer_side_parse_as_unknown_and_count_as_missing() {
+        let welcome: Welcome = serde_json::from_value(json!({
+            "host": "h", "machine": "m", "version": "9.0.0", "protocol": 3, "capabilities": ["chat", "teleport"],
+        })).unwrap();
+        assert_eq!(welcome.capabilities, vec![HostCapability::Chat, HostCapability::Unknown]);
+        assert!(welcome.has(HostCapability::Chat));
+        assert!(!welcome.has(HostCapability::Unknown));
+        assert!(!welcome.has(HostCapability::Terminal));
+        let hello: Hello = serde_json::from_value(json!({ "protocol": 2, "client": "desktop", "capabilities": ["x"] })).unwrap();
+        assert_eq!(hello.capabilities, vec![ClientCapability::Unknown]);
+    }
+
+    #[test]
+    fn the_agreed_version_is_the_lower_one() {
+        let hello = |protocol| Hello { protocol, client: ClientKind::Desktop, capabilities: vec![] };
+        assert_eq!(Welcome::agreed_protocol(2, &hello(1)), 1);
+        assert_eq!(Welcome::agreed_protocol(1, &hello(3)), 1);
+    }
+}

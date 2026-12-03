@@ -4480,6 +4480,7 @@ dependencies = [
  "junction",
  "libc",
  "lsp-types",
+ "m4code-protocol",
  "mime_guess",
  "notify",
  "notify-rust",
@@ -4508,6 +4509,14 @@ dependencies = [
  "which",
  "windows-sys 0.61.2",
  "winresource",
+]
+
+[[package]]
+name = "m4code-protocol"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

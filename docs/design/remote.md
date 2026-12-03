@@ -55,7 +55,7 @@ Attachments upload to the host. File links in remote sessions open the host's fi
 
 1. **Wasm spike.** Done in [spikes/web](../../spikes/web/README.md). GPUI and gpui-kit draw a fake thread in a browser. The web build needs nightly Rust, cross-origin isolation headers and bundled fonts. `gpui-component` leaves out tree-sitter on wasm, so the host sends highlighted spans for the browser.
 2. **Protocol.** Drafted in [remote-protocol.md](remote-protocol.md).
-3. **Split.** Move harness runners, git, the terminal, files and language servers behind the host. The desktop UI moves to the in-process transport. Behavior does not change in this step.
+3. **Split.** Started: the `protocol/` crate holds the conversation model, `host/hello` and the session messages, with a `Mirror` a client keeps current. Next, move harness runners, git, the terminal, files and language servers behind the host. The desktop UI moves to the in-process transport. Behavior does not change in this step.
 4. **Network.** Add the WebSocket transport, `tailscale serve` setup, the login check and discovery.
 5. **Web client.** Build the client for wasm and serve it at the public address.
 6. **Merged projects.** Group projects by remote and add machine badges.
