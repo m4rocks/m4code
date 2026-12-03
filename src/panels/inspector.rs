@@ -118,7 +118,17 @@ impl Workspace {
                                         cx.notify();
                                     })),
                             )
-                            .child(div().text_size(crate::panels::scale::px(12.5)).font_weight(FontWeight::MEDIUM).child(format!("GitHub · {project}"))),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_size(crate::panels::scale::px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(format!("GitHub · {project}")),
+                            ),
                     )
                     .child(div().flex_1().min_h_0().child(view))
                     .into_any_element()
@@ -390,7 +400,7 @@ impl Workspace {
         }
         let mut rows = self
             .outline_scroll
-            .wire(div().id("right-outline-list").max_h(px(240.0)).overflow_y_scroll(), window)
+            .wire(div().id("right-outline-list").max_h(px(240.0)), window)
             .flex()
             .flex_col()
             .gap(px(1.0));

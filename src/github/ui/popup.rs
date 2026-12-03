@@ -247,7 +247,7 @@ impl GithubView {
         if loading {
             list = list.child(div().flex().items_center().gap(px(6.0)).px(px(10.0)).py(px(6.0)).text_color(theme().muted_foreground).child(crate::panels::ui::spinner::spinner("gh-popup-loading", 12.0)).child(dim("Loading…")));
         } else if shown == 0 {
-            list = list.child(div().px(px(10.0)).py(px(6.0)).child(dim("Nothing matches")));
+            list = list.child(picker::empty_note("Nothing matches"));
         }
         let body = div()
             .flex()
@@ -255,8 +255,24 @@ impl GithubView {
             .gap(px(8.0))
             .when(searchable, |d| d.child(picker::search_input(&popup.filter)))
             .child(list);
+        let title = match &popup.kind {
+            PopKind::FilterAuthor => "AUTHOR",
+            PopKind::FilterLabel | PopKind::Labels => "LABELS",
+            PopKind::FilterAssignee | PopKind::Assignees => "ASSIGNEES",
+            PopKind::FilterMilestone | PopKind::Milestone => "MILESTONE",
+            PopKind::FilterSort => "SORT",
+            PopKind::FilterReview => "REVIEWS",
+            PopKind::FilterChecks => "CHECKS",
+            PopKind::Reviewers => "REVIEWERS",
+            PopKind::Merge => "MERGE METHOD",
+            PopKind::CloseReason => "CLOSE AS",
+            PopKind::Claude => "SEND TO AGENT",
+            PopKind::More => "ACTIONS",
+            PopKind::React(_) => "REACTIONS",
+            PopKind::Comment(..) => "COMMENT",
+        };
         Some(picker::dropdown_overlay(
-            ("gh-popup", "GITHUB"),
+            ("gh-popup", title),
             Dropdown::at(popup.pos),
             5,
             body.into_any_element(),

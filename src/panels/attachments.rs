@@ -223,16 +223,18 @@ impl Attachments {
                     .flex()
                     .items_center()
                     .gap(px(3.0))
-                    .px(px(5.0))
+                    .px(px(6.0))
                     .py(px(3.0))
                     .rounded(px(6.0))
                     .bg(theme().background)
-                    .text_size(px(12.0))
+                    .border_1()
+                    .border_color(theme().panel_border)
+                    .text_size(crate::panels::scale::px(12.0))
                     .text_color(theme().muted_foreground)
                     .tooltip(crate::panels::ui::tooltip::tooltip(name.clone()))
                     .child(content)
                     .child(
-                        icon_button("remove", IconName::X)
+                        icon_button(gpui::SharedString::from(format!("attachment-remove-{index}")), IconName::X)
                             .accessibility_label(label)
                             .on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
                                 let attachments = select(v);
@@ -293,14 +295,15 @@ pub fn button<V: 'static>(
     let textarea = textarea.downgrade();
     focusable("composer-attach")
         .accessibility_label("Attach files")
+        .tooltip(crate::panels::ui::tooltip::tooltip("Attach files"))
         .size(px(26.0))
         .flex_none()
-        .rounded(px(5.0))
+        .rounded(px(6.0))
         .text_color(theme().muted_foreground)
-        .hover(|s| s.text_color(theme().foreground))
+        .hover(|s| s.bg(theme().secondary_hover).text_color(theme().foreground))
         .cursor_pointer()
         .debug_selector(|| "composer-attach".into())
-        .child(icon(IconName::Paperclip, 16.0))
+        .child(icon(IconName::Paperclip, 15.0))
         .on_click(cx.listener(move |_, _: &ClickEvent, window, cx| {
             let textarea = textarea.clone();
             let picker = cx.prompt_for_paths(PathPromptOptions {

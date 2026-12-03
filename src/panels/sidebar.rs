@@ -711,7 +711,7 @@ impl Workspace {
             .gap(px(6.0))
             .rounded(px(6.0))
             .bg(if filter_open { theme().row_active } else { theme().sidebar })
-            .border_color(if filter_open { theme().primary } else { theme().sidebar })
+            .border_color(if filter_open { theme().ring } else { theme().sidebar })
             .cursor_pointer()
             .text_size(crate::panels::scale::px(12.0))
             .text_color(if current.is_some() || filter_open { theme().foreground } else { theme().muted_foreground })

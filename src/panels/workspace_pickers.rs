@@ -653,13 +653,8 @@ impl Workspace {
                 if shown == 0 {
                     list = list.child(crate::panels::ui::empty::empty_panel(IconName::Search, "No matching projects"));
                 }
-                let field = gpui_kit::component::input::Input::new(search)
-                    .h(px(30.0)).appearance(false).aria_label("Find a project or choose Global");
-                let body = div().flex_1().min_h_0().flex().flex_col().gap(px(5.0))
-                    .child(div().flex_none().flex().items_center().gap(px(7.0)).px(px(8.0)).rounded(px(6.0))
-                        .bg(theme().background).border_1().border_color(theme().panel_border)
-                        .child(icon(IconName::Search, 14.0).text_color(theme().muted_foreground))
-                        .child(div().flex_1().min_w_0().child(field)))
+                let body = div().flex_1().min_h_0().flex().flex_col().gap(px(8.0))
+                    .child(picker::search_input(search))
                     .child(list);
                 ("skills-scope-dialog", "SKILL SCOPE", body.into_any_element(), Some(choices))
             }
