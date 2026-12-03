@@ -26,6 +26,12 @@ pub struct Device {
     token_hash: String,
     pub subscription: Option<web_push::SubscriptionInfo>,
 }
+impl Device {
+    #[cfg(feature = "screenshots")]
+    pub fn fixture(id: &str, name: &str, subscription: Option<web_push::SubscriptionInfo>) -> Self {
+        Self { id: id.into(), name: name.into(), created: 0, token_hash: String::new(), subscription }
+    }
+}
 #[derive(Default, Deserialize, Serialize)]
 pub struct Credentials {
     pub devices: Vec<Device>,

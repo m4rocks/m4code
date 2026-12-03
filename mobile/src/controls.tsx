@@ -1,7 +1,7 @@
 import { useState } from 'preact/hooks'
 import { useQuery } from '@tanstack/preact-query'
 import { Link } from 'wouter-preact'
-import { CornerDownRight, GitBranch, GitPullRequestArrow, Download } from 'lucide-preact'
+import { ChevronRight, CornerDownRight, GitBranch, GitPullRequestArrow, Download } from 'lucide-preact'
 import { api } from './api'
 import type { Command, Session, Worktree } from './types'
 export type Act = (command: Command) => Promise<boolean>
@@ -61,7 +61,7 @@ export function Controls({ session, act, disabled, jump }: { session: Session; a
       {gitConfirm && <div class="notice-box"><span>{gitConfirm === 'pull' ? 'Pull into' : 'Commit all changes and push from'} this checkout?</span><span class="path">{session.cwd}</span><div class="button-row"><button class="primary" disabled={disabled} onClick={() => { const kind = gitConfirm; setGitConfirm(null); void act({ kind }) }}>Confirm</button><button class="ghost" onClick={() => setGitConfirm(null)}>Cancel</button></div></div>}
     </section>
     {!!session.outline.length && <section><div class="section-label">Outline <span class="count">{session.outline.length}</span></div>{[...session.outline].reverse().map(o => <button class="outline-row" key={o.row} onClick={() => jump(o.row)}><span class="faint">#{o.turn}</span><span class="outline-text">{o.preview}</span></button>)}</section>}
-    {!!session.children.length && <section><div class="section-label">Subagents</div>{session.children.map(s => <Link class="linked" href={`/session/${s.id}`} key={s.id}>{s.title}<span class="muted">{s.status}</span></Link>)}</section>}
-    {!!session.links.length && <section><div class="section-label">Linked sessions</div>{session.links.map(s => <Link class="linked" href={`/session/${s.id}`} key={s.id}>{s.title}</Link>)}</section>}
+    {!!session.children.length && <section><div class="section-label">Subagents</div>{session.children.map(s => <Link class="linked" href={`/session/${s.id}`} key={s.id}><span class="outline-text">{s.title}</span><span class="linked-meta"><span class="muted">{s.status}</span><ChevronRight size={13} class="session-chevron" aria-hidden="true" /></span></Link>)}</section>}
+    {!!session.links.length && <section><div class="section-label">Linked sessions</div>{session.links.map(s => <Link class="linked" href={`/session/${s.id}`} key={s.id}><span class="outline-text">{s.title}</span><ChevronRight size={13} class="session-chevron" aria-hidden="true" /></Link>)}</section>}
   </div>
 }

@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tan
 import { Router, Route, Switch, Link } from 'wouter-preact'
 import { useHashLocation } from 'wouter-preact/use-hash-location'
 import * as Dialog from '@radix-ui/react-dialog'
-import { ArrowUp, Bell, Check, ChevronDown, ChevronLeft, Lock, MessageSquare, PanelRight, RotateCw, Square, WifiOff, X } from 'lucide-preact'
+import { ArrowUp, Bell, Check, ChevronDown, ChevronLeft, ChevronRight, Lock, MessageSquare, PanelRight, RotateCw, Square, WifiOff, X } from 'lucide-preact'
 import { api, readStorage, useLive, writeStorage } from './api'
 import { AgentMarkdown, Markdown } from './markdown'
 import { Controls, type Act } from './controls'
@@ -14,6 +14,66 @@ import './style.css'
 
 const client = new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: true }, mutations: { retry: false } } })
 const permissions: Record<string, string> = { 'read-only': 'Read-only', auto: 'Auto', 'full-access': 'Full access' }
+function isStandalone() {
+  return Boolean((navigator as Navigator & { standalone?: boolean }).standalone || window.matchMedia?.('(display-mode: standalone)').matches)
+}
+function isIos() {
+  return /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+}
+/** Keep iOS visual viewport, status bar color, app badge and SW navigation feeling native. */
+function useNativeEnvironment() {
+  useEffect(() => {
+    const root = document.documentElement
+    const bg = getComputedStyle(root).getPropertyValue('--window').trim()
+    if (bg) document.querySelector('meta[name="theme-color"]')?.setAttribute('content', bg)
+    const clearBadge = () => { void (navigator as Navigator & { clearAppBadge?: () => Promise<void> }).clearAppBadge?.().catch(() => {}) }
+    clearBadge()
+    const onVisible = () => { if (document.visibilityState === 'visible') clearBadge() }
+    document.addEventListener('visibilitychange', onVisible)
+    const vv = window.visualViewport
+    const syncViewport = () => {
+      if (!vv) return
+      root.style.setProperty('--vvh', `${Math.round(vv.height)}px`)
+      root.style.setProperty('--vvo', `${Math.round(vv.offsetTop)}px`)
+      const open = window.innerHeight - vv.height > 120
+      if (open) root.dataset.keyboard = 'open'
+      else delete root.dataset.keyboard
+      if (window.scrollY !== 0) window.scrollTo(0, 0)
+    }
+    syncViewport()
+    vv?.addEventListener('resize', syncViewport)
+    vv?.addEventListener('scroll', syncViewport)
+    const onMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'NAVIGATE' && typeof event.data.hash === 'string') location.hash = event.data.hash
+    }
+    navigator.serviceWorker?.addEventListener('message', onMessage)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible)
+      vv?.removeEventListener('resize', syncViewport)
+      vv?.removeEventListener('scroll', syncViewport)
+      navigator.serviceWorker?.removeEventListener('message', onMessage)
+    }
+  }, [])
+}
+function useSwipeClose(onClose: () => void) {
+  const start = useRef<{ x: number; y: number; t: number } | null>(null)
+  return {
+    onTouchStart: (e: TouchEvent) => {
+      if (e.touches.length !== 1) return
+      const target = e.target as Element | null
+      if (target?.closest('input, textarea, select, pre, table')) return
+      start.current = { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now() }
+    },
+    onTouchEnd: (e: TouchEvent) => {
+      const s = start.current; start.current = null
+      if (!s || !e.changedTouches.length) return
+      const dx = e.changedTouches[0].clientX - s.x
+      const dy = Math.abs(e.changedTouches[0].clientY - s.y)
+      if (dx > 80 && dx > dy * 1.8 && Date.now() - s.t < 500) onClose()
+    },
+    onTouchCancel: () => { start.current = null },
+  }
+}
 function Pair({ refresh }: { refresh: () => void }) {
   const [code, setCode] = useState('')
   const [name, setName] = useState('My phone')
@@ -24,21 +84,22 @@ function Pair({ refresh }: { refresh: () => void }) {
     <h1>Pair this phone</h1>
     <p class="muted">In m4code on your computer, open Settings → Remote access and generate a code.</p>
     <form onSubmit={async e => { e.preventDefault(); setBusy(true); setError(''); try { await api('/pair', { code, name }); refresh() } catch (e) { setError((e as Error).message) } finally { setBusy(false) } }}>
-      <label>Pairing code<input class="pair-code" value={code} onInput={e => setCode(e.currentTarget.value.replace(/\D/g, '').slice(0, 6))} inputMode="numeric" autoComplete="one-time-code" placeholder="000000" maxLength={6} required /></label>
+      <label>Pairing code<input class="pair-code" value={code} onInput={e => setCode(e.currentTarget.value.replace(/\D/g, '').slice(0, 6))} inputMode="numeric" pattern="[0-9]*" autoComplete="one-time-code" placeholder="000000" maxLength={6} required /></label>
       <label>Device name<input value={name} onInput={e => setName(e.currentTarget.value)} maxLength={60} required /></label>
       {error && <p class="error" role="alert">{error}</p>}
       <button class="primary" disabled={busy || code.length !== 6}>{busy ? 'Pairing…' : 'Pair this device'}</button>
     </form>
-    <p class="hint">On iPhone, add this page to your Home Screen first (Share → Add to Home Screen) and pair from the installed app.</p>
+    {!isStandalone() && <p class="install-hint">On iPhone, add this page to your Home Screen first (Share → Add to Home Screen) and pair from the installed app.</p>}
   </div></main>
 }
 function Sessions() {
   const live = useLive()
   const sessions = useQuery({ queryKey: ['sessions'], queryFn: () => api<{ epoch: string; sessions: SessionSummary[] }>('/sessions') })
   const list = sessions.data?.sessions || []
+  const listRef = useRef<HTMLElement>(null)
   if (live.offline) return <Offline retry={() => { live.retry(); void sessions.refetch() }} />
-  return <div class="shell"><header class="titlebar"><span class="logo logo-m4code" aria-hidden="true" /><h1>Sessions</h1>{sessions.data && <span class="faint">{list.length} open</span>}</header>
-    <main class="panel sessions">
+  return <div class="shell"><header class="titlebar" onClick={() => listRef.current?.scrollTo({ top: 0, behavior: 'smooth' })}><span class="logo logo-m4code" aria-hidden="true" /><h1>Sessions</h1>{sessions.data && <span class="faint">{list.length} open</span>}</header>
+    <main class="panel sessions" ref={listRef}>
       {!live.connected && <Connection />}{sessions.error && <p class="notice-box error" role="alert">{sessions.error.message}</p>}
       {sessions.isPending && <p class="muted pad">Connecting to your computer…</p>}
       {sessions.data?.sessions.length === 0 && <div class="empty"><MessageSquare size={22} /><p>No open sessions</p><p class="faint">Start one in m4code on your computer and it shows up here.</p></div>}
@@ -46,6 +107,7 @@ function Sessions() {
       {list.map(s => <Link class="session-row" href={`/session/${s.id}`} key={s.id}>
         <StatusIcon state={s.status} />
         <span class="session-main"><span class="session-meta"><Logo harness={s.harness} size={11} /><span class="ellipsis">{s.project || 'No project'}{s.parent ? ' · subagent' : ''}</span></span><span class="session-title">{s.title}</span></span>
+        <ChevronRight size={14} class="session-chevron" aria-hidden="true" />
       </Link>)}
     </main></div>
 }
@@ -124,10 +186,20 @@ function Chat({ id }: { id: string }) {
   const [showQueue, setShowQueue] = useState(false)
   const scroll = useRef<HTMLDivElement>(null)
   const bottom = useRef<HTMLDivElement>(null)
+  const composerRef = useRef<HTMLTextAreaElement>(null)
+  const edgeSwipe = useRef<{ x: number; y: number; t: number } | null>(null)
+  const dragStartY = useRef<number | null>(null)
+  const controlsSwipe = useSwipeClose(() => setControls(false))
   const operation = useQuery({ queryKey: ['operation', operationId], queryFn: () => api<Operation>(`/operations/${encodeURIComponent(operationId)}`), enabled: !!operationId, refetchInterval: q => ['running'].includes(q.state.data?.state || '') ? 1000 : false })
   const op = operation.data
   const busy = sending || op?.state === 'running' || op?.state === 'needs_confirmation'
   useEffect(() => { writeStorage(`draft:${id}`, draft) }, [id, draft])
+  useEffect(() => {
+    const el = composerRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, 140)}px`
+  }, [draft])
   useEffect(() => { if (tail) bottom.current?.scrollIntoView({ block: 'end' }) }, [session?.page, tail])
   useEffect(() => { setOlder([]); setBefore(null) }, [session?.controls.generation])
   useEffect(() => {
@@ -169,10 +241,29 @@ function Chat({ id }: { id: string }) {
   const current = c?.plan.find(p => p.status !== 'completed')
   const jump = (row: number) => { setControls(false); if (document.getElementById(`entry-${row}`)) { setTail(false); requestAnimationFrame(() => document.getElementById(`entry-${row}`)?.scrollIntoView({ block: 'start' })) } else void loadOlder(row).catch(e => setError(e.message)) }
   if (live.offline) return <Offline retry={() => { live.retry(); void sessionQuery.refetch() }} />
-  return <div class="shell chat"><header class="titlebar"><Link href="/" class="icon-button" aria-label="Back to sessions"><ChevronLeft size={18} /></Link><div class="chat-heading"><h1 class="ellipsis">{session?.title || 'Session'}</h1>{session?.branch && <span class="faint ellipsis">{session.branch}</span>}</div><button class="icon-button" aria-label="Session controls" onClick={() => setControls(true)}><PanelRight size={16} /></button></header>
+  return <div class="shell chat"
+    onTouchStart={e => { if (e.touches.length === 1 && e.touches[0].clientX < 28) edgeSwipe.current = { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now() } }}
+    onTouchEnd={e => {
+      const s = edgeSwipe.current; edgeSwipe.current = null
+      if (!s || !e.changedTouches.length) return
+      const dx = e.changedTouches[0].clientX - s.x
+      const dy = Math.abs(e.changedTouches[0].clientY - s.y)
+      if (dx > 72 && dx > dy * 1.6 && Date.now() - s.t < 500) location.hash = '#/'
+    }}
+    onTouchCancel={() => { edgeSwipe.current = null }}>
+    <header class="titlebar"><Link href="/" class="icon-button" aria-label="Back to sessions"><ChevronLeft size={18} /></Link><div class="chat-heading" onClick={() => scroll.current?.scrollTo({ top: 0, behavior: 'smooth' })}><h1 class="ellipsis">{session?.title || 'Session'}</h1>{session?.branch && <span class="faint ellipsis">{session.branch}</span>}</div><button class="icon-button" aria-label="Session controls" onClick={() => setControls(true)}><PanelRight size={16} /></button></header>
     <main class="panel thread">
       {!connected && <Connection />}{sessionQuery.error && <div class="notice-box error" role="alert">{sessionQuery.error.message}</div>}
-      <div class="conversation" ref={scroll} onScroll={e => { const el = e.currentTarget; setTail(el.scrollHeight - el.scrollTop - el.clientHeight < 100) }}>
+      <div class="conversation" ref={scroll}
+        onScroll={e => { const el = e.currentTarget; setTail(el.scrollHeight - el.scrollTop - el.clientHeight < 100) }}
+        onTouchStart={e => { dragStartY.current = e.touches.length === 1 ? e.touches[0].clientY : null }}
+        onTouchMove={e => {
+          if (dragStartY.current === null || !e.touches.length) return
+          if (Math.abs(e.touches[0].clientY - dragStartY.current) > 28 && document.activeElement === composerRef.current) {
+            composerRef.current?.blur()
+            dragStartY.current = null
+          }
+        }}>
         {!!session && (before ?? session.page.before) > 0 && <button class="ghost load-older" onClick={() => void loadOlder().catch(e => setError(e.message))}>Load earlier messages</button>}
         {session && groups.map((g, n) => Array.isArray(g)
           ? <Run key={`${session.controls.generation}:run:${g[0].index}`} entries={g} session={session} live={n === groups.length - 1 && session.controls.working} />
@@ -198,7 +289,7 @@ function Chat({ id }: { id: string }) {
         {showQueue && !!c?.queued.length && <div class="queue-list">{c.queued.map((text, i) => <p key={i}>{text}</p>)}{c.queue_held && <button disabled={!connected || busy} onClick={() => void act({ kind: 'resume_queue' })}>Resume queue</button>}</div>}
         <div class="composer">
           <form onSubmit={async e => { e.preventDefault(); const text = draft; if (await act({ kind: 'send', text, follow_up: steer ? 'steer' : 'queue' })) { setDraft(current => current === text ? '' : current); setTail(true) } }}>
-            <textarea value={draft} onInput={e => setDraft(e.currentTarget.value)} rows={1} maxLength={65536} aria-label="Message" placeholder="Ask anything…" />
+            <textarea ref={composerRef} value={draft} onInput={e => setDraft(e.currentTarget.value)} onFocus={() => { if (tail) setTimeout(() => bottom.current?.scrollIntoView({ block: 'end' }), 250) }} rows={1} maxLength={65536} enterkeyhint="enter" autoCorrect="on" autoCapitalize="sentences" aria-label="Message" placeholder="Ask anything…" />
             <div class="composer-bar">
               <button type="button" class="chip" onClick={() => setControls(true)} aria-label="Model and effort"><Logo harness={c?.model?.split(':')[0]} /><span class="chip-text">{model?.name || 'Agent default'}</span>{effort && <span class="badge roomy-only">{effort}</span>}<ChevronDown size={11} class="wide-only" /></button>
               <button type="button" class="chip fixed" onClick={() => setControls(true)} aria-label="Permissions"><Lock size={11} /><span class="chip-text">{permissions[c?.permission || ''] || 'Default'}</span><ChevronDown size={11} class="wide-only" /></button>
@@ -212,7 +303,7 @@ function Chat({ id }: { id: string }) {
         </div>
       </div>
     </main>
-    <Dialog.Root open={controls} onOpenChange={setControls}><Dialog.Portal><Dialog.Overlay className="overlay" /><Dialog.Content className="sheet"><div class="sheet-heading"><Dialog.Title>Session controls</Dialog.Title><Dialog.Close className="icon-button" aria-label="Close session controls"><X size={16} /></Dialog.Close></div><Dialog.Description className="sr-only">Manage this session's model, permissions, worktree, actions, and status.</Dialog.Description>{session && <Controls session={session} act={act} disabled={!connected || busy || !!uncertain} jump={jump} />}</Dialog.Content></Dialog.Portal></Dialog.Root>
+    <Dialog.Root open={controls} onOpenChange={setControls}><Dialog.Portal><Dialog.Overlay className="overlay" /><Dialog.Content className="sheet" {...controlsSwipe}><div class="sheet-heading"><Dialog.Title>Session controls</Dialog.Title><Dialog.Close className="icon-button" aria-label="Close session controls"><X size={16} /></Dialog.Close></div><Dialog.Description className="sr-only">Manage this session's model, permissions, worktree, actions, and status.</Dialog.Description>{session && <Controls session={session} act={act} disabled={!connected || busy || !!uncertain} jump={jump} />}</Dialog.Content></Dialog.Portal></Dialog.Root>
   </div>
 }
 function LoaderSmall() { return <span class="mini-spinner" aria-hidden="true" /> }
@@ -221,6 +312,7 @@ function DeviceMenu({ info, refresh }: { info: Info; refresh: () => void }) {
   const [open, setOpen] = useState(false)
   const [message, setMessage] = useState('')
   const [enabled, setEnabled] = useState(false)
+  const deviceSwipe = useSwipeClose(() => setOpen(false))
   useEffect(() => { void navigator.serviceWorker?.getRegistration().then(async r => { const sub = await r?.pushManager.getSubscription(); setEnabled(!!sub); if (sub) await api('/push', { subscription: sub.toJSON() }) }).catch(() => {}) }, [])
   async function notifications() {
     try {
@@ -234,9 +326,10 @@ function DeviceMenu({ info, refresh }: { info: Info; refresh: () => void }) {
       await api('/push', { subscription: subscription.toJSON() }); setEnabled(true); setMessage('Notifications enabled. Your computer must remain awake.')
     } catch (e) { setMessage((e as Error).message) }
   }
-  return <><button class="device-button icon-button" aria-label="Device settings" onClick={() => setOpen(true)}><Bell size={15} /></button><Dialog.Root open={open} onOpenChange={setOpen}><Dialog.Portal><Dialog.Overlay className="overlay" /><Dialog.Content className="sheet device-sheet"><div class="sheet-heading"><Dialog.Title>This device</Dialog.Title><Dialog.Close className="icon-button" aria-label="Close device settings"><X size={16} /></Dialog.Close></div><Dialog.Description className="muted">Private access to your computer through Tailscale.</Dialog.Description><div class="section-label">Notifications</div><button class="action-row" onClick={() => void notifications()}>{enabled ? <Check size={14} /> : <Bell size={14} />}{enabled ? 'Disable notifications' : 'Enable notifications'}</button>{message && <p class="muted" role="status">{message}</p>}<p class="hint">Alerts can arrive without Tailscale. Opening sessions and taking actions needs a connection.</p><div class="section-label">This device</div><button class="action-row" onClick={() => { for (const key of Object.keys(localStorage)) if (key.startsWith('draft:')) localStorage.removeItem(key); sessionStorage.clear(); location.reload() }}>Clear local drafts</button><button class="action-row danger" onClick={async () => { try { await api('/logout', {}); client.clear(); refresh() } catch (e) { setMessage((e as Error).message) } }}>Unpair this device</button></Dialog.Content></Dialog.Portal></Dialog.Root></>
+  return <><button class="device-button icon-button" aria-label="Device settings" onClick={() => setOpen(true)}><Bell size={15} /></button><Dialog.Root open={open} onOpenChange={setOpen}><Dialog.Portal><Dialog.Overlay className="overlay" /><Dialog.Content className="sheet device-sheet" {...deviceSwipe}><div class="sheet-heading"><Dialog.Title>This device</Dialog.Title><Dialog.Close className="icon-button" aria-label="Close device settings"><X size={16} /></Dialog.Close></div><Dialog.Description className="muted">Private access to your computer through Tailscale.</Dialog.Description><div class="section-label">Notifications</div>{isIos() && !isStandalone() && <p class="install-hint">Install to your Home Screen (Share → Add to Home Screen) to receive push alerts on iPhone.</p>}<button class="action-row" onClick={() => void notifications()}>{enabled ? <Check size={14} /> : <Bell size={14} />}{enabled ? 'Disable notifications' : 'Enable notifications'}</button>{message && <p class="muted" role="status">{message}</p>}<p class="hint">Alerts can arrive without Tailscale. Opening sessions and taking actions needs a connection.</p><div class="section-label">This device</div><button class="action-row" onClick={() => { for (const key of Object.keys(localStorage)) if (key.startsWith('draft:')) localStorage.removeItem(key); sessionStorage.clear(); location.reload() }}>Clear local drafts</button><button class="action-row danger" onClick={async () => { try { await api('/logout', {}); client.clear(); refresh() } catch (e) { setMessage((e as Error).message) } }}>Unpair this device</button></Dialog.Content></Dialog.Portal></Dialog.Root></>
 }
 function App() {
+  useNativeEnvironment()
   const info = useQuery({ queryKey: ['info'], queryFn: () => api<Info>('/info'), refetchInterval: 30000 })
   const [update, setUpdate] = useState<ServiceWorkerRegistration | null>(null)
   useEffect(() => {

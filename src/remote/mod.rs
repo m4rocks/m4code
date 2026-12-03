@@ -66,5 +66,18 @@ impl Remote {
     pub fn notify(&self, session: &str, body: &str) {
         if let Some(push) = &self.push { let _ = push.try_send(push::Notice { session: session.into(), body: body.into() }); }
     }
+    #[cfg(feature = "screenshots")]
+    pub fn fixture_running(&mut self, origin: &str, code: &str, devices: &[(&str, bool)]) {
+        let (stop, _rx) = tokio::sync::watch::channel(false);
+        self.stop = Some(stop);
+        self.config.enabled = true;
+        self.config.origin = origin.into();
+        self.pairing_code = Some(code.into());
+        let mut auth = self.auth.lock().unwrap();
+        auth.credentials.devices = devices.iter().enumerate().map(|(i, (name, push))| {
+            let sub = push.then(|| web_push::SubscriptionInfo::new("https://example.invalid/push", "key", "auth"));
+            auth::Device::fixture(&format!("dev-{i}"), name, sub)
+        }).collect();
+    }
 }
 impl Drop for Remote { fn drop(&mut self) { self.shutdown(); } }

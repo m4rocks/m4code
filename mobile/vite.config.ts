@@ -7,6 +7,7 @@ export default defineConfig({
     manifest: {
       id: '/', name: 'm4code', short_name: 'm4code', description: 'Your coding sessions, on your phone',
       start_url: '/', scope: '/', display: 'standalone',
+      background_color: '#181818', theme_color: '#181818',
       icons: [{ src: '/icon-192.png', sizes: '192x192', type: 'image/png' }, { src: '/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' }],
     },
     injectManifest: { globPatterns: ['**/*.{js,css,html,png,svg,webmanifest}'] },
