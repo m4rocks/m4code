@@ -81,7 +81,7 @@ pub(super) fn render_settings_card(
             let mut chat_rows: Vec<AnyElement> = vec![
                 row_shell(
                     "While the agent is working",
-                    Some("Steer interrupts the current turn; Queue waits until it finishes. Use Cmd/Ctrl+Enter for the other."),
+                    Some("Steer reaches the agent in the current turn; Queue waits until it finishes."),
                     toggle_group(
                         "settings-follow-up",
                         &[(crate::store::FollowUp::Queue, "Queue"), (crate::store::FollowUp::Steer, "Steer")],

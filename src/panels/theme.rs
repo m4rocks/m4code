@@ -109,7 +109,7 @@ pub struct Theme {
     pub success_subtle_foreground: Hsla,
     /// `success_subtle` under the pointer.
     pub success_subtle_hover: Hsla,
-    /// Warnings, as text or an icon; also the Steer button's fill.
+    /// Warnings, as text or an icon.
     pub warning: Hsla,
     /// Text on `warning`.
     pub warning_foreground: Hsla,

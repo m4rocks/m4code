@@ -519,8 +519,12 @@ pub struct ThreadView {
     jump_visible: Cell<bool>,
     /// Messages steered into the running turn that the agent hasn't read yet, oldest first. They join the
     /// conversation where the agent reads them (a `user_message_chunk` marked `_meta.m4code.steer`), because what it
-    /// was still writing when they were sent comes before them.
+    /// was still writing when they were sent comes before them. On an agent that can't take a message mid-turn they
+    /// wait for the step that is running to end, which then stops the turn and sends them as the next prompt.
     steering: VecDeque<Queued>,
+    /// The turn is being stopped at a step boundary for a steer, not by the user: its end neither holds the queue nor
+    /// says it was interrupted.
+    stopping_for_steer: bool,
     /// The running turn is a slash command (such as `/compact`), which a steer would cut short.
     running_command: bool,
     /// What a message sent while the agent works does (Settings → General).
@@ -619,7 +623,7 @@ impl ThreadView {
         let this = cx.entity().downgrade();
         let mut subscriptions = vec![
             cx.subscribe_in(&composer, window, |v: &mut Self, _, ev: &InputEvent, window, cx| match ev {
-                InputEvent::PressEnter { secondary, .. } if crate::panels::composer::sends(ev) => v.submit_with(*secondary, window, cx),
+                InputEvent::PressEnter { .. } if crate::panels::composer::sends(ev) => v.submit(window, cx),
                 InputEvent::Change => {
                     v.command_highlight = 0;
                     v.sync_command_highlights(cx);
@@ -782,6 +786,7 @@ impl ThreadView {
             run_cache: Default::default(),
             jump_visible: Cell::new(false),
             steering: VecDeque::new(),
+            stopping_for_steer: false,
             running_command: false,
             follow_up: crate::store::FollowUp::default(),
             compaction: Default::default(),
@@ -1540,6 +1545,9 @@ impl ThreadView {
                 } else {
                     self.thread.apply(&update)
                 };
+                if is_tool_terminal {
+                    self.steer_at_step_boundary();
+                }
                 if let Some(at) = at {
                     if !self.background_tasks.is_empty() && update["sessionUpdate"] == "user_message_chunk"
                         && let Some(Entry::User(text)) = self.thread.entries.get(at)
@@ -1912,14 +1920,8 @@ impl ThreadView {
         cx.notify();
     }
 
-    /// Enter in the composer.
+    /// Send what is typed: Enter in the composer, or its send button.
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.submit_with(false, window, cx);
-    }
-
-    /// Send what is typed; `the_other_way` (Cmd/Ctrl+Enter) queues it when the setting steers, and steers when it
-    /// queues.
-    fn submit_with(&mut self, the_other_way: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.workspace_switching || self.read_only_unconfirmed {
             return;
         }
@@ -1956,8 +1958,7 @@ impl ThreadView {
             self.sync_command_highlights(cx);
             return;
         }
-        let follow_up = if the_other_way { self.follow_up.other() } else { self.follow_up };
-        self.send_as(text, follow_up, cx);
+        self.send_as(text, self.follow_up, cx);
         self.sync_command_highlights(cx);
     }
 
@@ -2041,9 +2042,9 @@ impl ThreadView {
 
     /// Whether `text` goes to the turn that is running. A slash command waits, as t3code's do, because a command
     /// steered into a turn would replace the agent's task; so does a message while the context is compacted.
+    /// An agent without live steering takes the message after the step it is running (`steer_at_step_boundary`).
     fn can_steer(&self, text: &str, follow_up: crate::store::FollowUp) -> bool {
         follow_up == crate::store::FollowUp::Steer
-            && (self.harness.adapter().steers || self.native_steering())
             && self.working
             && !self.queue_held
             && !self.workspace_switching
@@ -2063,13 +2064,28 @@ impl ThreadView {
             && self.agent_meta.pointer("/steering/supported").and_then(Value::as_bool) == Some(true)
     }
 
-    fn steer(&mut self, item: Queued, cx: &mut Context<Self>) {
+    /// Whether the agent takes a message inside the turn it is working on, by its own steer or the ACP extension.
+    fn live_steering(&self) -> bool {
+        self.harness.adapter().steers || self.native_steering()
+    }
+
+    fn steer(&mut self, mut item: Queued, cx: &mut Context<Self>) {
         let (Some(connection), Some(session)) = (self.connection.clone(), self.session_id.clone()) else {
             self.queue.push_back(item);
             self.queue_changed();
             cx.notify();
             return;
         };
+        if !self.live_steering() {
+            // As t3code does for such agents: stop the turn and send the message as the next prompt. OpenCode reads
+            // a steer between steps, so the stop waits for the running tool calls to finish rather than lose them.
+            item.ahead = true;
+            self.steering.push_back(item);
+            self.queue_changed();
+            self.steer_at_step_boundary();
+            cx.notify();
+            return;
+        }
         let native = self.native_steering();
         let id = item.id;
         let text = item.text.clone();
@@ -2105,6 +2121,21 @@ impl ThreadView {
         cx.notify();
     }
 
+    /// Stop the turn for the steers waiting on an agent without live steering, once no tool call is still running.
+    fn steer_at_step_boundary(&mut self) {
+        if self.steering.is_empty() || self.live_steering() || !self.working || self.interrupting || self.preparing.is_some()
+            || !self.questions.is_empty()
+            || self.thread.entries.iter().any(|e| matches!(e, Entry::Tool(call)
+                if !call.background && matches!(call.status, ToolStatus::Running | ToolStatus::Pending)))
+        {
+            return;
+        }
+        let (Some(connection), Some(session)) = (&self.connection, &self.session_id) else { return };
+        self.stopping_for_steer = true;
+        self.interrupting = true;
+        connection.notify("session/cancel", json!({"sessionId": session}));
+    }
+
     fn accept_steer(&mut self, id: Uuid, cx: &mut Context<Self>) -> Option<usize> {
         let at = self.steering.iter().position(|item| item.id == id)?;
         let item = self.steering.remove(at)?;
@@ -2114,6 +2145,9 @@ impl ThreadView {
         }
         let row = self.thread.sent(item.text)?;
         self.record_user_timestamp(row, cx);
+        if let Some(notice) = item.notice {
+            self.record_user_notice(row, notice, cx);
+        }
         Some(row)
     }
 
@@ -2170,7 +2204,7 @@ impl ThreadView {
 
     fn enqueue_user_message(&mut self, text: String, follow_up: crate::store::FollowUp, cx: &mut Context<Self>) {
         if self.can_steer(&text, follow_up) {
-            self.steer(Queued::new(text, true), cx);
+            self.steer(Queued::steered(text), cx);
             return;
         }
         let mut item = Queued::new(text, true);
@@ -2379,6 +2413,8 @@ impl ThreadView {
             result => result,
         };
         self.interrupting = false;
+        // Stopped for a steer, unless the user interrupted meanwhile (which holds the queue).
+        let stopped_for_steer = std::mem::take(&mut self.stopping_for_steer) && !self.queue_held;
         self.last_update = None;
         self.finish_open_thoughts();
         if let Ok(r) = &result
@@ -2401,6 +2437,7 @@ impl ThreadView {
         self.asks.turn_ended();
         let notice = match &result {
             Ok(r) => match r["stopReason"].as_str() {
+                Some("cancelled") if stopped_for_steer => None,
                 Some("cancelled") => Some(("Interrupted".to_string(), false)),
                 Some("refusal") => Some(("The model declined to go on.".to_string(), true)),
                 Some("max_tokens") => Some(("The reply reached its length limit.".to_string(), true)),
@@ -2442,10 +2479,11 @@ impl ThreadView {
         if let Some(target) = handoff {
             self.request_usage_handoff(target, cx);
         }
-        if matches!(outcome, "failed" | "interrupted") {
+        if matches!(outcome, "failed" | "interrupted") && !stopped_for_steer {
             self.queue_held = true;
         }
-        if self.harness.adapter().steers {
+        // Only the ACP extension answers each steer itself; the others still unread go first in the queue.
+        if !self.native_steering() {
             let ids = self.steering.iter().map(|item| item.id).collect::<Vec<_>>();
             self.requeue_steers(ids);
         }
@@ -3739,7 +3777,7 @@ impl ThreadView {
         if self.workspace_switching || self.read_only_unconfirmed {
             return;
         }
-        if self.can_steer(&text, crate::store::FollowUp::Steer) {
+        if self.live_steering() && self.can_steer(&text, crate::store::FollowUp::Steer) {
             self.steer(Queued::hidden(text), cx);
         } else {
             self.queue.push_back(Queued::hidden(text));
@@ -4653,7 +4691,7 @@ finally:
             let next = v.active_question().unwrap();
             assert_eq!(next.title, "What should I check?");
             v.set_draft("The regression test.", window, cx);
-            v.submit_with(false, window, cx);
+            v.submit(window, cx);
             assert!(!v.is_waiting());
             assert_eq!(v.queue.front().unwrap().text, "> Choose a branch.\n\ndev\n\n> What should I check?\n\nThe regression test.");
             assert_eq!(v.queue.back().unwrap().text, "Ordinary message");
@@ -4690,7 +4728,7 @@ finally:
             }) }, cx);
             assert!(matches!(&v.thread.entries[..], [Entry::Agent(text)] if text == "There are two things I could investigate."));
             v.set_draft("The unit test.", window, cx);
-            v.submit_with(false, window, cx);
+            v.submit(window, cx);
             assert_eq!(v.steering.len(), 1);
             assert!(v.queue.is_empty());
         }));
@@ -4740,7 +4778,7 @@ finally:
             assert!(v.toggle_question_option(q.id, 0, cx));
             assert_eq!(v.pending_question().unwrap().selected.iter().copied().collect::<Vec<_>>(), vec![0, 2]);
             v.set_draft("OCaml", window, cx);
-            v.submit_with(false, window, cx);
+            v.submit(window, cx);
             assert!(v.active_question().is_none());
 
             // 2. Standard ACP form elicitation multi-select (Antigravity / sync elicitation).
@@ -5990,6 +6028,7 @@ finally:
             v.on_event(update_event(chunk("agent_message_chunk", "Stopping.")), cx);
             assert_eq!(v.thread.entries, [Entry::Agent("Hello world.".into()), Entry::User("stop".into()), Entry::Agent("Stopping.".into())]);
             assert_eq!(v.unread_steers().count(), 0);
+            assert_eq!(v.user_notices.get(&0), Some(&super::user_actions::UserNotice::Steered), "marked as a steer");
             // Two steers read one after the other stay two messages.
             v.send_as("do X".into(), FollowUp::Steer, cx);
             v.send_as("do Y".into(), FollowUp::Steer, cx);
@@ -6010,8 +6049,10 @@ finally:
     }
 
     #[gpui::test]
-    fn steer_without_live_support_queues_in_order_and_leaves_the_turn_running(cx: &mut gpui::TestAppContext) {
+    fn steer_without_live_support_stops_the_turn_after_the_running_step(cx: &mut gpui::TestAppContext) {
+        use std::io::{BufRead, BufReader};
         use crate::store::FollowUp;
+        use serde_json::{Value, json};
         cx.update(gpui_kit::init);
         let dir = tempfile::tempdir().unwrap();
         for harness in [Harness::Codex, Harness::OpenCode, Harness::Antigravity] {
@@ -6025,16 +6066,24 @@ finally:
                 v.session_id = Some("s1".into());
                 v.phase = super::Phase::Ready;
                 v.working = true;
-                assert!(!v.can_steer("first", FollowUp::Steer));
+                v.on_event(update_event(json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Build", "kind": "execute", "status": "in_progress"})), cx);
                 v.send_as("queued".into(), FollowUp::Queue, cx);
                 v.send_as("first".into(), FollowUp::Steer, cx);
-                v.send_as("second".into(), FollowUp::Steer, cx);
-                let order: Vec<&str> = v.waiting_messages().map(|(_, text)| text).collect();
-                assert_eq!(order, ["queued", "first", "second"]);
-                assert!(v.working);
-                assert!(v.steering.is_empty());
+                assert_eq!(v.unread_steers().collect::<Vec<_>>(), ["first"], "waits for the running step");
+                assert!(!v.interrupting, "a running tool call is not cut short");
+                v.on_event(update_event(json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed"})), cx);
+                assert!(v.interrupting, "the step's end stops the turn");
             });
-            drop((to_client, from_client));
+            let cancel: Value = serde_json::from_str(&BufReader::new(from_client).lines().next().unwrap().unwrap()).unwrap();
+            assert_eq!(cancel["method"], "session/cancel");
+            view.update(cx, |v, cx| {
+                v.turn_ended(Ok(json!({"stopReason": "cancelled"})), cx);
+                assert!(!v.queue_held, "{harness:?}: a stop for a steer is not the user's interrupt");
+                assert!(!v.thread.entries.iter().any(|e| matches!(e, Entry::Notice { text, .. } if text == "Interrupted")));
+                assert_eq!(v.waiting_messages().map(|(_, text)| text).collect::<Vec<_>>(), ["first", "queued"], "the steer goes next");
+                assert_eq!(v.queue[0].notice, Some(super::user_actions::UserNotice::Steered));
+            });
+            drop(to_client);
         }
     }
 
@@ -6495,7 +6544,7 @@ finally:
             }) }, cx);
             assert!(v.active_question().is_some_and(|q| q.takes_own_answer));
             v.set_draft("green", window, cx);
-            v.submit_with(false, window, cx);
+            v.submit(window, cx);
             assert!(v.active_question().is_none());
 
             // Background task parses log_path and opens log tail into shell_output.

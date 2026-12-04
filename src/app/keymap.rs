@@ -88,7 +88,6 @@ pub fn shortcuts() -> Vec<Shortcut> {
         row("Sessions", &["secondary-z"], "Reopen the last closed session"),
         row("Chat", &["enter"], "Send the message"),
         row("Chat", &["shift-enter"], "Start a new line"),
-        row("Chat", &["secondary-enter"], "While the agent works, queue instead of steering, or steer instead of queueing"),
         row("Chat", &["up", "down", "enter"], "Pick an answer to the agent's question"),
         row("Chat", &["escape", "ctrl-c"], "Stop the agent's turn"),
         row("Chat", &["escape escape"], "Edit your last message, or clear the one you're typing"),

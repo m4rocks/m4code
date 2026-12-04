@@ -84,7 +84,7 @@ fn adapter_feature_rows(harness: Harness) -> Vec<(&'static str, bool, &'static s
         ("Automatic outgoing handoff", caps.handoff_out.allows(Initiator::Automatic)),
         ("Run as a subagent", caps.subagent),
         ("Start subagents", caps.spawns_subagents),
-        ("Mid-turn steering", if adapter.steers { Capability::Allowed } else { Capability::Refused("This adapter queues follow-up messages until the turn finishes.") }),
+        ("Live mid-turn steering", if adapter.steers { Capability::Allowed } else { Capability::Refused("Unless the agent advertises live steering, a steer stops the turn after its current step and goes as the next prompt.") }),
         ("Usage readings", if adapter.usage.is_some() { Capability::Allowed } else { Capability::Refused("This adapter does not provide usage readings.") }),
         ("Client control of native compaction", if adapter.native_compaction_managed { Capability::Allowed } else { Capability::Refused("Native compaction is not controlled through this adapter.") }),
     ];

@@ -95,6 +95,8 @@ pub(super) enum UserNotice {
     ResentHigherThinking { effort: String },
     ResentWithModel { model: String },
     Rewound { #[serde(default)] restored_checkpoints: usize },
+    /// Sent while the agent worked, to steer the turn it was on.
+    Steered,
 }
 
 impl UserNotice {
@@ -105,6 +107,16 @@ impl UserNotice {
             Self::Rewound { restored_checkpoints: 0 } => "Rewound".to_string(),
             Self::Rewound { restored_checkpoints: 1 } => "Rewound · restored 1 checkpoint".to_string(),
             Self::Rewound { restored_checkpoints } => format!("Rewound · restored {restored_checkpoints} checkpoints"),
+            Self::Steered => "Steer".to_string(),
+        }
+    }
+
+    pub(super) fn icon(&self) -> IconName {
+        match self {
+            Self::ResentHigherThinking { .. } => IconName::Brain,
+            Self::ResentWithModel { .. } => IconName::RefreshCw,
+            Self::Rewound { .. } => IconName::Undo2,
+            Self::Steered => IconName::CornerDownRight,
         }
     }
 }
@@ -1167,7 +1179,8 @@ impl ThreadView {
     pub(super) fn render_user_header(&self, row: usize) -> Option<AnyElement> {
         let ordinal = self.user_rows.binary_search(&row).ok()?;
         let notice = self.user_notices.get(&ordinal)?;
-        Some(crate::panels::ui::notice::notice(notice.text(), crate::panels::ui::alert::Tone::Default).into_any_element())
+        let body = div().flex().items_center().gap(px(6.0)).child(icon(notice.icon(), 12.0)).child(notice.text());
+        Some(crate::panels::ui::notice::content(body, crate::panels::ui::alert::Tone::Default).into_any_element())
     }
 
     fn action_icon_button(id: SharedString, glyph: IconName, tip: SharedString, enabled: bool) -> gpui::Stateful<gpui::Div> {

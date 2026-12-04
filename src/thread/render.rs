@@ -1347,7 +1347,7 @@ impl ThreadView {
                 }))
                 .child(Textarea::new(&self.composer).appearance(false)))
             .into_any_element();
-        let dock = composer::render(self.composer_parts(focused, input, window.modifiers().secondary(), window, cx))
+        let dock = composer::render(self.composer_parts(focused, input, window, cx))
             .when(self.attachments_enabled(), |d| {
                 attachments::drop_target(d, cx.listener(|v, paths: &gpui::ExternalPaths, window, cx| {
                     v.attach_paths(paths.paths(), window, cx);
@@ -1369,13 +1369,12 @@ impl ThreadView {
                     cx.stop_propagation();
                 }
             }))
-            .on_modifiers_changed(cx.listener(|_, _: &gpui::ModifiersChangedEvent, _, cx| cx.notify()))
             .child(inner.children(self.render_dock(window, cx)).children(command_menu).child(dock))
     }
 
     /// Assemble the shared message box parts: model, permission mode, branch, review and send. What the agent is
     /// doing shows in the chat (`render_turn_status`) and what waits shows above the box (`render_waiting`).
-    fn composer_parts(&self, focused: bool, input: AnyElement, alternate: bool, window: &mut Window, cx: &mut Context<Self>) -> composer::Composer {
+    fn composer_parts(&self, focused: bool, input: AnyElement, window: &mut Window, cx: &mut Context<Self>) -> composer::Composer {
         let active_harness = self.pending_model.as_ref().map_or(self.harness, |m| m.harness);
         let (_, effort_labels, effort_ix, _) = self.effort_choices();
         let effort_badge = effort_labels.get(effort_ix).cloned();
@@ -1440,7 +1439,6 @@ impl ThreadView {
         let idle_for_resume = !active_turn && self.queue_held && !self.is_waiting()
             && (self.waiting_messages().next().is_some() || self.handoff_after_turn.is_some());
         let answering = self.active_question().is_some_and(|q| q.takes_own_answer);
-        let follow_up = if alternate { self.follow_up.other() } else { self.follow_up };
         #[derive(Clone, Copy)]
         enum ActionKind {
             Save,
@@ -1464,7 +1462,7 @@ impl ThreadView {
             ActionKind::Answer
         } else if !has_message && idle_for_resume {
             ActionKind::Resume
-        } else if self.can_steer(steering_text, follow_up) {
+        } else if self.can_steer(steering_text, self.follow_up) {
             ActionKind::Steer
         } else if active_turn {
             ActionKind::Queue
@@ -1495,15 +1493,13 @@ impl ThreadView {
         let send = if enabled {
             let (bg, fg, hover, border) = match action {
                 ActionKind::Interrupt => (theme().destructive_solid, theme().destructive_solid_foreground, theme().destructive_solid_hover, Some(theme().destructive.opacity(0.65))),
-                ActionKind::Steer => (theme().warning, theme().warning_foreground, theme().warning_hover, None),
-                ActionKind::Queue => (theme().codex, theme().info_foreground, theme().info_hover, None),
                 ActionKind::Resume => (theme().success, theme().success_foreground, theme().success_hover, None),
-                ActionKind::Save | ActionKind::Answer | ActionKind::Send | ActionKind::Stopping => (theme().primary, theme().background, theme().primary_hover, None),
+                ActionKind::Save | ActionKind::Answer | ActionKind::Send | ActionKind::Stopping | ActionKind::Steer | ActionKind::Queue => (theme().primary, theme().background, theme().primary_hover, None),
             };
             btn::colored("thread-send", Some(glyph), label, bg, fg, hover, border, true)
-                .on_click(cx.listener(|v, ev: &ClickEvent, window, cx| {
+                .on_click(cx.listener(|v, _: &ClickEvent, window, cx| {
                     if v.queue_edit.is_some() || v.can_submit_draft(cx) {
-                        v.submit_with(ev.modifiers().secondary(), window, cx);
+                        v.submit(window, cx);
                     } else if v.can_interrupt() {
                         v.interrupt(cx);
                     } else if v.queue_held && !v.is_waiting() {

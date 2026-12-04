@@ -33,6 +33,11 @@ impl Queued {
         Self { id: Uuid::new_v4(), order: next_order(), startup: false, text, compact: false, by_user, hidden: false, ahead: false, shown: false, notice: None }
     }
 
+    /// The user's message for the turn that is running, marked as a steer above it in the chat.
+    pub fn steered(text: String) -> Self {
+        Self { notice: Some(super::user_actions::UserNotice::Steered), ..Self::new(text, true) }
+    }
+
     pub fn hidden(text: String) -> Self {
         Self { hidden: true, shown: true, ..Self::new(text, false) }
     }
@@ -178,6 +183,7 @@ impl ThreadView {
         }
         let Some(mut item) = self.unqueue(id, cx) else { return };
         if self.can_steer(&item.text, crate::store::FollowUp::Steer) {
+            item.notice.get_or_insert(super::user_actions::UserNotice::Steered);
             self.steer(item, cx);
         } else {
             item.ahead = true;
