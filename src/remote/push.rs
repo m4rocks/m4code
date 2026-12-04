@@ -43,7 +43,7 @@ async fn send(info: &web_push::SubscriptionInfo, private: &str, origin: &str, no
     if addresses.is_empty() || addresses.iter().any(|a| !public_address(a.ip())) { return Err("Push endpoint resolved to a private address.".into()); }
     let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(10)).resolve_to_addrs(host, &addresses).build().map_err(|e| e.to_string())?;
-    let payload = serde_json::to_vec(&serde_json::json!({"title":"m4code", "body":notice.body, "url":format!("/#/session/{}", notice.session), "tag":format!("session:{}", notice.session)})).map_err(|e| e.to_string())?;
+    let payload = serde_json::to_vec(&serde_json::json!({"title":"m4code", "body":notice.body, "url":format!("/#session={}", notice.session), "tag":format!("session:{}", notice.session)})).map_err(|e| e.to_string())?;
     let mut signature = web_push::VapidSignatureBuilder::from_base64(private, info).map_err(|e| e.to_string())?;
     signature.add_claim("sub", origin);
     let mut builder = web_push::WebPushMessageBuilder::new(info);

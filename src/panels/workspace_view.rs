@@ -56,6 +56,7 @@ impl Workspace {
                             .occlude()
                             .on_click(cx.listener(|ws, _: &ClickEvent, _w, cx| ws.toggle_left(cx))),
                     )
+                    .child(self.render_host_switcher_pill(cx))
                     .child(
                         div()
                             .min_w_0()
@@ -93,6 +94,71 @@ impl Workspace {
                     .child(icon_button("toggle-shell", IconName::PanelBottom).on_click(cx.listener(|ws, _: &ClickEvent, window, cx| ws.toggle_shell_here(window, cx))))
                     .child(icon_button("toggle-right", IconName::PanelRight).on_click(cx.listener(|ws, _: &ClickEvent, window, cx| ws.toggle_right(window, cx)))),
             ))
+    }
+
+    fn render_host_switcher_pill(&self, cx: &mut Context<Self>) -> AnyElement {
+        let scaled = crate::panels::scale::px;
+        let (label, dot_color, is_remote) = if let Some(host) = self.remote_hosts.active_remote_host() {
+            let color = if host.online { theme().success } else { theme().warning };
+            (host.paired.machine.clone(), color, true)
+        } else {
+            #[cfg(native)]
+            {
+                let color = if self.remote.running() { theme().success } else { theme().subtle_foreground };
+                (self.remote.machine.clone(), color, false)
+            }
+            #[cfg(not(native))]
+            {
+                let label = if !self.remote.machine.is_empty() {
+                    self.remote.machine.clone()
+                } else {
+                    "Connecting…".into()
+                };
+                (label, theme().warning, true)
+            }
+        };
+        let open = matches!(self.picker_kind(), Some(WorkspacePicker::HostSwitcher));
+        let anchor = crate::panels::widgets::Anchor::default();
+        div()
+            .id("host-switcher-pill")
+            .relative()
+            .occlude()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(5.0))
+            .h(px(24.0))
+            .px(px(8.0))
+            .rounded(px(6.0))
+            .cursor_pointer()
+            .border_1()
+            .border_color(if is_remote { theme().primary.opacity(0.45) } else { theme().border })
+            .bg(if open {
+                theme().row_active
+            } else if is_remote {
+                theme().primary.opacity(0.12)
+            } else {
+                theme().inset
+            })
+            .hover(|s| s.bg(theme().row_hover))
+            .child(anchor.probe())
+            .on_click(cx.listener(move |ws, _: &ClickEvent, window, cx| {
+                ws.open_host_switcher_picker(anchor.below(), window, cx);
+            }))
+            .child(div().flex_none().size(px(6.0)).rounded_full().bg(dot_color))
+            .child(
+                div()
+                    .max_w(px(120.0))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(scaled(11.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme().foreground)
+                    .child(label),
+            )
+            .child(crate::panels::widgets::icon(IconName::ChevronDown, 10.0).text_color(theme().subtle_foreground))
+            .into_any_element()
     }
 
     fn render_update_banner(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {

@@ -6,15 +6,38 @@ use m4code_protocol::path::{HostId, SessionKey};
 #[cfg(native)]
 use m4code_protocol::rpc::HostNotification;
 use m4code_protocol::session;
-use m4code_protocol::workspace::{PeerHost, ProjectGroupKey, ProjectSummary, SessionSummary, WorkspaceSnapshot};
+use m4code_protocol::settings::HostSettings;
+use m4code_protocol::workspace::{ConnectedClient, PeerHost, ProjectGroupKey, ProjectSummary, SessionSummary, WorkspaceSnapshot};
 #[cfg(native)]
 use tokio::sync::mpsc;
 
 #[cfg(native)]
 use super::client::{PairedHost, PairedHostsFile, RemoteClient, RemoteEvent};
 
+/// Which host the workspace UI is currently targeting (sessions, projects, usage limits, Settings).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ActiveHost {
+    #[cfg(native)]
+    Local,
+    Remote(HostId),
+}
+
+#[allow(clippy::derivable_impls)] // `Local` only exists on native builds; wasm defaults to `Remote`.
+impl Default for ActiveHost {
+    fn default() -> Self {
+        #[cfg(native)]
+        {
+            Self::Local
+        }
+        #[cfg(not(native))]
+        {
+            Self::Remote(HostId::from(""))
+        }
+    }
+}
+
 #[cfg(not(native))]
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PairedHost {
     pub host_id: String,
     pub machine: String,
@@ -28,6 +51,9 @@ pub struct ConnectedHost {
     #[cfg(native)]
     pub client: Option<RemoteClient>,
     pub workspace: Option<WorkspaceSnapshot>,
+    pub settings: Option<HostSettings>,
+    pub clients: Vec<ConnectedClient>,
+    pub peers: Vec<PeerHost>,
     pub online: bool,
     pub error: Option<String>,
 }
@@ -37,9 +63,9 @@ pub struct RemoteHosts {
     #[cfg(native)]
     pub file: PairedHostsFile,
     pub hosts: HashMap<String, ConnectedHost>,
-    #[allow(dead_code)]
     pub discovered: Vec<PeerHost>,
     pub mirrors: HashMap<SessionKey, session::Mirror>,
+    pub active_host: ActiveHost,
     pub active_remote: Option<SessionKey>,
     #[cfg(native)]
     pub events_tx: mpsc::Sender<RemoteEvent>,
@@ -61,6 +87,9 @@ impl Default for RemoteHosts {
                         paired: paired.clone(),
                         client: None,
                         workspace: None,
+                        settings: None,
+                        clients: Vec::new(),
+                        peers: Vec::new(),
                         online: false,
                         error: None,
                     },
@@ -71,6 +100,7 @@ impl Default for RemoteHosts {
                 hosts,
                 discovered: Vec::new(),
                 mirrors: HashMap::new(),
+                active_host: ActiveHost::Local,
                 active_remote: None,
                 events_tx,
                 events_rx,
@@ -82,6 +112,7 @@ impl Default for RemoteHosts {
                 hosts: HashMap::new(),
                 discovered: Vec::new(),
                 mirrors: HashMap::new(),
+                active_host: ActiveHost::default(),
                 active_remote: None,
             }
         }
@@ -89,6 +120,21 @@ impl Default for RemoteHosts {
 }
 
 impl RemoteHosts {
+    /// Host id currently targeted by the UI, if remote.
+    pub fn active_remote_host_id(&self) -> Option<&str> {
+        match &self.active_host {
+            #[cfg(native)]
+            ActiveHost::Local => None,
+            ActiveHost::Remote(id) if !id.as_str().is_empty() => Some(id.as_str()),
+            ActiveHost::Remote(_) => None,
+        }
+    }
+
+    /// ConnectedHost record for the active remote host, if any.
+    pub fn active_remote_host(&self) -> Option<&ConnectedHost> {
+        self.active_remote_host_id().and_then(|id| self.hosts.get(id))
+    }
+
     /// Save a newly paired remote host and register it for connection.
     #[cfg(native)]
     pub fn add_paired(&mut self, paired: PairedHost) -> Result<(), String> {
@@ -100,6 +146,9 @@ impl RemoteHosts {
                 paired,
                 client: None,
                 workspace: None,
+                settings: None,
+                clients: Vec::new(),
+                peers: Vec::new(),
                 online: false,
                 error: None,
             },
@@ -117,6 +166,9 @@ impl RemoteHosts {
         if self.active_remote.as_ref().is_some_and(|k| k.host.as_str() == host_id) {
             self.active_remote = None;
         }
+        if matches!(&self.active_host, ActiveHost::Remote(id) if id.as_str() == host_id) {
+            self.active_host = ActiveHost::Local;
+        }
         Ok(())
     }
 
@@ -126,6 +178,8 @@ impl RemoteHosts {
         if let Some(entry) = self.hosts.get_mut(host_id) {
             entry.paired.machine = client.welcome.machine.clone();
             entry.client = Some(client);
+            entry.clients = snapshot.clients.clone();
+            entry.peers = snapshot.peers.clone();
             entry.workspace = Some(snapshot);
             entry.online = true;
             entry.error = None;
@@ -138,6 +192,8 @@ impl RemoteHosts {
         if let Some(entry) = self.hosts.get_mut(host_id) {
             entry.client = None;
             entry.workspace = None;
+            entry.settings = None;
+            entry.clients.clear();
             entry.online = false;
             entry.error = error;
         }
@@ -156,8 +212,25 @@ impl RemoteHosts {
                 RemoteEvent::Notification { host_id, notification } => match notification {
                     HostNotification::WorkspaceChanged(snap) => {
                         if let Some(entry) = self.hosts.get_mut(&host_id) {
+                            entry.clients = snap.clients.clone();
+                            entry.peers = snap.peers.clone();
                             entry.workspace = Some(snap);
                             entry.online = true;
+                        }
+                    }
+                    HostNotification::ClientsChanged(clients) => {
+                        if let Some(entry) = self.hosts.get_mut(&host_id) {
+                            entry.clients = clients;
+                        }
+                    }
+                    HostNotification::PeersChanged(peers) => {
+                        if let Some(entry) = self.hosts.get_mut(&host_id) {
+                            entry.peers = peers;
+                        }
+                    }
+                    HostNotification::SettingsChanged(settings) => {
+                        if let Some(entry) = self.hosts.get_mut(&host_id) {
+                            entry.settings = Some(*settings);
                         }
                     }
                     HostNotification::Session(notif) => {
@@ -276,7 +349,13 @@ mod tests {
                         },
                     ],
                     sessions: vec![],
+                    clients: vec![],
+                    peers: vec![],
+                    usage: vec![],
                 }),
+                settings: None,
+                clients: vec![],
+                peers: vec![],
                 online: true,
                 error: None,
             },

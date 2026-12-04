@@ -20,6 +20,8 @@ pub fn host_capabilities() -> Vec<HostCapability> {
         HostCapability::Terminal,
         HostCapability::Lsp,
         HostCapability::Github,
+        HostCapability::Settings,
+        HostCapability::Presence,
     ]
 }
 

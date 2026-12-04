@@ -376,14 +376,44 @@ pub(super) fn render_settings_card(
                     .child(page_title(harness.name())),
             )
             .child(page_subtitle(format!("Models, subagents, and settings for {}.", harness.name()))),
-        None => div()
-            .flex()
-            .flex_col()
-            .gap(px(4.0))
-            .child(page_title(page.label()))
-            .child(page_subtitle(page.subtitle())),
+        None => {
+            let remote_badge = ws.remote_hosts.active_remote_host().map(|host| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.0))
+                    .px(px(8.0))
+                    .py(px(2.0))
+                    .rounded(px(5.0))
+                    .bg(theme().primary.opacity(0.14))
+                    .border_1()
+                    .border_color(theme().primary.opacity(0.35))
+                    .text_size(scaled(11.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme().primary)
+                    .child(format!("Remote host · {}", host.paired.machine))
+            });
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(page_title(page.label()))
+                        .when_some(remote_badge, |d, badge| d.child(badge)),
+                )
+                .child(page_subtitle(page.subtitle()))
+        }
     };
 
+    let save_note = match ws.remote_hosts.active_remote_host() {
+        Some(host) => format!("Saves to {} when you close Settings", host.paired.machine),
+        None => "Preferences save when you close Settings".into(),
+    };
     let footer = div()
         .flex_none()
         .px(px(28.0))
@@ -403,7 +433,7 @@ pub(super) fn render_settings_card(
                 .child(kbd("Esc"))
                 .child(if harness_detail.is_some() { "back" } else { "close" }),
         )
-        .child("Preferences save when you close Settings");
+        .child(save_note);
 
     let main_pane = div()
         .flex_1()

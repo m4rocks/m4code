@@ -32,15 +32,6 @@ impl ThreadView {
             "plan":self.thread.plan.iter().take(100).map(|p| json!({"text":p.text,"status":p.status})).collect::<Vec<_>>(),
         })
     }
-    pub(crate) fn remote_entries(&self, before: Option<usize>) -> Value {
-        let end = before.unwrap_or(self.thread.entries.len()).min(self.thread.entries.len());
-        let start = end.saturating_sub(40);
-        let rows = self.thread.entries[start..end].iter().enumerate().map(|(i,e)| remote_entry(start+i,e,8192)).collect::<Vec<_>>();
-        json!({"entries":rows,"before":start,"total":self.thread.entries.len()})
-    }
-    pub(crate) fn remote_entry(&self, index: usize) -> Reply {
-        self.thread.entries.get(index).map(|e|remote_entry(index,e,256*1024)).ok_or_else(||"Message no longer exists. Refresh the session.".into())
-    }
     pub(crate) fn remote_command(&mut self, command: &Command, cx: &mut Context<Self>) -> Reply {
         match command {
             Command::Send { text, follow_up } => {
@@ -202,29 +193,4 @@ impl ThreadView {
             .unwrap_or_default();
         (state, requests)
     }
-}
-
-fn remote_entry(index: usize, entry: &Entry, limit: usize) -> Value {
-    let tool_kind=match entry { Entry::Tool(tool)=>Some(tool.kind.clone()), _=>None };
-    let (kind,text,title,status)=match entry {
-        Entry::User(t)=>("user",preview(t,limit),None,None),
-        Entry::Agent(t)=>("agent",preview(t,limit),None,None),
-        Entry::Thought(t)=>("thought",preview(t,limit),None,None),
-        Entry::Notice {text,error,..}=>(if *error {"error"} else {"notice"},preview(text,limit),None,None),
-        Entry::WorkspaceBoundary(path)=>("workspace",path.display().to_string(),None,None),
-        Entry::Tool(tool)=> {
-            let mut text=String::new();
-            for content in &tool.content {
-                if text.len()>=limit { break; }
-                let remaining=limit-text.len();
-                match content {
-                    crate::harness::thread::ToolContent::Text(t)=>text.push_str(&preview(t,remaining)),
-                    crate::harness::thread::ToolContent::Diff {path,new,..}=> { text.push_str(&preview(&format!("{}\n{}",path.display(),new),remaining)); }
-                    crate::harness::thread::ToolContent::Image {..}=>text.push_str("[Image output]\n"),
-                }
-            }
-            ("tool",text,Some(preview(&tool.title,2048)),Some(format!("{:?}",tool.status).to_lowercase()))
-        }
-    };
-    json!({"index":index,"kind":kind,"tool_kind":tool_kind,"text":text,"title":title,"status":status,"has_more":text.len()>=limit})
 }

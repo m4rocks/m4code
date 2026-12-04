@@ -150,6 +150,17 @@ impl RemoteClient {
         token: &str,
         events: mpsc::Sender<RemoteEvent>,
     ) -> Result<Self, String> {
+        Self::connect_as(origin, token, None, None, events).await
+    }
+
+    /// Connect to a remote host identifying this desktop client by machine name and host id.
+    pub async fn connect_as(
+        origin: &str,
+        token: &str,
+        device_name: Option<String>,
+        peer_host_id: Option<String>,
+        events: mpsc::Sender<RemoteEvent>,
+    ) -> Result<Self, String> {
         let url = ws_url(origin)?;
         let (mut ws, _) = tokio_tungstenite::connect_async(&url)
             .await
@@ -163,6 +174,8 @@ impl RemoteClient {
                 client: ClientKind::Desktop,
                 capabilities: vec![],
                 token: Some(token.to_string()),
+                device_name,
+                peer_host_id,
             }),
         };
         ws.send(Message::Text(serde_json::to_string(&hello).map_err(|e| e.to_string())?.into()))
@@ -280,7 +293,6 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let origin = format!("http://127.0.0.1:{}", addr.port());
 
-        let (jobs, _queue) = tokio::sync::mpsc::channel(1);
         let (rpc_tx, mut rpc_rx) = tokio::sync::mpsc::channel(8);
         let (notif_tx, _) = tokio::sync::broadcast::channel(16);
         let (_stop, stopped) = tokio::sync::watch::channel(false);
@@ -288,14 +300,12 @@ mod tests {
             server::Config {
                 origin: origin.clone(),
                 extra_origins: vec![],
-                epoch: "epoch".into(),
                 host_id: "desktop-uuid".into(),
                 machine: "desktop".into(),
                 tailscale_login: None,
-                theme: String::new(),
             },
             auth,
-            jobs,
+            Arc::default(),
             rpc_tx,
             notif_tx.clone(),
             stopped,
@@ -323,6 +333,9 @@ mod tests {
                     machine: "desktop".into(),
                     projects: vec![],
                     sessions: vec![],
+                    clients: vec![],
+                    peers: vec![],
+                    usage: vec![],
                 })));
             }
         });
@@ -338,6 +351,9 @@ mod tests {
             machine: "desktop".into(),
             projects: vec![],
             sessions: vec![],
+            clients: vec![],
+            peers: vec![],
+            usage: vec![],
         })).unwrap();
         let ev = tokio::time::timeout(Duration::from_secs(3), events_rx.recv()).await.unwrap().unwrap();
         assert!(matches!(ev, RemoteEvent::Notification { host_id, notification: HostNotification::WorkspaceChanged(w) } if host_id == "desktop-uuid" && w.seq == 2));

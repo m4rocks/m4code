@@ -413,23 +413,6 @@ pub fn default_bg() -> Rgb {
     BG
 }
 
-/// The mobile renderer consumes the same semantic colors as GPUI.
-pub fn mobile_css() -> String {
-    let t = theme();
-    let colors = [("window",t.window),("background",t.background),("inset",t.inset),("card",t.card),("card-header",t.card_header),("popover",t.popover),
-        ("foreground",t.foreground),("muted-foreground",t.muted_foreground),("subtle-foreground",t.subtle_foreground),
-        ("primary",t.primary),("primary-foreground",t.primary_foreground),("primary-hover",t.primary_hover),
-        ("secondary",t.secondary),("secondary-hover",t.secondary_hover),("muted",t.muted),("accent",t.accent),
-        ("row-hover",t.row_hover),("row-active",t.row_active),("input",t.input),("track",t.track),("track-mark",t.track_mark),
-        ("border",t.border),("panel-border",t.panel_border),("ring",t.ring),("selection",t.selection),
-        ("destructive",t.destructive),("destructive-subtle",t.destructive_subtle),("destructive-subtle-border",t.destructive_subtle_border),
-        ("destructive-solid",t.destructive_solid),("destructive-solid-foreground",t.destructive_solid_foreground),
-        ("success",t.success),("warning",t.warning),("info",t.info),("notice",t.notice),("notice-border",t.notice_border),("busy",t.busy),
-        ("claude",t.claude),("codex",t.codex),("antigravity",t.antigravity)];
-    // The desktop's panel geometry, so both apps share their shapes.
-    format!(":root{{{}--panel-radius:{PANEL_RADIUS}px;--panel-gap:{PANEL_GAP}px;}}",colors.iter().map(|(name,color)|format!("--{name}:#{:06x};",to_hex(*color))).collect::<String>())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

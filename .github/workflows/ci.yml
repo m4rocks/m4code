@@ -18,20 +18,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: npm
-          cache-dependency-path: mobile/package-lock.json
-      - name: Build mobile SPA
-        run: |
-          npm --prefix mobile ci
-          npm --prefix mobile run build
-      - name: Mobile unit tests
-        run: npm --prefix mobile test
-      - name: Mobile browser tests (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          cd mobile
-          npx playwright install --with-deps chromium
-          npm run test:browser
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy

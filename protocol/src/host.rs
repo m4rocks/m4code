@@ -19,6 +19,12 @@ pub struct Hello {
     /// Issued bearer token for cross-origin web clients and remote desktops (same-origin web uses its cookie).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
+    /// Optional human-readable name for this client (e.g. machine name or browser label).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
+    /// Set when the connecting client is itself an m4code desktop host, so peers can identify it in the mesh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_host_id: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,6 +75,8 @@ pub enum HostCapability {
     Lsp,
     Github,
     Highlight,
+    Settings,
+    Presence,
     /// A capability from a newer host. The client treats the feature as missing.
     #[serde(other)]
     Unknown,
@@ -93,7 +101,7 @@ mod tests {
     #[test]
     fn hello_and_welcome_match_the_documented_shape() {
         let hello: Hello = serde_json::from_value(json!({ "protocol": 1, "client": "web", "capabilities": ["highlight"] })).unwrap();
-        assert_eq!(hello, Hello { protocol: 1, client: ClientKind::Web, capabilities: vec![ClientCapability::Highlight], token: None });
+        assert_eq!(hello, Hello { protocol: 1, client: ClientKind::Web, capabilities: vec![ClientCapability::Highlight], token: None, device_name: None, peer_host_id: None });
         let welcome = Welcome {
             host: "4f0c".into(),
             machine: "desktop".into(),
@@ -122,7 +130,7 @@ mod tests {
 
     #[test]
     fn the_agreed_version_is_the_lower_one() {
-        let hello = |protocol| Hello { protocol, client: ClientKind::Desktop, capabilities: vec![], token: None };
+        let hello = |protocol| Hello { protocol, client: ClientKind::Desktop, capabilities: vec![], token: None, device_name: None, peer_host_id: None };
         assert_eq!(Welcome::agreed_protocol(2, &hello(1)), 1);
         assert_eq!(Welcome::agreed_protocol(1, &hello(3)), 1);
     }

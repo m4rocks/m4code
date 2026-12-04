@@ -13,4 +13,4 @@ cargo install wasm-bindgen-cli --version '=0.2.129' --locked
 python3 -I web/serve.py 8787
 ```
 
-Open `http://127.0.0.1:8787` in a browser with WebGPU or WebGL2, or rebuild the desktop app after `./web/build.sh` to serve `web/dist/` directly from the host at `https://<machine>.<tailnet>.ts.net:8734/web/`.
+Open `http://127.0.0.1:8787` in a browser with WebGPU or WebGL2, or rebuild the desktop app after `./web/build.sh` to serve `web/dist/` directly from the host at `https://<machine>.<tailnet>.ts.net:8734/`.

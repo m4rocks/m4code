@@ -13,10 +13,6 @@ if (-not $Version) {
 }
 Write-Host "Packing m4code $Version"
 
-npm --prefix mobile ci
-if ($LASTEXITCODE -ne 0) { throw "mobile dependency installation failed" }
-npm --prefix mobile run build
-if ($LASTEXITCODE -ne 0) { throw "mobile build failed" }
 cargo build --release
 if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 

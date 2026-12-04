@@ -6,8 +6,9 @@ use serde_json::Value;
 use crate::host::{Hello, Welcome};
 use crate::path::HostPath;
 use crate::session;
+use crate::settings::{HostSettings, HostSettingsPatch};
 use crate::thread::Entry;
-use crate::workspace::{PeerHost, WorkspaceSnapshot};
+use crate::workspace::{ConnectedClient, PeerHost, WorkspaceSnapshot};
 
 /// Structured error kind returned in JSON-RPC error `data.kind`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,6 +129,12 @@ pub enum Call {
     GithubGraphql { query: String, vars: Value },
     #[serde(rename = "github/rest")]
     GithubRest { method: String, path: String, body: Option<Value> },
+    #[serde(rename = "presence/update")]
+    PresenceUpdate { active_session: Option<String> },
+    #[serde(rename = "settings/get")]
+    SettingsGet,
+    #[serde(rename = "settings/update")]
+    SettingsUpdate(Box<HostSettingsPatch>),
 }
 
 /// Host-to-client RPC replies.
@@ -144,6 +151,7 @@ pub enum Reply {
     Path(HostPath),
     FileText { text: String },
     Terminal(TerminalScreen),
+    Settings(Box<HostSettings>),
     Json(Value),
 }
 
@@ -156,6 +164,9 @@ pub enum HostNotification {
     TerminalScreen(TerminalScreen),
     TerminalExited { id: String, code: Option<i32> },
     LspMessage { id: String, message: Value },
+    ClientsChanged(Vec<ConnectedClient>),
+    PeersChanged(Vec<PeerHost>),
+    SettingsChanged(Box<HostSettings>),
 }
 
 /// Wire frame sent from client to host over WebSocket (or in-process channel).
@@ -183,7 +194,7 @@ mod tests {
     fn client_and_host_frames_round_trip_through_json() {
         let frame = ClientFrame {
             id: 7,
-            call: Call::HostHello(Hello { protocol: PROTOCOL, client: ClientKind::Web, capabilities: vec![], token: Some("tok".into()) }),
+            call: Call::HostHello(Hello { protocol: PROTOCOL, client: ClientKind::Web, capabilities: vec![], token: Some("tok".into()), device_name: None, peer_host_id: None }),
         };
         let encoded = serde_json::to_string(&frame).unwrap();
         let decoded: ClientFrame = serde_json::from_str(&encoded).unwrap();

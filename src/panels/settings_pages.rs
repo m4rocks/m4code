@@ -597,6 +597,19 @@ impl Workspace {
             .w_full()
             .child(settings_group("TAILSCALE", None, connection_rows));
 
+        #[cfg(not(native))]
+        {
+            let push = switch_row(
+                "remote-push",
+                "Notifications",
+                Some("Alert this device when a session needs you. Your computer must stay awake.".into()),
+                self.remote.push == Some(true),
+                |ws, _, cx| ws.toggle_web_push(cx),
+                cx,
+            );
+            page = page.child(settings_group("THIS DEVICE", None, vec![push.into_any_element()]));
+        }
+
         #[cfg(native)]
         if running {
             let active_qr = self.remote.pairing_qr();
@@ -756,6 +769,104 @@ impl Workspace {
             };
 
             page = page.child(settings_group("PAIRED DEVICES", None, device_rows));
+        }
+
+        // Connected desktop hosts (switch between desktops or pair a new one from a copied pairing link).
+        {
+            let mut host_rows: Vec<AnyElement> = Vec::new();
+            let mut hosts: Vec<_> = self.remote_hosts.hosts.iter().collect();
+            hosts.sort_by(|a, b| a.1.paired.machine.cmp(&b.1.paired.machine));
+            for (hid, host) in hosts {
+                let is_active = self.remote_hosts.active_remote_host_id() == Some(hid.as_str());
+                let status = if host.online {
+                    let sess = host.workspace.as_ref().map_or(0, |w| w.sessions.len());
+                    let clients = host.clients.len();
+                    format!("Online · {sess} sessions · {clients} clients")
+                } else {
+                    host.error.clone().unwrap_or_else(|| "Offline".into())
+                };
+                let hid_switch = hid.clone();
+                let mut actions = div().flex().items_center().gap(px(6.0)).flex_none();
+                actions = actions.child(
+                    btn::text(
+                        format!("remote-switch-{hid}"),
+                        if is_active { "Active" } else { "Switch" },
+                        !is_active && host.online,
+                    )
+                    .on_click(cx.listener(move |ws: &mut Workspace, _: &ClickEvent, window, cx| {
+                        ws.close_settings(window, cx);
+                        ws.switch_active_host(
+                            crate::remote::hosts::ActiveHost::Remote(m4code_protocol::path::HostId::from(hid_switch.as_str())),
+                            cx,
+                        );
+                    })),
+                );
+                #[cfg(native)]
+                {
+                    let hid_rm = hid.clone();
+                    actions = actions.child(
+                        btn::text(format!("remote-rm-{hid}"), "Remove", false)
+                            .on_click(cx.listener(move |ws: &mut Workspace, _: &ClickEvent, _, cx| {
+                                ws.remove_remote_host(&hid_rm, cx);
+                            })),
+                    );
+                }
+                host_rows.push(
+                    div()
+                        .px(px(14.0))
+                        .py(px(10.0))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_size(scaled(13.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme().foreground)
+                                        .child(host.paired.machine.clone()),
+                                )
+                                .child(faint(format!("{status} · {}", host.paired.origin))),
+                        )
+                        .child(actions)
+                        .into_any_element(),
+                );
+            }
+
+            host_rows.push(
+                remote_row(
+                    "Connect to another desktop",
+                    faint("Copy the pairing link on another desktop (Settings → Remote access → Copy link), then click here to pair."),
+                    btn::leading("remote-pair-clipboard", IconName::Link, "Pair from clipboard", true)
+                        .flex_none()
+                        .on_click(cx.listener(|ws: &mut Workspace, _: &ClickEvent, _, cx| {
+                            let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else {
+                                ws.toast("Clipboard is empty. Copy a pairing link from the other desktop first.", cx);
+                                return;
+                            };
+                            let trimmed = text.trim();
+                            if let Some((origin, hash)) = trimmed.split_once("#pair=")
+                                && !origin.is_empty()
+                                && !hash.trim().is_empty()
+                            {
+                                ws.pair_remote_host(origin.trim_end_matches('/').to_string(), hash.trim().to_string(), cx);
+                                ws.toast("Pairing with desktop…", cx);
+                            } else {
+                                ws.toast("Clipboard does not contain an m4code pairing link (https://…/#pair=CODE).", cx);
+                            }
+                        })),
+                )
+                .into_any_element(),
+            );
+
+            page = page.child(settings_group("INTERCONNECTED DESKTOPS", None, host_rows));
         }
         page
     }

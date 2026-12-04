@@ -8,11 +8,11 @@ default:
 # ---- App (Rust + GPUI) ----------------------------------------------------------------------------
 
 # Build the app.
-build: mobile-build
+build:
     cargo build --locked
 
 # Run the app.
-run: mobile-build
+run:
     cargo run --locked
 
 # Rust unit tests for the app and the protocol crate.
@@ -31,6 +31,10 @@ lint:
 check-wasm:
     cargo check --locked -p m4code-protocol --target wasm32-unknown-unknown
 
+# Build the embedded GPUI WebAssembly client into web/dist/. Needs nightly Rust + wasm-bindgen-cli.
+web-build:
+    sh web/build.sh
+
 # Test the Claude bridge's handling of background shells and subagents.
 test-bridge:
     node --test bridge/background-shells.test.mjs bridge/subagents.test.mjs
@@ -48,13 +52,3 @@ test: test-app test-bridge test-mod
 
 # What CI checks, plus the mod.
 ci: build test-app test-bridge test-mod
-
-# Build the embedded mobile companion (Node is needed only while building).
-mobile-build:
-    npm --prefix mobile ci
-    npm --prefix mobile run build
-
-# Test mobile API handling and the browser UI.
-mobile-test:
-    npm --prefix mobile test
-    npm --prefix mobile run test:browser

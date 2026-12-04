@@ -5,5 +5,6 @@ pub mod host;
 pub mod path;
 pub mod rpc;
 pub mod session;
+pub mod settings;
 pub mod thread;
 pub mod workspace;

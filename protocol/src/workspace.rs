@@ -53,6 +53,38 @@ pub struct SessionSummary {
     pub updated_at: i64,
 }
 
+/// A client currently connected to a host over WebSocket.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectedClient {
+    pub device_id: String,
+    pub name: String,
+    pub kind: crate::host::ClientKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_host_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_session: Option<String>,
+    #[serde(default)]
+    pub connected_at: i64,
+}
+
+/// Usage window summary in basis points (`0..=10000`, where `10000` is 100% used).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageWindowSummary {
+    pub used_bps: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<i64>,
+}
+
+/// Cached rate-limit usage for one harness on a host.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostUsageSummary {
+    pub harness: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub five_hour: Option<UsageWindowSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seven_day: Option<UsageWindowSummary>,
+}
+
 /// `workspace/subscribe` result.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceSnapshot {
@@ -61,6 +93,12 @@ pub struct WorkspaceSnapshot {
     pub machine: String,
     pub projects: Vec<ProjectSummary>,
     pub sessions: Vec<SessionSummary>,
+    #[serde(default)]
+    pub clients: Vec<ConnectedClient>,
+    #[serde(default)]
+    pub peers: Vec<PeerHost>,
+    #[serde(default)]
+    pub usage: Vec<HostUsageSummary>,
 }
 
 /// A discovered peer host on the user's tailnet.

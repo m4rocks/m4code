@@ -26,7 +26,7 @@ use auth::{Auth, Config};
 #[cfg(native)]
 use m4code_protocol::rpc::HostNotification;
 #[cfg(native)]
-use protocol::Job;
+use m4code_protocol::workspace::ConnectedClient;
 #[cfg(native)]
 use rpc::RpcJob;
 
@@ -48,8 +48,16 @@ pub struct Remote {
     pub epoch: String,
     pub machine: String,
     pub web_link: web_link::WebLink,
+    pub web_token: String,
     pub pending_session_subs: std::collections::HashMap<u64, (String, String)>,
     pub host_id: Option<String>,
+    pub paired_hosts: Vec<hosts::PairedHost>,
+    pub reconnect_backoff_secs: u64,
+    pub next_reconnect_at: Option<web_time::Instant>,
+    pub last_reconnect_seq: u64,
+    /// Whether this browser gets Web Push alerts; `None` until the service worker answers.
+    pub push: Option<bool>,
+    pub push_busy: bool,
 }
 
 #[cfg(not(native))]
@@ -81,9 +89,9 @@ pub struct Remote {
     pub epoch: String,
     pub machine: String,
     pub tailscale_login: Option<String>,
-    pub jobs: Option<tokio::sync::mpsc::Receiver<Job>>,
     pub rpc_jobs: Option<tokio::sync::mpsc::Receiver<RpcJob>>,
     pub notifications: Option<tokio::sync::broadcast::Sender<HostNotification>>,
+    pub connected_clients: Arc<Mutex<std::collections::HashMap<u64, ConnectedClient>>>,
     stop: Option<tokio::sync::watch::Sender<bool>>,
     server: Option<tokio::task::JoinHandle<()>>,
     push: Option<tokio::sync::mpsc::Sender<push::Notice>>,
@@ -112,9 +120,9 @@ impl Default for Remote {
             epoch: uuid::Uuid::new_v4().to_string(),
             machine: rpc::local_machine_name(),
             tailscale_login: None,
-            jobs: None,
             rpc_jobs: None,
             notifications: None,
+            connected_clients: Arc::default(),
             stop: None,
             server: None,
             push: None,
@@ -134,6 +142,13 @@ impl Remote {
     pub fn host_id(&self) -> &str { &self.config.host_id }
     pub fn save(&self) -> Result<(), String> { auth::write_private(&crate::datadir::data_dir().join("remote.json"), &self.config) }
 
+    /// Currently connected WebSocket clients on this host.
+    pub fn clients(&self) -> Vec<ConnectedClient> {
+        let mut list: Vec<ConnectedClient> = self.connected_clients.lock().unwrap().values().cloned().collect();
+        list.sort_by(|a, b| a.connected_at.cmp(&b.connected_at).then_with(|| a.name.cmp(&b.name)));
+        list
+    }
+
     /// Broadcast a protocol notification to all subscribed WebSocket clients.
     pub fn emit(&self, notification: HostNotification) {
         if let Some(tx) = &self.notifications {
@@ -141,14 +156,13 @@ impl Remote {
         }
     }
 
-    /// Serve the web client, WebSocket RPC, and legacy mobile API on localhost for `origin`.
-    pub fn start(&mut self, origin: String, theme: String) -> Result<(), String> {
+    /// Serve the web client and WebSocket RPC on localhost for `origin`.
+    pub fn start(&mut self, origin: String) -> Result<(), String> {
         self.shutdown();
         let host_id = self.config.ensure_host_id();
         let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, PORT))
             .map_err(|e| format!("Could not listen on localhost:{PORT}: {e}"))?;
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
-        let (jobs, queue) = tokio::sync::mpsc::channel(32);
         let (rpc_tx, rpc_rx) = tokio::sync::mpsc::channel(64);
         let (notif_tx, _) = tokio::sync::broadcast::channel(256);
         let (stop, mut shutdown) = tokio::sync::watch::channel(false);
@@ -167,18 +181,17 @@ impl Remote {
             extra_origins.push(valid);
         }
 
+        self.connected_clients.lock().unwrap().clear();
         let state = server::State::new(
             server::Config {
                 origin,
                 extra_origins,
-                epoch: self.epoch.clone(),
                 host_id,
                 machine: self.machine.clone(),
                 tailscale_login: self.tailscale_login.clone(),
-                theme,
             },
             self.auth.clone(),
-            jobs,
+            self.connected_clients.clone(),
             rpc_tx,
             notif_tx.clone(),
             shutdown.clone(),
@@ -194,7 +207,6 @@ impl Remote {
         });
         self.stop = Some(stop);
         self.server = Some(server);
-        self.jobs = Some(queue);
         self.rpc_jobs = Some(rpc_rx);
         self.notifications = Some(notif_tx);
         self.push = Some(push);
@@ -204,7 +216,6 @@ impl Remote {
 
     pub fn shutdown(&mut self) {
         if let Some(stop) = self.stop.take() { let _ = stop.send(true); }
-        self.jobs = None;
         self.rpc_jobs = None;
         self.notifications = None;
         self.push = None;

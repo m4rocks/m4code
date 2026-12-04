@@ -203,6 +203,52 @@ impl Workspace {
         };
         let clean = |s: &str| s.trim().trim_matches('"').to_string();
         let (shell_t, claude_t) = (clean(shell.read(cx).value().as_ref()), clean(claude.read(cx).value().as_ref()));
+
+        // When targeting a remote desktop host, keep UI scale local and send host settings over WebSocket.
+        if let Some(remote_host_id) = self.remote_hosts.active_remote_host_id().map(str::to_string) {
+            let scale_changed = self.store.data.settings.scale != (scale != 100).then_some(scale);
+            self.store.data.settings.scale = (scale != 100).then_some(scale);
+            if scale_changed {
+                crate::panels::scale::set(scale);
+                self.store.mark_dirty();
+                self.store.save_if_dirty();
+            }
+            let patch = m4code_protocol::settings::HostSettingsPatch {
+                default_harness: Some(default_model.harness.key().to_string()),
+                default_model: Some((!default_model.id.is_empty()).then(|| default_model.id.clone())),
+                effort: serde_json::to_value(effort).ok().and_then(|v| v.as_str().map(str::to_string)),
+                permission: Some(permission.and_then(|p| serde_json::to_value(p).ok()?.as_str().map(str::to_string))),
+                text_generation_model: Some(text_generation_model.map(|m| format!("{}:{}", m.harness.key(), m.id))),
+                auto_handoff_model: Some(auto_handoff_model.map(|m| format!("{}:{}", m.harness.key(), m.id))),
+                follow_up: Some(match follow_up {
+                    crate::store::FollowUp::Queue => "queue".into(),
+                    crate::store::FollowUp::Steer => "steer".into(),
+                }),
+                auto_compact: Some(auto_compact),
+                auto_compact_threshold: Some(crate::harness::compaction::clamp_threshold(auto_compact_threshold)),
+                usage_display: Some(match usage_display {
+                    crate::store::UsageDisplay::Used => "used".into(),
+                    crate::store::UsageDisplay::Left => "left".into(),
+                }),
+                notify_model_on_limit: Some(notify_model_on_limit),
+                auto_handoff_on_limit: Some(auto_handoff_on_limit),
+                shell: Some((!shell_t.is_empty()).then_some(shell_t)),
+                chrome_default: Some(chrome),
+                enabled_harnesses: Some(subagents.enabled.iter().map(|h| h.key().to_string()).collect()),
+                m4code_tools_off: Some(
+                    m4code_off
+                        .iter()
+                        .filter_map(|f| serde_json::to_value(f).ok()?.as_str().map(str::to_string))
+                        .collect(),
+                ),
+                revoke_device: None,
+            };
+            self.send_remote_settings_patch(remote_host_id, patch, cx);
+            self.focus_active(window, cx);
+            cx.notify();
+            return;
+        }
+
         let mut warnings = Vec::new();
 
         // Keep a name typed on the Projects page.
