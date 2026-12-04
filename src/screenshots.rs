@@ -90,7 +90,7 @@ fn capture() -> Result<()> {
     };
     let mut cx = HeadlessAppContext::with_platform(
         Arc::new(CosmicTextSystem::new(font)),
-        Arc::new(crate::Assets),
+        Arc::new(crate::shell::Assets),
         renderer,
     );
     let project = fixture.path().join("demo");
@@ -102,8 +102,8 @@ fn capture() -> Result<()> {
     }
     let projects = if scenario == "editor" || session_scenario { vec![dunce::canonicalize(&project)?] } else { Vec::new() };
     let (window, workspace) = cx.update(|app| {
-        crate::init_ui(app);
-        crate::open_main_window(projects.clone(), app)
+        crate::shell::init_ui(app);
+        crate::shell::open_main_window(projects.clone(), app)
     });
     workspace.update(&mut cx, |ws, _| {
         ws.model_lookups.list = |harness, _, _| Ok(crate::harness::HarnessCatalog {
