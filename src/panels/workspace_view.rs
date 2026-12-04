@@ -161,6 +161,252 @@ impl Workspace {
             .into_any_element()
     }
 
+    #[cfg(not(native))]
+    fn render_web_connect_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        use gpui_kit::component::input::Input;
+        self.ensure_web_connect_inputs(window, cx);
+        let scaled = crate::panels::scale::px;
+        let toast = self.render_toast(cx);
+        let origin_input = self.remote.connect_origin.clone();
+        let code_input = self.remote.connect_code.clone();
+        let error = self.remote.error.clone();
+        let reconnecting = self.remote.next_reconnect_at.is_some();
+        let target_origin = self.remote.config.origin.clone();
+
+        let saved_hosts: Vec<_> = self
+            .remote
+            .paired_hosts
+            .iter()
+            .filter(|h| !h.host_id.is_empty())
+            .cloned()
+            .collect();
+
+        let status_row = if let Some(err) = error {
+            div()
+                .px(px(12.0))
+                .py(px(10.0))
+                .rounded(px(8.0))
+                .bg(theme().destructive_subtle)
+                .border_1()
+                .border_color(theme().destructive_subtle_border)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(scaled(12.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme().foreground)
+                                .child(err),
+                        )
+                        .when(reconnecting, |d| {
+                            d.child(
+                                div()
+                                    .text_size(scaled(11.0))
+                                    .text_color(theme().muted_foreground)
+                                    .child("Retrying automatically…"),
+                            )
+                        }),
+                )
+                .child(
+                    btn::text("web-connect-retry", "Retry", false)
+                        .flex_none()
+                        .on_click(cx.listener(|ws, _: &ClickEvent, _, cx| ws.retry_web_connect(cx))),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .px(px(12.0))
+                .py(px(10.0))
+                .rounded(px(8.0))
+                .bg(theme().inset)
+                .border_1()
+                .border_color(theme().panel_border)
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(crate::panels::ui::spinner::spinner("web-connecting-spin", 12.0))
+                .child(
+                    div()
+                        .text_size(scaled(12.0))
+                        .text_color(theme().muted_foreground)
+                        .child(format!("Connecting to {target_origin}…")),
+                )
+                .into_any_element()
+        };
+
+        let mut card = div()
+            .w_full()
+            .max_w(px(440.0))
+            .p(px(24.0))
+            .rounded(px(12.0))
+            .bg(theme().card)
+            .border_1()
+            .border_color(theme().panel_border)
+            .flex()
+            .flex_col()
+            .gap(px(16.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .text_size(scaled(18.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme().foreground)
+                            .child("Connect to m4code"),
+                    )
+                    .child(
+                        div()
+                            .text_size(scaled(12.5))
+                            .text_color(theme().muted_foreground)
+                            .child("Pair with a running desktop host to access sessions, projects, and settings."),
+                    ),
+            )
+            .child(status_row)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .when_some(origin_input, |d, input| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(
+                                    div()
+                                        .text_size(scaled(11.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme().muted_foreground)
+                                        .child("Desktop address"),
+                                )
+                                .child(Input::new(&input)),
+                        )
+                    })
+                    .when_some(code_input, |d, input| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(
+                                    div()
+                                        .text_size(scaled(11.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme().muted_foreground)
+                                        .child("Pairing code (or paste pairing link)"),
+                                )
+                                .child(Input::new(&input)),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .pt(px(2.0))
+                            .child(
+                                btn::text("web-connect-submit", "Connect", true)
+                                    .on_click(cx.listener(|ws, _: &ClickEvent, _, cx| ws.submit_web_connect(cx))),
+                            )
+                            .child(
+                                btn::leading("web-connect-paste", IconName::Link, "Pair from clipboard", false)
+                                    .on_click(cx.listener(|ws, _: &ClickEvent, _, cx| {
+                                        let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else {
+                                            ws.toast("Clipboard is empty. Copy a pairing link from desktop Settings → Remote access.", cx);
+                                            return;
+                                        };
+                                        if let Some((origin, code)) = text.trim().split_once("#pair=")
+                                            && !origin.is_empty()
+                                            && !code.trim().is_empty()
+                                        {
+                                            ws.pair_remote_host(origin.trim_end_matches('/').to_string(), code.trim().to_string(), cx);
+                                            ws.toast("Pairing with desktop…", cx);
+                                        } else {
+                                            ws.toast("Clipboard does not contain an m4code pairing link (https://…/#pair=CODE).", cx);
+                                        }
+                                    })),
+                            ),
+                    ),
+            );
+
+        if !saved_hosts.is_empty() {
+            let mut list = div().flex().flex_col().gap(px(6.0)).child(
+                div()
+                    .text_size(scaled(10.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme().subtle_foreground)
+                    .child("SAVED DESKTOPS"),
+            );
+            for (i, host) in saved_hosts.into_iter().enumerate() {
+                let hid = host.host_id.clone();
+                list = list.child(
+                    div()
+                        .id(gpui::SharedString::from(format!("web-saved-host-{i}")))
+                        .px(px(12.0))
+                        .py(px(8.0))
+                        .rounded(px(8.0))
+                        .bg(theme().inset)
+                        .border_1()
+                        .border_color(theme().panel_border)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme().row_hover))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .on_click(cx.listener(move |ws, _: &ClickEvent, _, cx| {
+                            ws.switch_active_host(
+                                crate::remote::hosts::ActiveHost::Remote(m4code_protocol::path::HostId::from(hid.as_str())),
+                                cx,
+                            );
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .min_w_0()
+                                .child(div().text_size(scaled(12.5)).font_weight(FontWeight::MEDIUM).text_color(theme().foreground).child(host.machine))
+                                .child(div().text_size(scaled(11.0)).text_color(theme().muted_foreground).child(host.origin)),
+                        )
+                        .child(div().text_size(scaled(11.5)).text_color(theme().primary).child("Connect")),
+                );
+            }
+            card = card.child(list);
+        }
+
+        card = card.child(
+            div()
+                .text_size(scaled(11.5))
+                .text_color(theme().subtle_foreground)
+                .child("On your desktop m4code, open Settings → Remote access and click Show QR code or Copy link."),
+        );
+
+        div()
+            .id("web-connect-root")
+            .size_full()
+            .bg(theme().window)
+            .text_color(theme().foreground)
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(px(16.0))
+            .child(card)
+            .children(toast)
+    }
+
     fn render_update_banner(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (text, action) = match &self.update.status {
             Status::Available { version } => (format!("m4code {version} is available"), Some(("Download", Act::InstallUpdate))),
@@ -729,6 +975,10 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(not(native))]
+        if !self.web_connected() {
+            return self.render_web_connect_screen(window, cx);
+        }
         // Window title follows the active session.
         let title = match self.active_id().and_then(|id| self.store.session(id)) {
             Some(s) => format!("{} — m4code", s.display_title()),

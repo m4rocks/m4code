@@ -333,6 +333,89 @@ mod remote {
             }
         }
 
+        pub(crate) fn web_connected(&self) -> bool {
+            self.remote_hosts.active_remote_host().is_some_and(|h| h.online)
+        }
+
+        pub(crate) fn retry_web_connect(&mut self, cx: &mut Context<Self>) {
+            self.remote.error = None;
+            self.remote.reconnect_backoff_secs = 0;
+            let origin = self.remote.config.origin.clone();
+            let token = self.remote.web_token.clone();
+            self.connect_web_origin(origin, token);
+            cx.notify();
+        }
+
+        pub(crate) fn ensure_web_connect_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+            if self.remote.connect_origin.is_none() {
+                let initial = self.remote.config.origin.clone();
+                let input = cx.new(|cx| {
+                    let mut state = gpui_kit::component::input::InputState::new(window, cx)
+                        .placeholder("https://workstation.tailnet.ts.net:8734");
+                    if !initial.is_empty() {
+                        state.set_value(initial, window, cx);
+                    }
+                    state
+                });
+                self.remote.connect_origin = Some(input);
+            }
+            if self.remote.connect_code.is_none() {
+                let input = cx.new(|cx| {
+                    gpui_kit::component::input::InputState::new(window, cx)
+                        .placeholder("6-digit code or paste pairing link")
+                });
+                self.remote.connect_code = Some(input);
+            }
+        }
+
+        pub(crate) fn submit_web_connect(&mut self, cx: &mut Context<Self>) {
+            let origin_raw = self
+                .remote
+                .connect_origin
+                .as_ref()
+                .map(|i| i.read(cx).value().trim().to_string())
+                .unwrap_or_default();
+            let code_raw = self
+                .remote
+                .connect_code
+                .as_ref()
+                .map(|i| i.read(cx).value().trim().to_string())
+                .unwrap_or_default();
+
+            // Accept a full pasted pairing link (`https://.../#pair=CODE`) in either input.
+            if let Some((origin, code)) = code_raw.split_once("#pair=").or_else(|| origin_raw.split_once("#pair=")) {
+                let origin = origin.trim().trim_end_matches('/').to_string();
+                let code = code.trim().to_string();
+                if !origin.is_empty() && !code.is_empty() {
+                    self.remote.error = None;
+                    self.pair_remote_host(origin, code, cx);
+                    return;
+                }
+            }
+
+            let origin = origin_raw.trim_end_matches('/').to_string();
+            if origin.is_empty() {
+                self.toast("Enter a desktop host address first.", cx);
+                return;
+            }
+            if !code_raw.is_empty() {
+                self.remote.error = None;
+                self.pair_remote_host(origin, code_raw, cx);
+            } else {
+                let saved_token = self
+                    .remote
+                    .paired_hosts
+                    .iter()
+                    .find(|h| h.origin == origin)
+                    .map(|h| h.token.clone())
+                    .unwrap_or_default();
+                self.remote.error = None;
+                self.remote.reconnect_backoff_secs = 0;
+                self.connect_web_origin(origin, saved_token);
+                cx.notify();
+            }
+        }
+
         pub(crate) fn switch_active_host(&mut self, target: crate::remote::hosts::ActiveHost, cx: &mut Context<Self>) {
             let crate::remote::hosts::ActiveHost::Remote(host_id) = target;
             let Some(paired) = self

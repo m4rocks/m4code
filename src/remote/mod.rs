@@ -58,6 +58,8 @@ pub struct Remote {
     /// Whether this browser gets Web Push alerts; `None` until the service worker answers.
     pub push: Option<bool>,
     pub push_busy: bool,
+    pub connect_origin: Option<gpui::Entity<gpui_kit::component::input::InputState>>,
+    pub connect_code: Option<gpui::Entity<gpui_kit::component::input::InputState>>,
 }
 
 #[cfg(not(native))]
