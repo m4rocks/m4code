@@ -79,7 +79,7 @@ pub struct EditorPane {
     pub stale: bool,
     /// When the last listing arrived, so a stream of changes (Claude writing file after file) lists the folder at
     /// most every `RELIST_GAP` rather than after each one.
-    pub listed_at: Option<std::time::Instant>,
+    pub listed_at: Option<web_time::Instant>,
     /// A listing is set to follow once `RELIST_GAP` has passed.
     pub relist_due: bool,
     pub _sub: Subscription,
@@ -124,6 +124,7 @@ impl EditorPane {
 }
 
 /// Add the grammars gpui-kit doesn't ship to the highlighter (see `files::language` for the names). Once, at startup.
+#[cfg(native)]
 pub fn register_languages() {
     use gpui_kit::component::highlighter::{LanguageConfig, LanguageRegistry};
     let gleam = LanguageConfig::new(
@@ -149,7 +150,11 @@ pub fn register_languages() {
     }
 }
 
+#[cfg(not(native))]
+pub fn register_languages() {}
+
 /// tree-sitter-javascript's `highlights-jsx.scm`, which gpui-kit leaves out.
+#[cfg(native)]
 const JSX_HIGHLIGHTS: &str = r#"
 (jsx_opening_element (identifier) @tag (#match? @tag "^[a-z][^.]*$"))
 (jsx_closing_element (identifier) @tag (#match? @tag "^[a-z][^.]*$"))
@@ -290,7 +295,7 @@ impl Workspace {
             let _ = this.update(cx, |ws, cx| {
                 let Some(pane) = ws.panes.get_mut(&id) else { return };
                 pane.listing = false;
-                pane.listed_at = Some(std::time::Instant::now());
+                pane.listed_at = Some(web_time::Instant::now());
                 let relist = std::mem::take(&mut pane.relist);
                 pane.changed = std::sync::Arc::new(listing.changed);
                 pane.truncated = listing.truncated;
@@ -367,10 +372,13 @@ impl Workspace {
                     watcher.watch(&root, notify::RecursiveMode::Recursive).ok()?;
                     // A session started below the repository's top (or in a linked worktree) doesn't contain `.git` or
                     // the shared `refs`/`worktrees` folders, so watch them directly.
-                    let (git_dir, common_git_dir) = git2::Repository::discover(&root)
-                        .ok()
-                        .map(|r| (dunce::canonicalize(r.path()).ok(), dunce::canonicalize(r.commondir()).ok()))
-                        .unwrap_or((None, None));
+    #[cfg(native)]
+    let (git_dir, common_git_dir) = git2::Repository::discover(&root)
+        .ok()
+        .map(|r| (dunce::canonicalize(r.path()).ok(), dunce::canonicalize(r.commondir()).ok()))
+        .unwrap_or((None, None));
+    #[cfg(not(native))]
+    let (git_dir, common_git_dir): (Option<PathBuf>, Option<PathBuf>) = (None, None);
                     if let Some(dir) = git_dir.as_ref().filter(|d| !d.starts_with(&root)) {
                         let _ = watcher.watch(dir, notify::RecursiveMode::NonRecursive);
                     }

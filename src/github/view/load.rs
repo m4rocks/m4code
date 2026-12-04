@@ -190,7 +190,7 @@ impl GithubView {
     /// The 90-second refresh: only what is on screen; the other list reloads when its tab is chosen.
     pub(super) fn reload_visible(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let other = if self.kind == Kind::Issue { Kind::Pull } else { Kind::Issue };
-        self.last_refresh = std::time::Instant::now();
+        self.last_refresh = web_time::Instant::now();
         self.lists[idx(other)].loaded = false;
         self.load_list(self.kind, false, window, cx);
         self.reload_detail(window, cx);

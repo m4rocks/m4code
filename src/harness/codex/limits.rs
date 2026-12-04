@@ -8,7 +8,9 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{LazyLock, Mutex, mpsc};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::Duration;
+use std::time::SystemTime;
+use web_time::Instant;
 
 use serde_json::{Value, json};
 
@@ -364,7 +366,7 @@ mod tests {
         // The most recently written log wins, whichever day folder it sits in.
         std::fs::write(&newer, READING).unwrap();
         std::fs::write(&older, READING.replace("24.0", "50.0")).unwrap();
-        let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        let hour_ago = web_time::SystemTime::now() - std::time::Duration::from_secs(3600);
         std::fs::File::options().write(true).open(&newer).unwrap().set_modified(hour_ago).unwrap();
         assert_eq!(read(home.path()).unwrap().five_hour.unwrap().utilization, Some(0.5));
     }

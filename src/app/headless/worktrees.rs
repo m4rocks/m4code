@@ -24,7 +24,7 @@ fn switching_between_worktrees_in_the_workspace() {
         .update(|app| gpui_kit::open_window(Default::default(), app, |window, app| app.new(|cx| Workspace::new(window, initial, cx))))
         .unwrap();
     let step = |cx: &mut TestAppContext, f: &dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)| {
-        let t = std::time::Instant::now();
+        let t = web_time::Instant::now();
         cx.update_window(window, |_, window, app| ws.update(app, |ws, cx| f(ws, window, cx))).unwrap();
         let acted = t.elapsed();
         for _ in 0..2 {
@@ -35,7 +35,7 @@ fn switching_between_worktrees_in_the_workspace() {
     };
 
     let wait = |cx: &mut TestAppContext, what: &str, done: &dyn Fn(&Workspace, &App) -> bool| {
-        let t = std::time::Instant::now();
+        let t = web_time::Instant::now();
         let mut said = None;
         while !ws.read_with(cx, |ws, app| done(ws, app)) {
             said = ws.read_with(cx, |ws, _| ws.toast.as_ref().map(|t| t.text.clone())).or(said);
@@ -231,7 +231,7 @@ fn switching_between_worktrees_in_the_workspace() {
 #[ignore]
 fn switching_between_worktrees() {
     let t = std::thread::spawn(switching_between_worktrees_in_the_workspace);
-    let start = std::time::Instant::now();
+    let start = web_time::Instant::now();
     while !t.is_finished() {
         assert!(start.elapsed() < Duration::from_secs(120), "the workspace froze");
         std::thread::sleep(Duration::from_millis(100));
@@ -271,7 +271,7 @@ fn removing_a_worktree_when_its_session_ends() {
         }
     };
     let wait = |cx: &mut TestAppContext, what: &str, done: &dyn Fn(&Workspace) -> bool| {
-        let t = std::time::Instant::now();
+        let t = web_time::Instant::now();
         while !ws.read_with(cx, |ws, _| done(ws)) {
             assert!(t.elapsed() < Duration::from_secs(30), "{what} never happened: {:?}", ws.read_with(cx, |ws, _| ws.toast.as_ref().map(|t| t.text.clone())));
             std::thread::sleep(Duration::from_millis(100));
@@ -369,7 +369,7 @@ fn removing_a_worktree_when_its_session_ends() {
 #[ignore]
 fn removing_a_worktree() {
     let t = std::thread::spawn(removing_a_worktree_when_its_session_ends);
-    let start = std::time::Instant::now();
+    let start = web_time::Instant::now();
     while !t.is_finished() {
         assert!(start.elapsed() < Duration::from_secs(120), "the workspace froze");
         std::thread::sleep(Duration::from_millis(100));

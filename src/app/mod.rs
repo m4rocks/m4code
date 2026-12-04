@@ -59,7 +59,485 @@ pub mod palette;
 pub mod picker;
 mod pickup;
 mod repo;
+#[cfg(native)]
 mod remote;
+#[cfg(not(native))]
+mod remote {
+    use super::*;
+    use crate::remote::hosts::ConnectedHost;
+    use crate::remote::web_link::{WebWsEvent, load_saved_host};
+    use m4code_protocol::path::SessionKey;
+    use m4code_protocol::rpc::{Call, HostFrame, HostNotification, Reply};
+    use m4code_protocol::session::Mirror;
+
+    pub struct Operation;
+    impl Workspace {
+        pub(crate) fn start_remote(&mut self, window: &Window, cx: &mut Context<Self>) {
+            self.remote.paired_hosts = crate::remote::web_link::load_paired_hosts();
+            for paired in &self.remote.paired_hosts {
+                if !paired.host_id.is_empty() {
+                    self.remote_hosts.hosts.entry(paired.host_id.clone()).or_insert_with(|| ConnectedHost {
+                        paired: paired.clone(),
+                        workspace: None,
+                        settings: None,
+                        clients: Vec::new(),
+                        peers: Vec::new(),
+                        online: false,
+                        error: None,
+                    });
+                }
+            }
+            let (origin, token) = load_saved_host();
+            let chosen = self
+                .remote
+                .paired_hosts
+                .iter()
+                .find(|h| h.origin == origin)
+                .cloned()
+                .unwrap_or(crate::remote::hosts::PairedHost {
+                    host_id: String::new(),
+                    machine: origin.clone(),
+                    origin,
+                    token,
+                });
+            self.connect_web_origin(chosen.origin, chosen.token);
+            self.remote.last_reconnect_seq = crate::remote::web_link::reconnect_seq();
+            cx.spawn(async move |this, cx| {
+                let on = crate::remote::web_link::push_enabled().await;
+                let _ = this.update(cx, |ws, cx| {
+                    ws.remote.push = Some(on);
+                    cx.notify();
+                });
+            })
+            .detach();
+            cx.spawn_in(window, async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_millis(50)).await;
+                    if this.update_in(cx, |ws, _window, cx| ws.poll_web_link(cx)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+
+        fn connect_web_origin(&mut self, origin: String, token: String) {
+            self.remote.config.origin = origin.clone();
+            self.remote.web_token = token.clone();
+            self.remote.next_reconnect_at = None;
+            if let Err(why) = self.remote.web_link.connect(&origin, token) {
+                self.remote.error = Some(why);
+                self.schedule_web_reconnect();
+            }
+        }
+
+        fn schedule_web_reconnect(&mut self) {
+            let secs = if self.remote.reconnect_backoff_secs == 0 {
+                1
+            } else {
+                (self.remote.reconnect_backoff_secs * 2).min(30)
+            };
+            self.remote.reconnect_backoff_secs = secs;
+            self.remote.next_reconnect_at = Some(web_time::Instant::now() + Duration::from_secs(secs));
+        }
+
+        fn poll_web_link(&mut self, cx: &mut Context<Self>) {
+            // Immediate reconnect when the browser comes back online or returns to foreground.
+            let seq = crate::remote::web_link::reconnect_seq();
+            if seq != self.remote.last_reconnect_seq {
+                self.remote.last_reconnect_seq = seq;
+                if self.remote.next_reconnect_at.is_some() {
+                    self.remote.reconnect_backoff_secs = 0;
+                    let origin = self.remote.config.origin.clone();
+                    let token = self.remote.web_token.clone();
+                    self.connect_web_origin(origin, token);
+                }
+            }
+            if let Some(at) = self.remote.next_reconnect_at
+                && web_time::Instant::now() >= at
+            {
+                let origin = self.remote.config.origin.clone();
+                let token = self.remote.web_token.clone();
+                self.connect_web_origin(origin, token);
+            }
+
+            // Wait for the host's welcome, so the link has a host to open the session on.
+            if let Some(host_id) = self.remote.host_id.clone()
+                && let Some(session) = crate::remote::web_link::take_session_link()
+            {
+                self.open_remote_session(host_id, session, cx);
+            }
+            let events = self.remote.web_link.drain();
+            if events.is_empty() {
+                return;
+            }
+            for ev in events {
+                match ev {
+                    WebWsEvent::Open => {
+                        self.remote.error = None;
+                        self.remote.reconnect_backoff_secs = 0;
+                        self.remote.next_reconnect_at = None;
+                    }
+                    WebWsEvent::Frame(HostFrame::Response { id, result }) => match result {
+                        Ok(Reply::Welcome(w)) => {
+                            self.remote.machine = w.machine.clone();
+                            self.remote.host_id = Some(w.host.clone());
+                            self.remote_hosts.active_host =
+                                crate::remote::hosts::ActiveHost::Remote(m4code_protocol::path::HostId::from(w.host.as_str()));
+                            let paired = crate::remote::hosts::PairedHost {
+                                host_id: w.host.clone(),
+                                machine: w.machine.clone(),
+                                origin: self.remote.config.origin.clone(),
+                                token: self.remote.web_token.clone(),
+                            };
+                            if let Some(existing) = self
+                                .remote
+                                .paired_hosts
+                                .iter_mut()
+                                .find(|h| h.origin == paired.origin || (!h.host_id.is_empty() && h.host_id == paired.host_id))
+                            {
+                                *existing = paired.clone();
+                            } else {
+                                self.remote.paired_hosts.push(paired.clone());
+                            }
+                            crate::remote::web_link::save_paired_hosts(&self.remote.paired_hosts);
+                            crate::remote::web_link::save_active_host_origin(&paired.origin);
+                            self.remote_hosts.hosts.insert(
+                                w.host.clone(),
+                                ConnectedHost {
+                                    paired,
+                                    workspace: None,
+                                    settings: None,
+                                    clients: Vec::new(),
+                                    peers: Vec::new(),
+                                    online: true,
+                                    error: None,
+                                },
+                            );
+                            self.remote.web_link.send(Call::WorkspaceSubscribe);
+                            self.remote.web_link.send(Call::SettingsGet);
+                            // Re-subscribe to the active remote session after reconnect.
+                            if let Some(active) = self.remote_hosts.active_remote.clone()
+                                && active.host.as_str() == w.host
+                                && let Some(req_id) =
+                                    self.remote.web_link.send(Call::SessionSubscribe { session: active.id.clone() })
+                            {
+                                self.remote.pending_session_subs.insert(req_id, (w.host.clone(), active.id));
+                            }
+                        }
+                        Ok(Reply::Workspace(snap)) => {
+                            self.apply_web_workspace(snap);
+                        }
+                        Ok(Reply::Settings(settings)) => {
+                            if let Some(hid) = self.remote.host_id.clone()
+                                && let Some(host) = self.remote_hosts.hosts.get_mut(&hid)
+                            {
+                                host.settings = Some(*settings);
+                            }
+                        }
+                        Ok(Reply::Session(snap)) => {
+                            if let Some((host_id, sid)) = self.remote.pending_session_subs.remove(&id) {
+                                self.remote_hosts.mirrors.insert(SessionKey::new(host_id, sid), Mirror::new(*snap));
+                            } else if let Some(key) = self.remote_hosts.active_remote.clone() {
+                                self.remote_hosts.mirrors.insert(key, Mirror::new(*snap));
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(err) => {
+                            self.remote.error = Some(err.message);
+                        }
+                    },
+                    WebWsEvent::Frame(HostFrame::Notification { notification }) => match notification {
+                        HostNotification::WorkspaceChanged(snap) => {
+                            self.apply_web_workspace(snap);
+                        }
+                        HostNotification::ClientsChanged(clients) => {
+                            if let Some(hid) = self.remote.host_id.clone()
+                                && let Some(host) = self.remote_hosts.hosts.get_mut(&hid)
+                            {
+                                host.clients = clients;
+                            }
+                        }
+                        HostNotification::PeersChanged(peers) => {
+                            self.remote_hosts.discovered = peers.clone();
+                            if let Some(hid) = self.remote.host_id.clone()
+                                && let Some(host) = self.remote_hosts.hosts.get_mut(&hid)
+                            {
+                                host.peers = peers;
+                            }
+                        }
+                        HostNotification::SettingsChanged(settings) => {
+                            if let Some(hid) = self.remote.host_id.clone()
+                                && let Some(host) = self.remote_hosts.hosts.get_mut(&hid)
+                            {
+                                host.settings = Some(*settings);
+                            }
+                        }
+                        HostNotification::Session(notif) => {
+                            if let Some(host_id) = self.remote.host_id.clone() {
+                                let sid = notif.session().to_string();
+                                let key = SessionKey::new(host_id.clone(), sid.clone());
+                                if let Some(mirror) = self.remote_hosts.mirrors.get_mut(&key)
+                                    && mirror.apply(&notif).is_err()
+                                    && let Some(req_id) = self.remote.web_link.send(Call::SessionSubscribe { session: sid.clone() })
+                                {
+                                    self.remote.pending_session_subs.insert(req_id, (host_id, sid));
+                                }
+                            }
+                        }
+                        HostNotification::TerminalScreen(_)
+                        | HostNotification::TerminalExited { .. }
+                        | HostNotification::LspMessage { .. } => {}
+                    },
+                    WebWsEvent::Closed(why) | WebWsEvent::Error(why) => {
+                        self.remote.error = Some(why.clone());
+                        if let Some(hid) = self.remote.host_id.clone()
+                            && let Some(host) = self.remote_hosts.hosts.get_mut(&hid)
+                        {
+                            host.online = false;
+                            host.error = Some(why);
+                        }
+                        self.schedule_web_reconnect();
+                    }
+                }
+            }
+            cx.notify();
+        }
+
+        fn apply_web_workspace(&mut self, snap: m4code_protocol::workspace::WorkspaceSnapshot) {
+            let hid = snap.host.0.clone();
+            self.remote_hosts.discovered = snap.peers.clone();
+            self.store.data.projects = snap
+                .projects
+                .iter()
+                .map(|p| crate::store::Project {
+                    id: p.id.clone(),
+                    name: p.name.clone(),
+                    path: PathBuf::from(&p.path.0),
+                    added_at: 0,
+                    collapsed: false,
+                    git: p.branch.clone().map(|branch| crate::git::GitInfo {
+                        root: PathBuf::from(&p.path.0),
+                        branch: Some(branch),
+                        remote: p.remote.clone(),
+                        ..Default::default()
+                    }),
+                })
+                .collect();
+            if let Some(host) = self.remote_hosts.hosts.get_mut(&hid) {
+                host.clients = snap.clients.clone();
+                host.peers = snap.peers.clone();
+                host.workspace = Some(snap);
+                host.online = true;
+                host.error = None;
+            }
+        }
+
+        pub(crate) fn web_connected(&self) -> bool {
+            self.remote_hosts.active_remote_host().is_some_and(|h| h.online)
+        }
+
+        pub(crate) fn retry_web_connect(&mut self, cx: &mut Context<Self>) {
+            self.remote.error = None;
+            self.remote.reconnect_backoff_secs = 0;
+            let origin = self.remote.config.origin.clone();
+            let token = self.remote.web_token.clone();
+            self.connect_web_origin(origin, token);
+            cx.notify();
+        }
+
+        pub(crate) fn ensure_web_connect_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+            if self.remote.connect_origin.is_none() {
+                let initial = self.remote.config.origin.clone();
+                let input = cx.new(|cx| {
+                    let mut state = gpui_kit::component::input::InputState::new(window, cx)
+                        .placeholder("https://workstation.tailnet.ts.net:8734");
+                    if !initial.is_empty() {
+                        state.set_value(initial, window, cx);
+                    }
+                    state
+                });
+                self.remote.connect_origin = Some(input);
+            }
+            if self.remote.connect_code.is_none() {
+                let input = cx.new(|cx| {
+                    gpui_kit::component::input::InputState::new(window, cx)
+                        .placeholder("6-digit code or paste pairing link")
+                });
+                self.remote.connect_code = Some(input);
+            }
+        }
+
+        pub(crate) fn submit_web_connect(&mut self, cx: &mut Context<Self>) {
+            let origin_raw = self
+                .remote
+                .connect_origin
+                .as_ref()
+                .map(|i| i.read(cx).value().trim().to_string())
+                .unwrap_or_default();
+            let code_raw = self
+                .remote
+                .connect_code
+                .as_ref()
+                .map(|i| i.read(cx).value().trim().to_string())
+                .unwrap_or_default();
+
+            // Accept a full pasted pairing link (`https://.../#pair=CODE`) in either input.
+            if let Some((origin, code)) = code_raw.split_once("#pair=").or_else(|| origin_raw.split_once("#pair=")) {
+                let origin = origin.trim().trim_end_matches('/').to_string();
+                let code = code.trim().to_string();
+                if !origin.is_empty() && !code.is_empty() {
+                    self.remote.error = None;
+                    self.pair_remote_host(origin, code, cx);
+                    return;
+                }
+            }
+
+            let origin = origin_raw.trim_end_matches('/').to_string();
+            if origin.is_empty() {
+                self.toast("Enter a desktop host address first.", cx);
+                return;
+            }
+            if !code_raw.is_empty() {
+                self.remote.error = None;
+                self.pair_remote_host(origin, code_raw, cx);
+            } else {
+                let saved_token = self
+                    .remote
+                    .paired_hosts
+                    .iter()
+                    .find(|h| h.origin == origin)
+                    .map(|h| h.token.clone())
+                    .unwrap_or_default();
+                self.remote.error = None;
+                self.remote.reconnect_backoff_secs = 0;
+                self.connect_web_origin(origin, saved_token);
+                cx.notify();
+            }
+        }
+
+        pub(crate) fn switch_active_host(&mut self, target: crate::remote::hosts::ActiveHost, cx: &mut Context<Self>) {
+            let crate::remote::hosts::ActiveHost::Remote(host_id) = target;
+            let Some(paired) = self
+                .remote
+                .paired_hosts
+                .iter()
+                .find(|h| h.host_id == host_id.0)
+                .cloned()
+                .or_else(|| self.remote_hosts.hosts.get(host_id.as_str()).map(|h| h.paired.clone()))
+            else {
+                return;
+            };
+            self.remote_hosts.active_host = crate::remote::hosts::ActiveHost::Remote(host_id);
+            self.remote_hosts.active_remote = None;
+            self.remote_hosts.mirrors.clear();
+            self.remote.host_id = None;
+            self.remote.reconnect_backoff_secs = 0;
+            self.connect_web_origin(paired.origin, paired.token);
+            cx.notify();
+        }
+
+        pub(crate) fn refresh_remote_settings(&mut self, _host_id: String, _cx: &mut Context<Self>) {
+            self.remote.web_link.send(Call::SettingsGet);
+        }
+
+        pub(crate) fn send_remote_settings_patch(
+            &mut self,
+            _host_id: String,
+            patch: m4code_protocol::settings::HostSettingsPatch,
+            cx: &mut Context<Self>,
+        ) {
+            if self.remote.web_link.send(Call::SettingsUpdate(Box::new(patch))).is_none() {
+                self.toast("Host is offline.", cx);
+            }
+        }
+
+        pub(crate) fn pair_remote_host(&mut self, origin: String, code: String, cx: &mut Context<Self>) {
+            let fut = crate::remote::web_link::pair_host(origin, code);
+            cx.spawn(async move |this, cx| {
+                let res = fut.await;
+                let _ = this.update(cx, |ws, cx| match res {
+                    Ok(paired) => {
+                        let hid = paired.host_id.clone();
+                        ws.remote.paired_hosts.retain(|h| h.host_id != hid && h.origin != paired.origin);
+                        ws.remote.paired_hosts.push(paired.clone());
+                        crate::remote::web_link::save_paired_hosts(&ws.remote.paired_hosts);
+                        ws.remote_hosts.hosts.insert(
+                            hid.clone(),
+                            ConnectedHost {
+                                paired: paired.clone(),
+                                workspace: None,
+                                settings: None,
+                                clients: Vec::new(),
+                                peers: Vec::new(),
+                                online: false,
+                                error: None,
+                            },
+                        );
+                        ws.switch_active_host(
+                            crate::remote::hosts::ActiveHost::Remote(m4code_protocol::path::HostId::from(hid.as_str())),
+                            cx,
+                        );
+                        ws.toast(format!("Connected to {}", paired.machine), cx);
+                    }
+                    Err(why) => ws.toast(why, cx),
+                });
+            })
+            .detach();
+        }
+
+        pub(crate) fn toggle_web_push(&mut self, cx: &mut Context<Self>) {
+            if self.remote.push_busy {
+                return;
+            }
+            let enable = self.remote.push != Some(true);
+            self.remote.push_busy = true;
+            let change = crate::remote::web_link::set_push(enable);
+            cx.spawn(async move |this, cx| {
+                let result = change.await;
+                let _ = this.update(cx, |ws, cx| {
+                    ws.remote.push_busy = false;
+                    match result {
+                        Ok(message) => {
+                            ws.remote.push = Some(enable);
+                            ws.toast(message, cx);
+                        }
+                        Err(why) => ws.toast(why, cx),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+
+        pub(crate) fn enable_remote(&mut self, _cx: &mut Context<Self>) {}
+        pub(crate) fn disable_remote(&mut self, _cx: &mut Context<Self>) {}
+        pub(super) fn remote_switch_question(&mut self, _id: &str, _message: String) -> bool { false }
+        pub(crate) fn open_remote_session(&mut self, host_id: String, session_id: String, cx: &mut Context<Self>) {
+            self.remote_hosts.active_remote = Some(SessionKey::new(host_id.clone(), session_id.clone()));
+            self.main = Main::Terminals;
+            if let Some(req_id) = self.remote.web_link.send(Call::SessionSubscribe { session: session_id.clone() }) {
+                self.remote.pending_session_subs.insert(req_id, (host_id, session_id.clone()));
+            }
+            self.remote.web_link.send(Call::PresenceUpdate { active_session: Some(session_id) });
+            cx.notify();
+        }
+        pub(crate) fn send_remote_command(
+            &mut self,
+            key: SessionKey,
+            cmd: m4code_protocol::session::Command,
+            cx: &mut Context<Self>,
+        ) {
+            let sid = key.id.clone();
+            let hid = key.host.0.clone();
+            self.remote.web_link.send(Call::SessionCommand(cmd));
+            if let Some(req_id) = self.remote.web_link.send(Call::SessionSubscribe { session: sid.clone() }) {
+                self.remote.pending_session_subs.insert(req_id, (hid, sid));
+            }
+            cx.notify();
+        }
+    }
+}
 pub mod keymap;
 mod line_comment;
 pub use line_comment::LineComment;
@@ -339,12 +817,17 @@ pub enum WorkspacePicker {
     SkillsScope { search: Entity<InputState> },
     /// Right sidebar: Choose which installed editor to open in.
     Editor { target: PathBuf },
+    /// Top bar: Switch active host (Local or any paired remote desktop) and view connected clients.
+    HostSwitcher,
 }
 
 impl WorkspacePicker {
     /// Whether the dropdown has a search box, which then holds the keyboard.
     fn has_search(&self) -> bool {
-        !matches!(self, Self::HomePermission | Self::SettingsEffort | Self::SettingsPermission | Self::Editor { .. })
+        !matches!(
+            self,
+            Self::HomePermission | Self::SettingsEffort | Self::SettingsPermission | Self::Editor { .. } | Self::HostSwitcher
+        )
     }
 }
 
@@ -539,6 +1022,9 @@ pub struct QuestionPopover {
 
 pub struct Workspace {
     pub remote: crate::remote::Remote,
+    pub remote_hosts: crate::remote::hosts::RemoteHosts,
+    pub remote_composer: Entity<InputState>,
+    pub narrow_drawer_open: bool,
     pub(crate) remote_operations: HashMap<String, remote::Operation>,
     remote_questions: HashMap<Id, uuid::Uuid>,
     pub store: Store,
@@ -560,8 +1046,8 @@ pub struct Workspace {
     /// a change of view fades the old one out, slides the width, then fades the new one in.
     pub right_w: crate::panels::widgets::Reveal,
     pub right_view: String,
-    pub right_out: Option<std::time::Instant>,
-    pub right_in: std::time::Instant,
+    pub right_out: Option<web_time::Instant>,
+    pub right_in: web_time::Instant,
     pub left_drag: Option<SideDrag>,
     /// The session shown in the main area.
     pub active: Option<Id>,
@@ -622,7 +1108,7 @@ pub struct Workspace {
     pub limits_state: crate::harness::HarnessMap<ingest::LimitsState>,
     /// Last time Codex's fast local rollout-log watcher ran.
     /// When each adapter's cheap local usage reading was last taken.
-    pub live_usage_asked: harness::HarnessMap<Option<std::time::Instant>>,
+    pub live_usage_asked: harness::HarnessMap<Option<web_time::Instant>>,
     pub editors: Vec<(Editor, bool)>,
     pub window_title: String,
     /// The session being dragged in the sidebar (lifted in place while its ghost follows the cursor).
@@ -649,7 +1135,7 @@ pub struct Workspace {
     /// The working icon's spin is running, see `start_spin`.
     pub spinning: bool,
     /// When a drag last reordered the sidebar, see `pointer_moved`.
-    pub last_swap: std::time::Instant,
+    pub last_swap: web_time::Instant,
     /// Attached issues and pull requests are asked about on GitHub from time to time, see `attached_sync.rs`.
     pub attached_sync: attached_sync::Sync,
     pub pending_subagent_waits: Vec<subagents::PendingWait>,
@@ -675,7 +1161,7 @@ pub struct Workspace {
     /// Sessions that are working or waiting for the user; absent = idle and already seen.
     pub activity: HashMap<Id, Activity>,
     /// When each working session last went idle, so a short gap between two turns isn't taken for the end.
-    pub(crate) idle_since: HashMap<Id, std::time::Instant>,
+    pub(crate) idle_since: HashMap<Id, web_time::Instant>,
     /// Last `ThreadView::turn_seq` for which a "finished" notification already fired, so one turn notifies at most once.
     pub(crate) notified_turn: HashMap<Id, u64>,
     /// Each agent's own busy/idle/waiting per session id (`NativeSessions::statuses`), from the last activity poll.
@@ -720,8 +1206,10 @@ impl Workspace {
         let home_effort = store.data.settings.new_session.effort;
         let home_permission = store.data.settings.new_session.permission_mode;
         let remote = crate::remote::Remote::default();
+        let remote_hosts = crate::remote::hosts::RemoteHosts::default();
+        let remote_composer = cx.new(|cx| InputState::new(window, cx).placeholder("Send a message to remote session…"));
         let mut ws = Self {
-            remote, remote_operations: HashMap::new(), remote_questions: HashMap::new(),
+            remote, remote_hosts, remote_composer, narrow_drawer_open: false, remote_operations: HashMap::new(), remote_questions: HashMap::new(),
             executables: Default::default(),
             acp_server: None,
             shell: platform::default_shell(store.data.settings.shell.as_deref()),
@@ -735,7 +1223,7 @@ impl Workspace {
             right_w: crate::panels::widgets::Reveal::at_value(store.data.layout.right_menu_w.unwrap_or(RIGHT_MENU_W)),
             right_view: "menu".into(),
             right_out: None,
-            right_in: std::time::Instant::now() - Duration::from_secs(5),
+            right_in: web_time::Instant::now() - Duration::from_secs(5),
             left_drag: None,
             active: None,
             shells: HashMap::new(),
@@ -804,7 +1292,7 @@ impl Workspace {
             question_popover_seq: 0,
             tick_minute: 0,
             spinning: false,
-            last_swap: std::time::Instant::now(),
+            last_swap: web_time::Instant::now(),
             attached_sync: Default::default(),
             pending_subagent_waits: vec![],
             finished_subagents_open: Default::default(),
@@ -843,37 +1331,45 @@ impl Workspace {
         {
             ws.selected = None;
         }
-        for path in initial_projects {
-            ws.store.add_project(&path);
-        }
-        ws.discover_executables(cx);
-        ws.drop_refused_text_generation(cx);
-        ws.refresh_git_async(cx);
-        cx.background_executor().spawn(async { lifecycle::tidy_leftovers() }).detach();
-        ws.ingest_usage(cx);
-        // After the first frame: starting every saved session is the slow part of coming back.
-        cx.spawn_in(window, async move |this, cx| {
-            let _ = this.update_in(cx, |ws, window, cx| ws.restore_open(window, cx));
-        })
-        .detach();
-        ws.start_ticker(cx);
-        ws.start_fetch_loop(cx);
-        ws.start_git_watch(cx);
-        ws.start_activity_poll(window, cx);
-        ws.start_remote(window, cx);
-        ws.sync_skills(None, cx);
-        if !cfg!(test) {
-            ws.load_enabled_models(cx);
-            if Harness::Claude.is_registered() {
-                ws.take_back_global_trims();
+        #[cfg(native)]
+        {
+            for path in initial_projects {
+                ws.store.add_project(&path);
             }
+            ws.discover_executables(cx);
+            ws.drop_refused_text_generation(cx);
+            ws.refresh_git_async(cx);
+            cx.background_executor().spawn(async { lifecycle::tidy_leftovers() }).detach();
+            ws.ingest_usage(cx);
+            // After the first frame: starting every saved session is the slow part of coming back.
+            cx.spawn_in(window, async move |this, cx| {
+                let _ = this.update_in(cx, |ws, window, cx| ws.restore_open(window, cx));
+            })
+            .detach();
+            ws.start_ticker(cx);
+            ws.start_fetch_loop(cx);
+            ws.start_git_watch(cx);
+            ws.start_activity_poll(window, cx);
+            ws.start_remote(window, cx);
+            ws.sync_skills(None, cx);
+            if !cfg!(test) {
+                ws.load_enabled_models(cx);
+                if Harness::Claude.is_registered() {
+                    ws.take_back_global_trims();
+                }
+            }
+            ws.check_updates(cx);
+        }
+        #[cfg(not(native))]
+        {
+            let _ = initial_projects;
+            ws.start_remote(window, cx);
         }
         cx.observe_window_bounds(window, |ws, window, _| {
             ws.remember_window(window);
             ws.store.save_if_dirty();
         }).detach();
         cx.observe_window_activation(window, |_, _, cx| cx.notify()).detach();
-        ws.check_updates(cx);
         window.focus(&ws.root_focus, cx);
         ws
     }
@@ -1117,6 +1613,10 @@ impl Workspace {
 
     pub fn open_editor_picker(&mut self, target: PathBuf, at: crate::panels::widgets::Dropdown, window: &mut Window, cx: &mut Context<Self>) {
         self.show_picker(at, WorkspacePicker::Editor { target }, window, cx);
+    }
+
+    pub fn open_host_switcher_picker(&mut self, at: crate::panels::widgets::Dropdown, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_picker(at, WorkspacePicker::HostSwitcher, window, cx);
     }
 
     pub fn dismiss_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {

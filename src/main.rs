@@ -1,71 +1,21 @@
 #![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
 
-mod app;
-mod datadir;
-mod files;
-mod git;
-mod harness;
-mod lsp;
-mod mcp;
-mod github;
-mod panels;
-mod platform;
-mod priority;
-mod remote;
-#[cfg(all(test, feature = "screenshots"))]
-mod screenshots;
-mod skills;
-mod store;
-mod terminal;
-mod thread;
-mod updater;
-mod visual;
-
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gpui::{AnyWindowHandle, App, Bounds, Entity, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
-use gpui_kit::component::TitleBar;
+use gpui::{App, prelude::*};
 
-// The Lucide icons the app draws (`IconName::` anywhere in `src`) and the title bar's window controls. The test
-// below fails when one is used but not listed here, which would otherwise show as a blank spot.
-gpui_kit::assets::icon_assets!(
-    AppIcons,
-    [
-        WindowMinimize, WindowMaximize, WindowRestore, WindowClose, Archive, ArchiveRestore, ArrowDown, ArrowDownToLine, ArrowLeft, ArrowUp, Brackets, Brain, Check, ChevronDown, ChevronRight, ChevronUp,
-        Circle, CircleAlert, CircleCheck, CircleDot, CircleDotDashed, CircleQuestionMark, CircleSlash, CircleSmall, CircleX, Clipboard, Clock, Copy, CornerDownRight, Ellipsis, Eye, ExternalLink, File, FileDiff, FileText, Folder, FolderGit2, FolderOpen, GitBranch, Link, GitCommitHorizontal, GitMerge, GitPullRequest,
-        GitPullRequestClosed, GitPullRequestDraft, HeartPlus, Info, Keyboard, ListChecks, ListPlus, LoaderCircle, Lock, LockOpen, ShieldCheck, MessageSquare, FileCode, PanelBottom, PanelLeft, PanelRight, Paperclip, Pencil, Play, Plus, RefreshCw, Search, SearchX,
-        Send, Settings, Square, Terminal, TriangleAlert, Undo2, Wrench, X
-    ]
-);
-
-/// The icons above and the providers' logos (`panels::logos`).
-struct Assets;
-
-impl gpui::AssetSource for Assets {
-    fn load(&self, path: &str) -> gpui::Result<Option<std::borrow::Cow<'static, [u8]>>> {
-        match panels::logos::load(path) {
-            Some(svg) => Ok(Some(std::borrow::Cow::Borrowed(svg))),
-            None => AppIcons.load(path),
-        }
-    }
-
-    fn list(&self, path: &str) -> gpui::Result<Vec<gpui::SharedString>> {
-        let mut found = AppIcons.list(path)?;
-        found.extend(panels::logos::ALL.iter().map(|l| l.path).filter(|p| p.starts_with(path)).map(Into::into));
-        Ok(found)
-    }
-}
-
-use app::{HideApp, HideOthers, Quit, ShowAllApps, Workspace};
+use m4code::{app, datadir, harness, mcp, platform, store, terminal};
+use m4code::app::{HideApp, HideOthers, Quit, ShowAllApps};
 #[cfg(target_os = "macos")]
-use app::{
+use m4code::app::{
     CloseSession, FocusSearch, ImportProject, NewSession, NextSession, OpenGithub, OpenSettings, PrevSession, SwapFocus, ToggleEditor, ToggleRight,
     ToggleShell, ToggleSidebar,
 };
+use m4code::shell::{Assets, MainWindow, init_ui, open_main_window};
 
 /// The macOS menu bar. Every item is an existing m4code action, so menu, shortcut and sidebar share one code path;
-/// shortcuts shown here come from the keymap bound in `main`.
+/// shortcuts shown here come from the keymap bound in `init_ui`.
 #[cfg(target_os = "macos")]
 fn menu_bar() -> Vec<gpui::Menu> {
     use gpui::{Menu, MenuItem, OsAction, SystemMenuType};
@@ -118,11 +68,7 @@ fn install_crash_log() {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let report = format!(
-            "[{}] m4code {} panicked
-{info}
-{}
-
-",
+            "[{}] m4code {} panicked\n{info}\n{}\n\n",
             store::now(),
             env!("CARGO_PKG_VERSION"),
             std::backtrace::Backtrace::force_capture()
@@ -138,54 +84,6 @@ fn install_crash_log() {
     }));
 }
 
-type MainWindow = (AnyWindowHandle, Entity<Workspace>);
-
-/// Open the main window with its workspace; closing it asks first when sessions are still working.
-fn open_main_window(initial: Vec<std::path::PathBuf>, cx: &mut App) -> MainWindow {
-    let bounds = app::saved_window_bounds(cx).unwrap_or_else(|| WindowBounds::Windowed(Bounds::centered(None, size(px(1280.0), px(800.0)), cx)));
-    // AppKit's standard window buttons are 14 px tall; center them in the top bar so the
-    // traffic lights line up with its controls (and get equal space above and below).
-    let traffic_light_y = (panels::theme::TOPBAR_HEIGHT - 14.0) / 2.0;
-    // Opened through gpui_kit so the window gets the component library's Root (text inputs need it).
-    let (window, workspace) = gpui_kit::open_window(
-        WindowOptions {
-            window_bounds: Some(bounds),
-            window_min_size: Some(size(px(720.0), px(420.0))),
-            titlebar: Some(TitlebarOptions {
-                title: Some("m4code".into()),
-                traffic_light_position: Some(gpui::point(px(14.0), px(traffic_light_y))),
-                ..TitleBar::title_bar_options()
-            }),
-            // The top bar owns dragging and double-click (see TitleBar::window_options).
-            app_owns_titlebar_drag: true,
-            app_id: Some(platform::APP_ID.into()),
-            // Linux: the top bar draws min/max/close itself instead of the window manager adding a second bar above
-            // it. A compositor without client-side decorations keeps its own bar. Other platforms ignore this.
-            window_decorations: Some(gpui::WindowDecorations::Client),
-            ..Default::default()
-        },
-        cx,
-        |window, cx| cx.new(|cx| Workspace::new(window, initial, cx)),
-    )
-    .expect("open window");
-    let closing = workspace.clone();
-    // Closing the window with live sessions asks first instead of silently killing them.
-    window.update(cx, |_, window, cx| window.on_window_should_close(cx, move |window, cx| closing.update(cx, |ws, cx| ws.request_quit(window, cx)))).ok();
-    (window, workspace)
-}
-
-fn init_ui(cx: &mut App) {
-    gpui_kit::init(cx);
-    app::register_languages();
-    crate::panels::theme::install(cx);
-    cx.bind_keys(app::keymap::bindings());
-    // The text-input library binds these globally. A focused terminal must receive them as plain keys.
-    cx.bind_keys(
-        ["tab", "shift-tab", "ctrl-a", "ctrl-c", "ctrl-x", "ctrl-y", "ctrl-z", "ctrl-v"]
-            .map(|k| KeyBinding::new(k, gpui::NoAction, Some("Terminal"))),
-    );
-}
-
 fn main() {
     // Hidden helper mode: m4code's built-in MCP server (see mcp/mod.rs).
     if std::env::args().nth(1).as_deref() == Some(mcp::FLAG) {
@@ -197,7 +95,7 @@ fn main() {
     }
     install_crash_log();
     #[cfg(windows)]
-    priority::restore_own_priority();
+    m4code::priority::restore_own_priority();
     // Velopack install/update hooks must run before anything else. A no-op for dev builds.
     velopack::VelopackApp::build().run();
 
@@ -271,158 +169,4 @@ fn main() {
         }
         cx.activate(true);
     });
-}
-
-#[cfg(test)]
-mod icon_tests {
-    use gpui::AssetSource;
-    use gpui_kit::assets::IconName;
-
-    fn kebab(name: &str) -> String {
-        let mut out = String::new();
-        let mut prev: Option<char> = None;
-        for c in name.chars() {
-            if (c.is_ascii_uppercase() && prev.is_some()) || (c.is_ascii_digit() && prev.is_some_and(|p| p.is_ascii_alphabetic())) {
-                out.push('-');
-            }
-            out.push(c.to_ascii_lowercase());
-            prev = Some(c);
-        }
-        out
-    }
-
-    fn sources(dir: &std::path::Path, out: &mut String) {
-        for e in std::fs::read_dir(dir).unwrap().flatten() {
-            let path = e.path();
-            if path.is_dir() {
-                sources(&path, out);
-            } else if path.extension().is_some_and(|x| x == "rs") {
-                out.push_str(&std::fs::read_to_string(path).unwrap());
-            }
-        }
-    }
-
-    #[test]
-    fn every_icon_the_app_uses_is_embedded() {
-        let mut code = String::new();
-        sources(std::path::Path::new("src"), &mut code);
-        let dir = IconName::Search.path().to_string();
-        let dir = dir.rsplit_once('/').map_or("", |(d, _)| d).to_string();
-        let mut used = 0;
-        for (i, _) in code.match_indices("IconName::") {
-            let ident: String = code[i + 10..].chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
-            if ident.is_empty() {
-                continue; // this test's own pattern
-            }
-            let path = format!("{dir}/{}.svg", kebab(&ident));
-            assert!(super::AppIcons.load(&path).unwrap().is_some(), "{ident} ({path}) is used but missing from icon_assets!");
-            used += 1;
-        }
-        assert!(used > 20, "found only {used} icon uses; the scan is broken");
-    }
-}
-
-#[cfg(test)]
-mod source_tests {
-    /// A NUL byte in a source file makes git treat it as binary, hiding it from diffs and blame.
-    #[test]
-    fn no_source_file_holds_a_nul_byte() {
-        fn walk(dir: &std::path::Path, bad: &mut Vec<std::path::PathBuf>) {
-            for entry in std::fs::read_dir(dir).unwrap().flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    walk(&path, bad);
-                } else if path.extension().is_some_and(|e| e == "rs") && std::fs::read(&path).unwrap().contains(&0) {
-                    bad.push(path);
-                }
-            }
-        }
-        let mut bad = vec![];
-        walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut bad);
-        assert!(bad.is_empty(), "NUL byte in {bad:?}; write '\0' instead");
-    }
-
-    /// Every color comes from `panels::theme`, so the app can be restyled in one place. A literal color anywhere else
-    /// (`hsla(0x..)`, `rgb(0x..)`, `gpui::hsla(0.0, ..)`, a `u32` color constant) is a hardcoded color.
-    #[test]
-    fn no_color_literals_outside_the_theme() {
-        fn literal(line: &str) -> bool {
-            // Comments and string contents (inline UI's CSS tests) are not code.
-            let code = line.split("//").next().unwrap_or_default();
-            let compact: String = code.split('"').step_by(2).flat_map(str::chars).filter(|c| !c.is_whitespace()).collect();
-            let constructors = ["hsla(", "rgb(", "rgba(", "hex(", "hexa("];
-            let called_with_literal = constructors.iter().any(|f| {
-                compact.match_indices(f).any(|(at, _)| {
-                    let before = compact[..at].chars().next_back();
-                    let arg = compact[at + f.len()..].chars().next();
-                    !before.is_some_and(|c| c.is_alphanumeric() || c == '_') && arg.is_some_and(|c| c.is_ascii_digit())
-                })
-            });
-            let color_const = compact.contains(":u32=0x") && compact.split(":u32=0x").nth(1).is_some_and(|hex| hex.chars().take_while(char::is_ascii_hexdigit).count() >= 6);
-            called_with_literal || color_const
-        }
-        fn walk(dir: &std::path::Path, theme: &std::path::Path, bad: &mut Vec<String>) {
-            for entry in std::fs::read_dir(dir).unwrap().flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    walk(&path, theme, bad);
-                } else if path.extension().is_some_and(|e| e == "rs") && path != theme {
-                    let text = std::fs::read_to_string(&path).unwrap();
-                    for (i, line) in text.lines().enumerate() {
-                        if literal(line) {
-                            bad.push(format!("{}:{}: {}", path.display(), i + 1, line.trim()));
-                        }
-                    }
-                }
-            }
-        }
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut bad = vec![];
-        walk(&src, &src.join("panels").join("theme.rs"), &mut bad);
-        assert!(bad.is_empty(), "add a token to panels::theme::Theme instead of a literal color:
-{}", bad.join("
-"));
-    }
-
-    /// Every loader uses `panels::ui::spinner::spinner` so it actually rotates; a bare `IconName::LoaderCircle`
-    /// elsewhere draws a frozen spinner.
-    #[test]
-    fn no_static_loader_circle_outside_spinner() {
-        let needle = concat!("IconName::", "LoaderCircle");
-        fn walk(dir: &std::path::Path, spinner: &std::path::Path, needle: &str, bad: &mut Vec<String>) {
-            for entry in std::fs::read_dir(dir).unwrap().flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    walk(&path, spinner, needle, bad);
-                } else if path.extension().is_some_and(|e| e == "rs") && path != spinner {
-                    let text = std::fs::read_to_string(&path).unwrap();
-                    for (i, line) in text.lines().enumerate() {
-                        if line.split("//").next().unwrap_or_default().contains(needle) {
-                            bad.push(format!("{}:{}: {}", path.display(), i + 1, line.trim()));
-                        }
-                    }
-                }
-            }
-        }
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut bad = vec![];
-        walk(&src, &src.join("panels").join("ui").join("spinner.rs"), needle, &mut bad);
-        assert!(bad.is_empty(), "use panels::ui::spinner::spinner instead of {needle}:\n{}", bad.join("\n"));
-    }
-
-    /// The unit tests share one environment for the whole run (`M4CODE_DATA_DIR` and the rest), and a headless test
-    /// that changes it moves theirs while they read it (#149). Headless tests take `datadir::own_folder` or
-    /// `datadir::use_throwaway_folders`.
-    #[test]
-    fn headless_tests_leave_the_environment_alone() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app/headless");
-        let needle = "env::set_var(";
-        let bad: Vec<_> = std::fs::read_dir(dir)
-            .unwrap()
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| std::fs::read_to_string(p).unwrap().contains(needle))
-            .collect();
-        assert!(bad.is_empty(), "{bad:?} change the environment; use datadir::own_folder instead");
-    }
 }

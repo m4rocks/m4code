@@ -7,6 +7,27 @@ use sha2::{Digest, Sha256};
 pub struct Config {
     pub enabled: bool,
     pub origin: String,
+    /// Stable UUID identifying this host across restarts and address changes.
+    pub host_id: String,
+    /// Optional public web app origin allowed to connect cross-origin (e.g. `https://app.m4code.dev`).
+    pub web_origin: String,
+}
+
+impl Config {
+    pub fn ensure_host_id(&mut self) -> String {
+        if self.host_id.is_empty() {
+            self.host_id = uuid::Uuid::new_v4().to_string();
+        }
+        self.host_id.clone()
+    }
+}
+
+/// Checks `Tailscale-User-Login` when a Tailscale login is configured on the host.
+pub fn validate_tailscale_login(expected: Option<&str>, header: Option<&str>) -> bool {
+    match expected {
+        None => true,
+        Some(want) => header.map(str::trim) == Some(want),
+    }
 }
 /// Checks a development override of the origin. Tailscale detection always gives a valid one.
 pub fn validated_origin(origin: &str) -> Result<String, String> {
@@ -113,6 +134,10 @@ impl Auth {
     }
     pub fn authenticate(&self, cookie: &str) -> Option<String> {
         let token = cookie.split(';').find_map(|s| s.trim().strip_prefix("m4code_device="))?;
+        self.authenticate_token(token)
+    }
+    pub fn authenticate_token(&self, token: &str) -> Option<String> {
+        let token = token.trim();
         if token.len() != 64 { return None; }
         let digest = hash(token);
         self.credentials.devices.iter().find(|d| d.token_hash == digest).map(|d| d.id.clone())

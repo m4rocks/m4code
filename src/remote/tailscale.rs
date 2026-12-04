@@ -47,6 +47,69 @@ fn serves(config: &Value, host: &str) -> bool {
         .is_some_and(|proxy| proxy.trim_end_matches('/') == format!("http://127.0.0.1:{}", super::PORT))
 }
 
+/// An online peer on the same user's tailnet that may be running an m4code host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Peer {
+    pub dns_name: String,
+    pub host_name: String,
+    pub origin: String,
+    pub online: bool,
+}
+
+/// The Tailscale login name of this machine's user (`Self.UserID -> User[uid].LoginName`).
+pub fn identity(status: &Value) -> Option<String> {
+    let uid = status["Self"]["UserID"].as_u64()?.to_string();
+    let login = status["User"][&uid]["LoginName"].as_str()?.trim();
+    (!login.is_empty()).then(|| login.to_string())
+}
+
+/// The short machine name of this computer on the tailnet.
+pub fn machine_name(status: &Value) -> Option<String> {
+    let name = status["Self"]["HostName"]
+        .as_str()
+        .or_else(|| status["Self"]["DNSName"].as_str().and_then(|d| d.split('.').next()))?
+        .trim();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+/// Other machines on the same tailnet belonging to the same user.
+pub fn peers(status: &Value) -> Vec<Peer> {
+    let Some(my_uid) = status["Self"]["UserID"].as_u64() else { return Vec::new() };
+    let self_dns = status["Self"]["DNSName"].as_str().unwrap_or_default().trim_end_matches('.');
+    let Some(map) = status["Peer"].as_object() else { return Vec::new() };
+    let mut out = Vec::new();
+    for peer in map.values() {
+        if peer["UserID"].as_u64() != Some(my_uid) { continue; }
+        let dns_name = peer["DNSName"].as_str().unwrap_or_default().trim_end_matches('.');
+        if dns_name.is_empty() || dns_name == self_dns { continue; }
+        let host_name = peer["HostName"].as_str().unwrap_or(dns_name).trim().to_string();
+        let online = peer["Online"].as_bool().unwrap_or(false);
+        out.push(Peer {
+            dns_name: dns_name.to_string(),
+            host_name,
+            origin: format!("https://{dns_name}:{SERVE_PORT}"),
+            online,
+        });
+    }
+    out.sort_by(|a, b| a.host_name.cmp(&b.host_name));
+    out
+}
+
+pub struct Discovery {
+    pub login: Option<String>,
+    pub machine: Option<String>,
+    pub peers: Vec<Peer>,
+}
+
+/// Read `tailscale status --json` once and return `(login, machine_name, peers)`. Blocks on the CLI.
+pub fn discover() -> Result<Discovery, String> {
+    let cli = cli()?;
+    let (ok, text) = run(&cli, &["status", "--json"])?;
+    let status: Value = serde_json::from_str(&text)
+        .map_err(|_| if ok { "Tailscale returned an unreadable status.".to_string() } else { "Tailscale is not running on this computer.".into() })?;
+    Ok(Discovery { login: identity(&status), machine: machine_name(&status), peers: peers(&status) })
+}
+
 /// Detect the address and turn Serve on. Blocks on the CLI, so call it off the main thread.
 pub fn setup() -> Result<String, String> {
     let cli = cli()?;
@@ -93,5 +156,27 @@ mod tests {
         assert!(serves(&config(&format!("http://127.0.0.1:{}", crate::remote::PORT)), "box.ts.net"));
         assert!(!serves(&config("http://127.0.0.1:3000"), "box.ts.net"));
         assert!(!serves(&json!({}), "box.ts.net"));
+    }
+
+    #[test]
+    fn identity_and_peers_filter_to_the_same_user() {
+        let status = json!({
+            "Self": { "UserID": 42, "HostName": "macbook", "DNSName": "macbook.tail1.ts.net." },
+            "User": { "42": { "LoginName": "m4@example.com" }, "99": { "LoginName": "other@example.com" } },
+            "Peer": {
+                "a": { "UserID": 42, "HostName": "desktop", "DNSName": "desktop.tail1.ts.net.", "Online": true },
+                "b": { "UserID": 99, "HostName": "friend", "DNSName": "friend.tail1.ts.net.", "Online": true },
+                "c": { "UserID": 42, "HostName": "asleep", "DNSName": "asleep.tail1.ts.net.", "Online": false }
+            }
+        });
+        assert_eq!(identity(&status).as_deref(), Some("m4@example.com"));
+        assert_eq!(machine_name(&status).as_deref(), Some("macbook"));
+        let found = peers(&status);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].host_name, "asleep");
+        assert!(!found[0].online);
+        assert_eq!(found[1].host_name, "desktop");
+        assert!(found[1].online);
+        assert_eq!(found[1].origin, format!("https://desktop.tail1.ts.net:{SERVE_PORT}"));
     }
 }

@@ -13,8 +13,8 @@ use crate::platform::{is_same_or_under, path_key};
 pub type Id = String;
 
 pub fn now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
 }
@@ -58,33 +58,38 @@ impl Writer {
     fn start() -> Self {
         let (jobs, queue) = std::sync::mpsc::channel::<Job>();
         let failed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let failing = failed.clone();
-        // It ends once the store is dropped and what was handed over is written.
-        std::thread::spawn(move || {
-            let mut on_disk: std::collections::HashMap<PathBuf, String> = Default::default();
-            let mut next = None;
-            loop {
-                let job = match next.take().or_else(|| queue.recv().ok()) { Some(job) => job, None => break };
-                match job {
-                    Job::Write(mut path, mut data) => {
-                        // Coalesce a short burst; a flush is an ordering barrier.
-                        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(40);
-                        while std::time::Instant::now() < deadline && let Ok(job) = queue.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
-                            match job {
-                                Job::Write(p, d) => { path = p; data = d; }
-                                flush => { next = Some(flush); break; }
+        #[cfg(native)]
+        {
+            let failing = failed.clone();
+            // It ends once the store is dropped and what was handed over is written.
+            std::thread::spawn(move || {
+                let mut on_disk: std::collections::HashMap<PathBuf, String> = Default::default();
+                let mut next = None;
+                loop {
+                    let job = match next.take().or_else(|| queue.recv().ok()) { Some(job) => job, None => break };
+                    match job {
+                        Job::Write(mut path, mut data) => {
+                            // Coalesce a short burst; a flush is an ordering barrier.
+                            let deadline = web_time::Instant::now() + std::time::Duration::from_millis(40);
+                            while web_time::Instant::now() < deadline && let Ok(job) = queue.recv_timeout(deadline.saturating_duration_since(web_time::Instant::now())) {
+                                match job {
+                                    Job::Write(p, d) => { path = p; data = d; }
+                                    flush => { next = Some(flush); break; }
+                                }
                             }
+                            if let Ok(text) = serde_json::to_string(&data) {
+                                if on_disk.get(&path) == Some(&text) { continue; }
+                                if write_atomic(&path, &text) { on_disk.insert(path, text); }
+                                else { on_disk.remove(&path); failing.store(true, std::sync::atomic::Ordering::SeqCst); }
+                            } else { failing.store(true, std::sync::atomic::Ordering::SeqCst); }
                         }
-                        if let Ok(text) = serde_json::to_string(&data) {
-                            if on_disk.get(&path) == Some(&text) { continue; }
-                            if write_atomic(&path, &text) { on_disk.insert(path, text); }
-                            else { on_disk.remove(&path); failing.store(true, std::sync::atomic::Ordering::SeqCst); }
-                        } else { failing.store(true, std::sync::atomic::Ordering::SeqCst); }
+                        Job::Flush(done) => { let _ = done.send(()); }
                     }
-                    Job::Flush(done) => { let _ = done.send(()); }
                 }
-            }
-        });
+            });
+        }
+        #[cfg(not(native))]
+        let _ = queue;
         Self { jobs, failed }
     }
 }
@@ -118,6 +123,10 @@ fn migrate_data_dir(dir: &Path, old_dirs: &[PathBuf]) {
 impl Store {
     /// Platform app-data location, e.g. `%LOCALAPPDATA%\m4rocks\m4code\data\state.json` (`m4code Dev` in a debug build).
     pub fn default_path() -> PathBuf {
+        #[cfg(not(native))]
+        {
+            return PathBuf::from("m4code-web-state.json");
+        }
         #[cfg(test)]
         if let Some(dir) = crate::datadir::overrides().data {
             return dir.join("state.json");
@@ -168,31 +177,34 @@ impl Store {
 
     pub fn load(path: PathBuf) -> Self {
         let mut data = Data { version: 1, layout: Layout { sidebar_visible: true, ..Default::default() }, ..Default::default() };
-        if let Ok(text) = fs::read_to_string(&path) {
-            match serde_json::from_str::<Data>(&text) {
-                Ok(d) => data = d,
-                Err(_) => {
-                    let _ = fs::rename(&path, path.with_extension("json.corrupt"));
-                }
-            }
-        }
-        // Terminal (shell) sessions are never kept across runs; agent sessions stay as resumable history.
-        data.sessions.retain(|s| s.kind != SessionKind::Shell);
-        if data.version < 2 {
-            for meta in data.sessions.iter_mut().filter_map(|session| session.agent.as_mut()) {
-                if meta.managed_compaction {
-                    // Older builds persisted the default as true. Only false reliably expresses an override.
-                    if meta.auto_compact == Some(false) && meta.auto_compact_override.is_none() {
-                        meta.auto_compact_override = Some(false);
+        #[cfg(native)]
+        {
+            if let Ok(text) = fs::read_to_string(&path) {
+                match serde_json::from_str::<Data>(&text) {
+                    Ok(d) => data = d,
+                    Err(_) => {
+                        let _ = fs::rename(&path, path.with_extension("json.corrupt"));
                     }
-                    meta.auto_compact = None;
                 }
             }
-            if let Ok(text) = fs::read_to_string(path.with_file_name("accounts.json")) {
-                // A cached reading from a previous build may belong to a different login.
-                data.claude_usage = legacy_main_usage(&text).unwrap_or_default();
+            // Terminal (shell) sessions are never kept across runs; agent sessions stay as resumable history.
+            data.sessions.retain(|s| s.kind != SessionKind::Shell);
+            if data.version < 2 {
+                for meta in data.sessions.iter_mut().filter_map(|session| session.agent.as_mut()) {
+                    if meta.managed_compaction {
+                        // Older builds persisted the default as true. Only false reliably expresses an override.
+                        if meta.auto_compact == Some(false) && meta.auto_compact_override.is_none() {
+                            meta.auto_compact_override = Some(false);
+                        }
+                        meta.auto_compact = None;
+                    }
+                }
+                if let Ok(text) = fs::read_to_string(path.with_file_name("accounts.json")) {
+                    // A cached reading from a previous build may belong to a different login.
+                    data.claude_usage = legacy_main_usage(&text).unwrap_or_default();
+                }
+                data.version = 2;
             }
-            data.version = 2;
         }
         Self { path, data, dirty: false, revision: 0, writer: Writer::start() }
     }

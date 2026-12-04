@@ -2,7 +2,8 @@
 //! settings; Claude Code's mod writes them), and the links and GitHub items sessions asked for. Reading the files is
 //! off the UI thread; applying them is a handful of small, separately testable steps.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use super::*;
 use crate::harness::capabilities::{Initiator, handoff};

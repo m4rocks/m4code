@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
+#[cfg(native)]
 use git2::Repository;
 
 use super::GitInfo;
@@ -120,10 +121,18 @@ pub fn created_by_m4code(main_checkout: &Path, folder: &Path) -> bool {
     if in_store(main_checkout, folder) {
         return true;
     }
-    Repository::open(folder)
-        .ok()
-        .filter(Repository::is_worktree)
-        .is_some_and(|r| r.path().join(CREATED_MARKER).is_file())
+    #[cfg(native)]
+    {
+        Repository::open(folder)
+            .ok()
+            .filter(Repository::is_worktree)
+            .is_some_and(|r| r.path().join(CREATED_MARKER).is_file())
+    }
+    #[cfg(not(native))]
+    {
+        let _ = folder;
+        false
+    }
 }
 
 /// A worktree folder in m4code's data folder, found by looking at the disk.
@@ -149,9 +158,15 @@ pub fn stored() -> Vec<Stored> {
 }
 
 /// The main checkout of the repository a worktree folder belongs to, while both still exist.
+#[cfg(native)]
 fn main_checkout_of(folder: &Path) -> Option<PathBuf> {
     let common = Repository::open(folder).ok()?.commondir().parent()?.to_path_buf();
     common.is_dir().then_some(common)
+}
+
+#[cfg(not(native))]
+fn main_checkout_of(_folder: &Path) -> Option<PathBuf> {
+    None
 }
 
 /// Delete a folder from m4code's data folder that git no longer lists, which `remove` cannot handle. Blocking.
@@ -221,12 +236,31 @@ pub fn resolve(git: &GitInfo, cwd: &Path, wanted: &str) -> Result<Target, String
 
 /// For `generate_name`: the folder or a local branch of that name exists.
 pub fn name_taken(main_checkout: &Path) -> impl Fn(&str) -> bool + '_ {
+    #[cfg(native)]
     let repo = Repository::open(main_checkout).ok();
-    move |name| folder(main_checkout, name).exists() || repo.as_ref().is_some_and(|r| r.find_branch(name, git2::BranchType::Local).is_ok())
+    move |name| {
+        #[cfg(native)]
+        {
+            folder(main_checkout, name).exists() || repo.as_ref().is_some_and(|r| r.find_branch(name, git2::BranchType::Local).is_ok())
+        }
+        #[cfg(not(native))]
+        {
+            let _ = (main_checkout, name);
+            false
+        }
+    }
 }
 
 fn branch_exists(main_checkout: &Path, name: &str) -> bool {
-    Repository::open(main_checkout).is_ok_and(|r| r.find_branch(name, git2::BranchType::Local).is_ok())
+    #[cfg(native)]
+    {
+        Repository::open(main_checkout).is_ok_and(|r| r.find_branch(name, git2::BranchType::Local).is_ok())
+    }
+    #[cfg(not(native))]
+    {
+        let _ = (main_checkout, name);
+        false
+    }
 }
 
 /// Make the worktree `folder` on a new branch named like the folder, started from `base`. Blocking, and fetches from
@@ -242,6 +276,7 @@ pub fn add(main_checkout: &Path, folder: &Path, base: Base) -> Result<(), String
         _ => "HEAD".into(),
     };
     git(main_checkout, &["worktree", "add", "--no-track", "-b", &name, "--", &path, &start], None)?;
+    #[cfg(native)]
     if let Ok(repo) = Repository::open(folder)
         && repo.is_worktree()
     {
@@ -275,7 +310,7 @@ pub fn remove(main_checkout: &Path, folder: &Path, discard: bool, grace: std::ti
     if block_of(&listing, folder).is_none() {
         return Err(format!("{} is not a linked worktree of this repository.", folder.display()));
     }
-    let deadline = std::time::Instant::now() + grace;
+    let deadline = web_time::Instant::now() + grace;
     let name = folder.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     let owned = created_by_m4code(main_checkout, folder);
     let default_branch = origin_default_branch(main_checkout).ok().and_then(|b| b.strip_prefix("origin/").map(str::to_string));
@@ -308,11 +343,11 @@ pub fn remove(main_checkout: &Path, folder: &Path, discard: bool, grace: std::ti
 /// Windows git deletes the files and the registration first and the folder last, so a program running in the folder
 /// makes it fail with "Permission denied" although the worktree is gone; then only the leftover folder is retried.
 /// Returns whether that folder could not be deleted before the deadline.
-fn delete_worktree(main_checkout: &Path, folder: &Path, discard: bool, deadline: std::time::Instant) -> Result<bool, String> {
+fn delete_worktree(main_checkout: &Path, folder: &Path, discard: bool, deadline: web_time::Instant) -> Result<bool, String> {
     delete_worktree_with(folder, discard, deadline, |args| git(main_checkout, args, None))
 }
 
-fn delete_worktree_with(folder: &Path, discard: bool, deadline: std::time::Instant, mut run: impl FnMut(&[&str]) -> Result<String, String>) -> Result<bool, String> {
+fn delete_worktree_with(folder: &Path, discard: bool, deadline: web_time::Instant, mut run: impl FnMut(&[&str]) -> Result<String, String>) -> Result<bool, String> {
     let folder_arg = folder.to_string_lossy();
     let mut args = vec!["worktree", "remove"];
     if discard {
@@ -326,7 +361,7 @@ fn delete_worktree_with(folder: &Path, discard: bool, deadline: std::time::Insta
         if block_of(&listing, folder).is_none() {
             return Ok(!delete_leftover(folder, deadline));
         }
-        if !is_busy(&failure) || std::time::Instant::now() >= deadline {
+        if !is_busy(&failure) || web_time::Instant::now() >= deadline {
             return Err(failure);
         }
         std::thread::sleep(std::time::Duration::from_millis(250));
@@ -334,12 +369,12 @@ fn delete_worktree_with(folder: &Path, discard: bool, deadline: std::time::Insta
 }
 
 /// Delete what git left of the folder; false when something still holds it at the deadline.
-fn delete_leftover(folder: &Path, deadline: std::time::Instant) -> bool {
+fn delete_leftover(folder: &Path, deadline: web_time::Instant) -> bool {
     loop {
         if !folder.exists() || std::fs::remove_dir_all(folder).is_ok() {
             return true;
         }
-        if std::time::Instant::now() >= deadline {
+        if web_time::Instant::now() >= deadline {
             return false;
         }
         std::thread::sleep(std::time::Duration::from_millis(250));
@@ -352,9 +387,9 @@ fn is_busy(failure: &str) -> bool {
 }
 
 fn still_running(pid: u32, grace: std::time::Duration) -> bool {
-    let deadline = std::time::Instant::now() + grace;
+    let deadline = web_time::Instant::now() + grace;
     while crate::platform::process_running(pid) {
-        if std::time::Instant::now() >= deadline {
+        if web_time::Instant::now() >= deadline {
             return true;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -391,7 +426,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("uncommitted.txt");
         std::fs::write(&file, "keep my work").unwrap();
-        let result = delete_worktree_with(dir.path(), false, std::time::Instant::now(), |args| {
+        let result = delete_worktree_with(dir.path(), false, web_time::Instant::now(), |args| {
             if args[1] == "remove" {
                 assert!(!args.contains(&"--force"));
                 Err("worktree contains modified or untracked files".into())

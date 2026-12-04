@@ -64,7 +64,7 @@ fn run() {
         cx.run_until_parked();
     };
     let step = |cx: &mut TestAppContext, f: &dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)| {
-        let t = std::time::Instant::now();
+        let t = web_time::Instant::now();
         cx.update_window(window, |_, window, app| ws.update(app, |ws, cx| f(ws, window, cx))).unwrap();
         let acted = t.elapsed();
         draw(cx);
@@ -109,7 +109,7 @@ fn run() {
     let text = h.join().unwrap().unwrap();
     assert_eq!(ws.read_with(&cx, |ws, _| ws.live.len()), live_before + 1);
     let code_id = text.split("(id ").nth(1).and_then(|t| t.split(')').next()).unwrap().to_string();
-    let t = std::time::Instant::now();
+    let t = web_time::Instant::now();
     while ws.read_with(&cx, |ws, cx| ws.live_view(&code_id).is_none_or(|v| v.is_loading(cx))) {
         assert!(t.elapsed() < Duration::from_secs(120), "the session never opened");
         std::thread::sleep(Duration::from_millis(200));
@@ -181,7 +181,7 @@ fn sessions_and_shell() {
         })
         .unwrap();
     let step = |cx: &mut TestAppContext, f: &dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)| {
-        let t = std::time::Instant::now();
+        let t = web_time::Instant::now();
         cx.update_window(window, |_, window, app| ws.update(app, |ws, cx| f(ws, window, cx))).unwrap();
         let acted = t.elapsed();
         for _ in 0..2 {
@@ -224,7 +224,7 @@ fn sessions_and_shell() {
     std::fs::write(cwd.join("notes.md"), "# Notes\n").unwrap();
     std::fs::write(cwd.join("big.txt"), "let x = 1; // a line of ordinary code\n".repeat(crate::files::MAX_LINES)).unwrap();
     let wait = |cx: &mut TestAppContext, what: &str, done: &dyn Fn(&Workspace, &App) -> bool| {
-        let t = std::time::Instant::now();
+        let t = web_time::Instant::now();
         while !ws.read_with(cx, |ws, app| done(ws, app)) {
             assert!(t.elapsed() < Duration::from_secs(20), "{what} never happened");
             // Timers (find in files waits for typing to pause) only fire as the test clock moves.
@@ -250,7 +250,7 @@ fn sessions_and_shell() {
     })
     .unwrap();
     assert_eq!(ws.read_with(&cx, |ws, app| ws.panes[&first].shown().unwrap().buffer.read(app).value().to_string()), "# Notes\n");
-    let t = std::time::Instant::now();
+    let t = web_time::Instant::now();
     step(&mut cx, &|ws, w, cx| ws.open_file(&first, cwd.join("big.txt"), None, w, cx));
     wait(&mut cx, "opening a large file", &|ws, _| ws.panes[&first].shown().is_some_and(|t| t.path.ends_with("big.txt")));
     eprintln!("a {}-line file opened and drew in {:?}", crate::files::MAX_LINES, t.elapsed());
@@ -413,7 +413,7 @@ fn sessions_and_shell() {
 #[ignore]
 fn sessions_and_the_shell_panel() {
     let t = std::thread::spawn(sessions_and_shell);
-    let start = std::time::Instant::now();
+    let start = web_time::Instant::now();
     while !t.is_finished() {
         assert!(start.elapsed() < Duration::from_secs(120), "the workspace froze");
         std::thread::sleep(Duration::from_millis(100));

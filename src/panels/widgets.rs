@@ -250,7 +250,7 @@ pub fn short_path(path: &std::path::Path) -> String {
 pub struct Reveal {
     from: f32,
     to: f32,
-    start: std::time::Instant,
+    start: web_time::Instant,
 }
 
 impl Reveal {
@@ -261,7 +261,7 @@ impl Reveal {
     }
 
     pub fn at_value(v: f32) -> Self {
-        Self { from: v, to: v, start: std::time::Instant::now() - std::time::Duration::from_secs(1) }
+        Self { from: v, to: v, start: web_time::Instant::now() - std::time::Duration::from_secs(1) }
     }
 
     fn at(&self) -> f32 {
@@ -284,7 +284,7 @@ impl Reveal {
         if target != self.to {
             self.from = self.at();
             self.to = target;
-            self.start = std::time::Instant::now();
+            self.start = web_time::Instant::now();
         }
         if self.start.elapsed().as_secs_f32() * 1000.0 < Self::MS {
             window.request_animation_frame();

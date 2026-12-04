@@ -82,7 +82,7 @@ impl Drop for TempIndex {
 }
 
 fn now_millis() -> u128 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis())
+    web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |d| d.as_millis())
 }
 
 /// The working tree root of the repository `cwd` is in.

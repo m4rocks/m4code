@@ -262,7 +262,7 @@ pub struct GithubView {
     pub focus: FocusHandle,
     list_seq: [u64; 2],
     detail_seq: u64,
-    last_refresh: std::time::Instant,
+    last_refresh: web_time::Instant,
     /// Smooth wheel scrolling of the list, the detail and the new-item form.
     pub scrolls: [crate::panels::glide::Smooth; 3],
     _subs: Vec<Subscription>,
@@ -338,7 +338,7 @@ impl GithubView {
             focus,
             list_seq: [0; 2],
             detail_seq: 0,
-            last_refresh: std::time::Instant::now(),
+            last_refresh: web_time::Instant::now(),
             scrolls: Default::default(),
             _subs: subs,
         };

@@ -1,6 +1,6 @@
 use super::*;
-use std::time::Instant;
-use crate::remote::protocol::{Command, Mutation, Request};
+use web_time::Instant;
+use crate::remote::protocol::{Command, Mutation};
 
 #[test]
 #[ignore]
@@ -41,20 +41,20 @@ fn remote_message_targets_background_session_and_deduplicates_without_consuming_
         ws.remote.auth.lock().unwrap().pair(&code, "test phone").unwrap();
         let device = ws.remote.auth.lock().unwrap().credentials.devices.last().unwrap().id.clone();
         let mutation = Mutation { id: "once".into(), epoch: ws.remote.epoch.clone(), session_id: target.clone(), generation: target_view.read(cx).remote_generation(), command: Command::Send { text: "message from phone".into(), follow_up: crate::store::FollowUp::Queue } };
-        let first = ws.remote_request(Request::Mutate { device: device.clone(), mutation: mutation.clone() }, window, cx).unwrap();
-        let duplicate = ws.remote_request(Request::Mutate { device: device.clone(), mutation: mutation.clone() }, window, cx).unwrap();
+        let first = ws.remote_mutate(device.clone(), mutation.clone(), window, cx).unwrap();
+        let duplicate = ws.remote_mutate(device.clone(), mutation.clone(), window, cx).unwrap();
         assert_eq!(first, duplicate);
         let mut wrong = mutation.clone();
         wrong.command = Command::Interrupt;
-        assert!(ws.remote_request(Request::Mutate { device: device.clone(), mutation: wrong }, window, cx).is_err());
+        assert!(ws.remote_mutate(device.clone(), wrong, window, cx).is_err());
         let mut handoff = mutation.clone();
         handoff.id = "handoff".into();
         handoff.command = Command::Model { model: "codex:any".into(), effort: None };
-        assert!(ws.remote_request(Request::Mutate { device: device.clone(), mutation: handoff }, window, cx).unwrap()["state"] == "failed", "a phone agent switch must not discard the staged desktop model");
+        assert!(ws.remote_mutate(device.clone(), handoff, window, cx).unwrap()["state"] == "failed", "a phone agent switch must not discard the staged desktop model");
         let mut stale = mutation;
         stale.id = "stale".into();
         stale.generation = "old session".into();
-        assert!(ws.remote_request(Request::Mutate { device, mutation: stale }, window, cx).is_err());
+        assert!(ws.remote_mutate(device, stale, window, cx).is_err());
         assert_eq!(ws.active_id(), Some(&selected));
         assert_eq!(target_view.read(cx).draft(cx), "desktop draft B");
         assert_eq!(selected_view.read(cx).draft(cx), "desktop draft A");

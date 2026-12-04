@@ -1,16 +1,8 @@
-//! The phone names a session and an intent; desktop selection and composer state never cross this boundary.
+//! A remote client names a session and an intent; desktop selection and composer state never cross this boundary.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub const VERSION: u32 = 1;
 pub type Reply = Result<Value, String>;
-
-pub enum Query {
-    Sessions,
-    Session { id: String, before: Option<usize> },
-    Worktrees { id: String },
-    Entry { id: String, index: usize, generation: String },
-}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -38,17 +30,6 @@ pub struct Mutation {
     pub session_id: String,
     pub generation: String,
     pub command: Command,
-}
-
-pub enum Request {
-    Read(Query),
-    Mutate { device: String, mutation: Mutation },
-    Operation { device: String, id: String },
-}
-
-pub struct Job {
-    pub request: Request,
-    pub reply: tokio::sync::oneshot::Sender<Reply>,
 }
 
 /// Avoid copying an unbounded transcript/tool result on GPUI's thread.

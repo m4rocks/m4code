@@ -331,24 +331,88 @@ impl Workspace {
             }
             Act::OpenSetup => self.open_setup(window, cx),
             Act::OpenSettings => {
+                let remote_host_id = self.remote_hosts.active_remote_host_id().map(str::to_string);
+                let remote_settings = remote_host_id
+                    .as_deref()
+                    .and_then(|id| self.remote_hosts.hosts.get(id))
+                    .and_then(|h| h.settings.clone());
+                if let Some(hid) = remote_host_id {
+                    self.refresh_remote_settings(hid, cx);
+                }
+
                 let s = &self.store.data.settings;
                 let (shell_t, claude_t) = (
-                    s.shell.clone().unwrap_or_default(),
+                    remote_settings
+                        .as_ref()
+                        .map(|rs| rs.shell.clone().unwrap_or_default())
+                        .unwrap_or_else(|| s.shell.clone().unwrap_or_default()),
                     s.claude_path.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
                 );
                 let updates = s.update_url.as_deref() != Some("");
-                let chrome = s.chrome_default;
-                let s_follow_up = s.follow_up;
-                let auto_compact = s.auto_compact;
-                let auto_compact_threshold = crate::harness::compaction::clamp_threshold(s.auto_compact_threshold);
-                let usage_display = s.usage_display;
-                let notify_model_on_limit = s.notify_model_on_limit;
-                let auto_handoff_on_limit = s.auto_handoff_on_limit;
-                let auto_handoff_model = s.auto_handoff_model.clone();
-                let default_model = s.default_model();
-                let text_generation_model = s.text_generation_model.clone();
+                let chrome = remote_settings.as_ref().map_or(s.chrome_default, |rs| rs.chrome_default);
+                let s_follow_up = remote_settings
+                    .as_ref()
+                    .map(|rs| if rs.follow_up == "steer" { crate::store::FollowUp::Steer } else { crate::store::FollowUp::Queue })
+                    .unwrap_or(s.follow_up);
+                let auto_compact = remote_settings.as_ref().map_or(s.auto_compact, |rs| rs.auto_compact);
+                let auto_compact_threshold = crate::harness::compaction::clamp_threshold(
+                    remote_settings.as_ref().map_or(s.auto_compact_threshold, |rs| rs.auto_compact_threshold),
+                );
+                let usage_display = remote_settings
+                    .as_ref()
+                    .map(|rs| if rs.usage_display == "left" { crate::store::UsageDisplay::Left } else { crate::store::UsageDisplay::Used })
+                    .unwrap_or(s.usage_display);
+                let notify_model_on_limit = remote_settings.as_ref().map_or(s.notify_model_on_limit, |rs| rs.notify_model_on_limit);
+                let auto_handoff_on_limit = remote_settings.as_ref().map_or(s.auto_handoff_on_limit, |rs| rs.auto_handoff_on_limit);
+                let parse_tgm = |raw: &str| {
+                    let (hk, id) = raw.split_once(':')?;
+                    let harness = Harness::ALL.into_iter().find(|h| h.key() == hk)?;
+                    Some(crate::store::TextGenerationModel { harness, id: id.to_string() })
+                };
+                let auto_handoff_model = remote_settings
+                    .as_ref()
+                    .map(|rs| rs.auto_handoff_model.as_deref().and_then(parse_tgm))
+                    .unwrap_or_else(|| s.auto_handoff_model.clone());
+                let default_model = remote_settings
+                    .as_ref()
+                    .and_then(|rs| {
+                        let harness = Harness::ALL.into_iter().find(|h| h.key() == rs.default_harness)?;
+                        let all = s.aggregated_models();
+                        Some(crate::store::Settings::resolve_model(&all, harness, rs.default_model.as_deref()))
+                    })
+                    .unwrap_or_else(|| s.default_model());
+                let text_generation_model = remote_settings
+                    .as_ref()
+                    .map(|rs| rs.text_generation_model.as_deref().and_then(parse_tgm))
+                    .unwrap_or_else(|| s.text_generation_model.clone());
                 let claude_hint = self.executable(Harness::Claude).map_or("not found".to_string(), |p| p.to_string_lossy().into_owned());
-                let defaults = s.new_session.clone();
+                let mut defaults = s.new_session.clone();
+                if let Some(rs) = &remote_settings {
+                    defaults.effort = serde_json::from_value(serde_json::json!(rs.effort)).ok();
+                    defaults.permission_mode = rs
+                        .permission
+                        .as_deref()
+                        .and_then(|p| serde_json::from_value(serde_json::json!(p)).ok());
+                }
+                let enabled_harnesses = remote_settings
+                    .as_ref()
+                    .map(|rs| {
+                        rs.enabled_harnesses
+                            .iter()
+                            .filter_map(|k| Harness::ALL.into_iter().find(|h| h.key() == k))
+                            .collect::<Vec<_>>()
+                    })
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or_else(|| self.store.data.settings.enabled_harnesses_list());
+                let m4code_off = remote_settings
+                    .as_ref()
+                    .map(|rs| {
+                        rs.m4code_tools_off
+                            .iter()
+                            .filter_map(|k| serde_json::from_value(serde_json::json!(k)).ok())
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_else(|| self.store.data.settings.m4code_tools_off.clone());
                 self.executable_errors.clear();
                 let claude = self.executable_input(&claude_t, &claude_hint, window, cx);
                 let shell = self.executable_input(&shell_t, &platform::default_shell(None).0, window, cx);
@@ -366,13 +430,13 @@ impl Workspace {
                 let custom = &self.store.data.settings.custom_subagents;
                 let form = |c: &harness::subagents::AgentChoice| AgentForm { on: c.on, models: c.models.clone(), edits: c.edits, cross_harness: c.cross_harness };
                 let subagents = Box::new(HarnessesForm {
-                    enabled: self.store.data.settings.enabled_harnesses_list(),
+                    enabled: enabled_harnesses,
                     agents: harness::subagents::AgentMap::from_fn(|agent| form(custom.get(agent))),
                     claude_models: self.store.data.settings.claude_picked.clone(),
                     claude_subagents: self.store.data.settings.claude_subagents,
                     picking: None,
                 });
-                self.modal = Some(Modal::Settings { shell, claude, default_model, text_generation_model, effort: defaults.effort.unwrap_or_default(), permission: defaults.permission_mode, updates, chrome, scale: crate::panels::scale::percent(), follow_up: s_follow_up, auto_compact, auto_compact_threshold, usage_display, notify_model_on_limit, auto_handoff_on_limit, auto_handoff_model, m4code_off: self.store.data.settings.m4code_tools_off.clone(), skills_field, skill_search, skill_filter, costly: claude::costly::scan(), list_focus, renaming: None, subagents });
+                self.modal = Some(Modal::Settings { shell, claude, default_model, text_generation_model, effort: defaults.effort.unwrap_or_default(), permission: defaults.permission_mode, updates, chrome, scale: crate::panels::scale::percent(), follow_up: s_follow_up, auto_compact, auto_compact_threshold, usage_display, notify_model_on_limit, auto_handoff_on_limit, auto_handoff_model, m4code_off, skills_field, skill_search, skill_filter, costly: claude::costly::scan(), list_focus, renaming: None, subagents });
                 // After the modal exists: a page that loads something reads the dialog's fields.
                 self.set_settings_page(self.settings_page, cx);
             }

@@ -11,7 +11,8 @@ pub use typing::{SHELL_RECENT_LINES, format_shell_quote_block};
 use element::TerminalElement;
 
 use std::ops::Range;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use alacritty_terminal::event::Event as TermEvent;
 use alacritty_terminal::grid::{Dimensions, Scroll};

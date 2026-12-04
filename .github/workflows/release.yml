@@ -10,19 +10,36 @@ permissions:
   contents: write
 
 jobs:
+  web-build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: web-wasm
+      - name: Install wasm-bindgen-cli
+        run: cargo install wasm-bindgen-cli --version '=0.2.129' --locked
+      - name: Build web client
+        run: ./web/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+          if-no-files-found: error
+
   windows:
+    needs: web-build
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/download-artifact@v4
         with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: mobile/package-lock.json
-      - name: Build mobile SPA
-        run: |
-          npm --prefix mobile ci
-          npm --prefix mobile run build
+          name: web-dist
+          path: web/dist
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-dotnet@v4
@@ -51,21 +68,17 @@ jobs:
           path: dist/releases
 
   macos-build:
+    needs: web-build
     strategy:
       matrix:
         target: [aarch64-apple-darwin, x86_64-apple-darwin]
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/download-artifact@v4
         with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: mobile/package-lock.json
-      - name: Build mobile SPA
-        run: |
-          npm --prefix mobile ci
-          npm --prefix mobile run build
+          name: web-dist
+          path: web/dist
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -122,20 +135,16 @@ jobs:
           path: dist/releases
 
   linux:
+    needs: web-build
     # An AppImage; Velopack updates it in place. Pinned because the binary needs the glibc of the machine that builds it:
     # 0.8.4 was built on ubuntu-latest (glibc 2.43) and would not start on Ubuntu 24.04 (glibc 2.39).
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/download-artifact@v4
         with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: mobile/package-lock.json
-      - name: Build mobile SPA
-        run: |
-          npm --prefix mobile ci
-          npm --prefix mobile run build
+          name: web-dist
+          path: web/dist
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-dotnet@v4

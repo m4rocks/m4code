@@ -5,9 +5,3 @@
 
 # The Claude Agent SDK, when installed in the bridge folder by hand.
 bridge/node_modules/
-
-mobile/node_modules/
-mobile/dist/
-mobile/test-results/
-mobile/playwright-report/
-mobile/public/icon-*.png

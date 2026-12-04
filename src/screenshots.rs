@@ -90,7 +90,7 @@ fn capture() -> Result<()> {
     };
     let mut cx = HeadlessAppContext::with_platform(
         Arc::new(CosmicTextSystem::new(font)),
-        Arc::new(crate::Assets),
+        Arc::new(crate::shell::Assets),
         renderer,
     );
     let project = fixture.path().join("demo");
@@ -102,8 +102,8 @@ fn capture() -> Result<()> {
     }
     let projects = if scenario == "editor" || session_scenario { vec![dunce::canonicalize(&project)?] } else { Vec::new() };
     let (window, workspace) = cx.update(|app| {
-        crate::init_ui(app);
-        crate::open_main_window(projects.clone(), app)
+        crate::shell::init_ui(app);
+        crate::shell::open_main_window(projects.clone(), app)
     });
     workspace.update(&mut cx, |ws, _| {
         ws.model_lookups.list = |harness, _, _| Ok(crate::harness::HarnessCatalog {
@@ -165,7 +165,7 @@ fn capture() -> Result<()> {
         cx.update_window(window, |_, window, app| workspace.update(app, |ws, cx| {
             ws.start_screenshot_session(projects[0].clone(), window, cx);
         }))?;
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let until = web_time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
             cx.run_until_parked();
             let ready = cx.update_window(window, |_, _, app| {
@@ -173,7 +173,7 @@ fn capture() -> Result<()> {
                 ws.active_id().and_then(|id| ws.live_view(id)).and_then(|v| v.thread()).is_some_and(|v| !v.read(app).is_loading())
             })?;
             if ready { break; }
-            ensure!(std::time::Instant::now() < until, "offline screenshot session did not open");
+            ensure!(web_time::Instant::now() < until, "offline screenshot session did not open");
             std::thread::yield_now();
         }
         cx.update_window(window, |_, window, app| workspace.update(app, |ws, cx| {
@@ -296,7 +296,7 @@ fn capture() -> Result<()> {
                 }
             })
         })?;
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let until = web_time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
             cx.run_until_parked();
             let open = cx.update_window(window, |_, _, app| {
@@ -306,7 +306,7 @@ fn capture() -> Result<()> {
             if open {
                 break;
             }
-            ensure!(std::time::Instant::now() < until, "the sample file never opened");
+            ensure!(web_time::Instant::now() < until, "the sample file never opened");
             std::thread::yield_now();
         }
     }

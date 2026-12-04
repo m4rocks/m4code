@@ -6,6 +6,14 @@ description = "A native desktop workspace for coding agents: Claude Code, Codex,
 repository = "https://github.com/m4rocks/m4code"
 publish = false
 
+[lib]
+name = "m4code"
+path = "src/lib.rs"
+
+[[bin]]
+name = "m4code"
+path = "src/main.rs"
+
 [features]
 default = ["adapter-claude", "adapter-codex", "adapter-opencode", "adapter-antigravity"]
 adapter-claude = []
@@ -15,21 +23,35 @@ adapter-antigravity = []
 screenshots = ["dep:gpui-wgpu", "dep:gpui-macos"]
 
 [dependencies]
-alacritty_terminal = "0.26.0"
 anyhow = "1.0.104"
 base64 = "0.22.1"
 directories = "6.0.0"
 dunce = "1.0.5"
 futures = "0.3.34"
-# A system notification when a session finishes while the window is in the background (`platform::notify`).
-notify-rust = { version = "4.19.0", features = ["preview-macos-un"] }
-git2 = { version = "0.21.0", default-features = false }
+m4code-protocol = { path = "protocol" }
 gpui = { package = "gpui-pre", version = "=0.3.8" }
 gpui-wgpu = { package = "gpui-pre-wgpu", version = "=0.3.8", features = ["test-support"], optional = true }
+gpui-kit = { version = "0.7.1", default-features = false, features = ["component", "assets"] }
+raw-window-handle = "0.6"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.151", features = ["preserve_order"] }
+# The same versions gpui-kit's editor uses for its LSP hooks; editor mode's language servers (`lsp`) speak through them.
+lsp-types = "0.97.0"
+url = "2.5.8"
+notify = "8.2.0"
+image = { version = "0.25", default-features = false, features = ["png", "bmp", "jpeg", "gif", "webp"] }
+time = { version = "0.3.55", features = ["parsing"] }
+uuid = { version = "1.27.0", features = ["v4"] }
+which = "8.0.6"
+sha2 = { version = "0.10", default-features = false }
+qrcode = { version = "0.15.0", default-features = false }
+web-time = "1.1.0"
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
 gpui-kit = { version = "0.7.1", default-features = false, features = [
     "component",
     "assets",
-    # Editor mode's syntax highlighting; each grammar adds to the binary, so only these.
+    # Editor mode's syntax highlighting; native-only since tree-sitter is C and omitted on wasm.
     "tree-sitter-bash",
     "tree-sitter-css",
     "tree-sitter-html",
@@ -42,34 +64,41 @@ gpui-kit = { version = "0.7.1", default-features = false, features = [
     "tree-sitter-typescript",
     "tree-sitter-yaml",
 ] }
-raw-window-handle = "0.6"
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = { version = "1.0.151", features = ["preserve_order"] }
-# The same versions gpui-kit's editor uses for its LSP hooks; editor mode's language servers (`lsp`) speak through them.
-lsp-types = "0.97.0"
-url = "2.5.8"
-# Editor mode's file tree follows its folder on disk; already in the build through gpui-kit.
-notify = "8.2.0"
-image = { version = "0.25", default-features = false, features = ["png", "bmp", "jpeg", "gif", "webp"] }
+alacritty_terminal = "0.26.0"
+# A system notification when a session finishes while the window is in the background (`platform::notify`).
+notify-rust = { version = "4.19.0", features = ["preview-macos-un"] }
+git2 = { version = "0.21.0", default-features = false }
 ureq = "3.4.2"
-time = { version = "0.3.55", features = ["parsing"] }
 # Gleam is not among gpui-kit's grammars; registered in `app::editor_mode::register_languages`.
 tree-sitter-gleam = "1.0.0"
-uuid = { version = "1.27.0", features = ["v4"] }
 # 1.2.161 requires zip ^8.6. This release is the first published one that allows zip 9.
 velopack = "1.3.39-g8d2844f"
-which = "8.0.6"
-rust-embed = { version = "8", features = ["debug-embed"] }
-sha2 = { version = "0.10", default-features = false }
+rust-embed = { version = "8", features = ["debug-embed", "interpolate-folder-path"] }
 web-push = { version = "0.11", default-features = false }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 p256 = { version = "0.13", features = ["pem"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 mime_guess = "2"
-axum = "0.8"
+axum = { version = "0.8", features = ["ws"] }
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros"] }
 openssl = { version = "0.10.82", features = ["vendored"] }
-qrcode = { version = "0.15.0", default-features = false }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+uuid = { version = "1.27.0", features = ["v4", "js"] }
+getrandom = { version = "0.4", features = ["wasm_js"] }
+web-sys = { version = "0.3", features = [
+    "Window",
+    "Location",
+    "Storage",
+    "WebSocket",
+    "MessageEvent",
+    "CloseEvent",
+    "History",
+] }
 
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.8", features = ["test-support"] }
@@ -117,18 +146,10 @@ opt-level = 2
 # (`handle_completion_trigger` in src/input/editor/lsp/completions.rs). It also makes `has_multiple_cursors`, `select_range`
 # and replace_range public, which the line actions (src/app/line_actions.rs) edit through, and makes a drag that began
 # with a double or triple click select whole words/lines (`snap_to_word_edge` and `snap_to_line_edge` in
-# src/input/base/selection.rs). `SelectableText::runs` lets a card's text keep its styling while selectable.
-# `code_background` (src/text/inline_flow.rs) covers inline code's whole glyph box rather than its capital height, so
-# descenders stay inside it. The selection layer (src/text_selection.rs, src/text/inline.rs) ends mouse drags when
-# motion arrives without the left button, and owns multi-click drags in TextView so double/triple-click-drag extends by
-# word or line.
-# Markdown quote rules use the muted text color so they stay visible on user-message bubbles, whose background
-# matches the theme's ordinary border color.
-# Long fit-content Markdown views retain paragraph heights and rebuild visible paragraphs while scrolling;
-# selection, capped previews and paragraphs with dynamic resources retain the full layout path.
+# src/input/base/state/mouse.rs) and a click past the end of a line settle on that line rather than the next
+# (`line_end_offset_for_position` in src/input/base/state/mod.rs).
 [patch.crates-io]
 gpui-base = { path = "vendor/gpui-base" }
 
 [workspace]
-# Not a member, so `profile.dev.package."*"` still builds it optimised like the other dependencies.
-exclude = ["vendor"]
+members = [".", "protocol", "web"]

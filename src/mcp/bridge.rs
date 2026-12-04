@@ -3,7 +3,8 @@
 //! it drops `bridge/req/<id>.json` and waits for `bridge/res/<id>.json`, which m4code writes on its next tick.
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -175,7 +176,7 @@ mod tests {
         // An answer nobody collected is cleaned up once it is old.
         respond_in(&base, "stale", true, "x");
         respond_in(&base, "fresh", true, "x");
-        let old = std::time::SystemTime::now() - PATIENCE * 3;
+        let old = web_time::SystemTime::now() - PATIENCE * 3;
         std::fs::File::options().write(true).open(dir(&base, "res").join("stale.json")).unwrap().set_modified(old).unwrap();
         take_requests_in(&base);
         assert!(!dir(&base, "res").join("stale.json").exists() && dir(&base, "res").join("fresh.json").exists());

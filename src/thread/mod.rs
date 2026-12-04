@@ -9,6 +9,7 @@ mod keys;
 mod outline;
 pub use outline::TurnOutlineItem;
 mod queue;
+#[cfg(native)]
 mod remote;
 pub(crate) use queue::clear as clear_queue;
 mod render;
@@ -31,7 +32,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use futures::StreamExt;
 use gpui::{App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, FollowMode, KeystrokeEvent, ListAlignment, ListState, Pixels, Point, Subscription, Window, px};
@@ -4295,7 +4297,7 @@ finally:
             })).shared());
             let (view, cx) = app.add_window_view(|window, cx| super::ThreadView::new(start, window, cx));
             let wait = |cx: &mut gpui::VisualTestContext, folder: &std::path::Path, released: bool| {
-                let until = std::time::Instant::now() + std::time::Duration::from_secs(15);
+                let until = web_time::Instant::now() + std::time::Duration::from_secs(15);
                 loop {
                     cx.run_until_parked();
                     let ready = cx.update(|_, app| {
@@ -4303,7 +4305,7 @@ finally:
                         v.phase == super::Phase::Ready && v.cwd == folder && (!released || !v.is_workspace_switching())
                     });
                     if ready { break; }
-                    assert!(std::time::Instant::now() < until, "session failed to reconnect in {}", folder.display());
+                    assert!(web_time::Instant::now() < until, "session failed to reconnect in {}", folder.display());
                     std::thread::sleep(std::time::Duration::from_millis(5));
                 }
             };
@@ -4989,13 +4991,13 @@ finally:
             });
             v.open_turn_review(id, cx);
         });
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = web_time::Instant::now() + std::time::Duration::from_secs(5);
         let restore = loop {
             cx.update(|window, app| window.draw(app).clear(app));
             if let Some(bounds) = cx.debug_bounds("review-restore") {
                 break bounds;
             }
-            assert!(std::time::Instant::now() < deadline, "restore action should appear");
+            assert!(web_time::Instant::now() < deadline, "restore action should appear");
             std::thread::sleep(std::time::Duration::from_millis(10));
             cx.run_until_parked();
         };
@@ -5655,7 +5657,7 @@ finally:
         assert_eq!(status_row(&view, cx), gpui::px(0.0), "nothing under a session that hasn't worked");
         view.update(cx, |v, cx| {
             v.working = true;
-            v.turn_started = Some(std::time::Instant::now());
+            v.turn_started = Some(web_time::Instant::now());
             cx.notify();
         });
         assert!(status_row(&view, cx) > gpui::px(0.0));
@@ -6450,7 +6452,7 @@ finally:
         view.update(cx, |v, cx| {
             v.phase = super::Phase::Ready;
             v.working = true;
-            v.thought_timing.insert(0, (std::time::Instant::now(), None));
+            v.thought_timing.insert(0, (web_time::Instant::now(), None));
             v.remeasure(0);
             cx.notify();
         });

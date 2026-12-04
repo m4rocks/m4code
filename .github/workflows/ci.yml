@@ -18,23 +18,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: npm
-          cache-dependency-path: mobile/package-lock.json
-      - name: Build mobile SPA
-        run: |
-          npm --prefix mobile ci
-          npm --prefix mobile run build
-      - name: Mobile unit tests
-        run: npm --prefix mobile test
-      - name: Mobile browser tests (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          cd mobile
-          npx playwright install --with-deps chromium
-          npm run test:browser
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - name: Metal toolchain (macOS; GPUI compiles shaders)
         if: runner.os == 'macOS'
@@ -51,6 +38,9 @@ jobs:
         run: just lint
       - name: Rust tests
         run: just test-app
+      - name: Protocol builds for wasm
+        if: runner.os == 'Linux'
+        run: just check-wasm
       - name: Bridge tests
         run: just test-bridge
       - name: Install Claude Code CLI (for the mod tests)

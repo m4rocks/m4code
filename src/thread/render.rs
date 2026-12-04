@@ -1546,7 +1546,12 @@ pub(super) fn normalize_tool_path(path: &std::path::Path) -> std::path::PathBuf 
     let decoded = if raw.starts_with("file:") {
         url::Url::parse(&raw)
             .ok()
-            .and_then(|u| u.to_file_path().ok())
+            .and_then(|u| {
+                #[cfg(native)]
+                { u.to_file_path().ok() }
+                #[cfg(not(native))]
+                { Some(std::path::PathBuf::from(u.path())) }
+            })
             .or_else(|| {
                 let rest = raw.strip_prefix("file:///").or_else(|| raw.strip_prefix("file://"))?;
                 Some(std::path::PathBuf::from(rest))

@@ -1,7 +1,8 @@
 //! Left sidebar: the running agent sessions, a project filter, the recent ones in a list that opens at the
 //! bottom, and the harness usage meters.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use gpui::{
     Animation, AnimationExt, AnyElement, AppContext, DragMoveEvent, SharedString, WeakEntity, ease_out_quint, ClickEvent, Context, Div, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Render,
@@ -789,6 +790,7 @@ impl Workspace {
                     .bg(theme().sidebar)
                     .child(self.render_sidebar_header(cx))
                     .child(list)
+                    .children(self.remote_section(cx))
                     .children(self.recent_section(window, cx))
                     .children(self.render_footer(cx)),
             )
@@ -848,7 +850,27 @@ impl Workspace {
         let t = now();
         let settings = &self.store.data.settings;
         let display = settings.usage_display;
-        let usage = self.store.data.usage_pools(Harness::Claude).into_iter().next().map(|pool| pool.usage).unwrap_or_default();
+        let usage = self
+            .remote_hosts
+            .active_remote_host()
+            .and_then(|h| h.workspace.as_ref())
+            .and_then(|w| w.usage.iter().find(|u| u.harness == Harness::Claude.key()))
+            .map(|u| {
+                let to_rl = |win: &Option<m4code_protocol::workspace::UsageWindowSummary>| {
+                    win.as_ref().map(|w| crate::store::RateLimit {
+                        utilization: Some(f32::from(w.used_bps) / 10_000.0),
+                        resets_at: w.resets_at,
+                        seen_at: t,
+                    })
+                };
+                crate::store::UsageLimits {
+                    five_hour: to_rl(&u.five_hour),
+                    seven_day: to_rl(&u.seven_day),
+                }
+            })
+            .unwrap_or_else(|| {
+                self.store.data.usage_pools(Harness::Claude).into_iter().next().map(|pool| pool.usage).unwrap_or_default()
+            });
 
         // A reset time stays true however old the reading is, so it shows whenever it is still ahead, including for a
         // reading saved before launch. Without one, the reading's age says how far to trust it.
@@ -1041,6 +1063,75 @@ impl Workspace {
         for row in rows {
             limits = limits.child(row);
         }
+
+        // Compact presence strip right above usage limits showing who is connected to the active host.
+        let active_clients: Vec<m4code_protocol::workspace::ConnectedClient> =
+            if let Some(host) = self.remote_hosts.active_remote_host() {
+                host.clients.clone()
+            } else {
+                #[cfg(native)]
+                {
+                    self.remote.clients()
+                }
+                #[cfg(not(native))]
+                {
+                    Vec::new()
+                }
+            };
+        let active_host_label = self
+            .remote_hosts
+            .active_remote_host()
+            .map(|h| h.paired.machine.clone());
+        let presence_strip = (!active_clients.is_empty() || active_host_label.is_some()).then(|| {
+            let names: Vec<String> = active_clients.iter().take(3).map(|c| c.name.clone()).collect();
+            let summary = if let Some(host_name) = active_host_label {
+                if active_clients.is_empty() {
+                    format!("Host: {host_name}")
+                } else {
+                    format!("{host_name} · {} connected", active_clients.len())
+                }
+            } else {
+                format!("{} connected · {}", active_clients.len(), names.join(", "))
+            };
+            let anchor = crate::panels::widgets::Anchor::default();
+            div()
+                .id("sidebar-presence-strip")
+                .relative()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(6.0))
+                .px(px(6.0))
+                .py(px(3.0))
+                .rounded(px(5.0))
+                .bg(theme().inset)
+                .cursor_pointer()
+                .hover(|s| s.bg(theme().row_hover))
+                .child(anchor.probe())
+                .on_click(cx.listener(move |ws, _: &ClickEvent, window, cx| {
+                    ws.open_host_switcher_picker(anchor.above(), window, cx);
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
+                        .min_w_0()
+                        .child(div().flex_none().size(px(6.0)).rounded_full().bg(theme().success))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_size(crate::panels::scale::px(11.0))
+                                .text_color(theme().muted_foreground)
+                                .child(summary),
+                        ),
+                )
+                .child(icon(IconName::ChevronDown, 10.0).text_color(theme().subtle_foreground))
+        });
+
         Some(
             div()
                 .flex()
@@ -1051,8 +1142,114 @@ impl Workspace {
                 .pb(px(10.0))
                 .border_t_1()
                 .border_color(theme().border)
+                .when_some(presence_strip, |d, strip| d.child(strip))
                 .child(limits),
         )
+    }
+
+    fn remote_section(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.remote_hosts.hosts.is_empty() {
+            return None;
+        }
+        let palette = [
+            theme().accent,
+            theme().warning,
+            theme().destructive,
+            theme().foreground,
+            theme().muted_foreground,
+            theme().accent,
+        ];
+        let mut section = div()
+            .flex()
+            .flex_col()
+            .gap(px(3.0))
+            .px(px(8.0))
+            .py(px(6.0))
+            .border_t_1()
+            .border_color(theme().border)
+            .child(section_label("REMOTE MACHINES"));
+
+        for (host_id, machine, session) in self.remote_hosts.remote_sessions() {
+            let sid = session.id.clone();
+            let hid = host_id.clone();
+            let active = self
+                .remote_hosts
+                .active_remote
+                .as_ref()
+                .is_some_and(|k| k.host.as_str() == host_id && k.id == session.id);
+            let badge_color = palette[crate::remote::hosts::host_badge_color_index(&host_id)];
+            let status_color = match session.status {
+                m4code_protocol::workspace::SessionStatus::Working => theme().accent,
+                m4code_protocol::workspace::SessionStatus::Waiting => theme().warning,
+                m4code_protocol::workspace::SessionStatus::Failed => theme().destructive,
+                _ => theme().muted_foreground,
+            };
+            section = section.child(
+                div()
+                    .id(SharedString::from(format!("remote-session-{host_id}-{sid}")))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.0))
+                    .px(px(8.0))
+                    .py(px(5.0))
+                    .rounded(px(6.0))
+                    .cursor_pointer()
+                    .when(active, |d| d.bg(theme().row_active))
+                    .hover(|s| s.bg(theme().row_hover))
+                    .on_click(cx.listener(move |ws, _: &ClickEvent, _w, cx| {
+                        ws.open_remote_session(hid.clone(), sid.clone(), cx);
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .min_w_0()
+                            .flex_1()
+                            .child(div().flex_none().w(px(6.0)).h(px(6.0)).rounded_full().bg(status_color))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .truncate()
+                                    .text_size(crate::panels::scale::px(12.5))
+                                    .text_color(theme().foreground)
+                                    .child(session.title.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .px(px(5.0))
+                            .py(px(1.0))
+                            .rounded(px(4.0))
+                            .bg(badge_color.opacity(0.18))
+                            .text_size(crate::panels::scale::px(10.5))
+                            .text_color(badge_color)
+                            .child(machine),
+                    ),
+            );
+        }
+
+        let mut offline: Vec<_> = self.remote_hosts.hosts.values().filter(|h| !h.online).collect();
+        offline.sort_by(|a, b| a.paired.machine.cmp(&b.paired.machine));
+        for host in offline {
+            section = section.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .text_size(crate::panels::scale::px(11.5))
+                    .text_color(theme().muted_foreground)
+                    .child(host.paired.machine.clone())
+                    .child("offline"),
+            );
+        }
+
+        Some(section.into_any_element())
     }
 }
 

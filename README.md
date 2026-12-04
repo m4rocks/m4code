@@ -77,17 +77,15 @@ Every session runs in m4code's native chat view over ACP. Open **Settings** and 
 
 In **Settings** under **Skills**, you can filter installed skills, browse or search `skills.sh`, install single `SKILL.md` packages or full GitHub repositories, update them individually or all at once, and symlink enabled skills globally or per project into each active agent. Repository-local skills (such as `.claude/skills`) appear read-only when scoped to a project.
 
-### Mobile companion
+### Remote access
 
-Control open chat sessions from your phone over your own Tailscale tailnet. Read and send messages, answer approvals and questions, interact with Inline UI cards, diagrams, and charts, switch models, effort, permissions, and worktrees, and inspect session actions and status. Agents and Git operations run on your computer (keep m4code running and the computer awake; minimizing the window is supported). The mobile app has no editor, terminal, or GitHub panel.
+Interconnect desktop m4code instances and the GPUI web client over your own Tailscale tailnet. Use the top-bar host switcher (or the sidebar presence strip above usage limits) to switch the entire workspace — sessions, projects, usage limits, and Settings — to any paired desktop, and see all currently connected desktop and browser clients. Agents and Git operations run on the active host computer (keep m4code running and the computer awake; minimizing the window is supported).
 
-1. Install Tailscale on your computer and phone, sign both in to the same tailnet, and enable **DNS → HTTPS Certificates** in the Tailscale admin console.
+1. Install Tailscale on each computer and phone, sign them in to the same tailnet, and enable **DNS → HTTPS Certificates** in the Tailscale admin console.
 2. Open **Settings → Remote access** in m4code and switch on **Enable remote access**. m4code finds your tailnet name and configures `tailscale serve --bg --https=8734 http://127.0.0.1:8734`, leaving any existing port 443 Serve entry alone. On Linux, if Settings prompts for permission, copy and run `sudo tailscale set --operator=$USER` once, then enable again.
-3. On iPhone, open the **Tailscale address** (`https://<computer>.<tailnet>.ts.net:8734`) in Safari, add it to your Home Screen (**Share → Add to Home Screen** for iOS 16.4+ standalone mode, swipe gestures, and push notifications), open the installed app, and tap **Scan QR code**. On Android (or quick browser access), click **Show QR code** in desktop Settings and scan it directly with your phone camera to open and pair automatically.
+3. Click **Show QR code** in desktop Settings and scan it with your phone to open and pair automatically, or click **Copy link** and use **Pair from clipboard** on another desktop or in the web client. On iPhone, add the **Tailscale address** (`https://<computer>.<tailnet>.ts.net:8734`) to your Home Screen (**Share → Add to Home Screen**) for standalone mode and Web Push notifications.
 4. Pairing QR codes expire after five minutes and work once. You can revoke paired devices at any time from **Settings → Remote access**.
-5. Tap the bell button in the mobile app to enable encrypted Web Push alerts (generic lock-screen text with no conversation content, plus Home Screen app badges on iOS).
-
-When the computer cannot be reached, the app shows an offline screen that keeps your local drafts, retries automatically, and includes a **Try again** button. Drafts stay local to each device, and commands are never replayed blindly offline—if a response is lost, **Check previous request** reuses its request ID safely.
+5. Open **Settings → Remote access** in the web client and enable **Notifications** for encrypted Web Push alerts (generic lock-screen text with no conversation content, plus Home Screen app badges on iOS).
 
 ## What it touches
 
@@ -110,13 +108,13 @@ just screenshot home   # render the workspace to target/screenshots/home.png
 | Path | Contents |
 | --- | --- |
 | `src/` | Rust and GPUI desktop app |
-| `mobile/` | Installable Preact mobile companion PWA embedded into the desktop binary |
+| `web/` | GPUI WebAssembly client served by the desktop host for remote/mobile access |
 | `vendor/gpui-base/` | Patched copy of the editor crate (`Cargo.toml` documents the patch) |
 | `mod/` | Claude Code plugin loaded by each session |
 | `bridge/` | Node bridge that runs Claude Code sessions through the Claude Agent SDK |
 
 See [AGENTS.md](AGENTS.md) for the code layout, commands, and visual testing fixtures. Debug builds store data in a separate folder so they can run alongside an installed release.
 
-`just build` and `just run` build the mobile assets before compiling Rust (Node 24+ is required only to build the SPA, not to run an installed m4code). For direct Cargo builds, run `just mobile-build` first. `just mobile-test` runs the mobile unit and Playwright browser tests (install Chromium once with `cd mobile && npx playwright install chromium`). For frontend hot reload without Tailscale, run `npm --prefix mobile run dev` and start m4code with `M4CODE_REMOTE_ORIGIN=http://localhost:5173`.
+To build the embedded web client, see [web/README.md](web/README.md).
 
 To release, bump `version` in `Cargo.toml` and push a `vX.Y.Z` tag.

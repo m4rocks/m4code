@@ -4,7 +4,7 @@
 use super::{ThreadView, tests::test_start};
 use crate::harness::{Harness, thread::{Entry, ToolCall}};
 use gpui::{FollowMode, ListOffset, px};
-use std::time::Instant;
+use web_time::Instant;
 
 const ANSWER_PARAGRAPH: &str = "A paragraph with **emphasis**, `inline_code` and a [link](https://example.com), long enough to wrap across the chat column during layout.\n\n";
 

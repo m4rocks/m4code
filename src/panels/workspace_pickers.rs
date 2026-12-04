@@ -680,6 +680,185 @@ impl Workspace {
                 }
                 ("editor-picker-dialog", "OPEN IN EDITOR", list.into_any_element(), Some(choices))
             }
+            WorkspacePicker::HostSwitcher => {
+                let mut choices = command::Choices::new(&self.picker_nav, "");
+                let mut list = choices.list("host-switcher-list", window).max_h(px(320.0));
+                let mut shown = 0usize;
+
+                #[cfg(native)]
+                {
+                    let selected = matches!(self.remote_hosts.active_host, crate::remote::hosts::ActiveHost::Local);
+                    let local_clients = self.remote.clients().len();
+                    let detail = if local_clients > 0 {
+                        format!("This computer · {local_clients} connected")
+                    } else {
+                        "This computer".into()
+                    };
+                    let dot = div().flex_none().size(px(7.0)).rounded_full().bg(theme().success).into_any_element();
+                    let row = command::row(
+                        "host-switch-local",
+                        Some(dot),
+                        self.remote.machine.clone(),
+                        Some(detail),
+                        None,
+                        selected,
+                        false,
+                    );
+                    list = list.child(choices.add(
+                        row,
+                        |ws, window, cx| {
+                            ws.switch_active_host(crate::remote::hosts::ActiveHost::Local, cx);
+                            ws.dismiss_picker(window, cx);
+                        },
+                        cx,
+                    ));
+                    shown += 1;
+                }
+
+                let mut hosts: Vec<_> = self.remote_hosts.hosts.iter().collect();
+                hosts.sort_by(|a, b| a.1.paired.machine.cmp(&b.1.paired.machine));
+                for (i, (hid, host)) in hosts.into_iter().enumerate() {
+                    let selected = self.remote_hosts.active_remote_host_id() == Some(hid.as_str());
+                    let dot_color = if host.online { theme().success } else { theme().muted_foreground };
+                    let dot = div().flex_none().size(px(7.0)).rounded_full().bg(dot_color).into_any_element();
+                    let detail = if host.online {
+                        let sess = host.workspace.as_ref().map_or(0, |w| w.sessions.len());
+                        let clients = host.clients.len();
+                        if clients > 0 {
+                            format!("{sess} sessions · {clients} connected")
+                        } else {
+                            format!("{sess} sessions")
+                        }
+                    } else {
+                        host.error.clone().unwrap_or_else(|| "Offline".into())
+                    };
+                    let hid_clone = hid.clone();
+                    let row = command::row(
+                        gpui::SharedString::from(format!("host-switch-{i}")),
+                        Some(dot),
+                        host.paired.machine.clone(),
+                        Some(detail),
+                        None,
+                        selected,
+                        false,
+                    );
+                    list = list.child(choices.add(
+                        row,
+                        move |ws, window, cx| {
+                            ws.switch_active_host(
+                                crate::remote::hosts::ActiveHost::Remote(m4code_protocol::path::HostId::from(hid_clone.as_str())),
+                                cx,
+                            );
+                            ws.dismiss_picker(window, cx);
+                        },
+                        cx,
+                    ));
+                    shown += 1;
+                }
+
+                // Show live connected clients on the currently active host so all clients can see each other.
+                let active_clients: Vec<m4code_protocol::workspace::ConnectedClient> =
+                    if let Some(host) = self.remote_hosts.active_remote_host() {
+                        host.clients.clone()
+                    } else {
+                        #[cfg(native)]
+                        {
+                            self.remote.clients()
+                        }
+                        #[cfg(not(native))]
+                        {
+                            Vec::new()
+                        }
+                    };
+                if !active_clients.is_empty() {
+                    list = list.child(
+                        div()
+                            .px(px(8.0))
+                            .pt(px(8.0))
+                            .pb(px(2.0))
+                            .text_size(scaled(10.5))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme().subtle_foreground)
+                            .child(format!("CONNECTED CLIENTS ({})", active_clients.len())),
+                    );
+                    for (i, client) in active_clients.iter().enumerate() {
+                        let kind = match client.kind {
+                            m4code_protocol::host::ClientKind::Desktop => "Desktop",
+                            m4code_protocol::host::ClientKind::Web => "Web",
+                            m4code_protocol::host::ClientKind::Other => "Client",
+                        };
+                        let dot = div().flex_none().size(px(6.0)).rounded_full().bg(theme().info).into_any_element();
+                        list = list.child(
+                            div()
+                                .id(gpui::SharedString::from(format!("connected-client-{i}")))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(6.0))
+                                .px(px(8.0))
+                                .py(px(4.0))
+                                .text_size(scaled(12.0))
+                                .text_color(theme().foreground)
+                                .child(div().flex().items_center().gap(px(6.0)).child(dot).child(client.name.clone()))
+                                .child(div().text_size(scaled(10.5)).text_color(theme().muted_foreground).child(kind)),
+                        );
+                    }
+                }
+
+                // Discovered unpaired peers on Tailscale.
+                let unpaired: Vec<_> = self.remote_hosts.discovered.iter().filter(|p| !p.paired).cloned().collect();
+                if !unpaired.is_empty() {
+                    list = list.child(
+                        div()
+                            .px(px(8.0))
+                            .pt(px(8.0))
+                            .pb(px(2.0))
+                            .text_size(scaled(10.5))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme().subtle_foreground)
+                            .child("DISCOVERED ON TAILSCALE"),
+                    );
+                    for (i, peer) in unpaired.into_iter().enumerate() {
+                        let lead = icon(IconName::Link, 11.5).text_color(theme().muted_foreground).into_any_element();
+                        let row = command::row(
+                            gpui::SharedString::from(format!("discovered-peer-{i}")),
+                            Some(lead),
+                            peer.machine,
+                            Some(format!("Unpaired · {}", peer.origin)),
+                            None,
+                            false,
+                            false,
+                        );
+                        list = list.child(choices.add(
+                            row,
+                            |ws, window, cx| {
+                                ws.dismiss_picker(window, cx);
+                                ws.settings_page = crate::app::SettingsPage::Remote;
+                                ws.act(Act::OpenSettings, window, cx);
+                            },
+                            cx,
+                        ));
+                    }
+                }
+
+                if shown == 0 {
+                    list = list.child(picker::empty_note("No hosts connected yet."));
+                }
+
+                let manage_lead = icon(IconName::Settings, 11.5).text_color(theme().subtle_foreground).into_any_element();
+                let manage_row = command::row("host-switch-manage", Some(manage_lead), "Remote access & pairing…", None, None, false, false);
+                list = list.child(choices.add(
+                    manage_row,
+                    |ws, window, cx| {
+                        ws.dismiss_picker(window, cx);
+                        ws.settings_page = crate::app::SettingsPage::Remote;
+                        ws.act(Act::OpenSettings, window, cx);
+                    },
+                    cx,
+                ));
+
+                ("host-switcher-dialog", "WORKSPACE HOST", list.into_any_element(), Some(choices))
+            }
         };
 
         Some(picker::dropdown_overlay((id, title), at, priority, body, choices, |ws: &mut Self, window, cx| ws.dismiss_picker(window, cx), window, cx))

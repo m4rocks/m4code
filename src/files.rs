@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+#[cfg(native)]
 use git2::{Repository, Status, StatusOptions};
 
 use crate::platform::path_key;
@@ -31,6 +32,7 @@ pub struct Listing {
 
 /// List `root`, at most `limit` entries. Skips `.git` and whatever the repository holding each file ignores: the one
 /// `root` is in, or one nested below it, such as a folder of several projects that is not a repository itself.
+#[cfg(native)]
 pub fn list(root: &Path, limit: usize) -> Listing {
     let root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let outer = Repository::discover(&root).ok().and_then(Repo::new);
@@ -45,12 +47,19 @@ pub fn list(root: &Path, limit: usize) -> Listing {
     Listing { root, nodes, changed, truncated: budget == 0, nested_git_dirs }
 }
 
+#[cfg(not(native))]
+pub fn list(root: &Path, _limit: usize) -> Listing {
+    Listing { root: root.to_path_buf(), nodes: Vec::new(), changed: HashMap::new(), truncated: false, nested_git_dirs: Vec::new() }
+}
+
 /// A repository with a work tree, whose ignore rules and changes apply to the files under it.
+#[cfg(native)]
 struct Repo {
     repo: Repository,
     workdir: PathBuf,
 }
 
+#[cfg(native)]
 impl Repo {
     fn new(repo: Repository) -> Option<Self> {
         let workdir = repo.workdir()?.to_path_buf();
@@ -72,6 +81,7 @@ impl Repo {
 
 /// Lists `dir` with `repo`'s ignore rules, switching to a nested repository's own rules below its top folder, and
 /// collects those nested repositories into `nested` for their change marks.
+#[cfg(native)]
 fn walk(dir: &Path, repo: Option<&Repo>, nested: &mut Vec<Repo>, budget: &mut usize) -> Vec<Node> {
     let Ok(read) = std::fs::read_dir(dir) else { return vec![] };
     let mut entries: Vec<(PathBuf, String, bool)> = read
@@ -113,6 +123,7 @@ pub enum Change {
 }
 
 /// Marks `repo`'s changed and new files under `root`, and every folder between them and `root`.
+#[cfg(native)]
 fn mark_changes(Repo { repo, workdir }: &Repo, root: &Path, marks: &mut HashMap<String, Change>) {
     let mut opts = StatusOptions::new();
     opts.include_untracked(true).recurse_untracked_dirs(true).include_ignored(false);

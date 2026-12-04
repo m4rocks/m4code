@@ -56,6 +56,7 @@ impl Workspace {
                             .occlude()
                             .on_click(cx.listener(|ws, _: &ClickEvent, _w, cx| ws.toggle_left(cx))),
                     )
+                    .child(self.render_host_switcher_pill(cx))
                     .child(
                         div()
                             .min_w_0()
@@ -93,6 +94,317 @@ impl Workspace {
                     .child(icon_button("toggle-shell", IconName::PanelBottom).on_click(cx.listener(|ws, _: &ClickEvent, window, cx| ws.toggle_shell_here(window, cx))))
                     .child(icon_button("toggle-right", IconName::PanelRight).on_click(cx.listener(|ws, _: &ClickEvent, window, cx| ws.toggle_right(window, cx)))),
             ))
+    }
+
+    fn render_host_switcher_pill(&self, cx: &mut Context<Self>) -> AnyElement {
+        let scaled = crate::panels::scale::px;
+        let (label, dot_color, is_remote) = if let Some(host) = self.remote_hosts.active_remote_host() {
+            let color = if host.online { theme().success } else { theme().warning };
+            (host.paired.machine.clone(), color, true)
+        } else {
+            #[cfg(native)]
+            {
+                let color = if self.remote.running() { theme().success } else { theme().subtle_foreground };
+                (self.remote.machine.clone(), color, false)
+            }
+            #[cfg(not(native))]
+            {
+                let label = if !self.remote.machine.is_empty() {
+                    self.remote.machine.clone()
+                } else {
+                    "Connecting…".into()
+                };
+                (label, theme().warning, true)
+            }
+        };
+        let open = matches!(self.picker_kind(), Some(WorkspacePicker::HostSwitcher));
+        let anchor = crate::panels::widgets::Anchor::default();
+        div()
+            .id("host-switcher-pill")
+            .relative()
+            .occlude()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(5.0))
+            .h(px(24.0))
+            .px(px(8.0))
+            .rounded(px(6.0))
+            .cursor_pointer()
+            .border_1()
+            .border_color(if is_remote { theme().primary.opacity(0.45) } else { theme().border })
+            .bg(if open {
+                theme().row_active
+            } else if is_remote {
+                theme().primary.opacity(0.12)
+            } else {
+                theme().inset
+            })
+            .hover(|s| s.bg(theme().row_hover))
+            .child(anchor.probe())
+            .on_click(cx.listener(move |ws, _: &ClickEvent, window, cx| {
+                ws.open_host_switcher_picker(anchor.below(), window, cx);
+            }))
+            .child(div().flex_none().size(px(6.0)).rounded_full().bg(dot_color))
+            .child(
+                div()
+                    .max_w(px(120.0))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(scaled(11.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme().foreground)
+                    .child(label),
+            )
+            .child(crate::panels::widgets::icon(IconName::ChevronDown, 10.0).text_color(theme().subtle_foreground))
+            .into_any_element()
+    }
+
+    #[cfg(not(native))]
+    fn render_web_connect_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        use gpui_kit::component::input::Input;
+        self.ensure_web_connect_inputs(window, cx);
+        let scaled = crate::panels::scale::px;
+        let toast = self.render_toast(cx);
+        let origin_input = self.remote.connect_origin.clone();
+        let code_input = self.remote.connect_code.clone();
+        let error = self.remote.error.clone();
+        let reconnecting = self.remote.next_reconnect_at.is_some();
+        let target_origin = self.remote.config.origin.clone();
+
+        let saved_hosts: Vec<_> = self
+            .remote
+            .paired_hosts
+            .iter()
+            .filter(|h| !h.host_id.is_empty())
+            .cloned()
+            .collect();
+
+        let status_row = if let Some(err) = error {
+            div()
+                .px(px(12.0))
+                .py(px(10.0))
+                .rounded(px(8.0))
+                .bg(theme().destructive_subtle)
+                .border_1()
+                .border_color(theme().destructive_subtle_border)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(scaled(12.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme().foreground)
+                                .child(err),
+                        )
+                        .when(reconnecting, |d| {
+                            d.child(
+                                div()
+                                    .text_size(scaled(11.0))
+                                    .text_color(theme().muted_foreground)
+                                    .child("Retrying automatically…"),
+                            )
+                        }),
+                )
+                .child(
+                    btn::text("web-connect-retry", "Retry", false)
+                        .flex_none()
+                        .on_click(cx.listener(|ws, _: &ClickEvent, _, cx| ws.retry_web_connect(cx))),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .px(px(12.0))
+                .py(px(10.0))
+                .rounded(px(8.0))
+                .bg(theme().inset)
+                .border_1()
+                .border_color(theme().panel_border)
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(crate::panels::ui::spinner::spinner("web-connecting-spin", 12.0))
+                .child(
+                    div()
+                        .text_size(scaled(12.0))
+                        .text_color(theme().muted_foreground)
+                        .child(format!("Connecting to {target_origin}…")),
+                )
+                .into_any_element()
+        };
+
+        let mut card = div()
+            .w_full()
+            .max_w(px(440.0))
+            .p(px(24.0))
+            .rounded(px(12.0))
+            .bg(theme().card)
+            .border_1()
+            .border_color(theme().panel_border)
+            .flex()
+            .flex_col()
+            .gap(px(16.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .text_size(scaled(18.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme().foreground)
+                            .child("Connect to m4code"),
+                    )
+                    .child(
+                        div()
+                            .text_size(scaled(12.5))
+                            .text_color(theme().muted_foreground)
+                            .child("Pair with a running desktop host to access sessions, projects, and settings."),
+                    ),
+            )
+            .child(status_row)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .when_some(origin_input, |d, input| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(
+                                    div()
+                                        .text_size(scaled(11.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme().muted_foreground)
+                                        .child("Desktop address"),
+                                )
+                                .child(Input::new(&input)),
+                        )
+                    })
+                    .when_some(code_input, |d, input| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(
+                                    div()
+                                        .text_size(scaled(11.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme().muted_foreground)
+                                        .child("Pairing code (or paste pairing link)"),
+                                )
+                                .child(Input::new(&input)),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .pt(px(2.0))
+                            .child(
+                                btn::text("web-connect-submit", "Connect", true)
+                                    .on_click(cx.listener(|ws, _: &ClickEvent, _, cx| ws.submit_web_connect(cx))),
+                            )
+                            .child(
+                                btn::leading("web-connect-paste", IconName::Link, "Pair from clipboard", false)
+                                    .on_click(cx.listener(|ws, _: &ClickEvent, _, cx| {
+                                        let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else {
+                                            ws.toast("Clipboard is empty. Copy a pairing link from desktop Settings → Remote access.", cx);
+                                            return;
+                                        };
+                                        if let Some((origin, code)) = text.trim().split_once("#pair=")
+                                            && !origin.is_empty()
+                                            && !code.trim().is_empty()
+                                        {
+                                            ws.pair_remote_host(origin.trim_end_matches('/').to_string(), code.trim().to_string(), cx);
+                                            ws.toast("Pairing with desktop…", cx);
+                                        } else {
+                                            ws.toast("Clipboard does not contain an m4code pairing link (https://…/#pair=CODE).", cx);
+                                        }
+                                    })),
+                            ),
+                    ),
+            );
+
+        if !saved_hosts.is_empty() {
+            let mut list = div().flex().flex_col().gap(px(6.0)).child(
+                div()
+                    .text_size(scaled(10.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme().subtle_foreground)
+                    .child("SAVED DESKTOPS"),
+            );
+            for (i, host) in saved_hosts.into_iter().enumerate() {
+                let hid = host.host_id.clone();
+                list = list.child(
+                    div()
+                        .id(gpui::SharedString::from(format!("web-saved-host-{i}")))
+                        .px(px(12.0))
+                        .py(px(8.0))
+                        .rounded(px(8.0))
+                        .bg(theme().inset)
+                        .border_1()
+                        .border_color(theme().panel_border)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme().row_hover))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .on_click(cx.listener(move |ws, _: &ClickEvent, _, cx| {
+                            ws.switch_active_host(
+                                crate::remote::hosts::ActiveHost::Remote(m4code_protocol::path::HostId::from(hid.as_str())),
+                                cx,
+                            );
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .min_w_0()
+                                .child(div().text_size(scaled(12.5)).font_weight(FontWeight::MEDIUM).text_color(theme().foreground).child(host.machine))
+                                .child(div().text_size(scaled(11.0)).text_color(theme().muted_foreground).child(host.origin)),
+                        )
+                        .child(div().text_size(scaled(11.5)).text_color(theme().primary).child("Connect")),
+                );
+            }
+            card = card.child(list);
+        }
+
+        card = card.child(
+            div()
+                .text_size(scaled(11.5))
+                .text_color(theme().subtle_foreground)
+                .child("On your desktop m4code, open Settings → Remote access and click Show QR code or Copy link."),
+        );
+
+        div()
+            .id("web-connect-root")
+            .size_full()
+            .bg(theme().window)
+            .text_color(theme().foreground)
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(px(16.0))
+            .child(card)
+            .children(toast)
     }
 
     fn render_update_banner(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -406,10 +718,267 @@ impl Workspace {
                 .into_any_element(),
         )
     }
+
+    fn render_remote_session(
+        &self,
+        key: &m4code_protocol::path::SessionKey,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use gpui_kit::component::input::Input;
+        use m4code_protocol::session::{Command as SCommand, FollowUpMode};
+        use m4code_protocol::thread::Entry;
+
+        let machine = self
+            .remote_hosts
+            .hosts
+            .get(key.host.as_str())
+            .map(|h| h.paired.machine.clone())
+            .unwrap_or_else(|| key.host.0.clone());
+        let mirror = self.remote_hosts.mirrors.get(key);
+        let title = mirror
+            .and_then(|m| m.snapshot.thread.title.clone())
+            .unwrap_or_else(|| key.id.clone());
+        let working = mirror.is_some_and(|m| m.snapshot.state.working);
+        let branch = mirror.and_then(|m| m.snapshot.state.branch.clone());
+
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .px(px(14.0))
+            .py(px(10.0))
+            .border_b_1()
+            .border_color(theme().border)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded(px(4.0))
+                            .bg(theme().accent.opacity(0.18))
+                            .text_size(crate::panels::scale::px(11.0))
+                            .text_color(theme().accent)
+                            .child(machine),
+                    )
+                    .child(
+                        div()
+                            .text_size(crate::panels::scale::px(13.5))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme().foreground)
+                            .child(title),
+                    )
+                    .when_some(branch, |d, b| {
+                        d.child(
+                            div()
+                                .text_size(crate::panels::scale::px(11.5))
+                                .text_color(theme().muted_foreground)
+                                .child(b),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .when(working, |d| {
+                        let k = key.clone();
+                        let sid = key.id.clone();
+                        d.child(
+                            crate::panels::ui::button::text("remote-cancel", "Stop", false).on_click(cx.listener(
+                                move |ws, _: &ClickEvent, _w, cx| {
+                                    ws.send_remote_command(k.clone(), SCommand::Cancel { session: sid.clone() }, cx);
+                                },
+                            )),
+                        )
+                    })
+                    .child(
+                        crate::panels::ui::button::text("remote-back-local", "Back", false).on_click(cx.listener(
+                            |ws, _: &ClickEvent, _w, cx| {
+                                ws.remote_hosts.active_remote = None;
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            );
+
+        let mut body = div().id("remote-thread-body").flex_1().min_h_0().overflow_y_scroll().p(px(16.0)).flex().flex_col().gap(px(10.0));
+        if let Some(mirror) = mirror {
+            for entry in &mirror.snapshot.thread.entries {
+                let row = match entry {
+                    Entry::User(text) => div()
+                        .self_end()
+                        .max_w(px(680.0))
+                        .px(px(12.0))
+                        .py(px(8.0))
+                        .rounded(px(8.0))
+                        .bg(theme().row_active)
+                        .text_size(crate::panels::scale::px(13.0))
+                        .text_color(theme().foreground)
+                        .child(text.clone()),
+                    Entry::Agent(text) => div()
+                        .max_w(px(760.0))
+                        .text_size(crate::panels::scale::px(13.0))
+                        .text_color(theme().foreground)
+                        .child(text.clone()),
+                    Entry::Thought(text) => div()
+                        .max_w(px(760.0))
+                        .text_size(crate::panels::scale::px(12.0))
+                        .text_color(theme().muted_foreground)
+                        .child(text.clone()),
+                    Entry::Tool(tool) => div()
+                        .max_w(px(760.0))
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .rounded(px(6.0))
+                        .border_1()
+                        .border_color(theme().border)
+                        .bg(theme().sidebar)
+                        .text_size(crate::panels::scale::px(12.0))
+                        .text_color(theme().muted_foreground)
+                        .child(format!("{} · {:?}", tool.title, tool.status)),
+                    Entry::Notice { text, error, .. } => div()
+                        .text_size(crate::panels::scale::px(12.0))
+                        .text_color(if *error { theme().destructive } else { theme().muted_foreground })
+                        .child(text.clone()),
+                    Entry::WorkspaceBoundary(path) => div()
+                        .text_size(crate::panels::scale::px(11.0))
+                        .text_color(theme().muted_foreground)
+                        .child(format!("Workspace: {}", path.display())),
+                };
+                body = body.child(row);
+            }
+
+            for req in &mirror.snapshot.requests {
+                let mut card = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .p(px(12.0))
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(theme().warning)
+                    .bg(theme().sidebar)
+                    .child(
+                        div()
+                            .text_size(crate::panels::scale::px(13.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme().foreground)
+                            .child(req.question.title.clone()),
+                    );
+                let mut actions = div().flex().flex_wrap().gap(px(6.0));
+                for opt in &req.question.options {
+                    let k = key.clone();
+                    let sid = key.id.clone();
+                    let req_id = req.id.clone();
+                    let opt_id = opt.id.clone();
+                    actions = actions.child(
+                        crate::panels::ui::button::text(
+                            format!("remote-opt-{req_id}-{opt_id}"),
+                            opt.name.clone(),
+                            false,
+                        )
+                        .on_click(cx.listener(move |ws, _: &ClickEvent, _w, cx| {
+                            ws.send_remote_command(
+                                k.clone(),
+                                SCommand::Answer {
+                                    session: sid.clone(),
+                                    request: req_id.clone(),
+                                    options: vec![opt_id.clone()],
+                                    text: None,
+                                    decline: false,
+                                },
+                                cx,
+                            );
+                        })),
+                    );
+                }
+                let k = key.clone();
+                let sid = key.id.clone();
+                let req_id = req.id.clone();
+                actions = actions.child(
+                    crate::panels::ui::button::text(format!("remote-decline-{req_id}"), "Decline", false).on_click(
+                        cx.listener(move |ws, _: &ClickEvent, _w, cx| {
+                            ws.send_remote_command(
+                                k.clone(),
+                                SCommand::Answer {
+                                    session: sid.clone(),
+                                    request: req_id.clone(),
+                                    options: vec![],
+                                    text: None,
+                                    decline: true,
+                                },
+                                cx,
+                            );
+                        }),
+                    ),
+                );
+                card = card.child(actions);
+                body = body.child(card);
+            }
+        } else {
+            body = body.child(
+                div()
+                    .text_size(crate::panels::scale::px(13.0))
+                    .text_color(theme().muted_foreground)
+                    .child("Loading remote session…"),
+            );
+        }
+
+        let k_send = key.clone();
+        let sid_send = key.id.clone();
+        let composer = div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .p(px(10.0))
+            .border_t_1()
+            .border_color(theme().border)
+            .child(div().flex_1().min_w_0().child(Input::new(&self.remote_composer)))
+            .child(
+                crate::panels::ui::button::text("remote-send", "Send", true).on_click(cx.listener(
+                    move |ws, _: &ClickEvent, window, cx| {
+                        let text = ws.remote_composer.read(cx).value().to_string();
+                        if text.trim().is_empty() {
+                            return;
+                        }
+                        ws.remote_composer.update(cx, |s, cx| s.set_value("", window, cx));
+                        ws.send_remote_command(
+                            k_send.clone(),
+                            SCommand::Prompt {
+                                session: sid_send.clone(),
+                                text,
+                                follow_up: FollowUpMode::Queue,
+                                attachments: vec![],
+                            },
+                            cx,
+                        );
+                    },
+                )),
+            );
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(body)
+            .child(composer)
+            .into_any_element()
+    }
 }
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(not(native))]
+        if !self.web_connected() {
+            return self.render_web_connect_screen(window, cx);
+        }
         // Window title follows the active session.
         let title = match self.active_id().and_then(|id| self.store.session(id)) {
             Some(s) => format!("{} — m4code", s.display_title()),
@@ -423,9 +992,11 @@ impl Render for Workspace {
 
         // Editor mode hides both sidebars without changing the remembered layout, so leaving it brings them back.
         self.start_spin(window, cx);
+        let window_w = f32::from(window.viewport_size().width);
+        let narrow = window_w < 720.0;
         let left_open = self.left_reveal.step(self.store.data.layout.sidebar_visible && !self.editing(), window);
-        let left_w = self.left_width(f32::from(window.viewport_size().width));
-        let sidebar = (left_open > 0.0).then(|| {
+        let left_w = self.left_width(window_w);
+        let sidebar_inline = (!narrow && left_open > 0.0).then(|| {
             div()
                 .flex()
                 .flex_none()
@@ -434,6 +1005,27 @@ impl Render for Workspace {
                 .overflow_hidden()
                 .child(self.render_sidebar(window, cx))
                 .child(div().flex_none().w(px(theme::PANEL_GAP)))
+        });
+        let sidebar_drawer = (narrow && self.narrow_drawer_open && !self.editing()).then(|| {
+            div()
+                .id("narrow-sidebar-scrim")
+                .absolute()
+                .inset_0()
+                .flex()
+                .bg(theme().window.opacity(0.65))
+                .on_mouse_down(MouseButton::Left, cx.listener(|ws, _: &MouseDownEvent, _w, cx| {
+                    ws.narrow_drawer_open = false;
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .id("narrow-sidebar-drawer")
+                        .h_full()
+                        .w(px(left_w.min((window_w - 48.0).max(240.0))))
+                        .p(px(theme::PANEL_GAP))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(self.render_sidebar(window, cx)),
+                )
         });
         let banner = self.render_update_banner(cx);
         let topbar = self.render_topbar(window, cx);
@@ -456,13 +1048,13 @@ impl Render for Workspace {
                 v.foreground = window.is_window_active();
             });
         }
-        let right = self.render_right(f32::from(window.viewport_size().width), window, cx);
+        let right = (!narrow).then(|| self.render_right(window_w, window, cx)).flatten();
         let shell = self.render_shell(window, cx);
         let editor = self.render_editor_pane(window, cx);
-        let window_w = f32::from(window.viewport_size().width);
-        let main: AnyElement = match &self.main {
-            Main::Terminals => self.render_session(window, cx),
-            Main::Home => self.render_home(window, cx).into_any_element(),
+        let main: AnyElement = match (&self.main, self.remote_hosts.active_remote.clone()) {
+            (Main::Terminals, Some(key)) => self.render_remote_session(&key, window, cx),
+            (Main::Terminals, None) => self.render_session(window, cx),
+            (Main::Home, _) => self.render_home(window, cx).into_any_element(),
         };
         let menu = self.render_menu(window, cx);
         let picker_dialog = self.render_picker(window, cx);
@@ -606,7 +1198,7 @@ impl Render for Workspace {
                             .flex()
                             .flex_1()
                             .min_h_0()
-                            .children(sidebar)
+                            .children(sidebar_inline)
                             .child(
                                 div()
                                     .flex()
@@ -637,6 +1229,7 @@ impl Render for Workspace {
                             .children(right),
                     ),
             )
+            .children(sidebar_drawer)
             .children(menu)
             .children(modal)
             .children(self.render_palette(window, cx))
