@@ -2,10 +2,14 @@
 //! count, and a file Git doesn't know yet is all new.
 
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+#[cfg(native)]
+use std::path::PathBuf;
+use std::path::Path;
 
+#[cfg(native)]
 use git2::{DiffOptions, Repository};
 
+#[cfg(native)]
 use crate::platform::{is_same_or_under, normalize};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -24,6 +28,7 @@ pub struct Change {
 }
 
 /// The changes in `file` since HEAD, in file order. Empty when the file isn't in a repository.
+#[cfg(native)]
 pub fn changed_lines(file: &Path) -> Vec<Change> {
     let Some(dir) = file.parent() else { return vec![] };
     let Ok(repo) = Repository::discover(dir) else { return vec![] };
@@ -58,7 +63,12 @@ pub fn changed_lines(file: &Path) -> Vec<Change> {
     changes
 }
 
-#[cfg(test)]
+#[cfg(not(native))]
+pub fn changed_lines(_file: &Path) -> Vec<Change> {
+    Vec::new()
+}
+
+#[cfg(all(test, native))]
 mod tests {
     use super::*;
 

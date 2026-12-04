@@ -43,7 +43,7 @@ fn language_servers_with_rust_analyzer() {
         draw(cx);
     };
     let wait = |cx: &mut TestAppContext, what: &str, secs: u64, done: &dyn Fn(&Workspace, &App) -> bool| {
-        let t = std::time::Instant::now();
+        let t = web_time::Instant::now();
         while !ws.read_with(cx, |ws, app| done(ws, app)) {
             assert!(t.elapsed() < Duration::from_secs(secs), "{what} never happened: {:?}", ws.read_with(cx, |ws, _| ws.active.clone().and_then(|id| ws.server_status(&id))));
             std::thread::sleep(Duration::from_millis(100));
@@ -141,7 +141,7 @@ fn language_servers_with_rust_analyzer() {
 #[ignore]
 fn language_servers() {
     let t = std::thread::spawn(language_servers_with_rust_analyzer);
-    let start = std::time::Instant::now();
+    let start = web_time::Instant::now();
     while !t.is_finished() {
         assert!(start.elapsed() < Duration::from_secs(300), "the workspace froze");
         std::thread::sleep(Duration::from_millis(100));

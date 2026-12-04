@@ -64,6 +64,7 @@ struct GitTreeItem {
     kind: String,
 }
 
+#[cfg(native)]
 fn agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
@@ -75,6 +76,7 @@ fn agent() -> &'static ureq::Agent {
     })
 }
 
+#[cfg(native)]
 fn get_bytes(url: &str) -> Result<(u16, Vec<u8>), String> {
     let response = agent()
         .get(url)
@@ -90,6 +92,11 @@ fn get_bytes(url: &str) -> Result<(u16, Vec<u8>), String> {
         .read_to_vec()
         .map_err(|e| format!("Reading response failed: {e}"))?;
     Ok((status, bytes))
+}
+
+#[cfg(not(native))]
+fn get_bytes(_url: &str) -> Result<(u16, Vec<u8>), String> {
+    Err("Skill registry requests run on the host.".into())
 }
 
 /// Top popular skills from `skills.sh`.

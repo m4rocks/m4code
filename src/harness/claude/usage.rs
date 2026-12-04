@@ -33,7 +33,7 @@ pub fn send_ctl(file: &Path, key: &str, value: serde_json::Value) {
         .and_then(|v| v["cmds"].as_array().cloned())
         .unwrap_or_default();
     let last = cmds.iter().filter_map(|c| c["seq"].as_i64()).max().unwrap_or(0);
-    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+    let ms = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
     cmds.push(serde_json::json!({ "seq": ms.max(last + 1), "key": key, "value": value }));
     let keep = cmds.len().saturating_sub(8);
     cmds.drain(..keep);

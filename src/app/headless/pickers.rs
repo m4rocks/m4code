@@ -4,7 +4,7 @@ use super::*;
 #[ignore = "drives the workspace"]
 fn dropdowns_switch_on_one_click_and_load_all_harness_models() {
     use gpui::px;
-    use std::time::Instant;
+    use web_time::Instant;
 
     let _data = crate::datadir::own_folder();
     let proj_dir = tempfile::tempdir().unwrap();

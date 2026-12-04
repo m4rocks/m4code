@@ -64,12 +64,12 @@ impl Workspace {
         const IN_MS: f32 = 140.0;
         let mut fade = 1.0;
         if self.right_view != desired {
-            let t0 = *self.right_out.get_or_insert_with(std::time::Instant::now);
+            let t0 = *self.right_out.get_or_insert_with(web_time::Instant::now);
             let e = t0.elapsed().as_secs_f32() * 1000.0;
             if e >= OUT_MS || open < 1.0 {
                 self.right_view = desired.clone();
                 self.right_out = None;
-                self.right_in = std::time::Instant::now();
+                self.right_in = web_time::Instant::now();
             } else {
                 fade = 1.0 - e / OUT_MS;
                 window.request_animation_frame();

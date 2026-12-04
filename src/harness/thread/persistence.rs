@@ -1,7 +1,7 @@
 //! One ordered writer for transcript snapshots. Reads and deletes are barriers, so an old snapshot cannot
 //! resurrect deleted history or land after a newer one. Serialization never runs on the UI thread.
 use super::{Entry, entries_path};
-use std::{collections::HashMap, path::PathBuf, sync::{OnceLock, mpsc}, time::{Duration, Instant}};
+use std::{collections::HashMap, path::PathBuf, sync::{OnceLock, mpsc}, time::Duration};
 
 enum Job {
     Save(PathBuf, Vec<Entry>),
@@ -31,8 +31,8 @@ fn writer() -> &'static mpsc::Sender<Job> {
                 match job {
                     Job::Save(path, entries) => {
                         pending.insert(path, entries);
-                        let deadline = Instant::now() + Duration::from_millis(40);
-                        while std::time::Instant::now() < deadline && let Ok(job) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                        let deadline = web_time::Instant::now() + Duration::from_millis(40);
+                        while web_time::Instant::now() < deadline && let Ok(job) = rx.recv_timeout(deadline.saturating_duration_since(web_time::Instant::now())) {
                             match job {
                                 Job::Save(p, e) => { pending.insert(p, e); }
                                 barrier => { next = Some(barrier); break; }

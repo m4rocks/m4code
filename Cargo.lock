@@ -4480,6 +4480,7 @@ dependencies = [
  "directories",
  "dunce",
  "futures",
+ "getrandom 0.4.3",
  "git2",
  "gpui-kit",
  "gpui-pre",
@@ -4515,7 +4516,10 @@ dependencies = [
  "url",
  "uuid",
  "velopack",
+ "wasm-bindgen",
  "web-push",
+ "web-sys",
+ "web-time",
  "which",
  "windows-sys 0.61.2",
  "winresource",
@@ -4527,6 +4531,15 @@ version = "0.0.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "m4code-web"
+version = "0.12.1"
+dependencies = [
+ "gpui-kit",
+ "m4code",
+ "wasm-bindgen",
 ]
 
 [[package]]

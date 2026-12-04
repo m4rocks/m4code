@@ -6,7 +6,9 @@
 //! module builds a color from a literal (`source_tests::no_color_literals_outside_the_theme` enforces it). A light or
 //! user theme is another `Theme` value returned from [`theme()`]; only the dark one exists today.
 
+#[cfg(native)]
 use alacritty_terminal::term::color::Colors;
+#[cfg(native)]
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
 use gpui::{Hsla, Rgba};
 
@@ -327,7 +329,9 @@ pub const PANEL_GAP: f32 = 6.0;
 /// Height of the window's top bar. macOS traffic lights are centered in it (see `main.rs`).
 pub const TOPBAR_HEIGHT: f32 = 34.0;
 
+#[cfg(native)]
 const FG: Rgb = Rgb { r: (0xf0f0f0 >> 16) as u8, g: (0xf0f0f0 >> 8) as u8, b: 0xf0f0f0u32 as u8 };
+#[cfg(native)]
 const BG: Rgb = Rgb { r: (0x121212 >> 16) as u8, g: (0x121212 >> 8) as u8, b: 0x121212u32 as u8 };
 
 const ANSI: [u32; 16] = [
@@ -335,20 +339,24 @@ const ANSI: [u32; 16] = [
     0x5c6370, 0xff7b86, 0xa9d98a, 0xf0d08c, 0x74bdff, 0xd68aee, 0x67c7d4, 0xffffff,
 ];
 
+#[cfg(native)]
 pub fn rgb_to_hsla(c: Rgb) -> Hsla {
     hex(((c.r as u32) << 16) | ((c.g as u32) << 8) | c.b as u32)
 }
 
+#[cfg(native)]
 fn ansi(i: usize) -> Rgb {
     let v = ANSI[i];
     Rgb { r: (v >> 16) as u8, g: (v >> 8) as u8, b: v as u8 }
 }
 
+#[cfg(native)]
 fn dim(c: Rgb) -> Rgb {
     let f = |v: u8| (v as f32 * 0.66) as u8;
     Rgb { r: f(c.r), g: f(c.g), b: f(c.b) }
 }
 
+#[cfg(native)]
 fn indexed(i: u8) -> Rgb {
     match i {
         0..=15 => ansi(i as usize),
@@ -364,6 +372,7 @@ fn indexed(i: u8) -> Rgb {
     }
 }
 
+#[cfg(native)]
 /// Palette lookup by alacritty color index (0-255, then the named specials 256+). Used for OSC 10/11 queries too.
 pub fn palette(index: usize, colors: &Colors) -> Rgb {
     if let Some(c) = colors[index] {
@@ -380,6 +389,7 @@ pub fn palette(index: usize, colors: &Colors) -> Rgb {
     }
 }
 
+#[cfg(native)]
 pub fn resolve(color: Color, colors: &Colors) -> Rgb {
     match color {
         Color::Spec(c) => c,
@@ -388,14 +398,17 @@ pub fn resolve(color: Color, colors: &Colors) -> Rgb {
     }
 }
 
+#[cfg(native)]
 pub fn is_default_bg(color: &Color) -> bool {
     matches!(color, Color::Named(NamedColor::Background))
 }
 
+#[cfg(native)]
 pub fn dimmed(c: Rgb) -> Rgb {
     dim(c)
 }
 
+#[cfg(native)]
 pub fn default_bg() -> Rgb {
     BG
 }

@@ -1,5 +1,5 @@
 use super::*;
-use std::time::Instant;
+use web_time::Instant;
 use crate::remote::protocol::{Command, Mutation, Request};
 
 #[test]

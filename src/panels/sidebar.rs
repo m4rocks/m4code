@@ -1,7 +1,8 @@
 //! Left sidebar: the running agent sessions, a project filter, the recent ones in a list that opens at the
 //! bottom, and the harness usage meters.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use gpui::{
     Animation, AnimationExt, AnyElement, AppContext, DragMoveEvent, SharedString, WeakEntity, ease_out_quint, ClickEvent, Context, Div, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Render,

@@ -6,9 +6,11 @@
 //!   or usage data are sent. Set `settings.update_url` to `""` in state.json to turn off background
 //!   checks; Check now in Settings still looks once, at the default feed.
 
+#[cfg(native)]
 use std::time::Duration;
 
 use gpui::Context;
+#[cfg(native)]
 use velopack::{UpdateCheck, UpdateInfo, UpdateManager, sources::GithubSource};
 
 use crate::app::Workspace;
@@ -30,10 +32,13 @@ pub enum Status {
 #[derive(Default)]
 pub struct UpdateState {
     pub status: Status,
+    #[cfg(native)]
     manager: Option<UpdateManager>,
+    #[cfg(native)]
     info: Option<UpdateInfo>,
 }
 
+#[cfg(native)]
 fn repo_url(ws: &Workspace) -> Option<String> {
     match ws.store.data.settings.update_url.as_deref() {
         Some("") => None,
@@ -43,6 +48,7 @@ fn repo_url(ws: &Workspace) -> Option<String> {
 }
 
 /// Look for a newer release in the background, and again every six hours while the app stays open.
+#[cfg(native)]
 pub fn check(ws: &mut Workspace, cx: &mut Context<Workspace>) {
     cx.spawn(async move |this, cx| {
         cx.background_executor().timer(Duration::from_secs(6 * 3600)).await;
@@ -53,12 +59,20 @@ pub fn check(ws: &mut Workspace, cx: &mut Context<Workspace>) {
     look(ws, url, false, cx);
 }
 
+#[cfg(not(native))]
+pub fn check(_ws: &mut Workspace, _cx: &mut Context<Workspace>) {}
+
 /// The Check now button in Settings: one look, made even with background checks off, that says what it found.
+#[cfg(native)]
 pub fn check_now(ws: &mut Workspace, cx: &mut Context<Workspace>) {
     let url = repo_url(ws).unwrap_or_else(|| DEFAULT_REPO.to_string());
     look(ws, url, true, cx);
 }
 
+#[cfg(not(native))]
+pub fn check_now(_ws: &mut Workspace, _cx: &mut Context<Workspace>) {}
+
+#[cfg(native)]
 fn look(ws: &mut Workspace, url: String, asked: bool, cx: &mut Context<Workspace>) {
     // Once an update is downloading or downloaded, a re-check would only throw that away.
     let busy = match &ws.update.status {
@@ -107,12 +121,14 @@ fn look(ws: &mut Workspace, url: String, asked: bool, cx: &mut Context<Workspace
 
 /// What a check found: a newer release, or that the installed version is the latest.
 #[derive(Debug)]
+#[cfg(native)]
 enum Found {
     Newer(String),
     Latest(String),
 }
 
 /// The status a check leaves behind, and, when the user asked for the check, what to tell them.
+#[cfg(native)]
 fn outcome(previous: Status, found: Result<Found, String>, asked: bool) -> (Status, Option<String>) {
     let (status, said) = match found {
         Ok(Found::Newer(version)) => (Status::Available { version: version.clone() }, format!("m4code {version} is available")),
@@ -126,6 +142,7 @@ fn outcome(previous: Status, found: Result<Found, String>, asked: bool) -> (Stat
 }
 
 /// Download (first click) then apply and restart (second click).
+#[cfg(native)]
 pub fn install(ws: &mut Workspace, cx: &mut Context<Workspace>) {
     let (Some(manager), Some(info)) = (ws.update.manager.clone(), ws.update.info.clone()) else { return };
     match ws.update.status.clone() {
@@ -157,7 +174,10 @@ pub fn install(ws: &mut Workspace, cx: &mut Context<Workspace>) {
     }
 }
 
-#[cfg(test)]
+#[cfg(not(native))]
+pub fn install(_ws: &mut Workspace, _cx: &mut Context<Workspace>) {}
+
+#[cfg(all(test, native))]
 mod tests {
     use super::{Found, Status, outcome};
 

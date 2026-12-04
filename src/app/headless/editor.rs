@@ -24,11 +24,11 @@ fn home_editor_saves_files_and_adds_comments_without_a_session() {
         let id = ws.shown_pane(cx).unwrap().0;
         ws.open_file(&id, file.clone(), None, window, cx);
     });
-    let until = std::time::Instant::now() + Duration::from_secs(10);
+    let until = web_time::Instant::now() + Duration::from_secs(10);
     loop {
         cx.run_until_parked();
         if ws.read_with(&cx, |ws, _| ws.editor_owner().and_then(|id| ws.panes.get(&id)).is_some_and(|pane| pane.root == root && pane.shown().is_some_and(|t| !t.loading))) { break; }
-        assert!(std::time::Instant::now() < until, "the project file never opened");
+        assert!(web_time::Instant::now() < until, "the project file never opened");
         std::thread::yield_now();
     }
     std::fs::write(&file, "updated on disk\n").unwrap();
@@ -37,7 +37,7 @@ fn home_editor_saves_files_and_adds_comments_without_a_session() {
         ws.reload_tab(&id, file.clone(), window, cx);
         ws.panes[&id].shown().unwrap().buffer.clone().update(cx, |buffer, cx| buffer.set_value("typed during reload\n", window, cx));
     });
-    let until = std::time::Instant::now() + Duration::from_secs(10);
+    let until = web_time::Instant::now() + Duration::from_secs(10);
     loop {
         cx.run_until_parked();
         if ws.read_with(&cx, |ws, app| {
@@ -46,7 +46,7 @@ fn home_editor_saves_files_and_adds_comments_without_a_session() {
             assert_eq!(tab.buffer.read(app).value(), "typed during reload\n");
             true
         }) { break; }
-        assert!(std::time::Instant::now() < until, "the reload must surface a conflict");
+        assert!(web_time::Instant::now() < until, "the reload must surface a conflict");
         std::thread::yield_now();
     }
     step(&mut cx, &|ws, window, cx| {
@@ -61,11 +61,11 @@ fn home_editor_saves_files_and_adds_comments_without_a_session() {
         assert_eq!(ws.home.prompt.read(cx).value(), "review this\n@home.txt#L1: explain this");
         assert!(ws.live.is_empty());
     });
-    let until = std::time::Instant::now() + Duration::from_secs(10);
+    let until = web_time::Instant::now() + Duration::from_secs(10);
     loop {
         cx.run_until_parked();
         if std::fs::read_to_string(&file).unwrap() == "changed\n" { break; }
-        assert!(std::time::Instant::now() < until, "the Home editor did not save the file");
+        assert!(web_time::Instant::now() < until, "the Home editor did not save the file");
         std::thread::yield_now();
     }
 }
@@ -133,7 +133,7 @@ fn line_comment_into_the_message_box() {
         draw(cx);
     };
     let wait = |cx: &mut TestAppContext, what: &str, done: &dyn Fn(&Workspace, &App) -> bool| {
-        let t = std::time::Instant::now();
+        let t = web_time::Instant::now();
         while !ws.read_with(cx, |ws, app| done(ws, app)) {
             assert!(t.elapsed() < Duration::from_secs(60), "{what} never happened");
             std::thread::sleep(Duration::from_millis(100));
@@ -171,7 +171,7 @@ fn line_comment_into_the_message_box() {
 #[ignore]
 fn line_comment() {
     let t = std::thread::spawn(line_comment_into_the_message_box);
-    let start = std::time::Instant::now();
+    let start = web_time::Instant::now();
     while !t.is_finished() {
         assert!(start.elapsed() < Duration::from_secs(180), "the workspace froze");
         std::thread::sleep(Duration::from_millis(100));
@@ -210,7 +210,7 @@ fn file_operations_in_the_tree() {
         draw(cx);
     };
     let wait = |cx: &mut TestAppContext, what: &str, done: &dyn Fn(&Workspace, &App) -> bool| {
-        let t = std::time::Instant::now();
+        let t = web_time::Instant::now();
         while !ws.read_with(cx, |ws, app| done(ws, app)) {
             assert!(t.elapsed() < Duration::from_secs(60), "{what} never happened");
             std::thread::sleep(Duration::from_millis(100));
@@ -274,7 +274,7 @@ fn file_operations_in_the_tree() {
 #[ignore]
 fn file_operations() {
     let t = std::thread::spawn(file_operations_in_the_tree);
-    let start = std::time::Instant::now();
+    let start = web_time::Instant::now();
     while !t.is_finished() {
         assert!(start.elapsed() < Duration::from_secs(180), "the workspace froze");
         std::thread::sleep(Duration::from_millis(100));
@@ -310,7 +310,7 @@ fn line_actions_on_their_keys() {
         draw(cx);
     };
     let wait = |cx: &mut TestAppContext, what: &str, done: &dyn Fn(&Workspace, &App) -> bool| {
-        let t = std::time::Instant::now();
+        let t = web_time::Instant::now();
         while !ws.read_with(cx, |ws, app| done(ws, app)) {
             assert!(t.elapsed() < Duration::from_secs(60), "{what} never happened");
             std::thread::sleep(Duration::from_millis(100));
@@ -383,7 +383,7 @@ fn line_actions_on_their_keys() {
 #[ignore]
 fn line_actions() {
     let t = std::thread::spawn(line_actions_on_their_keys);
-    let start = std::time::Instant::now();
+    let start = web_time::Instant::now();
     while !t.is_finished() {
         assert!(start.elapsed() < Duration::from_secs(180), "the workspace froze");
         std::thread::sleep(Duration::from_millis(100));
@@ -418,7 +418,7 @@ fn double_click_in_the_editor() {
         draw(cx);
     };
     let wait = |cx: &mut TestAppContext, what: &str, done: &dyn Fn(&Workspace, &App) -> bool| {
-        let t = std::time::Instant::now();
+        let t = web_time::Instant::now();
         while !ws.read_with(cx, |ws, app| done(ws, app)) {
             assert!(t.elapsed() < Duration::from_secs(60), "{what} never happened");
             std::thread::sleep(Duration::from_millis(100));
@@ -578,7 +578,7 @@ fn composer_double_click_and_triple_click_drag() {
 #[ignore]
 fn double_click() {
     let t = std::thread::spawn(double_click_in_the_editor);
-    let start = std::time::Instant::now();
+    let start = web_time::Instant::now();
     while !t.is_finished() {
         assert!(start.elapsed() < Duration::from_secs(180), "the workspace froze");
         std::thread::sleep(Duration::from_millis(100));
@@ -615,7 +615,7 @@ fn loading_tabs_appear_immediately_and_old_reads_do_not_change_the_selection() {
         // Moving focus away while either file is loading must survive both completions.
         window.focus(&ws.panes[&id].focus, cx);
     })).unwrap();
-    let until = std::time::Instant::now() + Duration::from_secs(10);
+    let until = web_time::Instant::now() + Duration::from_secs(10);
     loop {
         cx.run_until_parked();
         if ws.read_with(&cx, |ws, app| {
@@ -627,7 +627,7 @@ fn loading_tabs_appear_immediately_and_old_reads_do_not_change_the_selection() {
             assert_eq!(pane.tabs[0].buffer.read(app).cursor_position().line, 1);
             true
         }) { break; }
-        assert!(std::time::Instant::now() < until, "file reads did not settle");
+        assert!(web_time::Instant::now() < until, "file reads did not settle");
         std::thread::yield_now();
     }
     let focused = ws.read_with(&cx, |ws, _| ws.panes[&ws.editor_owner().unwrap()].focus.clone());

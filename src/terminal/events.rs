@@ -129,7 +129,7 @@ mod tests {
         const EVENTS: usize = 1_000_000;
         for round in 0..7 {
             let (tx, mut rx) = mpsc::unbounded();
-            let start = std::time::Instant::now();
+            let start = web_time::Instant::now();
             for _ in 0..EVENTS {
                 tx.unbounded_send(Event::Wakeup).unwrap();
             }
@@ -139,7 +139,7 @@ mod tests {
             }
             let baseline = start.elapsed();
             let (tx, mut rx) = channel();
-            let start = std::time::Instant::now();
+            let start = web_time::Instant::now();
             for _ in 0..EVENTS {
                 tx.send_event(Event::Wakeup);
             }

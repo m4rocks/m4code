@@ -165,7 +165,7 @@ fn capture() -> Result<()> {
         cx.update_window(window, |_, window, app| workspace.update(app, |ws, cx| {
             ws.start_screenshot_session(projects[0].clone(), window, cx);
         }))?;
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let until = web_time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
             cx.run_until_parked();
             let ready = cx.update_window(window, |_, _, app| {
@@ -173,7 +173,7 @@ fn capture() -> Result<()> {
                 ws.active_id().and_then(|id| ws.live_view(id)).and_then(|v| v.thread()).is_some_and(|v| !v.read(app).is_loading())
             })?;
             if ready { break; }
-            ensure!(std::time::Instant::now() < until, "offline screenshot session did not open");
+            ensure!(web_time::Instant::now() < until, "offline screenshot session did not open");
             std::thread::yield_now();
         }
         cx.update_window(window, |_, window, app| workspace.update(app, |ws, cx| {
@@ -296,7 +296,7 @@ fn capture() -> Result<()> {
                 }
             })
         })?;
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let until = web_time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
             cx.run_until_parked();
             let open = cx.update_window(window, |_, _, app| {
@@ -306,7 +306,7 @@ fn capture() -> Result<()> {
             if open {
                 break;
             }
-            ensure!(std::time::Instant::now() < until, "the sample file never opened");
+            ensure!(web_time::Instant::now() < until, "the sample file never opened");
             std::thread::yield_now();
         }
     }

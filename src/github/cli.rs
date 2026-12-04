@@ -4,7 +4,8 @@
 
 use std::io::Write;
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
@@ -201,6 +202,7 @@ impl Gh {
 
     /// Straight to the GitHub API over one pooled connection, skipping a `gh` process per call. `None` means "ask
     /// `gh` instead": no token, a rejected token, or (only when `safe`, i.e. nothing was changed) a failed request.
+    #[cfg(native)]
     fn fast(&self, method: &str, path: &str, body: Option<&str>, safe: bool) -> Option<Result<String, Error>> {
         static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
         let token = self.token()?;
@@ -239,6 +241,11 @@ impl Gh {
         }
         let msg = graphql_errors(&text).filter(|m| !m.is_empty()).or_else(|| serde_json::from_str::<Value>(&text).ok().and_then(|v| v["message"].as_str().map(str::to_string))).unwrap_or_else(|| format!("HTTP {status}"));
         Some(Err(Error { kind: classify(&msg), msg }))
+    }
+
+    #[cfg(not(native))]
+    fn fast(&self, _method: &str, _path: &str, _body: Option<&str>, _safe: bool) -> Option<Result<String, Error>> {
+        None
     }
 
     /// Run a GraphQL query or mutation; returns its `data`.

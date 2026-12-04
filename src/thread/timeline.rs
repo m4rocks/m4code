@@ -71,7 +71,10 @@ pub(super) fn file_link(target: &str) -> Option<(PathBuf, Option<u32>, Option<u3
         (target, None, None)
     };
     if path.starts_with("file:") {
+        #[cfg(native)]
         return url::Url::parse(path).ok()?.to_file_path().ok().map(|path| (path, line, end_line));
+        #[cfg(not(native))]
+        return url::Url::parse(path).ok().map(|u| (PathBuf::from(u.path()), line, end_line));
     }
     let parsed = PathBuf::from(path);
     if path.is_empty() || path.starts_with("//") || path.starts_with('#') || path.chars().any(char::is_control)

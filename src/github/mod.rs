@@ -359,7 +359,7 @@ mod e2e {
         let me = setup.rest("GET", "user", None).unwrap()["login"].as_str().unwrap().to_string();
         let name = format!(
             "m4code-gh-pane-test-{}",
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+            web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).unwrap().as_secs()
         );
         let full = format!("{me}/{name}");
         eprintln!("scratch repository: {full}");

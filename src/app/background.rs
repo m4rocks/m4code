@@ -32,8 +32,8 @@ fn settle_working(
     working: bool,
     waiting: bool,
     before: Option<Activity>,
-    idle_since: &mut Option<std::time::Instant>,
-    now: std::time::Instant,
+    idle_since: &mut Option<web_time::Instant>,
+    now: web_time::Instant,
 ) -> bool {
     if !working && !waiting && before == Some(Activity::Working) {
         let since = *idle_since.get_or_insert(now);
@@ -201,7 +201,7 @@ impl Workspace {
         let mut next: HashMap<Id, Activity> = HashMap::new();
         let mut system_notices: Vec<(String, String)> = vec![];
         let mut toast_notices = Vec::new();
-        let now_instant = std::time::Instant::now();
+        let now_instant = web_time::Instant::now();
         for l in &self.live {
             let Some(rec) = self.store.session(&l.id) else { continue };
             if rec.kind == SessionKind::Shell || !l.view.is_running(cx) {
@@ -376,7 +376,8 @@ fn spin_visible(working: bool, active: bool, sidebar: bool, editing: bool) -> bo
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
+use web_time::Instant;
 
     use super::{Activity, AttentionEvent, Harness, SETTLE, attention_event, dedupe_attention, next_activity, notice_body, settle_working, spin_visible};
 

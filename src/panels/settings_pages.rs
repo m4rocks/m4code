@@ -565,6 +565,7 @@ impl Workspace {
             connection_rows.push(div().px(px(14.0)).py(px(8.0)).child(notice).into_any_element());
         }
 
+        #[cfg(native)]
         if running {
             let url = self.remote.config.origin.clone();
             let copy_url = url.clone();
@@ -596,6 +597,7 @@ impl Workspace {
             .w_full()
             .child(settings_group("TAILSCALE", None, connection_rows));
 
+        #[cfg(native)]
         if running {
             let active_qr = self.remote.pairing_qr();
             let mut pair_rows: Vec<AnyElement> = vec![
@@ -686,72 +688,76 @@ impl Workspace {
             );
         }
 
-        let devices = self.remote.auth.lock().unwrap().credentials.devices.clone();
-        let device_rows: Vec<AnyElement> = if devices.is_empty() {
-            let empty_text = if running {
-                "No paired devices yet. Show a QR code above and scan it with your phone."
-            } else {
-                "No paired devices yet. Enable remote access and show a QR code to connect your phone."
-            };
-            vec![
-                div()
-                    .px(px(14.0))
-                    .py(px(12.0))
-                    .text_size(scaled(12.0))
-                    .text_color(theme().subtle_foreground)
-                    .child(empty_text)
-                    .into_any_element(),
-            ]
-        } else {
-            devices
-                .into_iter()
-                .map(|device| {
-                    let id = device.id;
-                    let has_push = device.subscription.is_some();
+        #[cfg(native)]
+        {
+            let devices = self.remote.auth.lock().unwrap().credentials.devices.clone();
+            let device_rows: Vec<AnyElement> = if devices.is_empty() {
+                let empty_text = if running {
+                    "No paired devices yet. Show a QR code above and scan it with your phone."
+                } else {
+                    "No paired devices yet. Enable remote access and show a QR code to connect your phone."
+                };
+                vec![
                     div()
                         .px(px(14.0))
-                        .py(px(10.0))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(12.0))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .flex_1()
-                                .min_w_0()
-                                .gap(px(2.0))
-                                .child(
-                                    div()
-                                        .text_size(scaled(13.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(theme().foreground)
-                                        .overflow_hidden()
-                                        .text_ellipsis()
-                                        .whitespace_nowrap()
-                                        .child(device.name),
-                                )
-                                .child(faint(if has_push { "Push notifications on" } else { "Push notifications off" })),
-                        )
-                        .child(
-                            btn::text(format!("remote-revoke-{id}"), "Revoke", false)
-                                .flex_none()
-                                .on_click(cx.listener(move |ws: &mut Workspace, _: &ClickEvent, _, cx| {
-                                    if let Err(why) = ws.remote.auth.lock().unwrap().revoke(&id) {
-                                        ws.remote.error = Some(why);
-                                    } else {
-                                        ws.toast("Device revoked", cx);
-                                    }
-                                    cx.notify();
-                                })),
-                        )
-                        .into_any_element()
-                })
-                .collect()
-        };
+                        .py(px(12.0))
+                        .text_size(scaled(12.0))
+                        .text_color(theme().subtle_foreground)
+                        .child(empty_text)
+                        .into_any_element(),
+                ]
+            } else {
+                devices
+                    .into_iter()
+                    .map(|device| {
+                        let id = device.id;
+                        let has_push = device.subscription.is_some();
+                        div()
+                            .px(px(14.0))
+                            .py(px(10.0))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .text_size(scaled(13.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(theme().foreground)
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .whitespace_nowrap()
+                                            .child(device.name),
+                                    )
+                                    .child(faint(if has_push { "Push notifications on" } else { "Push notifications off" })),
+                            )
+                            .child(
+                                btn::text(format!("remote-revoke-{id}"), "Revoke", false)
+                                    .flex_none()
+                                    .on_click(cx.listener(move |ws: &mut Workspace, _: &ClickEvent, _, cx| {
+                                        if let Err(why) = ws.remote.auth.lock().unwrap().revoke(&id) {
+                                            ws.remote.error = Some(why);
+                                        } else {
+                                            ws.toast("Device revoked", cx);
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .into_any_element()
+                    })
+                    .collect()
+            };
 
-        page.child(settings_group("PAIRED DEVICES", None, device_rows))
+            page = page.child(settings_group("PAIRED DEVICES", None, device_rows));
+        }
+        page
     }
 }
 

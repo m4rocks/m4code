@@ -8,10 +8,13 @@ pub mod worktree;
 
 use std::path::{Path, PathBuf};
 
+#[cfg(native)]
 use git2::Repository;
 use serde::{Deserialize, Serialize};
 
-use crate::platform::{is_same_or_under, normalize, path_key};
+use crate::platform::{is_same_or_under, path_key};
+#[cfg(native)]
+use crate::platform::normalize;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct GitInfo {
@@ -73,6 +76,7 @@ impl GitInfo {
 }
 
 /// What `HEAD` of a repository is called: the branch, or "detached <commit>".
+#[cfg(native)]
 fn head_name(repo: &Repository) -> Option<String> {
     match repo.head() {
         Ok(head) if head.is_branch() => head.shorthand().ok().map(str::to_string),
@@ -86,6 +90,7 @@ fn head_name(repo: &Repository) -> Option<String> {
 }
 
 /// The active checkout, primary project root, and HEAD, without opening sibling worktrees.
+#[cfg(native)]
 pub(crate) fn workspace_details(path: &Path) -> Option<(PathBuf, PathBuf, Option<String>)> {
     let repo = Repository::discover(path).ok()?;
     let checkout = normalize(repo.workdir()?);
@@ -94,7 +99,13 @@ pub(crate) fn workspace_details(path: &Path) -> Option<(PathBuf, PathBuf, Option
     Some((checkout, project, head_name(&repo)))
 }
 
+#[cfg(not(native))]
+pub(crate) fn workspace_details(_path: &Path) -> Option<(PathBuf, PathBuf, Option<String>)> {
+    None
+}
+
 /// Find the repository containing `path`, if any.
+#[cfg(native)]
 pub fn detect(path: &Path) -> Option<GitInfo> {
     let repo = Repository::discover(path).ok()?;
     let root = normalize(repo.workdir()?);
@@ -131,7 +142,12 @@ pub fn detect(path: &Path) -> Option<GitInfo> {
     Some(GitInfo { root, branch, worktrees, is_worktree, main: main_dir, worktree_branches, unborn, remote })
 }
 
-#[cfg(test)]
+#[cfg(not(native))]
+pub fn detect(_path: &Path) -> Option<GitInfo> {
+    None
+}
+
+#[cfg(all(test, native))]
 mod tests {
     use super::*;
     use std::fs;

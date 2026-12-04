@@ -39,6 +39,10 @@ fn login_shell() -> String {
 /// back to a proportional UI font, which breaks a terminal's grid; so Linux uses the monospace family fontconfig
 /// picks for the desktop instead of naming one that may not be installed.
 pub fn monospace_font() -> &'static str {
+    #[cfg(target_family = "wasm")]
+    {
+        "Fira Mono"
+    }
     #[cfg(target_os = "windows")]
     {
         "Cascadia Mono"
@@ -47,14 +51,14 @@ pub fn monospace_font() -> &'static str {
     {
         "Menlo"
     }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[cfg(all(native, not(any(target_os = "windows", target_os = "macos"))))]
     {
         static FAMILY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
         FAMILY.get_or_init(|| fontconfig_monospace().unwrap_or_else(|| "DejaVu Sans Mono".into()))
     }
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+#[cfg(all(native, not(any(target_os = "windows", target_os = "macos"))))]
 fn fontconfig_monospace() -> Option<String> {
     let output = Command::new("fc-match").args(["--format=%{family[0]}", "monospace"]).stderr(Stdio::null()).output().ok()?;
     if !output.status.success() {
@@ -306,6 +310,11 @@ pub fn link_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
     {
         std::os::unix::fs::symlink(src, dst)
     }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = (src, dst);
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "symlinks unavailable on wasm"))
+    }
 }
 
 /// Remove a directory link at `path` without touching what it points to.
@@ -325,6 +334,11 @@ pub fn remove_dir_link(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         std::fs::remove_file(path)
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = path;
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "symlinks unavailable on wasm"))
     }
 }
 
@@ -376,6 +390,7 @@ fn ensure_macos_notification_auth() {
 
 /// A system notification, for when the window is in the background. Shown from another thread: on Linux it waits for
 /// the notification server, and on macOS `UNUserNotificationCenter` waits for XPC delivery.
+#[cfg(native)]
 pub fn notify(title: String, body: impl Into<String>) {
     let body = body.into();
     std::thread::spawn(move || {
@@ -422,6 +437,9 @@ pub fn notify(title: String, body: impl Into<String>) {
         }
     });
 }
+
+#[cfg(not(native))]
+pub fn notify(_title: String, _body: impl Into<String>) {}
 
 /// The app ID of the installed m4code, as its Start menu shortcut carries it (`velopack.m4code`), so Windows shows
 /// notifications as m4code's. Without one, notify-rust sends them as PowerShell's, which is all a dev build can do:
@@ -481,6 +499,11 @@ pub fn is_same_or_under(child: &Path, parent: &Path) -> bool {
 }
 
 /// Whether a process with this id is running right now.
+#[cfg(not(any(windows, unix)))]
+pub fn process_running(_pid: u32) -> bool {
+    false
+}
+
 #[cfg(windows)]
 pub fn process_running(pid: u32) -> bool {
     use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
@@ -681,13 +704,13 @@ bye
     #[test]
     fn a_shell_answers_with_its_path_and_a_hung_one_is_given_up_on() {
         let Some(bash) = posix_shell() else { return };
-        let asked = std::time::Instant::now();
+        let asked = web_time::Instant::now();
         let path = path_from_shell(bash.as_os_str(), &print_path_script(), std::time::Duration::from_secs(20)).expect("bash printed its PATH");
         assert!(!path.is_empty());
         assert!(asked.elapsed() < std::time::Duration::from_secs(20), "it answered, not timed out");
 
         let hung = format!("sleep 30; {}", print_path_script());
-        let asked = std::time::Instant::now();
+        let asked = web_time::Instant::now();
         assert_eq!(path_from_shell(bash.as_os_str(), &hung, std::time::Duration::from_millis(500)), None);
         assert!(asked.elapsed() < std::time::Duration::from_secs(10), "the wait ended at the timeout, not when the shell did");
 

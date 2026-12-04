@@ -1,18 +1,31 @@
-//! Multi-host connection manager for desktop-to-desktop remote control and project merging.
+//! Multi-host connection manager for desktop-to-desktop and browser remote control and project merging.
 
 use std::collections::HashMap;
 
 use m4code_protocol::path::{HostId, SessionKey};
+#[cfg(native)]
 use m4code_protocol::rpc::HostNotification;
 use m4code_protocol::session;
 use m4code_protocol::workspace::{PeerHost, ProjectGroupKey, ProjectSummary, SessionSummary, WorkspaceSnapshot};
+#[cfg(native)]
 use tokio::sync::mpsc;
 
+#[cfg(native)]
 use super::client::{PairedHost, PairedHostsFile, RemoteClient, RemoteEvent};
+
+#[cfg(not(native))]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PairedHost {
+    pub host_id: String,
+    pub machine: String,
+    pub origin: String,
+    pub token: String,
+}
 
 /// State of one paired remote host in the local desktop workspace.
 pub struct ConnectedHost {
     pub paired: PairedHost,
+    #[cfg(native)]
     pub client: Option<RemoteClient>,
     pub workspace: Option<WorkspaceSnapshot>,
     pub online: bool,
@@ -21,47 +34,63 @@ pub struct ConnectedHost {
 
 /// Manages all paired remote hosts, discovered Tailscale peers, and open remote session mirrors.
 pub struct RemoteHosts {
+    #[cfg(native)]
     pub file: PairedHostsFile,
     pub hosts: HashMap<String, ConnectedHost>,
     #[allow(dead_code)]
     pub discovered: Vec<PeerHost>,
     pub mirrors: HashMap<SessionKey, session::Mirror>,
     pub active_remote: Option<SessionKey>,
+    #[cfg(native)]
     pub events_tx: mpsc::Sender<RemoteEvent>,
+    #[cfg(native)]
     pub events_rx: mpsc::Receiver<RemoteEvent>,
 }
 
 impl Default for RemoteHosts {
     fn default() -> Self {
-        let file = PairedHostsFile::load();
-        let (events_tx, events_rx) = mpsc::channel(128);
-        let mut hosts = HashMap::new();
-        for paired in &file.hosts {
-            hosts.insert(
-                paired.host_id.clone(),
-                ConnectedHost {
-                    paired: paired.clone(),
-                    client: None,
-                    workspace: None,
-                    online: false,
-                    error: None,
-                },
-            );
+        #[cfg(native)]
+        {
+            let file = PairedHostsFile::load();
+            let (events_tx, events_rx) = mpsc::channel(128);
+            let mut hosts = HashMap::new();
+            for paired in &file.hosts {
+                hosts.insert(
+                    paired.host_id.clone(),
+                    ConnectedHost {
+                        paired: paired.clone(),
+                        client: None,
+                        workspace: None,
+                        online: false,
+                        error: None,
+                    },
+                );
+            }
+            Self {
+                file,
+                hosts,
+                discovered: Vec::new(),
+                mirrors: HashMap::new(),
+                active_remote: None,
+                events_tx,
+                events_rx,
+            }
         }
-        Self {
-            file,
-            hosts,
-            discovered: Vec::new(),
-            mirrors: HashMap::new(),
-            active_remote: None,
-            events_tx,
-            events_rx,
+        #[cfg(not(native))]
+        {
+            Self {
+                hosts: HashMap::new(),
+                discovered: Vec::new(),
+                mirrors: HashMap::new(),
+                active_remote: None,
+            }
         }
     }
 }
 
 impl RemoteHosts {
     /// Save a newly paired remote host and register it for connection.
+    #[cfg(native)]
     pub fn add_paired(&mut self, paired: PairedHost) -> Result<(), String> {
         self.file.upsert(paired.clone());
         self.file.save()?;
@@ -79,6 +108,7 @@ impl RemoteHosts {
     }
 
     /// Remove a paired remote host and drop its cached state.
+    #[cfg(native)]
     pub fn remove_paired(&mut self, host_id: &str) -> Result<(), String> {
         self.file.remove(host_id);
         self.file.save()?;
@@ -91,6 +121,7 @@ impl RemoteHosts {
     }
 
     /// Record a live connection and its initial workspace snapshot.
+    #[cfg(native)]
     pub fn mark_connected(&mut self, host_id: &str, client: RemoteClient, snapshot: WorkspaceSnapshot) {
         if let Some(entry) = self.hosts.get_mut(host_id) {
             entry.paired.machine = client.welcome.machine.clone();
@@ -102,6 +133,7 @@ impl RemoteHosts {
     }
 
     /// Mark a host offline (clearing its cached sessions per `docs/design/remote.md`: clients cache nothing).
+    #[cfg(native)]
     pub fn mark_offline(&mut self, host_id: &str, error: Option<String>) {
         if let Some(entry) = self.hosts.get_mut(host_id) {
             entry.client = None;
@@ -114,6 +146,7 @@ impl RemoteHosts {
 
     /// Drain incoming notifications from all connected remote hosts.
     /// Returns `(changed, resync_keys)` where `resync_keys` are sessions that hit a gap/resync and need a fresh snapshot.
+    #[cfg(native)]
     pub fn drain_events(&mut self) -> (bool, Vec<SessionKey>) {
         let mut changed = false;
         let mut resync = Vec::new();

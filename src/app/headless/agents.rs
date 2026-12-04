@@ -66,7 +66,7 @@ r#"        send({"jsonrpc": "2.0", "id": i, "result": {"modes": session_modes()}
     });
     let id = ws.read_with(&cx, |ws, _| ws.active_id().unwrap().clone());
     let wait = |cx: &mut TestAppContext, id: &str, harness| {
-        let until = std::time::Instant::now() + Duration::from_secs(10);
+        let until = web_time::Instant::now() + Duration::from_secs(10);
         loop {
             cx.run_until_parked();
             if ws.read_with(cx, |ws, app| {
@@ -75,7 +75,7 @@ r#"        send({"jsonrpc": "2.0", "id": i, "result": {"modes": session_modes()}
                     view.harness == harness && !view.is_loading() && !view.is_working() && view.thread.entries.iter().any(|e| matches!(e, Entry::Agent(text) if text == "ok"))
                 })
             }) { break; }
-            if std::time::Instant::now() >= until {
+            if web_time::Instant::now() >= until {
                 ws.read_with(cx, |ws, app| {
                     let view = ws.live_view(id).and_then(SessionView::thread).map(|view| view.read(app));
                     panic!("handoff to {harness:?} never settled: pending={}, view={:?}, toast={:?}",
@@ -214,7 +214,7 @@ fn compaction_preserves_the_session_and_never_becomes_a_user_message() {
             ws.new_session_from_home(harness, None, work.path().to_path_buf(), Some("fill context".into()), None, None, window, cx);
         })).unwrap();
         let id = ws.read_with(&cx, |ws, _| ws.active_id().unwrap().clone());
-        let until = std::time::Instant::now() + Duration::from_secs(10);
+        let until = web_time::Instant::now() + Duration::from_secs(10);
         loop {
             cx.run_until_parked();
             let done = ws.read_with(&cx, |ws, app| {
@@ -222,7 +222,7 @@ fn compaction_preserves_the_session_and_never_becomes_a_user_message() {
                 !view.is_loading() && !view.is_working() && view.thread.context.is_some()
             });
             if done { break; }
-            if std::time::Instant::now() >= until {
+            if web_time::Instant::now() >= until {
                 ws.read_with(&cx, |ws, app| {
                     let view = ws.live_view(&id).unwrap().thread().unwrap().read(app);
                     panic!("{} never settled after the context update: context={:?}, loading={}, working={}, error={:?}",
@@ -313,7 +313,7 @@ fn restart_reuses_provider_session_respects_capabilities_and_records_cache_usage
     });
     let id = ws.read_with(&cx, |ws, _| ws.active_id().unwrap().clone());
     let wait_ready = |cx: &mut TestAppContext, expect_ok: bool| {
-        let until = std::time::Instant::now() + Duration::from_secs(10);
+        let until = web_time::Instant::now() + Duration::from_secs(10);
         loop {
             cx.run_until_parked();
             let done = ws.read_with(cx, |ws, app| {
@@ -324,7 +324,7 @@ fn restart_reuses_provider_session_respects_capabilities_and_records_cache_usage
                     })
             });
             if done { break; }
-            assert!(std::time::Instant::now() < until, "the session never settled");
+            assert!(web_time::Instant::now() < until, "the session never settled");
             std::thread::yield_now();
         }
     };
@@ -396,13 +396,13 @@ fn restart_reuses_provider_session_respects_capabilities_and_records_cache_usage
         ws.acp_server = Some(no_reopen_server.clone());
         ws.restart_session(&id, window, cx);
     });
-    let until = std::time::Instant::now() + Duration::from_secs(10);
+    let until = web_time::Instant::now() + Duration::from_secs(10);
     loop {
         cx.run_until_parked();
         if ws.read_with(&cx, |ws, app| ws.live_view(&id).is_some_and(|view| !view.is_running(app) && view.start_error(app).is_some())) {
             break;
         }
-        assert!(std::time::Instant::now() < until, "unsupported reopen should retain an ended view with recovery controls");
+        assert!(web_time::Instant::now() < until, "unsupported reopen should retain an ended view with recovery controls");
         std::thread::yield_now();
     }
     ws.read_with(&cx, |ws, _| {
@@ -460,7 +460,7 @@ fn interrupted_handoff_preserves_source_session_and_history() {
     });
     let id = ws.read_with(&cx, |ws, _| ws.active_id().unwrap().clone());
     let wait_settled = |cx: &mut TestAppContext, sid: &str| {
-        let until = std::time::Instant::now() + Duration::from_secs(10);
+        let until = web_time::Instant::now() + Duration::from_secs(10);
         loop {
             cx.run_until_parked();
             if ws.read_with(cx, |ws, app| {
@@ -472,7 +472,7 @@ fn interrupted_handoff_preserves_source_session_and_history() {
             }) {
                 break;
             }
-            assert!(std::time::Instant::now() < until, "session never settled");
+            assert!(web_time::Instant::now() < until, "session never settled");
             std::thread::yield_now();
         }
     };
@@ -571,7 +571,7 @@ fn compaction_respects_toggle_does_not_loop_on_failure_and_rearms() {
     });
     let id = ws.read_with(&cx, |ws, _| ws.active_id().unwrap().clone());
     let wait_idle = |cx: &mut TestAppContext, check: &dyn Fn(&crate::thread::ThreadView) -> bool| {
-        let until = std::time::Instant::now() + Duration::from_secs(10);
+        let until = web_time::Instant::now() + Duration::from_secs(10);
         loop {
             cx.run_until_parked();
             if ws.read_with(cx, |ws, app| {
@@ -582,7 +582,7 @@ fn compaction_respects_toggle_does_not_loop_on_failure_and_rearms() {
             }) {
                 break;
             }
-            assert!(std::time::Instant::now() < until, "compaction scenario timed out");
+            assert!(web_time::Instant::now() < until, "compaction scenario timed out");
             std::thread::yield_now();
         }
     };
@@ -679,7 +679,7 @@ fn shared_subagents_keep_their_parent_focus_permissions_and_conversation() {
         let child = child.into_inner();
         let wait = request("wait_subagent", json!({"id": child}));
         // Generous, since a slow CI machine runs the stand-in agents' processes alongside the whole suite.
-        let until = std::time::Instant::now() + Duration::from_secs(30);
+        let until = web_time::Instant::now() + Duration::from_secs(30);
         loop {
             let done = std::cell::Cell::new(false);
             step(&mut cx, &|ws, window, cx| {
@@ -687,10 +687,10 @@ fn shared_subagents_keep_their_parent_focus_permissions_and_conversation() {
                 done.set(status["state"] == "completed" && status["report"] == "ok");
             });
             if done.get() { break; }
-            assert!(std::time::Instant::now() < until, "the child never finished");
+            assert!(web_time::Instant::now() < until, "the child never finished");
             std::thread::yield_now();
         }
-        let until = std::time::Instant::now() + Duration::from_secs(30);
+        let until = web_time::Instant::now() + Duration::from_secs(30);
         loop {
             cx.run_until_parked();
             let reported = ws.read_with(&cx, |ws, app| {
@@ -699,7 +699,7 @@ fn shared_subagents_keep_their_parent_focus_permissions_and_conversation() {
                         .is_some_and(|report| report.id == child && report.state == "completed" && report.body == "ok")))
             });
             if reported { break; }
-            if std::time::Instant::now() >= until {
+            if web_time::Instant::now() >= until {
                 let seen = ws.read_with(&cx, |ws, app| {
                     let view = |id: &str| ws.live_view(id).and_then(|v| v.thread()).map(|v| {
                         let v = v.read(app);
@@ -720,7 +720,7 @@ fn shared_subagents_keep_their_parent_focus_permissions_and_conversation() {
                 *full.borrow_mut() = reply["id"].as_str().unwrap().to_string();
             });
             let full = full.into_inner();
-            let until = std::time::Instant::now() + Duration::from_secs(30);
+            let until = web_time::Instant::now() + Duration::from_secs(30);
             loop {
                 cx.run_until_parked();
                 let reported = ws.read_with(&cx, |ws, app| {
@@ -729,7 +729,7 @@ fn shared_subagents_keep_their_parent_focus_permissions_and_conversation() {
                             .is_some_and(|report| report.id == full && report.body == "ok")))
                 });
                 if reported { break; }
-                assert!(std::time::Instant::now() < until, "a compaction after the child's turn swallowed its report");
+                assert!(web_time::Instant::now() < until, "a compaction after the child's turn swallowed its report");
                 std::thread::yield_now();
             }
             let turns = std::fs::read_to_string(work.path().join("fake_agent.py.turns")).unwrap();
@@ -773,11 +773,11 @@ fn shared_subagents_keep_their_parent_focus_permissions_and_conversation() {
         });
         #[cfg(target_os = "linux")]
         {
-            let until = std::time::Instant::now() + Duration::from_secs(5);
+            let until = web_time::Instant::now() + Duration::from_secs(5);
             // Signal zero only checks whether the process is still alive.
             while unsafe { libc::kill(child_pid, 0) } == 0 {
                 cx.run_until_parked();
-                assert!(std::time::Instant::now() < until, "the stopped child's ACP process is still alive");
+                assert!(web_time::Instant::now() < until, "the stopped child's ACP process is still alive");
                 std::thread::yield_now();
             }
         }
@@ -909,12 +909,12 @@ fn a_process_that_ends_closes_the_session_and_leaves_its_worktree() {
     };
     // Pump until the view is gone. A late removal dialog is spawned off the UI thread, so keep going after the close.
     let until_closed = |cx: &mut TestAppContext, id: &str| {
-        let started = std::time::Instant::now();
+        let started = web_time::Instant::now();
         loop {
             step(cx, &|_, _, _| {});
             let gone = ws.read_with(cx, |ws, _| ws.live_view(id).is_none());
             if gone {
-                let rest = std::time::Instant::now();
+                let rest = web_time::Instant::now();
                 while rest.elapsed() < Duration::from_secs(1) {
                     step(cx, &|_, _, _| {});
                     cx.executor().advance_clock(Duration::from_millis(50));
@@ -1013,7 +1013,7 @@ fn reviewing_what_a_turn_changed() {
         cx.run_until_parked();
     };
     let wait = |cx: &mut TestAppContext, what: &str, done: &dyn Fn(&Workspace, &App) -> bool| {
-        let t = std::time::Instant::now();
+        let t = web_time::Instant::now();
         while !ws.read_with(cx, |ws, app| done(ws, app)) {
             assert!(t.elapsed() < Duration::from_secs(30), "timed out waiting for {what}");
             std::thread::sleep(Duration::from_millis(50));
@@ -1090,7 +1090,7 @@ fn picking_up_a_session_started_elsewhere() {
     });
     let (window, ws) = cx.update(|app| gpui_kit::open_window(Default::default(), app, |window, app| app.new(|cx| Workspace::new(window, vec![], cx)))).unwrap();
     let wait = |cx: &mut TestAppContext, what: &str, done: &dyn Fn(&Workspace, &App) -> bool| {
-        let t = std::time::Instant::now();
+        let t = web_time::Instant::now();
         while !ws.read_with(cx, |ws, app| done(ws, app)) {
             assert!(t.elapsed() < Duration::from_secs(30), "timed out waiting for {what}");
             std::thread::sleep(Duration::from_millis(50));
@@ -1137,7 +1137,7 @@ fn handing_a_session_to_another_agent() {
     });
     let (window, ws) = cx.update(|app| gpui_kit::open_window(Default::default(), app, |window, app| app.new(|cx| Workspace::new(window, vec![], cx)))).unwrap();
     let wait = |cx: &mut TestAppContext, what: &str, done: &dyn Fn(&Workspace, &App) -> bool| {
-        let t = std::time::Instant::now();
+        let t = web_time::Instant::now();
         while !ws.read_with(cx, |ws, app| done(ws, app)) {
             assert!(t.elapsed() < Duration::from_secs(30), "timed out waiting for {what}");
             std::thread::sleep(Duration::from_millis(50));
@@ -1246,7 +1246,7 @@ fn a_session_answers_in_its_thread(harness: crate::harness::Harness) {
         cx.run_until_parked();
     };
     let wait = |cx: &mut TestAppContext, what: &str, secs: u64, done: &dyn Fn(&Workspace, &App) -> bool| {
-        let t = std::time::Instant::now();
+        let t = web_time::Instant::now();
         while !ws.read_with(cx, |ws, app| done(ws, app)) {
             assert!(t.elapsed() < Duration::from_secs(secs), "timed out waiting for {what}");
             std::thread::sleep(Duration::from_millis(100));
@@ -1329,16 +1329,16 @@ fn a_session_opens_another_with_its_model_and_effort_without_asking() {
         assert_eq!(ws.live.len(), 2, "the session opened at once");
     });
     let child = ws.read_with(&cx, |ws, _| ws.live.iter().map(|l| l.id.clone()).find(|id| *id != parent).unwrap());
-    let until = std::time::Instant::now() + Duration::from_secs(10);
+    let until = web_time::Instant::now() + Duration::from_secs(10);
     let options = work.path().join("fake_agent.py.options");
     while !std::fs::read_to_string(&options).is_ok_and(|o| o.contains("model=gpt-6") && o.contains("effort=high")) {
-        assert!(std::time::Instant::now() < until, "the model and effort were never chosen: {:?}", std::fs::read_to_string(&options));
+        assert!(web_time::Instant::now() < until, "the model and effort were never chosen: {:?}", std::fs::read_to_string(&options));
         cx.run_until_parked();
         std::thread::sleep(Duration::from_millis(50));
     }
     let answers = work.path().join("fake_agent.py.answers");
     while !std::fs::read_to_string(&answers).is_ok_and(|a| a.contains(r#""optionId": "yes""#) || a.contains(r#""optionId":"yes""#)) {
-        assert!(std::time::Instant::now() < until, "the prompt for m4code's own tool was not answered yes: {:?}", std::fs::read_to_string(&answers));
+        assert!(web_time::Instant::now() < until, "the prompt for m4code's own tool was not answered yes: {:?}", std::fs::read_to_string(&answers));
         cx.run_until_parked();
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -1429,7 +1429,7 @@ for line in sys.stdin:"#)
                     inline_visuals: false,
                 }, window, cx)
             });
-            let until = std::time::Instant::now() + Duration::from_secs(10);
+            let until = web_time::Instant::now() + Duration::from_secs(10);
             loop {
                 cx.run_until_parked();
                 let settled = cx.update(|_, app| {
@@ -1437,7 +1437,7 @@ for line in sys.stdin:"#)
                     !view.is_loading() && !view.is_working()
                 });
                 if settled { break; }
-                assert!(std::time::Instant::now() < until, "{} did not settle with mode reply {mode_reply}", harness.name());
+                assert!(web_time::Instant::now() < until, "{} did not settle with mode reply {mode_reply}", harness.name());
                 std::thread::sleep(Duration::from_millis(5));
             }
             cx.update(|_, app| {
@@ -1476,21 +1476,21 @@ fn expired_login_retains_the_session_and_retries_without_repeating_the_prompt() 
         ws.new_session_from_home(Harness::Codex, None, work.path().into(), Some("Keep this task".into()), None, None, window, cx);
     })).unwrap();
     let id = ws.read_with(&cx, |ws, _| ws.active_id().unwrap().clone());
-    let until = std::time::Instant::now() + Duration::from_secs(10);
+    let until = web_time::Instant::now() + Duration::from_secs(10);
     loop {
         cx.run_until_parked();
         if ws.read_with(&cx, |ws, app| ws.live_view(&id).is_some_and(|view| !view.is_running(app) && view.start_error(app).is_some_and(|error| error.contains("codex login")))) { break; }
-        assert!(std::time::Instant::now() < until, "login failure never surfaced");
+        assert!(web_time::Instant::now() < until, "login failure never surfaced");
         std::thread::yield_now();
     }
     assert!(crate::thread::has_saved_queue(&id), "the initial task must remain queued");
     std::fs::write(&script, healthy).unwrap();
     cx.update_window(window, |_, window, app| ws.update(app, |ws, cx| ws.resume(&id, window, cx))).unwrap();
-    let until = std::time::Instant::now() + Duration::from_secs(10);
+    let until = web_time::Instant::now() + Duration::from_secs(10);
     loop {
         cx.run_until_parked();
         if ws.read_with(&cx, |ws, app| ws.live_view(&id).is_some_and(|view| view.is_running(app) && !view.thread().unwrap().read(app).is_loading())) { break; }
-        assert!(std::time::Instant::now() < until, "retry never connected");
+        assert!(web_time::Instant::now() < until, "retry never connected");
         std::thread::yield_now();
     }
     let prompts = work.path().join("fake_agent.py.prompts");
@@ -1529,31 +1529,31 @@ for line in sys.stdin:"#)
         ws.new_session_from_home(Harness::Codex, None, work.path().into(), None, None, None, window, cx);
     })).unwrap();
     let id = ws.read_with(&cx, |ws, _| ws.active_id().unwrap().clone());
-    let until = std::time::Instant::now() + Duration::from_secs(10);
+    let until = web_time::Instant::now() + Duration::from_secs(10);
     let thread = loop {
         cx.run_until_parked();
         let thread = ws.read_with(&cx, |ws, _| ws.live_view(&id).and_then(SessionView::thread).cloned()).unwrap();
         if thread.read_with(&cx, |v, _| !v.is_loading()) { break thread; }
-        assert!(std::time::Instant::now() < until, "adapter did not start");
+        assert!(web_time::Instant::now() < until, "adapter did not start");
         std::thread::yield_now();
     };
     thread.update(&mut cx, |v, cx| {
         for value in ["b", "skipped", "c"] { v.set_option("model".into(), value.into(), cx); }
     });
-    let until = std::time::Instant::now() + Duration::from_secs(10);
+    let until = web_time::Instant::now() + Duration::from_secs(10);
     loop {
         cx.run_until_parked();
         if thread.read_with(&cx, |v, _| v.thread.option("model").is_some_and(|o| o.current == "c")) { break; }
-        assert!(std::time::Instant::now() < until, "latest selection was not confirmed");
+        assert!(web_time::Instant::now() < until, "latest selection was not confirmed");
         std::thread::yield_now();
     }
     assert_eq!(std::fs::read_to_string(work.path().join("fake_agent.py.options")).unwrap(), "b\nc\n");
     thread.update(&mut cx, |v, cx| v.set_option("model".into(), "bad".into(), cx));
-    let until = std::time::Instant::now() + Duration::from_secs(10);
+    let until = web_time::Instant::now() + Duration::from_secs(10);
     loop {
         cx.run_until_parked();
         if thread.read_with(&cx, |v, _| v.thread.entries.iter().any(|e| matches!(e, crate::harness::thread::Entry::Notice { text, error: true, .. } if text.contains("model unavailable")))) { break; }
-        assert!(std::time::Instant::now() < until, "rejection was not surfaced");
+        assert!(web_time::Instant::now() < until, "rejection was not surfaced");
         std::thread::yield_now();
     }
     assert_eq!(thread.read_with(&cx, |v, _| v.thread.option("model").unwrap().current.clone()), "c");

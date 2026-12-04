@@ -59,7 +59,161 @@ pub mod palette;
 pub mod picker;
 mod pickup;
 mod repo;
+#[cfg(native)]
 mod remote;
+#[cfg(not(native))]
+mod remote {
+    use super::*;
+    use crate::remote::hosts::ConnectedHost;
+    use crate::remote::web_link::{WebWsEvent, load_saved_host};
+    use m4code_protocol::path::SessionKey;
+    use m4code_protocol::rpc::{Call, HostFrame, HostNotification, Reply};
+    use m4code_protocol::session::Mirror;
+
+    pub struct Operation;
+    impl Workspace {
+        pub(crate) fn start_remote(&mut self, window: &Window, cx: &mut Context<Self>) {
+            let (origin, token) = load_saved_host();
+            self.remote.config.origin = origin.clone();
+            if let Err(why) = self.remote.web_link.connect(&origin, token) {
+                self.remote.error = Some(why);
+            }
+            cx.spawn_in(window, async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_millis(50)).await;
+                    if this.update_in(cx, |ws, _window, cx| ws.poll_web_link(cx)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+
+        fn poll_web_link(&mut self, cx: &mut Context<Self>) {
+            let events = self.remote.web_link.drain();
+            if events.is_empty() {
+                return;
+            }
+            for ev in events {
+                match ev {
+                    WebWsEvent::Open => {
+                        self.remote.error = None;
+                    }
+                    WebWsEvent::Frame(HostFrame::Response { id, result }) => match result {
+                        Ok(Reply::Welcome(w)) => {
+                            self.remote.machine = w.machine.clone();
+                            self.remote.host_id = Some(w.host.clone());
+                            self.remote_hosts.hosts.insert(
+                                w.host.clone(),
+                                ConnectedHost {
+                                    paired: crate::remote::hosts::PairedHost {
+                                        host_id: w.host,
+                                        machine: w.machine,
+                                        origin: self.remote.config.origin.clone(),
+                                        token: String::new(),
+                                    },
+                                    workspace: None,
+                                    online: true,
+                                    error: None,
+                                },
+                            );
+                            self.remote.web_link.send(Call::WorkspaceSubscribe);
+                        }
+                        Ok(Reply::Workspace(snap)) => {
+                            self.apply_web_workspace(snap);
+                        }
+                        Ok(Reply::Session(snap)) => {
+                            if let Some((host_id, sid)) = self.remote.pending_session_subs.remove(&id) {
+                                self.remote_hosts.mirrors.insert(SessionKey::new(host_id, sid), Mirror::new(*snap));
+                            } else if let Some(key) = self.remote_hosts.active_remote.clone() {
+                                self.remote_hosts.mirrors.insert(key, Mirror::new(*snap));
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(err) => {
+                            self.remote.error = Some(err.message);
+                        }
+                    },
+                    WebWsEvent::Frame(HostFrame::Notification { notification }) => match notification {
+                        HostNotification::WorkspaceChanged(snap) => {
+                            self.apply_web_workspace(snap);
+                        }
+                        HostNotification::Session(notif) => {
+                            if let Some(host_id) = self.remote.host_id.clone() {
+                                let sid = notif.session().to_string();
+                                let key = SessionKey::new(host_id.clone(), sid.clone());
+                                if let Some(mirror) = self.remote_hosts.mirrors.get_mut(&key)
+                                    && mirror.apply(&notif).is_err()
+                                    && let Some(req_id) = self.remote.web_link.send(Call::SessionSubscribe { session: sid.clone() })
+                                {
+                                    self.remote.pending_session_subs.insert(req_id, (host_id, sid));
+                                }
+                            }
+                        }
+                        HostNotification::TerminalScreen(_)
+                        | HostNotification::TerminalExited { .. }
+                        | HostNotification::LspMessage { .. } => {}
+                    },
+                    WebWsEvent::Closed(why) | WebWsEvent::Error(why) => {
+                        self.remote.error = Some(why);
+                    }
+                }
+            }
+            cx.notify();
+        }
+
+        fn apply_web_workspace(&mut self, snap: m4code_protocol::workspace::WorkspaceSnapshot) {
+            let hid = snap.host.0.clone();
+            self.store.data.projects = snap
+                .projects
+                .iter()
+                .map(|p| crate::store::Project {
+                    id: p.id.clone(),
+                    name: p.name.clone(),
+                    path: PathBuf::from(&p.path.0),
+                    added_at: 0,
+                    collapsed: false,
+                    git: p.branch.clone().map(|branch| crate::git::GitInfo {
+                        root: PathBuf::from(&p.path.0),
+                        branch: Some(branch),
+                        remote: p.remote.clone(),
+                        ..Default::default()
+                    }),
+                })
+                .collect();
+            if let Some(host) = self.remote_hosts.hosts.get_mut(&hid) {
+                host.workspace = Some(snap);
+                host.online = true;
+            }
+        }
+
+        pub(crate) fn enable_remote(&mut self, _cx: &mut Context<Self>) {}
+        pub(crate) fn disable_remote(&mut self, _cx: &mut Context<Self>) {}
+        pub(super) fn remote_switch_question(&mut self, _id: &str, _message: String) -> bool { false }
+        pub(crate) fn open_remote_session(&mut self, host_id: String, session_id: String, cx: &mut Context<Self>) {
+            self.remote_hosts.active_remote = Some(SessionKey::new(host_id.clone(), session_id.clone()));
+            self.main = Main::Terminals;
+            if let Some(req_id) = self.remote.web_link.send(Call::SessionSubscribe { session: session_id.clone() }) {
+                self.remote.pending_session_subs.insert(req_id, (host_id, session_id));
+            }
+            cx.notify();
+        }
+        pub(crate) fn send_remote_command(
+            &mut self,
+            key: SessionKey,
+            cmd: m4code_protocol::session::Command,
+            cx: &mut Context<Self>,
+        ) {
+            let sid = key.id.clone();
+            let hid = key.host.0.clone();
+            self.remote.web_link.send(Call::SessionCommand(cmd));
+            if let Some(req_id) = self.remote.web_link.send(Call::SessionSubscribe { session: sid.clone() }) {
+                self.remote.pending_session_subs.insert(req_id, (hid, sid));
+            }
+            cx.notify();
+        }
+    }
+}
 pub mod keymap;
 mod line_comment;
 pub use line_comment::LineComment;
@@ -563,8 +717,8 @@ pub struct Workspace {
     /// a change of view fades the old one out, slides the width, then fades the new one in.
     pub right_w: crate::panels::widgets::Reveal,
     pub right_view: String,
-    pub right_out: Option<std::time::Instant>,
-    pub right_in: std::time::Instant,
+    pub right_out: Option<web_time::Instant>,
+    pub right_in: web_time::Instant,
     pub left_drag: Option<SideDrag>,
     /// The session shown in the main area.
     pub active: Option<Id>,
@@ -625,7 +779,7 @@ pub struct Workspace {
     pub limits_state: crate::harness::HarnessMap<ingest::LimitsState>,
     /// Last time Codex's fast local rollout-log watcher ran.
     /// When each adapter's cheap local usage reading was last taken.
-    pub live_usage_asked: harness::HarnessMap<Option<std::time::Instant>>,
+    pub live_usage_asked: harness::HarnessMap<Option<web_time::Instant>>,
     pub editors: Vec<(Editor, bool)>,
     pub window_title: String,
     /// The session being dragged in the sidebar (lifted in place while its ghost follows the cursor).
@@ -652,7 +806,7 @@ pub struct Workspace {
     /// The working icon's spin is running, see `start_spin`.
     pub spinning: bool,
     /// When a drag last reordered the sidebar, see `pointer_moved`.
-    pub last_swap: std::time::Instant,
+    pub last_swap: web_time::Instant,
     /// Attached issues and pull requests are asked about on GitHub from time to time, see `attached_sync.rs`.
     pub attached_sync: attached_sync::Sync,
     pub pending_subagent_waits: Vec<subagents::PendingWait>,
@@ -678,7 +832,7 @@ pub struct Workspace {
     /// Sessions that are working or waiting for the user; absent = idle and already seen.
     pub activity: HashMap<Id, Activity>,
     /// When each working session last went idle, so a short gap between two turns isn't taken for the end.
-    pub(crate) idle_since: HashMap<Id, std::time::Instant>,
+    pub(crate) idle_since: HashMap<Id, web_time::Instant>,
     /// Last `ThreadView::turn_seq` for which a "finished" notification already fired, so one turn notifies at most once.
     pub(crate) notified_turn: HashMap<Id, u64>,
     /// Each agent's own busy/idle/waiting per session id (`NativeSessions::statuses`), from the last activity poll.
@@ -740,7 +894,7 @@ impl Workspace {
             right_w: crate::panels::widgets::Reveal::at_value(store.data.layout.right_menu_w.unwrap_or(RIGHT_MENU_W)),
             right_view: "menu".into(),
             right_out: None,
-            right_in: std::time::Instant::now() - Duration::from_secs(5),
+            right_in: web_time::Instant::now() - Duration::from_secs(5),
             left_drag: None,
             active: None,
             shells: HashMap::new(),
@@ -809,7 +963,7 @@ impl Workspace {
             question_popover_seq: 0,
             tick_minute: 0,
             spinning: false,
-            last_swap: std::time::Instant::now(),
+            last_swap: web_time::Instant::now(),
             attached_sync: Default::default(),
             pending_subagent_waits: vec![],
             finished_subagents_open: Default::default(),
@@ -848,37 +1002,45 @@ impl Workspace {
         {
             ws.selected = None;
         }
-        for path in initial_projects {
-            ws.store.add_project(&path);
-        }
-        ws.discover_executables(cx);
-        ws.drop_refused_text_generation(cx);
-        ws.refresh_git_async(cx);
-        cx.background_executor().spawn(async { lifecycle::tidy_leftovers() }).detach();
-        ws.ingest_usage(cx);
-        // After the first frame: starting every saved session is the slow part of coming back.
-        cx.spawn_in(window, async move |this, cx| {
-            let _ = this.update_in(cx, |ws, window, cx| ws.restore_open(window, cx));
-        })
-        .detach();
-        ws.start_ticker(cx);
-        ws.start_fetch_loop(cx);
-        ws.start_git_watch(cx);
-        ws.start_activity_poll(window, cx);
-        ws.start_remote(window, cx);
-        ws.sync_skills(None, cx);
-        if !cfg!(test) {
-            ws.load_enabled_models(cx);
-            if Harness::Claude.is_registered() {
-                ws.take_back_global_trims();
+        #[cfg(native)]
+        {
+            for path in initial_projects {
+                ws.store.add_project(&path);
             }
+            ws.discover_executables(cx);
+            ws.drop_refused_text_generation(cx);
+            ws.refresh_git_async(cx);
+            cx.background_executor().spawn(async { lifecycle::tidy_leftovers() }).detach();
+            ws.ingest_usage(cx);
+            // After the first frame: starting every saved session is the slow part of coming back.
+            cx.spawn_in(window, async move |this, cx| {
+                let _ = this.update_in(cx, |ws, window, cx| ws.restore_open(window, cx));
+            })
+            .detach();
+            ws.start_ticker(cx);
+            ws.start_fetch_loop(cx);
+            ws.start_git_watch(cx);
+            ws.start_activity_poll(window, cx);
+            ws.start_remote(window, cx);
+            ws.sync_skills(None, cx);
+            if !cfg!(test) {
+                ws.load_enabled_models(cx);
+                if Harness::Claude.is_registered() {
+                    ws.take_back_global_trims();
+                }
+            }
+            ws.check_updates(cx);
+        }
+        #[cfg(not(native))]
+        {
+            let _ = initial_projects;
+            ws.start_remote(window, cx);
         }
         cx.observe_window_bounds(window, |ws, window, _| {
             ws.remember_window(window);
             ws.store.save_if_dirty();
         }).detach();
         cx.observe_window_activation(window, |_, _, cx| cx.notify()).detach();
-        ws.check_updates(cx);
         window.focus(&ws.root_focus, cx);
         ws
     }

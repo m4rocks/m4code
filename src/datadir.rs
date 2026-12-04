@@ -113,7 +113,7 @@ pub fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
 pub fn lock(dir: &Path, patience: std::time::Duration) -> std::io::Result<Option<std::fs::File>> {
     std::fs::create_dir_all(dir)?;
     let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("m4code.lock"))?;
-    let start = std::time::Instant::now();
+    let start = web_time::Instant::now();
     loop {
         match file.try_lock() {
             Ok(()) => return Ok(Some(file)),

@@ -1,22 +1,64 @@
 //! Remote host server & client plumbing. The axum server owns HTTP/WebSocket, credentials, and push; GPUI owns sessions.
+#[cfg(native)]
 pub mod auth;
+#[cfg(native)]
 pub mod client;
 pub mod hosts;
+#[cfg(native)]
 pub mod protocol;
+#[cfg(native)]
 mod push;
+#[cfg(native)]
 pub mod qr;
+#[cfg(native)]
 pub mod rpc;
+#[cfg(native)]
 mod server;
+#[cfg(native)]
 pub mod tailscale;
+#[cfg(not(native))]
+pub mod web_link;
 
+#[cfg(native)]
 use std::sync::{Arc, Mutex, OnceLock};
+#[cfg(native)]
 use auth::{Auth, Config};
+#[cfg(native)]
 use m4code_protocol::rpc::HostNotification;
+#[cfg(native)]
 use protocol::Job;
+#[cfg(native)]
 use rpc::RpcJob;
 
 pub const PORT: u16 = 8734;
 
+#[cfg(not(native))]
+#[derive(Clone, Default)]
+pub struct WebRemoteConfig {
+    pub enabled: bool,
+    pub origin: String,
+}
+
+#[cfg(not(native))]
+#[derive(Default)]
+pub struct Remote {
+    pub config: WebRemoteConfig,
+    pub error: Option<String>,
+    pub setting_up: bool,
+    pub epoch: String,
+    pub machine: String,
+    pub web_link: web_link::WebLink,
+    pub pending_session_subs: std::collections::HashMap<u64, (String, String)>,
+    pub host_id: Option<String>,
+}
+
+#[cfg(not(native))]
+impl Remote {
+    pub fn running(&self) -> bool { false }
+    pub fn notify(&self, _session: &str, _body: &str) {}
+}
+
+#[cfg(native)]
 /// Shared tokio runtime for both the incoming host server and outgoing desktop-to-desktop WebSocket clients.
 pub fn runtime() -> &'static tokio::runtime::Runtime {
     static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
@@ -29,6 +71,7 @@ pub fn runtime() -> &'static tokio::runtime::Runtime {
     })
 }
 
+#[cfg(native)]
 pub struct Remote {
     pub config: Config,
     pub auth: Arc<Mutex<Auth>>,
@@ -52,6 +95,7 @@ pub struct Remote {
     pub session_seqs: std::collections::HashMap<String, (u64, String)>,
 }
 
+#[cfg(native)]
 impl Default for Remote {
     fn default() -> Self {
         let base = crate::datadir::data_dir();
@@ -84,6 +128,7 @@ impl Default for Remote {
     }
 }
 
+#[cfg(native)]
 impl Remote {
     pub fn running(&self) -> bool { self.stop.is_some() }
     pub fn host_id(&self) -> &str { &self.config.host_id }
@@ -205,4 +250,5 @@ impl Remote {
     }
 }
 
+#[cfg(native)]
 impl Drop for Remote { fn drop(&mut self) { self.shutdown(); } }

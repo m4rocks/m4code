@@ -2,7 +2,8 @@
 //! items are asked about at once, and every item again now and then, so a rename or a close shows up.
 
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use super::*;
 use crate::github::cli::{Gh, RepoRef};

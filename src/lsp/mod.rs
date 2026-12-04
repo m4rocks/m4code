@@ -66,11 +66,25 @@ pub fn chars_to_utf16(line: &str, chars: u32) -> u32 {
 }
 
 pub fn uri(path: &Path) -> Option<Uri> {
-    url::Url::from_file_path(path).ok()?.as_str().parse().ok()
+    #[cfg(native)]
+    {
+        url::Url::from_file_path(path).ok()?.as_str().parse().ok()
+    }
+    #[cfg(not(native))]
+    {
+        format!("file://{}", path.display()).parse().ok()
+    }
 }
 
 pub fn path_of(uri: &Uri) -> Option<PathBuf> {
-    url::Url::parse(uri.as_str()).ok()?.to_file_path().ok()
+    #[cfg(native)]
+    {
+        url::Url::parse(uri.as_str()).ok()?.to_file_path().ok()
+    }
+    #[cfg(not(native))]
+    {
+        url::Url::parse(uri.as_str()).ok().map(|u| PathBuf::from(u.path()))
+    }
 }
 
 /// What a server tells the UI without being asked.

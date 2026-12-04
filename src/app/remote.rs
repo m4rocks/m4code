@@ -2,7 +2,7 @@
 use super::*;
 use crate::remote::protocol::{Command, Mutation, Query, Reply, Request};
 use serde_json::{Value,json};
-use std::time::Instant;
+use web_time::Instant;
 
 pub struct Operation {
     device: String,

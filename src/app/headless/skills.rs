@@ -69,7 +69,7 @@ fn skills_page_installs_toggles_syncs_and_removes() {
         cx.run_until_parked();
     };
     let wait = |cx: &mut TestAppContext, what: &str, done: &dyn Fn(&Workspace) -> bool| {
-        let t = std::time::Instant::now();
+        let t = web_time::Instant::now();
         while !ws.read_with(cx, |ws, _| done(ws)) {
             assert!(t.elapsed() < Duration::from_secs(10), "timed out waiting for {what}");
             std::thread::sleep(Duration::from_millis(20));

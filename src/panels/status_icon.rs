@@ -3,7 +3,8 @@
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use gpui::{Animation, AnimationExt, AnyElement, App, Hsla, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div, ease_out_quint, px};
 use gpui_kit::assets::IconName;
