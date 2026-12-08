@@ -241,8 +241,8 @@ fn resume_limited(host: &Arc<Host>) {
 fn window_reset_passed(host: &Host, harness: Harness) -> bool {
     let key = harness.key();
     let now = now_ms();
-    let windows: Vec<_> = host.db.usage_windows().into_iter().filter(|row| row.0 == key).collect();
-    !windows.is_empty() && windows.iter().all(|row| row.4.is_some_and(|resets_at| resets_at <= now))
+    let windows: Vec<_> = host.db.usage_windows().into_iter().filter(|row| row.harness == key).collect();
+    !windows.is_empty() && windows.iter().all(|row| row.resets_at.is_some_and(|resets_at| resets_at <= now))
 }
 
 /// Clear the status the session set when the window ran out, so the next tick does not send the prompt again.

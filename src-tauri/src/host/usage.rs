@@ -43,15 +43,15 @@ pub fn windows(host: &Host) -> Vec<UsageWindow> {
 
 fn windows_at(host: &Host, now: i64) -> Vec<UsageWindow> {
     let mut windows: Vec<UsageWindow> = host.db.usage_windows().into_iter()
-        .filter_map(|(harness, id, label, used_pct, resets_at, duration, checked_at)| Some(UsageWindow {
-            harness: parse_harness(&harness)?,
-            pace: pace(used_pct, resets_at, duration, now),
-            id,
-            label,
-            used_pct,
-            resets_at,
-            window_duration_mins: duration,
-            checked_at,
+        .filter_map(|row| Some(UsageWindow {
+            harness: parse_harness(&row.harness)?,
+            pace: pace(row.used_pct, row.resets_at, row.duration_mins, now),
+            id: row.id,
+            label: row.label,
+            used_pct: row.used_pct,
+            resets_at: row.resets_at,
+            window_duration_mins: row.duration_mins,
+            checked_at: row.checked_at,
         }))
         .collect();
     windows.sort_by(|left, right| (rank(left.harness), &left.id).cmp(&(rank(right.harness), &right.id)));
@@ -130,7 +130,7 @@ fn stale(host: &Host, now: i64) -> Vec<Harness> {
         .into_iter()
         .filter(|harness| harness.adapter().usage.is_some())
         .filter(|harness| {
-            let checked = stored.iter().filter(|row| row.0 == harness.key()).map(|row| row.6).max();
+            let checked = stored.iter().filter(|row| row.harness == harness.key()).map(|row| row.checked_at).max();
             let attempted = host.db.setting("usage", harness.key()).and_then(|value| value.as_i64());
             [checked, attempted].into_iter().flatten().all(|at| now - at > STALE_MS)
         })
@@ -256,9 +256,9 @@ mod tests {
     #[tokio::test]
     async fn spend_sums_tokens_and_cost_per_day_and_harness() {
         let (host, _data) = host();
-        host.db.add_usage_sample("t1", "claude", Some("opus"), 100, 10, 5, Some(0.25));
-        host.db.add_usage_sample("t1", "claude", Some("opus"), 50, 5, 0, Some(0.25));
-        host.db.add_usage_sample("t1", "codex", None, 7, 3, 2, None);
+        host.db.add_usage_sample("t1", "claude", Some("opus"), crate::store::db::Tokens { input: 100, output: 10, cached: 5 }, Some(0.25));
+        host.db.add_usage_sample("t1", "claude", Some("opus"), crate::store::db::Tokens { input: 50, output: 5, cached: 0 }, Some(0.25));
+        host.db.add_usage_sample("t1", "codex", None, crate::store::db::Tokens { input: 7, output: 3, cached: 2 }, None);
         let spend = spend(&host, 1);
         assert_eq!(spend.len(), 2, "one row per harness: {spend:?}");
         let claude = spend.iter().find(|day| day.harness == Harness::Claude).expect("claude");

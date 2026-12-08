@@ -365,10 +365,10 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             Ok(serde_json::to_value(host.harnesses())?)
         }
         "devices.list" => {
-            let devices: Vec<crate::protocol::Device> = host.db.devices().into_iter().map(|(id, name, scopes, paired_at, last_seen_at)| crate::protocol::Device {
-                current: client.identity.device.as_deref() == Some(&id),
-                id, name, scopes, paired_at, last_seen_at,
-            }).collect();
+            let mut devices = host.db.devices();
+            for device in &mut devices {
+                device.current = client.identity.device.as_deref() == Some(&device.id);
+            }
             Ok(serde_json::to_value(devices)?)
         }
         "devices.pair" => {

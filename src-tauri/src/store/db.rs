@@ -7,7 +7,7 @@ use std::sync::{Mutex, MutexGuard};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
-use crate::protocol::{Checkpoint, ContextUse, Entry, LimitPolicy, Project, QueuedMessage, Scheduled, ThreadSummary};
+use crate::protocol::{Checkpoint, ContextUse, Device, Entry, LimitPolicy, Project, QueuedMessage, Scheduled, ThreadSummary};
 
 /// Each entry runs once, in order, inside the transaction that records it. Never edit or reorder one.
 const MIGRATIONS: &[(&str, &str)] = &[
@@ -196,6 +196,26 @@ pub struct Db(Mutex<Connection>);
 
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+/// Token counts for one turn's usage sample.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Tokens {
+    pub input: u64,
+    pub output: u64,
+    pub cached: u64,
+}
+
+/// A usage window as last read from a harness, with its harness key as stored.
+#[derive(Clone, Debug)]
+pub struct StoredWindow {
+    pub harness: String,
+    pub id: String,
+    pub label: String,
+    pub used_pct: Option<f32>,
+    pub resets_at: Option<i64>,
+    pub duration_mins: Option<u32>,
+    pub checked_at: i64,
 }
 
 impl Db {
@@ -485,7 +505,8 @@ impl Db {
         statement.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().filter_map(Result::ok).collect()
     }
 
-    pub fn add_usage_sample(&self, thread_id: &str, harness: &str, model: Option<&str>, input: u64, output: u64, cached: u64, cost: Option<f64>) {
+    pub fn add_usage_sample(&self, thread_id: &str, harness: &str, model: Option<&str>, tokens: Tokens, cost: Option<f64>) {
+        let Tokens { input, output, cached } = tokens;
         let _ = self.lock().execute(
             "INSERT INTO usage_samples (thread_id, harness, model, input_tokens, output_tokens, cached_tokens, cost_usd, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![thread_id, harness, model, input as i64, output as i64, cached as i64, cost, now_ms()],
@@ -613,10 +634,18 @@ impl Db {
         found.map(|(id, scopes)| (id, scopes.split(',').filter(|s| !s.is_empty()).map(String::from).collect()))
     }
 
-    pub fn devices(&self) -> Vec<(String, String, Vec<String>, i64, Option<i64>)> {
+    /// Paired devices; `current` is false here, since only the caller knows which device it is.
+    pub fn devices(&self) -> Vec<Device> {
         let connection = self.lock();
         let mut statement = connection.prepare("SELECT id, name, scopes, paired_at, last_seen_at FROM devices ORDER BY paired_at").unwrap();
-        statement.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?.split(',').map(String::from).collect(), r.get(3)?, r.get(4)?)))
+        statement.query_map([], |r| Ok(Device {
+            id: r.get(0)?,
+            name: r.get(1)?,
+            scopes: r.get::<_, String>(2)?.split(',').map(String::from).collect(),
+            paired_at: r.get(3)?,
+            last_seen_at: r.get(4)?,
+            current: false,
+        }))
             .unwrap().filter_map(Result::ok).collect()
     }
 
@@ -665,10 +694,18 @@ impl Db {
         );
     }
 
-    pub fn usage_windows(&self) -> Vec<(String, String, String, Option<f32>, Option<i64>, Option<u32>, i64)> {
+    pub fn usage_windows(&self) -> Vec<StoredWindow> {
         let connection = self.lock();
         let mut statement = connection.prepare("SELECT harness, window_id, label, used_pct, resets_at, window_duration_mins, checked_at FROM usage_windows").unwrap();
-        statement.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))).unwrap().filter_map(Result::ok).collect()
+        statement.query_map([], |r| Ok(StoredWindow {
+            harness: r.get(0)?,
+            id: r.get(1)?,
+            label: r.get(2)?,
+            used_pct: r.get(3)?,
+            resets_at: r.get(4)?,
+            duration_mins: r.get(5)?,
+            checked_at: r.get(6)?,
+        })).unwrap().filter_map(Result::ok).collect()
     }
 }
 

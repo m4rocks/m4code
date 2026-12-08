@@ -17,7 +17,7 @@ use crate::harness::permission::Permission;
 use crate::harness::thread::{Entry, Thread, ToolStatus};
 use crate::harness::{Harness, Reopen};
 use crate::protocol::{Checkpoint, ContextUse, Event, NotifyKind, PendingRequest, PermissionOption, QueuedMessage, ThreadState, ThreadStatus};
-use crate::store::db::now_ms;
+use crate::store::db::{Tokens, now_ms};
 
 use super::Host;
 
@@ -706,7 +706,7 @@ impl Actor {
                 {
                     let cost = usage["costUsd"].as_f64().or_else(|| usage.pointer("/cost/amount").and_then(Value::as_f64));
                     let model = self.thread.option("model").map(|o| o.current.clone());
-                    self.host.db.add_usage_sample(&self.id, self.harness.key(), model.as_deref(), turn_usage.input_tokens, turn_usage.output_tokens, turn_usage.cached_read_tokens, cost);
+                    self.host.db.add_usage_sample(&self.id, self.harness.key(), model.as_deref(), Tokens { input: turn_usage.input_tokens, output: turn_usage.output_tokens, cached: turn_usage.cached_read_tokens }, cost);
                     if let Some(mut summary) = self.host.db.thread(&self.id) {
                         summary.tokens += turn_usage.input_tokens + turn_usage.output_tokens;
                         if let Some(cost) = cost {
