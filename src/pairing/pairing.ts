@@ -59,10 +59,12 @@ export function deviceNameFromUserAgent(agent: string): string {
  * Whether this browser holds no device. The host answers an unauthenticated request with 401; a refused WebSocket
  * upgrade reports nothing but a bare close, so this read-only request is the only way to tell the two apart.
  */
-export async function isUnpaired(wsUrl: string): Promise<boolean> {
+export async function isUnpaired(wsUrl: string, token: string | null = null): Promise<boolean> {
   try {
-    // Any id: the auth check runs before the lookup, so 401 means unpaired and 404 means paired.
-    const response = await fetch(`${httpBase(wsUrl)}/attachments/pairing`, { method: "GET" });
+    // Any id: the auth check runs before the lookup, so 401 means unpaired and 404 means paired. A token the page
+    // was opened with counts as much as the cookie does.
+    const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
+    const response = await fetch(`${httpBase(wsUrl)}/attachments/pairing`, { method: "GET", headers });
     return response.status === 401;
   } catch {
     // Unreachable is not unpaired: the connection banner already says the host is away.

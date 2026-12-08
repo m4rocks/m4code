@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { deviceNameFromUserAgent, isCompleteCode, normalizeCode, pairUrl } from "./pairing";
+import { deviceNameFromUserAgent, isCompleteCode, isUnpaired, normalizeCode, pairUrl } from "./pairing";
 
 describe("pairing", () => {
   it("puts the pair endpoint on the host's own origin", () => {
@@ -27,5 +27,20 @@ describe("pairing", () => {
     expect(deviceNameFromUserAgent(safariPhone)).toBe("Safari on iPhone");
     expect(deviceNameFromUserAgent(firefoxWindows)).toBe("Firefox on Windows");
     expect(deviceNameFromUserAgent("")).toBe("Browser");
+  });
+});
+
+describe("isUnpaired", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("sends the token the page was opened with, so a page with one is never asked to pair", async () => {
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const auth = (init?.headers as Record<string, string> | undefined)?.Authorization;
+      return new Response(null, { status: auth === "Bearer t0k" ? 404 : 401 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await isUnpaired("ws://127.0.0.1:8734/ws", "t0k")).toBe(false);
+    expect(await isUnpaired("ws://127.0.0.1:8734/ws", null)).toBe(true);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("http://127.0.0.1:8734/attachments/pairing");
   });
 });

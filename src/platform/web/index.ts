@@ -2,7 +2,18 @@ import type { ConnectionInfo, Platform, PlatformKind } from "@/platform";
 
 const TOKEN_PARAM = "token";
 
-/** Reads `?token=` once, then strips it so the token does not stay in the address bar or the history. */
+/**
+ * Reads `?token=` once, then strips it so the token does not stay in the address bar or the history. The token is
+ * kept for the page's life: every reconnect, upload and probe needs it, and a page served by the Vite dev server (or
+ * opened before the host set its cookie) has nothing else.
+ */
+let pageToken: string | null | undefined;
+
+function token(): string | null {
+  if (pageToken === undefined) pageToken = takeToken();
+  return pageToken;
+}
+
 function takeToken(): string | null {
   const url = new URL(location.href);
   const token = url.searchParams.get(TOKEN_PARAM);
@@ -30,7 +41,7 @@ export const platform: Platform = {
   platformName: "web",
   connection: async (): Promise<ConnectionInfo> => ({
     url: connectionUrl(),
-    token: takeToken(),
+    token: token(),
   }),
   openExternal: async (url: string) => {
     window.open(url, "_blank", "noopener,noreferrer");

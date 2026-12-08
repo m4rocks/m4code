@@ -20,7 +20,8 @@ export function useUnpaired(platform: Platform | null, url: string | null): bool
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const probe = async () => {
-      const refused = await isUnpaired(url);
+      const { token } = await platform.connection();
+      const refused = await isUnpaired(url, token);
       if (stopped) return;
       setUnpaired(refused);
       if (refused) timer = setTimeout(() => void probe(), PROBE_EVERY);
