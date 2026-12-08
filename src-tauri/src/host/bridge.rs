@@ -1,7 +1,433 @@
-//! Answers requests from the MCP helper (`m4code --mcp-title`), which files them under `<data>/bridge/req`.
+//! Answers the requests the MCP helper (`m4code --mcp-title`, `src/mcp/`) files under `<data>/bridge/req`. The helper
+//! is a separate process, so a request and its reply travel as files; answering here, in the host, means a tool call
+//! works with no window open.
 
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::Value;
 
 use super::Host;
+use super::session::Command;
+use crate::harness::thread::Entry;
+use crate::harness::Harness;
+use crate::mcp::bridge::{self, Request};
+use crate::protocol::CreateThread;
+use crate::store::db::now_ms;
 
-pub fn start(_host: Arc<Host>) {}
+/// How often the request folder is read. The helper waits up to `bridge::PATIENCE` for the answer.
+const TICK: Duration = Duration::from_millis(200);
+/// Longest first message a session may hand over: it travels on the harness's command line.
+const MAX_PROMPT: usize = 2000;
+
+pub fn start(host: Arc<Host>) {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(TICK);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            let pending = tokio::task::spawn_blocking(bridge::take_requests).await.unwrap_or_default();
+            for request in pending {
+                answer(&host, &request).await;
+            }
+        }
+    });
+}
+
+async fn answer(host: &Arc<Host>, request: &Request) {
+    let result = handle(host, request).await;
+    // Nobody is reading an answer past the deadline; the file would only linger.
+    if request.deadline <= crate::store::now() {
+        return;
+    }
+    match result {
+        Ok(text) => bridge::respond(&request.id, true, text),
+        Err(text) => bridge::respond(&request.id, false, text),
+    }
+}
+
+async fn handle(host: &Arc<Host>, request: &Request) -> Result<String, String> {
+    let asking = requester(&request.from);
+    let args = &request.args;
+    match request.tool.as_str() {
+        "list_code_sessions" => Ok(list_sessions(host, asking)),
+        "search_sessions" => Ok(search_sessions(host, asking, args)),
+        "search_projects" => Ok(search_projects(host, args)),
+        "read_code_session" => read_session(host, args),
+        "list_models" => Ok(model_lines(host, asking)),
+        "set_model" => set_model(host, asking, args).await,
+        "start_code_session" => start_session(host, asking, args).await,
+        "set_tab_title" => set_title(host, asking, args),
+        "ask_user" => ask_user(args),
+        other => Err(format!("m4code has no answer for {other}.")),
+    }
+}
+
+/// The session a request came from: `code:<thread id>`.
+fn requester(from: &str) -> &str {
+    from.split_once(':').map_or(from, |(_, id)| id)
+}
+
+// ---- other sessions ---------------------------------------------------------------------------------------------
+
+fn list_sessions(host: &Host, asking: &str) -> String {
+    let projects = host.db.projects();
+    // A child session (a subagent) shows inside its parent's chat, never as a session of its own.
+    let mut threads: Vec<_> = host.db.threads().into_iter().filter(|thread| thread.parent_id.is_none()).collect();
+    threads.sort_by_key(|thread| std::cmp::Reverse(thread.last_activity));
+    let lines: Vec<String> = threads.iter().take(50).map(|thread| {
+        let state = if host.running_session(&thread.id).is_some() { "running" } else { "closed" };
+        let me = if thread.id == asking { " · this session" } else { "" };
+        format!("- id {} · {} · {} · {state} · {}{me}", thread.id, thread.title, folder(thread, &projects), stamps(thread.created_at, thread.last_activity))
+    }).collect();
+    if lines.is_empty() { "No coding sessions.".into() } else { lines.join("\n") }
+}
+
+fn search_sessions(host: &Host, asking: &str, args: &Value) -> String {
+    let words = words(args);
+    let projects = host.db.projects();
+    let mut found: Vec<(i64, String)> = host.db.threads().into_iter().filter(|thread| thread.parent_id.is_none()).filter_map(|thread| {
+        let name = folder(&thread, &projects);
+        let haystack = format!("{} {name} {}", thread.title, thread.cwd).to_lowercase();
+        if !words.iter().all(|word| haystack.contains(word)) {
+            return None;
+        }
+        let me = if thread.id == asking { " · this session" } else { "" };
+        Some((thread.last_activity, format!("- code session id {} · {} · {name} · {}{me}", thread.id, thread.title, stamps(thread.created_at, thread.last_activity))))
+    }).collect();
+    found.sort_by_key(|(activity, _)| std::cmp::Reverse(*activity));
+    let lines: Vec<String> = found.into_iter().take(15).map(|(_, line)| line).collect();
+    if lines.is_empty() { "Nothing matches.".into() } else { format!("{}\nLink one with link_session.", lines.join("\n")) }
+}
+
+fn search_projects(host: &Host, args: &Value) -> String {
+    let words = words(args);
+    let lines: Vec<String> = host.db.projects().into_iter().filter(|project| {
+        let haystack = format!("{} {}", project.name, project.path).to_lowercase();
+        words.iter().all(|word| haystack.contains(word))
+    }).take(30).map(|project| {
+        let branch = crate::platform::git_branch(std::path::Path::new(&project.path)).map_or(String::new(), |branch| format!(" · branch {branch}"));
+        format!("- {} · {}{branch}", project.name, project.path)
+    }).collect();
+    if lines.is_empty() { "No project matches.".into() } else { lines.join("\n") }
+}
+
+fn read_session(host: &Host, args: &Value) -> Result<String, String> {
+    let id = args["id"].as_str().map(str::trim).filter(|id| !id.is_empty()).ok_or("Give the id of a session, from list_code_sessions.")?;
+    let thread = host.db.thread(id).ok_or("No session has that id. Find one with list_code_sessions.")?;
+    let tail = args["lines"].as_u64().unwrap_or(120).clamp(1, 400) as usize;
+    let mut lines = transcript(&host.db.entries(id));
+    if lines.is_empty() {
+        return Ok(format!("“{}” has no conversation yet.", thread.title));
+    }
+    let start = lines.len().saturating_sub(tail);
+    lines.drain(..start);
+    Ok(format!("“{}” ({}), latest conversation:\n\n{}", thread.title, stamps(thread.created_at, thread.last_activity), lines.join("\n")))
+}
+
+/// The conversation as plain lines, so a model reads it the way a person would.
+fn transcript(entries: &[Entry]) -> Vec<String> {
+    let mut lines = Vec::new();
+    for entry in entries {
+        match entry {
+            Entry::User(text) => lines.push(format!("user: {text}")),
+            Entry::Agent(text) => lines.push(format!("agent: {text}")),
+            Entry::Notice { text, .. } => lines.push(format!("[m4code] {text}")),
+            Entry::Tool(call) => lines.push(format!("[tool] {} ({:?})", call.title, call.status)),
+            Entry::Thought(_) | Entry::WorkspaceBoundary(_) => {}
+        }
+    }
+    lines
+}
+
+fn folder(thread: &crate::protocol::ThreadSummary, projects: &[crate::protocol::Project]) -> String {
+    projects.iter().find(|project| Some(&project.id) == thread.project_id.as_ref()).map_or_else(|| thread.cwd.clone(), |project| project.name.clone())
+}
+
+fn words(args: &Value) -> Vec<String> {
+    args["query"].as_str().unwrap_or_default().to_lowercase().split_whitespace().map(String::from).collect()
+}
+
+/// `created 2d ago · updated 5m ago`, so the model can tell how old a session is.
+fn stamps(created: i64, updated: i64) -> String {
+    let now = now_ms();
+    format!("created {} · updated {}", ago(created, now), ago(updated, now))
+}
+
+fn ago(time: i64, now: i64) -> String {
+    let seconds = (now - time).max(0) / 1000;
+    match seconds {
+        0..=59 => "just now".into(),
+        60..=3599 => format!("{}m ago", seconds / 60),
+        3600..=86_399 => format!("{}h ago", seconds / 3600),
+        _ => format!("{}d ago", seconds / 86_400),
+    }
+}
+
+// ---- this session -----------------------------------------------------------------------------------------------
+
+fn model_lines(host: &Host, asking: &str) -> String {
+    let models = host.settings().aggregated_models();
+    let thread = host.db.thread(asking);
+    let lines: Vec<String> = models.iter().filter(|model| !model.id.is_empty()).map(|model| {
+        let here = thread.as_ref().is_some_and(|thread| thread.harness == model.harness && thread.model.as_deref() == Some(model.id.as_str()));
+        format!("- {}:{} · {} ({}){}", model.harness.key(), model.id, model.name, model.harness.name(), if here { " · current" } else { "" })
+    }).collect();
+    if lines.is_empty() { "No models are listed yet.".into() } else { lines.join("\n") }
+}
+
+/// The model `wanted` names, as `list_models` prints it. A bare id works when only one harness offers it.
+fn find_model(models: &[crate::harness::CatalogModel], wanted: &str) -> Result<crate::harness::CatalogModel, String> {
+    let wanted = wanted.trim();
+    let found: Vec<&crate::harness::CatalogModel> = models.iter().filter(|model| !model.id.is_empty()).filter(|model| match wanted.split_once(':') {
+        Some((key, id)) if Harness::registered().any(|harness| harness.key() == key) => model.harness.key() == key && model.id == id,
+        _ => model.id == wanted,
+    }).collect();
+    match found.as_slice() {
+        [one] => Ok((*one).clone()),
+        [] => Err(format!("No model “{wanted}”. Use one as list_models prints it.")),
+        _ => Err(format!("More than one harness offers “{wanted}”; name it as harness:model-id.")),
+    }
+}
+
+async fn set_model(host: &Arc<Host>, asking: &str, args: &Value) -> Result<String, String> {
+    let wanted = args["model"].as_str().map(str::trim).filter(|model| !model.is_empty());
+    let effort = args["effort"].as_str().map(str::trim).filter(|effort| !effort.is_empty());
+    if let Some(effort) = effort {
+        check_effort(effort)?;
+    }
+    let Some(thread) = host.db.thread(asking) else { return Err("m4code doesn't know this session.".into()) };
+    let Some(wanted) = wanted else {
+        let Some(effort) = effort else { return Err("Give a model (as list_models prints it), an effort, or both.".into()) };
+        set_effort(host, asking, effort).await?;
+        return Ok(format!("Effort is now {effort} from the next request."));
+    };
+    let model = find_model(&host.settings().aggregated_models(), wanted)?;
+    if model.harness == thread.harness {
+        let mut summary = thread;
+        summary.model = Some(model.id.clone());
+        summary.effort = effort.map(str::to_string).or(summary.effort);
+        host.save_thread(summary);
+        if let Some(session) = host.running_session(asking) {
+            session.send(Command::SetOption { category: "model".into(), value: model.id.clone() });
+            if let Some(effort) = effort {
+                session.send(Command::SetOption { category: "thought_level".into(), value: effort.to_string() });
+            }
+        }
+        return Ok(format!("Switched to {} from the next request. The system prompt may still name the previous model; ignore that.", model.name));
+    }
+    // Another harness: this session ends and the conversation continues on the new one.
+    super::rpc::handoff(host, asking, model.harness, Some(model.id.clone())).await.map_err(|error| error.message)?;
+    if let Some(effort) = effort {
+        set_effort(host, asking, effort).await?;
+    }
+    Ok(format!("m4code hands this conversation to {} ({}) as soon as this turn ends, so end your turn now: reply in one line and make no more tool calls.", model.name, model.harness.name()))
+}
+
+fn check_effort(effort: &str) -> Result<(), String> {
+    if crate::harness::defaults::Effort::ALL.iter().any(|known| known.name() == effort) {
+        Ok(())
+    } else {
+        Err("Choose low, medium, high, xhigh or max effort.".into())
+    }
+}
+
+async fn set_effort(host: &Arc<Host>, asking: &str, effort: &str) -> Result<(), String> {
+    let Some(mut thread) = host.db.thread(asking) else { return Err("m4code doesn't know this session.".into()) };
+    thread.effort = Some(effort.to_string());
+    host.save_thread(thread);
+    if let Some(session) = host.running_session(asking) {
+        session.send(Command::SetOption { category: "thought_level".into(), value: effort.to_string() });
+    }
+    Ok(())
+}
+
+fn set_title(host: &Arc<Host>, asking: &str, args: &Value) -> Result<String, String> {
+    let Some(title) = args["title"].as_str().map(str::trim).filter(|title| !title.is_empty()) else {
+        return Err("Give a non-empty title.".into());
+    };
+    let Some(mut thread) = host.db.thread(asking) else { return Err("m4code doesn't know this session.".into()) };
+    thread.title = title.chars().take(120).collect();
+    host.save_thread(thread);
+    Ok(format!("This session is now named “{title}”."))
+}
+
+async fn start_session(host: &Arc<Host>, asking: &str, args: &Value) -> Result<String, String> {
+    let settings = host.settings();
+    let projects = host.db.projects();
+    let names = projects.iter().map(|project| project.name.as_str()).collect::<Vec<_>>().join(", ");
+    let folder = args["folder"].as_str().map(str::trim).filter(|folder| !folder.is_empty())
+        .ok_or_else(|| format!("Say which project or folder to open it in (the folder argument). Projects: {names}."))?;
+    let path = match projects.iter().find(|project| project.name.eq_ignore_ascii_case(folder)) {
+        Some(project) => PathBuf::from(&project.path),
+        None => {
+            let path = PathBuf::from(folder);
+            let path = match (path.is_relative(), host.db.thread(asking)) {
+                (true, Some(thread)) => PathBuf::from(&thread.cwd).join(path),
+                _ => path,
+            };
+            dunce::canonicalize(&path).unwrap_or(path)
+        }
+    };
+    if !path.is_dir() {
+        return Err(format!("No project or folder “{folder}”. Projects: {names}."));
+    }
+    if !host.allowed_path(&path) {
+        return Err("That folder is outside the folders m4code may use.".into());
+    }
+    let chosen = match args["model"].as_str().map(str::trim).filter(|model| !model.is_empty()) {
+        Some(wanted) => Some(find_model(&settings.aggregated_models(), wanted)?),
+        None => None,
+    };
+    let harness = chosen.as_ref().map_or_else(|| settings.default_model().harness, |model| model.harness);
+    if let Some(from) = host.db.thread(asking).map(|thread| thread.harness)
+        && let Some(refusal) = crate::harness::capabilities::crossing(&settings, from, harness).refusal()
+    {
+        return Err(refusal.into());
+    }
+    let prompt = args["prompt"].as_str().map(str::trim).filter(|prompt| !prompt.is_empty()).map(String::from);
+    if let Some(prompt) = &prompt
+        && prompt.chars().count() > MAX_PROMPT
+    {
+        return Err(format!("The first message is too long ({MAX_PROMPT} characters at most). Shorten it, or write the details to a file and point to it."));
+    }
+    let effort = args["effort"].as_str().map(str::trim).filter(|effort| !effort.is_empty());
+    if let Some(effort) = effort {
+        check_effort(effort)?;
+    }
+    let thread = super::rpc::create_thread(host, CreateThread {
+        cwd: path.to_string_lossy().into_owned(),
+        harness: Some(harness),
+        model: chosen.map(|model| model.id),
+        effort: effort.map(str::to_string),
+        prompt,
+        ..Default::default()
+    }).await.map_err(|e| e.message)?;
+    Ok(format!("Started “{}” (id {}) in {}.", thread.title, thread.id, path.display()))
+}
+
+/// A question has to wait for the user, and waiting questions belong to the session actor (`session.rs`), which starts
+/// one only for a request its own agent made over ACP. Until it takes one from here, the tool says so rather than
+/// leaving the model waiting for an answer that will never come.
+fn ask_user(_args: &Value) -> Result<String, String> {
+    Err("m4code can't put a question to the user from a tool call here. Ask it in one short message instead.".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn host() -> (tempfile::TempDir, Arc<Host>) {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::open(dir.path().join("data")).unwrap();
+        (dir, host)
+    }
+
+    fn thread(id: &str, title: &str, cwd: &str) -> crate::protocol::ThreadSummary {
+        crate::protocol::ThreadSummary { id: id.into(), title: title.into(), cwd: cwd.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn a_request_names_its_session() {
+        assert_eq!(requester("code:t1"), "t1");
+        assert_eq!(requester("t1"), "t1");
+    }
+
+    #[tokio::test]
+    async fn sessions_are_listed_and_searched() {
+        let (_dirs, host) = host();
+        let project = host.db.add_project("/work/alpha", "alpha", true).unwrap();
+        let mut listed = thread("t1", "Fix the build", "/work/alpha");
+        listed.project_id = Some(project.clone());
+        host.db.insert_thread(&listed).unwrap();
+        host.db.insert_thread(&thread("t2", "Write the readme", "/work/beta")).unwrap();
+
+        let all = list_sessions(&host, "t1");
+        assert!(all.contains("id t1 · Fix the build · alpha · closed"), "{all}");
+        assert!(all.contains("· this session"), "{all}");
+        assert!(all.contains("id t2 · Write the readme · /work/beta"), "{all}");
+
+        let found = search_sessions(&host, "t2", &json!({"query": "readme"}));
+        assert!(found.contains("id t2") && found.contains("this session"), "{found}");
+        assert!(!found.contains("id t1"), "{found}");
+        assert!(search_sessions(&host, "t2", &json!({"query": "nothing matches this"})).starts_with("Nothing matches."));
+
+        let alpha = search_projects(&host, &json!({"query": "alph"}));
+        assert!(alpha.contains("- alpha · /work/alpha"), "{alpha}");
+        assert!(search_projects(&host, &json!({"query": "beta"})).starts_with("No project matches."));
+    }
+
+    #[tokio::test]
+    async fn reading_a_session_shows_the_end_of_its_conversation() {
+        let (_dirs, host) = host();
+        host.db.insert_thread(&thread("t1", "Fix the build", "/work")).unwrap();
+        let entries = [Entry::User("one".into()), Entry::Agent("two".into()), Entry::Agent("three".into())];
+        host.db.save_entries("t1", &entries.iter().enumerate().collect::<Vec<_>>(), entries.len());
+        let text = read_session(&host, &json!({"id": "t1", "lines": 2})).unwrap();
+        assert!(text.contains("agent: three"), "{text}");
+        assert!(text.contains("agent: two"), "{text}");
+        assert!(!text.contains("user: one"), "the tail is two lines: {text}");
+        assert!(read_session(&host, &json!({"id": "nope"})).unwrap_err().contains("No session has that id"));
+        assert!(read_session(&host, &json!({})).unwrap_err().contains("Give the id"));
+    }
+
+    #[test]
+    fn the_models_a_session_can_switch_to_come_as_printable_lines() {
+        let (_dirs, host) = host();
+        let lines = model_lines(&host, "t1");
+        assert!(lines == "No models are listed yet." || lines.starts_with("- "), "{lines}");
+        let models = vec![
+            crate::harness::CatalogModel { harness: Harness::Claude, id: "opus".into(), name: "Opus".into() },
+            crate::harness::CatalogModel { harness: Harness::Codex, id: "opus".into(), name: "Codex Opus".into() },
+        ];
+        assert_eq!(find_model(&models, "claude:opus").unwrap().harness, Harness::Claude);
+        assert!(find_model(&models, "opus").unwrap_err().contains("More than one harness"));
+        assert!(find_model(&models, "gpt").unwrap_err().contains("No model"));
+    }
+
+    #[tokio::test]
+    async fn a_title_renames_the_session_and_a_question_explains_itself() {
+        let (_dirs, host) = host();
+        host.db.insert_thread(&thread("t1", "New session", "/work")).unwrap();
+        set_title(&host, "t1", &json!({"title": "Fix the build"})).unwrap();
+        assert_eq!(host.db.thread("t1").unwrap().title, "Fix the build");
+        assert!(set_title(&host, "t1", &json!({"title": " "})).unwrap_err().contains("non-empty"));
+        assert!(ask_user(&json!({})).unwrap_err().contains("can't put a question"));
+    }
+
+    #[tokio::test]
+    async fn a_model_of_the_same_harness_is_switched_on_the_row() {
+        let (_dirs, host) = host();
+        host.db.insert_thread(&thread("t1", "t", "/work")).unwrap();
+        let reply = set_model(&host, "t1", &json!({"harness": "claude", "model": "claude:opus"})).await.unwrap();
+        assert!(reply.contains("Switched to"), "{reply}");
+        assert_eq!(host.db.thread("t1").unwrap().model.as_deref(), Some("opus"));
+        assert!(set_model(&host, "t1", &json!({})).await.unwrap_err().contains("Give a model"));
+        assert!(set_model(&host, "t1", &json!({"effort": "enormous"})).await.unwrap_err().contains("low, medium"));
+    }
+
+    #[tokio::test]
+    async fn starting_a_session_needs_a_folder_m4code_may_use() {
+        let (dirs, host) = host();
+        let error = start_session(&host, "t1", &json!({})).await.unwrap_err();
+        assert!(error.contains("Say which project or folder"), "{error}");
+        let error = start_session(&host, "t1", &json!({"folder": "/nowhere/at/all"})).await.unwrap_err();
+        assert!(error.contains("No project or folder"), "{error}");
+        // A folder of the test's own is outside the user's home and the projects: refused before any agent starts.
+        let outside = dirs.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let error = start_session(&host, "t1", &json!({"folder": outside.to_string_lossy()})).await.unwrap_err();
+        assert!(error.contains("outside the folders"), "{error}");
+    }
+
+    #[test]
+    fn an_old_session_says_how_long_ago_it_moved() {
+        let now = 1_700_000_000_000;
+        assert_eq!(ago(now - 1_000, now), "just now");
+        assert_eq!(ago(now - 90_000, now), "1m ago");
+        assert_eq!(ago(now - 7_200_000, now), "2h ago");
+        assert_eq!(ago(now - 172_800_000, now), "2d ago");
+    }
+}
