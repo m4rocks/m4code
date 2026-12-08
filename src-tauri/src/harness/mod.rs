@@ -27,7 +27,6 @@ use self::permission::Permission;
 use crate::mcp::session::SessionTools;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
-#[ts(export)]
 #[serde(rename_all = "lowercase")]
 pub enum Harness {
     #[default]

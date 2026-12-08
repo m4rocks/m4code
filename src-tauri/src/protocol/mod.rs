@@ -26,7 +26,6 @@ pub const CAPABILITIES: &[&str] = &[
 
 /// `GET /.well-known/m4code/host`, unauthenticated.
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
-#[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub struct HostDescriptor {
     pub environment_id: String,
@@ -38,7 +37,6 @@ pub struct HostDescriptor {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub enum ClientKind {
     Desktop,
@@ -48,7 +46,6 @@ pub enum ClientKind {
 
 /// The reply to `host.hello`: everything a client needs to draw the first frame.
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
-#[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub struct Welcome {
     pub host: HostDescriptor,
@@ -63,7 +60,6 @@ pub struct Welcome {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
-#[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub struct Project {
     pub id: String,
@@ -77,7 +73,6 @@ pub struct Project {
 
 /// The attention state the session list shows as an icon. Never a sort key or a group (D42).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub enum ThreadStatus {
     /// No agent process; opening the thread or sending starts one.
@@ -94,7 +89,6 @@ pub enum ThreadStatus {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
-#[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadSummary {
     pub id: String,
@@ -127,7 +121,6 @@ pub struct ThreadSummary {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub struct ContextUse {
     pub used: u64,
@@ -136,7 +129,6 @@ pub struct ContextUse {
 
 /// What happens when a usage window runs out mid-turn (D48).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "kind")]
 pub enum LimitPolicy {
     /// Stop and tell the user.
@@ -150,7 +142,6 @@ pub enum LimitPolicy {
 
 /// Everything about one thread beyond its row: the conversation and the session's live state.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
-#[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadDetail {
     pub summary: ThreadSummary,
@@ -160,7 +151,6 @@ pub struct ThreadDetail {
 
 /// The parts of a live session that change as a whole and are cheap to resend.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadState {
     pub plan: Vec<PlanItem>,
@@ -179,7 +169,6 @@ pub struct ThreadState {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "kind")]
 pub enum PendingRequest {
     Permission {
@@ -204,7 +193,6 @@ impl PendingRequest {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub struct PermissionOption {
     pub id: String,
@@ -214,7 +202,6 @@ pub struct PermissionOption {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub struct QueuedMessage {
     pub id: String,
@@ -224,7 +211,6 @@ pub struct QueuedMessage {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub struct Checkpoint {
     pub ordinal: u32,
@@ -237,7 +223,6 @@ pub struct Checkpoint {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
-#[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub struct HarnessInfo {
     pub harness: Harness,
@@ -252,7 +237,6 @@ pub struct HarnessInfo {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
-#[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelInfo {
     pub id: String,
@@ -261,7 +245,6 @@ pub struct ModelInfo {
 
 /// One usage window of one harness, such as Claude's five-hour or weekly limit.
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
-#[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageWindow {
     pub harness: Harness,
@@ -276,7 +259,6 @@ pub struct UsageWindow {
 
 /// How spending compares with the share of the window that has passed, with a five-point deadband.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "kind")]
 pub enum Pace {
     #[default]
@@ -288,7 +270,6 @@ pub enum Pace {
 
 /// A host-to-client notification: `{"jsonrpc":"2.0","method":"event","params":Event}`.
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
-#[ts(export)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "type")]
 pub enum Event {
     Thread { seq: u64, thread: ThreadSummary },
@@ -309,7 +290,6 @@ pub enum Event {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub enum NotifyKind {
     NeedsYou,
@@ -321,7 +301,6 @@ pub enum NotifyKind {
 
 /// Stable failure codes; the message is shown verbatim.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
     BadRequest,
@@ -350,7 +329,6 @@ impl ErrorCode {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
-#[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub struct RpcError {
     pub code: ErrorCode,
@@ -371,7 +349,6 @@ impl<E: std::fmt::Display> From<E> for RpcError {
 
 /// `threads.create`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
-#[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateThread {
     pub cwd: String,
@@ -388,7 +365,6 @@ pub struct CreateThread {
 
 /// `message.send`. `steer` delivers it into the running turn where the harness can take that; otherwise it queues.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
-#[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub struct SendMessage {
     pub thread_id: String,
@@ -398,7 +374,6 @@ pub struct SendMessage {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
-#[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub struct Attachment {
     pub id: String,
@@ -408,7 +383,6 @@ pub struct Attachment {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
-#[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub struct DirEntry {
     pub name: String,
@@ -417,7 +391,6 @@ pub struct DirEntry {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
-#[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub struct GitStatus {
     pub branch: Option<String>,
@@ -428,7 +401,6 @@ pub struct GitStatus {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
-#[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub struct GitFile {
     pub path: String,
@@ -439,7 +411,6 @@ pub struct GitFile {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
-#[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub struct FileDiff {
     pub path: String,
@@ -450,7 +421,6 @@ pub struct FileDiff {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
-#[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub struct Device {
     pub id: String,
@@ -462,7 +432,6 @@ pub struct Device {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
-#[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub struct Pairing {
     pub code: String,
@@ -471,7 +440,6 @@ pub struct Pairing {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
-#[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub struct Scheduled {
     pub id: String,
@@ -486,7 +454,6 @@ pub struct Scheduled {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
-#[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub struct SkillInfo {
     pub name: String,
@@ -496,7 +463,6 @@ pub struct SkillInfo {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
-#[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub struct SpendDay {
     pub day: String,

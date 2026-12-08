@@ -18,3 +18,6 @@ pub mod store;
 pub mod terminal;
 #[cfg(feature = "gui")]
 pub mod shell;
+
+#[cfg(test)]
+mod ts_export;

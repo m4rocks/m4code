@@ -14,7 +14,6 @@ pub fn prepend_quote(context: &str, text: &str) -> String {
 
 /// One block of the conversation, in the order it arrived.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ts_rs::TS)]
-#[ts(export)]
 pub enum Entry {
     User(String),
     Agent(String),
@@ -33,14 +32,12 @@ pub enum Entry {
 
 /// An operation owns one notice row from start to completion, even across session replacement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
-#[ts(export)]
 pub enum NoticeKind {
     Compaction,
     Handoff,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
-#[ts(export)]
 pub struct NoticeEvent {
     pub kind: NoticeKind,
     pub active: bool,
@@ -76,7 +73,6 @@ impl Entry {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
-#[ts(export)]
 pub enum ToolStatus {
     #[default]
     Pending,
@@ -99,7 +95,6 @@ impl ToolStatus {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ts_rs::TS)]
-#[ts(export)]
 pub enum ToolContent {
     Text(String),
     Image { mime: String, data: String },
@@ -108,7 +103,6 @@ pub enum ToolContent {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ts_rs::TS)]
-#[ts(export)]
 pub struct ToolCall {
     pub id: String,
     pub title: String,
@@ -133,7 +127,6 @@ impl ToolCall {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ts_rs::TS)]
-#[ts(export)]
 #[serde(default)]
 pub struct ToolDetails {
     pub command: Option<String>,
@@ -223,7 +216,6 @@ impl ToolDetails {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
-#[ts(export)]
 pub struct PlanItem {
     pub text: String,
     /// pending, in_progress or completed.
@@ -232,7 +224,6 @@ pub struct PlanItem {
 
 /// A slash command the agent offers.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
-#[ts(export)]
 pub struct Command {
     pub name: String,
     pub description: String,
@@ -240,7 +231,6 @@ pub struct Command {
 
 /// A setting the agent lets the client change (`session/set_config_option`), such as the model or the effort.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
-#[ts(export)]
 pub struct ConfigOption {
     pub id: String,
     pub name: String,
@@ -253,7 +243,6 @@ pub struct ConfigOption {
 
 /// Token and prompt-cache counts reported for one completed turn.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
-#[ts(export)]
 pub struct TurnUsage {
     /// Total prompt input tokens (including cached reads and writes).
     pub input_tokens: u64,
@@ -287,7 +276,6 @@ impl TurnUsage {
 
 /// Cumulative and last-turn prompt-cache measurements for a session.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
-#[ts(export)]
 #[serde(default)]
 pub struct CacheUsage {
     pub turns: u64,

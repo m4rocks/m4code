@@ -32,8 +32,7 @@ release:
 
 # Regenerate the TypeScript protocol types from the Rust ones.
 protocol:
-    cd src-tauri && cargo test --locked --no-default-features --lib export_bindings -q
-    bun -e 'for (const f of new Bun.Glob("src/protocol/**/*.ts").scanSync()) { const t = await Bun.file(f).text(); await Bun.write(f, t.replaceAll(/\bbigint\b/g, "number")); }'
+    cd src-tauri && cargo test --locked --no-default-features --lib ts_export -- --ignored -q
 
 # Fail when the committed protocol types differ from what the Rust types generate.
 protocol-drift: protocol

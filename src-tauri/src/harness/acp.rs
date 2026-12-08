@@ -307,7 +307,6 @@ pub fn elicitation_decline() -> Value {
 
 /// How an elicitation field's selected option value is serialized into `content`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
-#[ts(export)]
 pub enum ElicitationKind {
     Text,
     Choice,
@@ -327,7 +326,6 @@ impl ElicitationKind {
 
 /// One parsed option from an ACP form elicitation request.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
-#[ts(export)]
 pub struct ElicitationOption {
     pub value: String,
     pub label: String,
@@ -336,7 +334,6 @@ pub struct ElicitationOption {
 
 /// One parsed question field from an ACP form elicitation request.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
-#[ts(export)]
 pub struct ElicitationField {
     pub title: String,
     pub field: String,

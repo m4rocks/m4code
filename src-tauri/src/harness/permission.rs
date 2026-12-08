@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 use super::Harness;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
-#[ts(export)]
 pub enum Permission {
     #[serde(rename = "read-only", alias = "plan", alias = "ask", alias = "manual", alias = "dontAsk")]
     ReadOnly,

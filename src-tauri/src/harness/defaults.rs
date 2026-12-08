@@ -8,7 +8,6 @@ use crate::harness::Harness;
 use crate::harness::permission::Permission;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
-#[ts(export)]
 #[serde(rename_all = "lowercase")]
 pub enum Effort {
     Low,
