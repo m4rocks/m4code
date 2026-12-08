@@ -1,4 +1,4 @@
-import { Bell, Bot, Download, Info, Settings2, Smartphone, type LucideIcon } from "lucide-react";
+import { Bell, Bot, CalendarClock, Download, Info, Puzzle, Settings2, Smartphone, type LucideIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { GithubDialog } from "@/github/GithubDialog";
@@ -14,9 +14,11 @@ import { GeneralSection } from "./GeneralSection";
 import { HarnessSection } from "./HarnessSection";
 import { ImportSection } from "./ImportSection";
 import { NotificationsSection } from "./NotificationsSection";
+import { SchedulesSection } from "./SchedulesSection";
+import { SkillsSection } from "./SkillsSection";
 import { applyTheme, themeSetting } from "./settings.logic";
 
-type PageId = "general" | "harnesses" | "notifications" | "devices" | "import" | "about";
+type PageId = "general" | "harnesses" | "skills" | "schedules" | "notifications" | "devices" | "import" | "about";
 
 interface Page {
   id: PageId;
@@ -37,6 +39,18 @@ const PAGES: Page[] = [
     label: "Harnesses",
     blurb: "Which coding agents this host runs, and what a new session starts with.",
     icon: Bot,
+  },
+  {
+    id: "skills",
+    label: "Skills",
+    blurb: "The skill packages installed for your agents, and which are on.",
+    icon: Puzzle,
+  },
+  {
+    id: "schedules",
+    label: "Schedules",
+    blurb: "Prompts that start a session at a set time, once or on a repeat.",
+    icon: CalendarClock,
   },
   {
     id: "notifications",
@@ -70,6 +84,10 @@ function PageContent({ page }: { page: PageId }) {
       return <GeneralSection />;
     case "harnesses":
       return <HarnessSection />;
+    case "skills":
+      return <SkillsSection />;
+    case "schedules":
+      return <SchedulesSection />;
     case "notifications":
       return <NotificationsSection />;
     case "devices":
