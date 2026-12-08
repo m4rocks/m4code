@@ -5,11 +5,11 @@
 <h1 align="center">m4code</h1>
 
 <p align="center">
-  A native desktop workspace for running Claude Code, Codex, OpenCode, and Google Antigravity in one window.
+  A desktop workspace for running Claude Code, Codex, OpenCode, and Google Antigravity side by side.
 </p>
 
 <p align="center">
-  <a href="https://github.com/m4rocks/m4code/releases/latest">Download latest release</a> ·
+  <a href="https://github.com/m4rocks/m4code/releases">Releases</a> ·
   <a href="#supported-agents">Supported agents</a> ·
   <a href="#features">Features</a> ·
   <a href="#development">Development</a>
@@ -17,90 +17,88 @@
 
 ---
 
-m4code is a native desktop app written in Rust with [GPUI](https://gpui.rs) for Windows, macOS, and Linux. It runs coding agent sessions over the [Agent Client Protocol](https://agentclientprotocol.com) (ACP) alongside a built-in code editor, Git worktree tools, change review, a GitHub pane, and a real shell.
+m4code runs coding-agent sessions around the CLIs you already use, over the [Agent Client Protocol](https://agentclientprotocol.com) (ACP). A Rust host owns the sessions; the window is a [Tauri](https://tauri.app) app with a React interface that talks to the host over one WebSocket. Because the host owns the sessions, closing the window does not stop them, and a browser on another device you pair can watch and drive the same sessions.
 
-This is a personal project with rough edges. macOS and Linux are lightly tested, and the macOS build is not notarized. Issues and pull requests are welcome.
+Version 1.0 is a rewrite of the earlier GPUI app and is in alpha. It installs next to the old app under a new identity, and it can import the old app's projects and sessions. The old app stays on the [`legacy-gpui`](https://github.com/m4rocks/m4code/tree/legacy-gpui) branch.
 
 > **m4code is an independent project. It is not affiliated with, endorsed by, or sponsored by Anthropic.** Claude and Claude Code are trademarks of Anthropic.
 
 ## Install
 
-Download a prebuilt binary from [Releases](https://github.com/m4rocks/m4code/releases/latest):
+Installers for Windows, macOS, and Linux are attached to each release. They are not signed, so your system warns on first launch.
 
-- **Windows**: Installer with automatic updates.
-- **macOS**: Universal app (Apple Silicon and Intel). Ad-hoc signed and not notarized.
-- **Linux**: AppImage built on Ubuntu 24.04 with in-place updates.
-
-Sign in through the CLI of whichever agents you plan to use. m4code uses your existing local credentials and never asks for API keys or account logins of its own.
+Sign in through the CLI of each agent you plan to use. m4code uses your existing local credentials and never asks for API keys or account logins of its own.
 
 ## Supported agents
 
-Every session runs in m4code's native chat view over ACP. Open **Settings** and select **Harnesses** to enable or disable agents, pick which models appear in the model selector, and configure subagent and edit permissions.
-
 | Agent | Requirements | Notes |
 | --- | --- | --- |
-| **Claude Code** | `claude` CLI 2.1.328+, plus `claude-agent-acp` or Node 22+ and npm | Runs through [claude-agent-acp](https://github.com/agentclientprotocol/claude-agent-acp). Uses an installed adapter or downloads pinned version 0.114.0 through `npx`. Keeps your `claude` sign-in (subscription, API key, Bedrock, or Vertex), plugins, and Claude in Chrome toggle. |
+| **Claude Code** | `claude` CLI, plus `claude-agent-acp` or Node 22+ and npm | Runs through [claude-agent-acp](https://github.com/agentclientprotocol/claude-agent-acp). Keeps your `claude` sign-in, plugins, and settings. |
 | **Codex** | Node, `codex login` | Runs through its ACP adapter from npm, downloaded on first run. |
 | **OpenCode** | `opencode` on `PATH` | Uses the providers configured in OpenCode. |
-| **Google Antigravity** | `agy` CLI, signed in | Runs the unmodified CLI through ACP and supports cross-agent subagents. |
+| **Google Antigravity** | `agy` CLI, signed in | Runs the unmodified CLI through ACP. |
 
-> **Antigravity terms note.** Google's [Antigravity terms (§6)](https://antigravity.google/terms) and [FAQ](https://antigravity.google/docs/faq) permit third-party ACP interfaces, headless CLI tasks, cross-agent subagents, and supported extensions around the unmodified runtime. m4code uses these interfaces for sessions, handoffs, rewind, fork, compaction, text generation, and usage refresh. Antigravity credentials stay with its runtime. Using it as a raw model proxy or sharing individual entitlements remains prohibited.
+Turn agents on or off, and pick defaults for model, effort, and permission mode, in **Settings** under **Harnesses**.
+
+> **Antigravity terms note.** Google's [Antigravity terms (§6)](https://antigravity.google/terms) and [FAQ](https://antigravity.google/docs/faq) permit third-party ACP interfaces and headless CLI tasks around the unmodified runtime. Antigravity credentials stay with its runtime. Using it as a raw model proxy or sharing individual entitlements remains prohibited.
 
 ## Features
 
-### Multi-agent chat and handoff
+### Sessions
 
-- **Unified composer**: Pick any enabled model across agents, set effort and permission mode (`Read-only`, `Auto`, or `Full Access`), choose a project and branch or worktree, and drag, pick, or paste files and images. Press `Alt+P` (`Option+P` on macOS) in a chat to search models or change effort.
-- **In-place handoff**: Pick a model on another agent to hand off the conversation on your next message, or ask the active agent to switch through `set_model`. Returning to a previous agent resumes its saved session and sends only the intervening messages.
-- **Queue or steer mid-turn**: Choose in **Settings** under **General** whether messages sent while an agent is working wait in a queue or steer the current turn on agents that support live steering. Press `Cmd/Ctrl+Enter` to swap Queue and Steer for a single message.
-- **Context compaction**: Set the global default and context threshold in **Settings** under **General**, then choose On, Off, or Use global setting per session in the right sidebar. When reported context reaches the threshold, m4code runs the agent's native compact command at the next idle boundary while keeping the session.
-- **Plans, questions, and background tasks**: Answer agent questions inline with the keyboard or mouse, inspect or stop background shells and tasks from chips above the composer, open the plan with `Ctrl+T`, and search chat history and tool output with `Cmd/Ctrl+F`.
-- **Formatted thinking steps**: Expand thinking steps to read Markdown, including bold, italics, inline code, links, and lists. Collapsed previews show readable text without the formatting markers.
-- **Keyboard shortcuts**: `Esc` stops a turn, double `Esc` edits the last message, `Shift+Tab` cycles permission modes when idle, `Up` recalls message history, and `Shift+Enter` inserts a newline. **Settings** under **Keyboard** lists every binding.
+- **One list, grouped by project.** Working, waiting, idle, and failed sessions all stay in view. Only snoozed and archived sessions fold away at the bottom. Right-click a session to rename, pin, snooze, archive, fork, or delete it.
+- **Sessions outlive the window.** Closing the window keeps m4code in the tray and the agents running. Quitting asks first and names the sessions it would stop. Where the desktop shows no tray, closing asks whether to keep running.
+- **Usage limits.** When an agent hits its limit, the session can pause, resume by itself when the window resets, or hand the conversation to another agent. Choose per session in the right sidebar.
+- **Scheduled prompts** start a session, or continue one, at a set time or on a repeat.
 
-### Cross-agent subagents
+### Chat
 
-- **Shared MCP subagent tools**: Any session can delegate work to another enabled agent using `spawn_subagent`, `list_subagents`, `send_subagent_message`, `wait_subagent`, and `stop_subagent`. Subagents run in the parent's working folder without stealing focus, appear in the right sidebar, and return their report to the parent chat.
-- **Permission boundaries**: Stopping a parent stops its children, and a read-only parent cannot grant edit access. **Allow cross-harness subagents** and **Allow edits** in **Settings** under **Harnesses** control which agents can delegate to each other and whether subagents can modify files. Read-only Antigravity subagents run in an isolated folder with a hook that permits only reading and searching.
-- **Claude Code native subagents**: Claude Code can also launch Codex, OpenCode, and Antigravity subagents directly through the m4code plugin, each with its own streaming task view, configurable effort, and follow-ups.
+- **Composer.** Enter sends. While the agent works, Enter queues the message and `Ctrl+Enter` (`Cmd+Enter` on macOS) steers the current turn. Type `/` for the agent's commands and `@` to mention a file. Paste, drop, or pick images and files.
+- **Controls** for agent and model, thinking level, the agent's own modes, and permission mode, with a meter for how much of the context window is used.
+- **Timeline.** Tool calls fold into compact work groups with their diffs and output. Approvals and questions are answered inline.
+- **Message actions.** Copy, quote into the composer, retry, retry with more thinking, fork from here, and edit and rewind a message.
+- **Checkpoints.** Each turn snapshots the working tree first. View what a turn changed, or rewind the conversation to before it, optionally restoring the files.
+- **Review.** Start a reviewer agent on the session's changes.
 
-### Workspace, Git, and editor
+### Workspace
 
-- **Branches and worktrees**: Create branches or spin up worktrees from `main` or the current checkout in one click from the branch chip, inspect or remove external worktrees, and move active sessions between worktrees. The editor and shell follow the session after a worktree switch.
-- **Change review and inline comments**: Click **Review changes** to compare the working tree against the latest session snapshot, act on hunks, and comment on lines. You can also select text in chat or lines in the editor to attach quoted comments to your next message.
-- **Built-in editor (`Ctrl+Shift+E`)**: File tree, tabs, path breadcrumbs, syntax highlighting, Git gutter marks, and LSP diagnostics, hover, completions, and go-to-definition using language servers already on your `PATH`.
-- **Shell panel (`Ctrl+J` or `Ctrl+\``)**: A real PTY shell in the session's folder. Agents never run in the PTY and m4code never types into it.
-- **Sidebars and GitHub pane**: The left sidebar tracks running and recent sessions (`Cmd/Ctrl+Z` reopens the last closed session, and you can pick up terminal-started sessions in a folder) alongside usage meters for Claude Code, Codex, and Antigravity. The right sidebar shows session status, turn outline, subagents, linked sessions, and GitHub issues and pull requests with **Ask Agent**. Claude usage readings refresh from session plugin reports while Claude is running. Background command output streams through ACP; ask Claude to stop a detached command.
-- **Configurable title and commit generation**: Pick any enabled model in **Settings** under **General** for automatic session titles and **Commit & Push** messages, or keep local summaries.
+- **Right sidebar**: the agent's plan, changed files with commit, push, and pull request, the session's turns, usage windows and spend, and session settings.
+- **Editor**: Monaco tabs for files and diffs, `Ctrl+P` to open a file, `Ctrl+S` to save.
+- **Terminal**: shells on the host in the session's folder, in tabs.
+- **GitHub**: issues and pull requests for the session's repository (`Ctrl+Shift+G`).
+- **Command palette** (`Ctrl+K`) lists every command and its shortcut.
 
-### Skills
+### Other devices
 
-In **Settings** under **Skills**, you can filter installed skills, browse or search `skills.sh`, install single `SKILL.md` packages or full GitHub repositories, update them individually or all at once, and symlink enabled skills globally or per project into each active agent. Repository-local skills (such as `.claude/skills`) appear read-only when scoped to a project.
+m4code can serve its interface to a browser on your tailnet or local machine. Run `m4code --host`, or pair from **Settings** under **Devices**: the host shows a six-digit code, and the browser asks for it once.
+
+### Importing from the old app
+
+On first launch, Home offers to import the projects and sessions of the GPUI app. The import reads the old app's files and never changes them. Imported Claude Code sessions resume their original transcripts.
 
 ## What it touches
 
-- **Local files and settings**: m4code never calls the Anthropic API directly, never deletes a transcript, never logs terminal contents, and changes Claude Code's settings only when you flip a switch.
-- **Git refs**: In a Git repository, each session keeps its 20 newest working-tree snapshots as commits under `refs/m4code/`. They never touch your index, branches, or stash, though `git log --all` shows them.
-- **Network**: GitHub (update checks, the GitHub pane, and installing skills), `skills.sh` (browsing and searching skills), npm (the Claude and Codex ACP adapters), OpenAI (Codex), your configured OpenCode providers, and Google (Antigravity).
+- **Local files and settings**: m4code never calls a model provider's API directly and never deletes a transcript. Its data lives in a `v1` folder inside the old app's data folder.
+- **Git refs**: in a Git repository, each turn's snapshot is a commit under `refs/m4code-checkpoints/`. Snapshots never touch your index, branches, or stash, though `git log --all` shows them.
+- **Network**: the host listens on loopback, or on a Tailscale address when you ask it to. Outbound: GitHub (the GitHub dialog and pull requests), npm (the Claude and Codex ACP adapters), and whatever each agent's CLI contacts. No telemetry.
 
 ## Development
 
-Prerequisites: stable Rust, Visual Studio Build Tools on Windows (or the system libraries GPUI builds against on Linux), and [just](https://just.systems).
+Prerequisites: stable Rust, [bun](https://bun.sh) (version in `.bun-version`), [just](https://just.systems), and on Linux the WebKitGTK development packages Tauri needs.
 
 ```sh
-just run               # run the app
-just test              # app and mod tests
-just lint              # clippy with warnings denied
-just ci                # build, app tests, and mod tests
-just screenshot home   # render the workspace to target/screenshots/home.png
+just setup    # install the web dependencies and the commit-msg hook
+just dev      # the desktop app with live reload
+just host     # the host alone; `just web` serves the interface against it
+just check    # everything CI checks
 ```
 
 | Path | Contents |
 | --- | --- |
-| `src/` | Rust and GPUI desktop app |
-| `vendor/gpui-base/` | Patched copy of the editor crate (`Cargo.toml` documents the patch) |
-| `mod/` | Claude Code plugin loaded by each session |
+| `src-tauri/` | The Rust host, the desktop shell, and the agent adapters |
+| `src/` | The React interface |
+| `mod/` | The Claude Code plugin loaded by each Claude session |
 
-See [AGENTS.md](AGENTS.md) for the code layout, commands, and visual testing fixtures. Debug builds store data in a separate folder so they can run alongside an installed release.
+See [AGENTS.md](AGENTS.md) for the code layout and conventions, and `src-tauri/src/host/CONTRACT.md` for the host's API. Debug builds keep their data in a separate folder, so they can run alongside an installed release.
 
-To release, bump `version` in `Cargo.toml` and push a `vX.Y.Z` tag.
+To release, bump `version` in `src-tauri/Cargo.toml` and push a `vX.Y.Z` tag. CI builds a draft release with installers for all three systems.
