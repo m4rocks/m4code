@@ -9,7 +9,7 @@ import { useShellLayout } from "@/shell/layout";
 import { Button } from "@/ui/button";
 
 import { interruptTurn, renameThread, reviewThread } from "./actions";
-import { contextPercent, contextTitle, formatElapsed, statusIsBusy, statusLabel } from "./format.logic";
+import { formatElapsed, statusIsBusy, statusLabel } from "./format.logic";
 import { useElapsed } from "./useElapsed";
 
 /**
@@ -81,30 +81,6 @@ function StatusPill({ status, reason }: { status: ThreadStatus; reason: string |
   );
 }
 
-function ContextUseBar({
-  used,
-  size,
-}: {
-  used: number;
-  size: number;
-}) {
-  const percent = contextPercent({ used, size });
-  return (
-    <span
-      title={contextTitle({ used, size })}
-      aria-label={contextTitle({ used, size })}
-      className="flex shrink-0 items-center gap-1.5"
-    >
-      <span className="h-1 w-12 overflow-hidden rounded-full bg-track" aria-hidden>
-        <span
-          className={cn("block h-full rounded-full", percent > 85 ? "bg-warning" : "bg-primary")}
-          style={{ width: `${percent}%` }}
-        />
-      </span>
-      <span className="font-mono text-xs text-subtle-foreground tabular-nums">{percent}%</span>
-    </span>
-  );
-}
 
 function TitleEditor({
   threadId,
@@ -200,9 +176,6 @@ export function ChatHeader({ threadId }: { threadId: string }) {
         <span className="shrink-0 font-mono text-xs text-subtle-foreground tabular-nums">
           {formatElapsed(elapsed)}
         </span>
-      ) : null}
-      {thread.context ? (
-        <ContextUseBar used={thread.context.used} size={thread.context.size} />
       ) : null}
 
       <div className="flex shrink-0 items-center gap-0.5">

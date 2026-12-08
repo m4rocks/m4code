@@ -3,7 +3,7 @@ import { create } from "zustand";
 
 /**
  * Where the panels sit, remembered per device. Sizes come from `react-resizable-panels` as a percentage map per
- * group; visibility and the open thread are plain flags. Every read and write of `localStorage` is guarded: a
+ * group; visibility is plain flags. Every read and write of `localStorage` is guarded: a
  * browser in private mode throws instead of returning null.
  */
 
@@ -12,7 +12,6 @@ export interface ShellLayoutState {
   rightOpen: boolean;
   editorOpen: boolean;
   terminalOpen: boolean;
-  activeThreadId: string | null;
 
   toggleLeft: () => void;
   toggleRight: () => void;
@@ -20,7 +19,6 @@ export interface ShellLayoutState {
   toggleTerminal: () => void;
   setLeftOpen: (open: boolean) => void;
   setRightOpen: (open: boolean) => void;
-  setActiveThread: (id: string | null) => void;
 }
 
 interface StoredLayout {
@@ -82,14 +80,12 @@ export const useShellLayout = create<ShellLayoutState>()((set, get) => {
   };
   return {
     ...initial,
-    activeThreadId: null,
     toggleLeft: () => patch({ leftOpen: !get().leftOpen }),
     toggleRight: () => patch({ rightOpen: !get().rightOpen }),
     toggleEditor: () => patch({ editorOpen: !get().editorOpen }),
     toggleTerminal: () => patch({ terminalOpen: !get().terminalOpen }),
     setLeftOpen: (open) => patch({ leftOpen: open }),
     setRightOpen: (open) => patch({ rightOpen: open }),
-    setActiveThread: (id) => set({ activeThreadId: id }),
   };
 });
 

@@ -1,4 +1,3 @@
-import type { ContextUse } from "@/protocol/ContextUse";
 import type { ThreadStatus } from "@/protocol/ThreadStatus";
 
 /** Small, dependency-free formatting used across the chat view. Pure so it stays testable. */
@@ -21,29 +20,6 @@ export function formatToolDuration(ms: number | null | undefined): string | null
   return formatElapsed(ms);
 }
 
-/** Token counts compact enough for a status line: `840`, `12.3k`, `1.4M`. */
-export function formatTokens(count: number): string {
-  if (!Number.isFinite(count) || count < 0) return "0";
-  if (count < 1000) return String(Math.round(count));
-  if (count < 1_000_000) {
-    const thousands = count / 1000;
-    return `${thousands < 100 ? thousands.toFixed(1) : Math.round(thousands)}k`;
-  }
-  const millions = count / 1_000_000;
-  return `${millions < 100 ? millions.toFixed(1) : Math.round(millions)}M`;
-}
-
-/** 0–100, rounded. An unknown window reads as 0 rather than as full. */
-export function contextPercent(use: ContextUse | null | undefined): number {
-  if (!use || use.size <= 0) return 0;
-  return Math.min(100, Math.max(0, Math.round((use.used / use.size) * 100)));
-}
-
-export function contextLabel(use: ContextUse | null | undefined): string | null {
-  if (!use || use.size <= 0) return null;
-  return `${formatTokens(use.used)} / ${formatTokens(use.size)}`;
-}
-
 const STATUS_LABELS: Record<ThreadStatus, string> = {
   closed: "Closed",
   starting: "Starting",
@@ -61,11 +37,4 @@ export function statusLabel(status: ThreadStatus): string {
 /** Whether a status means the agent is doing work right now. */
 export function statusIsBusy(status: ThreadStatus | undefined): boolean {
   return status === "working" || status === "starting";
-}
-
-/** One line describing a context window's pressure, for the header's tooltip. */
-export function contextTitle(use: ContextUse | null | undefined): string {
-  const label = contextLabel(use);
-  const percent = contextPercent(use);
-  return label ? `Context: ${label} tokens (${percent}% of the window)` : "Context use is unknown";
 }

@@ -132,12 +132,11 @@ function renderChat() {
 }
 
 describe("ChatView", () => {
-  it("names the session, its agent, its status and its context use", () => {
+  it("names the session, its agent and its status", () => {
     renderChat();
     expect(screen.getByLabelText("Fix the parser, double-click to rename")).toBeTruthy();
     expect(screen.getByText("claude-sonnet")).toBeTruthy();
     expect(screen.getByText("Working")).toBeTruthy();
-    expect(screen.getByTitle("Context: 12.3k / 200k tokens (6% of the window)")).toBeTruthy();
   });
 
   it("renders the conversation and the queued message", () => {

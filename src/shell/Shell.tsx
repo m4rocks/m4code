@@ -7,6 +7,7 @@ import { Home } from "@/home/Home";
 import { currentRuntime } from "@/runtime/boot";
 import { useSelection } from "@/runtime/selection";
 import { SettingsDialog } from "@/settings/SettingsDialog";
+import { chooseTheme } from "@/settings/writer";
 import { TerminalPane } from "@/terminal/TerminalPane";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/ui/sheet";
 
@@ -19,10 +20,6 @@ import { useShellLayout } from "./layout";
 import { PaneLayout } from "./PaneLayout";
 import { SessionsPanel } from "./SessionsPanel";
 import { TopBar } from "./TopBar";
-
-function setTheme(theme: "system" | "dark" | "light"): void {
-  document.documentElement.dataset.theme = theme;
-}
 
 /** The window: top bar, connection state, the panes, the palette, and the sheets a narrow window uses instead. */
 export function Shell() {
@@ -72,13 +69,13 @@ export function Shell() {
           shortcut: "mod+j",
           run: () => useShellLayout.getState().toggleTerminal(),
         },
-        { id: "theme.dark", title: "Use the dark theme", group: "Appearance", run: () => setTheme("dark") },
-        { id: "theme.light", title: "Use the light theme", group: "Appearance", run: () => setTheme("light") },
+        { id: "theme.dark", title: "Use the dark theme", group: "Appearance", run: () => chooseTheme("dark") },
+        { id: "theme.light", title: "Use the light theme", group: "Appearance", run: () => chooseTheme("light") },
         {
           id: "theme.system",
           title: "Follow the system theme",
           group: "Appearance",
-          run: () => setTheme("system"),
+          run: () => chooseTheme("system"),
         },
         {
           id: "connection.reconnect",

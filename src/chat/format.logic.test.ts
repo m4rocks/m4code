@@ -1,10 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  contextLabel,
-  contextPercent,
   formatElapsed,
-  formatTokens,
   formatToolDuration,
   statusIsBusy,
   statusLabel,
@@ -50,43 +47,6 @@ describe("formatToolDuration", () => {
   it("has nothing to show for an unknown duration", () => {
     expect(formatToolDuration(null)).toBeNull();
     expect(formatToolDuration(undefined)).toBeNull();
-  });
-});
-
-describe("formatTokens", () => {
-  it("keeps counts under a thousand whole", () => {
-    expect(formatTokens(0)).toBe("0");
-    expect(formatTokens(840)).toBe("840");
-  });
-
-  it("compacts thousands", () => {
-    expect(formatTokens(12_300)).toBe("12.3k");
-    expect(formatTokens(123_400)).toBe("123k");
-  });
-
-  it("compacts millions", () => {
-    expect(formatTokens(1_400_000)).toBe("1.4M");
-    expect(formatTokens(2_000_000)).toBe("2.0M");
-  });
-
-  it("treats nonsense as zero", () => {
-    expect(formatTokens(-4)).toBe("0");
-    expect(formatTokens(Number.NaN)).toBe("0");
-  });
-});
-
-describe("context use", () => {
-  it("measures the share of the window", () => {
-    expect(contextPercent({ used: 50, size: 200 })).toBe(25);
-    expect(contextPercent({ used: 400, size: 200 })).toBe(100);
-    expect(contextPercent({ used: 10, size: 0 })).toBe(0);
-    expect(contextPercent(null)).toBe(0);
-  });
-
-  it("labels used of size", () => {
-    expect(contextLabel({ used: 12_300, size: 200_000 })).toBe("12.3k / 200k");
-    expect(contextLabel({ used: 10, size: 0 })).toBeNull();
-    expect(contextLabel(undefined)).toBeNull();
   });
 });
 

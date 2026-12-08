@@ -38,17 +38,31 @@ export function matchesCombo(event: KeyboardEvent, combo: string): boolean {
   return !event.metaKey && !event.ctrlKey;
 }
 
+/** Keys whose names are words in a combo but are drawn as symbols. */
+const KEY_LABELS: Record<string, string> = {
+  arrowup: "↑",
+  arrowdown: "↓",
+  arrowleft: "←",
+  arrowright: "→",
+  escape: "Esc",
+  enter: "↩",
+};
+
+function keyLabel(key: string): string {
+  return KEY_LABELS[key] ?? key.toUpperCase();
+}
+
 /** `mod+shift+p` as it is drawn in the palette: `⌘⇧P` on macOS, `Ctrl+Shift+P` elsewhere. */
 export function formatShortcut(combo: string): string {
   const parsed = parseCombo(combo);
   if (isMac()) {
-    return `${parsed.mod ? "⌘" : ""}${parsed.shift ? "⇧" : ""}${parsed.alt ? "⌥" : ""}${parsed.key.toUpperCase()}`;
+    return `${parsed.mod ? "⌘" : ""}${parsed.shift ? "⇧" : ""}${parsed.alt ? "⌥" : ""}${keyLabel(parsed.key)}`;
   }
   const parts: string[] = [];
   if (parsed.mod) parts.push("Ctrl");
   if (parsed.shift) parts.push("Shift");
   if (parsed.alt) parts.push("Alt");
-  parts.push(parsed.key.toUpperCase());
+  parts.push(keyLabel(parsed.key));
   return parts.join("+");
 }
 

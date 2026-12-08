@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
 import { usePlatform } from "@/platform/usePlatform";
+import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
 import { Button } from "@/ui/button";
 
@@ -56,7 +57,7 @@ function shortPath(path: string, home: string | null): string {
 
 export function TopBar({ narrow, onOpenLeft, onOpenRight }: TopBarProps) {
   const platform = usePlatform();
-  const activeThreadId = useShellLayout((state) => state.activeThreadId);
+  const activeThreadId = useSelection((state) => state.threadId);
   const leftOpen = useShellLayout((state) => state.leftOpen);
   const rightOpen = useShellLayout((state) => state.rightOpen);
   const editorOpen = useShellLayout((state) => state.editorOpen);
