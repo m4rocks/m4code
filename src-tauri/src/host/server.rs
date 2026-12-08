@@ -66,6 +66,13 @@ pub fn router(host: Arc<Host>) -> Router {
         .route("/attachments/{id}", get(download))
         .route("/pair", post(pair))
         .fallback(get(asset))
+        // The window uploads and fetches attachments from its own origin, so those requests are cross-origin.
+        .layer(
+            tower_http::cors::CorsLayer::new()
+                .allow_origin(WINDOW_ORIGINS.map(HeaderValue::from_static))
+                .allow_methods([axum::http::Method::GET, axum::http::Method::POST])
+                .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE, axum::http::HeaderName::from_static("x-file-name")]),
+        )
         .with_state(host)
 }
 
@@ -78,14 +85,16 @@ struct TokenQuery {
     token: Option<String>,
 }
 
+/// The desktop window's origins (and the Vite dev server's), which reach the host cross-origin.
+const WINDOW_ORIGINS: [&str; 5] = ["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost", "http://localhost:1420", "http://127.0.0.1:1420"];
+
 /// The caller, from `?token=`, a bearer header or the cookie. The Origin must be absent (a native client), the host's
 /// own, or one of the window's.
 fn identify(host: &Host, headers: &HeaderMap, query: Option<&str>) -> Result<Identity, (StatusCode, &'static str)> {
     if let Some(origin) = headers.get(header::ORIGIN).and_then(|o| o.to_str().ok()) {
         let own = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
-        let allowed = ["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost", "http://localhost:1420", "http://127.0.0.1:1420"];
         let same = origin.split("://").nth(1) == Some(own);
-        if !same && !allowed.contains(&origin) {
+        if !same && !WINDOW_ORIGINS.contains(&origin) {
             return Err((StatusCode::FORBIDDEN, "That origin may not connect to this host."));
         }
     }

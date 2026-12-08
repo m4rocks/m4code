@@ -296,6 +296,15 @@ impl Actor {
                     self.config_errors.push(format!("{} kept its own model instead of {value}.", self.harness.name()));
                 }
             }
+            if category == "mode" && !value.is_empty() {
+                // Agents that report only ACP modes switch through `session/set_mode`.
+                if let (Some(c), Some(sid)) = (&self.connection, &self.session_id)
+                    && c.request("session/set_mode", json!({"sessionId": sid, "modeId": value})).await.is_ok()
+                {
+                    self.thread.mode = Some(value.to_string());
+                    self.publish_state();
+                }
+            }
             return;
         };
         if option.current == value {
