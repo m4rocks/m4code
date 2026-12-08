@@ -7,11 +7,44 @@ on:
   workflow_dispatch:
 
 jobs:
-  test:
+  # The host, protocol and web client: everything that does not need a window.
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - uses: taiki-e/install-action@just
+      - run: bun install --frozen-lockfile
+      - name: Rust lints and tests (no window)
+        run: just rust
+      - name: Web client
+        run: just web-check
+      - name: Protocol types match the Rust ones
+        run: just protocol-drift
+      - name: Host demo
+        run: just demo
+      - name: Module edges
+        run: bun scripts/module-edges.ts
+      - name: No AI attribution in new commits
+        if: github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000'
+        run: bun scripts/commit-msg.ts --range ${{ github.event.before }}..${{ github.sha }}
+
+  # The host builds and passes its tests on every OS it ships to.
+  rust:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
+        os: [windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -19,22 +52,44 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - name: Metal toolchain (macOS; GPUI compiles shaders)
-        if: runner.os == 'macOS'
-        run: xcrun -f metal >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
-      - name: System libraries (Linux; GPUI's X11, Wayland and font backends)
+        with:
+          workspaces: src-tauri
+      - uses: taiki-e/install-action@just
+      - run: just rust
+
+  # The desktop shell compiles and bundles on all three OSes.
+  bundle:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - uses: taiki-e/install-action@just
+      - name: WebKitGTK and friends (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1 zlib1g-dev
-      - name: Build debug executable
-        if: github.event_name == 'workflow_dispatch'
-        run: cargo build --locked
-      - name: Install just
-        uses: taiki-e/install-action@just
-      - name: Lint
-        run: just lint
-      - name: Rust tests
-        run: just test-app
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev
+      - run: bun install --frozen-lockfile
+      - name: Clippy with the window
+        run: just rust-gui
+      - name: Debug bundle
+        run: bun tauri build --debug --no-bundle
+
+  mod:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@just
       - name: Install Claude Code CLI (for the mod tests)
         run: npm install -g @anthropic-ai/claude-code@2.1.330
-      - name: Mod tests
-        run: just test-mod
+      - run: just test-mod

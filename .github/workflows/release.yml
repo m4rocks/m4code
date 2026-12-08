@@ -1,7 +1,8 @@
 name: release
 
-# Push a tag like v0.2.0 to publish installers and the auto-update feed to GitHub Releases.
-# Installed copies of m4code check this repository's releases (Velopack GithubSource) and update themselves.
+# Push a tag like v1.0.0-alpha.1 to build installers for all three OSes into a draft GitHub release.
+# The draft is published by hand. The Tauri updater feed arrives with M9 (issue #170); until then
+# users download new versions from the release page.
 on:
   push:
     tags: ["v*"]
@@ -10,148 +11,39 @@ permissions:
   contents: write
 
 jobs:
-  windows:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 8.x
-      - name: Install Velopack CLI
-        run: dotnet tool install -g vpk
-      - name: Version from tag
-        id: ver
-        shell: bash
-        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-      - name: Build
-        run: cargo build --release --locked
-      - name: Fetch previous release (for delta updates)
-        continue-on-error: true # none exists for the first release
-        run: vpk download github --repoUrl "${{ github.server_url }}/${{ github.repository }}" --token "${{ secrets.GITHUB_TOKEN }}"
-      - name: Pack
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force dist/publish | Out-Null
-          Copy-Item target/release/m4code.exe dist/publish/
-          vpk pack --packId m4code --packVersion "${{ steps.ver.outputs.version }}" --packDir dist/publish --mainExe m4code.exe --packTitle m4code --icon assets/m4code.ico --outputDir dist/releases
-      - uses: actions/upload-artifact@v4
-        with:
-          name: releases-win
-          path: dist/releases
-
-  macos-build:
+  bundle:
     strategy:
+      fail-fast: false
       matrix:
-        target: [aarch64-apple-darwin, x86_64-apple-darwin]
-    runs-on: macos-latest
+        include:
+          - os: ubuntu-22.04
+            args: ""
+          - os: windows-latest
+            args: ""
+          - os: macos-latest
+            args: "--target universal-apple-darwin"
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.target }}
-      - name: Metal toolchain (GPUI compiles shaders; newer Xcodes ship it as a download)
-        run: xcrun -f metal >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
-      - name: Build
-        run: cargo build --release --locked --target ${{ matrix.target }}
-      - uses: actions/upload-artifact@v4
+          workspaces: src-tauri
+      - name: WebKitGTK and friends (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev
+      - run: bun install --frozen-lockfile
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          name: binary-${{ matrix.target }}
-          path: target/${{ matrix.target }}/release/m4code
-          if-no-files-found: error
-
-  macos:
-    # The universal binary is ad-hoc signed. Gatekeeper still warns until a Developer ID identity is added.
-    needs: macos-build
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: binary-*-apple-darwin
-          path: dist/binaries
-      - name: Assemble universal binary
-        run: |
-          mkdir -p dist/publish
-          lipo -create -output dist/publish/m4code \
-            dist/binaries/binary-aarch64-apple-darwin/m4code \
-            dist/binaries/binary-x86_64-apple-darwin/m4code
-          lipo dist/publish/m4code -verify_arch arm64 x86_64
-          chmod +x dist/publish/m4code
-          codesign --force --sign - dist/publish/m4code   # lipo invalidates the per-arch signatures
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 8.x
-      - name: Install Velopack CLI
-        run: dotnet tool install -g vpk
-      - name: Version from tag
-        id: ver
-        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-      - name: Icon
-        run: scripts/make-icns.sh dist/m4code.icns
-      - name: Fetch previous release (for delta updates)
-        continue-on-error: true
-        run: vpk download github --repoUrl "${{ github.server_url }}/${{ github.repository }}" --token "${{ secrets.GITHUB_TOKEN }}"
-      - name: Pack
-        run: vpk pack --packId m4code --packVersion "${{ steps.ver.outputs.version }}" --packDir dist/publish --mainExe m4code --packTitle m4code --icon dist/m4code.icns --bundleId com.m4rocks.m4code --signAppIdentity - --outputDir dist/releases
-      - uses: actions/upload-artifact@v4
-        with:
-          name: releases-osx
-          path: dist/releases
-
-  linux:
-    # An AppImage; Velopack updates it in place. Pinned because the binary needs the glibc of the machine that builds it:
-    # 0.8.4 was built on ubuntu-latest (glibc 2.43) and would not start on Ubuntu 24.04 (glibc 2.39).
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 8.x
-      - name: Install Velopack CLI
-        run: dotnet tool install -g vpk
-      - name: System libraries (GPUI's X11, Wayland and font backends)
-        run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1 zlib1g-dev
-      - name: Version from tag
-        id: ver
-        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-      - name: Build
-        run: |
-          cargo build --release --locked
-          mkdir -p dist/publish
-          cp target/release/m4code dist/publish/
-      - name: Fetch previous release (for delta updates)
-        continue-on-error: true
-        run: vpk download github --channel linux --repoUrl "${{ github.server_url }}/${{ github.repository }}" --token "${{ secrets.GITHUB_TOKEN }}"
-      - name: Pack
-        run: vpk pack --packId m4code --packVersion "${{ steps.ver.outputs.version }}" --packDir dist/publish --mainExe m4code --packTitle m4code --icon assets/m4code.png --channel linux --outputDir dist/releases
-      - uses: actions/upload-artifact@v4
-        with:
-          name: releases-linux
-          path: dist/releases
-
-  publish:
-    # The builds run in parallel; uploading from one job afterwards avoids both racing to create the release.
-    needs: [windows, macos, linux]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: releases-*
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 8.x
-      - name: Install Velopack CLI
-        run: dotnet tool install -g vpk
-      - name: Upload
-        run: |
-          version="${GITHUB_REF_NAME#v}"
-          for channel in win osx linux; do
-            vpk upload github --channel "$channel" --repoUrl "${{ github.server_url }}/${{ github.repository }}" --outputDir "releases-$channel" --merge --publish --releaseName "m4code $version" --tag "${{ github.ref_name }}" --token "${{ secrets.GITHUB_TOKEN }}"
-          done
+          tagName: ${{ github.ref_name }}
+          releaseName: m4code ${{ github.ref_name }}
+          releaseDraft: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          args: ${{ matrix.args }}
