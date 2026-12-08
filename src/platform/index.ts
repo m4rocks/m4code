@@ -1,0 +1,56 @@
+/**
+ * The only platform seam in the app. Everything that differs between the desktop window and a browser tab
+ * lives behind {@link Platform}; `getPlatform()` is the one place that decides which implementation to load,
+ * so `@tauri-apps/api` never reaches app code (ESLint enforces it).
+ */
+
+export interface ConnectionInfo {
+  /** The host's WebSocket URL, absolute. */
+  url: string;
+  /** The device token, or null to rely on the `m4code_token` cookie. */
+  token: string | null;
+}
+
+export interface PlatformWindow {
+  minimize(): Promise<void>;
+  toggleMaximize(): Promise<void>;
+  close(): Promise<void>;
+  /** Starts a native window drag, for a custom top bar. */
+  startDragging(): Promise<void>;
+  isMaximized(): Promise<boolean>;
+}
+
+export type PlatformKind = "desktop" | "browser" | "mobile";
+export type PlatformName = "macos" | "windows" | "linux" | "web";
+
+export interface Platform {
+  kind: PlatformKind;
+  platformName: PlatformName;
+  /** How to reach the host's WebSocket, and whether a token or the cookie authenticates it. */
+  connection(): Promise<ConnectionInfo>;
+  openExternal(url: string): Promise<void>;
+  notify(title: string, body: string): Promise<void>;
+  /** A folder picker when the platform has one; null means the UI falls back to the host's folder browser. */
+  pickFolder(): Promise<string | null>;
+  /** Window controls when the app draws its own top bar, null in a browser. */
+  window: PlatformWindow | null;
+}
+
+let cached: Promise<Platform> | null = null;
+
+function isDesktop(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+/** Resolves the platform once per page. */
+export function getPlatform(): Promise<Platform> {
+  cached ??= isDesktop()
+    ? import("./tauri").then((module) => module.platform)
+    : import("./web").then((module) => module.platform);
+  return cached;
+}
+
+/** Forgets the resolved platform, for tests. */
+export function resetPlatform(): void {
+  cached = null;
+}

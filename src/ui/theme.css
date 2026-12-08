@@ -1,0 +1,502 @@
+/*
+ * The app's colors, type and metrics. Every color the app draws with is a token here, named after shadcn/ui's
+ * semantic set plus the roles m4code adds (panels, diffs, GitHub states, harnesses, the terminal palette).
+ * Components stay stock and read these tokens; nothing outside this file invents a color.
+ *
+ * Dark is the app's own theme and the default. Light is derived: the same semantic hues on white and neutral
+ * grays. `data-theme` picks one; `system` follows `prefers-color-scheme`.
+ */
+
+@import "tailwindcss";
+
+@custom-variant dark {
+  &:where([data-theme="dark"], [data-theme="dark"] *, .dark, .dark *) {
+    @slot;
+  }
+  @media (prefers-color-scheme: dark) {
+    &:where([data-theme="system"], [data-theme="system"] *) {
+      @slot;
+    }
+  }
+}
+
+/* Metrics. The window's panels float on `--window` with `--panel-gap` gutters and `--radius` corners. */
+:root {
+  --radius: 8px;
+  --panel-gap: 6px;
+  --topbar-h: 34px;
+}
+
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Surfaces. */
+  --window: #181818;
+  --background: #121212;
+  --sidebar: #121212;
+  --inset: #101010;
+  --card: #1a1a1a;
+  --card-header: #161616;
+  --popover: #1a1a1a;
+  --backdrop: #000000b0;
+
+  /* Text. */
+  --foreground: #f0f0f0;
+  --muted-foreground: #8e8e8e;
+  --subtle-foreground: #5e5e5e;
+
+  /* Controls. */
+  --primary: #ffffff;
+  --primary-foreground: #121212;
+  --primary-hover: #dcdcdc;
+  --secondary: #1b1b1b;
+  --secondary-foreground: #f0f0f0;
+  --secondary-hover: #262626;
+  --muted: #1f1f21;
+  --accent: #222222;
+  --accent-foreground: #f0f0f0;
+  --row-hover: #1c1c1c;
+  --row-active: #242424;
+  --current: #2a211d;
+  --input: #2c2c2c;
+  --knob: #9e9e9e;
+  --track: #252834;
+  --track-mark: #323644;
+
+  /* Lines. */
+  --border: #242424;
+  --panel-border: #282828;
+  --ring: #444444;
+  --selection: #383838;
+  --resize-handle: #2b2b30;
+  --resize-handle-hover: #4a4a52;
+
+  /* Status. */
+  --destructive: #e06c75;
+  --destructive-foreground: #121212;
+  --destructive-solid: #5a2327;
+  --destructive-solid-foreground: #ffd9dc;
+  --destructive-solid-hover: #74292e;
+  --destructive-subtle: #251417;
+  --destructive-subtle-border: #55242a;
+  --success: #7fb069;
+  --success-foreground: #0e160c;
+  --success-hover: #92c27d;
+  --success-subtle: #1b2b20;
+  --success-subtle-foreground: #d9f2df;
+  --success-subtle-hover: #233829;
+  --warning: #e5c07b;
+  --warning-foreground: #16120b;
+  --warning-hover: #edd092;
+  --info: #61afef;
+  --info-foreground: #0c141c;
+  --info-hover: #7cc0f5;
+  --notice: #1d1512;
+  --notice-border: #3a2a24;
+  --busy: #c8c8c8;
+
+  /* Diffs and GitHub. */
+  --diff-added: #16301e;
+  --diff-removed: #3a1a1d;
+  --state-open: #3fb950;
+  --state-merged: #a371f7;
+  --state-closed: #f85149;
+  --state-neutral: #8b949e;
+  --state-pending: #d29922;
+
+  /* Harnesses. */
+  --harness-claude: #d97757;
+  --harness-codex: #61afef;
+  --harness-antigravity: #c678dd;
+
+  /* The terminal's 16 colors; also avatars. */
+  --ansi-0: #3b3b3b;
+  --ansi-1: #e06c75;
+  --ansi-2: #98c379;
+  --ansi-3: #e5c07b;
+  --ansi-4: #61afef;
+  --ansi-5: #c678dd;
+  --ansi-6: #56b6c2;
+  --ansi-7: #c8ccd4;
+  --ansi-8: #5c6370;
+  --ansi-9: #ff7b86;
+  --ansi-10: #a9d98a;
+  --ansi-11: #f0d08c;
+  --ansi-12: #74bdff;
+  --ansi-13: #d68aee;
+  --ansi-14: #67c7d4;
+  --ansi-15: #ffffff;
+}
+
+/* The same roles on light surfaces: white panels, neutral grays, the same semantic hues darkened for contrast. */
+[data-theme="light"] {
+  color-scheme: light;
+
+  --window: #e9e9e7;
+  --background: #ffffff;
+  --sidebar: #fafafa;
+  --inset: #f4f4f4;
+  --card: #ffffff;
+  --card-header: #fafafa;
+  --popover: #ffffff;
+  --backdrop: #00000047;
+
+  --foreground: #1a1a1a;
+  --muted-foreground: #666666;
+  --subtle-foreground: #909090;
+
+  --primary: #1a1a1a;
+  --primary-foreground: #ffffff;
+  --primary-hover: #333333;
+  --secondary: #f0f0f0;
+  --secondary-foreground: #1a1a1a;
+  --secondary-hover: #e6e6e6;
+  --muted: #f2f2f2;
+  --accent: #ececec;
+  --accent-foreground: #1a1a1a;
+  --row-hover: #f4f4f4;
+  --row-active: #ebebeb;
+  --current: #fdf1ec;
+  --input: #dcdcdc;
+  --knob: #ffffff;
+  --track: #e6e6ea;
+  --track-mark: #d2d2da;
+
+  --border: #e2e2e2;
+  --panel-border: #dcdcdc;
+  --ring: #b0b0b0;
+  --selection: #d8d8d8;
+  --resize-handle: #d4d4d6;
+  --resize-handle-hover: #b4b4ba;
+
+  --destructive: #c4433f;
+  --destructive-foreground: #ffffff;
+  --destructive-solid: #c4433f;
+  --destructive-solid-foreground: #ffffff;
+  --destructive-solid-hover: #a83634;
+  --destructive-subtle: #fdeaea;
+  --destructive-subtle-border: #f3c5c3;
+  --success: #4c7a3b;
+  --success-foreground: #ffffff;
+  --success-hover: #5c8f47;
+  --success-subtle: #eef6ea;
+  --success-subtle-foreground: #2c4a24;
+  --success-subtle-hover: #e2efdc;
+  --warning: #a06f10;
+  --warning-foreground: #ffffff;
+  --warning-hover: #b57f1a;
+  --info: #2f6fb3;
+  --info-foreground: #ffffff;
+  --info-hover: #3a7fc9;
+  --notice: #fdf4e7;
+  --notice-border: #f0e0c4;
+  --busy: #525252;
+
+  --diff-added: #e7f5ea;
+  --diff-removed: #fbe9e9;
+  --state-open: #2da44e;
+  --state-merged: #8250df;
+  --state-closed: #cf222e;
+  --state-neutral: #6e7781;
+  --state-pending: #bf8700;
+
+  --harness-claude: #bf5f3c;
+  --harness-codex: #2f74b8;
+  --harness-antigravity: #9442b8;
+
+  --ansi-0: #2e2e2e;
+  --ansi-1: #c14a52;
+  --ansi-2: #4c7d33;
+  --ansi-3: #9a7616;
+  --ansi-4: #2f6fb3;
+  --ansi-5: #8e44ad;
+  --ansi-6: #268490;
+  --ansi-7: #6a7178;
+  --ansi-8: #4a5057;
+  --ansi-9: #d9565f;
+  --ansi-10: #5d9440;
+  --ansi-11: #b08a1e;
+  --ansi-12: #3d84cc;
+  --ansi-13: #a355c4;
+  --ansi-14: #2f9aa8;
+  --ansi-15: #1a1a1a;
+}
+
+@media (prefers-color-scheme: light) {
+  [data-theme="system"] {
+    color-scheme: light;
+
+    --window: #e9e9e7;
+    --background: #ffffff;
+    --sidebar: #fafafa;
+    --inset: #f4f4f4;
+    --card: #ffffff;
+    --card-header: #fafafa;
+    --popover: #ffffff;
+    --backdrop: #00000047;
+
+    --foreground: #1a1a1a;
+    --muted-foreground: #666666;
+    --subtle-foreground: #909090;
+
+    --primary: #1a1a1a;
+    --primary-foreground: #ffffff;
+    --primary-hover: #333333;
+    --secondary: #f0f0f0;
+    --secondary-foreground: #1a1a1a;
+    --secondary-hover: #e6e6e6;
+    --muted: #f2f2f2;
+    --accent: #ececec;
+    --accent-foreground: #1a1a1a;
+    --row-hover: #f4f4f4;
+    --row-active: #ebebeb;
+    --current: #fdf1ec;
+    --input: #dcdcdc;
+    --knob: #ffffff;
+    --track: #e6e6ea;
+    --track-mark: #d2d2da;
+
+    --border: #e2e2e2;
+    --panel-border: #dcdcdc;
+    --ring: #b0b0b0;
+    --selection: #d8d8d8;
+    --resize-handle: #d4d4d6;
+    --resize-handle-hover: #b4b4ba;
+
+    --destructive: #c4433f;
+    --destructive-foreground: #ffffff;
+    --destructive-solid: #c4433f;
+    --destructive-solid-foreground: #ffffff;
+    --destructive-solid-hover: #a83634;
+    --destructive-subtle: #fdeaea;
+    --destructive-subtle-border: #f3c5c3;
+    --success: #4c7a3b;
+    --success-foreground: #ffffff;
+    --success-hover: #5c8f47;
+    --success-subtle: #eef6ea;
+    --success-subtle-foreground: #2c4a24;
+    --success-subtle-hover: #e2efdc;
+    --warning: #a06f10;
+    --warning-foreground: #ffffff;
+    --warning-hover: #b57f1a;
+    --info: #2f6fb3;
+    --info-foreground: #ffffff;
+    --info-hover: #3a7fc9;
+    --notice: #fdf4e7;
+    --notice-border: #f0e0c4;
+    --busy: #525252;
+
+    --diff-added: #e7f5ea;
+    --diff-removed: #fbe9e9;
+    --state-open: #2da44e;
+    --state-merged: #8250df;
+    --state-closed: #cf222e;
+    --state-neutral: #6e7781;
+    --state-pending: #bf8700;
+
+    --harness-claude: #bf5f3c;
+    --harness-codex: #2f74b8;
+    --harness-antigravity: #9442b8;
+
+    --ansi-0: #2e2e2e;
+    --ansi-1: #c14a52;
+    --ansi-2: #4c7d33;
+    --ansi-3: #9a7616;
+    --ansi-4: #2f6fb3;
+    --ansi-5: #8e44ad;
+    --ansi-6: #268490;
+    --ansi-7: #6a7178;
+    --ansi-8: #4a5057;
+    --ansi-9: #d9565f;
+    --ansi-10: #5d9440;
+    --ansi-11: #b08a1e;
+    --ansi-12: #3d84cc;
+    --ansi-13: #a355c4;
+    --ansi-14: #2f9aa8;
+    --ansi-15: #1a1a1a;
+  }
+}
+
+@theme inline {
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-serif: "Newsreader Variable", ui-serif, Georgia, serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, monospace;
+
+  /* A 13px UI on the stock scale, so stock components land at the right size. */
+  --text-xs: 11px;
+  --text-xs--line-height: 1.45;
+  --text-sm: 13px;
+  --text-sm--line-height: 1.5;
+  --text-base: 14px;
+  --text-base--line-height: 1.55;
+  --text-lg: 15px;
+  --text-lg--line-height: 1.5;
+  --text-xl: 17px;
+  --text-xl--line-height: 1.45;
+  --text-2xl: 20px;
+  --text-2xl--line-height: 1.35;
+  --text-3xl: 24px;
+  --text-3xl--line-height: 1.25;
+
+  --default-transition-duration: 150ms;
+
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+
+  /* shadcn's semantic set. */
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--foreground);
+  --color-card-header: var(--card-header);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary-hover: var(--primary-hover);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary-hover: var(--secondary-hover);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  /* The roles m4code adds. */
+  --color-window: var(--window);
+  --color-sidebar: var(--sidebar);
+  --color-inset: var(--inset);
+  --color-backdrop: var(--backdrop);
+  --color-subtle-foreground: var(--subtle-foreground);
+  --color-row-hover: var(--row-hover);
+  --color-row-active: var(--row-active);
+  --color-current: var(--current);
+  --color-knob: var(--knob);
+  --color-track: var(--track);
+  --color-track-mark: var(--track-mark);
+  --color-panel-border: var(--panel-border);
+  --color-selection: var(--selection);
+  --color-resize-handle: var(--resize-handle);
+  --color-resize-handle-hover: var(--resize-handle-hover);
+
+  --color-destructive-solid: var(--destructive-solid);
+  --color-destructive-solid-foreground: var(--destructive-solid-foreground);
+  --color-destructive-solid-hover: var(--destructive-solid-hover);
+  --color-destructive-subtle: var(--destructive-subtle);
+  --color-destructive-subtle-border: var(--destructive-subtle-border);
+  --color-success: var(--success);
+  --color-success-foreground: var(--success-foreground);
+  --color-success-hover: var(--success-hover);
+  --color-success-subtle: var(--success-subtle);
+  --color-success-subtle-foreground: var(--success-subtle-foreground);
+  --color-success-subtle-hover: var(--success-subtle-hover);
+  --color-warning: var(--warning);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-warning-hover: var(--warning-hover);
+  --color-info: var(--info);
+  --color-info-foreground: var(--info-foreground);
+  --color-info-hover: var(--info-hover);
+  --color-notice: var(--notice);
+  --color-notice-border: var(--notice-border);
+  --color-busy: var(--busy);
+
+  --color-diff-added: var(--diff-added);
+  --color-diff-removed: var(--diff-removed);
+  --color-state-open: var(--state-open);
+  --color-state-merged: var(--state-merged);
+  --color-state-closed: var(--state-closed);
+  --color-state-neutral: var(--state-neutral);
+  --color-state-pending: var(--state-pending);
+
+  --color-harness-claude: var(--harness-claude);
+  --color-harness-codex: var(--harness-codex);
+  --color-harness-antigravity: var(--harness-antigravity);
+
+  --color-ansi-0: var(--ansi-0);
+  --color-ansi-1: var(--ansi-1);
+  --color-ansi-2: var(--ansi-2);
+  --color-ansi-3: var(--ansi-3);
+  --color-ansi-4: var(--ansi-4);
+  --color-ansi-5: var(--ansi-5);
+  --color-ansi-6: var(--ansi-6);
+  --color-ansi-7: var(--ansi-7);
+  --color-ansi-8: var(--ansi-8);
+  --color-ansi-9: var(--ansi-9);
+  --color-ansi-10: var(--ansi-10);
+  --color-ansi-11: var(--ansi-11);
+  --color-ansi-12: var(--ansi-12);
+  --color-ansi-13: var(--ansi-13);
+  --color-ansi-14: var(--ansi-14);
+  --color-ansi-15: var(--ansi-15);
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  html {
+    @apply bg-window;
+  }
+
+  body {
+    @apply bg-window font-sans text-sm text-foreground antialiased;
+    font-weight: 400;
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  ::selection {
+    background-color: var(--selection);
+  }
+
+  :focus-visible {
+    @apply outline-ring/70 outline-1 outline-offset-1;
+  }
+}
+
+/* Titles are Newsreader, never bold, with a slight negative track. */
+@layer utilities {
+  .font-serif {
+    font-family: "Newsreader Variable", ui-serif, Georgia, serif;
+    font-weight: 400;
+    letter-spacing: -0.01em;
+  }
+
+  .panel {
+    @apply bg-background border-panel-border rounded-lg border;
+  }
+
+  .drag-region {
+    -webkit-app-region: drag;
+  }
+
+  .no-drag {
+    -webkit-app-region: no-drag;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
