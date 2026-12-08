@@ -1,0 +1,106 @@
+[package]
+name = "m4code"
+version = "1.0.0-alpha.1"
+edition = "2024"
+description = "A local-first workspace for coding agents: Claude Code, Codex, OpenCode and Antigravity sessions over one host"
+repository = "https://github.com/m4rocks/m4code"
+license = "MIT"
+publish = false
+default-run = "m4code"
+
+[lib]
+name = "m4code_lib"
+path = "src/lib.rs"
+
+[[bin]]
+name = "m4code"
+path = "src/main.rs"
+
+[[bin]]
+# Scripted ACP agent for tests (comment 1, M0). Never bundled.
+name = "fake-agent"
+path = "src/bin/fake_agent.rs"
+test = false
+
+[features]
+default = ["gui"]
+# Tauri and its plugins compile only with this feature, and only `shell/` uses them (D41).
+gui = [
+    "dep:tauri",
+    "dep:tauri-plugin-single-instance",
+    "dep:tauri-plugin-deep-link",
+    "dep:tauri-plugin-notification",
+    "dep:tauri-plugin-window-state",
+    "dep:tauri-plugin-opener",
+    "dep:tauri-plugin-dialog",
+    "dep:tauri-plugin-os",
+    "dep:tauri-plugin-clipboard-manager",
+    "dep:tauri-plugin-updater",
+    "dep:tauri-build",
+]
+
+[dependencies]
+alacritty_terminal = "0.26.0"
+anyhow = "1.0.104"
+axum = { version = "0.8", features = ["ws"] }
+base64 = "0.22.1"
+directories = "6.0.0"
+dunce = "1.0.5"
+futures = "0.3.34"
+git2 = { version = "0.21.0", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png", "bmp", "jpeg", "gif", "webp"] }
+lsp-types = "0.97.0"
+mime_guess = "2"
+notify = "8.2.0"
+portable-pty = "0.9"
+rand = "0.9"
+rusqlite = { version = "0.37", features = ["bundled"] }
+rust-embed = { version = "8", features = ["interpolate-folder-path"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.151", features = ["preserve_order"] }
+sha2 = "0.10"
+thiserror = "2"
+time = { version = "0.3.55", features = ["parsing", "formatting"] }
+tokio = { version = "1", features = ["full"] }
+tower-http = { version = "0.6", features = ["cors"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+ts-rs = { version = "11", features = ["serde-json-impl", "no-serde-warnings"] }
+ureq = "3.4.2"
+url = "2.5.8"
+uuid = { version = "1.27.0", features = ["v4", "v7", "serde"] }
+webbrowser = "1"
+which = "8.0.6"
+
+tauri = { version = "2", features = ["tray-icon", "image-png"], optional = true }
+tauri-plugin-single-instance = { version = "2", optional = true }
+tauri-plugin-deep-link = { version = "2", optional = true }
+tauri-plugin-notification = { version = "2", optional = true }
+tauri-plugin-window-state = { version = "2", optional = true }
+tauri-plugin-opener = { version = "2", optional = true }
+tauri-plugin-dialog = { version = "2", optional = true }
+tauri-plugin-os = { version = "2", optional = true }
+tauri-plugin-clipboard-manager = { version = "2", optional = true }
+tauri-plugin-updater = { version = "2", optional = true }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [], optional = true }
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true
+
+[profile.dev]
+debug = "line-tables-only"
+incremental = true
+
+[target."cfg(windows)".dependencies]
+junction = "2.1.0"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Console", "Win32_System_Threading"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

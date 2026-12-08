@@ -1,0 +1,508 @@
+//! The wire between a client and a host: JSON-RPC 2.0 over one WebSocket. Every type here derives `ts_rs::TS`, and
+//! `cargo test` writes the TypeScript to `src/protocol/`. No I/O. The conversation model itself (`Entry`, `ToolCall`,
+//! ...) lives in `harness::thread`, where the ACP updates are folded into it, and is re-exported here.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use ts_rs::TS;
+
+pub use crate::harness::Harness;
+pub use crate::harness::acp::{ElicitationField, ElicitationKind, ElicitationOption};
+pub use crate::harness::defaults::Effort;
+pub use crate::harness::permission::Permission;
+pub use crate::harness::thread::{CacheUsage, Command, ConfigOption, Entry, PlanItem, ToolCall, ToolContent, ToolDetails, ToolStatus, TurnUsage};
+
+/// Bumped only for a breaking wire change. Additive changes add a capability flag instead.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// What this host can do. A client hides what a host lacks rather than failing on it.
+pub const CAPABILITIES: &[&str] = &[
+    "threads", "turn-steering", "turn-queue", "approvals", "questions", "plans", "attachments", "compaction",
+    "thread.settle", "thread.snooze", "thread.pin", "thread.archive", "usage.windows", "usage.pace", "usage.spend",
+    "git.status", "git.diff", "git.commit", "git.push", "git.checkpoints", "git.worktrees", "files.read",
+    "files.write", "files.search", "terminal", "lsp", "skills", "github", "scheduled", "devices.pair", "handoff",
+    "side-chat", "cards", "importer",
+];
+
+/// `GET /.well-known/m4code/host`, unauthenticated.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct HostDescriptor {
+    pub environment_id: String,
+    pub host_name: String,
+    pub protocol_version: u32,
+    pub version: String,
+    pub capabilities: Vec<String>,
+    pub pairing_open: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub enum ClientKind {
+    Desktop,
+    Browser,
+    Mobile,
+}
+
+/// The reply to `host.hello`: everything a client needs to draw the first frame.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct Welcome {
+    pub host: HostDescriptor,
+    pub home: String,
+    pub projects: Vec<Project>,
+    pub threads: Vec<ThreadSummary>,
+    pub harnesses: Vec<HarnessInfo>,
+    pub usage: Vec<UsageWindow>,
+    pub settings: Value,
+    /// The sequence of the last workspace event, so a reconnect can ask for what it missed.
+    pub seq: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub branch: Option<String>,
+    pub remote: Option<String>,
+    pub trusted: bool,
+    pub added_at: i64,
+}
+
+/// The attention state the session list shows as an icon. Never a sort key or a group (D42).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub enum ThreadStatus {
+    /// No agent process; opening the thread or sending starts one.
+    #[default]
+    Closed,
+    Starting,
+    Idle,
+    Working,
+    /// An approval or a question waits on the user.
+    NeedsYou,
+    Failed,
+    /// A usage window ran out; `limit` says when it resets.
+    Limited,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadSummary {
+    pub id: String,
+    pub project_id: Option<String>,
+    pub cwd: String,
+    pub title: String,
+    pub harness: Harness,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub permission: Option<Permission>,
+    pub status: ThreadStatus,
+    /// Why the status is `failed` or `limited`, in a sentence.
+    pub status_reason: Option<String>,
+    pub created_at: i64,
+    pub last_activity: i64,
+    pub last_visited_at: Option<i64>,
+    pub settled_at: Option<i64>,
+    pub snoozed_until: Option<i64>,
+    pub pinned_at: Option<i64>,
+    pub archived_at: Option<i64>,
+    /// A child session (a subagent or one an agent started) shows as a card in this thread, never in the list (D46).
+    pub parent_id: Option<String>,
+    /// A side chat is a second conversation beside `parent_id`, outside the inbox.
+    pub side: bool,
+    pub worktree: Option<String>,
+    pub tokens: u64,
+    pub cost_usd: Option<f64>,
+    pub context: Option<ContextUse>,
+    pub limit_policy: LimitPolicy,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextUse {
+    pub used: u64,
+    pub size: u64,
+}
+
+/// What happens when a usage window runs out mid-turn (D48).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum LimitPolicy {
+    /// Stop and tell the user.
+    #[default]
+    Pause,
+    /// Wait for the reset, then continue the turn.
+    AutoResume,
+    /// Hand the conversation to another harness and model.
+    Handoff { harness: Harness, model: Option<String> },
+}
+
+/// Everything about one thread beyond its row: the conversation and the session's live state.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadDetail {
+    pub summary: ThreadSummary,
+    pub entries: Vec<Entry>,
+    pub state: ThreadState,
+}
+
+/// The parts of a live session that change as a whole and are cheap to resend.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadState {
+    pub plan: Vec<PlanItem>,
+    pub commands: Vec<Command>,
+    pub config: Vec<ConfigOption>,
+    pub modes: Vec<(String, String)>,
+    pub mode: Option<String>,
+    pub cache_usage: CacheUsage,
+    pub pending: Vec<PendingRequest>,
+    pub queued: Vec<QueuedMessage>,
+    /// When the running turn started, for the live elapsed timer.
+    pub turn_started_at: Option<i64>,
+    pub checkpoints: Vec<Checkpoint>,
+    /// Config values the harness refused, in words.
+    pub config_errors: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum PendingRequest {
+    Permission {
+        id: String,
+        title: String,
+        tool: Option<ToolCall>,
+        options: Vec<PermissionOption>,
+    },
+    Question {
+        id: String,
+        title: String,
+        fields: Vec<ElicitationField>,
+    },
+}
+
+impl PendingRequest {
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Permission { id, .. } | Self::Question { id, .. } => id,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionOption {
+    pub id: String,
+    pub name: String,
+    /// ACP's kind: allow_once, allow_always, reject_once, reject_always.
+    pub kind: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct QueuedMessage {
+    pub id: String,
+    pub text: String,
+    pub attachments: Vec<String>,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct Checkpoint {
+    pub ordinal: u32,
+    /// The hidden ref holding the tree as it was before turn `ordinal`.
+    pub git_ref: String,
+    /// The conversation length when the turn started, so a rewind knows where to cut.
+    pub entry_index: u32,
+    pub created_at: i64,
+    pub prompt: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct HarnessInfo {
+    pub harness: Harness,
+    pub name: String,
+    pub enabled: bool,
+    /// Why it cannot run, in words: a missing CLI, no sign-in, an old Node.
+    pub problem: Option<String>,
+    pub models: Vec<ModelInfo>,
+    pub efforts: Vec<Effort>,
+    pub permissions: Vec<Permission>,
+    pub capabilities: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelInfo {
+    pub id: String,
+    pub name: String,
+}
+
+/// One usage window of one harness, such as Claude's five-hour or weekly limit.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageWindow {
+    pub harness: Harness,
+    pub id: String,
+    pub label: String,
+    pub used_pct: Option<f32>,
+    pub resets_at: Option<i64>,
+    pub window_duration_mins: Option<u32>,
+    pub checked_at: i64,
+    pub pace: Pace,
+}
+
+/// How spending compares with the share of the window that has passed, with a five-point deadband.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum Pace {
+    #[default]
+    Unknown,
+    OnPace,
+    Ahead { points: f32 },
+    Behind { points: f32 },
+}
+
+/// A host-to-client notification: `{"jsonrpc":"2.0","method":"event","params":Event}`.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase", tag = "type")]
+pub enum Event {
+    Thread { seq: u64, thread: ThreadSummary },
+    ThreadRemoved { seq: u64, id: String },
+    Projects { seq: u64, projects: Vec<Project> },
+    Harnesses { harnesses: Vec<HarnessInfo> },
+    Usage { windows: Vec<UsageWindow> },
+    Settings { settings: Value },
+    /// One conversation entry changed or was appended (`index == len`). Only sent to subscribers of the thread.
+    Entry { thread_id: String, index: u32, entry: Entry },
+    /// The conversation was cut (a rewind) or replaced (a reload); the client drops what it has past `len`.
+    Truncate { thread_id: String, len: u32 },
+    State { thread_id: String, state: ThreadState },
+    Terminal { id: String, data: String },
+    TerminalExit { id: String, code: Option<i32> },
+    FilesChanged { root: String, paths: Vec<String> },
+    Notify { thread_id: Option<String>, title: String, body: String, kind: NotifyKind },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub enum NotifyKind {
+    NeedsYou,
+    Finished,
+    Failed,
+    Limited,
+    Info,
+}
+
+/// Stable failure codes; the message is shown verbatim.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    BadRequest,
+    NotFound,
+    Unauthorized,
+    Forbidden,
+    Conflict,
+    Unsupported,
+    TooLarge,
+    Failed,
+}
+
+impl ErrorCode {
+    pub fn rpc_code(self) -> i64 {
+        match self {
+            Self::BadRequest => -32602,
+            Self::NotFound => -32004,
+            Self::Unauthorized => -32001,
+            Self::Forbidden => -32003,
+            Self::Conflict => -32009,
+            Self::Unsupported => -32010,
+            Self::TooLarge => -32013,
+            Self::Failed => -32000,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct RpcError {
+    pub code: ErrorCode,
+    pub message: String,
+}
+
+impl RpcError {
+    pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self { code, message: message.into() }
+    }
+}
+
+impl<E: std::fmt::Display> From<E> for RpcError {
+    fn from(error: E) -> Self {
+        Self::new(ErrorCode::Failed, error.to_string())
+    }
+}
+
+/// `threads.create`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateThread {
+    pub cwd: String,
+    pub harness: Option<Harness>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub permission: Option<Permission>,
+    pub prompt: Option<String>,
+    pub attachments: Vec<String>,
+    pub parent_id: Option<String>,
+    pub side: bool,
+    pub worktree: bool,
+}
+
+/// `message.send`. `steer` delivers it into the running turn where the harness can take that; otherwise it queues.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct SendMessage {
+    pub thread_id: String,
+    pub text: String,
+    pub attachments: Vec<String>,
+    pub steer: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct Attachment {
+    pub id: String,
+    pub name: String,
+    pub mime: String,
+    pub bytes: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct DirEntry {
+    pub name: String,
+    pub path: String,
+    pub dir: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct GitStatus {
+    pub branch: Option<String>,
+    pub upstream: Option<String>,
+    pub ahead: u32,
+    pub behind: u32,
+    pub files: Vec<GitFile>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct GitFile {
+    pub path: String,
+    /// Porcelain-style two letters: index then worktree.
+    pub status: String,
+    pub added: u32,
+    pub removed: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct FileDiff {
+    pub path: String,
+    pub old_path: Option<String>,
+    pub old: Option<String>,
+    pub new: Option<String>,
+    pub binary: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct Device {
+    pub id: String,
+    pub name: String,
+    pub scopes: Vec<String>,
+    pub paired_at: i64,
+    pub last_seen_at: Option<i64>,
+    pub current: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct Pairing {
+    pub code: String,
+    pub expires_at: i64,
+    pub url: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct Scheduled {
+    pub id: String,
+    pub thread_id: Option<String>,
+    pub cwd: String,
+    pub prompt: String,
+    /// Minutes between runs, or none for a one-off at `next_at`.
+    pub every_mins: Option<u32>,
+    pub next_at: i64,
+    pub last_fired_at: Option<i64>,
+    pub paused: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillInfo {
+    pub name: String,
+    pub description: String,
+    pub path: String,
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct SpendDay {
+    pub day: String,
+    pub harness: Harness,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cached_tokens: u64,
+    pub cost_usd: Option<f64>,
+}

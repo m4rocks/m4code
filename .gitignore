@@ -1,4 +1,10 @@
 /target
+/src-tauri/target
+/src-tauri/gen
 /dist
+/node_modules
+/.m4code
+/test-results
+/playwright-report
 /mod/tsconfig.json
 /mod/.claude-plugin/types/

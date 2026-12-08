@@ -1,0 +1,753 @@
+//! The host's one database (`<data>/state.sqlite`, issue §6). Migrations are append-only and numbered; a database
+//! that has applied a migration this build does not know, or whose ledger disagrees, refuses to open.
+
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::Value;
+
+use crate::protocol::{Checkpoint, ContextUse, Entry, LimitPolicy, Project, QueuedMessage, Scheduled, ThreadStatus, ThreadSummary};
+
+/// Each entry runs once, in order, inside the transaction that records it. Never edit or reorder one.
+const MIGRATIONS: &[(&str, &str)] = &[
+    ("0001_initial", r#"
+        CREATE TABLE events (
+            sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+            stream TEXT NOT NULL,
+            stream_version INTEGER NOT NULL,
+            kind TEXT NOT NULL,
+            payload TEXT NOT NULL,
+            at INTEGER NOT NULL
+        );
+        CREATE INDEX events_stream ON events(stream, stream_version);
+        CREATE TABLE command_receipts (
+            command_id TEXT PRIMARY KEY,
+            thread_id TEXT,
+            result_sequence INTEGER NOT NULL,
+            result TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+        CREATE TABLE effects (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            thread_id TEXT,
+            kind TEXT NOT NULL,
+            payload TEXT NOT NULL,
+            state TEXT NOT NULL DEFAULT 'queued',
+            attempts INTEGER NOT NULL DEFAULT 0,
+            not_before INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE projects (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            path TEXT NOT NULL UNIQUE,
+            remote TEXT,
+            trusted_at INTEGER,
+            added_at INTEGER NOT NULL,
+            position INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE threads (
+            id TEXT PRIMARY KEY,
+            project_id TEXT,
+            cwd TEXT NOT NULL,
+            workspace_id TEXT,
+            title TEXT NOT NULL,
+            custom_title INTEGER NOT NULL DEFAULT 0,
+            harness TEXT NOT NULL,
+            model TEXT,
+            effort TEXT,
+            permission TEXT,
+            session_id TEXT,
+            status TEXT NOT NULL DEFAULT 'closed',
+            status_reason TEXT,
+            created_at INTEGER NOT NULL,
+            last_activity INTEGER NOT NULL,
+            last_visited_at INTEGER,
+            settled_override INTEGER,
+            settled_at INTEGER,
+            unsettled_at INTEGER,
+            snoozed_until INTEGER,
+            snoozed_at INTEGER,
+            pinned_at INTEGER,
+            archived_at INTEGER,
+            auto_settle_disabled_at INTEGER,
+            limit_recovery TEXT,
+            limit_policy TEXT,
+            parent_id TEXT,
+            side INTEGER NOT NULL DEFAULT 0,
+            worktree TEXT,
+            tokens INTEGER NOT NULL DEFAULT 0,
+            cost_usd REAL,
+            context_used INTEGER,
+            context_size INTEGER,
+            meta TEXT NOT NULL DEFAULT '{}'
+        );
+        CREATE TABLE thread_items (
+            thread_id TEXT NOT NULL,
+            position INTEGER NOT NULL,
+            item TEXT NOT NULL,
+            PRIMARY KEY (thread_id, position)
+        ) WITHOUT ROWID;
+        CREATE TABLE runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            thread_id TEXT NOT NULL,
+            ordinal INTEGER NOT NULL,
+            harness TEXT NOT NULL,
+            model TEXT,
+            mode TEXT,
+            effort TEXT,
+            status TEXT NOT NULL,
+            started_at INTEGER NOT NULL,
+            ended_at INTEGER,
+            usage_json TEXT,
+            error_class TEXT,
+            error_message TEXT
+        );
+        CREATE TABLE checkpoints (
+            thread_id TEXT NOT NULL,
+            workspace_id TEXT,
+            scope TEXT NOT NULL DEFAULT 'turn',
+            repo TEXT NOT NULL,
+            path TEXT NOT NULL DEFAULT '',
+            ordinal INTEGER NOT NULL,
+            ref TEXT NOT NULL,
+            state TEXT NOT NULL DEFAULT 'ready',
+            entry_index INTEGER NOT NULL,
+            prompt TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL,
+            PRIMARY KEY (thread_id, repo, ordinal)
+        );
+        CREATE TABLE scheduled (
+            id TEXT PRIMARY KEY,
+            thread_id TEXT,
+            cwd TEXT NOT NULL,
+            prompt TEXT NOT NULL,
+            every_mins INTEGER,
+            next_at INTEGER NOT NULL,
+            fire_key TEXT,
+            last_fired_at INTEGER,
+            state TEXT NOT NULL DEFAULT 'active'
+        );
+        CREATE TABLE usage_windows (
+            harness TEXT NOT NULL,
+            window_id TEXT NOT NULL,
+            label TEXT NOT NULL,
+            used_pct REAL,
+            resets_at INTEGER,
+            window_duration_mins INTEGER,
+            checked_at INTEGER NOT NULL,
+            PRIMARY KEY (harness, window_id)
+        );
+        CREATE TABLE usage_samples (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            thread_id TEXT,
+            harness TEXT NOT NULL,
+            model TEXT,
+            input_tokens INTEGER NOT NULL,
+            output_tokens INTEGER NOT NULL,
+            cached_tokens INTEGER NOT NULL,
+            cost_usd REAL,
+            at INTEGER NOT NULL
+        );
+        CREATE TABLE devices (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            token_hash TEXT NOT NULL UNIQUE,
+            scopes TEXT NOT NULL,
+            paired_at INTEGER NOT NULL,
+            last_seen_at INTEGER
+        );
+        CREATE TABLE peers (
+            host_id TEXT PRIMARY KEY,
+            addresses TEXT NOT NULL,
+            descriptor TEXT,
+            capabilities TEXT,
+            client_build TEXT,
+            token TEXT
+        );
+        CREATE TABLE settings_kv (
+            scope TEXT NOT NULL,
+            path TEXT NOT NULL,
+            value TEXT NOT NULL,
+            PRIMARY KEY (scope, path)
+        );
+        CREATE TABLE attachments (
+            id TEXT PRIMARY KEY,
+            sha256 TEXT NOT NULL,
+            name TEXT NOT NULL,
+            mime TEXT NOT NULL,
+            bytes INTEGER NOT NULL,
+            state TEXT NOT NULL DEFAULT 'pending',
+            thread_id TEXT,
+            expires_at INTEGER
+        );
+        CREATE TABLE queued_messages (
+            id TEXT PRIMARY KEY,
+            thread_id TEXT NOT NULL,
+            text TEXT NOT NULL,
+            attachments TEXT NOT NULL DEFAULT '[]',
+            created_at INTEGER NOT NULL,
+            state TEXT NOT NULL DEFAULT 'queued'
+        );
+    "#),
+];
+
+pub struct Db(Mutex<Connection>);
+
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+impl Db {
+    pub fn open(path: &Path) -> Result<Self, String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("Could not create {}: {e}", parent.display()))?;
+        }
+        let connection = Connection::open(path).map_err(|e| format!("Could not open {}: {e}", path.display()))?;
+        Self::init(connection)
+    }
+
+    pub fn in_memory() -> Self {
+        Self::init(Connection::open_in_memory().expect("sqlite in memory")).expect("migrations")
+    }
+
+    fn init(mut connection: Connection) -> Result<Self, String> {
+        connection.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;")
+            .map_err(|e| e.to_string())?;
+        migrate(&mut connection)?;
+        Ok(Self(Mutex::new(connection)))
+    }
+
+    pub fn lock(&self) -> MutexGuard<'_, Connection> {
+        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    // ---- events and receipts ------------------------------------------------------------------------------------
+
+    /// Append one event and return its sequence. Runs inside the caller's transaction when given one.
+    pub fn append_event(tx: &Connection, stream: &str, kind: &str, payload: &Value) -> rusqlite::Result<i64> {
+        let version: i64 = tx.query_row("SELECT COALESCE(MAX(stream_version), 0) + 1 FROM events WHERE stream = ?1", [stream], |r| r.get(0))?;
+        tx.execute(
+            "INSERT INTO events (stream, stream_version, kind, payload, at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![stream, version, kind, payload.to_string(), now_ms()],
+        )?;
+        Ok(tx.last_insert_rowid())
+    }
+
+    pub fn receipt(&self, command_id: &str) -> Option<(i64, Value)> {
+        self.lock().query_row("SELECT result_sequence, result FROM command_receipts WHERE command_id = ?1", [command_id], |r| {
+            Ok((r.get::<_, i64>(0)?, serde_json::from_str(&r.get::<_, String>(1)?).unwrap_or(Value::Null)))
+        }).optional().ok().flatten()
+    }
+
+    /// Record a command's event and its receipt in one transaction, so a retry of `command_id` returns this result.
+    pub fn commit_command(&self, command_id: &str, thread_id: Option<&str>, kind: &str, payload: &Value, result: &Value) -> Result<i64, String> {
+        let mut connection = self.lock();
+        let tx = connection.transaction().map_err(|e| e.to_string())?;
+        let stream = thread_id.map_or_else(|| "workspace".to_string(), |id| format!("thread:{id}"));
+        let sequence = Self::append_event(&tx, &stream, kind, payload).map_err(|e| e.to_string())?;
+        tx.execute(
+            "INSERT INTO command_receipts (command_id, thread_id, result_sequence, result, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![command_id, thread_id, sequence, result.to_string(), now_ms()],
+        ).map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(sequence)
+    }
+
+    /// Keep a day of events; receipts stay until their thread goes.
+    pub fn prune_events(&self) {
+        let cutoff = now_ms() - 24 * 3600 * 1000;
+        let _ = self.lock().execute("DELETE FROM events WHERE at < ?1 AND kind != 'thread.created'", [cutoff]);
+    }
+
+    // ---- projects -----------------------------------------------------------------------------------------------
+
+    pub fn projects(&self) -> Vec<Project> {
+        let connection = self.lock();
+        let mut statement = connection.prepare("SELECT id, name, path, remote, trusted_at, added_at FROM projects ORDER BY position, added_at").unwrap();
+        statement.query_map([], |r| Ok(Project {
+            id: r.get(0)?,
+            name: r.get(1)?,
+            path: r.get(2)?,
+            branch: None,
+            remote: r.get(3)?,
+            trusted: r.get::<_, Option<i64>>(4)?.is_some(),
+            added_at: r.get(5)?,
+        })).unwrap().filter_map(Result::ok).collect()
+    }
+
+    pub fn add_project(&self, path: &str, name: &str, trusted: bool) -> Result<String, String> {
+        let connection = self.lock();
+        if let Some(id) = connection.query_row("SELECT id FROM projects WHERE path = ?1", [path], |r| r.get::<_, String>(0)).optional().map_err(|e| e.to_string())? {
+            return Ok(id);
+        }
+        let id = uuid::Uuid::now_v7().to_string();
+        let position: i64 = connection.query_row("SELECT COALESCE(MAX(position), 0) + 1 FROM projects", [], |r| r.get(0)).unwrap_or(0);
+        connection.execute(
+            "INSERT INTO projects (id, name, path, trusted_at, added_at, position) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![id, name, path, trusted.then(now_ms), now_ms(), position],
+        ).map_err(|e| e.to_string())?;
+        Ok(id)
+    }
+
+    pub fn remove_project(&self, id: &str) {
+        let _ = self.lock().execute("DELETE FROM projects WHERE id = ?1", [id]);
+    }
+
+    pub fn set_project(&self, id: &str, name: Option<&str>, trusted: Option<bool>) {
+        let connection = self.lock();
+        if let Some(name) = name {
+            let _ = connection.execute("UPDATE projects SET name = ?2 WHERE id = ?1", params![id, name]);
+        }
+        if let Some(trusted) = trusted {
+            let _ = connection.execute("UPDATE projects SET trusted_at = ?2 WHERE id = ?1", params![id, trusted.then(now_ms)]);
+        }
+    }
+
+    // ---- threads ------------------------------------------------------------------------------------------------
+
+    const THREAD_COLUMNS: &'static str = "id, project_id, cwd, title, harness, model, effort, permission, status, status_reason, created_at, \
+        last_activity, last_visited_at, settled_at, snoozed_until, pinned_at, archived_at, parent_id, side, worktree, tokens, cost_usd, \
+        context_used, context_size, limit_policy";
+
+    fn thread_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ThreadSummary> {
+        let text = |value: Option<String>| value.map(Value::String);
+        Ok(ThreadSummary {
+            id: r.get(0)?,
+            project_id: r.get(1)?,
+            cwd: r.get(2)?,
+            title: r.get(3)?,
+            harness: text(r.get(4)?).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default(),
+            model: r.get(5)?,
+            effort: r.get(6)?,
+            permission: text(r.get(7)?).and_then(|v| serde_json::from_value(v).ok()),
+            status: text(r.get(8)?).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default(),
+            status_reason: r.get(9)?,
+            created_at: r.get(10)?,
+            last_activity: r.get(11)?,
+            last_visited_at: r.get(12)?,
+            settled_at: r.get(13)?,
+            snoozed_until: r.get(14)?,
+            pinned_at: r.get(15)?,
+            archived_at: r.get(16)?,
+            parent_id: r.get(17)?,
+            side: r.get::<_, i64>(18)? != 0,
+            worktree: r.get(19)?,
+            tokens: r.get::<_, i64>(20)? as u64,
+            cost_usd: r.get(21)?,
+            context: match (r.get::<_, Option<i64>>(22)?, r.get::<_, Option<i64>>(23)?) {
+                (Some(used), Some(size)) => Some(ContextUse { used: used as u64, size: size as u64 }),
+                _ => None,
+            },
+            limit_policy: r.get::<_, Option<String>>(24)?.and_then(|s| serde_json::from_str::<LimitPolicy>(&s).ok()).unwrap_or_default(),
+        })
+    }
+
+    pub fn threads(&self) -> Vec<ThreadSummary> {
+        let connection = self.lock();
+        let sql = format!("SELECT {} FROM threads ORDER BY last_activity DESC", Self::THREAD_COLUMNS);
+        let mut statement = connection.prepare(&sql).unwrap();
+        statement.query_map([], Self::thread_row).unwrap().filter_map(Result::ok).collect()
+    }
+
+    pub fn thread(&self, id: &str) -> Option<ThreadSummary> {
+        let connection = self.lock();
+        let sql = format!("SELECT {} FROM threads WHERE id = ?1", Self::THREAD_COLUMNS);
+        connection.query_row(&sql, [id], Self::thread_row).optional().ok().flatten()
+    }
+
+    pub fn insert_thread(&self, thread: &ThreadSummary) -> Result<(), String> {
+        let connection = self.lock();
+        let enum_text = |value: Value| value.as_str().map(String::from);
+        connection.execute(
+            "INSERT INTO threads (id, project_id, cwd, title, harness, model, effort, permission, status, created_at, last_activity, parent_id, side, worktree, limit_policy)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            params![
+                thread.id, thread.project_id, thread.cwd, thread.title,
+                enum_text(serde_json::to_value(thread.harness).unwrap()),
+                thread.model, thread.effort,
+                thread.permission.and_then(|p| enum_text(serde_json::to_value(p).unwrap())),
+                enum_text(serde_json::to_value(thread.status).unwrap()),
+                thread.created_at, thread.last_activity, thread.parent_id, thread.side as i64, thread.worktree,
+                serde_json::to_string(&thread.limit_policy).unwrap(),
+            ],
+        ).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Write every mutable column of a thread row back.
+    pub fn update_thread(&self, thread: &ThreadSummary) {
+        let connection = self.lock();
+        let enum_text = |value: Value| value.as_str().map(String::from);
+        let _ = connection.execute(
+            "UPDATE threads SET project_id = ?2, cwd = ?3, title = ?4, harness = ?5, model = ?6, effort = ?7, permission = ?8, status = ?9,
+             status_reason = ?10, last_activity = ?11, last_visited_at = ?12, settled_at = ?13, snoozed_until = ?14, pinned_at = ?15,
+             archived_at = ?16, worktree = ?17, tokens = ?18, cost_usd = ?19, context_used = ?20, context_size = ?21, limit_policy = ?22
+             WHERE id = ?1",
+            params![
+                thread.id, thread.project_id, thread.cwd, thread.title,
+                enum_text(serde_json::to_value(thread.harness).unwrap()),
+                thread.model, thread.effort,
+                thread.permission.and_then(|p| enum_text(serde_json::to_value(p).unwrap())),
+                enum_text(serde_json::to_value(thread.status).unwrap()),
+                thread.status_reason, thread.last_activity, thread.last_visited_at, thread.settled_at, thread.snoozed_until,
+                thread.pinned_at, thread.archived_at, thread.worktree, thread.tokens as i64, thread.cost_usd,
+                thread.context.map(|c| c.used as i64), thread.context.map(|c| c.size as i64),
+                serde_json::to_string(&thread.limit_policy).unwrap(),
+            ],
+        );
+    }
+
+    pub fn delete_thread(&self, id: &str) {
+        let mut connection = self.lock();
+        let Ok(tx) = connection.transaction() else { return };
+        for sql in [
+            "DELETE FROM thread_items WHERE thread_id = ?1",
+            "DELETE FROM command_receipts WHERE thread_id = ?1",
+            "DELETE FROM effects WHERE thread_id = ?1",
+            "DELETE FROM attachments WHERE thread_id = ?1",
+            "DELETE FROM queued_messages WHERE thread_id = ?1",
+            "DELETE FROM runs WHERE thread_id = ?1",
+            "DELETE FROM checkpoints WHERE thread_id = ?1",
+            "DELETE FROM threads WHERE id = ?1",
+        ] {
+            let _ = tx.execute(sql, [id]);
+        }
+        let _ = tx.commit();
+    }
+
+    /// The harness's own session id, which `session/load` or `session/resume` reopens.
+    pub fn session_id(&self, thread_id: &str) -> Option<String> {
+        self.lock().query_row("SELECT session_id FROM threads WHERE id = ?1", [thread_id], |r| r.get(0)).optional().ok().flatten().flatten()
+    }
+
+    pub fn set_session_id(&self, thread_id: &str, session_id: Option<&str>) {
+        let _ = self.lock().execute("UPDATE threads SET session_id = ?2 WHERE id = ?1", params![thread_id, session_id]);
+    }
+
+    pub fn thread_meta(&self, thread_id: &str) -> Value {
+        self.lock().query_row("SELECT meta FROM threads WHERE id = ?1", [thread_id], |r| r.get::<_, String>(0)).optional().ok().flatten()
+            .and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_else(|| Value::Object(Default::default()))
+    }
+
+    pub fn set_thread_meta(&self, thread_id: &str, meta: &Value) {
+        let _ = self.lock().execute("UPDATE threads SET meta = ?2 WHERE id = ?1", params![thread_id, meta.to_string()]);
+    }
+
+    // ---- conversation -------------------------------------------------------------------------------------------
+
+    pub fn entries(&self, thread_id: &str) -> Vec<Entry> {
+        let connection = self.lock();
+        let mut statement = connection.prepare("SELECT item FROM thread_items WHERE thread_id = ?1 ORDER BY position").unwrap();
+        statement.query_map([thread_id], |r| r.get::<_, String>(0)).unwrap()
+            .filter_map(Result::ok).filter_map(|s| serde_json::from_str(&s).ok()).collect()
+    }
+
+    /// Upsert the given positions and cut anything at or past `len`.
+    pub fn save_entries(&self, thread_id: &str, changed: &[(usize, &Entry)], len: usize) {
+        let mut connection = self.lock();
+        let Ok(tx) = connection.transaction() else { return };
+        for (position, entry) in changed {
+            if let Ok(text) = serde_json::to_string(entry) {
+                let _ = tx.execute(
+                    "INSERT INTO thread_items (thread_id, position, item) VALUES (?1, ?2, ?3) ON CONFLICT(thread_id, position) DO UPDATE SET item = excluded.item",
+                    params![thread_id, *position as i64, text],
+                );
+            }
+        }
+        let _ = tx.execute("DELETE FROM thread_items WHERE thread_id = ?1 AND position >= ?2", params![thread_id, len as i64]);
+        let _ = tx.commit();
+    }
+
+    // ---- runs, usage --------------------------------------------------------------------------------------------
+
+    pub fn start_run(&self, thread_id: &str, harness: &str, model: Option<&str>, mode: Option<&str>, effort: Option<&str>) -> i64 {
+        let connection = self.lock();
+        let ordinal: i64 = connection.query_row("SELECT COALESCE(MAX(ordinal), 0) + 1 FROM runs WHERE thread_id = ?1", [thread_id], |r| r.get(0)).unwrap_or(1);
+        let _ = connection.execute(
+            "INSERT INTO runs (thread_id, ordinal, harness, model, mode, effort, status, started_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running', ?7)",
+            params![thread_id, ordinal, harness, model, mode, effort, now_ms()],
+        );
+        connection.last_insert_rowid()
+    }
+
+    pub fn end_run(&self, run: i64, status: &str, usage: Option<&Value>, error: Option<(&str, &str)>) {
+        let _ = self.lock().execute(
+            "UPDATE runs SET status = ?2, ended_at = ?3, usage_json = ?4, error_class = ?5, error_message = ?6 WHERE id = ?1",
+            params![run, status, now_ms(), usage.map(Value::to_string), error.map(|e| e.0), error.map(|e| e.1)],
+        );
+    }
+
+    /// Runs left `running` by a host that stopped mid-turn.
+    pub fn interrupted_runs(&self) -> Vec<(i64, String)> {
+        let connection = self.lock();
+        let mut statement = connection.prepare("SELECT id, thread_id FROM runs WHERE status = 'running'").unwrap();
+        statement.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().filter_map(Result::ok).collect()
+    }
+
+    pub fn add_usage_sample(&self, thread_id: &str, harness: &str, model: Option<&str>, input: u64, output: u64, cached: u64, cost: Option<f64>) {
+        let _ = self.lock().execute(
+            "INSERT INTO usage_samples (thread_id, harness, model, input_tokens, output_tokens, cached_tokens, cost_usd, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![thread_id, harness, model, input as i64, output as i64, cached as i64, cost, now_ms()],
+        );
+    }
+
+    /// Tokens and cost per local day and harness, newest first.
+    pub fn spend(&self, days: u32) -> Vec<(String, String, u64, u64, u64, Option<f64>)> {
+        let cutoff = now_ms() - i64::from(days) * 86_400_000;
+        let connection = self.lock();
+        let mut statement = connection.prepare(
+            "SELECT date(at / 1000, 'unixepoch', 'localtime') AS day, harness, SUM(input_tokens), SUM(output_tokens), SUM(cached_tokens), SUM(cost_usd)
+             FROM usage_samples WHERE at >= ?1 GROUP BY day, harness ORDER BY day DESC",
+        ).unwrap();
+        statement.query_map([cutoff], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? as u64, r.get::<_, i64>(3)? as u64, r.get::<_, i64>(4)? as u64, r.get(5)?)))
+            .unwrap().filter_map(Result::ok).collect()
+    }
+
+    // ---- checkpoints --------------------------------------------------------------------------------------------
+
+    pub fn add_checkpoint(&self, thread_id: &str, repo: &str, checkpoint: &Checkpoint) {
+        let _ = self.lock().execute(
+            "INSERT OR REPLACE INTO checkpoints (thread_id, repo, ordinal, ref, entry_index, prompt, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![thread_id, repo, checkpoint.ordinal, checkpoint.git_ref, checkpoint.entry_index, checkpoint.prompt, checkpoint.created_at],
+        );
+    }
+
+    pub fn checkpoints(&self, thread_id: &str) -> Vec<Checkpoint> {
+        let connection = self.lock();
+        let mut statement = connection.prepare("SELECT ordinal, ref, entry_index, created_at, prompt FROM checkpoints WHERE thread_id = ?1 ORDER BY ordinal").unwrap();
+        statement.query_map([thread_id], |r| Ok(Checkpoint { ordinal: r.get(0)?, git_ref: r.get(1)?, entry_index: r.get(2)?, created_at: r.get(3)?, prompt: r.get(4)? }))
+            .unwrap().filter_map(Result::ok).collect()
+    }
+
+    pub fn drop_checkpoints_after(&self, thread_id: &str, ordinal: u32) {
+        let _ = self.lock().execute("DELETE FROM checkpoints WHERE thread_id = ?1 AND ordinal > ?2", params![thread_id, ordinal]);
+    }
+
+    // ---- queue --------------------------------------------------------------------------------------------------
+
+    pub fn queued(&self, thread_id: &str) -> Vec<QueuedMessage> {
+        let connection = self.lock();
+        let mut statement = connection.prepare("SELECT id, text, attachments, created_at FROM queued_messages WHERE thread_id = ?1 AND state = 'queued' ORDER BY created_at").unwrap();
+        statement.query_map([thread_id], |r| Ok(QueuedMessage {
+            id: r.get(0)?,
+            text: r.get(1)?,
+            attachments: serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default(),
+            created_at: r.get(3)?,
+        })).unwrap().filter_map(Result::ok).collect()
+    }
+
+    pub fn enqueue(&self, thread_id: &str, message: &QueuedMessage) {
+        let _ = self.lock().execute(
+            "INSERT INTO queued_messages (id, thread_id, text, attachments, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![message.id, thread_id, message.text, serde_json::to_string(&message.attachments).unwrap(), message.created_at],
+        );
+    }
+
+    pub fn set_queued(&self, id: &str, state: &str, text: Option<&str>) {
+        let connection = self.lock();
+        let _ = connection.execute("UPDATE queued_messages SET state = ?2 WHERE id = ?1", params![id, state]);
+        if let Some(text) = text {
+            let _ = connection.execute("UPDATE queued_messages SET text = ?2 WHERE id = ?1", params![id, text]);
+        }
+    }
+
+    // ---- attachments --------------------------------------------------------------------------------------------
+
+    pub fn add_attachment(&self, id: &str, sha: &str, name: &str, mime: &str, bytes: u64) {
+        let expires = now_ms() + 24 * 3600 * 1000;
+        let _ = self.lock().execute(
+            "INSERT INTO attachments (id, sha256, name, mime, bytes, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![id, sha, name, mime, bytes as i64, expires],
+        );
+    }
+
+    /// `(sha256, name, mime)` of an attachment, claiming it for the thread so the sweep keeps it.
+    pub fn claim_attachment(&self, id: &str, thread_id: &str) -> Option<(String, String, String)> {
+        let connection = self.lock();
+        let found = connection.query_row("SELECT sha256, name, mime FROM attachments WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional().ok().flatten();
+        if found.is_some() {
+            let _ = connection.execute("UPDATE attachments SET state = 'claimed', thread_id = ?2, expires_at = NULL WHERE id = ?1", params![id, thread_id]);
+        }
+        found
+    }
+
+    /// Pending attachments past their expiry; their blobs go when no other row names the same hash.
+    pub fn sweep_attachments(&self) -> Vec<String> {
+        let connection = self.lock();
+        let _ = connection.execute("DELETE FROM attachments WHERE state = 'pending' AND expires_at < ?1", [now_ms()]);
+        let mut statement = connection.prepare("SELECT DISTINCT sha256 FROM attachments").unwrap();
+        statement.query_map([], |r| r.get(0)).unwrap().filter_map(Result::ok).collect()
+    }
+
+    // ---- settings -----------------------------------------------------------------------------------------------
+
+    pub fn setting(&self, scope: &str, path: &str) -> Option<Value> {
+        self.lock().query_row("SELECT value FROM settings_kv WHERE scope = ?1 AND path = ?2", [scope, path], |r| r.get::<_, String>(0))
+            .optional().ok().flatten().and_then(|s| serde_json::from_str(&s).ok())
+    }
+
+    pub fn set_setting(&self, scope: &str, path: &str, value: &Value) {
+        let _ = self.lock().execute(
+            "INSERT INTO settings_kv (scope, path, value) VALUES (?1, ?2, ?3) ON CONFLICT(scope, path) DO UPDATE SET value = excluded.value",
+            params![scope, path, value.to_string()],
+        );
+    }
+
+    // ---- devices ------------------------------------------------------------------------------------------------
+
+    pub fn add_device(&self, id: &str, name: &str, token_hash: &str, scopes: &[String]) {
+        let _ = self.lock().execute(
+            "INSERT INTO devices (id, name, token_hash, scopes, paired_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id, name, token_hash, scopes.join(","), now_ms()],
+        );
+    }
+
+    /// `(device id, scopes)` for a token hash, marking the device seen.
+    pub fn device_for(&self, token_hash: &str) -> Option<(String, Vec<String>)> {
+        let connection = self.lock();
+        let found: Option<(String, String)> = connection.query_row("SELECT id, scopes FROM devices WHERE token_hash = ?1", [token_hash], |r| Ok((r.get(0)?, r.get(1)?))).optional().ok().flatten();
+        if let Some((id, _)) = &found {
+            let _ = connection.execute("UPDATE devices SET last_seen_at = ?2 WHERE id = ?1", params![id, now_ms()]);
+        }
+        found.map(|(id, scopes)| (id, scopes.split(',').filter(|s| !s.is_empty()).map(String::from).collect()))
+    }
+
+    pub fn devices(&self) -> Vec<(String, String, Vec<String>, i64, Option<i64>)> {
+        let connection = self.lock();
+        let mut statement = connection.prepare("SELECT id, name, scopes, paired_at, last_seen_at FROM devices ORDER BY paired_at").unwrap();
+        statement.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?.split(',').map(String::from).collect(), r.get(3)?, r.get(4)?)))
+            .unwrap().filter_map(Result::ok).collect()
+    }
+
+    pub fn revoke_device(&self, id: &str) {
+        let _ = self.lock().execute("DELETE FROM devices WHERE id = ?1", [id]);
+    }
+
+    // ---- scheduled ----------------------------------------------------------------------------------------------
+
+    pub fn scheduled(&self) -> Vec<Scheduled> {
+        let connection = self.lock();
+        let mut statement = connection.prepare("SELECT id, thread_id, cwd, prompt, every_mins, next_at, last_fired_at, state FROM scheduled ORDER BY next_at").unwrap();
+        statement.query_map([], |r| Ok(Scheduled {
+            id: r.get(0)?,
+            thread_id: r.get(1)?,
+            cwd: r.get(2)?,
+            prompt: r.get(3)?,
+            every_mins: r.get(4)?,
+            next_at: r.get(5)?,
+            last_fired_at: r.get(6)?,
+            paused: r.get::<_, String>(7)? == "paused",
+        })).unwrap().filter_map(Result::ok).collect()
+    }
+
+    pub fn save_scheduled(&self, task: &Scheduled) {
+        let _ = self.lock().execute(
+            "INSERT INTO scheduled (id, thread_id, cwd, prompt, every_mins, next_at, last_fired_at, state) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(id) DO UPDATE SET thread_id = excluded.thread_id, cwd = excluded.cwd, prompt = excluded.prompt, every_mins = excluded.every_mins,
+             next_at = excluded.next_at, last_fired_at = excluded.last_fired_at, state = excluded.state",
+            params![task.id, task.thread_id, task.cwd, task.prompt, task.every_mins, task.next_at, task.last_fired_at, if task.paused { "paused" } else { "active" }],
+        );
+    }
+
+    pub fn delete_scheduled(&self, id: &str) {
+        let _ = self.lock().execute("DELETE FROM scheduled WHERE id = ?1", [id]);
+    }
+
+    // ---- usage windows ------------------------------------------------------------------------------------------
+
+    pub fn save_usage_window(&self, harness: &str, id: &str, label: &str, used_pct: Option<f32>, resets_at: Option<i64>, duration: Option<u32>) {
+        let _ = self.lock().execute(
+            "INSERT INTO usage_windows (harness, window_id, label, used_pct, resets_at, window_duration_mins, checked_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(harness, window_id) DO UPDATE SET label = excluded.label, used_pct = excluded.used_pct, resets_at = excluded.resets_at,
+             window_duration_mins = excluded.window_duration_mins, checked_at = excluded.checked_at",
+            params![harness, id, label, used_pct, resets_at, duration, now_ms()],
+        );
+    }
+
+    pub fn usage_windows(&self) -> Vec<(String, String, String, Option<f32>, Option<i64>, Option<u32>, i64)> {
+        let connection = self.lock();
+        let mut statement = connection.prepare("SELECT harness, window_id, label, used_pct, resets_at, window_duration_mins, checked_at FROM usage_windows").unwrap();
+        statement.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))).unwrap().filter_map(Result::ok).collect()
+    }
+}
+
+fn migrate(connection: &mut Connection) -> Result<(), String> {
+    connection.execute_batch("CREATE TABLE IF NOT EXISTS migrations (ordinal INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)")
+        .map_err(|e| e.to_string())?;
+    let applied: Vec<(i64, String)> = {
+        let mut statement = connection.prepare("SELECT ordinal, name FROM migrations ORDER BY ordinal").map_err(|e| e.to_string())?;
+        statement.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(|e| e.to_string())?.filter_map(Result::ok).collect()
+    };
+    for (ordinal, name) in &applied {
+        match MIGRATIONS.get(*ordinal as usize - 1) {
+            Some((known, _)) if known == name => {}
+            Some((known, _)) => return Err(format!("The database's migration {ordinal} is {name}, but this build's is {known}. Refusing to open it.")),
+            None => return Err(format!("The database was written by a newer m4code (migration {name}). Update m4code to open it.")),
+        }
+    }
+    for (index, (name, sql)) in MIGRATIONS.iter().enumerate().skip(applied.len()) {
+        let tx = connection.transaction().map_err(|e| e.to_string())?;
+        tx.execute_batch(sql).map_err(|e| format!("Migration {name} failed: {e}"))?;
+        tx.execute("INSERT INTO migrations (ordinal, name, applied_at) VALUES (?1, ?2, ?3)", params![index as i64 + 1, name, now_ms()]).map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reordered_ledger_refuses_to_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.sqlite");
+        drop(Db::open(&path).unwrap());
+        let connection = Connection::open(&path).unwrap();
+        connection.execute("UPDATE migrations SET name = 'something_else' WHERE ordinal = 1", []).unwrap();
+        drop(connection);
+        let error = Db::open(&path).err().unwrap();
+        assert!(error.contains("Refusing to open"), "{error}");
+    }
+
+    #[test]
+    fn a_newer_database_refuses_to_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.sqlite");
+        drop(Db::open(&path).unwrap());
+        Connection::open(&path).unwrap().execute("INSERT INTO migrations VALUES (99, '0099_future', 0)", []).unwrap();
+        assert!(Db::open(&path).err().unwrap().contains("newer m4code"));
+    }
+
+    #[test]
+    fn a_command_receipt_returns_the_first_result() {
+        let db = Db::in_memory();
+        let first = db.commit_command("c1", Some("t1"), "thread.renamed", &serde_json::json!({"title": "a"}), &serde_json::json!({"ok": 1})).unwrap();
+        assert_eq!(db.receipt("c1"), Some((first, serde_json::json!({"ok": 1}))));
+        assert!(db.commit_command("c1", Some("t1"), "thread.renamed", &serde_json::json!({}), &serde_json::json!({})).is_err());
+    }
+
+    #[test]
+    fn entries_round_trip_and_truncate() {
+        let db = Db::in_memory();
+        let entries = [Entry::User("hi".into()), Entry::Agent("hello".into()), Entry::Agent("more".into())];
+        db.save_entries("t", &entries.iter().enumerate().collect::<Vec<_>>(), 3);
+        assert_eq!(db.entries("t"), entries);
+        db.save_entries("t", &[(1, &Entry::Agent("changed".into()))], 2);
+        assert_eq!(db.entries("t"), [Entry::User("hi".into()), Entry::Agent("changed".into())]);
+    }
+
+    #[test]
+    fn deleting_a_thread_takes_its_rows() {
+        let db = Db::in_memory();
+        let thread = ThreadSummary { id: "t".into(), cwd: "/w".into(), title: "x".into(), status: ThreadStatus::Idle, ..Default::default() };
+        db.insert_thread(&thread).unwrap();
+        db.save_entries("t", &[(0, &Entry::User("hi".into()))], 1);
+        db.commit_command("c", Some("t"), "k", &Value::Null, &Value::Null).unwrap();
+        db.delete_thread("t");
+        assert!(db.thread("t").is_none());
+        assert!(db.entries("t").is_empty());
+        assert!(db.receipt("c").is_none());
+    }
+}
