@@ -5,7 +5,7 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::StreamExt;
@@ -43,11 +43,32 @@ pub enum Command {
 #[derive(Clone)]
 pub struct Handle {
     tx: mpsc::UnboundedSender<Command>,
+    /// Quits waiting for this actor to finish saving, fired when it lets go of its thread.
+    waiters: Arc<Mutex<Vec<oneshot::Sender<()>>>>,
 }
 
 impl Handle {
     pub fn send(&self, command: Command) -> bool {
         self.tx.send(command).is_ok()
+    }
+
+    /// Stop the actor and get a receiver that fires once it has saved its work and released its thread, so a quit can
+    /// wait for the sessions it is closing (`Host::stop_all`).
+    pub fn stop(&self) -> oneshot::Receiver<()> {
+        let (tx, rx) = oneshot::channel();
+        self.waiters.lock().unwrap().push(tx);
+        if self.tx.send(Command::Stop).is_err() {
+            // The actor is already gone, so nothing is left to fire this; answer at once rather than hang the quit.
+            fire_waiters(&self.waiters);
+        }
+        rx
+    }
+}
+
+/// Answer every quit waiting on a stopped actor: it has saved what it had.
+fn fire_waiters(waiters: &Mutex<Vec<oneshot::Sender<()>>>) {
+    for waiter in waiters.lock().unwrap().drain(..) {
+        let _ = waiter.send(());
     }
 }
 
@@ -64,6 +85,7 @@ struct Waiting {
 struct Turn {
     run: i64,
     ordinal: u32,
+    generation: u64,
 }
 
 struct Actor {
@@ -85,20 +107,43 @@ struct Actor {
     last_state: Option<ThreadState>,
     events_tx: futures::channel::mpsc::UnboundedSender<AcpEvent>,
     events: futures::channel::mpsc::UnboundedReceiver<AcpEvent>,
+    /// Prompt results, tagged with the turn that asked for them: a rewind drops its turn, and the prompt it cancelled
+    /// answers later.
+    turns_tx: mpsc::UnboundedSender<(u64, Result<Value, String>)>,
+    turns: mpsc::UnboundedReceiver<(u64, Result<Value, String>)>,
+    /// Bumped for every turn, so a result can be matched against the turn that is current now.
+    generation: u64,
+    /// A prompt answered on dead pipes: the exit event that follows, once the agent's stderr has been read, ends this
+    /// actor, and nothing can be sent until it has.
+    gone: bool,
+    /// The connection is gone for good: the actor ends, and the next send starts a fresh one.
+    finished: bool,
     /// Seed the next prompt with the transcript, because the agent's own memory of it was lost (a rewind or a handoff).
     seed_history: bool,
 }
 
 pub fn spawn(host: Arc<Host>, id: String) -> Handle {
     let (tx, rx) = mpsc::unbounded_channel();
-    let handle = Handle { tx };
-    tokio::spawn(run(host, id, rx));
+    let waiters: Arc<Mutex<Vec<oneshot::Sender<()>>>> = Default::default();
+    let handle = Handle { tx, waiters: waiters.clone() };
+    tokio::spawn(run(host, id, rx, waiters));
     handle
 }
 
-async fn run(host: Arc<Host>, id: String, mut commands: mpsc::UnboundedReceiver<Command>) {
-    let Some(summary) = host.db.thread(&id) else { return };
+async fn run(
+    host: Arc<Host>,
+    id: String,
+    mut commands: mpsc::UnboundedReceiver<Command>,
+    waiters: Arc<Mutex<Vec<oneshot::Sender<()>>>>,
+) {
+    let Some(summary) = host.db.thread(&id) else {
+        // A bogus or deleted thread id leaves nothing to own, and a handle kept in the map would swallow every later
+        // send instead of letting a fresh actor start.
+        host.forget_session(&id);
+        return;
+    };
     let (events_tx, events) = futures::channel::mpsc::unbounded();
+    let (turns_tx, turns) = mpsc::unbounded_channel();
     let mut thread = Thread::default();
     thread.entries = host.db.entries(&id);
     thread.settle_notices();
@@ -120,40 +165,69 @@ async fn run(host: Arc<Host>, id: String, mut commands: mpsc::UnboundedReceiver<
         last_state: None,
         events_tx,
         events,
+        turns_tx,
+        turns,
+        generation: 0,
+        gone: false,
+        finished: false,
         seed_history: false,
     };
     let seeded = host.db.thread_meta(&id)["seedHistory"].as_bool() == Some(true);
     actor.seed_history = seeded;
     actor.settle_running_tools();
-    let opened = actor.open(&summary).await;
-    if let Err(why) = opened {
-        actor.fail(why);
-    } else {
-        actor.set_status(ThreadStatus::Idle, None);
-        actor.send_next().await;
+    let mut failed = false;
+    match actor.open(&summary).await {
+        Ok(()) => {
+            actor.set_status(ThreadStatus::Idle, None);
+            actor.send_next().await;
+        }
+        Err(why) => {
+            actor.fail(why);
+            failed = true;
+        }
     }
     actor.publish_state();
     let mut flush = tokio::time::interval(Duration::from_millis(250));
     flush.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    loop {
-        tokio::select! {
-            command = commands.recv() => {
-                let Some(command) = command else { break };
-                if matches!(command, Command::Stop) {
-                    break;
+    let mut stopping = false;
+    if !failed {
+        loop {
+            tokio::select! {
+                command = commands.recv() => {
+                    let Some(command) = command else { break };
+                    if matches!(command, Command::Stop) {
+                        stopping = true;
+                        break;
+                    }
+                    actor.on_command(command).await;
                 }
-                actor.on_command(command).await;
+                event = actor.events.next() => {
+                    let Some(event) = event else { break };
+                    actor.on_event(event).await;
+                }
+                turn = actor.turns.recv() => {
+                    let Some((generation, result)) = turn else { break };
+                    actor.turn_ended(generation, result).await;
+                }
+                _ = flush.tick() => actor.save(),
             }
-            event = actor.events.next() => {
-                let Some(event) = event else { break };
-                actor.on_event(event).await;
+            // The connection died for good: stop here, so the next send starts a fresh actor that resumes the thread
+            // instead of queueing into this one forever.
+            if actor.finished {
+                break;
             }
-            _ = flush.tick() => actor.save(),
+            actor.publish_state();
         }
-        actor.publish_state();
     }
     actor.shutdown();
+    actor.drain_commands(&mut commands);
     host.forget_session(&id);
+    fire_waiters(&waiters);
+    // A message handed over as the agent died, or as this actor stopped, is in the store's queue: start the actor that
+    // will send it. Not after a stop (the user asked for quiet) and not for a session that cannot start at all.
+    if !failed && !stopping && !host.db.queued(&id).is_empty() && host.db.thread(&id).is_some() {
+        host.session(&id);
+    }
 }
 
 impl Actor {
@@ -357,17 +431,11 @@ impl Actor {
 
     /// Mirror the live model, effort and permission onto the thread's row.
     fn sync_summary_options(&mut self) {
-        let Some(mut summary) = self.host.db.thread(&self.id) else { return };
-        if let Some(model) = self.thread.option("model") {
-            summary.model = Some(model.current.clone());
-        }
-        if let Some(effort) = self.thread.option("thought_level") {
-            summary.effort = Some(effort.current.clone());
-        }
-        if let Some(mode) = &self.thread.mode {
-            summary.permission = Permission::ALL.into_iter().find(|p| p.native(self.harness) == Some(mode.as_str())).or(summary.permission);
-        }
-        self.host.save_thread(summary);
+        let model = self.thread.option("model").map(|option| option.current.clone());
+        let effort = self.thread.option("thought_level").map(|option| option.current.clone());
+        let permission = self.thread.mode.as_deref().and_then(|mode| Permission::ALL.into_iter().find(|p| p.native(self.harness) == Some(mode)));
+        self.host.db.set_options(&self.id, model.as_deref(), effort.as_deref(), permission);
+        self.host.publish_row(&self.id);
     }
 
     // ---- commands -----------------------------------------------------------------------------------------------
@@ -453,6 +521,13 @@ impl Actor {
             }
             Command::Truncate(len) => {
                 self.interrupt();
+                // The prompt in flight is cancelled with the session that asked for it; end its run here, and forget
+                // the turn, so the result it eventually answers cannot mark the reopened thread failed.
+                if let Some(turn) = self.turn.take() {
+                    self.host.db.end_run(turn.run, "cancelled", None, None);
+                }
+                self.turn_started_at = None;
+                self.generation += 1;
                 self.thread.entries.truncate(len);
                 self.dirty = Some(self.dirty.map_or(len, |d| d.min(len)));
                 self.save();
@@ -471,6 +546,8 @@ impl Actor {
                     && let Err(why) = self.open(&summary).await
                 {
                     self.fail(why);
+                    // Nothing is left to send to: end the actor so the thread reopens when it is used again.
+                    self.finished = true;
                     return;
                 }
                 self.set_status(ThreadStatus::Idle, None);
@@ -488,7 +565,7 @@ impl Actor {
 
     /// Every adapter is asked through `_session/steering`; one that refuses gets the message queued instead.
     fn can_steer(&self) -> bool {
-        self.connection.is_some()
+        self.connection.is_some() && !self.gone
     }
 
     async fn steer(&mut self, message: QueuedMessage) {
@@ -537,12 +614,14 @@ impl Actor {
 
     /// Start the next queued message when no turn is running.
     async fn send_next(&mut self) {
-        if self.turn.is_some() || self.connection.is_none() {
+        if self.turn.is_some() || self.gone {
             return;
         }
+        // Look for somewhere to send before taking a message: with no live session the message must stay queued, not be
+        // popped and marked sent into nothing.
+        let (Some(connection), Some(sid)) = (self.connection.clone(), self.session_id.clone()) else { return };
         let Some(message) = self.queue.pop_front() else { return };
         self.host.db.set_queued(&message.id, "sent", None);
-        let (Some(connection), Some(sid)) = (self.connection.clone(), self.session_id.clone()) else { return };
         let entry_index = self.thread.entries.len();
         let compact = message.text.starts_with('/');
         if let Some(at) = self.thread.sent(message.text.clone()) {
@@ -562,7 +641,9 @@ impl Actor {
         let model = self.thread.option("model").map(|o| o.current.clone());
         let effort = self.thread.option("thought_level").map(|o| o.current.clone());
         let run = self.host.db.start_run(&self.id, self.harness.key(), model.as_deref(), self.thread.mode.as_deref(), effort.as_deref());
-        self.turn = Some(Turn { run, ordinal });
+        self.generation += 1;
+        let generation = self.generation;
+        self.turn = Some(Turn { run, ordinal, generation });
         self.turn_started_at = Some(now_ms());
         self.set_status(ThreadStatus::Working, None);
         let text = if self.seed_history && !compact {
@@ -582,9 +663,9 @@ impl Actor {
             }
         }
         let request = connection.request("session/prompt", json!({"sessionId": sid, "prompt": prompt}));
-        let events = self.events_tx.clone();
+        let turns = self.turns_tx.clone();
         tokio::spawn(async move {
-            let _ = events.unbounded_send(AcpEvent::TurnEnded(request.await));
+            let _ = turns.send((generation, request.await));
         });
         if !compact {
             self.host.maybe_title(&self.id, &message.text);
@@ -614,20 +695,18 @@ impl Actor {
                 if let Some(at) = self.thread.apply(&update) {
                     self.changed(at);
                 }
+                // One column at a time: the row's title may have been renamed and its status is the turn's.
                 if self.thread.title != title
                     && let Some(title) = self.thread.title.clone()
-                    && let Some(mut summary) = self.host.db.thread(&self.id)
-                    && summary.title == "New session"
+                    && self.host.db.set_title_if(&self.id, "New session", &title)
                 {
-                    summary.title = title;
-                    self.host.save_thread(summary);
+                    self.host.publish_row(&self.id);
                 }
                 if self.thread.context != context
                     && let Some((used, size)) = self.thread.context
-                    && let Some(mut summary) = self.host.db.thread(&self.id)
                 {
-                    summary.context = Some(ContextUse { used, size });
-                    self.host.save_thread(summary);
+                    self.host.db.set_context(&self.id, Some(ContextUse { used, size }));
+                    self.host.publish_row(&self.id);
                 }
                 if update["sessionUpdate"] == "current_mode_update" || update["sessionUpdate"] == "config_option_update" {
                     self.sync_summary_options();
@@ -676,7 +755,9 @@ impl Actor {
                 self.ended(why);
             }
             AcpEvent::Exited(words) => self.ended((!words.is_empty()).then_some(words)),
-            AcpEvent::TurnEnded(result) => self.turn_ended(result).await,
+            // Prompt results come over `turns`, tagged with their turn; a result on this channel belongs to none of
+            // ours (a rewind's cancelled prompt answers after the session that asked was replaced).
+            AcpEvent::TurnEnded(_) => {}
         }
     }
 
@@ -690,7 +771,18 @@ impl Actor {
         self.host.notify(Some(&self.id), &thread_title, &title, NotifyKind::NeedsYou);
     }
 
-    async fn turn_ended(&mut self, result: Result<Value, String>) {
+    async fn turn_ended(&mut self, generation: u64, result: Result<Value, String>) {
+        // A result for a turn a rewind already dropped: its prompt was cancelled along with the session that asked,
+        // and the thread has moved on, so what it says about the thread is no longer true.
+        if self.turn.as_ref().map(|turn| turn.generation) != Some(generation) {
+            return;
+        }
+        // The agent's pipes are gone: the exit event that follows ends this actor and reports why the turn failed, so
+        // keep the turn for it and stop taking messages.
+        if matches!(&result, Err(why) if why == AGENT_GONE) {
+            self.gone = true;
+            return;
+        }
         let Some(turn) = self.turn.take() else { return };
         self.turn_started_at = None;
         self.settle_running_tools();
@@ -707,13 +799,9 @@ impl Actor {
                     let cost = usage["costUsd"].as_f64().or_else(|| usage.pointer("/cost/amount").and_then(Value::as_f64));
                     let model = self.thread.option("model").map(|o| o.current.clone());
                     self.host.db.add_usage_sample(&self.id, self.harness.key(), model.as_deref(), Tokens { input: turn_usage.input_tokens, output: turn_usage.output_tokens, cached: turn_usage.cached_read_tokens }, cost);
-                    if let Some(mut summary) = self.host.db.thread(&self.id) {
-                        summary.tokens += turn_usage.input_tokens + turn_usage.output_tokens;
-                        if let Some(cost) = cost {
-                            summary.cost_usd = Some(summary.cost_usd.unwrap_or(0.0) + cost);
-                        }
-                        self.host.save_thread(summary);
-                    }
+                    // Added to the row's totals rather than read and written back, so a turn never undoes them.
+                    self.host.db.add_usage(&self.id, turn_usage.input_tokens + turn_usage.output_tokens, cost);
+                    self.host.publish_row(&self.id);
                 }
                 let cancelled = value["stopReason"] == "cancelled";
                 self.host.db.end_run(turn.run, if cancelled { "cancelled" } else { "completed" }, usage.as_ref(), None);
@@ -766,6 +854,9 @@ impl Actor {
 
     fn ended(&mut self, why: Option<String>) {
         self.connection = None;
+        // The connection cannot come back, so the actor stops once this is handled: the next send starts a fresh actor
+        // that reopens the stored session.
+        self.finished = true;
         if let Some(turn) = self.turn.take() {
             self.host.db.end_run(turn.run, "failed", None, Some(("exited", why.as_deref().unwrap_or("the agent stopped"))));
         }
@@ -797,10 +888,7 @@ impl Actor {
             self.publish_entry(index);
         }
         self.dirty = Some(self.dirty.map_or(at, |d| d.min(at)));
-        if let Some(mut summary) = self.host.db.thread(&self.id) {
-            summary.last_activity = now_ms();
-            self.host.db.update_thread(&summary);
-        }
+        self.host.db.touch_activity(&self.id, now_ms());
     }
 
     fn publish_entry(&self, index: usize) {
@@ -841,18 +929,13 @@ impl Actor {
     }
 
     fn set_status(&mut self, status: ThreadStatus, reason: Option<String>) {
-        let Some(mut summary) = self.host.db.thread(&self.id) else { return };
+        let Some(summary) = self.host.db.thread(&self.id) else { return };
         if summary.status == status && summary.status_reason == reason {
             return;
         }
-        summary.status = status;
-        summary.status_reason = reason;
-        if status == ThreadStatus::Working {
-            // New activity wakes a snoozed or settled thread.
-            summary.snoozed_until = None;
-            summary.settled_at = None;
-        }
-        self.host.save_thread(summary);
+        // Status and why only: the row's other columns belong to whoever else writes them.
+        self.host.db.set_status(&self.id, status, reason.as_deref(), status == ThreadStatus::Working);
+        self.host.publish_row(&self.id);
     }
 
     fn shutdown(&mut self) {
@@ -864,9 +947,31 @@ impl Actor {
         if let Some(turn) = self.turn.take() {
             self.host.db.end_run(turn.run, "cancelled", None, None);
         }
-        self.set_status(ThreadStatus::Closed, None);
+        self.turn_started_at = None;
+        // A thread whose agent exited, or never started, keeps that status: closing it would hide why it stopped.
+        let kept = self.host.db.thread(&self.id).is_some_and(|t| matches!(t.status, ThreadStatus::Failed | ThreadStatus::Limited));
+        if !kept {
+            self.set_status(ThreadStatus::Closed, None);
+        }
+    }
+
+    /// Keep what was still in the channel when the actor stopped: a message sent at the moment of a stop belongs in the
+    /// store's queue, where the next actor picks it up, not in a channel that is about to be dropped.
+    fn drain_commands(&mut self, commands: &mut mpsc::UnboundedReceiver<Command>) {
+        while let Ok(command) = commands.try_recv() {
+            match command {
+                Command::Send(message, _) => self.host.db.enqueue(&self.id, &message),
+                Command::RemoveQueued(id) => self.host.db.set_queued(&id, "cancelled", None),
+                Command::EditQueued(id, text) => self.host.db.set_queued(&id, "queued", Some(&text)),
+                _ => {}
+            }
+        }
     }
 }
+
+/// What `Connection::request` answers with once the agent's pipes are gone (`harness/acp.rs`): a prompt that fails
+/// this way says the transport died, not that the turn did.
+const AGENT_GONE: &str = "the agent stopped";
 
 fn is_conversation_update(update: &Value) -> bool {
     matches!(
@@ -879,5 +984,183 @@ async fn deadline<T>(step: &str, request: impl std::future::Future<Output = Resu
     match tokio::time::timeout(Duration::from_secs(90), request).await {
         Ok(result) => result,
         Err(_) => Err(format!("Timed out while {step}.")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::harness::Harness;
+
+    fn host() -> (tempfile::TempDir, Arc<Host>) {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::open(dir.path().to_path_buf()).unwrap();
+        (dir, host)
+    }
+
+    /// A thread row that a session can be started for.
+    fn session_thread(host: &Arc<Host>, harness: Harness) -> crate::protocol::ThreadSummary {
+        let cwd = host.data.join("project");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let thread = crate::host::new_thread(&cwd.to_string_lossy(), None, harness);
+        host.db.insert_thread(&thread).unwrap();
+        thread
+    }
+
+    fn message(text: &str) -> QueuedMessage {
+        QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text: text.into(), attachments: vec![], created_at: now_ms() }
+    }
+
+    /// The actor's own construction, without an agent behind it.
+    fn actor(host: &Arc<Host>, summary: &crate::protocol::ThreadSummary) -> Actor {
+        let (events_tx, events) = futures::channel::mpsc::unbounded();
+        let (turns_tx, turns) = mpsc::unbounded_channel();
+        Actor {
+            host: host.clone(),
+            id: summary.id.clone(),
+            harness: summary.harness,
+            cwd: PathBuf::from(&summary.cwd),
+            thread: Thread::default(),
+            connection: None,
+            session_id: None,
+            capabilities: Value::Null,
+            waiting: vec![],
+            queue: host.db.queued(&summary.id).into(),
+            turn: None,
+            turn_started_at: None,
+            dirty: None,
+            config_errors: vec![],
+            last_state: None,
+            events_tx,
+            events,
+            turns_tx,
+            turns,
+            generation: 0,
+            gone: false,
+            finished: false,
+            seed_history: false,
+        }
+    }
+
+    async fn until(what: &str, check: impl Fn() -> bool) {
+        for _ in 0..500 {
+            if check() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("never saw {what}");
+    }
+
+    #[tokio::test]
+    async fn a_message_stays_queued_until_there_is_a_session_to_take_it() {
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::Claude);
+        let mut actor = actor(&host, &summary);
+        let queued = message("hello");
+        host.db.enqueue(&summary.id, &queued);
+        actor.queue.push_back(queued.clone());
+        actor.send_next().await;
+        assert_eq!(actor.queue.len(), 1, "the message was popped with no session to send it to");
+        assert_eq!(host.db.queued(&summary.id).len(), 1, "the message was marked sent with no session to send it to");
+    }
+
+    #[tokio::test]
+    async fn commands_left_in_a_dying_actor_land_in_the_store() {
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::Claude);
+        let mut actor = actor(&host, &summary);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let sent = message("sent at the moment of a stop");
+        let dropped = message("removed before it was sent");
+        host.db.enqueue(&summary.id, &dropped);
+        tx.send(Command::Send(sent.clone(), false)).unwrap();
+        tx.send(Command::RemoveQueued(dropped.id.clone())).unwrap();
+        drop(tx);
+        actor.drain_commands(&mut rx);
+        let queued = host.db.queued(&summary.id);
+        assert_eq!(queued.len(), 1, "the stopped actor did not keep what it was handed");
+        assert_eq!(queued[0].id, sent.id);
+    }
+
+    #[tokio::test]
+    async fn a_turn_a_rewind_dropped_cannot_fail_the_thread_it_left() {
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::Claude);
+        let mut actor = actor(&host, &summary);
+        let run = host.db.start_run(&summary.id, "claude", None, None, None);
+        actor.generation = 7;
+        actor.turn = Some(Turn { run, ordinal: 1, generation: 7 });
+        actor.turn_ended(6, Err("the agent stopped".into())).await;
+        assert!(actor.turn.is_some(), "a stale result ended the current turn");
+        assert_ne!(host.db.thread(&summary.id).unwrap().status, ThreadStatus::Failed, "a stale result failed the thread");
+        actor.turn_ended(7, Ok(json!({"stopReason": "end_turn"}))).await;
+        assert!(actor.turn.is_none(), "the current turn's result was ignored");
+    }
+
+    #[tokio::test]
+    async fn a_prompt_answered_on_dead_pipes_waits_for_the_exit_event() {
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::Claude);
+        let mut actor = actor(&host, &summary);
+        let run = host.db.start_run(&summary.id, "claude", None, None, None);
+        actor.generation = 3;
+        actor.turn = Some(Turn { run, ordinal: 1, generation: 3 });
+        actor.turn_ended(3, Err(AGENT_GONE.into())).await;
+        assert!(actor.gone, "a dead transport went unnoticed");
+        assert!(actor.turn.is_some(), "the turn closed before the exit event could say why it failed");
+        assert_ne!(host.db.thread(&summary.id).unwrap().status, ThreadStatus::Failed);
+        // Nothing may be handed to those pipes, and nothing is marked sent.
+        actor.turn = None;
+        let queued = message("while the agent is dying");
+        host.db.enqueue(&summary.id, &queued);
+        actor.queue.push_back(queued);
+        actor.send_next().await;
+        assert_eq!(actor.queue.len(), 1, "a message went to dead pipes");
+        assert_eq!(host.db.queued(&summary.id).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_session_that_cannot_start_lets_go_of_its_thread() {
+        if std::env::var("M4CODE_ACP_SERVER").is_ok_and(|s| !s.is_empty()) {
+            // The fake agent starts where this expects the harness to be missing.
+            return;
+        }
+        let (_dir, host) = host();
+        // No executable path in the settings, so the session fails before any agent runs.
+        let summary = session_thread(&host, Harness::Claude);
+        host.session(&summary.id);
+        until("the failed session to stop", || host.running_session(&summary.id).is_none()).await;
+        let row = host.db.thread(&summary.id).unwrap();
+        assert_eq!(row.status, ThreadStatus::Failed, "the failure was hidden by the actor closing the thread");
+        assert!(row.status_reason.is_some());
+        // The next send starts a fresh actor instead of queueing into a dead one, and the message is kept.
+        let again = message("after the failure");
+        host.session(&summary.id).send(Command::Send(again.clone(), false));
+        until("the store to hold the message", || host.db.queued(&summary.id).iter().any(|m| m.id == again.id)).await;
+    }
+
+    #[tokio::test]
+    async fn a_stop_answers_a_quit_that_outlived_the_actor() {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let handle = Handle { tx, waiters: Default::default() };
+        drop(rx);
+        let wait = handle.stop();
+        tokio::time::timeout(Duration::from_secs(1), wait).await.expect("a stop against a gone actor never answered").unwrap();
+    }
+
+    #[tokio::test]
+    async fn every_quit_waiter_hears_that_the_actor_saved() {
+        let waiters: Arc<Mutex<Vec<oneshot::Sender<()>>>> = Default::default();
+        let mut receivers = vec![];
+        for _ in 0..2 {
+            let (tx, rx) = oneshot::channel();
+            waiters.lock().unwrap().push(tx);
+            receivers.push(rx);
+        }
+        fire_waiters(&waiters);
+        for rx in receivers {
+            tokio::time::timeout(Duration::from_secs(1), rx).await.expect("a waiter went unanswered").unwrap();
+        }
     }
 }
