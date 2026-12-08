@@ -215,7 +215,7 @@ async fn upload(State(host): State<Arc<Host>>, headers: HeaderMap, body: Bytes) 
     if !path.exists() && let Err(error) = std::fs::write(&path, &body) {
         return (StatusCode::INTERNAL_SERVER_ERROR, format!("Could not store the file: {error}")).into_response();
     }
-    let name = headers.get("x-file-name").and_then(|v| v.to_str().ok()).map(|n| percent_decode(n)).unwrap_or_else(|| "file".into());
+    let name = headers.get("x-file-name").and_then(|v| v.to_str().ok()).map(percent_decode).unwrap_or_else(|| "file".into());
     let mime = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("application/octet-stream").to_string();
     let id = uuid::Uuid::now_v7().to_string();
     host.db.add_attachment(&id, &sha, &name, &mime, body.len() as u64);

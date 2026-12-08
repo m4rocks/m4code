@@ -387,20 +387,6 @@ pub fn new_thread(cwd: &str, project_id: Option<String>, harness: crate::harness
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn set_path_creates_nested_objects() {
-        let mut value = json!({"a": 1});
-        set_path(&mut value, "b.c", json!(true));
-        assert_eq!(value, json!({"a": 1, "b": {"c": true}}));
-        set_path(&mut value, "a", json!(2));
-        assert_eq!(value["a"], 2);
-    }
-}
-
 /// What `--host` and the GUI share: open the store, start the background jobs, and serve.
 pub struct Started {
     pub host: Arc<Host>,
@@ -472,4 +458,18 @@ pub async fn start(options: Options) -> Result<Launch, String> {
     workers::start(host.clone());
     bridge::start(host.clone());
     Ok(Launch::Started(Started { host, addr: bound.addr, server, _lock: lock }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn set_path_creates_nested_objects() {
+        let mut value = json!({"a": 1});
+        set_path(&mut value, "b.c", json!(true));
+        assert_eq!(value, json!({"a": 1, "b": {"c": true}}));
+        set_path(&mut value, "a", json!(2));
+        assert_eq!(value["a"], 2);
+    }
 }
