@@ -1,39 +1,33 @@
 # AGENTS.md
 
-m4code is a native desktop app, written in Rust with GPUI, that runs coding-agent sessions (Claude Code, Codex, OpenCode and Antigravity) around the user's own CLIs. Agents talk to m4code over ACP and show in its chat view. The repository is `m4rocks/m4code`.
+m4code is a desktop app that runs coding-agent sessions (Claude Code, Codex, OpenCode and Antigravity) around the user's own CLIs. A Rust **host** owns the sessions and talks to agents over ACP; a React **client** talks to the host over one WebSocket. The Tauri window runs the host in-process; `--host` runs it alone for a browser or a paired device. The repository is `m4rocks/m4code`; issue #170 is the design contract.
 
 ## Layout
 
-- `src/main.rs`: startup, menus and assets.
-- `src/app/`: workspace state and behavior. `act.rs` dispatches actions, `keymap.rs` holds the key bindings, and the other files group methods by task. `headless.rs` and `headless/` drive the workspace on GPUI's test platform.
-- `src/panels/`: workspace rendering. `workspace_view.rs` is the root view.
-- `src/harness/`: harness-agnostic core (`mod.rs`, `acp.rs`, `compaction.rs`, `defaults.rs`, `limits.rs`, `permission.rs`, `runner.rs`, `subagents.rs`, `text_generation.rs`, `thread.rs`) plus isolated per-harness adapters (`claude/`, `codex/`, `opencode.rs`, `antigravity/`).
-- `src/mcp/`: m4code's built-in MCP server (`mod.rs`) and IPC request bridge (`bridge.rs`), shared across harnesses.
-- `src/thread/`: the conversation view and its composer.
-- `src/store.rs` and `src/store/`: persisted app state.
-- `src/git/` and `src/github/`: local Git and the GitHub pane.
-- `src/terminal/`: the shell panel, the only PTY in the app. `src/lsp/`: language servers.
-- `mod/`: the Claude Code plugin m4code installs, with tests in `mod/hooks/*.test.ts`.
-- `vendor/gpui-base`: vendored GPUI code. `scripts/`: packaging and icons.
+- `src-tauri/`: the one Rust crate (lib `m4code_lib`, bins `m4code` and `fake-agent`).
+  - `src/host/`: sessions (`session.rs`, one actor per thread), JSON-RPC routing (`rpc.rs`), HTTP and WebSocket server (`server.rs`), auth and pairing (`auth.rs`), and the method areas in `workers/`, `terminals.rs`, `usage.rs`, `importer.rs`, `bridge.rs`. `CONTRACT.md` lists every method.
+  - `src/protocol/`: the wire types. `ts-rs` exports them to `src/protocol/*.ts`.
+  - `src/store/db.rs`: SQLite. Migrations are append-only.
+  - `src/harness/`: the harness-agnostic core plus one adapter per harness. `src/mcp/`: m4code's MCP server for agents.
+  - `src/shell/`: the Tauri window, tray and native dialogs. The only module that sees Tauri, behind the default `gui` feature.
+  - `src/bin/fake_agent.rs`: a scripted ACP agent for tests.
+- `src/`: the web client. `runtime/` (connection, store, selection, typed `api`), `shell/` (layout, top bar, palette, commands), one folder per feature (`sessions/`, `chat/`, `composer/`, `home/`, `context/`, `editor/`, `terminal/`, `settings/`, `github/`), `ui/` (stock shadcn components and the theme), `platform/` (desktop vs browser).
+- `mod/`: the Claude Code plugin m4code installs. `scripts/`: the host demo, module-edge and commit-message checks.
 
 ## Commands
 
 `just` lists every recipe. The main ones:
 
-- `just build`, `just run`
-- `just lint`: `cargo clippy --locked --all-targets -- -D warnings`. CI runs this.
-- `just test-app`: Rust tests. The headless tests are `#[ignore]`d; run them with `just test-headless`, which builds the app binary first. They start m4code's MCP server from `target/debug/m4code`, and Codex fails to start a session without it.
-- `just test`: app and mod tests. The mod tests need the `claude` CLI on PATH.
-
-## Visual testing
-
-- Run `just screenshot home` or `just screenshot settings` after a UI change. Open `target/screenshots/<scenario>.png` with an image viewer and inspect the affected view. `just screenshot` defaults to `home`.
-- The runner in `src/screenshots.rs` renders the real workspace on GPUI's test platform with temporary app data and live harness and update checks disabled. The Settings scenario opens the dialog using the normal shortcut. Add a scenario there when testing another view or interaction.
-- The renderer needs a usable Vulkan or OpenGL adapter on Windows and Linux, or a Metal device on macOS. The PNG contains the GPUI window content at its test scale. Host fonts and native window decorations can differ from a desktop capture.
+- `just setup` once: installs the web dependencies and the commit-msg hook.
+- `just dev`: the desktop app with live reload. `just host` plus `just web`: the host alone and the client in a browser.
+- `just check`: everything CI checks. Narrower: `just rust`, `just web-check`, `just protocol-drift`, `just demo`.
+- `just protocol` after changing a type in `src-tauri/src/protocol/` or one it re-exports; commit the regenerated `src/protocol/`.
 
 ## Things to know
 
-- Debug builds use their own data folder, so they can run next to an installed release. Only one instance runs per data folder.
-- Some tests bake `CARGO_MANIFEST_DIR` in at compile time. A test binary built from another worktree that shares this `target/` will look for files in that worktree.
-- A NUL byte in any `.rs` file fails `source_tests::no_source_file_holds_a_nul_byte`, because git would treat the file as binary. Write `'\0'` instead.
+- Cargo runs without the window in checks (`--no-default-features`), so a host module that reaches for Tauri fails to compile. `scripts/module-edges.ts` enforces the rest of the layering.
+- `M4CODE_ACP_SERVER=<path to fake-agent>` points every harness at the fake agent and skips harness setup; `scripts/rpc.ts` uses it. Never point a dev host at the real data folder: pass `--data <temp dir>` or set `M4CODE_DATA_DIR`.
+- Tagged protocol enums need `rename_all_fields = "camelCase"` as well as `rename_all`, or their fields go out in snake_case.
+- The headless and GUI builds share `src-tauri/target/debug/m4code`; whichever built last is the one you run.
+- A NUL byte in any `.rs` file fails `source_tests::no_source_file_holds_a_nul_byte`. Write `'\0'` instead.
 - The README describes user-visible behavior; update it when that changes.
