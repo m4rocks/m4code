@@ -1,0 +1,207 @@
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { ThreadState } from "@/protocol/ThreadState";
+import type { ThreadSummary } from "@/protocol/ThreadSummary";
+import { useAppStore } from "@/runtime/store";
+
+import { Composer } from "./Composer";
+
+const sendMessage = vi.fn();
+const interruptThread = vi.fn();
+const searchFiles = vi.fn();
+const createThread = vi.fn();
+
+vi.mock("@/runtime/api", () => ({
+  api: {
+    sendMessage: (...args: unknown[]) => sendMessage(...args),
+    interruptThread: (...args: unknown[]) => interruptThread(...args),
+    searchFiles: (...args: unknown[]) => searchFiles(...args),
+    createThread: (...args: unknown[]) => createThread(...args),
+    setThreadOption: () => Promise.resolve(null),
+    setThreadPermission: () => Promise.resolve(null),
+    setThreadHarness: () => Promise.resolve(null),
+  },
+}));
+
+vi.mock("./upload", () => ({ uploadAttachment: () => Promise.resolve({ id: "a1", name: "x", mime: "", bytes: 1 }) }));
+
+function summary(overrides: Partial<ThreadSummary> = {}): ThreadSummary {
+  return {
+    id: "t1",
+    projectId: "p1",
+    cwd: "/work/one",
+    title: "A session",
+    harness: "claude",
+    model: "opus",
+    effort: null,
+    permission: "auto",
+    status: "idle",
+    statusReason: null,
+    createdAt: 0,
+    lastActivity: 0,
+    lastVisitedAt: null,
+    settledAt: null,
+    snoozedUntil: null,
+    pinnedAt: null,
+    archivedAt: null,
+    parentId: null,
+    side: false,
+    worktree: null,
+    tokens: 0,
+    costUsd: null,
+    context: { used: 42_000, size: 200_000 },
+    limitPolicy: { kind: "pause" },
+    ...overrides,
+  };
+}
+
+function state(): ThreadState {
+  return {
+    plan: [],
+    commands: [{ name: "compact", description: "Summarise the conversation" }],
+    config: [
+      {
+        id: "model",
+        name: "Model",
+        category: "model",
+        current: "opus",
+        choices: [
+          ["opus", "Opus"],
+          ["sonnet", "Sonnet"],
+        ],
+      },
+    ],
+    modes: [],
+    mode: null,
+    cacheUsage: {
+      turns: 0,
+      input_tokens: 0,
+      cached_read_tokens: 0,
+      cached_write_tokens: 0,
+      output_tokens: 0,
+      last_input_tokens: 0,
+      last_cached_read_tokens: 0,
+      last_cached_write_tokens: 0,
+    },
+    pending: [],
+    queued: [],
+    turnStartedAt: null,
+    checkpoints: [],
+    configErrors: [],
+  };
+}
+
+function seed(overrides: Partial<ThreadSummary> = {}) {
+  const thread = summary(overrides);
+  useAppStore.setState({
+    threads: { t1: thread },
+    details: { t1: { entries: [], state: state() } },
+    projects: [
+      { id: "p1", name: "One", path: "/work/one", branch: null, remote: null, trusted: true, addedAt: 1 },
+    ],
+    harnesses: [
+      {
+        harness: "claude",
+        name: "Claude Code",
+        enabled: true,
+        problem: null,
+        models: [{ id: "opus", name: "Opus" }],
+        efforts: ["low", "high"],
+        permissions: ["read-only", "auto", "full-access"],
+        capabilities: [],
+      },
+    ],
+  });
+}
+
+beforeEach(() => {
+  sendMessage.mockReset().mockResolvedValue({ queued: false });
+  interruptThread.mockReset().mockResolvedValue(null);
+  searchFiles.mockReset().mockResolvedValue([]);
+  createThread.mockReset();
+  useAppStore.setState({ threads: {}, details: {}, projects: [], harnesses: [] });
+});
+
+/** Mounted the way a pane mounts it, with no provider of its own above it. */
+function renderComposer() {
+  return render(<Composer threadId="t1" />);
+}
+
+afterEach(cleanup);
+
+describe("Composer", () => {
+  it("sends on Enter and empties the box", async () => {
+    seed();
+    renderComposer();
+    const box = screen.getByLabelText("Message the agent");
+    fireEvent.change(box, { target: { value: "ship it" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
+    expect(sendMessage).toHaveBeenCalledWith({
+      threadId: "t1",
+      text: "ship it",
+      attachments: [],
+      steer: false,
+    });
+    await waitFor(() => expect((box as HTMLTextAreaElement).value).toBe(""));
+  });
+
+  it("queues on Enter and steers on Mod+Enter while the session works", async () => {
+    seed({ status: "working" });
+    renderComposer();
+    const box = screen.getByLabelText("Message the agent");
+
+    fireEvent.change(box, { target: { value: "one more thing" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
+    expect(sendMessage.mock.calls[0][0]).toMatchObject({ steer: false });
+
+    fireEvent.change(box, { target: { value: "actually" } });
+    fireEvent.keyDown(box, { key: "Enter", metaKey: true });
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(2));
+    expect(sendMessage.mock.calls[1][0]).toMatchObject({ text: "actually", steer: true });
+  });
+
+  it("keeps the line break on Shift+Enter without sending", () => {
+    seed();
+    renderComposer();
+    const box = screen.getByLabelText("Message the agent");
+    fireEvent.change(box, { target: { value: "line" } });
+    fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("stops the running turn", async () => {
+    seed({ status: "working" });
+    renderComposer();
+    fireEvent.click(screen.getByLabelText("Stop the agent"));
+    await waitFor(() => expect(interruptThread).toHaveBeenCalledWith("t1"));
+  });
+
+  it("opens the slash menu and inserts the picked command", async () => {
+    seed();
+    renderComposer();
+    const box = screen.getByLabelText("Message the agent") as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "/comp" } });
+
+    const option = await screen.findByRole("option", { name: /\/compact/ });
+    expect(option).toBeTruthy();
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(box.value).toBe("/compact "));
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("searches project files for an @ mention", async () => {
+    seed();
+    searchFiles.mockResolvedValue(["src/main.ts"]);
+    renderComposer();
+    const box = screen.getByLabelText("Message the agent");
+    fireEvent.change(box, { target: { value: "read @src" } });
+
+    const option = await screen.findByRole("option", { name: /main\.ts/ });
+    expect(option).toBeTruthy();
+    expect(searchFiles).toHaveBeenCalledWith("/work/one", "src", 20);
+  });
+});

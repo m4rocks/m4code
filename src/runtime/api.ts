@@ -1,4 +1,3 @@
-import type { Attachment } from "@/protocol/Attachment";
 import type { CreateThread } from "@/protocol/CreateThread";
 import type { Device } from "@/protocol/Device";
 import type { DirEntry } from "@/protocol/DirEntry";
@@ -20,6 +19,8 @@ import type { UsageWindow } from "@/protocol/UsageWindow";
 import type { Welcome } from "@/protocol/Welcome";
 
 import type { Connection } from "./rpc";
+
+import { uploadAttachment } from "./upload";
 
 /**
  * Every host method, typed. One `Connection` is shared app-wide; `setConnection` is called once at startup.
@@ -198,16 +199,5 @@ export const api = {
   runImporter: () => call<ImporterResult>("importer.run"),
 
   /** `POST /attachments`: the bytes go over HTTP, not JSON-RPC. Auth is the same cookie or token. */
-  uploadAttachment: async (file: File): Promise<Attachment> => {
-    const response = await fetch("/attachments", {
-      method: "POST",
-      headers: {
-        "Content-Type": file.type || "application/octet-stream",
-        "X-File-Name": file.name,
-      },
-      body: file,
-    });
-    if (!response.ok) throw new Error(`attachment upload failed with ${response.status}`);
-    return (await response.json()) as Attachment;
-  },
+  uploadAttachment,
 };
