@@ -1,12 +1,485 @@
-//! `files.*`: directory listing, reading, writing and search under a project root (CONTRACT.md).
+//! `files.*`: directory listing, reading, writing and search under a project root, and `fs.browse`: the folder picker's
+//! way around the user's home (CONTRACT.md).
 
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use serde_json::Value;
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
 
 use crate::host::Host;
-use crate::protocol::RpcError;
+use crate::protocol::{DirEntry, ErrorCode, RpcError};
 
-pub async fn call(_host: &Arc<Host>, method: &str, _params: Value) -> Result<Value, RpcError> {
-    Err(super::unsupported(method))
+/// The most text `files.read` hands back. A larger file is reported with no text, so a client never waits on it.
+const MAX_TEXT: u64 = 5 * 1024 * 1024;
+
+/// How far into a file `files.read` looks for a NUL byte: the same span `files::read` treats as deciding binary.
+const SNIFF: u64 = 8 * 1024;
+
+/// How many entries one `files.search` walk collects, as the editor's quick open did.
+const WALK_LIMIT: usize = 20_000;
+
+pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value, RpcError> {
+    match method {
+        "fs.browse" => browse(host, params).await,
+        "files.list" => list(host, params).await,
+        "files.read" => read(host, params).await,
+        "files.write" => write(host, params).await,
+        "files.search" => search(host, params).await,
+        _ => Err(super::unsupported(method)),
+    }
+}
+
+fn parse<T: DeserializeOwned>(params: Value) -> Result<T, RpcError> {
+    serde_json::from_value(params).map_err(|e| RpcError::new(ErrorCode::BadRequest, format!("Bad parameters: {e}")))
+}
+
+fn outside() -> RpcError {
+    RpcError::new(ErrorCode::Forbidden, "That path is outside what this host can open.")
+}
+
+fn joined(error: tokio::task::JoinError) -> RpcError {
+    RpcError::new(ErrorCode::Failed, format!("The filesystem task stopped: {error}"))
+}
+
+/// Blocking filesystem work off the async runtime.
+async fn run<T: Send + 'static>(work: impl FnOnce() -> Result<T, RpcError> + Send + 'static) -> Result<T, RpcError> {
+    tokio::task::spawn_blocking(work).await.map_err(joined)?
+}
+
+/// A client's path, resolved and then checked against the host's guard. Links and `..` are resolved first, so a path
+/// cannot pass the check as one folder and be used as another.
+fn guarded(host: &Host, raw: &str) -> Result<PathBuf, RpcError> {
+    let asked = std::path::absolute(raw).map_err(|_| RpcError::new(ErrorCode::BadRequest, format!("{raw} is not a path.")))?;
+    let path = match dunce::canonicalize(&asked) {
+        Ok(path) => path,
+        // A file not written yet: the folder it would land in decides.
+        Err(_) => match (asked.parent(), asked.file_name()) {
+            (Some(folder), Some(name)) => dunce::canonicalize(folder)
+                .map(|folder| folder.join(name))
+                .map_err(|_| RpcError::new(ErrorCode::NotFound, "That folder does not exist."))?,
+            _ => return Err(RpcError::new(ErrorCode::BadRequest, format!("{raw} is not a path."))),
+        },
+    };
+    if !allowed(host, &path) {
+        return Err(outside());
+    }
+    Ok(path)
+}
+
+/// Whether the host may touch `path`: the host's own guard, and the same guard against resolved roots, because
+/// `Host::allowed_path` compares against the home, project and data folders as stored — a project reached through a
+/// link (or `/tmp` for `/private/tmp` on macOS) would otherwise be refused.
+fn allowed(host: &Host, path: &Path) -> bool {
+    if host.allowed_path(path) {
+        return true;
+    }
+    let roots = std::iter::once(host.data.clone())
+        .chain(directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf()))
+        .chain(host.db.projects().into_iter().map(|project| PathBuf::from(project.path)));
+    roots.filter_map(|root| dunce::canonicalize(root).ok()).any(|root| crate::platform::is_same_or_under(path, &root))
+}
+
+/// The user's home folder, resolved the same way every listed path is, so the two compare equal.
+fn home() -> Result<PathBuf, RpcError> {
+    let home = directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf());
+    home.map(|home| dunce::canonicalize(&home).unwrap_or(home))
+        .ok_or_else(|| RpcError::new(ErrorCode::Failed, "This machine has no home folder."))
+}
+
+/// A folder's entries, folders first and then by name (case-folded, so `a` and `A` stay together). Dot-files stay when
+/// `keep_hidden`, as a project listing keeps `.gitignore`; the picker's home listing leaves them out. `.git` never
+/// appears, and neither does whatever `ignore` hides.
+fn level(dir: &Path, keep_hidden: bool, ignore: Option<&Ignored>) -> Result<Vec<DirEntry>, RpcError> {
+    if !dir.is_dir() {
+        return Err(if dir.exists() {
+            RpcError::new(ErrorCode::BadRequest, "That is a file, not a folder.")
+        } else {
+            RpcError::new(ErrorCode::NotFound, "That folder does not exist.")
+        });
+    }
+    let read = std::fs::read_dir(dir).map_err(|e| RpcError::new(ErrorCode::Failed, format!("Could not list that folder: {e}")))?;
+    let mut found: Vec<(String, PathBuf, bool)> = Vec::new();
+    for entry in read.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == ".git" || (!keep_hidden && name.starts_with('.')) {
+            continue;
+        }
+        let path = entry.path();
+        if ignore.is_some_and(|rules| rules.hides(&path)) {
+            continue;
+        }
+        found.push((name, path.clone(), entry.file_type().is_ok_and(|t| t.is_dir())));
+    }
+    found.sort_by_cached_key(|(name, _, is_dir)| (!*is_dir, name.to_lowercase()));
+    let entries = found.into_iter().map(|(name, path, dir)| DirEntry { name, path: path.to_string_lossy().into_owned(), dir });
+    Ok(entries.collect())
+}
+
+/// What `dir`'s repository holds back from a listing. `files::list` walks a whole tree and has this check inside its
+/// walk; one level of one folder is cheaper than that walk, so the check is repeated here on its own.
+struct Ignored {
+    repo: git2::Repository,
+    workdir: PathBuf,
+}
+
+impl Ignored {
+    fn at(dir: &Path) -> Option<Self> {
+        let repo = git2::Repository::discover(dir).ok()?;
+        let workdir = repo.workdir()?.to_path_buf();
+        Some(Self { repo, workdir })
+    }
+
+    /// As in `files::list`: a path outside the work tree is never ignored.
+    fn hides(&self, path: &Path) -> bool {
+        path.strip_prefix(&self.workdir).is_ok_and(|rel| self.repo.is_path_ignored(rel).unwrap_or(false))
+    }
+}
+
+// ---- fs.browse --------------------------------------------------------------------------------------------------
+
+async fn browse(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
+    #[derive(Deserialize)]
+    struct Params {
+        path: Option<String>,
+    }
+    let params: Params = parse(params)?;
+    let home = home()?;
+    let path = match params.path {
+        Some(path) => guarded(host, &path)?,
+        None => home.clone(),
+    };
+    run(move || browse_folder(&path, &home)).await
+}
+
+/// `browse`'s answer for one folder: its entries, and its parent, which is `None` at home because that is as far up as
+/// a client may go.
+fn browse_folder(path: &Path, home: &Path) -> Result<Value, RpcError> {
+    if !crate::platform::is_same_or_under(path, home) {
+        return Err(RpcError::new(ErrorCode::Forbidden, "That folder is outside your home."));
+    }
+    let entries = level(path, false, None)?;
+    let parent = (crate::platform::path_key(path) != crate::platform::path_key(home))
+        .then(|| path.parent().map(|parent| parent.to_string_lossy().into_owned()))
+        .flatten();
+    Ok(json!({"path": path.to_string_lossy(), "parent": parent, "entries": entries}))
+}
+
+// ---- files.list -------------------------------------------------------------------------------------------------
+
+async fn list(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
+    #[derive(Deserialize)]
+    struct Params {
+        root: String,
+        path: Option<String>,
+    }
+    let params: Params = parse(params)?;
+    let root = guarded(host, &params.root)?;
+    let dir = match params.path {
+        Some(path) => guarded(host, &path)?,
+        None => root.clone(),
+    };
+    if !crate::platform::is_same_or_under(&dir, &root) {
+        return Err(RpcError::new(ErrorCode::Forbidden, "That folder is not in this project."));
+    }
+    let entries = run(move || level(&dir, true, Ignored::at(&dir).as_ref())).await?;
+    Ok(serde_json::to_value(entries)?)
+}
+
+// ---- files.read -------------------------------------------------------------------------------------------------
+
+async fn read(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
+    #[derive(Deserialize)]
+    struct Params {
+        path: String,
+    }
+    let params: Params = parse(params)?;
+    let path = guarded(host, &params.path)?;
+    run(move || read_file(&path)).await
+}
+
+/// `{ text, binary, size }`. A file is binary when its first `SNIFF` bytes hold a NUL or its text is not UTF-8; `text`
+/// is `None` for a binary file and for one over `MAX_TEXT`, which is read only far enough to look for a NUL.
+fn read_file(path: &Path) -> Result<Value, RpcError> {
+    let meta = std::fs::metadata(path).map_err(|_| RpcError::new(ErrorCode::NotFound, "There is no such file."))?;
+    if meta.is_dir() {
+        return Err(RpcError::new(ErrorCode::BadRequest, "That is a folder, not a file."));
+    }
+    let size = meta.len();
+    let failed = |e: std::io::Error| RpcError::new(ErrorCode::Failed, format!("Could not read that file: {e}"));
+    let mut file = std::fs::File::open(path).map_err(failed)?;
+    let mut bytes = Vec::with_capacity(SNIFF as usize);
+    (&mut file).take(SNIFF).read_to_end(&mut bytes).map_err(failed)?;
+    let mut binary = bytes.contains(&0);
+    let text = if binary || size > MAX_TEXT {
+        None
+    } else {
+        file.read_to_end(&mut bytes).map_err(failed)?;
+        match String::from_utf8(bytes) {
+            Ok(text) => Some(text),
+            Err(_) => {
+                binary = true;
+                None
+            }
+        }
+    };
+    Ok(json!({"text": text, "binary": binary, "size": size}))
+}
+
+// ---- files.write ------------------------------------------------------------------------------------------------
+
+async fn write(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
+    #[derive(Deserialize)]
+    struct Params {
+        path: String,
+        text: String,
+    }
+    let params: Params = parse(params)?;
+    let path = guarded(host, &params.path)?;
+    let text = params.text;
+    run(move || write_atomic(&path, &text)).await?;
+    Ok(Value::Null)
+}
+
+fn write_failed(name: &str, error: std::io::Error) -> RpcError {
+    RpcError::new(ErrorCode::Failed, format!("Could not write {name}: {error}"))
+}
+
+/// Write `text` over `path` without ever leaving half a file behind: the text goes to a temporary file beside it, which
+/// is then renamed over the file. A missing folder is refused rather than created, so a mistyped path cannot plant a
+/// tree of empty folders.
+fn write_atomic(path: &Path, text: &str) -> Result<(), RpcError> {
+    let Some(dir) = path.parent() else {
+        return Err(RpcError::new(ErrorCode::BadRequest, "That path has no folder to write in."));
+    };
+    if !dir.is_dir() {
+        return Err(RpcError::new(ErrorCode::NotFound, "That folder does not exist."));
+    }
+    let name = path.file_name().map_or_else(|| "file".to_string(), |name| name.to_string_lossy().into_owned());
+    let temp = path.with_file_name(format!(".{name}.{}.tmp", uuid::Uuid::now_v7()));
+    std::fs::write(&temp, text).map_err(|e| write_failed(&name, e))?;
+    // A script keeps the bit that makes it runnable.
+    if let Ok(meta) = std::fs::metadata(path) {
+        let _ = std::fs::set_permissions(&temp, meta.permissions());
+    }
+    if let Err(error) = std::fs::rename(&temp, path) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(write_failed(&name, error));
+    }
+    Ok(())
+}
+
+// ---- files.search -----------------------------------------------------------------------------------------------
+
+async fn search(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
+    #[derive(Deserialize)]
+    struct Params {
+        root: String,
+        query: String,
+        limit: Option<usize>,
+    }
+    let params: Params = parse(params)?;
+    let root = guarded(host, &params.root)?;
+    let query = params.query;
+    let limit = params.limit.unwrap_or(50);
+    let found = tokio::task::spawn_blocking(move || rank_project(&root, &query, limit)).await.map_err(joined)?;
+    Ok(json!(found))
+}
+
+/// The project's files that match `query`, best first, as paths relative to `root`. The walk and the ranking are the
+/// editor's quick open (`files::list`, `files::files_of` and `files::rank_paths`), so the host and a window order the
+/// same file list the same way.
+fn rank_project(root: &Path, query: &str, limit: usize) -> Vec<String> {
+    let listing = crate::files::list(root, WALK_LIMIT);
+    let paths: Vec<String> = crate::files::files_of(&listing.nodes).iter().map(|path| relative(path, &listing.root)).collect();
+    crate::files::rank_paths(query, &paths, limit).into_iter().map(|i| paths[i].clone()).collect()
+}
+
+/// `path` under `root`, with `/` separators: what a client shows and sends back.
+fn relative(path: &Path, root: &Path) -> String {
+    path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn host() -> (Arc<Host>, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::open(dir.path().to_path_buf()).unwrap();
+        (host, dir)
+    }
+
+    fn names(entries: &[DirEntry]) -> Vec<&str> {
+        entries.iter().map(|entry| entry.name.as_str()).collect()
+    }
+
+    #[tokio::test]
+    async fn a_path_outside_home_projects_and_the_data_folder_is_refused() {
+        let (host, data) = host();
+        let outside = tempfile::tempdir().unwrap();
+        let file = outside.path().join("notes.txt");
+        std::fs::write(&file, "x").unwrap();
+        // Where a temporary folder sits inside home, the guard rightly allows it and there is nothing to refuse.
+        if directories::BaseDirs::new().is_some_and(|dirs| outside.path().starts_with(dirs.home_dir())) {
+            return;
+        }
+        let raw = file.to_string_lossy().into_owned();
+        assert_eq!(read(&host, json!({"path": raw})).await.unwrap_err().code, ErrorCode::Forbidden);
+        assert_eq!(write(&host, json!({"path": raw, "text": "y"})).await.unwrap_err().code, ErrorCode::Forbidden);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "x", "nothing was written");
+
+        // `..` cannot carry a request out of a folder the guard does allow.
+        let escape = data.path().join("..").join(outside.path().file_name().unwrap()).join("notes.txt");
+        assert_eq!(read(&host, json!({"path": escape.to_string_lossy()})).await.unwrap_err().code, ErrorCode::Forbidden);
+    }
+
+    #[tokio::test]
+    async fn a_listing_stays_inside_its_project() {
+        let (host, data) = host();
+        let project = data.path().join("project");
+        let elsewhere = data.path().join("elsewhere");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(project.join("a.rs"), "").unwrap();
+        let listed = list(&host, json!({"root": project.to_string_lossy()})).await.unwrap();
+        assert_eq!(listed.as_array().unwrap().len(), 1, "{listed}");
+        let nested = list(&host, json!({"root": project.to_string_lossy(), "path": project.to_string_lossy()})).await.unwrap();
+        assert_eq!(nested, listed);
+
+        let error = list(&host, json!({"root": project.to_string_lossy(), "path": elsewhere.to_string_lossy()})).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::Forbidden, "{}", error.message);
+    }
+
+    #[tokio::test]
+    async fn a_method_this_area_does_not_have_is_unsupported() {
+        let (host, _data) = host();
+        assert_eq!(call(&host, "files.chmod", json!({})).await.unwrap_err().code, ErrorCode::Unsupported);
+    }
+
+    #[test]
+    fn a_project_folder_is_listed_one_level_without_git_or_ignored_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(root.join("target/debug")).unwrap();
+        std::fs::write(root.join("src/main.rs"), "").unwrap();
+        std::fs::write(root.join("target/debug/app"), "").unwrap();
+        std::fs::write(root.join(".gitignore"), "target/\n").unwrap();
+        std::fs::write(root.join(".hidden"), "").unwrap();
+        std::fs::write(root.join("README.md"), "").unwrap();
+        git2::Repository::init(&root).unwrap();
+
+        let entries = level(&root, true, Ignored::at(&root).as_ref()).unwrap();
+        assert_eq!(names(&entries), ["src", ".gitignore", ".hidden", "README.md"], "folders first, hidden files kept, .git and target left out");
+        assert!(entries[0].dir);
+        assert_eq!(entries[0].path, root.join("src").to_string_lossy());
+
+        let deeper = level(&root.join("src"), false, Ignored::at(&root.join("src")).as_ref()).unwrap();
+        assert_eq!(names(&deeper), ["main.rs"]);
+    }
+
+    #[test]
+    fn browsing_lists_folders_first_and_stops_at_home() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = dunce::canonicalize(tmp.path()).unwrap();
+        std::fs::create_dir_all(home.join("projects/demo")).unwrap();
+        std::fs::write(home.join("notes.md"), "").unwrap();
+        std::fs::write(home.join(".bashrc"), "").unwrap();
+
+        let value = browse_folder(&home, &home).unwrap();
+        assert_eq!(value["path"].as_str().unwrap(), home.to_string_lossy());
+        assert!(value["parent"].is_null(), "home is as far up as the picker goes");
+        let entries = value["entries"].as_array().unwrap();
+        assert_eq!(entries.iter().map(|e| e["name"].as_str().unwrap()).collect::<Vec<_>>(), ["projects", "notes.md"], "hidden entries are left out");
+
+        let value = browse_folder(&home.join("projects"), &home).unwrap();
+        assert_eq!(value["parent"].as_str().unwrap(), home.to_string_lossy());
+        assert_eq!(value["entries"][0]["name"], "demo");
+        assert_eq!(value["entries"][0]["dir"], true);
+
+        let outside = tempfile::tempdir().unwrap();
+        assert_eq!(browse_folder(outside.path(), &home).unwrap_err().code, ErrorCode::Forbidden);
+    }
+
+    #[test]
+    fn reading_reports_text_binary_and_size() {
+        let tmp = tempfile::tempdir().unwrap();
+        let text = tmp.path().join("a.rs");
+        std::fs::write(&text, "fn main() {}\n").unwrap();
+        let value = read_file(&text).unwrap();
+        assert_eq!(value["text"], "fn main() {}\n");
+        assert_eq!(value["binary"], false);
+        assert_eq!(value["size"], 13);
+
+        let binary = tmp.path().join("app");
+        std::fs::write(&binary, [0x7f, b'E', b'L', b'F', 0, 1]).unwrap();
+        let value = read_file(&binary).unwrap();
+        assert!(value["text"].is_null() && value["binary"].as_bool().unwrap(), "a NUL byte makes it binary");
+
+        let latin1 = tmp.path().join("notes.txt");
+        std::fs::write(&latin1, [b'c', b'a', b'f', 0xe9]).unwrap();
+        let value = read_file(&latin1).unwrap();
+        assert!(value["text"].is_null() && value["binary"].as_bool().unwrap(), "so does text that is not UTF-8");
+
+        let huge = tmp.path().join("huge.log");
+        std::fs::write(&huge, vec![b'a'; MAX_TEXT as usize + 1]).unwrap();
+        let value = read_file(&huge).unwrap();
+        assert!(value["text"].is_null(), "over five megabytes there is no text");
+        assert_eq!(value["binary"], false);
+        assert_eq!(value["size"], MAX_TEXT + 1);
+
+        assert_eq!(read_file(&tmp.path().join("missing")).unwrap_err().code, ErrorCode::NotFound);
+        assert_eq!(read_file(tmp.path()).unwrap_err().code, ErrorCode::BadRequest);
+    }
+
+    #[test]
+    fn a_write_replaces_the_file_in_one_step_and_needs_its_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("a.txt");
+        write_atomic(&path, "one\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\n");
+        write_atomic(&path, "two\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "two\n");
+        let left: Vec<String> = std::fs::read_dir(tmp.path()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(left, ["a.txt"], "no temporary file is left behind");
+
+        let missing = tmp.path().join("nope/a.txt");
+        assert_eq!(write_atomic(&missing, "x").unwrap_err().code, ErrorCode::NotFound);
+        assert!(!tmp.path().join("nope").exists(), "the folder is not created");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_saved_script_keeps_its_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("run.sh");
+        std::fs::write(&path, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_atomic(&path, "#!/bin/sh\necho hi\n").unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o755);
+    }
+
+    #[test]
+    fn search_ranks_the_best_match_first_and_skips_what_git_ignores() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        std::fs::create_dir_all(root.join("src/app")).unwrap();
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::create_dir_all(root.join("target")).unwrap();
+        for file in ["src/main.rs", "src/app/mod.rs", "docs/index.md", "README.md", "target/main.rs"] {
+            std::fs::write(root.join(file), "").unwrap();
+        }
+        std::fs::write(root.join(".gitignore"), "target/\n").unwrap();
+        git2::Repository::init(&root).unwrap();
+
+        assert_eq!(rank_project(&root, "main", 50), ["src/main.rs"], "the copy inside the ignored folder is left out");
+        assert_eq!(rank_project(&root, "index", 50), ["docs/index.md"]);
+        assert_eq!(rank_project(&root, "rs", 50), ["src/main.rs", "src/app/mod.rs"], "equally good matches, shorter path first");
+        assert_eq!(rank_project(&root, "rs", 1), ["src/main.rs"], "the limit keeps the best");
+        assert!(rank_project(&root, "zzz", 50).is_empty());
+    }
 }
