@@ -29,6 +29,7 @@ fn run_host(args: &[String]) -> i32 {
             return 2;
         }
     };
+    host::use_data_dir(&options.data);
     m4code_lib::logging::init(&options.data, "host");
     alacritty_terminal::tty::setup_env();
     m4code_lib::terminal::prepare_child_env();

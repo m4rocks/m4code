@@ -193,6 +193,7 @@ fn forward_notifications(app: &AppHandle, host: Arc<Host>) {
 
 pub fn run(args: &[String]) {
     let data = host::Options::from_args(args).map(|o| o.data).unwrap_or_else(|_| crate::datadir::data_dir());
+    host::use_data_dir(&data);
     crate::logging::init(&data, "app");
     alacritty_terminal::tty::setup_env();
     crate::terminal::prepare_child_env();

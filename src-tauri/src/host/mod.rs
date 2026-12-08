@@ -416,6 +416,13 @@ impl Options {
     }
 }
 
+/// Make `--data` the data folder for everything that finds it by itself: the MCP helper and its request files, the
+/// legacy store paths. Without this a host on a test folder would read and answer the real app's tool requests.
+pub fn use_data_dir(data: &Path) {
+    // SAFETY: called from `main` before the runtime or any other thread starts.
+    unsafe { std::env::set_var("M4CODE_DATA_DIR", data) };
+}
+
 /// Where a running host advertises itself to a second GUI on the same data folder (lifetime rule 5). Written 0600.
 pub fn advert_path(data: &Path) -> PathBuf {
     data.join("host.json")
