@@ -1,0 +1,116 @@
+import { describe, expect, it } from "vitest";
+
+import type { ConfigOption } from "@/protocol/ConfigOption";
+
+import {
+  buildRetryPrompt,
+  nextThinkingLevel,
+  stripRetryPrefix,
+  thoughtLevelOption,
+} from "./retry.logic";
+
+const thoughtOption = (current: string, choices: [string, string][]): ConfigOption => ({
+  id: "thought_level",
+  name: "Thinking",
+  category: "thought_level",
+  current,
+  choices,
+});
+
+const LEVELS: [string, string][] = [
+  ["default", "Default"],
+  ["low", "Low"],
+  ["medium", "Medium"],
+  ["high", "High"],
+];
+
+describe("thoughtLevelOption", () => {
+  it("finds the option by id", () => {
+    expect(thoughtLevelOption([thoughtOption("low", LEVELS)])?.id).toBe("thought_level");
+  });
+
+  it("falls back to the ACP category", () => {
+    const option = { ...thoughtOption("low", LEVELS), id: "effort" };
+    expect(thoughtLevelOption([option])?.id).toBe("effort");
+  });
+
+  it("returns null when the agent offers no thinking levels", () => {
+    expect(thoughtLevelOption([])).toBeNull();
+    expect(
+      thoughtLevelOption([{ ...thoughtOption("low", LEVELS), id: "reasoning", category: "model" }]),
+    ).toBeNull();
+  });
+});
+
+describe("nextThinkingLevel", () => {
+  it("steps up one level, skipping the default", () => {
+    expect(nextThinkingLevel([thoughtOption("low", LEVELS)])).toEqual({
+      kind: "higher",
+      level: { id: "thought_level", category: "thought_level", value: "medium", label: "Medium" },
+    });
+    expect(nextThinkingLevel([thoughtOption("medium", LEVELS)])).toEqual({
+      kind: "higher",
+      level: { id: "thought_level", category: "thought_level", value: "high", label: "High" },
+    });
+  });
+
+  it("starts from medium when the current value is unknown", () => {
+    expect(nextThinkingLevel([thoughtOption("mystery", LEVELS)])).toMatchObject({
+      kind: "higher",
+      level: { value: "high" },
+    });
+  });
+
+  it("reports the top level as the maximum", () => {
+    expect(nextThinkingLevel([thoughtOption("high", LEVELS)])).toEqual({ kind: "at-max" });
+  });
+
+  it("reports a missing option as unsupported", () => {
+    expect(nextThinkingLevel([])).toEqual({ kind: "unsupported" });
+    expect(
+      nextThinkingLevel([thoughtOption("low", [["default", "Default"]])]),
+    ).toEqual({ kind: "unsupported" });
+  });
+});
+
+describe("stripRetryPrefix", () => {
+  it("leaves an ordinary prompt alone", () => {
+    expect(stripRetryPrefix("Fix the build")).toBe("Fix the build");
+  });
+
+  it("removes one prefix", () => {
+    expect(stripRetryPrefix("Please retry this request:\n\nFix the build")).toBe("Fix the build");
+  });
+
+  it("removes stacked prefixes", () => {
+    expect(
+      stripRetryPrefix(
+        "Please retry this request with higher thinking:\n\nPlease retry this request:\n\nFix the build",
+      ),
+    ).toBe("Fix the build");
+  });
+
+  it("removes a quoted prefix", () => {
+    expect(stripRetryPrefix("> Please retry this request:\n>\n> Fix the build")).toBe("Fix the build");
+  });
+});
+
+describe("buildRetryPrompt", () => {
+  it("frames a plain retry", () => {
+    expect(buildRetryPrompt("Fix the build", false)).toBe("Please retry this request:\n\nFix the build");
+  });
+
+  it("frames a retry with higher thinking", () => {
+    expect(buildRetryPrompt("Fix the build", true)).toBe(
+      "Please retry this request with higher thinking:\n\nFix the build",
+    );
+  });
+
+  it("does not stack when retrying a retried prompt", () => {
+    const once = buildRetryPrompt("Fix the build", false);
+    expect(buildRetryPrompt(once, true)).toBe(
+      "Please retry this request with higher thinking:\n\nFix the build",
+    );
+  });
+});
+
