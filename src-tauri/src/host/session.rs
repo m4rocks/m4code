@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use futures::StreamExt;
 use serde_json::{Map, Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::harness::acp::{self, Connection, ElicitationField, ElicitationKind, Event as AcpEvent, Launch};
 use crate::harness::permission::Permission;
@@ -34,6 +34,9 @@ pub enum Command {
     EditQueued(String, String),
     /// Cut the conversation to `len` entries (a rewind); the agent's own history is reset with a fresh session.
     Truncate(usize),
+    /// A question from one of m4code's own tools (`ask_user`), not from ACP: the answers go back over `reply`, and a
+    /// dismissal or an interrupt drops it.
+    Ask { shown: PendingRequest, reply: oneshot::Sender<Map<String, Value>> },
     Stop,
 }
 
@@ -54,6 +57,8 @@ struct Waiting {
     acp_id: Value,
     /// For a question: the field names in order, to build the reply's `content`.
     fields: Vec<ElicitationField>,
+    /// Set for a question m4code's own tool asked; the answer goes here instead of to the agent over ACP.
+    reply: Option<oneshot::Sender<Map<String, Value>>>,
 }
 
 struct Turn {
@@ -391,6 +396,13 @@ impl Actor {
             Command::Answer { request_id, answers } => {
                 if let Some(at) = self.waiting.iter().position(|w| w.shown.id() == request_id) {
                     let waiting = self.waiting.remove(at);
+                    if let Some(reply) = waiting.reply {
+                        if let Some(answers) = answers {
+                            let _ = reply.send(answers);
+                        }
+                        self.after_answer();
+                        return;
+                    }
                     let reply = match answers {
                         None => acp::elicitation_cancel(),
                         Some(answers) => {
@@ -463,6 +475,13 @@ impl Actor {
                 }
                 self.set_status(ThreadStatus::Idle, None);
             }
+            Command::Ask { shown, reply } => {
+                let fields = match &shown {
+                    PendingRequest::Question { fields, .. } => fields.clone(),
+                    PendingRequest::Permission { .. } => vec![],
+                };
+                self.wait_on(shown, Value::Null, fields, Some(reply));
+            }
             Command::Stop => {}
         }
     }
@@ -498,7 +517,8 @@ impl Actor {
         {
             c.notify("session/cancel", json!({"sessionId": sid}));
         }
-        for waiting in self.waiting.drain(..) {
+        // A tool's own question is dismissed by dropping its reply.
+        for waiting in self.waiting.drain(..).filter(|w| w.reply.is_none()) {
             if let Some(c) = &self.connection {
                 let reply = match waiting.shown {
                     PendingRequest::Permission { .. } => acp::permission_outcome(None),
@@ -631,7 +651,7 @@ impl Actor {
                 }).collect();
                 let title = if title.is_empty() { tool.as_ref().map_or("The agent asks for permission", |t| t.title.as_str()) } else { title };
                 let shown = PendingRequest::Permission { id: uuid::Uuid::now_v7().to_string(), title: title.into(), tool, options };
-                self.wait_on(shown, id, vec![]);
+                self.wait_on(shown, id, vec![], None);
             }
             AcpEvent::Elicitation { id, params } => {
                 let fields = acp::parse_elicitation(&params);
@@ -643,7 +663,7 @@ impl Actor {
                 }
                 let title = params["message"].as_str().or_else(|| fields.first().map(|f| f.title.as_str())).unwrap_or("The agent has a question").to_string();
                 let shown = PendingRequest::Question { id: uuid::Uuid::now_v7().to_string(), title, fields: fields.clone() };
-                self.wait_on(shown, id, fields);
+                self.wait_on(shown, id, fields, None);
             }
             AcpEvent::RequestFailed(error) => {
                 if error.authentication_required() {
@@ -660,11 +680,11 @@ impl Actor {
         }
     }
 
-    fn wait_on(&mut self, shown: PendingRequest, acp_id: Value, fields: Vec<ElicitationField>) {
+    fn wait_on(&mut self, shown: PendingRequest, acp_id: Value, fields: Vec<ElicitationField>, reply: Option<oneshot::Sender<Map<String, Value>>>) {
         let title = match &shown {
             PendingRequest::Permission { title, .. } | PendingRequest::Question { title, .. } => title.clone(),
         };
-        self.waiting.push(Waiting { shown, acp_id, fields });
+        self.waiting.push(Waiting { shown, acp_id, fields, reply });
         self.set_status(ThreadStatus::NeedsYou, None);
         let thread_title = self.host.db.thread(&self.id).map(|t| t.title).unwrap_or_default();
         self.host.notify(Some(&self.id), &thread_title, &title, NotifyKind::NeedsYou);

@@ -13,7 +13,8 @@ use super::session::Command;
 use crate::harness::thread::Entry;
 use crate::harness::Harness;
 use crate::mcp::bridge::{self, Request};
-use crate::protocol::CreateThread;
+use crate::harness::acp::{ElicitationField, ElicitationKind, ElicitationOption};
+use crate::protocol::{CreateThread, PendingRequest};
 use crate::store::db::now_ms;
 
 /// How often the request folder is read. The helper waits up to `bridge::PATIENCE` for the answer.
@@ -28,8 +29,10 @@ pub fn start(host: Arc<Host>) {
         loop {
             tick.tick().await;
             let pending = tokio::task::spawn_blocking(bridge::take_requests).await.unwrap_or_default();
+            // Each request answers on its own task: a question waits on the user and must not hold up the rest.
             for request in pending {
-                answer(&host, &request).await;
+                let host = host.clone();
+                tokio::spawn(async move { answer(&host, &request).await });
             }
         }
     });
@@ -59,7 +62,7 @@ async fn handle(host: &Arc<Host>, request: &Request) -> Result<String, String> {
         "set_model" => set_model(host, asking, args).await,
         "start_code_session" => start_session(host, asking, args).await,
         "set_tab_title" => set_title(host, asking, args),
-        "ask_user" => ask_user(args),
+        "ask_user" => ask_user(host, asking, args, request.deadline).await,
         other => Err(format!("m4code has no answer for {other}.")),
     }
 }
@@ -307,11 +310,56 @@ async fn start_session(host: &Arc<Host>, asking: &str, args: &Value) -> Result<S
     Ok(format!("Started “{}” (id {}) in {}.", thread.title, thread.id, path.display()))
 }
 
-/// A question has to wait for the user, and waiting questions belong to the session actor (`session.rs`), which starts
-/// one only for a request its own agent made over ACP. Until it takes one from here, the tool says so rather than
-/// leaving the model waiting for an answer that will never come.
-fn ask_user(_args: &Value) -> Result<String, String> {
-    Err("m4code can't put a question to the user from a tool call here. Ask it in one short message instead.".into())
+/// Shows the question in the asking session's chat, like a question the agent asks over ACP, and waits for the user.
+/// The helper gives up at `deadline`; the question is then withdrawn so it does not linger unanswerable.
+async fn ask_user(host: &Arc<Host>, asking: &str, args: &Value, deadline: i64) -> Result<String, String> {
+    let shown = question(args)?;
+    let id = shown.id().to_string();
+    let session = host.running_session(asking).ok_or("This session is not running, so nobody can see a question.")?;
+    let (reply, answer) = tokio::sync::oneshot::channel();
+    if !session.send(Command::Ask { shown, reply }) {
+        return Err("This session stopped before the question could be shown.".into());
+    }
+    let wait = Duration::from_secs(deadline.saturating_sub(crate::store::now()).max(0) as u64);
+    match tokio::time::timeout(wait, answer).await {
+        Ok(Ok(answers)) => Ok(match answers.get("answer") {
+            Some(Value::Array(chosen)) => chosen.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "),
+            Some(Value::String(chosen)) => chosen.clone(),
+            _ => return Err("The user answered with nothing selected.".into()),
+        }),
+        Ok(Err(_)) => Err("The user dismissed the question.".into()),
+        Err(_) => {
+            session.send(Command::Answer { request_id: id, answers: None });
+            Err("The user did not answer in time.".into())
+        }
+    }
+}
+
+/// The `ask_user` arguments as a one-field question whose option values are their labels, so the answer reads back.
+fn question(args: &Value) -> Result<PendingRequest, String> {
+    let title = args["question"].as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or("Give a non-empty `question`.")?;
+    let options: Vec<ElicitationOption> = args["options"]
+        .as_array()
+        .ok_or("Give at least one option in `options`.")?
+        .iter()
+        .filter_map(|option| {
+            let label = option["label"].as_str().or_else(|| option.as_str())?.trim();
+            (!label.is_empty()).then(|| ElicitationOption {
+                value: label.to_string(),
+                label: label.to_string(),
+                description: option["description"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from),
+            })
+        })
+        .collect();
+    if options.is_empty() {
+        return Err("Give at least one option in `options`.".into());
+    }
+    let kind = if args["multi_select"].as_bool().unwrap_or(false) { ElicitationKind::MultiChoice } else { ElicitationKind::Choice };
+    Ok(PendingRequest::Question {
+        id: uuid::Uuid::now_v7().to_string(),
+        title: title.to_string(),
+        fields: vec![ElicitationField { title: title.to_string(), field: "answer".into(), kind, options }],
+    })
 }
 
 #[cfg(test)]
@@ -394,7 +442,20 @@ mod tests {
         set_title(&host, "t1", &json!({"title": "Fix the build"})).unwrap();
         assert_eq!(host.db.thread("t1").unwrap().title, "Fix the build");
         assert!(set_title(&host, "t1", &json!({"title": " "})).unwrap_err().contains("non-empty"));
-        assert!(ask_user(&json!({})).unwrap_err().contains("can't put a question"));
+    }
+
+    #[test]
+    fn ask_user_becomes_a_one_field_question() {
+        let PendingRequest::Question { title, fields, .. } =
+            question(&json!({"question": " Which? ", "options": [{"label": "A", "description": "first"}, " ", "B"], "multi_select": true})).unwrap()
+        else { panic!("not a question") };
+        assert_eq!(title, "Which?");
+        assert_eq!(fields[0].field, "answer");
+        assert!(matches!(fields[0].kind, ElicitationKind::MultiChoice));
+        assert_eq!(fields[0].options.iter().map(|o| o.value.as_str()).collect::<Vec<_>>(), ["A", "B"]);
+        assert_eq!(fields[0].options[0].description.as_deref(), Some("first"));
+        assert!(question(&json!({"question": "q", "options": []})).is_err());
+        assert!(question(&json!({"question": "", "options": ["A"]})).is_err());
     }
 
     #[tokio::test]
