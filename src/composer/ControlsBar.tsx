@@ -107,7 +107,7 @@ export function ComposerControlsBar({
   };
 
   return (
-    <div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto">
+    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-0.5">
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <ControlChip

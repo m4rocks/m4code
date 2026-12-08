@@ -136,7 +136,8 @@ export function SessionRow({
 }: SessionRowProps) {
   const selected = useSelection((state) => state.threadId === thread.id);
   const status = sessionStatus(thread);
-  const unread = showsUnreadDot(thread, now);
+  // The session on screen is being read as it changes.
+  const unread = !selected && showsUnreadDot(thread, now);
   const snoozed = isSnoozed(thread, now);
   const elapsed = relativeTime(thread.lastActivity, now);
   // A snoozed row counts down to its wake instead of up from its last activity; the clock icon says which.

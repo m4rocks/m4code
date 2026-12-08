@@ -120,7 +120,7 @@ export function CheckpointRow({
       <span className="h-px flex-1 bg-border" aria-hidden />
       <span className="flex shrink-0 items-center gap-1">
         <GitCommitHorizontal className="size-3" aria-hidden />
-        <span>Turn {checkpoint.ordinal + 1}</span>
+        <span>Turn {checkpoint.ordinal}</span>
       </span>
       <Button
         type="button"
@@ -147,7 +147,7 @@ export function CheckpointRow({
       </Button>
       <RewindDialog
         open={confirming}
-        title={`Rewind to before turn ${checkpoint.ordinal + 1}?`}
+        title={`Rewind to before turn ${checkpoint.ordinal}?`}
         prompt={checkpoint.prompt}
         restoreFiles={restoreFiles}
         onRestoreFilesChange={setRestoreFiles}

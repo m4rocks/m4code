@@ -81,7 +81,7 @@ export function TurnsSection({ threadId, checkpoints }: TurnsSectionProps) {
               >
                 <span className="flex w-full items-center gap-1.5">
                   <span className="shrink-0 font-mono text-[10px] text-subtle-foreground tabular-nums">
-                    #{checkpoint.ordinal + 1}
+                    #{checkpoint.ordinal}
                   </span>
                   <span className="min-w-0 flex-1 truncate text-xs text-foreground">{prompt || "No prompt"}</span>
                 </span>
@@ -102,7 +102,7 @@ export function TurnsSection({ threadId, checkpoints }: TurnsSectionProps) {
 
       <RewindDialog
         open={rewinding !== null}
-        title={`Rewind to before turn ${rewinding === null ? "" : (rewinding.ordinal + 1).toString()}?`}
+        title={`Rewind to before turn ${rewinding === null ? "" : rewinding.ordinal.toString()}?`}
         prompt={rewinding?.prompt ?? null}
         restoreFiles={restoreFiles}
         onRestoreFilesChange={setRestoreFiles}

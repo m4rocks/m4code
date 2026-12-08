@@ -138,6 +138,9 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
     count: items.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => 88,
+    // Sizes belong to rows, not positions: a streamed reply replaces the "working" row at the same index, and a
+    // height measured for one must not place the other.
+    getItemKey: (index) => items[index]?.key ?? index,
     overscan: 6,
   });
 

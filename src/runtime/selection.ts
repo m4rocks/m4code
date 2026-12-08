@@ -18,7 +18,11 @@ export const useSelection = create<SelectionState>()((set, get) => ({
   select: (id) => {
     const previous = get().threadId;
     set({ threadId: id });
-    if (previous !== null && previous !== id) releaseThread(previous);
+    if (previous !== null && previous !== id) {
+      // Everything that arrived while it was on screen was seen: leaving it must not leave it unread.
+      void api.triageThread(previous, "read").catch(() => undefined);
+      releaseThread(previous);
+    }
     if (id === null) return;
     // Every select, not only the first: an agent reply to the thread already on screen must clear its unread dot.
     void api.triageThread(id, "read").catch(() => undefined);
