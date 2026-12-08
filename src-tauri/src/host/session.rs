@@ -853,6 +853,7 @@ impl Actor {
     }
 
     fn ended(&mut self, why: Option<String>) {
+        tracing::info!(thread = %self.id, harness = self.harness.key(), why = why.as_deref().unwrap_or("exited cleanly"), "agent ended");
         self.connection = None;
         // The connection cannot come back, so the actor stops once this is handled: the next send starts a fresh actor
         // that reopens the stored session.
@@ -875,6 +876,7 @@ impl Actor {
     }
 
     fn fail(&mut self, why: String) {
+        tracing::warn!(thread = %self.id, harness = self.harness.key(), %why, "session failed");
         let title = self.host.db.thread(&self.id).map(|t| t.title).unwrap_or_default();
         self.set_status(ThreadStatus::Failed, Some(why.clone()));
         self.host.notify(Some(&self.id), &title, &why, NotifyKind::Failed);
