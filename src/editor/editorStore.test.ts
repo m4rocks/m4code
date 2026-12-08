@@ -5,7 +5,7 @@ import { useShellLayout } from "@/shell/layout";
 import { useEditor } from "./editorStore";
 
 function reset(): void {
-  useEditor.setState({ tabs: [], active: 0, drafts: {}, quickOpen: false });
+  useEditor.setState({ tabs: [], active: 0, drafts: {}, closing: null, quickOpen: false });
   useShellLayout.setState({ editorOpen: false });
 }
 
@@ -66,6 +66,35 @@ describe("useEditor", () => {
     expect(useEditor.getState().drafts["/repo/a.ts"]).toBe("half typed");
     useEditor.getState().setDraft("/repo/a.ts", null);
     expect(useEditor.getState().drafts["/repo/a.ts"]).toBeUndefined();
+  });
+
+  it("asks before closing a tab that holds unsaved text", () => {
+    useEditor.getState().open({ kind: "file", path: "/repo/a.ts" });
+    useEditor.getState().setDraft("/repo/a.ts", "half typed");
+
+    useEditor.getState().requestClose(0);
+    expect(useEditor.getState().tabs).toHaveLength(1);
+    expect(useEditor.getState().closing).toBe(0);
+
+    // Declining keeps the tab and the text.
+    useEditor.getState().cancelClose();
+    expect(useEditor.getState().closing).toBeNull();
+    expect(useEditor.getState().drafts["/repo/a.ts"]).toBe("half typed");
+
+    useEditor.getState().requestClose(0);
+    useEditor.getState().confirmClose();
+    expect(useEditor.getState().tabs).toEqual([]);
+    expect(useEditor.getState().drafts).toEqual({});
+    expect(useEditor.getState().closing).toBeNull();
+  });
+
+  it("closes a tab without unsaved text straight away", () => {
+    useEditor.getState().open({ kind: "file", path: "/repo/a.ts" });
+    useEditor.getState().open({ kind: "diff", cwd: "/repo" });
+
+    useEditor.getState().requestClose(0);
+    expect(useEditor.getState().tabs).toHaveLength(1);
+    expect(useEditor.getState().closing).toBeNull();
   });
 
   it("forgets the draft of a closed file", () => {

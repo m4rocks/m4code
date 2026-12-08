@@ -7,6 +7,7 @@ import {
   detectTrigger,
   draftKey,
   hasSendableContent,
+  isBusy,
   mentionRows,
   modifierLabel,
   readDraft,
@@ -70,6 +71,18 @@ describe("resolveKeyIntent", () => {
   it("ignores every other key", () => {
     expect(resolveKeyIntent(press({ key: "a" }))).toBe("none");
     expect(resolveKeyIntent(press({ key: "ArrowDown" }))).toBe("none");
+  });
+});
+
+describe("isBusy", () => {
+  it("counts a pending approval as busy", () => {
+    // The turn is still holding the session, so Enter has to queue and Stop has to stay reachable.
+    expect(isBusy("needsYou")).toBe(true);
+    expect(isBusy("working")).toBe(true);
+    expect(isBusy("starting")).toBe(true);
+    expect(isBusy("idle")).toBe(false);
+    expect(isBusy("failed")).toBe(false);
+    expect(isBusy(null)).toBe(false);
   });
 });
 

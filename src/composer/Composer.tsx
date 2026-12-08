@@ -22,6 +22,7 @@ import {
   clampIndex,
   detectTrigger,
   hasSendableContent,
+  isBusy,
   localDrafts,
   mentionRows,
   modifierLabel,
@@ -77,9 +78,10 @@ export function Composer({
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  // A ref as well as the state: two Enter presses can land before React has re-rendered the button to disabled.
+  const sendingRef = useRef(false);
 
-  const working = summary?.status === "working" || summary?.status === "starting";
-  const cwd = summary?.cwd ?? null;
+  const working = isBusy(summary?.status);
   const commands = state?.commands ?? [];
 
   const fallback = initialNewSession({
@@ -99,6 +101,10 @@ export function Composer({
     worktree: picked.worktree ?? false,
     side: picked.side ?? false,
   };
+
+  // Mentions are searched in the session's folder; a new session has none yet, so the chosen project stands in.
+  const project = projects.find((entry) => entry.id === newSession.projectId) ?? null;
+  const cwd = summary?.cwd ?? project?.path ?? null;
 
   const mentionQuery = menu?.kind === "mention" ? menu.query : null;
   const rows: MenuRow[] =
@@ -200,7 +206,6 @@ export function Composer({
   };
 
   const createSession = async (prompt: string, attachmentIds: string[]) => {
-    const project = projects.find((entry) => entry.id === newSession.projectId) ?? null;
     if (!project) {
       toast.error("Pick a project first", { description: "A session runs inside a project folder." });
       return;
@@ -214,7 +219,6 @@ export function Composer({
       toast.error("Write the first message", { description: "A session starts from what you ask it." });
       return;
     }
-    setSending(true);
     try {
       const created = await api.createThread({
         cwd: project.path,
@@ -236,21 +240,23 @@ export function Composer({
       onCreated?.(created.id);
     } catch (error) {
       toast.error("Could not start the session", { description: describe(error) });
-    } finally {
-      setSending(false);
     }
   };
 
   const submit = async (intent: "send" | "queue" | "steer") => {
+    // Enter and the button both arrive here, so the guard lives here: a second Enter mid-flight would start a
+    // second session, and one during an upload would send without the file it is waiting for.
+    if (sendingRef.current || uploading > 0 || !canStart) return;
     const trimmed = text.trim();
     if (!hasSendableContent(trimmed, attachments.length)) return;
     const ids = attachments.map((attachment) => attachment.id);
-    if (threadId === null) {
-      await createSession(trimmed, ids);
-      return;
-    }
+    sendingRef.current = true;
     setSending(true);
     try {
+      if (threadId === null) {
+        await createSession(trimmed, ids);
+        return;
+      }
       await api.sendMessage({ threadId, text: trimmed, attachments: ids, steer: intent === "steer" });
       setText("");
       writeDraft(drafts, threadId, "");
@@ -262,6 +268,7 @@ export function Composer({
         description: describe(error),
       });
     } finally {
+      sendingRef.current = false;
       setSending(false);
     }
   };

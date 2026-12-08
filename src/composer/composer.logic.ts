@@ -3,6 +3,15 @@
  * caret sits in, how the menus read, and where drafts live. Everything here is render-free so it can be tested.
  */
 import type { Command } from "@/protocol/Command";
+import type { ThreadStatus } from "@/protocol/ThreadStatus";
+
+/**
+ * Whether the box treats the session as busy. A pending approval reads as `needsYou`, not `working`, yet the turn
+ * is still holding the session: Enter has to queue rather than send, and Stop and steer have to stay reachable.
+ */
+export function isBusy(status: ThreadStatus | null | undefined): boolean {
+  return status === "working" || status === "starting" || status === "needsYou";
+}
 
 /** What a keypress in the composer should do. */
 export type KeyIntent = "send" | "queue" | "steer" | "newline" | "menu" | "none";

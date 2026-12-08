@@ -5,7 +5,7 @@ import { EditorTabs } from "./EditorTabs";
 import { useEditor } from "./editorStore";
 
 beforeEach(() => {
-  useEditor.setState({ tabs: [], active: 0, drafts: {}, quickOpen: false });
+  useEditor.setState({ tabs: [], active: 0, drafts: {}, closing: null, quickOpen: false });
 });
 
 afterEach(cleanup);
@@ -42,6 +42,24 @@ describe("EditorTabs", () => {
     expect(useEditor.getState().tabs).toHaveLength(1);
 
     fireEvent(screen.getByText("b.ts"), new MouseEvent("auxclick", { bubbles: true, button: 1 }));
+    expect(useEditor.getState().tabs).toHaveLength(0);
+  });
+
+  it("asks before closing a tab with unsaved text", () => {
+    useEditor.getState().open({ kind: "file", path: "/repo/src/a.ts" });
+    useEditor.getState().setDraft("/repo/src/a.ts", "edited");
+
+    render(<EditorTabs />);
+    fireEvent.click(screen.getByLabelText("Close a.ts"));
+
+    expect(screen.getByText("Discard unsaved changes to a.ts?")).toBeTruthy();
+    expect(useEditor.getState().tabs).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+    expect(useEditor.getState().tabs).toHaveLength(1);
+
+    fireEvent.click(screen.getByLabelText("Close a.ts"));
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
     expect(useEditor.getState().tabs).toHaveLength(0);
   });
 

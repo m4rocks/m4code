@@ -6,10 +6,12 @@ import {
   fileProblem,
   fileProblemMessage,
   formatBytes,
+  isAbsolutePath,
   isSamePath,
   joinPath,
   languageForPath,
   MAX_EDITABLE_BYTES,
+  resolvePath,
   resolveThemeMode,
   tabKey,
   tabSubtitle,
@@ -29,6 +31,15 @@ describe("paths", () => {
     expect(joinPath("/repo", "src/app.ts")).toBe("/repo/src/app.ts");
     expect(joinPath("/repo/", "/src/app.ts")).toBe("/repo/src/app.ts");
     expect(joinPath("/repo", "")).toBe("/repo");
+  });
+
+  it("resolves a changed path against the folder the host watched", () => {
+    expect(resolvePath("/repo", "src/app.ts")).toBe("/repo/src/app.ts");
+    expect(resolvePath("/repo", "/elsewhere/app.ts")).toBe("/elsewhere/app.ts");
+    expect(resolvePath("/repo", "C:\\other\\app.ts")).toBe("C:\\other\\app.ts");
+    expect(isAbsolutePath("src/app.ts")).toBe(false);
+    expect(isAbsolutePath("/repo/app.ts")).toBe(true);
+    expect(isAbsolutePath("C:/repo/app.ts")).toBe(true);
   });
 
   it("compares paths across separators", () => {

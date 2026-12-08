@@ -212,8 +212,12 @@ describe("TurnsSection", () => {
   it("asks before rewinding, and restores files unless told not to", async () => {
     draw(<TurnsSection threadId="t1" checkpoints={checkpoints} />);
     fireEvent.click(screen.getAllByRole("button", { name: "Rewind to here" })[0]!);
-    expect(await screen.findByText("Rewind to turn 2?")).toBeTruthy();
-    fireEvent.click(screen.getByLabelText("Also restore files"));
+    expect(await screen.findByText("Rewind to before turn 2?")).toBeTruthy();
+    // The dialog has to say that the conversation loses the turn's messages whatever the checkbox says.
+    expect(
+      screen.getByText("Rewind to before this turn: the messages after it are removed."),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByLabelText("Also restore the files to how they were"));
     fireEvent.click(screen.getByRole("button", { name: /^Rewind$/ }));
     await waitFor(() => {
       expect(host.rewindThread).toHaveBeenCalledWith("t1", 1, false);

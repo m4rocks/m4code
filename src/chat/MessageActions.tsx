@@ -6,13 +6,14 @@ import {
   Pencil,
   RotateCcw,
 } from "lucide-react";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
 import type { Checkpoint } from "@/protocol/Checkpoint";
 import type { ConfigOption } from "@/protocol/ConfigOption";
 import { Button } from "@/ui/button";
 
+import { RewindDialog } from "./RewindDialog";
 import {
   copyText,
   forkFrom,
@@ -114,7 +115,7 @@ export function AgentMessageActions({
       <MessageAction
         label="Fork the session from here"
         icon={<GitBranch />}
-        onClick={() => void forkFrom(threadId, entryIndex + 1)}
+        onClick={() => void forkFrom(threadId, entryIndex)}
       />
     </ActionRow>
   );
@@ -131,13 +132,28 @@ export function UserMessageActions({
   text: string;
   checkpoints: Checkpoint[];
 }) {
+  const [rewinding, setRewinding] = useState(false);
+  const [restoreFiles, setRestoreFiles] = useState(true);
+
   return (
     <ActionRow>
       <MessageAction label="Copy this message" icon={<Copy />} onClick={() => copyText(text)} />
       <MessageAction
         label="Edit and rewind to this message"
         icon={<Pencil />}
-        onClick={() => void rewindToMessage(threadId, entryIndex, text, checkpoints)}
+        onClick={() => {
+          setRestoreFiles(true);
+          setRewinding(true);
+        }}
+      />
+      <RewindDialog
+        open={rewinding}
+        title="Rewind to before this message?"
+        prompt={text}
+        restoreFiles={restoreFiles}
+        onRestoreFilesChange={setRestoreFiles}
+        onOpenChange={setRewinding}
+        onConfirm={() => void rewindToMessage(threadId, entryIndex, text, checkpoints, restoreFiles)}
       />
     </ActionRow>
   );

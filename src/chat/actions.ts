@@ -99,6 +99,7 @@ export async function retryWithHigherThinking(
   }
 }
 
+/** Forks the session at `entryIndex`, which the host keeps along with everything before it. */
 export async function forkFrom(threadId: string, entryIndex: number): Promise<void> {
   try {
     const forked = await api.forkThread(threadId, entryIndex);
@@ -108,12 +109,17 @@ export async function forkFrom(threadId: string, entryIndex: number): Promise<vo
   }
 }
 
-/** Cuts the conversation back to before the turn this message started and puts the text back in the composer. */
+/**
+ * Cuts the conversation back to before the turn this message started, puts the text back in the composer, and
+ * restores the files too when asked. The conversation always loses those messages: the host truncates on every
+ * `threads.rewind`, and `files` only decides whether the tree follows it back.
+ */
 export async function rewindToMessage(
   threadId: string,
   entryIndex: number,
   text: string,
   checkpoints: Checkpoint[],
+  files: boolean,
 ): Promise<void> {
   const checkpoint = checkpointForEntry(checkpoints, entryIndex);
   if (!checkpoint) {
@@ -121,7 +127,7 @@ export async function rewindToMessage(
     return;
   }
   try {
-    await api.rewindThread(threadId, checkpoint.ordinal, true);
+    await api.rewindThread(threadId, checkpoint.ordinal, files);
     useComposerDraft.getState().insert(threadId, text);
     focusComposer();
   } catch (error) {
@@ -129,12 +135,17 @@ export async function rewindToMessage(
   }
 }
 
-export async function restoreCheckpoint(threadId: string, ordinal: number): Promise<void> {
+/** Cuts the conversation back to before a turn, restoring the tree when asked. The messages after it always go. */
+export async function rewindToCheckpoint(
+  threadId: string,
+  ordinal: number,
+  files: boolean,
+): Promise<void> {
   try {
-    await api.rewindThread(threadId, ordinal, true);
-    toast.success("Files restored to the checkpoint");
+    await api.rewindThread(threadId, ordinal, files);
+    toast.success(files ? "Rewound, files restored" : "Rewound, files kept");
   } catch (error) {
-    notifyFailure("Could not restore the checkpoint", error);
+    notifyFailure("Could not rewind to this turn", error);
   }
 }
 
@@ -143,6 +154,26 @@ export async function interruptTurn(threadId: string): Promise<void> {
     await api.interruptThread(threadId);
   } catch (error) {
     notifyFailure("Could not interrupt the turn", error);
+  }
+}
+
+/** Asks the agent to summarise the conversation so far, so the turn keeps fitting in its context. */
+export async function compactThread(threadId: string): Promise<void> {
+  try {
+    await api.compactThread(threadId);
+    toast.success("Compacting the conversation");
+  } catch (error) {
+    notifyFailure("Could not compact the conversation", error);
+  }
+}
+
+/** Ends the agent process behind a session. The conversation stays on disk; the next message starts it again. */
+export async function stopAgent(threadId: string): Promise<void> {
+  try {
+    await api.stopThread(threadId);
+    toast.success("Agent stopped");
+  } catch (error) {
+    notifyFailure("Could not stop the agent", error);
   }
 }
 

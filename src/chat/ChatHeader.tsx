@@ -1,4 +1,4 @@
-import { PanelRight, ScanSearch, Square } from "lucide-react";
+import { Ellipsis, PanelRight, Power, ScanSearch, ScrollText, Square } from "lucide-react";
 import { useState } from "react";
 
 import { cn } from "@/lib/utils";
@@ -7,8 +7,14 @@ import type { ThreadStatus } from "@/protocol/ThreadStatus";
 import { useAppStore } from "@/runtime/store";
 import { useShellLayout } from "@/shell/layout";
 import { Button } from "@/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/ui/dropdown-menu";
 
-import { interruptTurn, renameThread, reviewThread } from "./actions";
+import { compactThread, interruptTurn, renameThread, reviewThread, stopAgent } from "./actions";
 import { formatElapsed, statusIsBusy, statusLabel } from "./format.logic";
 import { useElapsed } from "./useElapsed";
 
@@ -218,6 +224,31 @@ export function ChatHeader({ threadId }: { threadId: string }) {
         >
           <PanelRight />
         </Button>
+
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label="More session actions"
+              title="More session actions"
+              className="text-muted-foreground hover:text-foreground"
+            >
+              <Ellipsis />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-52">
+            <DropdownMenuItem onSelect={() => void compactThread(threadId)}>
+              <ScrollText />
+              Compact conversation
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => void stopAgent(threadId)}>
+              <Power />
+              Stop agent
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
     </header>
   );

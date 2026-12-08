@@ -5,7 +5,7 @@ import type { ThreadStatus } from "@/protocol/ThreadStatus";
 import { api, getConnection } from "@/runtime/api";
 import { useAppStore } from "@/runtime/store";
 
-import { pathsOverlap } from "./changes.logic";
+import { pathsTouch } from "./changes.logic";
 
 /**
  * The working tree of one folder, kept fresh without a poll: the host announces changed files by folder, and a
@@ -61,9 +61,11 @@ export function useGitStatus(cwd: string | null, threadStatus: ThreadStatus | nu
     let timer: ReturnType<typeof setTimeout> | null = null;
     const unsubscribe = connection.onEvent((method, params) => {
       if (method !== "event") return;
-      const event = params as { type?: string; root?: string };
+      const event = params as { type?: string; root?: unknown; paths?: unknown };
       if (event.type !== "filesChanged" || typeof event.root !== "string") return;
-      if (!pathsOverlap(cwd, event.root)) return;
+      const paths = Array.isArray(event.paths) ? event.paths.filter((path) => typeof path === "string") : [];
+      // The host lists paths relative to the folder it watched, so the event is matched file by file, not by root.
+      if (!pathsTouch(event.root, paths, cwd)) return;
       if (timer !== null) clearTimeout(timer);
       timer = setTimeout(() => {
         timer = null;

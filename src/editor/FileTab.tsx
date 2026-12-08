@@ -20,11 +20,11 @@ type View =
  * from the store, so an unsaved edit survives a look at another tab. A file the host says is binary or enormous
  * shows a sentence instead of the editor.
  */
-export function FileTab({ path, root }: { path: string; root: string | null }) {
+export function FileTab({ path }: { path: string }) {
   const mode = useResolvedTheme();
   const draft = useEditor((store) => store.drafts[path]);
   const setDraft = useEditor((store) => store.setDraft);
-  const revision = useFileChanged(path, root);
+  const revision = useFileChanged(path);
   const [view, setView] = useState<View>({ kind: "loading" });
   const [generation, setGeneration] = useState(0);
 
@@ -34,15 +34,17 @@ export function FileTab({ path, root }: { path: string; root: string | null }) {
       .readFile(path)
       .then((file) => {
         if (cancelled) return;
-        // An unsaved edit outranks the disk, so a refresh never eats what the user typed.
-        if (useEditor.getState().drafts[path] !== undefined) return;
         const problem = fileProblem(file);
         if (problem !== null) {
           setView({ kind: "problem", problem, size: file.size });
           return;
         }
+        // The disk copy always lands in the view, even with an unsaved edit in front of it: the draft is what the
+        // reader sees, and the view is the baseline a save leaves behind. Skipping it here used to leave the tab
+        // on "Reading file…" forever once the draft was saved away.
         setView({ kind: "ready", text: file.text ?? "" });
-        setGeneration((current) => current + 1);
+        // A draft keeps the mounted editor as it is, so a refresh under it does not throw the cursor away.
+        if (useEditor.getState().drafts[path] === undefined) setGeneration((current) => current + 1);
       })
       .catch((error: unknown) => {
         if (cancelled) return;
@@ -59,7 +61,8 @@ export function FileTab({ path, root }: { path: string; root: string | null }) {
       .writeFile(path, text)
       .then(() => {
         setDraft(path, null);
-        setView((current) => (current.kind === "ready" ? { kind: "ready", text } : current));
+        // The saved text is the new baseline, whatever the view held before; a problem view stays put until reread.
+        setView((current) => (current.kind === "problem" ? current : { kind: "ready", text }));
       })
       .catch((error: unknown) => {
         toast.error("Cannot save the file", { description: String(error) });

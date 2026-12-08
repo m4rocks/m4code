@@ -160,6 +160,16 @@ export function joinPath(root: string, relative: string): string {
   return `${trimmed}/${relative.replace(/^[\\/]+/, "")}`;
 }
 
+/** Whether a path is rooted rather than relative to the folder the host watched. */
+export function isAbsolutePath(path: string): boolean {
+  return path.startsWith("/") || path.startsWith("\\") || /^[A-Za-z]:[\\/]/.test(path);
+}
+
+/** A `filesChanged` path made absolute: the host sends paths relative to the folder it watched. */
+export function resolvePath(root: string, path: string): string {
+  return isAbsolutePath(path) ? path : joinPath(root, path);
+}
+
 /** Two paths naming the same file. The host may report either separator. */
 export function isSamePath(left: string, right: string): boolean {
   return normalizePath(left) === normalizePath(right);

@@ -2,20 +2,11 @@ import { GitCompare, RotateCcw } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 
+import { RewindDialog } from "@/chat/RewindDialog";
 import { useEditor } from "@/editor/editorStore";
 import type { Checkpoint } from "@/protocol/Checkpoint";
 import { api } from "@/runtime/api";
 import { useShellLayout } from "@/shell/layout";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/ui/alert-dialog";
 
 import { firstLine, formatRelative } from "./format.logic";
 import { PanelSection } from "./PanelSection";
@@ -63,7 +54,7 @@ export function TurnsSection({ threadId, checkpoints }: TurnsSectionProps) {
       () => {
         setBusy(false);
         setRewinding(null);
-        toast.success(restoreFiles ? "Rewound, files restored" : "Rewound");
+        toast.success(restoreFiles ? "Rewound, files restored" : "Rewound, files kept");
       },
       (cause: unknown) => {
         setBusy(false);
@@ -109,48 +100,18 @@ export function TurnsSection({ threadId, checkpoints }: TurnsSectionProps) {
         })}
       </ul>
 
-      <AlertDialog
+      <RewindDialog
         open={rewinding !== null}
+        title={`Rewind to before turn ${rewinding === null ? "" : (rewinding.ordinal + 1).toString()}?`}
+        prompt={rewinding?.prompt ?? null}
+        restoreFiles={restoreFiles}
+        onRestoreFilesChange={setRestoreFiles}
+        busy={busy}
         onOpenChange={(open) => {
           if (!open) setRewinding(null);
         }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              Rewind to turn {rewinding === null ? "" : (rewinding.ordinal + 1).toString()}?
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              Every message after this turn is deleted.
-              {restoreFiles
-                ? " The files go back to how they were before the turn started."
-                : " The files stay exactly as they are now."}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <div className="flex flex-col gap-1">
-            <label className="flex items-center gap-2 text-xs text-foreground">
-              <input
-                type="checkbox"
-                checked={restoreFiles}
-                onChange={(event) => setRestoreFiles(event.target.checked)}
-                className="size-3.5 accent-primary"
-              />
-              Also restore files
-            </label>
-            {firstLine(rewinding?.prompt ?? "") !== "" && (
-              <p className="rounded-md bg-inset px-2 py-1 text-[10px] leading-4 text-subtle-foreground">
-                {firstLine(rewinding?.prompt ?? "")}
-              </p>
-            )}
-          </div>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" disabled={busy} onClick={rewind}>
-              Rewind
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+        onConfirm={rewind}
+      />
     </PanelSection>
   );
 }

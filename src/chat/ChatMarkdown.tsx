@@ -7,9 +7,12 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/ui/button";
 
 import { getPlatform } from "@/platform";
+import { useSelection } from "@/runtime/selection";
+import { useAppStore } from "@/runtime/store";
 
-import { copyText } from "./actions";
+import { copyText, openFile } from "./actions";
 import { highlightCode } from "./highlight";
+import { linkTarget } from "./link.logic";
 import { useThemeMode } from "./useThemeMode";
 
 /** Markdown for messages and thoughts: GFM, Shiki code blocks and a copy button on each block. */
@@ -109,10 +112,21 @@ const components: Components = {
     void node;
     return <p className="my-1.5 leading-relaxed first:mt-0 last:mb-0" {...props} />;
   },
-  a: ({ node, ...props }) => {
+  a: ({ node, href, children, ...props }) => {
     void node;
+    // A link with nowhere to go — another scheme, or a path with no conversation to resolve it against — reads as
+    // plain text instead of a link that swallows the click.
+    if (linkTarget(href ?? "", selectedCwd()).kind === "none") {
+      return <span className="text-foreground">{children}</span>;
+    }
     return (
-      <a {...props} className="text-info underline underline-offset-2 hover:text-info-hover" />
+      <a
+        {...props}
+        href={href}
+        className="text-info underline underline-offset-2 hover:text-info-hover"
+      >
+        {children}
+      </a>
     );
   },
   ul: ({ node, ...props }) => {
@@ -179,15 +193,30 @@ const components: Components = {
   },
 };
 
-/** Links leave the app through the platform seam, so the desktop window opens the reader's own browser. */
+/**
+ * Links leave the app through the platform seam for a URL, and become an editor tab for a path the agent wrote:
+ * the desktop window refuses anything that is not http(s), so `src/foo.ts:42` would otherwise do nothing at all.
+ */
 function handleLinkClick(event: MouseEvent<HTMLElement>): void {
   const anchor = (event.target as HTMLElement | null)?.closest("a");
   const href = anchor?.getAttribute("href");
-  if (!href || href.startsWith("#")) return;
+  if (!href) return;
+  const target = linkTarget(href, selectedCwd());
+  if (target.kind === "none") return;
   event.preventDefault();
+  if (target.kind === "file") {
+    openFile(target.path);
+    return;
+  }
   void getPlatform()
-    .then((platform) => platform.openExternal(href))
+    .then((platform) => platform.openExternal(target.href))
     .catch(() => undefined);
+}
+
+/** The folder relative links resolve against: the conversation on screen. Read at click time, not through a hook. */
+function selectedCwd(): string | null {
+  const threadId = useSelection.getState().threadId;
+  return threadId === null ? null : (useAppStore.getState().threads[threadId]?.cwd ?? null);
 }
 
 export function ChatMarkdown({

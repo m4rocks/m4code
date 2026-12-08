@@ -14,11 +14,11 @@ export function paneHasFocus(): boolean {
   return pane !== null && pane.contains(document.activeElement);
 }
 
-/** Mod+W closes the front tab, but only takes the key while the editor has it. */
+/** Mod+W closes the front tab, but only takes the key while the editor has it; unsaved text asks first. */
 export function closeFocusedTab(): void {
   if (!paneHasFocus()) return;
-  const { tabs, active, close } = useEditor.getState();
-  if (tabs.length > 0) close(Math.min(active, tabs.length - 1));
+  const { tabs, active, requestClose } = useEditor.getState();
+  if (tabs.length > 0) requestClose(Math.min(active, tabs.length - 1));
 }
 
 /** Mod+P: the file finder, opening the editor beside the conversation if it is closed. */
@@ -29,5 +29,5 @@ export function openFileFinder(): void {
 
 registerCommands([
   { id: "editor.quickOpen", title: "Open a file", group: "Editor", shortcut: "mod+p", run: openFileFinder },
-  { id: "editor.closeTab", title: "Close editor tab", group: "Editor", shortcut: "mod+w", run: closeFocusedTab },
+  { id: "editor.closeTab", title: "Close editor tab", group: "Editor", shortcut: "mod+w", when: paneHasFocus, run: closeFocusedTab },
 ]);

@@ -1,6 +1,7 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { Attachment } from "@/protocol/Attachment";
 import type { ThreadState } from "@/protocol/ThreadState";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import { useAppStore } from "@/runtime/store";
@@ -11,6 +12,7 @@ const sendMessage = vi.fn();
 const interruptThread = vi.fn();
 const searchFiles = vi.fn();
 const createThread = vi.fn();
+const uploadAttachment = vi.fn();
 
 vi.mock("@/runtime/api", () => ({
   api: {
@@ -18,6 +20,7 @@ vi.mock("@/runtime/api", () => ({
     interruptThread: (...args: unknown[]) => interruptThread(...args),
     searchFiles: (...args: unknown[]) => searchFiles(...args),
     createThread: (...args: unknown[]) => createThread(...args),
+    uploadAttachment: (...args: unknown[]) => uploadAttachment(...args),
     setThreadOption: () => Promise.resolve(null),
     setThreadPermission: () => Promise.resolve(null),
     setThreadHarness: () => Promise.resolve(null),
@@ -120,6 +123,7 @@ beforeEach(() => {
   interruptThread.mockReset().mockResolvedValue(null);
   searchFiles.mockReset().mockResolvedValue([]);
   createThread.mockReset();
+  uploadAttachment.mockReset();
   useAppStore.setState({ threads: {}, details: {}, projects: [], harnesses: [] });
 });
 
@@ -162,6 +166,90 @@ describe("Composer", () => {
     fireEvent.keyDown(box, { key: "Enter", metaKey: true });
     await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(2));
     expect(sendMessage.mock.calls[1][0]).toMatchObject({ text: "actually", steer: true });
+  });
+
+  it("sends once when Enter is pressed twice", async () => {
+    seed();
+    renderComposer();
+    const box = screen.getByLabelText("Message the agent");
+    fireEvent.change(box, { target: { value: "ship it" } });
+
+    fireEvent.keyDown(box, { key: "Enter" });
+    fireEvent.keyDown(box, { key: "Enter" });
+
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
+  });
+
+  it("starts one session when Enter is pressed twice on home", async () => {
+    seed();
+    createThread.mockResolvedValue({ id: "t2" });
+    render(<Composer threadId={null} />);
+    const box = screen.getByLabelText("First message");
+    fireEvent.change(box, { target: { value: "build it" } });
+
+    fireEvent.keyDown(box, { key: "Enter" });
+    fireEvent.keyDown(box, { key: "Enter" });
+
+    await waitFor(() => expect(createThread).toHaveBeenCalledTimes(1));
+  });
+
+  it("waits for an upload before sending", async () => {
+    seed();
+    let finish: ((attachment: Attachment) => void) | null = null;
+    uploadAttachment.mockImplementation(
+      () => new Promise<Attachment>((resolve) => (finish = resolve)),
+    );
+    const { container } = render(<Composer threadId="t1" />);
+    const box = screen.getByLabelText("Message the agent");
+    fireEvent.change(box, { target: { value: "look at this" } });
+
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(input, {
+      target: { files: [new File(["x"], "notes.txt", { type: "text/plain" })] },
+    });
+    await waitFor(() => expect(uploadAttachment).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText(/before sending/)).toBeTruthy();
+
+    // Enter during the upload would send the message without the file it is waiting for.
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(sendMessage).not.toHaveBeenCalled();
+
+    await act(async () => {
+      finish?.({ id: "a1", name: "notes.txt", mime: "text/plain", bytes: 1 });
+    });
+    await waitFor(() => expect(screen.queryByText(/Uploading/)).toBeNull());
+
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
+    expect(sendMessage.mock.calls[0][0]).toMatchObject({ attachments: ["a1"] });
+  });
+
+  it("treats a pending approval as a busy session", async () => {
+    seed({ status: "needsYou" });
+    renderComposer();
+    const box = screen.getByLabelText("Message the agent");
+
+    expect(screen.getByLabelText("Stop the agent")).toBeTruthy();
+    fireEvent.change(box, { target: { value: "go ahead" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
+    expect(sendMessage.mock.calls[0][0]).toMatchObject({ steer: false });
+
+    fireEvent.change(box, { target: { value: "actually, wait" } });
+    fireEvent.keyDown(box, { key: "Enter", metaKey: true });
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(2));
+    expect(sendMessage.mock.calls[1][0]).toMatchObject({ steer: true });
+  });
+
+  it("searches the chosen project for @ mentions on home", async () => {
+    seed();
+    searchFiles.mockResolvedValue(["src/main.ts"]);
+    render(<Composer threadId={null} />);
+    const box = screen.getByLabelText("First message");
+    fireEvent.change(box, { target: { value: "read @src" } });
+
+    expect(await screen.findByRole("option", { name: /main\.ts/ })).toBeTruthy();
+    expect(searchFiles).toHaveBeenCalledWith("/work/one", "src", 20);
   });
 
   it("keeps the line break on Shift+Enter without sending", () => {

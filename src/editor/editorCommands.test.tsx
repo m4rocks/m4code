@@ -10,7 +10,7 @@ import { useEditor } from "./editorStore";
 import { QuickOpen } from "./QuickOpen";
 
 beforeEach(() => {
-  useEditor.setState({ tabs: [], active: 0, drafts: {}, quickOpen: false });
+  useEditor.setState({ tabs: [], active: 0, drafts: {}, closing: null, quickOpen: false });
   useShellLayout.setState({ editorOpen: false });
 });
 
@@ -67,6 +67,27 @@ describe("QuickOpen", () => {
 });
 
 describe("closeFocusedTab", () => {
+  it("asks instead of dropping the text of a dirty tab", () => {
+    useEditor.getState().open({ kind: "file", path: "/repo/a.ts" });
+    useEditor.getState().setDraft("/repo/a.ts", "half typed");
+
+    const pane = document.createElement("div");
+    pane.setAttribute("data-editor-pane", "");
+    const button = document.createElement("button");
+    pane.appendChild(button);
+    document.body.appendChild(pane);
+    button.focus();
+
+    runCommand("editor.closeTab");
+    expect(useEditor.getState().tabs).toHaveLength(1);
+    expect(useEditor.getState().closing).toBe(0);
+
+    useEditor.getState().confirmClose();
+    expect(useEditor.getState().tabs).toHaveLength(0);
+    expect(useEditor.getState().drafts).toEqual({});
+    pane.remove();
+  });
+
   it("does nothing without a pane on screen", () => {
     useEditor.getState().open({ kind: "file", path: "/repo/a.ts" });
     closeFocusedTab();

@@ -9,6 +9,7 @@ import {
   changeLetter,
   directoryPaths,
   pathsOverlap,
+  pathsTouch,
   treeTotals,
   visibleRows,
   type DirectoryNode,
@@ -145,5 +146,24 @@ describe("pathsOverlap", () => {
 
   it("never matches an empty path", () => {
     expect(pathsOverlap("", "/work")).toBe(false);
+  });
+});
+
+describe("pathsTouch", () => {
+  it("resolves the reported paths against the folder the host watched", () => {
+    // The host sends paths relative to the project root, so `src/app.ts` is `/work/app/src/app.ts` here.
+    expect(pathsTouch("/work/app", ["src/app.ts"], "/work/app")).toBe(true);
+    expect(pathsTouch("/work/app", ["src/app.ts"], "/work/app/src")).toBe(true);
+    expect(pathsTouch("/work/app", ["src/app.ts"], "/work/app/test")).toBe(false);
+  });
+
+  it("takes an absolute path as it is", () => {
+    expect(pathsTouch("/work/app", ["/elsewhere/x.ts"], "/elsewhere")).toBe(true);
+    expect(pathsTouch("/work/app", ["/elsewhere/x.ts"], "/work/app")).toBe(false);
+  });
+
+  it("falls back to the root when the event names no paths", () => {
+    expect(pathsTouch("/work/app", [], "/work/app/src")).toBe(true);
+    expect(pathsTouch("/work/app", [], "/elsewhere")).toBe(false);
   });
 });

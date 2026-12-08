@@ -80,36 +80,52 @@ afterEach(cleanup);
 describe("FileTab", () => {
   it("shows the file's text from the host", async () => {
     readFile.mockResolvedValue({ text: "hello\n", binary: false, size: 6 });
-    render(<FileTab path="/repo/a.ts" root="/repo" />);
+    render(<FileTab path="/repo/a.ts" />);
     expect(await screen.findByText("hello")).toBeTruthy();
   });
 
   it("shows a sentence instead of a binary file", async () => {
     readFile.mockResolvedValue({ text: null, binary: true, size: 12 });
-    render(<FileTab path="/repo/logo.png" root="/repo" />);
+    render(<FileTab path="/repo/logo.png" />);
     expect(await screen.findByText(/This file is binary/)).toBeTruthy();
     expect(screen.queryByTestId("monaco")).toBeNull();
   });
 
   it("shows a sentence instead of a file too large to edit", async () => {
     readFile.mockResolvedValue({ text: "x", binary: false, size: 5 * 1024 * 1024 });
-    render(<FileTab path="/repo/huge.log" root="/repo" />);
+    render(<FileTab path="/repo/huge.log" />);
     expect(await screen.findByText(/too large to open/)).toBeTruthy();
   });
 
   it("keeps unsaved text in the store while the tab is open", async () => {
     readFile.mockResolvedValue({ text: "hello\n", binary: false, size: 6 });
-    render(<FileTab path="/repo/a.ts" root="/repo" />);
+    render(<FileTab path="/repo/a.ts" />);
     await screen.findByText("hello");
 
     screen.getByRole("button", { name: "retype" }).click();
     expect(useEditor.getState().drafts["/repo/a.ts"]).toBe("hello\nedited\n");
   });
 
+  it("keeps the tab readable after saving a draft it mounted with", async () => {
+    readFile.mockResolvedValue({ text: "hello\n", binary: false, size: 6 });
+    writeFile.mockResolvedValue(null);
+    // A tab opened again keeps its unsaved text, so the editor mounts with a draft before the disk answer lands.
+    useEditor.getState().setDraft("/repo/a.ts", "half typed\n");
+    render(<FileTab path="/repo/a.ts" />);
+    expect(await screen.findByText("half typed")).toBeTruthy();
+
+    saveCommand?.();
+    await waitFor(() => expect(writeFile).toHaveBeenCalledWith("/repo/a.ts", "half typed\n"));
+    // The draft is gone, so the tab falls back to the disk text it read in the background instead of a spinner.
+    await waitFor(() => expect(useEditor.getState().drafts["/repo/a.ts"]).toBeUndefined());
+    expect(screen.queryByText("Reading file…")).toBeNull();
+    expect(screen.getByText("half typed")).toBeTruthy();
+  });
+
   it("saves on the editor's save command and clears the draft", async () => {
     readFile.mockResolvedValue({ text: "hello\n", binary: false, size: 6 });
     writeFile.mockResolvedValue(null);
-    render(<FileTab path="/repo/a.ts" root="/repo" />);
+    render(<FileTab path="/repo/a.ts" />);
     await screen.findByText("hello");
 
     expect(saveCommand).not.toBeNull();

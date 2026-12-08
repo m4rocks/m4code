@@ -8,8 +8,7 @@ import { Switch } from "@/ui/switch";
 import { Textarea } from "@/ui/textarea";
 
 import { respondQuestion } from "./actions";
-
-type Answer = string | string[] | boolean;
+import { collectAnswers, type Answer } from "./question.logic";
 
 function toggle(values: string[], value: string): string[] {
   return values.includes(value) ? values.filter((item) => item !== value) : [...values, value];
@@ -84,13 +83,7 @@ export function QuestionForm({
   const [answers, setAnswers] = useState<Record<string, Answer>>({});
 
   const answer = () => {
-    const trimmed: Record<string, Answer> = {};
-    for (const [field, value] of Object.entries(answers)) {
-      if (typeof value === "string" && value.trim().length === 0) continue;
-      if (Array.isArray(value) && value.length === 0) continue;
-      trimmed[field] = value;
-    }
-    void respondQuestion(threadId, request.id, trimmed);
+    void respondQuestion(threadId, request.id, collectAnswers(request.fields, answers));
   };
 
   return (

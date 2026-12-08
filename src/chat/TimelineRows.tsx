@@ -6,30 +6,18 @@ import {
   SquareArrowOutUpRight,
   Undo2,
 } from "lucide-react";
+import { useState } from "react";
 
 import { cn } from "@/lib/utils";
 import type { Checkpoint } from "@/protocol/Checkpoint";
 import type { ConfigOption } from "@/protocol/ConfigOption";
 
-import {
-  AgentMessageActions,
-  UserMessageActions,
-} from "./MessageActions";
+import { AgentMessageActions, UserMessageActions } from "./MessageActions";
 import { ChatMarkdown } from "./ChatMarkdown";
-import { openCheckpoint, restoreCheckpoint } from "./actions";
+import { RewindDialog } from "./RewindDialog";
+import { openCheckpoint, rewindToCheckpoint } from "./actions";
 import type { TimelineRow } from "./timeline.logic";
 import { Button } from "@/ui/button";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  AlertDialogTrigger,
-} from "@/ui/alert-dialog";
 
 /** The plain rows of the conversation: what the user said, what the agent answered, notices and checkpoints. */
 
@@ -125,6 +113,8 @@ export function CheckpointRow({
   row: Extract<TimelineRow, { kind: "checkpoint" }>;
 }) {
   const checkpoint = row.checkpoint;
+  const [confirming, setConfirming] = useState(false);
+  const [restoreFiles, setRestoreFiles] = useState(true);
   return (
     <div className="flex min-w-0 items-center gap-2 py-1 text-xs text-subtle-foreground">
       <span className="h-px flex-1 bg-border" aria-hidden />
@@ -142,37 +132,28 @@ export function CheckpointRow({
         <SquareArrowOutUpRight aria-hidden />
         View changes
       </Button>
-      <AlertDialog>
-        <AlertDialogTrigger asChild>
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            className="h-5 px-1 text-xs text-muted-foreground hover:text-foreground"
-          >
-            <Undo2 aria-hidden />
-            Restore
-          </Button>
-        </AlertDialogTrigger>
-        <AlertDialogContent size="sm">
-          <AlertDialogHeader>
-            <AlertDialogTitle>Restore the files to turn {checkpoint.ordinal + 1}?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Every file change since that checkpoint is undone. The conversation keeps its messages; use
-              rewind on a message to cut it back too.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Keep the files</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              onClick={() => void restoreCheckpoint(threadId, checkpoint.ordinal)}
-            >
-              Restore
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <Button
+        type="button"
+        variant="ghost"
+        size="xs"
+        onClick={() => {
+          setRestoreFiles(true);
+          setConfirming(true);
+        }}
+        className="h-5 px-1 text-xs text-muted-foreground hover:text-foreground"
+      >
+        <Undo2 aria-hidden />
+        Rewind
+      </Button>
+      <RewindDialog
+        open={confirming}
+        title={`Rewind to before turn ${checkpoint.ordinal + 1}?`}
+        prompt={checkpoint.prompt}
+        restoreFiles={restoreFiles}
+        onRestoreFilesChange={setRestoreFiles}
+        onOpenChange={setConfirming}
+        onConfirm={() => void rewindToCheckpoint(threadId, checkpoint.ordinal, restoreFiles)}
+      />
       <span className="h-px flex-1 bg-border" aria-hidden />
     </div>
   );
