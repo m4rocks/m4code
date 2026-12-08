@@ -1,0 +1,289 @@
+//! The desktop window around the host: one window, a tray, single instance, deep links and native dialogs.
+//! Thin by design (issue §4): it starts the host in-process (or attaches to one that already owns the data folder,
+//! lifetime rule 5) and hands the window a WebSocket URL. Everything the product does goes through that socket.
+
+use std::sync::{Arc, Mutex};
+
+use serde::Serialize;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::TrayIconBuilder;
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_notification::NotificationExt;
+use tauri_plugin_opener::OpenerExt;
+
+use crate::host::{self, Host, Launch};
+use crate::protocol::ThreadStatus;
+
+#[derive(Clone, Serialize)]
+struct HostConnection {
+    url: String,
+    token: Option<String>,
+}
+
+struct ShellState {
+    connection: HostConnection,
+    /// The in-process host; `None` when this window attached to another process's host.
+    host: Option<Arc<Host>>,
+    /// Set once the user agreed to quit, so the exit path does not ask twice.
+    quitting: Mutex<bool>,
+}
+
+#[tauri::command]
+fn host_connection(state: tauri::State<'_, ShellState>) -> HostConnection {
+    state.connection.clone()
+}
+
+#[tauri::command]
+fn notify(app: AppHandle, title: String, body: String) -> Result<(), String> {
+    app.notification().builder().title(title).body(body).show().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn pick_folder(app: AppHandle) -> Option<String> {
+    let (send, receive) = tokio::sync::oneshot::channel();
+    app.dialog().file().pick_folder(move |folder| {
+        let _ = send.send(folder.and_then(|f| f.into_path().ok()).map(|p| p.to_string_lossy().into_owned()));
+    });
+    receive.await.ok().flatten()
+}
+
+#[tauri::command]
+fn open_external(app: AppHandle, url: String) -> Result<(), String> {
+    // Only web and mail links leave the app; a file:// or custom scheme from agent output must not launch programs.
+    if !(url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:")) {
+        return Err(format!("Refusing to open {url}"));
+    }
+    app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
+}
+
+/// Stock GNOME hides tray icons, so closing the window there must ask instead of silently hiding (lifetime rule 2).
+fn tray_visible() -> bool {
+    !cfg!(target_os = "linux") || std::env::var("XDG_CURRENT_DESKTOP").map_or(true, |desktop| desktop != "GNOME")
+}
+
+fn show_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+fn working_titles(host: &Host) -> Vec<String> {
+    host.db.threads().into_iter().filter(|t| t.status == ThreadStatus::Working).map(|t| t.title).collect()
+}
+
+/// Quit, asking first when it would stop running turns and naming them (lifetime rule 3).
+fn quit(app: &AppHandle) {
+    let state = app.state::<ShellState>();
+    let working = state.host.as_deref().map(working_titles).unwrap_or_default();
+    if working.is_empty() {
+        exit(app);
+        return;
+    }
+    show_window(app);
+    let list = working.iter().map(|t| format!("• {t}")).collect::<Vec<_>>().join("\n");
+    let handle = app.clone();
+    app.dialog()
+        .message(format!("Quitting stops these running sessions:\n\n{list}"))
+        .title("Stop running sessions?")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom("Quit and stop them".into(), "Keep running".into()))
+        .show(move |confirmed| {
+            if confirmed {
+                exit(&handle);
+            }
+        });
+}
+
+fn exit(app: &AppHandle) {
+    let state = app.state::<ShellState>();
+    *state.quitting.lock().unwrap() = true;
+    if let Some(host) = &state.host {
+        host.stop_all();
+    }
+    app.exit(0);
+}
+
+/// Closing the window keeps the host alive (lifetime rules 1 and 2); only Quit ends sessions.
+fn on_close(app: &AppHandle) {
+    let window = app.get_webview_window("main");
+    let attached = app.state::<ShellState>().host.is_none();
+    if attached {
+        // Another process owns the sessions; this window holds nothing worth keeping.
+        app.exit(0);
+        return;
+    }
+    if tray_visible() {
+        if let Some(window) = window {
+            let _ = window.hide();
+        }
+        return;
+    }
+    let handle = app.clone();
+    app.dialog()
+        .message("Keep m4code running in the background so sessions continue? Open m4code again to bring the window back.")
+        .title("Close m4code")
+        .buttons(MessageDialogButtons::OkCancelCustom("Keep running".into(), "Quit".into()))
+        .show(move |keep| {
+            if keep {
+                if let Some(window) = handle.get_webview_window("main") {
+                    let _ = window.hide();
+                }
+            } else {
+                quit(&handle);
+            }
+        });
+}
+
+fn tray_tooltip(host: Option<&Host>) -> String {
+    match host {
+        Some(host) => match working_titles(host).len() {
+            0 => "m4code".into(),
+            1 => "m4code: 1 session running".into(),
+            n => format!("m4code: {n} sessions running"),
+        },
+        None => "m4code".into(),
+    }
+}
+
+fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+    let show = MenuItem::with_id(app, "show", "Show m4code", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show, &quit_item])?;
+    let host = app.state::<ShellState>().host.clone();
+    let tray = TrayIconBuilder::with_id("main")
+        .icon(app.default_window_icon().cloned().expect("bundle icon"))
+        .tooltip(tray_tooltip(host.as_deref()))
+        .menu(&menu)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "show" => show_window(app),
+            "quit" => quit(app),
+            _ => {}
+        })
+        .build(app)?;
+    // The tooltip follows thread events, so it never polls.
+    if let Some(host) = host {
+        let mut events = host.subscribe();
+        tauri::async_runtime::spawn(async move {
+            while events.recv().await.is_ok() {
+                let _ = tray.set_tooltip(Some(tray_tooltip(Some(&host))));
+            }
+        });
+    }
+    Ok(())
+}
+
+/// Desktop notifications for host `notify` events, shown only when the window is not focused.
+fn forward_notifications(app: &AppHandle, host: Arc<Host>) {
+    let app = app.clone();
+    let mut events = host.subscribe();
+    tauri::async_runtime::spawn(async move {
+        while let Ok(published) = events.recv().await {
+            if let crate::protocol::Event::Notify { title, body, .. } = published.event {
+                let focused = app.get_webview_window("main").and_then(|w| w.is_focused().ok()).unwrap_or(false);
+                if !focused {
+                    let _ = app.notification().builder().title(title).body(body).show();
+                }
+            }
+        }
+    });
+}
+
+pub fn run(args: &[String]) {
+    let data = host::Options::from_args(args).map(|o| o.data).unwrap_or_else(|_| crate::datadir::data_dir());
+    crate::logging::init(&data, "app");
+    alacritty_terminal::tty::setup_env();
+    crate::terminal::prepare_child_env();
+
+    let options = match host::Options::from_args(args) {
+        Ok(options) => options,
+        Err(why) => {
+            eprintln!("m4code: {why}");
+            std::process::exit(2);
+        }
+    };
+    let launch = tauri::async_runtime::block_on(host::start(options));
+    let (connection, host, started) = match launch {
+        Ok(Launch::Started(started)) => {
+            let connection = HostConnection {
+                url: format!("ws://{}/ws", started.addr),
+                token: Some(started.host.auth.bootstrap().to_string()),
+            };
+            (connection, Some(started.host.clone()), Some(started))
+        }
+        Ok(Launch::Attach { url, token }) => (HostConnection { url, token: Some(token) }, None, None),
+        Err(why) => {
+            tracing::error!("host did not start: {why}");
+            eprintln!("m4code: {why}");
+            std::process::exit(1);
+        }
+    };
+
+    let app = tauri::Builder::default()
+        // Must come first: a second launch hands its arguments here and exits (it reattaches to this window).
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            show_window(app);
+            if let Some(url) = argv.iter().find(|a| a.starts_with("m4code://")) {
+                let _ = app.emit("deep-link", url.clone());
+            }
+        }))
+        .plugin(tauri_plugin_deep_link::init())
+        .plugin(tauri_plugin_window_state::Builder::default().build())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_os::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .manage(ShellState { connection, host: host.clone(), quitting: Mutex::new(false) })
+        .invoke_handler(tauri::generate_handler![host_connection, notify, pick_folder, open_external])
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            #[cfg(any(target_os = "linux", windows))]
+            {
+                use tauri_plugin_deep_link::DeepLinkExt;
+                let _ = app.deep_link().register_all();
+            }
+            {
+                use tauri_plugin_deep_link::DeepLinkExt;
+                let links = handle.clone();
+                app.deep_link().on_open_url(move |event| {
+                    show_window(&links);
+                    for url in event.urls() {
+                        let _ = links.emit("deep-link", url.to_string());
+                    }
+                });
+            }
+            if tray_visible() {
+                build_tray(&handle)?;
+            }
+            if let Some(host) = host.clone() {
+                forward_notifications(&handle, host);
+            }
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let app = window.app_handle();
+                if !*app.state::<ShellState>().quitting.lock().unwrap() {
+                    api.prevent_close();
+                    on_close(app);
+                }
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("the window could not start");
+
+    // Keep the host's server and data-folder lock alive for the whole run.
+    let _started = started;
+    app.run(|app, event| {
+        // The last window closing must not end the process while the host serves sessions (lifetime rule 1).
+        if let RunEvent::ExitRequested { api, code, .. } = event {
+            let quitting = *app.state::<ShellState>().quitting.lock().unwrap();
+            if code.is_none() && !quitting && app.state::<ShellState>().host.is_some() {
+                api.prevent_exit();
+            }
+        }
+    });
+}
