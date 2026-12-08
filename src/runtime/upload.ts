@@ -12,7 +12,8 @@ export function httpBase(wsUrl: string): string {
 /**
  * `POST /attachments` (CONTRACT.md, "HTTP besides /ws"). The socket's own URL gives the host's origin, so a
  * desktop window uploads to the port the host listens on instead of the webview's own origin, and the device
- * token rides as a bearer header because only browsers carry the `m4code_token` cookie.
+ * token rides as a bearer header because only browsers carry the `m4code_token` cookie. The cookie still arrives
+ * in a browser tab without asking for it: the request is same-origin, which is its own credential.
  */
 export async function uploadAttachment(file: File): Promise<Attachment> {
   const platform = await getPlatform();
@@ -27,7 +28,6 @@ export async function uploadAttachment(file: File): Promise<Attachment> {
     method: "POST",
     headers,
     body: file,
-    credentials: "include",
   });
   if (!response.ok) throw new Error(`the host refused ${file.name} (${response.status})`);
   return (await response.json()) as Attachment;

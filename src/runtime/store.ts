@@ -55,6 +55,22 @@ function detailsOf(details: Record<string, ThreadDetails>, id: string): ThreadDe
   return details[id] ?? { entries: [], state: null };
 }
 
+/**
+ * Where one `entry` event lands. An index past the end means events were lost between the host and here, and
+ * pushing would file the entry under the wrong number: report it so the caller re-fetches instead.
+ */
+export function placeEntry(
+  entries: Entry[],
+  index: number,
+  entry: Entry,
+): { entries: Entry[]; missed: boolean } {
+  if (index > entries.length) return { entries, missed: true };
+  const next = entries.slice();
+  if (index === next.length) next.push(entry);
+  else next[index] = entry;
+  return { entries: next, missed: false };
+}
+
 export function createAppStore() {
   return create<AppState>()((set) => ({
     status: "connecting",
@@ -105,11 +121,10 @@ export function createAppStore() {
             return { settings: event.settings };
           case "entry": {
             const current = detailsOf(state.details, event.threadId);
-            const entries = current.entries.slice();
-            if (event.index >= entries.length) entries.push(event.entry);
-            else entries[event.index] = event.entry;
+            const placed = placeEntry(current.entries, event.index, event.entry);
+            if (placed.missed) return {};
             return {
-              details: { ...state.details, [event.threadId]: { ...current, entries } },
+              details: { ...state.details, [event.threadId]: { ...current, entries: placed.entries } },
             };
           }
           case "truncate": {

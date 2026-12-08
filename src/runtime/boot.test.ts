@@ -1,0 +1,254 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { Platform, PlatformKind } from "@/platform";
+import type { Entry } from "@/protocol/Entry";
+import type { ThreadDetail } from "@/protocol/ThreadDetail";
+import type { ThreadState } from "@/protocol/ThreadState";
+import type { Welcome } from "@/protocol/Welcome";
+
+import { attachRuntime } from "./boot";
+import { Connection, type SocketLike } from "./rpc";
+import { useSelection } from "./selection";
+import { useAppStore } from "./store";
+
+const mocks = vi.hoisted(() => ({
+  hello: vi.fn(),
+  getThread: vi.fn(),
+  unsubscribeThread: vi.fn(),
+  triageThread: vi.fn(),
+  notify: vi.fn(),
+}));
+
+vi.mock("@/runtime/api", () => ({
+  api: {
+    hello: (identity: unknown) => mocks.hello(identity),
+    getThread: (id: string) => mocks.getThread(id),
+    unsubscribeThread: (id: string) => mocks.unsubscribeThread(id),
+    triageThread: (id: string, action: string) => mocks.triageThread(id, action),
+  },
+  setConnection: () => undefined,
+}));
+
+class FakeSocket implements SocketLike {
+  readyState = 0;
+  onopen: ((event: unknown) => void) | null = null;
+  onmessage: ((event: { data: string }) => void) | null = null;
+  onclose: ((event: unknown) => void) | null = null;
+  onerror: ((event: unknown) => void) | null = null;
+
+  send(): void {
+    // Nothing listens to what the client sends here; the frames under test come from the host side.
+  }
+
+  close(): void {
+    this.readyState = 3;
+    this.onclose?.({});
+  }
+
+  open(): void {
+    this.readyState = 1;
+    this.onopen?.({});
+  }
+
+  receive(frame: unknown): void {
+    this.onmessage?.({ data: JSON.stringify(frame) });
+  }
+}
+
+function fakePlatform(kind: PlatformKind): Platform {
+  return {
+    kind,
+    platformName: kind === "desktop" ? "macos" : "web",
+    connection: () => Promise.resolve({ url: "ws://127.0.0.1:8734/ws", token: null }),
+    openExternal: () => Promise.resolve(),
+    notify: (title: string, body: string) => {
+      mocks.notify(title, body);
+      return Promise.resolve();
+    },
+    pickFolder: () => Promise.resolve(null),
+    window: null,
+  };
+}
+
+function welcome(): Welcome {
+  return {
+    host: {
+      environmentId: "env-1",
+      hostName: "studio",
+      protocolVersion: 1,
+      version: "1.0.0",
+      capabilities: [],
+      pairingOpen: false,
+    },
+    home: "/home/me",
+    projects: [],
+    threads: [],
+    harnesses: [],
+    usage: [],
+    settings: null,
+    seq: 1,
+  };
+}
+
+function threadState(): ThreadState {
+  return {
+    plan: [],
+    commands: [],
+    config: [],
+    modes: [],
+    mode: null,
+    cacheUsage: {
+      turns: 0,
+      input_tokens: 0,
+      cached_read_tokens: 0,
+      cached_write_tokens: 0,
+      output_tokens: 0,
+      last_input_tokens: 0,
+      last_cached_read_tokens: 0,
+      last_cached_write_tokens: 0,
+    },
+    pending: [],
+    queued: [],
+    turnStartedAt: null,
+    checkpoints: [],
+    configErrors: [],
+  };
+}
+
+function detail(id: string, entries: Entry[]): ThreadDetail {
+  return {
+    summary: {
+      id,
+      projectId: null,
+      cwd: "/work/app",
+      title: `Thread ${id}`,
+      harness: "claude",
+      model: null,
+      effort: null,
+      permission: null,
+      status: "idle",
+      statusReason: null,
+      createdAt: 1,
+      lastActivity: 2,
+      lastVisitedAt: null,
+      settledAt: null,
+      snoozedUntil: null,
+      pinnedAt: null,
+      archivedAt: null,
+      parentId: null,
+      side: false,
+      worktree: null,
+      tokens: 0,
+      costUsd: null,
+      context: null,
+      limitPolicy: { kind: "pause" },
+    },
+    entries,
+    state: threadState(),
+  };
+}
+
+/** One attached connection, with a socket a test can drive from the host's side. */
+function attach(kind: PlatformKind) {
+  const sockets: FakeSocket[] = [];
+  const connection = new Connection({
+    url: "ws://127.0.0.1:8734/ws",
+    createSocket: () => {
+      const socket = new FakeSocket();
+      sockets.push(socket);
+      return socket;
+    },
+    pingEvery: 60_000,
+    silenceLimit: 60_000,
+  });
+  const detach = attachRuntime(fakePlatform(kind), connection);
+  connection.connect();
+  const socket = sockets[0];
+  return {
+    connection,
+    socket,
+    stop: () => {
+      detach();
+      connection.close();
+    },
+  };
+}
+
+function settle(): Promise<void> {
+  return new Promise((done) => setTimeout(done, 0));
+}
+
+beforeEach(() => {
+  mocks.hello.mockReset().mockResolvedValue(welcome());
+  mocks.getThread.mockReset().mockImplementation((id: string) => Promise.resolve(detail(id, [{ User: "hi" }])));
+  mocks.unsubscribeThread.mockReset().mockResolvedValue(null);
+  mocks.triageThread.mockReset().mockResolvedValue(null);
+  mocks.notify.mockReset();
+  useSelection.setState({ threadId: null });
+  useAppStore.setState({
+    status: "connecting",
+    welcome: null,
+    projects: [],
+    threads: {},
+    harnesses: [],
+    usage: [],
+    settings: null,
+    details: {},
+    openThreads: [],
+  });
+});
+
+describe("runtime wiring", () => {
+  it("reloads the workspace when the host says this client lagged", async () => {
+    const { socket, stop } = attach("browser");
+    socket.open();
+    await settle();
+    expect(mocks.hello).toHaveBeenCalledTimes(1);
+
+    useAppStore.getState().openThread("t1");
+    socket.receive({ jsonrpc: "2.0", method: "resync", params: {} });
+    await settle();
+
+    expect(mocks.hello).toHaveBeenCalledTimes(2);
+    expect(mocks.getThread).toHaveBeenCalledWith("t1");
+    expect(useAppStore.getState().details.t1).toBeDefined();
+    stop();
+  });
+
+  it("shows a notification itself in a browser, where nothing else does", async () => {
+    const { socket, stop } = attach("browser");
+    socket.open();
+    socket.receive({
+      jsonrpc: "2.0",
+      method: "event",
+      params: { type: "notify", threadId: "t1", title: "Done", body: "The turn finished", kind: "done" },
+    });
+
+    expect(mocks.notify).toHaveBeenCalledWith("Done", "The turn finished");
+    stop();
+  });
+
+  it("leaves notifications to the desktop shell, which shows them natively", async () => {
+    const { socket, stop } = attach("desktop");
+    socket.open();
+    socket.receive({
+      jsonrpc: "2.0",
+      method: "event",
+      params: { type: "notify", threadId: "t1", title: "Done", body: "The turn finished", kind: "done" },
+    });
+
+    expect(mocks.notify).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it("drops the selection when the host removes the thread it points at", async () => {
+    const { socket, stop } = attach("browser");
+    socket.open();
+    useSelection.setState({ threadId: "t1" });
+
+    socket.receive({ jsonrpc: "2.0", method: "event", params: { type: "threadRemoved", seq: 2, id: "t1" } });
+
+    expect(useSelection.getState().threadId).toBeNull();
+    stop();
+  });
+});

@@ -1,0 +1,69 @@
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { PairingScreen } from "./PairingScreen";
+
+const URL = "ws://127.0.0.1:8734/ws";
+
+function pairButton(): HTMLButtonElement {
+  return screen.getByRole("button", { name: "Pair" }) as HTMLButtonElement;
+}
+
+function respond(status: number, body: unknown): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: () => Promise.resolve(body),
+  } as Response;
+}
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe("PairingScreen", () => {
+  it("posts the code and the device name to the host", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(respond(200, { token: "abc" }));
+    vi.stubGlobal("fetch", fetchMock);
+    const onPaired = vi.fn();
+
+    render(<PairingScreen url={URL} onPaired={onPaired} />);
+    fireEvent.change(screen.getByLabelText("Pairing code"), { target: { value: "123 456" } });
+    fireEvent.change(screen.getByLabelText("Device name"), { target: { value: "Desk phone" } });
+    fireEvent.click(screen.getByRole("button", { name: "Pair" }));
+
+    await waitFor(() => {
+      expect(onPaired).toHaveBeenCalled();
+    });
+    expect(fetchMock).toHaveBeenCalledWith("http://127.0.0.1:8734/pair", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: "123456", name: "Desk phone" }),
+    });
+  });
+
+  it("shows the host's reason in plain words when the code is refused", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(respond(403, { error: "Wrong code. 4 attempts left." })));
+    const onPaired = vi.fn();
+
+    render(<PairingScreen url={URL} onPaired={onPaired} />);
+    fireEvent.change(screen.getByLabelText("Pairing code"), { target: { value: "000000" } });
+    fireEvent.click(screen.getByRole("button", { name: "Pair" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Wrong code. 4 attempts left.");
+    expect(onPaired).not.toHaveBeenCalled();
+  });
+
+  it("keeps the button shut until six digits are typed", () => {
+    render(<PairingScreen url={URL} onPaired={() => undefined} />);
+    expect(pairButton().disabled).toBe(true);
+
+    fireEvent.change(screen.getByLabelText("Pairing code"), { target: { value: "12345" } });
+    expect(pairButton().disabled).toBe(true);
+
+    fireEvent.change(screen.getByLabelText("Pairing code"), { target: { value: "123456" } });
+    expect(pairButton().disabled).toBe(false);
+  });
+});

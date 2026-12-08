@@ -1,34 +1,27 @@
 import { create } from "zustand";
 
 import { api } from "./api";
-import { useAppStore } from "./store";
+import { loadThread, releaseThread } from "./details";
 
 /**
- * Which session the main pane shows. `null` shows Home (the new-session composer). Selecting fetches the
- * conversation once and subscribes to its live events; the subscription stays while the session is open.
+ * Which session the main pane shows. `null` shows Home (the new-session composer). Exactly one thread is open in
+ * this client at a time: selecting one releases the previous subscription and its conversation, so the socket
+ * only carries events for what is on screen.
  */
 interface SelectionState {
   threadId: string | null;
   select: (id: string | null) => void;
 }
 
-async function load(id: string): Promise<void> {
-  const store = useAppStore.getState();
-  if (store.openThreads.includes(id)) return;
-  store.openThread(id);
-  try {
-    const detail = await api.getThread(id);
-    useAppStore.getState().setDetails(id, detail);
-    void api.triageThread(id, "read").catch(() => undefined);
-  } catch {
-    useAppStore.getState().closeThread(id);
-  }
-}
-
-export const useSelection = create<SelectionState>()((set) => ({
+export const useSelection = create<SelectionState>()((set, get) => ({
   threadId: null,
   select: (id) => {
+    const previous = get().threadId;
     set({ threadId: id });
-    if (id !== null) void load(id);
+    if (previous !== null && previous !== id) releaseThread(previous);
+    if (id === null) return;
+    // Every select, not only the first: an agent reply to the thread already on screen must clear its unread dot.
+    void api.triageThread(id, "read").catch(() => undefined);
+    void loadThread(id);
   },
 }));

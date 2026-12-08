@@ -1,0 +1,186 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { Entry } from "@/protocol/Entry";
+import type { ThreadDetail } from "@/protocol/ThreadDetail";
+import type { ThreadState } from "@/protocol/ThreadState";
+
+import { loadThread, releaseThread, routeEvent } from "./details";
+import { useAppStore } from "./store";
+
+const mocks = vi.hoisted(() => ({ getThread: vi.fn(), unsubscribeThread: vi.fn() }));
+
+vi.mock("@/runtime/api", () => ({
+  api: {
+    getThread: (id: string) => mocks.getThread(id),
+    unsubscribeThread: (id: string) => mocks.unsubscribeThread(id),
+  },
+}));
+
+const user: Entry = { User: "hello" };
+const agent: Entry = { Agent: "hi" };
+
+function state(): ThreadState {
+  return {
+    plan: [],
+    commands: [],
+    config: [],
+    modes: [],
+    mode: null,
+    cacheUsage: {
+      turns: 0,
+      input_tokens: 0,
+      cached_read_tokens: 0,
+      cached_write_tokens: 0,
+      output_tokens: 0,
+      last_input_tokens: 0,
+      last_cached_read_tokens: 0,
+      last_cached_write_tokens: 0,
+    },
+    pending: [],
+    queued: [],
+    turnStartedAt: null,
+    checkpoints: [],
+    configErrors: [],
+  };
+}
+
+function detail(entries: Entry[]): ThreadDetail {
+  return {
+    summary: {
+      id: "t1",
+      projectId: null,
+      cwd: "/work/app",
+      title: "Thread one",
+      harness: "claude",
+      model: null,
+      effort: null,
+      permission: null,
+      status: "idle",
+      statusReason: null,
+      createdAt: 1,
+      lastActivity: 2,
+      lastVisitedAt: null,
+      settledAt: null,
+      snoozedUntil: null,
+      pinnedAt: null,
+      archivedAt: null,
+      parentId: null,
+      side: false,
+      worktree: null,
+      tokens: 0,
+      costUsd: null,
+      context: null,
+      limitPolicy: { kind: "pause" },
+    },
+    entries,
+    state: state(),
+  };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+beforeEach(() => {
+  mocks.getThread.mockReset();
+  mocks.unsubscribeThread.mockReset().mockResolvedValue(null);
+  useAppStore.setState({
+    status: "open",
+    welcome: null,
+    projects: [],
+    threads: {},
+    harnesses: [],
+    usage: [],
+    settings: null,
+    details: {},
+    openThreads: [],
+  });
+});
+
+describe("thread details", () => {
+  it("fetches once and subscribes with that one threads.get", async () => {
+    mocks.getThread.mockResolvedValue(detail([user]));
+
+    await loadThread("t1");
+    await loadThread("t1");
+    expect(mocks.getThread).toHaveBeenCalledTimes(1);
+    expect(useAppStore.getState().details.t1?.entries).toEqual([user]);
+    expect(useAppStore.getState().openThreads).toEqual(["t1"]);
+  });
+
+  it("re-fetches when asked to refresh, for a reconnect that lost the subscription", async () => {
+    mocks.getThread.mockResolvedValue(detail([user]));
+    await loadThread("t1");
+
+    await loadThread("t1", { refresh: true });
+    expect(mocks.getThread).toHaveBeenCalledTimes(2);
+  });
+
+  it("replays events that arrived while the fetch was in flight", async () => {
+    const answer = deferred<ThreadDetail>();
+    mocks.getThread.mockReturnValue(answer.promise);
+
+    const loading = loadThread("t1");
+    routeEvent({ type: "entry", threadId: "t1", index: 1, entry: agent });
+    routeEvent({ type: "entry", threadId: "t1", index: 0, entry: user });
+    answer.resolve(detail([user]));
+    await loading;
+
+    expect(useAppStore.getState().details.t1?.entries).toEqual([user, agent]);
+  });
+
+  it("re-fetches a thread whose entry index names something we never received", async () => {
+    mocks.getThread.mockResolvedValue(detail([user]));
+    await loadThread("t1");
+
+    routeEvent({ type: "entry", threadId: "t1", index: 5, entry: agent });
+    expect(mocks.getThread).toHaveBeenCalledTimes(2);
+    // The gap is not patched locally: the conversation comes back from the host whole.
+    expect(useAppStore.getState().details.t1?.entries).toEqual([user]);
+  });
+
+  it("releases one conversation before another takes its place", async () => {
+    mocks.getThread.mockResolvedValue(detail([user]));
+    await loadThread("t1");
+
+    releaseThread("t1");
+    expect(mocks.unsubscribeThread).toHaveBeenCalledWith("t1");
+    expect(useAppStore.getState().openThreads).toEqual([]);
+    expect(useAppStore.getState().details.t1).toBeUndefined();
+  });
+
+  it("keeps a released thread released when its fetch answers late", async () => {
+    const answer = deferred<ThreadDetail>();
+    mocks.getThread.mockReturnValue(answer.promise);
+
+    const loading = loadThread("t1");
+    releaseThread("t1");
+    answer.resolve(detail([user]));
+    await loading;
+
+    expect(useAppStore.getState().details.t1).toBeUndefined();
+    expect(useAppStore.getState().openThreads).toEqual([]);
+  });
+
+  it("ignores the answer of the fetch a newer one replaced", async () => {
+    const replaced = deferred<ThreadDetail>();
+    const current = deferred<ThreadDetail>();
+    mocks.getThread.mockReturnValueOnce(replaced.promise).mockReturnValueOnce(current.promise);
+
+    const first = loadThread("t1");
+    releaseThread("t1");
+    const second = loadThread("t1");
+
+    current.resolve(detail([user]));
+    await second;
+    // The stale snapshot predates the release: landing it would drop what the newer fetch brought.
+    replaced.resolve(detail([]));
+    await first;
+
+    expect(useAppStore.getState().details.t1?.entries).toEqual([user]);
+  });
+});

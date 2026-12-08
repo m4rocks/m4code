@@ -57,6 +57,17 @@ export function isMutating(method: string): boolean {
   return !READ_VERBS.some((read) => verb === read || verb.startsWith(read));
 }
 
+/**
+ * Methods that never carry a `commandId`. Terminal traffic is one request per keystroke and one per resize: the
+ * host has nothing to deduplicate, and a replayed keystroke types the character twice.
+ */
+const UNREPEATABLE = new Set(["terminal.input", "terminal.resize"]);
+
+/** Whether a request gets a `commandId`, so a retry after a drop replays the first result instead of rerunning. */
+export function needsCommandId(method: string): boolean {
+  return isMutating(method) && !UNREPEATABLE.has(method);
+}
+
 const OPEN = 1;
 const BACKOFF_START = 250;
 const BACKOFF_MAX = 8_000;
@@ -146,9 +157,16 @@ export class Connection {
     return () => this.eventListeners.delete(listener);
   }
 
+  /**
+   * Starts the connection, or replaces the current socket with a fresh one. Called again after pairing, when the
+   * cookie that authenticates the upgrade finally exists: the socket on screen was refused at the handshake, so
+   * nothing but a new one can carry the cookie.
+   */
   connect(): void {
     this.closed = false;
     this.attempt = 0;
+    this.clearTimers();
+    this.detach();
     this.open();
   }
 
@@ -181,7 +199,7 @@ export class Connection {
   }
 
   private bodyParams(method: string, params: Record<string, unknown>): Record<string, unknown> {
-    if (!isMutating(method) || params.commandId !== undefined) return params;
+    if (!needsCommandId(method) || params.commandId !== undefined) return params;
     return { ...params, commandId: crypto.randomUUID() };
   }
 
@@ -305,15 +323,42 @@ export class Connection {
   private drop(): void {
     this.socket = null;
     this.stopPing();
-    const ids = this.sent;
-    this.sent = [];
-    for (const id of ids) {
-      const entry = this.inFlight.get(id);
-      if (entry) this.queued.unshift(entry.body);
-    }
+    this.requeueSent();
     this.attempt += 1;
     this.setStatus(this.attempt >= OFFLINE_AFTER ? "offline" : "reconnecting");
     this.scheduleRetry();
+  }
+
+  /** Closes the current socket without arming a retry: `connect()` opens the next one right away. */
+  private detach(): void {
+    const socket = this.socket;
+    this.socket = null;
+    this.stopPing();
+    if (!socket) return;
+    // Detached first so the close does not come back as a drop on top of the retry loop.
+    socket.onopen = null;
+    socket.onmessage = null;
+    socket.onclose = null;
+    socket.onerror = null;
+    try {
+      socket.close();
+    } catch {
+      // A socket that is already closing throws; there is nothing left to close.
+    }
+    this.requeueSent();
+  }
+
+  /**
+   * Puts the current socket's in-flight requests back at the front of the queue, in the order they were sent.
+   * Requests made while the socket was down stay behind them, so a reconnect replays history in sequence.
+   */
+  private requeueSent(): void {
+    const ids = this.sent;
+    this.sent = [];
+    for (const id of ids.slice().reverse()) {
+      const entry = this.inFlight.get(id);
+      if (entry) this.queued.unshift(entry.body);
+    }
   }
 
   private scheduleRetry(): void {

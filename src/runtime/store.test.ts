@@ -6,7 +6,7 @@ import type { ThreadState } from "@/protocol/ThreadState";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import type { Welcome } from "@/protocol/Welcome";
 
-import { createAppStore } from "./store";
+import { createAppStore, placeEntry } from "./store";
 
 function thread(overrides: Partial<ThreadSummary> = {}): ThreadSummary {
   return {
@@ -120,6 +120,19 @@ describe("workspace store", () => {
     const updated: Entry = { Agent: "hi again" };
     store.getState().applyEvent({ type: "entry", threadId: "t1", index: 1, entry: updated });
     expect(store.getState().details.t1?.entries).toEqual([user, updated]);
+  });
+
+  it("leaves the conversation alone when an entry index skips past the end", () => {
+    const store = createAppStore();
+    store.getState().applyEvent({ type: "entry", threadId: "t1", index: 0, entry: user });
+    store.getState().applyEvent({ type: "entry", threadId: "t1", index: 4, entry: agent });
+    expect(store.getState().details.t1?.entries).toEqual([user]);
+  });
+
+  it("reports a skipped entry as a gap instead of filing it at the wrong index", () => {
+    expect(placeEntry([user], 1, agent)).toEqual({ entries: [user, agent], missed: false });
+    expect(placeEntry([user], 0, agent)).toEqual({ entries: [agent], missed: false });
+    expect(placeEntry([user], 2, agent)).toEqual({ entries: [user], missed: true });
   });
 
   it("cuts the conversation on truncate", () => {

@@ -117,6 +117,60 @@ describe("Connection", () => {
     connection.close();
   });
 
+  it("keeps terminal traffic free of commandIds", async () => {
+    const { connection, sockets } = connect();
+    const socket = sockets[0];
+    socket.open();
+
+    void connection.request("terminal.open", { cwd: "/work", cols: 80, rows: 24 });
+    void connection.request("terminal.input", { id: "tty", data: "h" });
+    void connection.request("terminal.resize", { id: "tty", cols: 100, rows: 30 });
+
+    const [open, input, resize] = socket.frames();
+    expect(typeof open?.params.commandId).toBe("string");
+    expect(input?.params.commandId).toBeUndefined();
+    expect(resize?.params.commandId).toBeUndefined();
+    connection.close();
+  });
+
+  it("closes the socket it has before connecting again", async () => {
+    const { connection, sockets } = connect();
+    sockets[0].open();
+    const pending = connection.request<{ ok: boolean }>("threads.get", { id: "a" });
+
+    connection.connect();
+    expect(sockets).toHaveLength(2);
+    expect(sockets[0].readyState).toBe(3);
+
+    const second = sockets[1];
+    second.open();
+    const [resent] = second.frames();
+    expect(resent?.method).toBe("threads.get");
+
+    second.receive({ jsonrpc: "2.0", id: resent.id, result: { ok: true } });
+    await expect(pending).resolves.toEqual({ ok: true });
+    connection.close();
+  });
+
+  it("resends what was in flight in the order it was sent", async () => {
+    vi.useFakeTimers();
+    const { connection, sockets } = connect();
+    sockets[0].open();
+
+    void connection.request("threads.rename", { id: "a", title: "one" });
+    void connection.request("threads.rename", { id: "a", title: "two" });
+    void connection.request("threads.rename", { id: "a", title: "three" });
+
+    sockets[0].close();
+    vi.advanceTimersByTime(1_000);
+    const reopened = sockets[1];
+    reopened.open();
+
+    expect(reopened.frames().map((frame) => frame.params.title)).toEqual(["one", "two", "three"]);
+    connection.close();
+    vi.useRealTimers();
+  });
+
   it("queues requests made before the socket opens", async () => {
     const { connection, sockets } = connect();
     const socket = sockets[0];

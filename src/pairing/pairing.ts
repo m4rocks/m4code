@@ -1,0 +1,95 @@
+import { httpBase } from "@/runtime/upload";
+
+/**
+ * Pairing a browser or a phone. The socket needs a token and the desktop window gets one from Tauri; a browser
+ * arrives with nothing, so the host refuses its WebSocket upgrade. `POST /pair` trades a six-digit code for the
+ * `HttpOnly` cookie the socket then carries, which is the only thing that can change that answer.
+ */
+
+/** Where `POST /pair` lives, derived from the socket URL the platform handed out. */
+export function pairUrl(wsUrl: string): string {
+  return `${httpBase(wsUrl)}/pair`;
+}
+
+/** What came of one attempt: the host's own sentence when it refuses, so the reason is never guessed at. */
+export type PairOutcome = { ok: true } | { ok: false; message: string };
+
+/** The host compares digits, so `123 456` from a grouped input is the same code as `123456`. */
+export function normalizeCode(input: string): string {
+  return input.replace(/\D/g, "").slice(0, 6);
+}
+
+export function isCompleteCode(code: string): boolean {
+  return normalizeCode(code).length === 6;
+}
+
+/** A device row the user recognises in Settings → Devices, from the browser's user agent. */
+export function deviceNameFromUserAgent(agent: string): string {
+  const browser =
+    /Edg\//.test(agent)
+      ? "Edge"
+      : /OPR\//.test(agent)
+        ? "Opera"
+        : /Firefox\//.test(agent)
+          ? "Firefox"
+          : /Chrome\//.test(agent)
+            ? "Chrome"
+            : /Safari\//.test(agent)
+              ? "Safari"
+              : "Browser";
+  const system = /iPhone/.test(agent)
+    ? "iPhone"
+    : /iPad/.test(agent)
+      ? "iPad"
+      : /Android/.test(agent)
+        ? "Android"
+        : /Macintosh|Mac OS X/.test(agent)
+          ? "macOS"
+          : /Windows/.test(agent)
+            ? "Windows"
+            : /CrOS/.test(agent)
+              ? "ChromeOS"
+              : /Linux/.test(agent)
+                ? "Linux"
+                : "";
+  return system === "" ? browser : `${browser} on ${system}`;
+}
+
+/**
+ * Whether this browser holds no device. The host answers an unauthenticated request with 401; a refused WebSocket
+ * upgrade reports nothing but a bare close, so this read-only request is the only way to tell the two apart.
+ */
+export async function isUnpaired(wsUrl: string): Promise<boolean> {
+  try {
+    // Any id: the auth check runs before the lookup, so 401 means unpaired and 404 means paired.
+    const response = await fetch(`${httpBase(wsUrl)}/attachments/pairing`, { method: "GET" });
+    return response.status === 401;
+  } catch {
+    // Unreachable is not unpaired: the connection banner already says the host is away.
+    return false;
+  }
+}
+
+export async function pair(wsUrl: string, code: string, name: string): Promise<PairOutcome> {
+  let response: Response;
+  try {
+    response = await fetch(pairUrl(wsUrl), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: normalizeCode(code), name: name.trim() }),
+    });
+  } catch {
+    return { ok: false, message: "Cannot reach the host. Check that it is still running, then try again." };
+  }
+  if (response.ok) return { ok: true };
+  const body = (await response.json().catch(() => null)) as { error?: unknown } | null;
+  if (typeof body?.error === "string" && body.error !== "") return { ok: false, message: body.error };
+  return { ok: false, message: refusalSentence(response.status) };
+}
+
+/** When the host answered without a sentence of its own. */
+function refusalSentence(status: number): string {
+  if (status === 404) return "This host has no pairing endpoint. Update it, then try again.";
+  if (status >= 500) return "The host could not finish pairing. Try again.";
+  return "That code was refused. Open pairing on the host and try again.";
+}

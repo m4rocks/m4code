@@ -1,0 +1,141 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { Entry } from "@/protocol/Entry";
+import type { ThreadDetail } from "@/protocol/ThreadDetail";
+import type { ThreadState } from "@/protocol/ThreadState";
+
+import { useSelection } from "./selection";
+import { useAppStore } from "./store";
+
+const mocks = vi.hoisted(() => ({
+  getThread: vi.fn(),
+  unsubscribeThread: vi.fn(),
+  triageThread: vi.fn(),
+}));
+
+vi.mock("@/runtime/api", () => ({
+  api: {
+    getThread: (id: string) => mocks.getThread(id),
+    unsubscribeThread: (id: string) => mocks.unsubscribeThread(id),
+    triageThread: (id: string, action: string) => mocks.triageThread(id, action),
+  },
+}));
+
+function state(): ThreadState {
+  return {
+    plan: [],
+    commands: [],
+    config: [],
+    modes: [],
+    mode: null,
+    cacheUsage: {
+      turns: 0,
+      input_tokens: 0,
+      cached_read_tokens: 0,
+      cached_write_tokens: 0,
+      output_tokens: 0,
+      last_input_tokens: 0,
+      last_cached_read_tokens: 0,
+      last_cached_write_tokens: 0,
+    },
+    pending: [],
+    queued: [],
+    turnStartedAt: null,
+    checkpoints: [],
+    configErrors: [],
+  };
+}
+
+function detail(id: string, entries: Entry[]): ThreadDetail {
+  return {
+    summary: {
+      id,
+      projectId: null,
+      cwd: "/work/app",
+      title: `Thread ${id}`,
+      harness: "claude",
+      model: null,
+      effort: null,
+      permission: null,
+      status: "idle",
+      statusReason: null,
+      createdAt: 1,
+      lastActivity: 2,
+      lastVisitedAt: null,
+      settledAt: null,
+      snoozedUntil: null,
+      pinnedAt: null,
+      archivedAt: null,
+      parentId: null,
+      side: false,
+      worktree: null,
+      tokens: 0,
+      costUsd: null,
+      context: null,
+      limitPolicy: { kind: "pause" },
+    },
+    entries,
+    state: state(),
+  };
+}
+
+beforeEach(() => {
+  mocks.getThread.mockReset().mockImplementation((id: string) => Promise.resolve(detail(id, [{ User: "hi" }])));
+  mocks.unsubscribeThread.mockReset().mockResolvedValue(null);
+  mocks.triageThread.mockReset().mockResolvedValue(null);
+  useSelection.setState({ threadId: null });
+  useAppStore.setState({
+    status: "open",
+    welcome: null,
+    projects: [],
+    threads: {},
+    harnesses: [],
+    usage: [],
+    settings: null,
+    details: {},
+    openThreads: [],
+  });
+});
+
+/** Lets the fetch and release promises the selection kicks off run to completion. */
+function settle(): Promise<void> {
+  return new Promise((done) => setTimeout(done, 0));
+}
+
+describe("selection", () => {
+  it("releases the previous thread when the selection moves", async () => {
+    useSelection.getState().select("t1");
+    await settle();
+    useSelection.getState().select("t2");
+    await settle();
+
+    expect(mocks.unsubscribeThread.mock.calls).toEqual([["t1"]]);
+    expect(useAppStore.getState().openThreads).toEqual(["t2"]);
+    expect(useAppStore.getState().details.t1).toBeUndefined();
+    expect(useAppStore.getState().details.t2).toBeDefined();
+  });
+
+  it("releases the thread when nothing is selected", async () => {
+    useSelection.getState().select("t1");
+    await settle();
+    useSelection.getState().select(null);
+    await settle();
+
+    expect(mocks.unsubscribeThread).toHaveBeenCalledWith("t1");
+    expect(useAppStore.getState().openThreads).toEqual([]);
+  });
+
+  it("marks a thread read on every select, including the one already on screen", async () => {
+    useSelection.getState().select("t1");
+    await settle();
+    useSelection.getState().select("t1");
+    await settle();
+
+    expect(mocks.triageThread.mock.calls).toEqual([
+      ["t1", "read"],
+      ["t1", "read"],
+    ]);
+    expect(mocks.getThread).toHaveBeenCalledTimes(1);
+    expect(mocks.unsubscribeThread).not.toHaveBeenCalled();
+  });
+});

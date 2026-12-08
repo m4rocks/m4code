@@ -182,7 +182,6 @@ export const api = {
 
   devices: () => call<Device[]>("devices.list"),
   pairDevice: () => call<Pairing>("devices.pair"),
-  redeemPairing: (code: string, name: string) => call<{ token: string }>("devices.redeem", { code, name }),
   revokeDevice: (id: string) => call<null>("devices.revoke", { id }),
 
   scheduled: () => call<Scheduled[]>("scheduled.list"),
