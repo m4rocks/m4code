@@ -156,6 +156,8 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
             if branch.is_empty() {
                 return Err(RpcError::new(ErrorCode::BadRequest, "Name a branch."));
             }
+            // A name git would read as an option is a bad request, not a git failure.
+            commit::check_branch_name(&branch).map_err(|why| RpcError::new(ErrorCode::BadRequest, why))?;
             let cwd = folder(host, &cwd)?;
             let summary = blocking(move || {
                 let tree = root(&cwd)?;
@@ -852,6 +854,28 @@ mod tests {
     fn a_session_id_becomes_a_branch_and_folder_name() {
         assert_eq!(short_id("0192a4c8-1234-7abc-9def-0123456789ab"), "0192a4c8");
         assert_eq!(short_id("!"), "session");
+    }
+
+    #[tokio::test]
+    async fn switching_to_a_name_that_reads_as_an_option_is_a_bad_request() {
+        crate::datadir::use_throwaway_folders();
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::open(dir.path().join("data")).unwrap();
+        // A folder inside the host's data folder is one it may work in, so only the name is in question.
+        let work = dir.path().join("data/work");
+        std::fs::create_dir(&work).unwrap();
+        let params = |branch: &str, create: bool| json!({ "cwd": work, "branch": branch, "create": create });
+
+        for create in [false, true] {
+            for name in ["--orphan=x", "--discard-changes", "-f"] {
+                let error = call(&host, "git.switch", params(name, create)).await.unwrap_err();
+                assert_eq!(error.code, ErrorCode::BadRequest, "{name}");
+                assert_eq!(error.message, format!("“{name}” is not a valid branch name."));
+            }
+        }
+        // A name git could take gets as far as git, which fails only because there is no repository here.
+        let error = call(&host, "git.switch", params("main", false)).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::Failed, "{}", error.message);
     }
 
     #[tokio::test]

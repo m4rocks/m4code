@@ -213,15 +213,36 @@ fn checked_out(porcelain: &str) -> Vec<Held> {
     found
 }
 
+/// Why `name` cannot go to git as a branch name, if it cannot: git's own ref rules, and the leading dash that would
+/// otherwise let a name read as an option. Every branch name a client sends passes through here.
+pub fn check_branch_name(name: &str) -> Result<(), String> {
+    let forbidden = |c: char| c.is_whitespace() || c.is_control() || "~^:?*[\\".contains(c);
+    let unusable_part = |part: &str| part.starts_with('.') || part.ends_with('.') || part.ends_with(".lock");
+    let bad = name.is_empty()
+        || name.starts_with('-')
+        || matches!(name, "@" | "HEAD")
+        || name.contains("..")
+        || name.contains("@{")
+        || name.contains(forbidden)
+        || name.split('/').any(|part| part.is_empty() || unusable_part(part));
+    if bad {
+        return Err(format!("“{name}” is not a valid branch name."));
+    }
+    Ok(())
+}
+
 /// Switch branch; a branch that only exists on origin gets a local tracking branch. Blocking.
 pub fn switch_branch(cwd: &Path, name: &str) -> Result<String, String> {
-    git(cwd, &["switch", name], None)?;
+    check_branch_name(name)?;
+    // `--` for certain: a name can never be read as an option, whatever the check above let through.
+    git(cwd, &["switch", "--", name], None)?;
     Ok(format!("Switched to {name}"))
 }
 
 /// New branch from origin's default branch (fetched first), or from the current commit when there is no origin.
 /// It has no upstream yet, so the first Commit & Push publishes it under the same name. Blocking.
 pub fn create_branch(cwd: &Path, name: &str) -> Result<String, String> {
+    check_branch_name(name)?;
     if !has_origin(cwd) {
         git(cwd, &["switch", "-c", name], None)?;
         return Ok(format!("Created {name}"));
@@ -445,6 +466,37 @@ detached
         commit(&c, "c.txt");
         create_branch(&c, "x").unwrap();
         assert_eq!(branches(&c).unwrap().current.as_deref(), Some("x"));
+    }
+
+    #[test]
+    fn a_branch_name_that_would_read_as_an_option_is_refused_before_git_sees_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        git(tmp.path(), &["init", "-q", "-b", "main", "a"], None).unwrap();
+        let a = tmp.path().join("a");
+        commit(&a, "one.txt");
+
+        for name in ["--orphan=x", "--discard-changes", "-f", "-", "--", "HEAD"] {
+            assert_eq!(switch_branch(&a, name), Err(format!("“{name}” is not a valid branch name.")), "{name}");
+            assert!(create_branch(&a, name).is_err(), "{name}");
+        }
+        assert_eq!(git(&a, &["branch", "--show-current"], None).unwrap().trim(), "main", "nothing switched");
+        assert_eq!(git(&a, &["branch", "--list"], None).unwrap().lines().count(), 1, "nothing was created");
+    }
+
+    #[test]
+    fn the_branch_name_rules_hold_the_same_names_git_does() {
+        // `@` and `@{...}` are left out: git resolves them to another ref rather than refusing them, and a session
+        // asking to switch to one means something else than the branch it would land on.
+        let names = [
+            "main", "feat/x.y_z-1", "release/1.0", "a@b", "é", "A-1", "", "-x", "--orphan=x", "a b", "a\tb", "a..b",
+            "a~b", "a^b", "a:b", "a?b", "a*b", "a[b", "a\\b", "a/", "a.", ".a", "a//b", "a/.b", "x.lock", "a.lock/b",
+            "a@", "HEAD",
+        ];
+        let tmp = tempfile::tempdir().unwrap();
+        for name in names {
+            let git_says = git(tmp.path(), &["check-ref-format", "--branch", name], None).is_ok();
+            assert_eq!(check_branch_name(name).is_ok(), git_says, "{name}");
+        }
     }
 
     #[test]
