@@ -1,18 +1,22 @@
 import { useEffect, useState } from "react";
 
+import { ChatView } from "@/chat/ChatView";
+import { EditorPane } from "@/editor/EditorPane";
 import { useNarrow } from "@/hooks/useMediaQuery";
+import { Home } from "@/home/Home";
 import { currentRuntime } from "@/runtime/boot";
+import { useSelection } from "@/runtime/selection";
+import { SettingsDialog } from "@/settings/SettingsDialog";
+import { TerminalPane } from "@/terminal/TerminalPane";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/ui/sheet";
 
 import { CommandPalette } from "./CommandPalette";
 import { ConnectionBanner } from "./ConnectionBanner";
 import { ContextPanel } from "./ContextPanel";
-import { EmptyState } from "./EmptyState";
 import { installKeybindings } from "./keybindings";
 import { registerCommands } from "./commands";
 import { useShellLayout } from "./layout";
 import { PaneLayout } from "./PaneLayout";
-import { PanelPlaceholder } from "./Placeholder";
 import { SessionsPanel } from "./SessionsPanel";
 import { TopBar } from "./TopBar";
 
@@ -26,6 +30,7 @@ export function Shell() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [sheet, setSheet] = useState<"left" | "right" | null>(null);
   const editorOpen = useShellLayout((state) => state.editorOpen);
+  const threadId = useSelection((state) => state.threadId);
 
   useEffect(() => installKeybindings(), []);
 
@@ -97,10 +102,10 @@ export function Shell() {
         <PaneLayout
           preset={editorOpen ? "editor" : "default"}
           left={<SessionsPanel />}
-          main={<EmptyState />}
+          main={threadId ? <ChatView key={threadId} threadId={threadId} /> : <Home />}
           right={<ContextPanel />}
-          editor={<PanelPlaceholder title="Editor" note="Files and diffs land here." />}
-          bottom={<PanelPlaceholder title="Terminal" note="The shell panel lands here." />}
+          editor={<EditorPane />}
+          bottom={<TerminalPane />}
         />
       </div>
 
@@ -117,6 +122,7 @@ export function Shell() {
       </Sheet>
 
       <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
+      <SettingsDialog />
     </div>
   );
 }

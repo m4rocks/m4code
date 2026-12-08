@@ -1,5 +1,6 @@
 import { Plus } from "lucide-react";
 
+import { SessionList } from "@/sessions/SessionList";
 import { Button } from "@/ui/button";
 
 import { runCommand } from "./commands";
@@ -23,8 +24,8 @@ export function SessionsPanel() {
           <Plus />
         </Button>
       </header>
-      <div className="flex-1 overflow-hidden px-3 pb-3 text-xs text-subtle-foreground">
-        Sessions land here.
+      <div className="min-h-0 flex-1">
+        <SessionList />
       </div>
     </div>
   );
