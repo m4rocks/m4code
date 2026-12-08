@@ -7,7 +7,7 @@ use std::sync::{Mutex, MutexGuard};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
-use crate::protocol::{Checkpoint, ContextUse, Entry, LimitPolicy, Project, QueuedMessage, Scheduled, ThreadStatus, ThreadSummary};
+use crate::protocol::{Checkpoint, ContextUse, Entry, LimitPolicy, Project, QueuedMessage, Scheduled, ThreadSummary};
 
 /// Each entry runs once, in order, inside the transaction that records it. Never edit or reorder one.
 const MIGRATIONS: &[(&str, &str)] = &[
@@ -698,6 +698,7 @@ fn migrate(connection: &mut Connection) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::ThreadStatus;
 
     #[test]
     fn a_reordered_ledger_refuses_to_open() {

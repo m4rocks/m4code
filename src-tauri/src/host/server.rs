@@ -1,0 +1,295 @@
+//! HTTP and WebSocket transport. Binds loopback by default; any other address needs `--allow-bind`, because a port
+//! opened by accident is the one mistake this app cannot take back (issue §5).
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::{Body, Bytes};
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path as UrlPath, Query, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use futures::{SinkExt, StreamExt};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::Host;
+use super::auth::Identity;
+use super::rpc::{self, Client};
+use crate::protocol::RpcError;
+
+/// The built web client, embedded so the host serves the same build the window loads.
+#[derive(rust_embed::Embed)]
+#[folder = "$CARGO_MANIFEST_DIR/../dist"]
+#[allow_missing = true]
+struct Assets;
+
+/// One CSP for both origins: the window's and a browser's. Agent output never runs scripts.
+pub const CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss: http://127.0.0.1:* ipc: http://ipc.localhost; worker-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'none'";
+
+const MAX_FRAME: usize = 8 * 1024 * 1024;
+const MAX_UPLOAD: usize = 50 * 1024 * 1024;
+
+pub struct Bound {
+    pub addr: SocketAddr,
+}
+
+pub async fn serve(host: Arc<Host>, addr: SocketAddr, allow_any_bind: bool) -> Result<(Bound, tokio::task::JoinHandle<()>), String> {
+    if !allow_any_bind && !is_safe_bind(&addr) {
+        return Err(format!("Refusing to listen on {addr}: only loopback and Tailscale (100.64.0.0/10) addresses are allowed without --allow-bind."));
+    }
+    let listener = tokio::net::TcpListener::bind(addr).await.map_err(|e| format!("Could not listen on {addr}: {e}"))?;
+    let addr = listener.local_addr().map_err(|e| e.to_string())?;
+    let app = router(host);
+    let task = tokio::spawn(async move {
+        if let Err(error) = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await {
+            tracing::error!("server stopped: {error}");
+        }
+    });
+    Ok((Bound { addr }, task))
+}
+
+pub fn is_safe_bind(addr: &SocketAddr) -> bool {
+    match addr.ip() {
+        std::net::IpAddr::V4(ip) => ip.is_loopback() || (ip.octets()[0] == 100 && (64..128).contains(&ip.octets()[1])),
+        std::net::IpAddr::V6(ip) => ip.is_loopback() || ip.segments()[0] == 0xfd7a,
+    }
+}
+
+pub fn router(host: Arc<Host>) -> Router {
+    Router::new()
+        .route("/.well-known/m4code/host", get(descriptor))
+        .route("/ws", get(websocket))
+        .route("/attachments", post(upload))
+        .route("/attachments/{id}", get(download))
+        .route("/pair", post(pair))
+        .fallback(get(asset))
+        .with_state(host)
+}
+
+async fn descriptor(State(host): State<Arc<Host>>) -> impl IntoResponse {
+    axum::Json(host.descriptor())
+}
+
+#[derive(Deserialize)]
+struct TokenQuery {
+    token: Option<String>,
+}
+
+/// The caller, from `?token=`, a bearer header or the cookie. The Origin must be absent (a native client), the host's
+/// own, or one of the window's.
+fn identify(host: &Host, headers: &HeaderMap, query: Option<&str>) -> Result<Identity, (StatusCode, &'static str)> {
+    if let Some(origin) = headers.get(header::ORIGIN).and_then(|o| o.to_str().ok()) {
+        let own = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
+        let allowed = ["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost", "http://localhost:1420", "http://127.0.0.1:1420"];
+        let same = origin.split("://").nth(1) == Some(own);
+        if !same && !allowed.contains(&origin) {
+            return Err((StatusCode::FORBIDDEN, "That origin may not connect to this host."));
+        }
+    }
+    let token = query.map(String::from)
+        .or_else(|| headers.get(header::AUTHORIZATION).and_then(|h| h.to_str().ok()).and_then(|h| h.strip_prefix("Bearer ")).map(String::from))
+        .or_else(|| cookie(headers, "m4code_token"));
+    let Some(token) = token else { return Err((StatusCode::UNAUTHORIZED, "Pair this device first.")) };
+    host.auth.check(&host.db, &token).ok_or((StatusCode::UNAUTHORIZED, "This device is not paired, or its pairing was revoked."))
+}
+
+fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
+    headers.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(';'))
+        .filter_map(|pair| pair.trim().split_once('=')).find(|(k, _)| *k == name).map(|(_, v)| v.to_string())
+}
+
+async fn websocket(State(host): State<Arc<Host>>, headers: HeaderMap, Query(query): Query<TokenQuery>, upgrade: WebSocketUpgrade) -> Response {
+    let identity = match identify(&host, &headers, query.token.as_deref()) {
+        Ok(identity) => identity,
+        Err((status, why)) => return (status, why).into_response(),
+    };
+    upgrade.max_message_size(MAX_FRAME).on_upgrade(move |socket| connection(host, socket, identity))
+}
+
+async fn connection(host: Arc<Host>, socket: WebSocket, identity: Identity) {
+    let (mut sink, mut stream) = socket.split();
+    let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let writer = tokio::spawn(async move {
+        while let Some(text) = out_rx.recv().await {
+            if sink.send(Message::Text(text.into())).await.is_err() {
+                break;
+            }
+        }
+    });
+    let client = Arc::new(tokio::sync::Mutex::new(Client { identity, subscriptions: Default::default() }));
+    let mut events = host.subscribe();
+    let forward = {
+        let client = client.clone();
+        let out = out_tx.clone();
+        tokio::spawn(async move {
+            loop {
+                match events.recv().await {
+                    Ok(published) => {
+                        if let Some(thread) = &published.thread
+                            && !client.lock().await.subscriptions.contains(thread)
+                        {
+                            continue;
+                        }
+                        let message = json!({"jsonrpc": "2.0", "method": "event", "params": published.event});
+                        if out.send(message.to_string()).is_err() {
+                            break;
+                        }
+                    }
+                    // A client that fell behind reloads everything rather than missing events.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        let message = json!({"jsonrpc": "2.0", "method": "resync", "params": {}});
+                        let _ = out.send(message.to_string());
+                    }
+                    Err(_) => break,
+                }
+            }
+        })
+    };
+    while let Some(Ok(message)) = stream.next().await {
+        let text = match message {
+            Message::Text(text) => text.to_string(),
+            Message::Close(_) => break,
+            _ => continue,
+        };
+        let Ok(request) = serde_json::from_str::<Value>(&text) else {
+            let _ = out_tx.send(json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "Parse error"}}).to_string());
+            continue;
+        };
+        let id = request.get("id").cloned().unwrap_or(Value::Null);
+        let method = request["method"].as_str().unwrap_or_default().to_string();
+        let params = request.get("params").cloned().unwrap_or(json!({}));
+        if method == "ping" {
+            let _ = out_tx.send(json!({"jsonrpc": "2.0", "id": id, "result": "pong"}).to_string());
+            continue;
+        }
+        let host = host.clone();
+        let client = client.clone();
+        let out = out_tx.clone();
+        // Each call runs on its own task so a slow one (a git push) never holds up the socket.
+        tokio::spawn(async move {
+            let result = {
+                let mut client = client.lock().await;
+                // Subscriptions change the client; everything else only reads it, so release it before long work.
+                if method.starts_with("threads.get") || method.starts_with("threads.unsubscribe") || method == "host.hello" {
+                    rpc::dispatch(&host, &mut client, &method, params).await
+                } else {
+                    let mut snapshot = Client { identity: client.identity.clone(), subscriptions: Default::default() };
+                    drop(client);
+                    rpc::dispatch(&host, &mut snapshot, &method, params).await
+                }
+            };
+            let reply = match result {
+                Ok(value) => json!({"jsonrpc": "2.0", "id": id, "result": value}),
+                Err(RpcError { code, message }) => json!({"jsonrpc": "2.0", "id": id, "error": {"code": code.rpc_code(), "message": message, "data": {"code": code}}}),
+            };
+            let _ = out.send(reply.to_string());
+        });
+    }
+    forward.abort();
+    drop(out_tx);
+    let _ = writer.await;
+}
+
+async fn upload(State(host): State<Arc<Host>>, headers: HeaderMap, body: Bytes) -> Response {
+    if let Err((status, why)) = identify(&host, &headers, None) {
+        return (status, why).into_response();
+    }
+    if body.len() > MAX_UPLOAD {
+        return (StatusCode::PAYLOAD_TOO_LARGE, "Attachments are limited to 50 MB.").into_response();
+    }
+    use sha2::{Digest, Sha256};
+    let sha: String = Sha256::digest(&body).iter().map(|b| format!("{b:02x}")).collect();
+    let path = host.blob_path(&sha);
+    if !path.exists() && let Err(error) = std::fs::write(&path, &body) {
+        return (StatusCode::INTERNAL_SERVER_ERROR, format!("Could not store the file: {error}")).into_response();
+    }
+    let name = headers.get("x-file-name").and_then(|v| v.to_str().ok()).map(|n| percent_decode(n)).unwrap_or_else(|| "file".into());
+    let mime = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("application/octet-stream").to_string();
+    let id = uuid::Uuid::now_v7().to_string();
+    host.db.add_attachment(&id, &sha, &name, &mime, body.len() as u64);
+    axum::Json(crate::protocol::Attachment { id, name, mime, bytes: body.len() as u64 }).into_response()
+}
+
+fn percent_decode(text: &str) -> String {
+    url::form_urlencoded::parse(format!("n={text}").as_bytes()).next().map(|(_, v)| v.into_owned()).unwrap_or_else(|| text.into())
+}
+
+async fn download(State(host): State<Arc<Host>>, headers: HeaderMap, Query(query): Query<TokenQuery>, UrlPath(id): UrlPath<String>) -> Response {
+    if let Err((status, why)) = identify(&host, &headers, query.token.as_deref()) {
+        return (status, why).into_response();
+    }
+    let found = host.db.lock().query_row("SELECT sha256, mime FROM attachments WHERE id = ?1", [&id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).ok();
+    let Some((sha, mime)) = found else { return (StatusCode::NOT_FOUND, "No such attachment.").into_response() };
+    match std::fs::read(host.blob_path(&sha)) {
+        Ok(bytes) => ([(header::CONTENT_TYPE, mime)], bytes).into_response(),
+        Err(_) => (StatusCode::GONE, "That attachment expired.").into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct PairBody {
+    code: String,
+    name: String,
+}
+
+/// Redeem a pairing code. Unauthenticated by design; the code is the credential. Sets the cookie a browser keeps.
+async fn pair(State(host): State<Arc<Host>>, axum::Json(body): axum::Json<PairBody>) -> Response {
+    match host.auth.redeem(&host.db, &body.code, &body.name) {
+        Ok(token) => {
+            let cookie = format!("m4code_token={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000");
+            let mut response = axum::Json(json!({"token": token})).into_response();
+            if let Ok(value) = HeaderValue::from_str(&cookie) {
+                response.headers_mut().insert(header::SET_COOKIE, value);
+            }
+            response
+        }
+        Err(why) => (StatusCode::FORBIDDEN, axum::Json(json!({"error": why}))).into_response(),
+    }
+}
+
+async fn asset(State(host): State<Arc<Host>>, Query(query): Query<TokenQuery>, uri: axum::http::Uri) -> Response {
+    let path = uri.path().trim_start_matches('/');
+    let path = if path.is_empty() { "index.html" } else { path };
+    let (file, served) = match Assets::get(path) {
+        Some(file) => (file, path),
+        None => match Assets::get("index.html") {
+            Some(file) => (file, "index.html"),
+            None => return (StatusCode::NOT_FOUND, "The web client was not built into this host. Run `bun run build` and rebuild.").into_response(),
+        },
+    };
+    let mime = mime_guess::from_path(served).first_or_octet_stream();
+    let mut response = Response::new(Body::from(file.data.into_owned()));
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_str(mime.as_ref()).unwrap_or(HeaderValue::from_static("application/octet-stream")));
+    headers.insert("content-security-policy", HeaderValue::from_static(CSP));
+    headers.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
+    if served.starts_with("assets/") {
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=31536000, immutable"));
+    }
+    // `/?token=` once: trade it for the cookie, so the token leaves the URL bar and history.
+    if let Some(token) = query.token
+        && host.auth.check(&host.db, &token).is_some()
+        && let Ok(value) = HeaderValue::from_str(&format!("m4code_token={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000"))
+    {
+        headers.insert(header::SET_COOKIE, value);
+    }
+    response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_loopback_and_tailnet_binds_are_safe() {
+        assert!(is_safe_bind(&"127.0.0.1:1".parse().unwrap()));
+        assert!(is_safe_bind(&"[::1]:1".parse().unwrap()));
+        assert!(is_safe_bind(&"100.100.1.2:1".parse().unwrap()));
+        assert!(!is_safe_bind(&"0.0.0.0:1".parse().unwrap()));
+        assert!(!is_safe_bind(&"192.168.1.2:1".parse().unwrap()));
+        assert!(!is_safe_bind(&"100.200.1.2:1".parse().unwrap()));
+    }
+}

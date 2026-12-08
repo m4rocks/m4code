@@ -1,0 +1,179 @@
+// The M1 exit demo as a script (issue §12): a scripted JSON-RPC client driving a host against the fake ACP agent.
+// Starts its own host on a throwaway data folder, so it never touches the real one.
+//
+//   bun scripts/rpc.ts            # builds nothing; expects src-tauri/target/debug/{m4code,fake-agent}
+//
+// Steps: create a thread with a prompt, see the reply; answer a permission request; answer a question; kill the
+// host mid-turn, restart it, and see the thread come back without a duplicate prompt.
+
+import { spawn, type Subprocess } from "bun";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+const root = resolve(import.meta.dir, "..");
+const bin = join(root, "src-tauri/target/debug", process.platform === "win32" ? "m4code.exe" : "m4code");
+const fake = join(root, "src-tauri/target/debug", process.platform === "win32" ? "fake-agent.exe" : "fake-agent");
+const data = mkdtempSync(join(tmpdir(), "m4code-rpc-"));
+const work = mkdtempSync(join(tmpdir(), "m4code-work-"));
+const fakeState = mkdtempSync(join(tmpdir(), "m4code-fake-"));
+
+type Json = any;
+
+function startHost(): Promise<{ proc: Subprocess; url: string; token: string }> {
+  const proc = spawn([bin, "--host", "--data", data], {
+    env: { ...process.env, M4CODE_ACP_SERVER: fake, FAKE_AGENT_STATE: fakeState, M4CODE_DATA_DIR: data },
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  return (async () => {
+    const reader = proc.stdout.getReader();
+    let text = "";
+    while (!text.includes("?token=")) {
+      const { value, done } = await reader.read();
+      if (done) throw new Error("host exited before listening: " + text);
+      text += new TextDecoder().decode(value);
+    }
+    const match = text.match(/http:\/\/([^/\s]+)\/\?token=(\w+)/);
+    if (!match) throw new Error("no address in " + text);
+    return { proc, url: `ws://${match[1]}/ws?token=${match[2]}`, token: match[2] };
+  })();
+}
+
+class Client {
+  ws: WebSocket;
+  next = 1;
+  pending = new Map<number, { resolve: (v: Json) => void; reject: (e: Error) => void }>();
+  listeners: ((event: Json) => void)[] = [];
+  entries: Record<string, Json[]> = {};
+  states: Record<string, Json> = {};
+  threads: Record<string, Json> = {};
+
+  constructor(url: string) {
+    this.ws = new WebSocket(url);
+    this.ws.onmessage = (message) => {
+      const data = JSON.parse(String(message.data));
+      if (data.method === "event") {
+        const event = data.params;
+        if (event.type === "entry") (this.entries[event.threadId] ??= [])[event.index] = event.entry;
+        if (event.type === "truncate") this.entries[event.threadId] = (this.entries[event.threadId] ?? []).slice(0, event.len);
+        if (event.type === "state") this.states[event.threadId] = event.state;
+        if (event.type === "thread") this.threads[event.thread.id] = event.thread;
+        for (const listener of this.listeners) listener(event);
+        return;
+      }
+      const waiter = this.pending.get(data.id);
+      if (!waiter) return;
+      this.pending.delete(data.id);
+      if (data.error) waiter.reject(new Error(`${data.error.data?.code}: ${data.error.message}`));
+      else waiter.resolve(data.result);
+    };
+  }
+
+  open() {
+    return new Promise<void>((resolve, reject) => {
+      this.ws.onopen = () => resolve();
+      this.ws.onerror = (e) => reject(new Error("socket error " + e));
+    });
+  }
+
+  call(method: string, params: Json = {}): Promise<Json> {
+    const id = this.next++;
+    this.ws.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
+    return new Promise((resolve, reject) => this.pending.set(id, { resolve, reject }));
+  }
+
+  /// Resolve once `check` holds after some event; there is no timer here, only the host's own signals.
+  until(what: string, check: () => boolean): Promise<void> {
+    if (check()) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error("never saw: " + what)), 30_000);
+      const listener = (event: Json) => {
+        if (event?.type === "thread" && event.thread.status === "failed") {
+          clearTimeout(timeout);
+          reject(new Error(`thread failed while waiting for ${what}: ${event.thread.statusReason}`));
+          return;
+        }
+        if (check()) {
+          clearTimeout(timeout);
+          this.listeners = this.listeners.filter((l) => l !== listener);
+          resolve();
+        }
+      };
+      this.listeners.push(listener);
+    });
+  }
+
+  text(threadId: string): string {
+    return JSON.stringify(this.entries[threadId] ?? []);
+  }
+}
+
+function step(name: string) {
+  console.log(`· ${name}`);
+}
+
+async function main() {
+  let host = await startHost();
+  let client = new Client(host.url);
+  await client.open();
+  const welcome = await client.call("host.hello", { clientKind: "desktop", deviceName: "rpc.ts" });
+  step(`hello: protocol ${welcome.host.protocolVersion}, ${welcome.harnesses.length} harnesses`);
+
+  const thread = await client.call("threads.create", { cwd: work, harness: "claude", prompt: "hello", attachments: [], side: false, worktree: false });
+  await client.call("threads.get", { id: thread.id });
+  await client.until("the reply", () => client.text(thread.id).includes("ok: hello"));
+  await client.until("idle", () => client.threads[thread.id]?.status === "idle");
+  step("prompt answered");
+
+  await client.call("message.send", { threadId: thread.id, text: "please approve this", attachments: [], steer: false });
+  await client.until("a permission request", () => (client.states[thread.id]?.pending ?? []).some((p: Json) => p.kind === "permission"));
+  const permission = client.states[thread.id].pending[0];
+  await client.call("approval.respond", { threadId: thread.id, requestId: permission.id, optionId: "allow" });
+  await client.until("the approved edit", () => client.text(thread.id).includes("wrote it"));
+  if (readFileSync(join(work, "notes.txt"), "utf8") !== "one\ntwo\n") throw new Error("notes.txt was not written");
+  step("permission approved and the file written");
+
+  await client.call("message.send", { threadId: thread.id, text: "a question for you", attachments: [], steer: false });
+  await client.until("a question", () => (client.states[thread.id]?.pending ?? []).some((p: Json) => p.kind === "question"));
+  const question = client.states[thread.id].pending[0];
+  await client.call("question.respond", { threadId: thread.id, requestId: question.id, answers: { colour: "blue" } });
+  await client.until("the answer", () => client.text(thread.id).includes("you chose blue"));
+  step("question answered");
+
+  await client.until("checkpoints", () => (client.states[thread.id]?.checkpoints ?? []).length >= 3);
+  step(`checkpoints: ${client.states[thread.id].checkpoints.length}`);
+
+  await client.call("message.send", { threadId: thread.id, text: "slow please", attachments: [], steer: false });
+  await client.until("the slow turn streaming", () => client.text(thread.id).includes("tick 2"));
+  host.proc.kill("SIGKILL");
+  await host.proc.exited;
+  step("host killed mid-turn");
+
+  host = await startHost();
+  client = new Client(host.url);
+  await client.open();
+  const again = await client.call("host.hello", { clientKind: "desktop", deviceName: "rpc.ts" });
+  const back = again.threads.find((t: Json) => t.id === thread.id);
+  if (!back) throw new Error("the thread did not survive the restart");
+  step(`thread back after restart, status ${back.status}: ${back.statusReason ?? ""}`);
+  const detail = await client.call("threads.get", { id: thread.id });
+  client.entries[thread.id] = detail.entries;
+  if (!client.text(thread.id).includes("you chose blue")) throw new Error("history lost");
+  await client.call("message.send", { threadId: thread.id, text: "after restart", attachments: [], steer: false });
+  await client.until("the reply after restart", () => client.text(thread.id).includes("ok: after restart"));
+  const prompts = readFileSync(join(fakeState, "prompts.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l).prompt as string);
+  const slow = prompts.filter((p) => p.includes("slow please")).length;
+  if (slow !== 1) throw new Error(`the interrupted prompt was sent ${slow} times`);
+  step("resumed with no duplicate prompt");
+
+  host.proc.kill();
+  await host.proc.exited;
+  console.log("M1 demo passed");
+}
+
+main().catch((error) => {
+  console.error("M1 demo FAILED:", error.message);
+  process.exit(1);
+});
+

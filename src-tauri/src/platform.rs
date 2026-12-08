@@ -703,3 +703,19 @@ bye
         assert_eq!(expand_env("a%M4CODE_TEST_X%b"), "avalb");
     }
 }
+
+/// This machine's name, for the host descriptor and device lists.
+pub fn host_name() -> String {
+    std::env::var("HOSTNAME").ok().filter(|h| !h.is_empty())
+        .or_else(|| std::env::var("COMPUTERNAME").ok())
+        .or_else(|| std::fs::read_to_string("/etc/hostname").ok().map(|h| h.trim().to_string()))
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| "this computer".into())
+}
+
+/// The checked-out branch of the repository at `path`, read without running git.
+pub fn git_branch(path: &Path) -> Option<String> {
+    let repo = git2::Repository::discover(path).ok()?;
+    let head = repo.head().ok()?;
+    head.shorthand().ok().map(String::from).filter(|name| name != "HEAD")
+}
