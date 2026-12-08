@@ -33,12 +33,12 @@ pub async fn extras(host: &Arc<Host>, method: &str, params: Value) -> Result<Val
     extras::call(host, method, params).await
 }
 
-pub async fn start_reviewer(_host: &Arc<Host>, _id: &str) -> Result<ThreadSummary, RpcError> {
-    Err(unsupported("threads.review"))
+pub async fn start_reviewer(host: &Arc<Host>, id: &str) -> Result<ThreadSummary, RpcError> {
+    git::start_reviewer(host, id).await
 }
 
-pub async fn create_worktree(_main: &Path, _thread_id: &str) -> Result<PathBuf, String> {
-    Err("Worktrees are not available yet.".into())
+pub async fn create_worktree(main: &Path, thread_id: &str) -> Result<PathBuf, String> {
+    git::create_worktree(main, thread_id).await
 }
 
 /// The model for titles, commit messages and summaries: the cheapest of an available harness (D48).
@@ -46,7 +46,11 @@ pub fn side_job_model(settings: &crate::store::Settings) -> Option<crate::store:
     settings.text_generation_model.clone()
 }
 
-pub fn apply_limit_policy(_host: &Arc<Host>, _id: &str) {}
+pub fn apply_limit_policy(host: &Arc<Host>, id: &str) {
+    scheduled::apply_limit_policy(host, id)
+}
 
 /// Start the host's periodic jobs: snooze wake, schedule, limit recovery, attachment sweep, event pruning.
-pub fn start(_host: Arc<Host>) {}
+pub fn start(host: Arc<Host>) {
+    scheduled::start(host)
+}
