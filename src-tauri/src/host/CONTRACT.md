@@ -51,7 +51,7 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `git.createPr` | `{ cwd, title, body, threadId? }` | `string` (URL) |
 | `git.branches` | `{ cwd }` | `{ current: string \| null, local: string[] }` |
 | `git.switch` | `{ cwd, branch, create: boolean }` | `string` |
-| `terminal.open` | `{ cwd, cols, rows }` | `{ id }`; output arrives as `terminal` events (`data` is UTF-8 text) |
+| `terminal.open` | `{ cwd, cols, rows }` | `{ id }`; output arrives as `terminal` events (`data` is UTF-8 text), delivered only to the socket that opened the terminal |
 | `terminal.input` | `{ id, data }` | `null` |
 | `terminal.resize` | `{ id, cols, rows }` | `null` |
 | `terminal.close` | `{ id }` | `null` |
@@ -61,7 +61,6 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `settings.set` | `{ path: string, value }` (dot path into the settings object) | `null` |
 | `devices.list` | `{}` | `Device[]` |
 | `devices.pair` | `{}` | `Pairing` |
-| `devices.redeem` | `{ code, name }` (unauthenticated) | `{ token }` |
 | `devices.revoke` | `{ id }` | `null` |
 | `scheduled.list` | `{}` | `Scheduled[]` |
 | `scheduled.save` | `Scheduled` | `null` |
@@ -72,9 +71,16 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `importer.preview` | `{}` | `{ projects: number, threads: number, path: string \| null }` |
 | `importer.run` | `{}` | `{ projects: number, threads: number }` |
 
+Opening a folder needs the `orchestrate` scope unless the host already works in it: `threads.create` and
+`projects.add` take a folder that must exist and must not be a filesystem root, the home folder itself or a system
+folder, and a folder outside home becomes a trusted project.
+
 HTTP besides `/ws`:
 
 - `GET /.well-known/m4code/host` → `HostDescriptor` (no auth).
+- `POST /pair` with `{ "code": "<six digits>", "name": "<device name>" }` → `{ "token": "<token>" }`. Unauthenticated
+  by design: the code is the credential. It also sets the `m4code_token` cookie a browser keeps. Pairing is opened by
+  `devices.pair` and is good for one redemption.
 - `POST /attachments` with the file as the raw body, headers `Content-Type` and `X-File-Name` → `Attachment` JSON. Auth as above.
 - `GET /attachments/<id>` → the bytes.
 - `GET /*` → the embedded web build (`dist/`), `index.html` for unknown paths.

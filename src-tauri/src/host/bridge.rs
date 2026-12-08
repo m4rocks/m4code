@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
+use tokio::time::Instant;
 
 use super::Host;
 use super::session::Command;
@@ -14,13 +15,17 @@ use crate::harness::thread::Entry;
 use crate::harness::Harness;
 use crate::mcp::bridge::{self, Request};
 use crate::harness::acp::{ElicitationField, ElicitationKind, ElicitationOption};
-use crate::protocol::{CreateThread, PendingRequest};
+use crate::protocol::{CreateThread, PendingRequest, ThreadStatus};
 use crate::store::db::now_ms;
 
 /// How often the request folder is read. The helper waits up to `bridge::PATIENCE` for the answer.
 const TICK: Duration = Duration::from_millis(200);
 /// Longest first message a session may hand over: it travels on the harness's command line.
 const MAX_PROMPT: usize = 2000;
+/// How often a handoff to another harness looks at whether the turn that asked for it has ended.
+const HANDOFF_POLL: Duration = Duration::from_millis(500);
+/// How long such a handoff waits: a turn that never ends must not hand over tomorrow, hours after it was asked for.
+const HANDOFF_PATIENCE: Duration = Duration::from_secs(30 * 60);
 
 pub fn start(host: Arc<Host>) {
     tokio::spawn(async move {
@@ -196,36 +201,63 @@ fn find_model(models: &[crate::harness::CatalogModel], wanted: &str) -> Result<c
 
 async fn set_model(host: &Arc<Host>, asking: &str, args: &Value) -> Result<String, String> {
     let wanted = args["model"].as_str().map(str::trim).filter(|model| !model.is_empty());
-    let effort = args["effort"].as_str().map(str::trim).filter(|effort| !effort.is_empty());
-    if let Some(effort) = effort {
+    // Owned: a handoff to another harness carries it into a task that outlives this call.
+    let effort = args["effort"].as_str().map(str::trim).filter(|effort| !effort.is_empty()).map(str::to_string);
+    if let Some(effort) = &effort {
         check_effort(effort)?;
     }
     let Some(thread) = host.db.thread(asking) else { return Err("m4code doesn't know this session.".into()) };
     let Some(wanted) = wanted else {
-        let Some(effort) = effort else { return Err("Give a model (as list_models prints it), an effort, or both.".into()) };
+        let Some(effort) = &effort else { return Err("Give a model (as list_models prints it), an effort, or both.".into()) };
         set_effort(host, asking, effort).await?;
         return Ok(format!("Effort is now {effort} from the next request."));
     };
     let model = find_model(&host.settings().aggregated_models(), wanted)?;
     if model.harness == thread.harness {
-        let mut summary = thread;
-        summary.model = Some(model.id.clone());
-        summary.effort = effort.map(str::to_string).or(summary.effort);
-        host.save_thread(summary);
+        host.db.set_options(asking, Some(&model.id), effort.as_deref(), None);
+        host.publish_row(asking);
         if let Some(session) = host.running_session(asking) {
             session.send(Command::SetOption { category: "model".into(), value: model.id.clone() });
-            if let Some(effort) = effort {
-                session.send(Command::SetOption { category: "thought_level".into(), value: effort.to_string() });
+            if let Some(effort) = &effort {
+                session.send(Command::SetOption { category: "thought_level".into(), value: effort.clone() });
             }
         }
         return Ok(format!("Switched to {} from the next request. The system prompt may still name the previous model; ignore that.", model.name));
     }
-    // Another harness: this session ends and the conversation continues on the new one.
-    super::rpc::handoff(host, asking, model.harness, Some(model.id.clone())).await.map_err(|error| error.message)?;
-    if let Some(effort) = effort {
-        set_effort(host, asking, effort).await?;
-    }
+    // Another harness: this session ends and the conversation continues on the new one. The handoff stops the agent,
+    // so it waits until the turn that asked for it ends: the answer to this tool call has to reach the agent first.
+    let harness = model.harness;
+    let id = model.id.clone();
+    let asking = asking.to_string();
+    let host = host.clone();
+    tokio::spawn(async move {
+        let status = || host.db.thread(&asking).map(|thread| thread.status);
+        if !turn_ends(HANDOFF_PATIENCE, HANDOFF_POLL, status).await {
+            return;
+        }
+        // A session that went away leaves nobody to tell, and no effort to set.
+        if super::rpc::handoff(&host, &asking, harness, Some(id)).await.is_ok()
+            && let Some(effort) = effort
+        {
+            let _ = set_effort(&host, &asking, &effort).await;
+        }
+    });
     Ok(format!("m4code hands this conversation to {} ({}) as soon as this turn ends, so end your turn now: reply in one line and make no more tool calls.", model.name, model.harness.name()))
+}
+
+/// Whether the session stopped answering within `patience`, looking every `poll`: a handoff waits here instead of
+/// stopping the agent mid-turn. A session that is gone counts as finished.
+async fn turn_ends(patience: Duration, poll: Duration, status: impl Fn() -> Option<ThreadStatus>) -> bool {
+    let deadline = Instant::now() + patience;
+    loop {
+        if !matches!(status(), Some(ThreadStatus::Working | ThreadStatus::Starting)) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(poll).await;
+    }
 }
 
 fn check_effort(effort: &str) -> Result<(), String> {
@@ -237,9 +269,11 @@ fn check_effort(effort: &str) -> Result<(), String> {
 }
 
 async fn set_effort(host: &Arc<Host>, asking: &str, effort: &str) -> Result<(), String> {
-    let Some(mut thread) = host.db.thread(asking) else { return Err("m4code doesn't know this session.".into()) };
-    thread.effort = Some(effort.to_string());
-    host.save_thread(thread);
+    if host.db.thread(asking).is_none() {
+        return Err("m4code doesn't know this session.".into());
+    }
+    host.db.set_options(asking, None, Some(effort), None);
+    host.publish_row(asking);
     if let Some(session) = host.running_session(asking) {
         session.send(Command::SetOption { category: "thought_level".into(), value: effort.to_string() });
     }
@@ -250,9 +284,11 @@ fn set_title(host: &Arc<Host>, asking: &str, args: &Value) -> Result<String, Str
     let Some(title) = args["title"].as_str().map(str::trim).filter(|title| !title.is_empty()) else {
         return Err("Give a non-empty title.".into());
     };
-    let Some(mut thread) = host.db.thread(asking) else { return Err("m4code doesn't know this session.".into()) };
-    thread.title = title.chars().take(120).collect();
-    host.save_thread(thread);
+    let title: String = title.chars().take(120).collect();
+    if !host.db.set_title(asking, &title) {
+        return Err("m4code doesn't know this session.".into());
+    }
+    host.publish_row(asking);
     Ok(format!("This session is now named “{title}”."))
 }
 
@@ -490,5 +526,33 @@ mod tests {
         assert_eq!(ago(now - 90_000, now), "1m ago");
         assert_eq!(ago(now - 7_200_000, now), "2h ago");
         assert_eq!(ago(now - 172_800_000, now), "2d ago");
+    }
+
+    #[tokio::test]
+    async fn a_handoff_waits_until_the_turn_that_asked_for_it_ends() {
+        // The session is still answering when it asks, and finishes some polls later.
+        let states = [ThreadStatus::Working, ThreadStatus::Working, ThreadStatus::Idle];
+        let seen = std::cell::Cell::new(0);
+        let status = || {
+            let at = seen.get();
+            seen.set(at + 1);
+            Some(states[at.min(states.len() - 1)])
+        };
+        assert!(turn_ends(Duration::from_secs(30), Duration::from_millis(1), status).await);
+        assert_eq!(seen.get(), 3, "it looked again until the turn ended");
+
+        // Starting is mid-turn too, and a session that is gone has nothing left to hand over.
+        let starting = std::cell::Cell::new(0);
+        let status = || {
+            let at = starting.get();
+            starting.set(at + 1);
+            (at == 0).then_some(ThreadStatus::Starting)
+        };
+        assert!(turn_ends(Duration::from_secs(30), Duration::from_millis(1), status).await);
+        assert_eq!(starting.get(), 2);
+        assert!(turn_ends(Duration::from_secs(30), Duration::from_millis(1), || None).await);
+
+        // A turn that never ends gives up rather than handing over hours later.
+        assert!(!turn_ends(Duration::from_millis(20), Duration::from_millis(1), || Some(ThreadStatus::Working)).await);
     }
 }

@@ -10,6 +10,7 @@ pub mod session;
 pub mod terminals;
 pub mod usage;
 pub mod workers;
+pub mod watch;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -18,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
-use crate::protocol::{Event, HarnessInfo, HostDescriptor, ModelInfo, NotifyKind, ThreadState, ThreadStatus, ThreadSummary, CAPABILITIES, PROTOCOL_VERSION};
+use crate::protocol::{ErrorCode, Event, HarnessInfo, HostDescriptor, ModelInfo, NotifyKind, ThreadState, ThreadStatus, ThreadSummary, CAPABILITIES, PROTOCOL_VERSION};
 use crate::store::db::{Db, now_ms};
 
 /// A published event and, for thread-scoped ones, the thread it belongs to so only subscribers receive it.
@@ -82,16 +83,11 @@ impl Host {
     fn recover(self: &Arc<Self>) {
         for (run, thread_id) in self.db.interrupted_runs() {
             self.db.end_run(run, "interrupted", None, Some(("host_stopped", "The host stopped during this turn.")));
-            if let Some(mut thread) = self.db.thread(&thread_id) {
-                thread.status = ThreadStatus::Closed;
-                thread.status_reason = Some("The host stopped during the last turn. Send a message to continue.".into());
-                self.db.update_thread(&thread);
-            }
+            self.db.set_status(&thread_id, ThreadStatus::Closed, Some("The host stopped during the last turn. Send a message to continue."), false);
         }
-        for mut thread in self.db.threads() {
+        for thread in self.db.threads() {
             if !matches!(thread.status, ThreadStatus::Closed | ThreadStatus::Failed | ThreadStatus::Limited) {
-                thread.status = ThreadStatus::Closed;
-                self.db.update_thread(&thread);
+                self.db.set_status(&thread.id, ThreadStatus::Closed, None, false);
             }
         }
     }
@@ -168,6 +164,14 @@ impl Host {
         self.publish(Event::Thread { seq: self.next_seq(), thread });
     }
 
+    /// Publish a thread's row as it now reads in the store, after a targeted write: what a client sees was read
+    /// back, not remembered from before another writer's change.
+    pub fn publish_row(&self, id: &str) -> Option<ThreadSummary> {
+        let thread = self.db.thread(id)?;
+        self.publish(Event::Thread { seq: self.next_seq(), thread: thread.clone() });
+        Some(thread)
+    }
+
     pub fn live_state(&self, id: &str) -> ThreadState {
         self.live.lock().unwrap().get(id).cloned().unwrap_or_else(|| ThreadState {
             queued: self.db.queued(id),
@@ -199,10 +203,43 @@ impl Host {
         self.db.threads().iter().filter(|t| matches!(t.status, ThreadStatus::Working | ThreadStatus::NeedsYou | ThreadStatus::Starting)).count()
     }
 
+    /// Every thread with an actor, whether or not it is mid-turn.
+    pub fn session_ids(&self) -> Vec<String> {
+        self.sessions.lock().unwrap().keys().cloned().collect()
+    }
+
+    /// Stop these sessions and wait, with one deadline for all of them, until each actor has saved its work and let go
+    /// of its thread. False when one is still writing after `total`, which means whatever deletes or replaces the rows
+    /// must not go ahead yet.
+    pub async fn stop_sessions(&self, ids: &[String], total: std::time::Duration) -> bool {
+        let stopping: Vec<tokio::sync::oneshot::Receiver<()>> =
+            ids.iter().filter_map(|id| self.running_session(id)).map(|handle| handle.stop()).collect();
+        let saved = async {
+            for receiver in stopping {
+                // A dropped sender means the actor ended without a word, which is still "gone".
+                let _ = receiver.await;
+            }
+        };
+        tokio::time::timeout(total, saved).await.is_ok()
+    }
+
+    /// Stop one thread's session and wait for its actor to finish saving.
+    pub async fn stop_session(&self, id: &str, wait: std::time::Duration) -> bool {
+        let ids = [id.to_string()];
+        self.stop_sessions(&ids, wait).await
+    }
+
     pub fn stop_all(&self) {
         for handle in self.sessions.lock().unwrap().values() {
             handle.send(session::Command::Stop);
         }
+    }
+
+    /// Stop every session and wait up to `total` for the actors to finish saving, so a host on its way out leaves rows
+    /// that say what happened rather than a turn that looks running forever.
+    pub async fn stop_all_and_wait(&self, total: std::time::Duration) {
+        let ids = self.session_ids();
+        self.stop_sessions(&ids, total).await;
     }
 
     /// Name a thread from its first prompt: a short cut at once, then the cheapest model's title when one answers (D48).
@@ -210,7 +247,7 @@ impl Host {
         if !self.titled.lock().unwrap().insert(id.to_string()) {
             return;
         }
-        let Some(mut thread) = self.db.thread(id) else { return };
+        let Some(thread) = self.db.thread(id) else { return };
         if thread.title != "New session" {
             return;
         }
@@ -222,8 +259,11 @@ impl Host {
         if short.is_empty() {
             return;
         }
-        thread.title = short;
-        self.save_thread(thread);
+        // Only while the thread is still unnamed: a rename that arrived first wins.
+        if !self.db.set_title_if(id, "New session", &short) {
+            return;
+        }
+        self.publish_row(id);
         let host = self.clone();
         let id = id.to_string();
         let prompt = prompt.chars().take(2000).collect::<String>();
@@ -242,10 +282,9 @@ impl Host {
             if let Ok(title) = generated {
                 let title = title.trim().trim_matches('"').trim().to_string();
                 if !title.is_empty() && title.len() < 120
-                    && let Some(mut thread) = host.db.thread(&id)
+                    && host.db.set_title_if(&id, &short, &title)
                 {
-                    thread.title = title;
-                    host.save_thread(thread);
+                    host.publish_row(&id);
                 }
             }
         });
@@ -344,15 +383,68 @@ impl Host {
         self.publish(Event::Harnesses { harnesses: fresh });
     }
 
-    /// Paths a client may read or write: under a project, a thread's folder, or the user's home.
+    /// A client's path, resolved. Links and `..` are followed first, so a path cannot pass the guard as one folder and
+    /// then be used as another. A path that does not exist yet is resolved through the folder it would land in.
+    pub fn resolve_path(&self, path: &Path) -> Option<PathBuf> {
+        let asked = std::path::absolute(path).ok()?;
+        match dunce::canonicalize(&asked) {
+            Ok(path) => Some(path),
+            Err(_) => {
+                let folder = dunce::canonicalize(asked.parent()?).ok()?;
+                Some(folder.join(asked.file_name()?))
+            }
+        }
+    }
+
+    /// Paths a client may read or write: under a project, the user's home, or the host's data folder. Both sides are
+    /// resolved, because a root stored through a link only matches once both are canonical.
     pub fn allowed_path(&self, path: &Path) -> bool {
-        let Ok(path) = std::path::absolute(path) else { return false };
-        let home = directories::BaseDirs::new().map(|d| d.home_dir().to_path_buf());
-        home.is_some_and(|home| path.starts_with(home))
-            || self.db.projects().iter().any(|p| path.starts_with(&p.path))
-            || path.starts_with(&self.data)
+        let Some(path) = self.resolve_path(path) else { return false };
+        let roots = std::iter::once(self.data.clone())
+            .chain(directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf()))
+            .chain(self.db.projects().into_iter().map(|project| PathBuf::from(project.path)));
+        roots.filter_map(|root| dunce::canonicalize(root).ok()).any(|root| crate::platform::is_same_or_under(&path, &root))
+    }
+
+    /// A folder a client wants to work in, resolved: it must exist, be a folder, and be neither a filesystem root, the
+    /// home folder itself nor one of the machine's system folders. `anywhere` (the `orchestrate` scope, or a call the
+    /// host makes itself) lifts the second test, not the first, since a folder outside home becomes a trusted project.
+    pub fn workspace(&self, raw: &str, anywhere: bool) -> Result<PathBuf, (ErrorCode, String)> {
+        let path = self.resolve_path(Path::new(raw)).ok_or_else(|| (ErrorCode::NotFound, format!("{raw} does not exist.")))?;
+        if !path.is_dir() {
+            return Err((ErrorCode::NotFound, format!("{} is not a folder.", path.display())));
+        }
+        if reserved_folder(&path) {
+            return Err((ErrorCode::BadRequest, format!("{} is a system folder, not a project.", path.display())));
+        }
+        if !anywhere && !self.allowed_path(&path) {
+            return Err((ErrorCode::Forbidden, format!("{} is outside the folders this host may work in.", path.display())));
+        }
+        Ok(path)
     }
 }
+
+/// Folders that are never a project: a filesystem root, the home folder itself, and the system folders that hold the
+/// machine's own programs and settings. `path` is resolved already, so the roots are resolved too: `/var` is a link to
+/// `/private/var` on macOS.
+fn reserved_folder(path: &Path) -> bool {
+    if path.parent().is_none() {
+        return true;
+    }
+    if let Some(dirs) = directories::BaseDirs::new() {
+        let home = dunce::canonicalize(dirs.home_dir()).unwrap_or_else(|_| dirs.home_dir().to_path_buf());
+        if crate::platform::path_key(path) == crate::platform::path_key(&home) {
+            return true;
+        }
+    }
+    SYSTEM_FOLDERS.iter().filter_map(|root| dunce::canonicalize(root).ok()).any(|root| crate::platform::is_same_or_under(path, &root))
+}
+
+#[cfg(unix)]
+const SYSTEM_FOLDERS: &[&str] = &["/bin", "/boot", "/dev", "/etc", "/lib", "/proc", "/sbin", "/sys", "/usr"];
+#[cfg(windows)]
+const SYSTEM_FOLDERS: &[&str] = &["C:/Program Files", "C:/Program Files (x86)", "C:/ProgramData", "C:/Windows"];
+
 
 fn set_path(target: &mut Value, path: &str, value: Value) {
     let mut cursor = target;
@@ -428,6 +520,31 @@ pub fn advert_path(data: &Path) -> PathBuf {
     data.join("host.json")
 }
 
+/// Write the advert. The temporary file is created 0600, so the token is never readable by another user of the machine,
+/// not even for the moment between writing and a `chmod` after the rename.
+fn write_advert(path: &Path, text: &str) -> std::io::Result<()> {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("host.json");
+    let tmp = path.with_file_name(format!(".{name}.{}.tmp", uuid::Uuid::new_v4()));
+    let write = |tmp: &Path| -> std::io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(tmp)?;
+            file.write_all(text.as_bytes())?;
+            file.sync_all()
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::write(tmp, text)
+        }
+    };
+    write(&tmp)?;
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
 pub fn read_advert(data: &Path) -> Option<(String, String)> {
     let text = std::fs::read_to_string(advert_path(data)).ok()?;
     let value: Value = serde_json::from_str(&text).ok()?;
@@ -450,26 +567,31 @@ pub async fn start(options: Options) -> Result<Launch, String> {
                 None => Err(format!("Another m4code is using {} and did not say where it listens.", options.data.display())),
             };
         }
-        Err(_) => None,
+        // Without the lock a second host would race this one on the store and the request files: refuse to start.
+        Err(why) => return Err(format!("Could not take {} for this m4code: {why}", options.data.display())),
     };
     let host = Host::open(options.data.clone())?;
     let (bound, server) = server::serve(host.clone(), options.bind, options.allow_any_bind).await?;
     let advert = json!({"url": format!("ws://{}/ws", bound.addr), "http": format!("http://{}", bound.addr), "token": host.auth.bootstrap(), "pid": std::process::id()});
     let path = advert_path(&options.data);
-    let _ = crate::datadir::write_atomic(&path, &advert.to_string());
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    if let Err(why) = write_advert(&path, &advert.to_string()) {
+        tracing::warn!(%why, "could not advertise this host");
     }
     workers::start(host.clone());
     bridge::start(host.clone());
+    watch::start(host.clone());
     Ok(Launch::Started(Started { host, addr: bound.addr, server, _lock: lock }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn host() -> (Arc<Host>, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::open(dir.path().to_path_buf()).unwrap();
+        (host, dir)
+    }
 
     #[test]
     fn set_path_creates_nested_objects() {
@@ -478,5 +600,75 @@ mod tests {
         assert_eq!(value, json!({"a": 1, "b": {"c": true}}));
         set_path(&mut value, "a", json!(2));
         assert_eq!(value["a"], 2);
+    }
+
+    #[test]
+    fn the_guard_resolves_a_path_before_it_compares() {
+        let (host, data) = host();
+        // A folder outside the host's own, reached directly and through `..` from one it may use.
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret.txt"), "x").unwrap();
+        if directories::BaseDirs::new().is_some_and(|dirs| outside.path().starts_with(dirs.home_dir())) {
+            return; // Inside home the guard rightly allows it and there is nothing to refuse.
+        }
+        assert!(host.allowed_path(&data.path().join("state.sqlite")), "the data folder is the host's own");
+        let escape = data.path().join("..").join(outside.path().file_name().unwrap()).join("secret.txt");
+        assert!(!host.allowed_path(&escape), "`..` cannot walk out of an allowed folder");
+        let secret = outside.path().join("secret.txt");
+        assert!(!host.allowed_path(&secret));
+        assert_eq!(host.resolve_path(&escape).unwrap(), dunce::canonicalize(&secret).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_cannot_smuggle_a_path_out_of_the_folders_the_host_may_use() {
+        let (host, data) = host();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret.txt"), "x").unwrap();
+        if directories::BaseDirs::new().is_some_and(|dirs| outside.path().starts_with(dirs.home_dir())) {
+            return;
+        }
+        let link = data.path().join("shortcut");
+        std::os::unix::fs::symlink(outside.path(), &link).unwrap();
+        assert!(!host.allowed_path(&link.join("secret.txt")), "the link resolves to a folder outside");
+    }
+
+    #[test]
+    fn a_system_folder_is_never_a_workspace() {
+        let (host, _data) = host();
+        assert_eq!(host.workspace("/", true).unwrap_err().0, ErrorCode::BadRequest);
+        let home = directories::BaseDirs::new().unwrap().home_dir().to_path_buf();
+        assert_eq!(host.workspace(&home.to_string_lossy(), true).unwrap_err().0, ErrorCode::BadRequest);
+        if cfg!(unix) {
+            assert_eq!(host.workspace("/etc", true).unwrap_err().0, ErrorCode::BadRequest);
+        }
+        assert_eq!(host.workspace("/nowhere/at/all", true).unwrap_err().0, ErrorCode::NotFound);
+    }
+
+    #[test]
+    fn a_folder_outside_home_needs_the_orchestrate_scope() {
+        let (host, data) = host();
+        let outside = tempfile::tempdir().unwrap();
+        let raw = outside.path().to_string_lossy().into_owned();
+        let under_home = directories::BaseDirs::new().is_some_and(|dirs| outside.path().starts_with(dirs.home_dir()));
+        assert!(host.workspace(&raw, true).is_ok(), "the orchestrate scope may work anywhere");
+        if !under_home {
+            assert_eq!(host.workspace(&raw, false).unwrap_err().0, ErrorCode::Forbidden);
+        }
+        assert!(host.workspace(&data.path().to_string_lossy(), false).is_ok(), "the data folder is the host's own");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_advert_is_private_from_the_moment_it_exists() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = advert_path(dir.path());
+        write_advert(&path, "{\"token\":\"t\"}").unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "the token is readable by its owner only");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"token\":\"t\"}");
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path()).unwrap().filter_map(Result::ok).filter(|e| e.file_name() != "host.json").collect();
+        assert!(leftovers.is_empty(), "no temporary file is left behind");
     }
 }

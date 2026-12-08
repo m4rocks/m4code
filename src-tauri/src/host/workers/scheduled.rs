@@ -155,10 +155,10 @@ pub fn start(host: Arc<Host>) {
 /// End the snoozes that passed, with the same write `threads.triage` "unsnooze" makes, so the thread reappears.
 fn wake_snoozed(host: &Host) {
     let now = now_ms();
-    for mut thread in host.db.threads() {
+    for thread in host.db.threads() {
         if thread.snoozed_until.is_some_and(|until| until <= now) {
-            thread.snoozed_until = None;
-            host.save_thread(thread);
+            host.db.set_stamp(&thread.id, crate::store::db::Stamp::Snoozed, None);
+            host.publish_row(&thread.id);
         }
     }
 }
@@ -247,10 +247,8 @@ fn window_reset_passed(host: &Host, harness: Harness) -> bool {
 
 /// Clear the status the session set when the window ran out, so the next tick does not send the prompt again.
 fn leave_limited(host: &Host, id: &str) {
-    if let Some(mut thread) = host.db.thread(id) {
-        thread.status = ThreadStatus::Idle;
-        thread.status_reason = None;
-        host.save_thread(thread);
+    if host.db.set_status(id, ThreadStatus::Idle, None, false) {
+        host.publish_row(id);
     }
 }
 

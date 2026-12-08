@@ -7,7 +7,7 @@ use std::sync::{Mutex, MutexGuard};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
-use crate::protocol::{Checkpoint, ContextUse, Device, Entry, LimitPolicy, Project, QueuedMessage, Scheduled, ThreadSummary};
+use crate::protocol::{Checkpoint, ContextUse, Device, Entry, LimitPolicy, Permission, Project, QueuedMessage, Scheduled, ThreadStatus, ThreadSummary};
 
 /// Each entry runs once, in order, inside the transaction that records it. Never edit or reorder one.
 const MIGRATIONS: &[(&str, &str)] = &[
@@ -206,6 +206,32 @@ pub struct Tokens {
     pub cached: u64,
 }
 
+/// A triage stamp, each its own column so two of them never fight over one row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stamp {
+    Settled,
+    Pinned,
+    Archived,
+    Snoozed,
+    Visited,
+}
+
+impl Stamp {
+    fn column(self) -> &'static str {
+        match self {
+            Self::Settled => "settled_at",
+            Self::Pinned => "pinned_at",
+            Self::Archived => "archived_at",
+            Self::Snoozed => "snoozed_until",
+            Self::Visited => "last_visited_at",
+        }
+    }
+}
+
+/// How long a claimed command id is held for the call that claimed it: past this the call is taken for dead and a
+/// retry may run, so a host that died mid-call cannot block a command id forever.
+const CLAIM_MS: i64 = 10 * 60 * 1000;
+
 /// A usage window as last read from a harness, with its harness key as stored.
 #[derive(Clone, Debug)]
 pub struct StoredWindow {
@@ -254,10 +280,33 @@ impl Db {
         Ok(tx.last_insert_rowid())
     }
 
+    /// The result a command id already produced, or `None` while its call is still running (or never ran).
     pub fn receipt(&self, command_id: &str) -> Option<(i64, Value)> {
-        self.lock().query_row("SELECT result_sequence, result FROM command_receipts WHERE command_id = ?1", [command_id], |r| {
+        self.lock().query_row("SELECT result_sequence, result FROM command_receipts WHERE command_id = ?1 AND result_sequence > 0", [command_id], |r| {
             Ok((r.get::<_, i64>(0)?, serde_json::from_str(&r.get::<_, String>(1)?).unwrap_or(Value::Null)))
         }).optional().ok().flatten()
+    }
+
+    /// Take a command id for this call; false when another call already runs it or holds its result. A claim left
+    /// behind by a host that died heals after [`CLAIM_MS`].
+    pub fn claim_command(&self, command_id: &str, thread_id: Option<&str>) -> bool {
+        let connection = self.lock();
+        let _ = connection.execute("DELETE FROM command_receipts WHERE result_sequence = 0 AND created_at < ?1", [now_ms() - CLAIM_MS]);
+        connection.execute(
+            "INSERT OR IGNORE INTO command_receipts (command_id, thread_id, result_sequence, result, created_at) VALUES (?1, ?2, 0, 'null', ?3)",
+            params![command_id, thread_id, now_ms()],
+        ).map(|added| added > 0).unwrap_or(false)
+    }
+
+    /// Whether a claim on this id is still open, its call neither finished nor released.
+    pub fn command_pending(&self, command_id: &str) -> bool {
+        self.lock().query_row("SELECT result_sequence FROM command_receipts WHERE command_id = ?1", [command_id], |r| r.get::<_, i64>(0))
+            .optional().ok().flatten().is_some_and(|sequence| sequence == 0)
+    }
+
+    /// Drop a claim whose call did not finish, so a retry may run it.
+    pub fn release_command(&self, command_id: &str) {
+        let _ = self.lock().execute("DELETE FROM command_receipts WHERE command_id = ?1 AND result_sequence = 0", [command_id]);
     }
 
     /// Record a command's event and its receipt in one transaction, so a retry of `command_id` returns this result.
@@ -266,8 +315,11 @@ impl Db {
         let tx = connection.transaction().map_err(|e| e.to_string())?;
         let stream = thread_id.map_or_else(|| "workspace".to_string(), |id| format!("thread:{id}"));
         let sequence = Self::append_event(&tx, &stream, kind, payload).map_err(|e| e.to_string())?;
+        // The call claimed the id with a pending row first; this fills it in.
         tx.execute(
-            "INSERT INTO command_receipts (command_id, thread_id, result_sequence, result, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO command_receipts (command_id, thread_id, result_sequence, result, created_at) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(command_id) DO UPDATE SET thread_id = COALESCE(excluded.thread_id, command_receipts.thread_id),
+             result_sequence = excluded.result_sequence, result = excluded.result, created_at = excluded.created_at",
             params![command_id, thread_id, sequence, result.to_string(), now_ms()],
         ).map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
@@ -395,7 +447,8 @@ impl Db {
         Ok(())
     }
 
-    /// Write every mutable column of a thread row back.
+    /// Write every mutable column of a thread row back. Prefer the targeted writes below: two of these on one row
+    /// each undo whatever the other changed in between.
     pub fn update_thread(&self, thread: &ThreadSummary) {
         let connection = self.lock();
         let enum_text = |value: Value| value.as_str().map(String::from);
@@ -416,6 +469,81 @@ impl Db {
                 serde_json::to_string(&thread.limit_policy).unwrap(),
             ],
         );
+    }
+
+    /// A thread's status and why, the columns a session owns. `wake` drops a snooze and a settle too, since a turn
+    /// starting is neither.
+    pub fn set_status(&self, id: &str, status: ThreadStatus, reason: Option<&str>, wake: bool) -> bool {
+        let Some(status) = serde_json::to_value(status).ok().and_then(|value| value.as_str().map(String::from)) else { return false };
+        self.lock().execute(
+            "UPDATE threads SET status = ?2, status_reason = ?3,
+             snoozed_until = CASE WHEN ?4 THEN NULL ELSE snoozed_until END,
+             settled_at = CASE WHEN ?4 THEN NULL ELSE settled_at END
+             WHERE id = ?1",
+            params![id, status, reason, wake],
+        ).map(|rows| rows > 0).unwrap_or(false)
+    }
+
+    /// The thread was touched: bump the stamp the inbox sorts by.
+    pub fn touch_activity(&self, id: &str, at: i64) {
+        let _ = self.lock().execute("UPDATE threads SET last_activity = ?2 WHERE id = ?1", params![id, at]);
+    }
+
+    /// One triage stamp, and nothing else on the row.
+    pub fn set_stamp(&self, id: &str, stamp: Stamp, at: Option<i64>) -> bool {
+        self.lock()
+            .execute(&format!("UPDATE threads SET {} = ?2 WHERE id = ?1", stamp.column()), params![id, at])
+            .map(|rows| rows > 0)
+            .unwrap_or(false)
+    }
+
+    pub fn set_title(&self, id: &str, title: &str) -> bool {
+        self.lock().execute("UPDATE threads SET title = ?2 WHERE id = ?1", params![id, title]).map(|rows| rows > 0).unwrap_or(false)
+    }
+
+    /// The title, but only while it still reads `expected`: a rename during a turn must not be undone by the name a
+    /// side job generates afterwards.
+    pub fn set_title_if(&self, id: &str, expected: &str, title: &str) -> bool {
+        self.lock()
+            .execute("UPDATE threads SET title = ?3 WHERE id = ?1 AND title = ?2", params![id, expected, title])
+            .map(|rows| rows > 0)
+            .unwrap_or(false)
+    }
+
+    /// Add a turn's tokens and cost to the thread's running totals, without reading them first.
+    pub fn add_usage(&self, id: &str, tokens: u64, cost_usd: Option<f64>) {
+        let _ = self.lock().execute(
+            "UPDATE threads SET tokens = tokens + ?2, cost_usd = COALESCE(cost_usd, 0) + COALESCE(?3, 0) WHERE id = ?1",
+            params![id, tokens as i64, cost_usd],
+        );
+    }
+
+    pub fn set_context(&self, id: &str, context: Option<ContextUse>) {
+        let _ = self.lock().execute(
+            "UPDATE threads SET context_used = ?2, context_size = ?3 WHERE id = ?1",
+            params![id, context.map(|c| c.used as i64), context.map(|c| c.size as i64)],
+        );
+    }
+
+    /// The model, effort and permission a session mirrors from the live agent; `None` leaves a column as it is.
+    pub fn set_options(&self, id: &str, model: Option<&str>, effort: Option<&str>, permission: Option<Permission>) {
+        let permission = permission.and_then(|p| serde_json::to_value(p).ok()).and_then(|value| value.as_str().map(String::from));
+        let _ = self.lock().execute(
+            "UPDATE threads SET model = COALESCE(?2, model), effort = COALESCE(?3, effort), permission = COALESCE(?4, permission) WHERE id = ?1",
+            params![id, model, effort, permission],
+        );
+    }
+
+    /// The harness a handoff moved the conversation to, with the model and effort for it: clearing them is the point,
+    /// so both are written as given.
+    pub fn set_harness(&self, id: &str, harness: crate::harness::Harness, model: Option<&str>, effort: Option<&str>) {
+        let harness = serde_json::to_value(harness).ok().and_then(|value| value.as_str().map(String::from));
+        let _ = self.lock().execute("UPDATE threads SET harness = ?2, model = ?3, effort = ?4 WHERE id = ?1", params![id, harness, model, effort]);
+    }
+
+    pub fn set_limit_policy(&self, id: &str, policy: &LimitPolicy) {
+        let policy = serde_json::to_string(policy).unwrap_or_else(|_| "{\"kind\":\"pause\"}".into());
+        let _ = self.lock().execute("UPDATE threads SET limit_policy = ?2 WHERE id = ?1", params![id, policy]);
     }
 
     pub fn delete_thread(&self, id: &str) {
@@ -759,11 +887,73 @@ mod tests {
     }
 
     #[test]
-    fn a_command_receipt_returns_the_first_result() {
+    fn a_command_id_runs_once_and_a_retry_returns_its_result() {
         let db = Db::in_memory();
+        assert!(db.claim_command("c1", Some("t1")), "the first call takes the id");
+        assert!(!db.claim_command("c1", Some("t1")), "a second call with the same id does not");
+        assert!(db.command_pending("c1"));
+        assert_eq!(db.receipt("c1"), None, "a claim is not a result");
         let first = db.commit_command("c1", Some("t1"), "thread.renamed", &serde_json::json!({"title": "a"}), &serde_json::json!({"ok": 1})).unwrap();
         assert_eq!(db.receipt("c1"), Some((first, serde_json::json!({"ok": 1}))));
-        assert!(db.commit_command("c1", Some("t1"), "thread.renamed", &serde_json::json!({}), &serde_json::json!({})).is_err());
+        assert!(!db.command_pending("c1"));
+        assert!(!db.claim_command("c1", Some("t1")), "a finished command keeps its id");
+    }
+
+    #[test]
+    fn a_claim_whose_call_failed_is_free_for_a_retry() {
+        let db = Db::in_memory();
+        assert!(db.claim_command("c", None));
+        db.release_command("c");
+        assert!(!db.command_pending("c"));
+        assert!(db.claim_command("c", None));
+    }
+
+    #[test]
+    fn each_write_touches_only_its_own_columns() {
+        let db = Db::in_memory();
+        let thread = ThreadSummary { id: "t".into(), cwd: "/w".into(), title: "New session".into(), status: ThreadStatus::Idle, ..Default::default() };
+        db.insert_thread(&thread).unwrap();
+        // A triage during a turn: the actor writes status and usage, the client pins and renames.
+        db.set_status("t", ThreadStatus::Working, Some("running"), false).then_some(()).unwrap();
+        db.set_stamp("t", Stamp::Pinned, Some(7));
+        db.set_title_if("t", "New session", "a better name").then_some(()).unwrap();
+        db.add_usage("t", 30, Some(0.5));
+        db.add_usage("t", 12, None);
+        db.set_context("t", Some(ContextUse { used: 400, size: 800 }));
+        db.touch_activity("t", 99);
+        let row = db.thread("t").unwrap();
+        assert_eq!(row.status, ThreadStatus::Working);
+        assert_eq!(row.status_reason.as_deref(), Some("running"));
+        assert_eq!(row.pinned_at, Some(7), "the pin survived the actor's write");
+        assert_eq!(row.title, "a better name");
+        assert_eq!(row.tokens, 42);
+        assert_eq!(row.cost_usd, Some(0.5));
+        assert_eq!(row.context, Some(ContextUse { used: 400, size: 800 }));
+        assert_eq!(row.last_activity, 99);
+        assert_eq!(row.archived_at, None, "a write of one stamp leaves the others alone");
+    }
+
+    #[test]
+    fn a_generated_title_does_not_undo_a_rename() {
+        let db = Db::in_memory();
+        let thread = ThreadSummary { id: "t".into(), cwd: "/w".into(), title: "New session".into(), ..Default::default() };
+        db.insert_thread(&thread).unwrap();
+        assert!(db.set_title_if("t", "New session", "the cut"));
+        assert!(db.set_title("t", "my own name"));
+        assert!(!db.set_title_if("t", "the cut", "the model's name"), "a rename in between wins");
+        assert_eq!(db.thread("t").unwrap().title, "my own name");
+    }
+
+    #[test]
+    fn starting_a_turn_wakes_a_snoozed_settled_thread() {
+        let db = Db::in_memory();
+        let thread = ThreadSummary { id: "t".into(), cwd: "/w".into(), title: "x".into(), ..Default::default() };
+        db.insert_thread(&thread).unwrap();
+        db.set_stamp("t", Stamp::Snoozed, Some(5_000));
+        db.set_stamp("t", Stamp::Settled, Some(4_000));
+        db.set_status("t", ThreadStatus::Working, None, true);
+        let row = db.thread("t").unwrap();
+        assert_eq!((row.snoozed_until, row.settled_at), (None, None));
     }
 
     #[test]

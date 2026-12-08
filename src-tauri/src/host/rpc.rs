@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 
 use crate::harness::permission::Permission;
 use crate::protocol::{CreateThread, ErrorCode, Event, LimitPolicy, Project, QueuedMessage, RpcError, SendMessage, ThreadDetail, ThreadStatus, Welcome};
-use crate::store::db::now_ms;
+use crate::store::db::{Stamp, now_ms};
 
 use super::auth::Identity;
 use super::session::Command;
@@ -50,20 +50,59 @@ pub async fn dispatch(host: &Arc<Host>, client: &mut Client, method: &str, param
     if !client.identity.allows(needed) {
         return Err(RpcError::new(ErrorCode::Forbidden, format!("This device may not {method} (needs the {needed} scope).")));
     }
-    let command_id = params.get("commandId").and_then(Value::as_str).map(String::from);
-    if needed != "read"
-        && let Some(id) = &command_id
-        && let Some((_, result)) = host.db.receipt(id)
-    {
+    if needed == "read" {
+        return call(host, client, method, params).await;
+    }
+    let Some(command_id) = receipt_id(method, &params) else {
+        return call(host, client, method, params).await;
+    };
+    if let Some((_, result)) = host.db.receipt(&command_id) {
         return Ok(result);
     }
-    let result = call(host, client, method, params).await?;
-    if needed != "read"
-        && let Some(id) = command_id
-    {
-        let _ = host.db.commit_command(&id, None, method, &Value::Null, &result);
+    let thread = receipt_thread(method, &params);
+    if !host.db.claim_command(&command_id, thread.as_deref()) {
+        // Another call holds this id: wait for its result rather than running the method a second time.
+        for _ in 0..40 {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            if let Some((_, result)) = host.db.receipt(&command_id) {
+                return Ok(result);
+            }
+            if !host.db.command_pending(&command_id) {
+                break;
+            }
+        }
+        return Err(RpcError::new(ErrorCode::Conflict, "That command is still running on this host."));
     }
-    Ok(result)
+    match call(host, client, method, params).await {
+        Ok(result) => {
+            let _ = host.db.commit_command(&command_id, thread.as_deref(), method, &Value::Null, &result);
+            Ok(result)
+        }
+        Err(why) => {
+            // A call that failed leaves nothing behind: a retry with the same id may run it.
+            host.db.release_command(&command_id);
+            Err(why)
+        }
+    }
+}
+
+/// The id a mutating call carries so that a retry returns the first result. Per-keystroke terminal calls carry none: a
+/// receipt for each would be a row per character typed.
+fn receipt_id(method: &str, params: &Value) -> Option<String> {
+    if matches!(method, "terminal.input" | "terminal.resize") {
+        return None;
+    }
+    params.get("commandId").and_then(Value::as_str).filter(|id| !id.is_empty()).map(String::from)
+}
+
+/// The thread a mutating call is about, so its receipt goes when the thread does. A delete's own receipt belongs to
+/// nobody: the row it names is the one going away.
+fn receipt_thread(method: &str, params: &Value) -> Option<String> {
+    if method == "threads.delete" {
+        return None;
+    }
+    let key = if method.starts_with("threads.") { "id" } else { "threadId" };
+    params.get(key).and_then(Value::as_str).map(String::from)
 }
 
 async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value) -> Result<Value, RpcError> {
@@ -85,10 +124,12 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             #[derive(Deserialize)]
             struct P { id: String }
             let P { id } = parse(params)?;
-            let mut summary = host.db.thread(&id).ok_or_else(|| not_found("thread"))?;
+            // One column: reading a thread must not write back a status that a running turn has since replaced.
+            if !host.db.set_stamp(&id, Stamp::Visited, Some(now_ms())) {
+                return Err(not_found("thread"));
+            }
             client.subscriptions.insert(id.clone());
-            summary.last_visited_at = Some(now_ms());
-            host.db.update_thread(&summary);
+            let summary = host.db.thread(&id).ok_or_else(|| not_found("thread"))?;
             let detail = ThreadDetail { entries: host.db.entries(&id), state: host.live_state(&id), summary };
             Ok(serde_json::to_value(detail)?)
         }
@@ -101,47 +142,39 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
         }
         "threads.create" => {
             let p: CreateThread = parse(params)?;
-            let thread = create_thread(host, p).await?;
+            let thread = create_thread_in(host, p, client.identity.allows("orchestrate")).await?;
             Ok(serde_json::to_value(thread)?)
         }
         "threads.rename" => {
             #[derive(Deserialize)]
             struct P { id: String, title: String }
             let P { id, title } = parse(params)?;
-            let mut thread = host.db.thread(&id).ok_or_else(|| not_found("thread"))?;
-            thread.title = title.trim().to_string();
-            host.save_thread(thread);
+            if !host.db.set_title(&id, title.trim()) {
+                return Err(not_found("thread"));
+            }
+            host.publish_row(&id);
             ok()
         }
         "threads.delete" => {
             #[derive(Deserialize)]
             struct P { id: String }
             let P { id } = parse(params)?;
-            if let Some(session) = host.running_session(&id) {
-                session.send(Command::Stop);
-            }
-            for child in host.db.threads().into_iter().filter(|t| t.parent_id.as_deref() == Some(&id)) {
-                if let Some(session) = host.running_session(&child.id) {
-                    session.send(Command::Stop);
-                }
-                host.db.delete_thread(&child.id);
-                host.publish(Event::ThreadRemoved { seq: host.next_seq(), id: child.id });
-            }
-            host.db.delete_thread(&id);
-            host.publish(Event::ThreadRemoved { seq: host.next_seq(), id });
+            delete_thread(host, &id).await?;
             ok()
         }
         "threads.setOption" => {
             #[derive(Deserialize)]
             struct P { id: String, category: String, value: String }
             let P { id, category, value } = parse(params)?;
-            let mut thread = host.db.thread(&id).ok_or_else(|| not_found("thread"))?;
+            if host.db.thread(&id).is_none() {
+                return Err(not_found("thread"));
+            }
             match category.as_str() {
-                "model" => thread.model = Some(value.clone()),
-                "thought_level" => thread.effort = Some(value.clone()),
+                "model" => host.db.set_options(&id, Some(&value), None, None),
+                "thought_level" => host.db.set_options(&id, None, Some(&value), None),
                 _ => {}
             }
-            host.save_thread(thread);
+            host.publish_row(&id);
             if let Some(session) = host.running_session(&id) {
                 session.send(Command::SetOption { category, value });
             }
@@ -151,9 +184,11 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             #[derive(Deserialize)]
             struct P { id: String, permission: Permission }
             let P { id, permission } = parse(params)?;
-            let mut thread = host.db.thread(&id).ok_or_else(|| not_found("thread"))?;
-            thread.permission = Some(permission);
-            host.save_thread(thread);
+            if host.db.thread(&id).is_none() {
+                return Err(not_found("thread"));
+            }
+            host.db.set_options(&id, None, None, Some(permission));
+            host.publish_row(&id);
             if let Some(session) = host.running_session(&id) {
                 session.send(Command::SetPermission(permission));
             }
@@ -170,31 +205,36 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             #[derive(Deserialize)]
             struct P { id: String, policy: LimitPolicy }
             let P { id, policy } = parse(params)?;
-            let mut thread = host.db.thread(&id).ok_or_else(|| not_found("thread"))?;
-            thread.limit_policy = policy;
-            host.save_thread(thread);
+            if host.db.thread(&id).is_none() {
+                return Err(not_found("thread"));
+            }
+            host.db.set_limit_policy(&id, &policy);
+            host.publish_row(&id);
             ok()
         }
         "threads.triage" => {
             #[derive(Deserialize)]
             struct P { id: String, action: String, until: Option<i64> }
             let P { id, action, until } = parse(params)?;
-            let mut thread = host.db.thread(&id).ok_or_else(|| not_found("thread"))?;
-            let now = now_ms();
-            match action.as_str() {
-                "settle" => thread.settled_at = Some(now),
-                "unsettle" => thread.settled_at = None,
-                "pin" => thread.pinned_at = Some(now),
-                "unpin" => thread.pinned_at = None,
-                "archive" => thread.archived_at = Some(now),
-                "unarchive" => thread.archived_at = None,
-                "snooze" => thread.snoozed_until = Some(until.ok_or_else(|| RpcError::new(ErrorCode::BadRequest, "Snooze needs `until`."))?),
-                "unsnooze" => thread.snoozed_until = None,
-                "read" => thread.last_visited_at = Some(now),
-                "unread" => thread.last_visited_at = Some(0),
-                other => return Err(RpcError::new(ErrorCode::BadRequest, format!("Unknown triage action {other}."))),
+            if host.db.thread(&id).is_none() {
+                return Err(not_found("thread"));
             }
-            host.save_thread(thread);
+            let now = now_ms();
+            let stamp = match action.as_str() {
+                "settle" => (Stamp::Settled, Some(now)),
+                "unsettle" => (Stamp::Settled, None),
+                "pin" => (Stamp::Pinned, Some(now)),
+                "unpin" => (Stamp::Pinned, None),
+                "archive" => (Stamp::Archived, Some(now)),
+                "unarchive" => (Stamp::Archived, None),
+                "snooze" => (Stamp::Snoozed, Some(until.ok_or_else(|| RpcError::new(ErrorCode::BadRequest, "Snooze needs `until`."))?)),
+                "unsnooze" => (Stamp::Snoozed, None),
+                "read" => (Stamp::Visited, Some(now)),
+                "unread" => (Stamp::Visited, Some(0)),
+                other => return Err(RpcError::new(ErrorCode::BadRequest, format!("Unknown triage action {other}."))),
+            };
+            host.db.set_stamp(&id, stamp.0, stamp.1);
+            host.publish_row(&id);
             ok()
         }
         "threads.interrupt" => {
@@ -259,7 +299,8 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             thread.effort = source.effort.clone();
             thread.permission = source.permission;
             host.db.insert_thread(&thread).map_err(RpcError::from)?;
-            let kept: Vec<_> = entries.iter().take(entry_index + 1).enumerate().collect();
+            // A client may name any index, including one past the end: the fork keeps what the source has.
+            let kept: Vec<_> = entries.iter().take(entry_index.saturating_add(1).min(entries.len())).enumerate().collect();
             host.db.save_entries(&thread.id, &kept, kept.len());
             host.db.set_thread_meta(&thread.id, &json!({"seedHistory": true}));
             host.publish(Event::Thread { seq: host.next_seq(), thread: thread.clone() });
@@ -325,10 +366,10 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             #[derive(Deserialize)]
             struct P { path: String }
             let P { path } = parse(params)?;
-            let path = std::path::absolute(&path).map_err(RpcError::from)?;
-            if !path.is_dir() {
-                return Err(RpcError::new(ErrorCode::NotFound, format!("{} is not a folder.", path.display())));
-            }
+            // A folder outside home becomes a trusted project, so it takes the scope that means "this device runs
+            // things on this machine", not the plain write scope.
+            let anywhere = client.identity.allows("orchestrate");
+            let path = host.workspace(&path, anywhere).map_err(|(code, why)| RpcError::new(code, why))?;
             let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
             let id = host.db.add_project(&path.to_string_lossy(), &name, true).map_err(RpcError::from)?;
             host.publish(Event::Projects { seq: host.next_seq(), projects: projects(host) });
@@ -408,14 +449,23 @@ pub fn projects(host: &Host) -> Vec<Project> {
 
 /// A new thread, and its first message when one came with it.
 pub async fn create_thread(host: &Arc<Host>, p: CreateThread) -> Result<crate::protocol::ThreadSummary, RpcError> {
-    let path = std::path::absolute(&p.cwd).map_err(RpcError::from)?;
-    if !path.is_dir() {
-        return Err(RpcError::new(ErrorCode::NotFound, format!("{} is not a folder.", path.display())));
-    }
+    // Host-internal callers (a schedule, a reviewer, one of m4code's own tools) named a folder the host already uses.
+    create_thread_in(host, p, true).await
+}
+
+/// A new thread in a folder the guard accepts. `anywhere` is the `orchestrate` scope: without it the folder must be
+/// one the host already works in, because a new thread in a folder makes that folder a trusted project.
+async fn create_thread_in(host: &Arc<Host>, p: CreateThread, anywhere: bool) -> Result<crate::protocol::ThreadSummary, RpcError> {
+    let path = host.workspace(&p.cwd, anywhere).map_err(|(code, why)| RpcError::new(code, why))?;
     let settings = host.settings();
     let harness = p.harness.unwrap_or(settings.harness);
     let mut cwd = path.to_string_lossy().into_owned();
-    let project_id = host.db.projects().into_iter().find(|project| path.starts_with(&project.path)).map(|project| project.id);
+    let project_id = host
+        .db
+        .projects()
+        .into_iter()
+        .find(|project| host.resolve_path(std::path::Path::new(&project.path)).is_some_and(|root| crate::platform::is_same_or_under(&path, &root)))
+        .map(|project| project.id);
     let project_id = match project_id {
         Some(id) => Some(id),
         None if p.parent_id.is_none() => {
@@ -450,31 +500,25 @@ pub async fn create_thread(host: &Arc<Host>, p: CreateThread) -> Result<crate::p
 
 /// Move a conversation to another harness: the old session ends, and the new one is seeded with the transcript.
 pub async fn handoff(host: &Arc<Host>, id: &str, harness: crate::harness::Harness, model: Option<String>) -> Result<(), RpcError> {
-    let mut thread = host.db.thread(id).ok_or_else(|| not_found("thread"))?;
+    let thread = host.db.thread(id).ok_or_else(|| not_found("thread"))?;
     if thread.harness == harness {
         if let Some(model) = model {
-            thread.model = Some(model.clone());
-            host.save_thread(thread);
+            host.db.set_options(id, Some(&model), None, None);
+            host.publish_row(id);
             if let Some(session) = host.running_session(id) {
                 session.send(Command::SetOption { category: "model".into(), value: model });
             }
         }
         return Ok(());
     }
-    if let Some(session) = host.running_session(id) {
-        session.send(Command::Stop);
-    }
-    // Wait for the old actor to go so the new one does not share the row with it.
-    for _ in 0..50 {
-        if host.running_session(id).is_none() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    // The old actor must be gone before the row changes: while it lives it keeps saving its own status and turns, and
+    // `host.session` would hand back its handle instead of a new one. An actor that will not stop is an error, not a
+    // handoff that silently did nothing.
+    if !host.stop_session(id, std::time::Duration::from_secs(5)).await {
+        return Err(RpcError::new(ErrorCode::Conflict, "The running session did not stop. Try again in a moment."));
     }
     let from = thread.harness.name().to_string();
-    thread.harness = harness;
-    thread.model = model;
-    thread.effort = None;
+    host.db.set_harness(id, harness, model.as_deref(), None);
     host.db.set_session_id(id, None);
     let mut meta = host.db.thread_meta(id);
     meta["seedHistory"] = json!(true);
@@ -484,7 +528,185 @@ pub async fn handoff(host: &Arc<Host>, id: &str, harness: crate::harness::Harnes
     let len = entries.len();
     host.db.save_entries(id, &[(len - 1, &entries[len - 1])], len);
     host.publish_thread(Event::Entry { thread_id: id.to_string(), index: (len - 1) as u32, entry: entries[len - 1].clone() }, id);
-    host.save_thread(thread);
+    host.publish_row(id);
     host.session(id);
     Ok(())
+}
+
+/// Delete a thread, every thread under it, and their rows. The sessions go first: an actor's final save would
+/// otherwise put back a row that was just deleted.
+async fn delete_thread(host: &Arc<Host>, id: &str) -> Result<(), RpcError> {
+    if host.db.thread(id).is_none() {
+        return Err(not_found("thread"));
+    }
+    let tree = children_of(host, id);
+    if !host.stop_sessions(&tree, std::time::Duration::from_secs(5)).await {
+        return Err(RpcError::new(ErrorCode::Conflict, "That thread's session is still stopping. Try again in a moment."));
+    }
+    // Deepest first, so a client never sees a child outlive the thread it hangs from.
+    for thread in tree.iter().rev() {
+        host.forget_session(thread);
+        host.db.delete_thread(thread);
+        host.publish(Event::ThreadRemoved { seq: host.next_seq(), id: thread.clone() });
+    }
+    Ok(())
+}
+
+/// `id` and every thread below it, the thread itself first.
+fn children_of(host: &Host, id: &str) -> Vec<String> {
+    let all = host.db.threads();
+    let mut tree = vec![id.to_string()];
+    let mut at = 0;
+    while at < tree.len() {
+        let parent = tree[at].clone();
+        tree.extend(all.iter().filter(|thread| thread.parent_id.as_deref() == Some(parent.as_str())).map(|thread| thread.id.clone()));
+        at += 1;
+    }
+    tree
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::ThreadSummary;
+
+    fn host() -> (Arc<Host>, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::open(dir.path().to_path_buf()).unwrap();
+        (host, dir)
+    }
+
+    fn client(scopes: &[&str]) -> Client {
+        Client { identity: Identity { device: None, scopes: scopes.iter().map(|s| s.to_string()).collect() }, subscriptions: Default::default() }
+    }
+
+    fn thread(host: &Host, id: &str, parent: Option<&str>) {
+        let summary = ThreadSummary { id: id.into(), cwd: "/w".into(), title: format!("thread {id}"), parent_id: parent.map(String::from), ..Default::default() };
+        host.db.insert_thread(&summary).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_retry_of_a_command_id_returns_the_first_result_and_does_not_run_again() {
+        let (host, _data) = host();
+        thread(&host, "t", None);
+        let mut client = client(&["read", "write"]);
+        let first = dispatch(&host, &mut client, "threads.rename", json!({"id": "t", "title": "one", "commandId": "c1"})).await.unwrap();
+        let again = dispatch(&host, &mut client, "threads.rename", json!({"id": "t", "title": "two", "commandId": "c1"})).await.unwrap();
+        assert_eq!(first, again);
+        assert_eq!(host.db.thread("t").unwrap().title, "one", "the retry never ran");
+        let moved = dispatch(&host, &mut client, "threads.rename", json!({"id": "t", "title": "two", "commandId": "c2"})).await.unwrap();
+        assert_eq!(moved, Value::Null);
+        assert_eq!(host.db.thread("t").unwrap().title, "two");
+    }
+
+    #[tokio::test]
+    async fn a_command_id_another_call_holds_is_busy_rather_than_run_twice() {
+        let (host, _data) = host();
+        thread(&host, "t", None);
+        assert!(host.db.claim_command("c1", Some("t")));
+        let mut client = client(&["read", "write"]);
+        let error = dispatch(&host, &mut client, "threads.rename", json!({"id": "t", "title": "x", "commandId": "c1"})).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::Conflict);
+        assert_ne!(host.db.thread("t").unwrap().title, "x");
+        // A claim that dies with its call leaves the id usable again.
+        host.db.release_command("c1");
+        dispatch(&host, &mut client, "threads.rename", json!({"id": "t", "title": "y", "commandId": "c1"})).await.unwrap();
+        assert_eq!(host.db.thread("t").unwrap().title, "y");
+    }
+
+    #[test]
+    fn per_keystroke_terminal_calls_carry_no_receipt() {
+        assert_eq!(receipt_id("terminal.input", &json!({"id": "x", "data": "a", "commandId": "c"})), None);
+        assert_eq!(receipt_id("terminal.resize", &json!({"id": "x", "cols": 1, "rows": 1, "commandId": "c"})), None);
+        assert_eq!(receipt_id("threads.rename", &json!({"id": "t", "commandId": "c"})).as_deref(), Some("c"));
+        assert_eq!(receipt_id("threads.rename", &json!({"id": "t"})), None);
+        assert_eq!(receipt_thread("message.send", &json!({"threadId": "t", "text": "hi"})).as_deref(), Some("t"));
+        assert_eq!(receipt_thread("threads.delete", &json!({"id": "t"})), None);
+    }
+
+    #[tokio::test]
+    async fn reading_a_thread_leaves_a_running_turn_working() {
+        let (host, _data) = host();
+        thread(&host, "t", None);
+        host.db.set_status("t", ThreadStatus::Working, Some("on it"), false);
+        let mut client = client(&["read", "write"]);
+        let detail: ThreadDetail = serde_json::from_value(dispatch(&host, &mut client, "threads.get", json!({"id": "t"})).await.unwrap()).unwrap();
+        assert_eq!(detail.summary.status, ThreadStatus::Working, "a read does not write a stale status back");
+        assert_eq!(detail.summary.status_reason.as_deref(), Some("on it"));
+        assert!(detail.summary.last_visited_at.is_some());
+        assert!(client.subscriptions.contains("t"));
+    }
+
+    #[tokio::test]
+    async fn a_triage_during_a_turn_survives_the_turn() {
+        let (host, _data) = host();
+        thread(&host, "t", None);
+        host.db.set_status("t", ThreadStatus::Working, None, false);
+        let mut client = client(&["read", "write"]);
+        dispatch(&host, &mut client, "threads.triage", json!({"id": "t", "action": "pin"})).await.unwrap();
+        host.db.set_status("t", ThreadStatus::Idle, None, false);
+        let row = host.db.thread("t").unwrap();
+        assert!(row.pinned_at.is_some(), "the pin outlived the turn's own write");
+        assert_eq!(row.status, ThreadStatus::Idle);
+    }
+
+    #[tokio::test]
+    async fn deleting_a_thread_takes_its_children_and_grandchildren() {
+        let (host, _data) = host();
+        thread(&host, "root", None);
+        thread(&host, "child", Some("root"));
+        thread(&host, "grandchild", Some("child"));
+        thread(&host, "other", None);
+        let mut client = client(&["read", "write"]);
+        dispatch(&host, &mut client, "threads.delete", json!({"id": "root"})).await.unwrap();
+        assert!(host.db.thread("root").is_none());
+        assert!(host.db.thread("child").is_none());
+        assert!(host.db.thread("grandchild").is_none(), "a grandchild goes too");
+        assert!(host.db.thread("other").is_some(), "another thread stays");
+    }
+
+    #[tokio::test]
+    async fn a_fork_past_the_end_keeps_what_the_source_has() {
+        let (host, _data) = host();
+        thread(&host, "t", None);
+        let entries = [crate::harness::thread::Entry::User("hi".into()), crate::harness::thread::Entry::Agent("ok".into())];
+        host.db.save_entries("t", &entries.iter().enumerate().collect::<Vec<_>>(), entries.len());
+        let mut client = client(&["read", "write"]);
+        let forked: ThreadSummary = serde_json::from_value(
+            dispatch(&host, &mut client, "threads.fork", json!({"id": "t", "entryIndex": usize::MAX})).await.unwrap(),
+        ).unwrap();
+        assert_eq!(host.db.entries(&forked.id), entries);
+        let early: ThreadSummary = serde_json::from_value(
+            dispatch(&host, &mut client, "threads.fork", json!({"id": "t", "entryIndex": 0})).await.unwrap(),
+        ).unwrap();
+        assert_eq!(host.db.entries(&early.id), [entries[0].clone()]);
+    }
+
+    #[tokio::test]
+    async fn a_whole_filesystem_is_no_workspace_for_a_thread_or_a_project() {
+        let (host, _data) = host();
+        let mut wide = client(&["read", "write", "orchestrate"]);
+        let create = json!({"cwd": "/", "attachments": [], "side": false, "worktree": false});
+        let error = dispatch(&host, &mut wide, "threads.create", create).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::BadRequest, "a thread cannot run on top of a whole filesystem");
+        let error = dispatch(&host, &mut wide, "projects.add", json!({"path": "/"})).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::BadRequest);
+        let outside = tempfile::tempdir().unwrap();
+        let raw = outside.path().to_string_lossy().into_owned();
+        let under_home = directories::BaseDirs::new().is_some_and(|dirs| outside.path().starts_with(dirs.home_dir()));
+        if !under_home {
+            let mut plain = client(&["read", "write"]);
+            let error = dispatch(&host, &mut plain, "projects.add", json!({"path": raw})).await.unwrap_err();
+            assert_eq!(error.code, ErrorCode::Forbidden, "a write-scope device may not make any folder a project");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_thread_needs_a_folder_that_exists() {
+        let (host, _data) = host();
+        let mut client = client(&["read", "write", "orchestrate"]);
+        let create = json!({"cwd": "/no/such/folder", "attachments": [], "side": false, "worktree": false});
+        let error = dispatch(&host, &mut client, "threads.create", create).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::NotFound);
+    }
 }
