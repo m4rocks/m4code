@@ -1,4 +1,283 @@
-/** The terminal pane: shells on the host. */
+import "@xterm/xterm/css/xterm.css";
+
+import { FitAddon } from "@xterm/addon-fit";
+import { Terminal } from "@xterm/xterm";
+import { Plus, X } from "lucide-react";
+import { useEffect, useRef } from "react";
+
+import type { Event } from "@/protocol/Event";
+import { usePlatform } from "@/platform/usePlatform";
+import { api } from "@/runtime/api";
+import { currentRuntime } from "@/runtime/boot";
+import { useSelection } from "@/runtime/selection";
+import { useAppStore } from "@/runtime/store";
+import { commandList } from "@/shell/commands";
+import { matchesCombo } from "@/shell/keybindings";
+import { Button } from "@/ui/button";
+import { cn } from "@/lib/utils";
+
+import { forgetTerminal, receiveExit, receiveOutput, registerSink } from "./sessions.logic";
+import { preferredCwd, useTerminals, type TerminalTab } from "./tabs.logic";
+import { TERMINAL_FONT_FAMILY, xtermTheme } from "./theme.logic";
+
+/**
+ * The terminal pane: one xterm per tab, each backed by a shell process on the host.
+ *
+ * Output reaches a tab through `sessions.logic`, because the host addresses it by terminal id. The pane keeps
+ * its subscriptions on the runtime's event stream: the terminal events are not workspace state, so the store
+ * deliberately ignores them.
+ */
+
+function ignoreHostFailure(): void {
+  // A shell that has already exited cannot take input; a closed tab cannot be resized. Neither is worth a dialog.
+}
+
+function cssTheme() {
+  const style = getComputedStyle(document.documentElement);
+  return xtermTheme((name) => style.getPropertyValue(name));
+}
+
+/** A command's shortcut wins over the shell, so mod+j does not also reach Bash as a control key. */
+function appTakesKey(event: KeyboardEvent): boolean {
+  return commandList().some(
+    (command) => command.shortcut !== undefined && matchesCombo(event, command.shortcut),
+  );
+}
+
+/** Fit is a no-op until the pane has a size; a container the layout has not measured yet has none. */
+function fitQuietly(addon: FitAddon): void {
+  try {
+    addon.fit();
+  } catch {
+    // The next ResizeObserver tick fits it once the pane has been measured.
+  }
+}
+
+/** Re-themes on a `data-theme` change or a system appearance change; returns the uninstaller. */
+function observeTheme(apply: () => void): () => void {
+  const mutation = new MutationObserver(apply);
+  mutation.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+  const media = window.matchMedia("(prefers-color-scheme: dark)");
+  media.addEventListener("change", apply);
+  return () => {
+    mutation.disconnect();
+    media.removeEventListener("change", apply);
+  };
+}
+
+function TerminalView({ tab, active }: { tab: TerminalTab; active: boolean }) {
+  const container = useRef<HTMLDivElement | null>(null);
+  const terminal = useRef<Terminal | null>(null);
+  const fit = useRef<FitAddon | null>(null);
+  const { key, cwd } = tab;
+
+  // One host shell per tab, opened when the tab's xterm appears and closed when it goes away.
+  useEffect(() => {
+    const element = container.current;
+    if (element === null) return;
+
+    const term = new Terminal({
+      theme: cssTheme(),
+      fontFamily: TERMINAL_FONT_FAMILY,
+      fontSize: 12,
+      lineHeight: 1.25,
+      letterSpacing: 0,
+      cursorBlink: true,
+      scrollback: 5000,
+      macOptionIsMeta: true,
+    });
+    const addon = new FitAddon();
+    term.loadAddon(addon);
+    term.open(element);
+    fitQuietly(addon);
+    terminal.current = term;
+    fit.current = addon;
+
+    let hostId: string | null = null;
+    let detach: (() => void) | null = null;
+    let closed = false;
+
+    const typed = term.onData((chunk) => {
+      if (hostId !== null) void api.terminalInput(hostId, chunk).catch(ignoreHostFailure);
+    });
+    const resized = term.onResize(({ cols, rows }) => {
+      if (hostId !== null) void api.resizeTerminal(hostId, cols, rows).catch(ignoreHostFailure);
+    });
+    term.attachCustomKeyEventHandler((event) => !appTakesKey(event));
+
+    const sizes = new ResizeObserver(() => fitQuietly(addon));
+    sizes.observe(element);
+    const theme = observeTheme(() => {
+      term.options.theme = cssTheme();
+    });
+
+    api
+      .openTerminal(cwd, term.cols, term.rows)
+      .then((opened) => {
+        if (closed) {
+          // The pane went away while the host was starting the shell: it must not be left running.
+          void api.closeTerminal(opened.id).catch(ignoreHostFailure);
+          return;
+        }
+        hostId = opened.id;
+        useTerminals.getState().attach(key, opened.id);
+        detach = registerSink(opened.id, { write: (output) => term.write(output) });
+      })
+      .catch((error: unknown) => {
+        if (!closed) term.write(`\r\n[cannot open a shell here: ${String(error)}]\r\n`);
+      });
+
+    return () => {
+      closed = true;
+      sizes.disconnect();
+      theme();
+      typed.dispose();
+      resized.dispose();
+      detach?.();
+      if (hostId !== null) {
+        forgetTerminal(hostId);
+        void api.closeTerminal(hostId).catch(ignoreHostFailure);
+      }
+      term.dispose();
+      terminal.current = null;
+      fit.current = null;
+    };
+  }, [key, cwd]);
+
+  useEffect(() => {
+    if (!active) return;
+    if (fit.current !== null) fitQuietly(fit.current);
+    terminal.current?.focus();
+  }, [active]);
+
+  return (
+    <div
+      ref={container}
+      aria-hidden={!active}
+      className={cn("absolute inset-0 overflow-hidden px-2 py-1", !active && "invisible")}
+    />
+  );
+}
+
+function TabButton({ tab, active }: { tab: TerminalTab; active: boolean }) {
+  const exited = tab.exitCode !== null;
+  return (
+    <div
+      className={cn(
+        "group flex h-6 max-w-48 min-w-0 items-center gap-1 rounded-md pr-0.5 pl-2 text-xs",
+        active ? "bg-row-active text-foreground" : "text-muted-foreground hover:bg-row-hover",
+      )}
+    >
+      <button
+        type="button"
+        role="tab"
+        aria-selected={active}
+        aria-label={tab.title}
+        title={exited ? `${tab.cwd} (exited)` : tab.cwd}
+        className="min-w-0 flex-1 cursor-pointer truncate text-left outline-none"
+        onClick={() => useTerminals.getState().activate(tab.key)}
+        onAuxClick={() => useTerminals.getState().close(tab.key)}
+      >
+        <span className={cn("truncate", exited && "text-subtle-foreground")}>{tab.title}</span>
+      </button>
+      <Button
+        size="icon-xs"
+        variant="ghost"
+        aria-label={`Close ${tab.title}`}
+        className="size-4 opacity-60 group-hover:opacity-100"
+        onClick={() => useTerminals.getState().close(tab.key)}
+      >
+        <X />
+      </Button>
+    </div>
+  );
+}
+
 export function TerminalPane() {
-  return <div className="p-3 text-xs text-subtle-foreground">The shell panel lands here.</div>;
+  const platform = usePlatform();
+  const tabs = useTerminals((state) => state.tabs);
+  const activeKey = useTerminals((state) => state.activeKey);
+  const threadId = useSelection((state) => state.threadId);
+  const threads = useAppStore((state) => state.threads);
+  const projects = useAppStore((state) => state.projects);
+  const home = useAppStore((state) => state.welcome?.home ?? null);
+
+  const cwd = preferredCwd({
+    threadCwd: threadId === null ? null : (threads[threadId]?.cwd ?? null),
+    projects,
+    home,
+  });
+
+  // The first shell opens as soon as there is a folder to open it in; the runtime answers `host.hello` first.
+  useEffect(() => {
+    if (cwd === null) return;
+    if (useTerminals.getState().tabs.length > 0) return;
+    useTerminals.getState().add(cwd);
+  }, [cwd]);
+
+  // Closing the pane takes its shells with it: their xterms are gone, so the tabs would show nothing.
+  useEffect(() => () => useTerminals.getState().reset(), []);
+
+  useEffect(() => {
+    if (platform === null) return;
+    const connection = currentRuntime()?.connection;
+    if (connection === undefined) return;
+    return connection.onEvent((method, params) => {
+      if (method !== "event") return;
+      const event = params as Event;
+      if (event.type === "terminal") receiveOutput(event.id, event.data);
+      else if (event.type === "terminalExit") {
+        receiveExit(event.id, event.code);
+        useTerminals.getState().exit(event.id, event.code);
+      }
+    });
+  }, [platform]);
+
+  const openTab = () => {
+    if (cwd === null) return;
+    useTerminals.getState().add(cwd);
+  };
+
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-background">
+      <div className="flex h-8 shrink-0 items-center gap-1 border-b border-border px-1.5">
+        <div
+          role="tablist"
+          aria-label="Terminals"
+          className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto"
+        >
+          {tabs.length === 0 ? null : (
+            tabs.map((tab) => (
+              <TabButton key={tab.key} tab={tab} active={tab.key === activeKey} />
+            ))
+          )}
+        </div>
+        <Button
+          size="icon-xs"
+          variant="ghost"
+          className="shrink-0"
+          aria-label="New terminal"
+          title={cwd === null ? "No folder to open a shell in yet" : `New shell in ${cwd}`}
+          disabled={cwd === null}
+          onClick={openTab}
+        >
+          <Plus />
+        </Button>
+      </div>
+      <div className="relative min-h-0 flex-1">
+        {tabs.length === 0 ? (
+          <div className="flex h-full flex-col items-center justify-center gap-2 text-xs text-muted-foreground">
+            <p>No shell is open.</p>
+            <Button size="sm" variant="secondary" disabled={cwd === null} onClick={openTab}>
+              Open a terminal
+            </Button>
+          </div>
+        ) : (
+          tabs.map((tab) => (
+            <TerminalView key={tab.key} tab={tab} active={tab.key === activeKey} />
+          ))
+        )}
+      </div>
+    </div>
+  );
 }
