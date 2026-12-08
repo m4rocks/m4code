@@ -1,9 +1,7 @@
-import { Search, X } from "lucide-react";
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useState } from "react";
 import { toast } from "sonner";
 
 import { api } from "@/runtime/api";
-import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
 import {
   AlertDialog,
@@ -15,13 +13,10 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/ui/alert-dialog";
-import { Input } from "@/ui/input";
 
 import { deleteSession } from "./sessionActions";
 import {
   buildSessionList,
-  stepSessionId,
-  threadRowIds,
   type SessionRow as Row,
   type SessionShelf,
   type SessionThread,
@@ -46,61 +41,19 @@ export function SessionList() {
   const threads = useAppStore((state) => state.threads);
   const now = useNow();
 
-  const [query, setQuery] = useState("");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [childrenOpen, setChildrenOpen] = useState<Record<string, boolean>>({});
   const [shelves, setShelves] = useState<Record<SessionShelf, boolean>>({ snoozed: false, archived: false });
-  const [highlightId, setHighlightId] = useState<string | null>(null);
   const [renamingThreadId, setRenamingThreadId] = useState<string | null>(null);
   const [renamingProjectId, setRenamingProjectId] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
-  const listRef = useRef<HTMLDivElement>(null);
 
   const rows = buildSessionList(Object.values(threads), now, {
     projects,
     collapsed,
     childrenOpen,
     shelves,
-    query,
   });
-  const order = threadRowIds(rows);
-
-  // Following the keyboard highlight with the scroll viewport, so arrow keys never walk off screen.
-  useEffect(() => {
-    if (highlightId === null) return;
-    const container = listRef.current;
-    if (container === null) return;
-    for (const element of container.querySelectorAll<HTMLElement>("[data-session-id]")) {
-      if (element.dataset.sessionId === highlightId) {
-        element.scrollIntoView({ block: "nearest" });
-        break;
-      }
-    }
-  }, [highlightId]);
-
-  const onSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      event.preventDefault();
-      const delta = event.key === "ArrowDown" ? 1 : -1;
-      const next = stepSessionId(order, highlightId ?? useSelection.getState().threadId, delta);
-      if (next !== null) setHighlightId(next);
-      return;
-    }
-    if (event.key === "Enter") {
-      event.preventDefault();
-      const target = highlightId ?? order[0];
-      if (target !== undefined) {
-        useSelection.getState().select(target);
-        setHighlightId(target);
-      }
-      return;
-    }
-    if (event.key === "Escape" && query.length > 0) {
-      event.preventDefault();
-      setQuery("");
-      setHighlightId(null);
-    }
-  };
 
   const toggleChildren = (id: string) => {
     // A parent with no explicit state follows the default: open while it is still going, folded once settled.
@@ -161,7 +114,6 @@ export function SessionList() {
         depth={row.depth}
         childCount={row.childCount}
         childrenOpen={row.childrenOpen}
-        highlighted={highlightId === row.thread.id}
         renaming={renamingThreadId === row.thread.id}
         onToggleChildren={toggleChildren}
         onStartRename={(thread: SessionThread) => setRenamingThreadId(thread.id)}
@@ -175,41 +127,10 @@ export function SessionList() {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="relative px-1.5 pb-1">
-        <Search
-          aria-hidden
-          className="pointer-events-none absolute top-1/2 left-3.5 size-3 -translate-y-1/2 text-subtle-foreground"
-        />
-        <Input
-          value={query}
-          onChange={(event) => {
-            setQuery(event.target.value);
-            setHighlightId(null);
-          }}
-          onKeyDown={onSearchKeyDown}
-          placeholder="Filter sessions"
-          aria-label="Filter sessions"
-          className="h-7 border-transparent bg-inset pr-6 pl-7 text-xs focus-visible:border-input"
-        />
-        {query.length > 0 && (
-          <button
-            type="button"
-            aria-label="Clear the filter"
-            onClick={() => {
-              setQuery("");
-              setHighlightId(null);
-            }}
-            className="absolute top-1/2 right-3 -translate-y-1/2 rounded-sm text-subtle-foreground hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
-          >
-            <X aria-hidden className="size-3" />
-          </button>
-        )}
-      </div>
-
-      <div ref={listRef} aria-label="Sessions" className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-1.5 pb-3">
+      <div aria-label="Sessions" className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-2 pb-3">
         {rows.length === 0 ? (
           <p className="px-2 py-3 text-xs text-subtle-foreground">
-            {query.length > 0 ? "No session matches." : "Add a project to start a session."}
+            Add a project to start a session.
           </p>
         ) : (
           rows.map(draw)

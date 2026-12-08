@@ -9,7 +9,6 @@ import { useAppStore } from "@/runtime/store";
 import { Composer } from "./Composer";
 
 const sendMessage = vi.fn();
-const interruptThread = vi.fn();
 const searchFiles = vi.fn();
 const createThread = vi.fn();
 const uploadAttachment = vi.fn();
@@ -17,7 +16,6 @@ const uploadAttachment = vi.fn();
 vi.mock("@/runtime/api", () => ({
   api: {
     sendMessage: (...args: unknown[]) => sendMessage(...args),
-    interruptThread: (...args: unknown[]) => interruptThread(...args),
     searchFiles: (...args: unknown[]) => searchFiles(...args),
     createThread: (...args: unknown[]) => createThread(...args),
     uploadAttachment: (...args: unknown[]) => uploadAttachment(...args),
@@ -120,7 +118,6 @@ function seed(overrides: Partial<ThreadSummary> = {}) {
 
 beforeEach(() => {
   sendMessage.mockReset().mockResolvedValue({ queued: false });
-  interruptThread.mockReset().mockResolvedValue(null);
   searchFiles.mockReset().mockResolvedValue([]);
   createThread.mockReset();
   uploadAttachment.mockReset();
@@ -229,7 +226,7 @@ describe("Composer", () => {
     renderComposer();
     const box = screen.getByLabelText("Message the agent");
 
-    expect(screen.getByLabelText("Stop the agent")).toBeTruthy();
+    expect(screen.getByLabelText("Queue message")).toBeTruthy();
     fireEvent.change(box, { target: { value: "go ahead" } });
     fireEvent.keyDown(box, { key: "Enter" });
     await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
@@ -259,13 +256,6 @@ describe("Composer", () => {
     fireEvent.change(box, { target: { value: "line" } });
     fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
     expect(sendMessage).not.toHaveBeenCalled();
-  });
-
-  it("stops the running turn", async () => {
-    seed({ status: "working" });
-    renderComposer();
-    fireEvent.click(screen.getByLabelText("Stop the agent"));
-    await waitFor(() => expect(interruptThread).toHaveBeenCalledWith("t1"));
   });
 
   it("opens the slash menu and inserts the picked command", async () => {

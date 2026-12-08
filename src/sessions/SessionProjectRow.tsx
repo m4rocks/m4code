@@ -88,7 +88,7 @@ export function SessionProjectRow({
   const projectId = row.projectId;
 
   return (
-    <div className="group/project mt-1.5 flex h-7 min-w-0 items-center gap-0.5 rounded-md pr-0.5 pl-1.5 first:mt-0 hover:bg-row-hover">
+    <div className="group/project mt-4 flex h-7 min-w-0 items-center gap-0.5 rounded-md pr-0.5 pl-2 first:mt-1">
       <button
         type="button"
         aria-expanded={!row.collapsed}
@@ -99,8 +99,8 @@ export function SessionProjectRow({
         <ChevronDown
           aria-hidden
           className={cn(
-            "size-3 shrink-0 text-subtle-foreground transition-transform",
-            row.collapsed && "-rotate-90",
+            "size-3 shrink-0 text-subtle-foreground opacity-0 transition group-hover/project:opacity-100",
+            row.collapsed && "-rotate-90 opacity-100",
           )}
         />
         {renaming && projectId !== null ? (
@@ -111,8 +111,10 @@ export function SessionProjectRow({
           />
         ) : (
           <>
-            <span className="min-w-0 flex-1 truncate text-xs font-medium">{row.name}</span>
-            {row.dot !== null && (
+            <span className="min-w-0 flex-1 truncate text-xs font-medium text-subtle-foreground group-hover/project:text-muted-foreground">
+              {row.name}
+            </span>
+            {row.collapsed && row.dot !== null && (
               <span
                 aria-hidden
                 title={DOT_LABEL[row.dot]}
@@ -120,7 +122,7 @@ export function SessionProjectRow({
               />
             )}
             {row.collapsed && row.count > 0 && (
-              <span className="shrink-0 text-[11px] tabular-nums text-subtle-foreground">{row.count}</span>
+              <span className="shrink-0 text-xs tabular-nums text-subtle-foreground">{row.count}</span>
             )}
           </>
         )}

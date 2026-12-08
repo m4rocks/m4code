@@ -1,5 +1,6 @@
 import { toast } from "sonner";
 
+import { compactThread, reviewThread } from "@/chat/actions";
 import { api } from "@/runtime/api";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
@@ -93,6 +94,10 @@ export function runSessionMenuAction(thread: SessionThread, entryId: string): vo
       return setArchived(thread.id, false);
     case "fork":
       return forkSession(thread.id);
+    case "review":
+      return void reviewThread(thread.id);
+    case "compact":
+      return void compactThread(thread.id);
     case "delete":
       return deleteSession(thread.id);
     default:

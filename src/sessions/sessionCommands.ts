@@ -1,3 +1,4 @@
+import { compactThread, reviewThread } from "@/chat/actions";
 import { useSelection } from "@/runtime/selection";
 import { registerCommands } from "@/shell/commands";
 
@@ -57,5 +58,17 @@ registerCommands([
     title: "Snooze the open session for an hour",
     group: "Sessions",
     run: () => withOpenSession((id) => setSnoozed(id, Date.now() + SNOOZE_AN_HOUR_MS)),
+  },
+  {
+    id: "threads.review",
+    title: "Review the open session",
+    group: "Sessions",
+    run: () => withOpenSession((id) => void reviewThread(id)),
+  },
+  {
+    id: "threads.compact",
+    title: "Compact the open session",
+    group: "Sessions",
+    run: () => withOpenSession((id) => void compactThread(id)),
   },
 ]);

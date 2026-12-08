@@ -1,4 +1,4 @@
-import { FolderPlus, Plus } from "lucide-react";
+import { FolderPlus, SquarePen } from "lucide-react";
 import { useState } from "react";
 
 import { AddProjectDialog } from "@/sessions/AddProjectDialog";
@@ -12,28 +12,25 @@ export function SessionsPanel() {
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-sidebar">
-      <header className="flex h-9 shrink-0 items-center justify-between pr-1.5 pl-3">
-        <h2 className="text-xs font-medium tracking-wide text-muted-foreground">Sessions</h2>
-        <div className="flex items-center gap-0.5">
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            aria-label="Add a project"
-            title="Add a project"
-            onClick={() => setAdding(true)}
-          >
-            <FolderPlus />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            aria-label="New session"
-            title="New session"
-            onClick={() => startNewSession(null)}
-          >
-            <Plus />
-          </Button>
-        </div>
+      <header className="flex shrink-0 items-center gap-1 px-2 pt-2 pb-1">
+        <button
+          type="button"
+          onClick={() => startNewSession(null)}
+          className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-sm text-muted-foreground outline-none transition-colors hover:bg-row-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+        >
+          <SquarePen aria-hidden className="size-3.5" />
+          New session
+        </button>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label="Add a project"
+          title="Add a project"
+          onClick={() => setAdding(true)}
+          className="text-muted-foreground"
+        >
+          <FolderPlus />
+        </Button>
       </header>
       <div className="min-h-0 flex-1">
         <SessionList />

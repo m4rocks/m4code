@@ -21,7 +21,7 @@ export function ContextPanelBody() {
 
   return (
     <ScrollArea className="h-full min-h-0">
-      <div className="flex flex-col px-1.5 pb-6">
+      <div className="flex flex-col pb-6">
         {thread === undefined ? (
           <UsageSection thread={null} />
         ) : (

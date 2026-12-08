@@ -132,17 +132,9 @@ function renderChat() {
 }
 
 describe("ChatView", () => {
-  it("names the session, its agent and its status", () => {
-    renderChat();
-    expect(screen.getByLabelText("Fix the parser, double-click to rename")).toBeTruthy();
-    expect(screen.getByText("claude-sonnet")).toBeTruthy();
-    expect(screen.getByText("Working")).toBeTruthy();
-  });
-
   it("renders the conversation and the queued message", () => {
     renderChat();
-    // Once in the header, once as the user's message.
-    expect(screen.getAllByText("Fix the parser").length).toBeGreaterThan(1);
+    expect(screen.getAllByText("Fix the parser").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Also rename it").length).toBeGreaterThan(0);
   });
 });

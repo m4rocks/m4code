@@ -118,8 +118,6 @@ export const api = {
     call<null>("threads.setLimitPolicy", { id, policy }),
   triageThread: (id: string, action: TriageAction, until?: number) =>
     call<null>("threads.triage", { id, action, ...(until === undefined ? {} : { until }) }),
-  interruptThread: (id: string) => call<null>("threads.interrupt", { id }),
-  stopThread: (id: string) => call<null>("threads.stop", { id }),
   compactThread: (id: string) => call<null>("threads.compact", { id }),
   rewindThread: (id: string, ordinal: number, files: boolean) =>
     call<null>("threads.rewind", { id, ordinal, files }),

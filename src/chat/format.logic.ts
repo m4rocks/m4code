@@ -20,20 +20,6 @@ export function formatToolDuration(ms: number | null | undefined): string | null
   return formatElapsed(ms);
 }
 
-const STATUS_LABELS: Record<ThreadStatus, string> = {
-  closed: "Closed",
-  starting: "Starting",
-  idle: "Idle",
-  working: "Working",
-  needsYou: "Needs you",
-  failed: "Failed",
-  limited: "Limited",
-};
-
-export function statusLabel(status: ThreadStatus): string {
-  return STATUS_LABELS[status];
-}
-
 /** Whether a status means the agent is doing work right now. */
 export function statusIsBusy(status: ThreadStatus | undefined): boolean {
   return status === "working" || status === "starting";

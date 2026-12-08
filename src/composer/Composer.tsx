@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowUp, Loader2, Paperclip, Square } from "lucide-react";
+import { ArrowUp, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 
 import { useComposerDraft } from "@/chat/composerDraft";
@@ -9,14 +9,13 @@ import { api } from "@/runtime/api";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
 import { useNewSessionTarget } from "@/sessions/newSession";
-import { Kbd } from "@/ui/kbd";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/ui/tooltip";
 import { cn } from "@/lib/utils";
 
 import { AttachmentStrip } from "./AttachmentStrip";
 import { ComposerMenu } from "./ComposerMenu";
-import { ComposerControlsBar } from "./ControlsBar";
-import { NewSessionControls } from "./NewSessionControls";
+import { OptionsMenu } from "./OptionsMenu";
+import { newSessionPickers, threadPickers } from "./pickers";
 import { appendAttachments, filesFromTransfer, uploadFiles } from "./attachments.logic";
 import {
   clampIndex,
@@ -303,12 +302,19 @@ export function Composer({
     void submit(intent);
   };
 
-  const stop = () => {
-    if (threadId === null) return;
-    api.interruptThread(threadId).catch((error: unknown) => {
-      toast.error("Could not stop the agent", { description: describe(error) });
-    });
-  };
+  const options =
+    threadId === null
+      ? newSessionPickers({
+          value: newSession,
+          projects,
+          harnesses,
+          disabled: sending,
+          onChange: (patch) => {
+            if (patch.projectId !== undefined) useNewSessionTarget.getState().set(patch.projectId);
+            setPicked((current) => ({ ...current, ...patch }));
+          },
+        })
+      : { pickers: threadPickers({ threadId, summary, state, harnesses }), toggles: [] };
 
   const placeholder = threadId === null ? "Ask anything…" : "Reply…";
 
@@ -330,8 +336,8 @@ export function Composer({
               addFiles(filesFromTransfer(event.dataTransfer));
             }}
             className={cn(
-              "relative rounded-xl border bg-card shadow-sm transition-colors",
-              "focus-within:border-ring/70",
+              "relative rounded-xl border bg-card transition-colors",
+              "focus-within:border-ring/50",
               dragging && "border-ring bg-accent/40",
             )}
           >
@@ -377,87 +383,35 @@ export function Composer({
               className="block max-h-52 min-h-9 w-full resize-none bg-transparent px-3 py-2.5 text-sm leading-relaxed outline-none placeholder:text-muted-foreground"
             />
 
-            <div className="flex items-end gap-1.5 px-2 pb-2">
-              {threadId === null ? (
-                <NewSessionControls
-                  value={newSession}
-                  disabled={sending}
-                  onChange={(patch) => {
-                    if (patch.projectId !== undefined) {
-                      useNewSessionTarget.getState().set(patch.projectId);
-                    }
-                    setPicked((current) => ({ ...current, ...patch }));
-                  }}
-                />
-              ) : (
-                <ComposerControlsBar threadId={threadId} summary={summary} state={state} />
-              )}
+            <div className="flex items-center gap-1.5 px-2 pb-2">
+              <OptionsMenu
+                pickers={options.pickers}
+                toggles={options.toggles}
+                disabled={sending}
+                onAttach={() => fileInputRef.current?.click()}
+              />
 
-              <div className="ms-auto flex shrink-0 items-center gap-1.5">
-                {working ? (
-                  <span className="hidden items-center gap-1 text-xs text-subtle-foreground sm:flex">
-                    <Kbd>↵</Kbd> queues
-                    <Kbd>
-                      {modLabel}
-                      ↵
-                    </Kbd>
-                    steers
-                  </span>
-                ) : null}
-
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <button
-                      type="button"
-                      aria-label="Attach files"
-                      disabled={sending}
-                      onClick={() => fileInputRef.current?.click()}
-                      className="inline-flex size-7 items-center justify-center rounded-full text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 disabled:pointer-events-none disabled:opacity-50"
-                    >
-                      <Paperclip className="size-4" aria-hidden="true" />
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent side="top">Attach files, or paste and drop them</TooltipContent>
-                </Tooltip>
-
-                {working ? (
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <button
-                        type="button"
-                        aria-label="Stop the agent"
-                        onClick={stop}
-                        className="inline-flex size-7 items-center justify-center rounded-full border text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60"
-                      >
-                        <Square className="size-3 fill-current" aria-hidden="true" />
-                      </button>
-                    </TooltipTrigger>
-                    <TooltipContent side="top">Stop the running turn</TooltipContent>
-                  </Tooltip>
-                ) : null}
-
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <button
-                      type="button"
-                      aria-label={working ? "Queue message" : threadId === null ? "Start the session" : "Send message"}
-                      aria-busy={sending || undefined}
-                      disabled={!canSend}
-                      onClick={() => void submit(working ? "queue" : "send")}
-                      className="inline-flex size-7 items-center justify-center rounded-full bg-primary text-primary-foreground outline-none transition-colors hover:bg-primary-hover focus-visible:ring-2 focus-visible:ring-ring/60 disabled:pointer-events-none disabled:opacity-40"
-                    >
-                      {sending ? (
-                        <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
-                      ) : (
-                        <ArrowUp className="size-4" aria-hidden="true" />
-                      )}
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent side="top">
-                    {working ? "Queue behind the running turn" : "Send · Enter"}
-                  </TooltipContent>
-                </Tooltip>
-              </div>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    aria-label={working ? "Queue message" : threadId === null ? "Start the session" : "Send message"}
+                    aria-busy={sending || undefined}
+                    disabled={!canSend}
+                    onClick={() => void submit(working ? "queue" : "send")}
+                    className="ms-auto inline-flex size-7 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground outline-none transition-colors hover:bg-primary-hover focus-visible:ring-2 focus-visible:ring-ring/60 disabled:pointer-events-none disabled:opacity-30"
+                  >
+                    {sending ? (
+                      <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <ArrowUp className="size-4" aria-hidden="true" />
+                    )}
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="top">
+                  {working ? `Enter queues · ${modLabel}Enter steers` : "Send · Enter"}
+                </TooltipContent>
+              </Tooltip>
             </div>
 
             <input

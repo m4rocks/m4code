@@ -46,7 +46,7 @@ Turn agents on or off, and pick defaults for model, effort, and permission mode,
 
 ### Sessions
 
-- **One list, grouped by project.** Working, waiting, idle, and failed sessions all stay in view. Only snoozed and archived sessions fold away at the bottom. Right-click a session to rename, pin, snooze, archive, fork, or delete it.
+- **One list, grouped by project.** Working, waiting, idle, and failed sessions all stay in view. Only snoozed and archived sessions fold away at the bottom. Right-click a session to rename, pin, snooze, archive, fork, review, compact, or delete it.
 - **Sessions outlive the window.** Closing the window keeps m4code in the tray and the agents running. Quitting asks first and names the sessions it would stop. Where the desktop shows no tray, closing asks whether to keep running.
 - **Usage limits.** When an agent hits its limit, the session can pause, resume by itself when the window resets, or hand the conversation to another agent. Choose per session in the right sidebar.
 - **Scheduled prompts** start a session, or continue one, at a set time or on a repeat.
@@ -54,11 +54,11 @@ Turn agents on or off, and pick defaults for model, effort, and permission mode,
 ### Chat
 
 - **Composer.** Enter sends. While the agent works, Enter queues the message and `Ctrl+Enter` (`Cmd+Enter` on macOS) steers the current turn. Type `/` for the agent's commands and `@` to mention a file. Paste, drop, or pick images and files.
-- **Controls** for agent and model, thinking level, the agent's own modes, and permission mode, with a meter for how much of the context window is used.
+- **One options button** under the box holds the agent and model, thinking level, the agent's own modes, permission mode, and attachments. A new session also picks its project there, and whether it runs in a worktree or as a side chat.
 - **Timeline.** Tool calls fold into compact work groups with their diffs and output. Approvals and questions are answered inline.
 - **Message actions.** Copy, quote into the composer, retry, retry with more thinking, fork from here, and edit and rewind a message.
-- **Checkpoints.** Each turn snapshots the working tree first. View what a turn changed, or rewind the conversation to before it, optionally restoring the files.
-- **Review.** Start a reviewer agent on the session's changes.
+- **Checkpoints.** Each turn snapshots the working tree first. View what a turn changed, or rewind the conversation to before it, from **Turns** in the right sidebar, optionally restoring the files.
+- **Review.** Start a reviewer agent on the session's changes from the session menu or the command palette.
 
 ### Workspace
 

@@ -22,11 +22,11 @@ export function SettingsSection({
   children: ReactNode;
 }) {
   return (
-    <section className="mt-5 first:mt-0">
-      <h3 className="mb-2 px-1 text-xs font-medium tracking-wide text-muted-foreground uppercase">
+    <section className="mt-8 first:mt-2">
+      <h3 className="mb-1 px-1 text-xs font-medium text-muted-foreground">
         {title}
       </h3>
-      <div className="divide-y divide-border/60 rounded-lg border border-border/60">{children}</div>
+      <div className="divide-y">{children}</div>
       {footnote === undefined ? null : (
         <p className="mt-2 px-1 text-xs text-subtle-foreground">{footnote}</p>
       )}

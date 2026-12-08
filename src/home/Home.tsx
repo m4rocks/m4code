@@ -2,11 +2,9 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
 import { Composer } from "@/composer/Composer";
-import { harnessAccent } from "@/composer/controls.logic";
 import { api, type ImporterPreview } from "@/runtime/api";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
-import { cn } from "@/lib/utils";
 
 import { importOffer, recentThreads, relativeTime } from "./home.logic";
 
@@ -68,11 +66,8 @@ export function Home() {
   return (
     <div className="flex h-full min-h-0 flex-col overflow-y-auto">
       <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center gap-8 px-6 py-10">
-        <div className="space-y-2 text-center">
-          <h1 className="font-serif text-2xl text-foreground">What should we build?</h1>
-          <p className="mx-auto max-w-md text-sm text-balance text-muted-foreground">
-            Pick a project and describe the work. The session runs on the host, in the CLI you already use.
-          </p>
+        <div className="text-center">
+          <h1 className="text-2xl font-medium tracking-tight text-foreground">What should we build?</h1>
         </div>
 
         <div className="-mx-3">
@@ -80,21 +75,17 @@ export function Home() {
         </div>
 
         {recent.length > 0 ? (
-          <section aria-label="Recent sessions" className="space-y-1.5">
-            <h2 className="px-1 text-xs font-medium text-subtle-foreground">Recent</h2>
-            <ul className="overflow-hidden rounded-lg border bg-card">
+          <section aria-label="Recent sessions" className="space-y-1 px-0">
+            <h2 className="px-3 text-xs font-medium text-subtle-foreground">Recent</h2>
+            <ul>
               {recent.map((thread) => (
-                <li key={thread.id} className="border-b last:border-b-0">
+                <li key={thread.id}>
                   <button
                     type="button"
                     onClick={() => useSelection.getState().select(thread.id)}
-                    className="flex w-full items-center gap-2.5 px-3 py-2 text-left outline-none hover:bg-row-hover focus-visible:bg-row-hover"
+                    className="flex w-full items-center gap-3 rounded-md px-3 py-2 text-left outline-none hover:bg-row-hover focus-visible:bg-row-hover"
                   >
-                    <span
-                      className={cn("size-1.5 shrink-0 rounded-full", harnessAccent(thread.harness))}
-                      aria-hidden="true"
-                    />
-                    <span className="min-w-0 flex-1 truncate text-sm text-foreground">{thread.title}</span>
+                    <span className="min-w-0 flex-1 truncate text-sm text-muted-foreground">{thread.title}</span>
                     {projectName(thread.projectId) ? (
                       <span className="hidden max-w-32 shrink-0 truncate text-xs text-subtle-foreground sm:block">
                         {projectName(thread.projectId)}

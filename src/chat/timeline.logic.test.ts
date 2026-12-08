@@ -82,7 +82,7 @@ describe("buildTimeline", () => {
       { Tool: tool("b", "execute") },
       { Agent: "done" },
     ];
-    const rows = buildTimeline(entries, []);
+    const rows = buildTimeline(entries);
     expect(rows.map((row) => row.kind)).toEqual(["user", "work", "agent"]);
     const work = rows[1];
     expect(work.kind === "work" && work.items).toHaveLength(3);
@@ -95,19 +95,19 @@ describe("buildTimeline", () => {
       { Agent: "thinking out loud" },
       { Tool: tool("b", "read") },
     ];
-    const rows = buildTimeline(entries, []);
+    const rows = buildTimeline(entries);
     expect(rows.map((row) => row.kind)).toEqual(["work", "agent", "work"]);
   });
 
   it("summarizes a group of thoughts only", () => {
-    const rows = buildTimeline([{ Thought: "one" }, { Thought: "two" }], []);
+    const rows = buildTimeline([{ Thought: "one" }, { Thought: "two" }]);
     expect(rows).toHaveLength(1);
     expect(rows[0].kind === "work" && rows[0].summary).toBe("Thought (×2)");
     expect(rows[0].kind === "work" && rows[0].live).toBe(false);
   });
 
   it("marks a group with a running call as live", () => {
-    const rows = buildTimeline([{ Tool: tool("a", "read", "Running") }], []);
+    const rows = buildTimeline([{ Tool: tool("a", "read", "Running") }]);
     expect(rows[0].kind === "work" && rows[0].live).toBe(true);
   });
 
@@ -117,7 +117,7 @@ describe("buildTimeline", () => {
       { Agent: "reply" },
       { User: "second" },
     ];
-    const rows = buildTimeline(entries, []);
+    const rows = buildTimeline(entries);
     const users = rows.filter((row) => row.kind === "user");
     expect(users.map((row) => row.kind === "user" && row.ordinal)).toEqual([0, 1]);
   });
@@ -128,32 +128,10 @@ describe("buildTimeline", () => {
       { WorkspaceBoundary: "moved to another worktree" },
       { Notice: { text: "It broke", error: true } },
     ];
-    const rows = buildTimeline(entries, []);
+    const rows = buildTimeline(entries);
     expect(rows.map((row) => row.kind)).toEqual(["notice", "boundary", "notice"]);
     expect(rows[0].kind === "notice" && rows[0].event?.kind).toBe("Compaction");
     expect(rows[2].kind === "notice" && rows[2].event).toBeNull();
-  });
-
-  it("places checkpoint markers before the entry their turn started at", () => {
-    const entries: Entry[] = [{ User: "first" }, { Agent: "reply" }, { User: "second" }];
-    const rows = buildTimeline(entries, [checkpoint(0, 0), checkpoint(1, 2)]);
-    expect(rows.map((row) => row.kind)).toEqual([
-      "checkpoint",
-      "user",
-      "agent",
-      "checkpoint",
-      "user",
-    ]);
-  });
-
-  it("puts a checkpoint for an empty trailing turn at the end", () => {
-    const rows = buildTimeline([{ User: "only" }], [checkpoint(0, 0), checkpoint(1, 1)]);
-    expect(rows.map((row) => row.kind)).toEqual(["checkpoint", "user", "checkpoint"]);
-  });
-
-  it("does not lose a checkpoint recorded past the end", () => {
-    const rows = buildTimeline([{ User: "only" }], [checkpoint(3, 9)]);
-    expect(rows.filter((row) => row.kind === "checkpoint")).toHaveLength(1);
   });
 });
 

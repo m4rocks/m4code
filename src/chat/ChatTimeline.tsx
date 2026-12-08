@@ -14,7 +14,6 @@ import { buildTimeline, userPromptText, type TimelineRow } from "./timeline.logi
 import {
   AgentMessageRow,
   BoundaryRow,
-  CheckpointRow,
   NoticeRow,
   UserMessageRow,
 } from "./TimelineRows";
@@ -34,7 +33,7 @@ type TimelineItem =
   | { kind: "working"; key: string };
 
 function itemsFor(entries: Entry[], state: ThreadState | null, busy: boolean): TimelineItem[] {
-  const rows = buildTimeline(entries, state?.checkpoints ?? []);
+  const rows = buildTimeline(entries);
   const items: TimelineItem[] = rows.map((row) => ({ kind: "row", key: row.key, row }));
   for (const request of state?.pending ?? []) {
     items.push({ kind: "request", key: `request-${request.id}`, request });
@@ -111,8 +110,6 @@ function RowView({
       return <NoticeRow row={row} />;
     case "boundary":
       return <BoundaryRow row={row} />;
-    case "checkpoint":
-      return <CheckpointRow threadId={threadId} row={row} />;
     case "work": {
       const open = expanded[row.key] ?? row.key === liveKey;
       return <WorkGroupRow row={row} expanded={open} onToggle={() => onToggle(row.key, !open)} />;

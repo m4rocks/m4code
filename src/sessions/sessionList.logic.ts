@@ -140,8 +140,6 @@ export interface SessionListOptions {
    */
   childrenOpen?: Readonly<Record<string, boolean>>;
   shelves?: Readonly<Record<SessionShelf, boolean>>;
-  /** Case-insensitive title filter. */
-  query?: string;
   /** Lists every session as a group member, ignoring folders and nesting. For stepping session to session. */
   flat?: boolean;
 }
@@ -160,9 +158,6 @@ export function buildSessionList(
   now: number,
   options: SessionListOptions,
 ): SessionRow[] {
-  const query = (options.query ?? "").trim().toLocaleLowerCase();
-  const matches = (thread: SessionThread) =>
-    query.length === 0 || thread.title.toLocaleLowerCase().includes(query);
   const collapsed = options.collapsed ?? {};
   const childrenOpen = options.childrenOpen ?? {};
   const shelves = options.shelves ?? { snoozed: false, archived: false };
@@ -175,7 +170,7 @@ export function buildSessionList(
 
   for (const thread of threads) {
     const placement = sessionPlacement(thread, now);
-    if (placement === "hidden" || !matches(thread)) continue;
+    if (placement === "hidden") continue;
     if (placement === "archived") archived.push(thread);
     else if (placement === "snoozed") snoozed.push(thread);
     else inbox.set(thread.id, thread);
@@ -193,8 +188,7 @@ export function buildSessionList(
       const bucket = childrenOf.get(parentId);
       if (bucket) bucket.push(thread);
       else childrenOf.set(parentId, [thread]);
-    } else if (query.length > 0 || !known.has(parentId)) {
-      // A search shows what it matched, so a child whose parent it did not match stands on its own.
+    } else if (!known.has(parentId)) {
       roots.push(thread);
     }
   }
@@ -250,7 +244,7 @@ export function buildSessionList(
 
   const rows: SessionRow[] = [];
   for (const group of ordered) {
-    if (group.roots.length === 0 && (flat || query.length > 0)) continue;
+    if (group.roots.length === 0 && flat) continue;
     const members = membersOf(group.roots, childrenOf);
     const closed = !flat && Boolean(collapsed[group.key]);
     rows.push({

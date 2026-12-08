@@ -42,11 +42,11 @@ export function PairingScreen({ url, onPaired }: Props) {
     <div className="flex h-full items-center justify-center bg-window p-6">
       <form
         onSubmit={submit}
-        className="flex w-full max-w-sm flex-col gap-4 rounded-lg border border-border bg-card p-6 shadow-sm"
+        className="flex w-full max-w-sm flex-col gap-4 p-6"
       >
         <div className="flex items-center gap-2">
           <KeyRound aria-hidden className="size-4 text-muted-foreground" />
-          <h1 className="font-serif text-lg text-foreground">Pair this browser</h1>
+          <h1 className="text-base font-medium tracking-tight text-foreground">Pair this browser</h1>
         </div>
         <p className="text-sm text-muted-foreground">
           On the host, open Settings → Devices and start pairing. Type the six-digit code it shows here.

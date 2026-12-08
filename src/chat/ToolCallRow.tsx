@@ -155,12 +155,3 @@ export function ToolCallRow({ call }: { call: ToolCall }) {
     </details>
   );
 }
-
-/** The one-line version, for a permission request that shows the call it guards. */
-export function ToolCallSummary({ call }: { call: ToolCall }) {
-  return (
-    <div className="flex min-w-0 items-center gap-1.5 rounded-md bg-muted/40 px-1 py-0.5 text-sm">
-      <ToolCallLine call={call} />
-    </div>
-  );
-}

@@ -1,15 +1,13 @@
-import { ShieldQuestion } from "lucide-react";
-
 import type { PendingRequest } from "@/protocol/PendingRequest";
 import { Button } from "@/ui/button";
 
 import { respondApproval } from "./actions";
 import { QuestionForm } from "./QuestionForm";
-import { ToolCallSummary } from "./ToolCallRow";
 
 /**
  * A request the agent is blocked on, shown at the end of the timeline where the eye already is. A permission
- * offers each option the harness sent; a question is a small form.
+ * offers each option the harness sent beside its title (the tool it guards is the row just above); a question is
+ * a small form.
  */
 
 function isReject(kind: string): boolean {
@@ -29,13 +27,9 @@ export function PendingRequestRow({
 
   const hasRejectOption = request.options.some((option) => isReject(option.kind));
   return (
-    <div className="rounded-lg border border-notice-border bg-notice p-3">
-      <div className="mb-1.5 flex items-center gap-1.5 text-sm font-medium text-foreground">
-        <ShieldQuestion className="size-3.5 shrink-0 text-warning" aria-hidden />
-        <span className="min-w-0 flex-1">{request.title}</span>
-      </div>
-      {request.tool ? <ToolCallSummary call={request.tool} /> : null}
-      <div className="mt-2 flex flex-wrap items-center justify-end gap-1.5">
+    <div className="flex flex-wrap items-center gap-2 rounded-xl border bg-card px-3 py-2.5">
+      <span className="min-w-0 flex-1 text-sm text-foreground">{request.title}</span>
+      <div className="flex flex-wrap items-center justify-end gap-1.5">
         {request.options.map((option, index) => (
           <Button
             key={option.id}

@@ -9,12 +9,9 @@ import {
   availableHarnesses,
   choiceName,
   configOption,
-  contextGauge,
   currentMode,
   defaultPermission,
   effortLabel,
-  formatTokens,
-  harnessAccent,
   initialNewSession,
   modeChoices,
   modeName,
@@ -198,38 +195,6 @@ describe("modes", () => {
   });
 });
 
-describe("formatTokens", () => {
-  it("keeps the gauge to one short number", () => {
-    expect(formatTokens(0)).toBe("0");
-    expect(formatTokens(420)).toBe("420");
-    expect(formatTokens(42_000)).toBe("42k");
-    expect(formatTokens(150_000)).toBe("150k");
-    expect(formatTokens(1_400_000)).toBe("1.4M");
-    expect(formatTokens(12_500_000)).toBe("13M");
-  });
-});
-
-describe("contextGauge", () => {
-  it("is hidden without a measured window", () => {
-    expect(contextGauge(null)).toBeNull();
-    expect(contextGauge({ used: 10, size: 0 })).toBeNull();
-  });
-
-  it("reads the share used", () => {
-    expect(contextGauge({ used: 42_000, size: 200_000 })).toEqual({
-      label: "42k / 200k",
-      percent: 21,
-      tone: "normal",
-    });
-  });
-
-  it("warns as the window fills", () => {
-    expect(contextGauge({ used: 150_000, size: 200_000 })?.tone).toBe("warning");
-    expect(contextGauge({ used: 195_000, size: 200_000 })?.tone).toBe("critical");
-    expect(contextGauge({ used: 500, size: 200 })?.percent).toBe(100);
-  });
-});
-
 describe("harness choices", () => {
   it("offers only harnesses that can run", () => {
     const all = [
@@ -238,13 +203,6 @@ describe("harness choices", () => {
       harness({ harness: "opencode", name: "OpenCode", enabled: false }),
     ];
     expect(availableHarnesses(all).map((info) => info.name)).toEqual(["Claude Code"]);
-  });
-
-  it("gives each harness its own accent, with opencode muted", () => {
-    expect(harnessAccent("claude")).toBe("bg-harness-claude");
-    expect(harnessAccent("codex")).toBe("bg-harness-codex");
-    expect(harnessAccent("antigravity")).toBe("bg-harness-antigravity");
-    expect(harnessAccent("opencode")).toBe("bg-muted-foreground");
   });
 
   it("names thinking levels", () => {

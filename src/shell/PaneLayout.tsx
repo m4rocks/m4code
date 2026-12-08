@@ -8,8 +8,8 @@ import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/ui/resiz
 import { loadSizes, saveSizes, syncPanel, useShellLayout, withoutCollapsed } from "./layout";
 
 /**
- * The one pane layout of the app: left sidebar, chat, right sidebar, editor, terminal, floating as cards on the
- * window background with `--panel-gap` gutters and `--radius` corners.
+ * The one pane layout of the app: left sidebar, chat, right sidebar, editor, terminal, flush on one surface and
+ * separated by hairlines that double as resize handles.
  *
  * `preset="editor"` keeps chat and gives it an editor beside it, and minimises the right sidebar (D54). Panels are
  * slots: the timeline, composer, editor and terminal arrive through these props.
@@ -33,7 +33,7 @@ export interface PaneLayoutProps {
   className?: string;
 }
 
-const gutter = "w-[var(--panel-gap)] bg-transparent";
+const line = "bg-border transition-colors hover:bg-resize-handle-hover data-[separator=active]:bg-resize-handle-hover";
 
 /** Sizes are remembered from a drag the user made, never from a toggle: a toggle is not a size. */
 function rememberRows(layout: Layout, meta: LayoutChangedMeta): void {
@@ -84,7 +84,7 @@ export function PaneLayout({
   });
 
   return (
-    <div className={className ?? "flex h-full min-h-0 flex-col"} style={{ padding: "var(--panel-gap)" }}>
+    <div className={className ?? "flex h-full min-h-0 flex-col"}>
       <ResizablePanelGroup
         orientation="vertical"
         id="rows"
@@ -110,9 +110,9 @@ export function PaneLayout({
               maxSize={420}
               className="min-w-0"
             >
-              <div className="panel h-full min-h-0 overflow-hidden">{left}</div>
+              <div className="h-full min-h-0 overflow-hidden bg-sidebar">{left}</div>
             </ResizablePanel>
-            <ResizableHandle className={cn(gutter, !showLeft && "hidden")} />
+            <ResizableHandle className={cn(line, !showLeft && "hidden")} />
 
             <ResizablePanel id="center" minSize="30" className="min-w-0">
               <ResizablePanelGroup
@@ -123,9 +123,9 @@ export function PaneLayout({
                 className="h-full"
               >
                 <ResizablePanel id="main" minSize="30" className="min-w-0">
-                  <div className="panel h-full min-h-0 overflow-hidden">{main}</div>
+                  <div className="h-full min-h-0 overflow-hidden bg-background">{main}</div>
                 </ResizablePanel>
-                <ResizableHandle className={cn(gutter, !showEditor && "hidden")} />
+                <ResizableHandle className={cn(line, !showEditor && "hidden")} />
                 <ResizablePanel
                   id="editor"
                   panelRef={editorPanel}
@@ -135,12 +135,12 @@ export function PaneLayout({
                   minSize="20"
                   className="min-w-0"
                 >
-                  <div className="panel h-full min-h-0 overflow-hidden">{editor}</div>
+                  <div className="h-full min-h-0 overflow-hidden bg-background">{editor}</div>
                 </ResizablePanel>
               </ResizablePanelGroup>
             </ResizablePanel>
 
-            <ResizableHandle className={cn(gutter, !showRight && "hidden")} />
+            <ResizableHandle className={cn(line, !showRight && "hidden")} />
             <ResizablePanel
               id="right"
               panelRef={rightPanel}
@@ -151,12 +151,12 @@ export function PaneLayout({
               maxSize={420}
               className="min-w-0"
             >
-              <div className="panel h-full min-h-0 overflow-hidden">{right}</div>
+              <div className="h-full min-h-0 overflow-hidden bg-sidebar">{right}</div>
             </ResizablePanel>
           </ResizablePanelGroup>
         </ResizablePanel>
 
-        <ResizableHandle className={cn("h-[var(--panel-gap)] bg-transparent", !showTerminal && "hidden")} />
+        <ResizableHandle className={cn(line, !showTerminal && "hidden")} />
         <ResizablePanel
           id="terminal"
           panelRef={terminalPanel}
@@ -166,7 +166,7 @@ export function PaneLayout({
           minSize="12"
           className="min-h-0"
         >
-          <div className="panel h-full min-h-0 overflow-hidden">{bottom}</div>
+          <div className="h-full min-h-0 overflow-hidden bg-background">{bottom}</div>
         </ResizablePanel>
       </ResizablePanelGroup>
     </div>

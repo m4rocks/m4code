@@ -1,4 +1,4 @@
-import { ChevronRight, CircleAlert, Clock, Ellipsis, GitBranch, Loader2 } from "lucide-react";
+import { ChevronRight, Clock, Ellipsis, GitBranch, Loader2 } from "lucide-react";
 import { useRef, useState } from "react";
 
 import { cn } from "@/lib/utils";
@@ -27,8 +27,6 @@ export interface SessionRowProps {
   depth: number;
   childCount: number;
   childrenOpen: boolean;
-  /** The keyboard highlight, which is separate from the open session. */
-  highlighted: boolean;
   renaming: boolean;
   onToggleChildren: (id: string) => void;
   onStartRename: (thread: SessionThread) => void;
@@ -52,29 +50,19 @@ const HARNESS_NAME: Record<Harness, string> = {
   antigravity: "Antigravity",
 };
 
-const HARNESS_MARK: Record<Harness, { letter: string; tone: string }> = {
-  claude: { letter: "C", tone: "text-harness-claude" },
-  codex: { letter: "X", tone: "text-harness-codex" },
-  opencode: { letter: "O", tone: "text-muted-foreground" },
-  antigravity: { letter: "A", tone: "text-harness-antigravity" },
-};
-
+/** Only a state that asks for attention gets a mark; a quiet session shows none. */
 function StatusIndicator({ thread }: { thread: SessionThread }) {
   switch (sessionStatus(thread)) {
     case "working":
       return <Loader2 aria-hidden className="size-3 shrink-0 animate-spin text-muted-foreground" />;
     case "needsYou":
-      return <span aria-hidden className="size-2 shrink-0 rounded-full bg-warning" />;
+      return <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning" />;
     case "failed":
-      return <CircleAlert aria-hidden className="size-3 shrink-0 text-destructive" />;
+      return <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-destructive" />;
     case "limited":
-      return <Clock aria-hidden className="size-3 shrink-0 text-warning" />;
-    case "idle":
-      return <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-subtle-foreground" />;
-    case "closed":
-      return (
-        <span aria-hidden className="size-2 shrink-0 rounded-full border border-subtle-foreground/70" />
-      );
+      return <Clock aria-hidden className="size-3 shrink-0 text-muted-foreground" />;
+    default:
+      return null;
   }
 }
 
@@ -127,7 +115,6 @@ export function SessionRow({
   depth,
   childCount,
   childrenOpen,
-  highlighted,
   renaming,
   onToggleChildren,
   onStartRename,
@@ -143,7 +130,6 @@ export function SessionRow({
   // A snoozed row counts down to its wake instead of up from its last activity; the clock icon says which.
   const timeValue = snoozed ? snoozeWakeLabel(thread.snoozedUntil ?? now, now) : elapsed.value;
   const timeLabel = snoozed ? `wakes in ${timeValue}` : elapsed.label;
-  const mark = HARNESS_MARK[thread.harness];
   const worktree = thread.worktree === null ? null : lastPathSegment(thread.worktree);
   const menu = buildSessionMenu(thread, now);
 
@@ -176,9 +162,9 @@ export function SessionRow({
             }}
             style={{ paddingLeft: `${8 + depth * 14}px` }}
             className={cn(
-              "group/session relative flex min-w-0 flex-col justify-center gap-0.5 rounded-md py-1 pr-1.5 text-left outline-none select-none",
-              selected ? "bg-row-active text-foreground" : "text-foreground/90 hover:bg-row-hover",
-              highlighted && "ring-1 ring-ring ring-inset",
+              "group/session relative flex min-h-8 min-w-0 flex-col justify-center gap-0.5 rounded-md py-1.5 pr-2 text-left outline-none select-none",
+              selected ? "bg-row-active text-foreground" : "text-muted-foreground hover:bg-row-hover hover:text-foreground",
+              unread && "text-foreground",
             )}
           >
             <div className="flex min-w-0 items-center gap-1.5">
@@ -193,14 +179,10 @@ export function SessionRow({
                   onCancel={onEndRename}
                 />
               ) : (
-                <span className="min-w-0 flex-1 truncate text-xs leading-4">{thread.title}</span>
-              )}
-              {unread && !renaming && (
-                <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-foreground" />
+                <span className="min-w-0 flex-1 truncate text-sm leading-5">{thread.title}</span>
               )}
               <span className="relative ml-auto flex h-4 shrink-0 items-center">
-                {snoozed && <Clock aria-hidden className="mr-0.5 size-2.5 text-muted-foreground" />}
-                <span className="text-[11px] tabular-nums text-subtle-foreground group-hover/session:opacity-0 group-focus-within/session:opacity-0">
+                <span className="text-xs tabular-nums text-subtle-foreground group-hover/session:opacity-0 group-focus-within/session:opacity-0">
                   {timeValue}
                 </span>
                 <DropdownMenuTrigger asChild>
@@ -216,45 +198,34 @@ export function SessionRow({
               </span>
             </div>
 
-            <div className="flex min-w-0 items-center gap-1.5 pl-[18px] text-[11px] text-subtle-foreground">
-              {childCount > 0 && (
-                <button
-                  type="button"
-                  aria-label={childrenOpen ? `Hide sessions under ${thread.title}` : `Show sessions under ${thread.title}`}
-                  aria-expanded={childrenOpen}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onToggleChildren(thread.id);
-                  }}
-                  className="flex items-center gap-0.5 rounded-sm hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                >
-                  <ChevronRight
-                    aria-hidden
-                    className={cn("size-2.5 transition-transform", childrenOpen && "rotate-90")}
-                  />
-                  {childCount}
-                </button>
-              )}
-              <span
-                title={HARNESS_NAME[thread.harness]}
-                className={cn(
-                  "inline-flex size-3.5 shrink-0 items-center justify-center rounded-sm border border-panel-border text-[8px] leading-none font-semibold",
-                  mark.tone,
+            {childCount > 0 || worktree ? (
+              <div className="flex min-w-0 items-center gap-1.5 text-xs text-subtle-foreground">
+                {childCount > 0 && (
+                  <button
+                    type="button"
+                    aria-label={childrenOpen ? `Hide sessions under ${thread.title}` : `Show sessions under ${thread.title}`}
+                    aria-expanded={childrenOpen}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onToggleChildren(thread.id);
+                    }}
+                    className="flex items-center gap-0.5 rounded-sm hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  >
+                    <ChevronRight
+                      aria-hidden
+                      className={cn("size-3 transition-transform", childrenOpen && "rotate-90")}
+                    />
+                    {childCount}
+                  </button>
                 )}
-              >
-                <span aria-hidden>{mark.letter}</span>
-                <span className="sr-only">{HARNESS_NAME[thread.harness]}</span>
-              </span>
-              {worktree && (
-                <span
-                  title={thread.worktree ?? undefined}
-                  className="flex min-w-0 items-center gap-0.5 truncate"
-                >
-                  <GitBranch aria-hidden className="size-2.5 shrink-0" />
-                  <span className="truncate">{worktree}</span>
-                </span>
-              )}
-            </div>
+                {worktree && (
+                  <span title={thread.worktree ?? undefined} className="flex min-w-0 items-center gap-1 truncate">
+                    <GitBranch aria-hidden className="size-3 shrink-0" />
+                    <span className="truncate">{worktree}</span>
+                  </span>
+                )}
+              </div>
+            ) : null}
           </div>
         </ContextMenuTrigger>
         <ContextMenuContent className="w-52">

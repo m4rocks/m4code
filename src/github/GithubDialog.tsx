@@ -128,7 +128,7 @@ export function GithubDialog() {
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogContent className="max-w-[min(680px,calc(100vw-2rem))] gap-0 overflow-hidden p-0 sm:max-w-[min(680px,calc(100vw-2rem))]">
         <div className="px-4 pt-3 pb-2">
-          <DialogTitle className="font-serif text-lg text-foreground">GitHub</DialogTitle>
+          <DialogTitle className="text-base font-medium tracking-tight text-foreground">GitHub</DialogTitle>
           <DialogDescription className="text-xs text-muted-foreground">
             {cwd === null ? "No folder is selected yet." : cwd}
           </DialogDescription>

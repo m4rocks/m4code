@@ -29,12 +29,6 @@ export function openFile(path: string): void {
   useEditor.getState().open({ kind: "file", path });
 }
 
-export function openCheckpoint(threadId: string, ordinal: number): void {
-  const layout = useShellLayout.getState();
-  if (!layout.editorOpen) layout.toggleEditor();
-  useEditor.getState().open({ kind: "checkpoint", threadId, ordinal });
-}
-
 export function copyText(text: string): void {
   const clipboard = navigator.clipboard;
   if (!clipboard) {
@@ -135,28 +129,6 @@ export async function rewindToMessage(
   }
 }
 
-/** Cuts the conversation back to before a turn, restoring the tree when asked. The messages after it always go. */
-export async function rewindToCheckpoint(
-  threadId: string,
-  ordinal: number,
-  files: boolean,
-): Promise<void> {
-  try {
-    await api.rewindThread(threadId, ordinal, files);
-    toast.success(files ? "Rewound, files restored" : "Rewound, files kept");
-  } catch (error) {
-    notifyFailure("Could not rewind to this turn", error);
-  }
-}
-
-export async function interruptTurn(threadId: string): Promise<void> {
-  try {
-    await api.interruptThread(threadId);
-  } catch (error) {
-    notifyFailure("Could not interrupt the turn", error);
-  }
-}
-
 /** Asks the agent to summarise the conversation so far, so the turn keeps fitting in its context. */
 export async function compactThread(threadId: string): Promise<void> {
   try {
@@ -164,16 +136,6 @@ export async function compactThread(threadId: string): Promise<void> {
     toast.success("Compacting the conversation");
   } catch (error) {
     notifyFailure("Could not compact the conversation", error);
-  }
-}
-
-/** Ends the agent process behind a session. The conversation stays on disk; the next message starts it again. */
-export async function stopAgent(threadId: string): Promise<void> {
-  try {
-    await api.stopThread(threadId);
-    toast.success("Agent stopped");
-  } catch (error) {
-    notifyFailure("Could not stop the agent", error);
   }
 }
 

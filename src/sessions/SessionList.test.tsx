@@ -125,17 +125,6 @@ describe("the session list", () => {
     expect(listedIds()).toEqual(["live", "later", "gone"]);
   });
 
-  it("filters the list by title", () => {
-    seed([
-      thread({ id: "chat", title: "Rework the chat" }),
-      thread({ id: "docs", title: "Write the docs" }),
-    ]);
-    render(<SessionList />);
-
-    fireEvent.change(screen.getByLabelText("Filter sessions"), { target: { value: "chat" } });
-    expect(listedIds()).toEqual(["chat"]);
-  });
-
   it("opens a session when its row is clicked", () => {
     seed([thread({ id: "t1", title: "Rework the chat" })]);
     render(<SessionList />);
@@ -191,14 +180,6 @@ describe("the session list", () => {
     expect(await screen.findByRole("menuitem", { name: "Rename" })).toBeTruthy();
     expect(screen.getByRole("menuitem", { name: "Pin" })).toBeTruthy();
     expect(screen.getByRole("menuitem", { name: "Delete" })).toBeTruthy();
-  });
-
-  it("says so when the filter matches nothing", () => {
-    seed([thread({ id: "one", title: "One" })]);
-    render(<SessionList />);
-
-    fireEvent.change(screen.getByLabelText("Filter sessions"), { target: { value: "zzz" } });
-    expect(screen.getByText("No session matches.")).toBeTruthy();
   });
 });
 

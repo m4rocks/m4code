@@ -3,7 +3,6 @@
  * context gauge says, and what a session that has not started yet should default to.
  */
 import type { ConfigOption } from "@/protocol/ConfigOption";
-import type { ContextUse } from "@/protocol/ContextUse";
 import type { Effort } from "@/protocol/Effort";
 import type { Harness } from "@/protocol/Harness";
 import type { HarnessInfo } from "@/protocol/HarnessInfo";
@@ -78,33 +77,6 @@ export function modeName(state: ThreadState | null): string | null {
   return found ? found[1] : current;
 }
 
-export type ContextTone = "normal" | "warning" | "critical";
-
-export interface ContextGauge {
-  label: string;
-  percent: number;
-  tone: ContextTone;
-}
-
-/** "42k / 200k" and the share used; null when the harness reports no window. */
-export function contextGauge(context: ContextUse | null): ContextGauge | null {
-  if (!context || context.size <= 0) return null;
-  const percent = Math.min(100, Math.max(0, Math.round((context.used / context.size) * 100)));
-  const tone: ContextTone = percent >= 90 ? "critical" : percent >= 70 ? "warning" : "normal";
-  return { label: `${formatTokens(context.used)} / ${formatTokens(context.size)}`, percent, tone };
-}
-
-/** 42_000 → "42k", 1_500_000 → "1.5M": the gauge is one chip, not a table. */
-export function formatTokens(count: number): string {
-  if (count < 1000) return String(Math.max(0, Math.round(count)));
-  if (count < 1_000_000) {
-    const thousands = count / 1000;
-    return `${thousands >= 100 ? Math.round(thousands) : Math.round(thousands * 10) / 10}k`;
-  }
-  const millions = count / 1_000_000;
-  return `${millions >= 10 ? Math.round(millions) : Math.round(millions * 10) / 10}M`;
-}
-
 /** Harnesses that can actually run: enabled, and without a problem such as a missing CLI or sign-in. */
 export function availableHarnesses(harnesses: HarnessInfo[]): HarnessInfo[] {
   return harnesses.filter((info) => info.enabled && info.problem === null);
@@ -113,20 +85,6 @@ export function availableHarnesses(harnesses: HarnessInfo[]): HarnessInfo[] {
 export function harnessInfo(harnesses: HarnessInfo[], harness: Harness | null): HarnessInfo | null {
   if (harness === null) return null;
   return harnesses.find((info) => info.harness === harness) ?? null;
-}
-
-/** The dot beside a harness name; opencode has no token of its own and reads as muted. */
-export function harnessAccent(harness: Harness): string {
-  switch (harness) {
-    case "claude":
-      return "bg-harness-claude";
-    case "codex":
-      return "bg-harness-codex";
-    case "antigravity":
-      return "bg-harness-antigravity";
-    case "opencode":
-      return "bg-muted-foreground";
-  }
 }
 
 /** The composer's state before a session exists. */

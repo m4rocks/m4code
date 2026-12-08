@@ -112,8 +112,7 @@ export type TimelineRow =
       summary: string;
       failed: boolean;
       live: boolean;
-    }
-  | { kind: "checkpoint"; key: string; checkpoint: Checkpoint };
+    };
 
 function workRow(start: number, items: WorkItem[]): TimelineRow {
   const calls = items.flatMap((item) => (item.kind === "tool" ? [item.call] : []));
@@ -134,28 +133,8 @@ function workRow(start: number, items: WorkItem[]): TimelineRow {
   };
 }
 
-/** Checkpoints grouped by the entry they sit in front of, in turn order. */
-function checkpointsByEntry(checkpoints: Checkpoint[]): Map<number, Checkpoint[]> {
-  const grouped = new Map<number, Checkpoint[]>();
-  for (const checkpoint of [...checkpoints].sort((a, b) => a.ordinal - b.ordinal)) {
-    const at = grouped.get(checkpoint.entryIndex) ?? [];
-    at.push(checkpoint);
-    grouped.set(checkpoint.entryIndex, at);
-  }
-  return grouped;
-}
-
-export function buildTimeline(entries: Entry[], checkpoints: Checkpoint[]): TimelineRow[] {
+export function buildTimeline(entries: Entry[]): TimelineRow[] {
   const rows: TimelineRow[] = [];
-  const byEntry = checkpointsByEntry(checkpoints);
-  const placed = new Set<number>();
-
-  const placeCheckpoints = (index: number) => {
-    for (const checkpoint of byEntry.get(index) ?? []) {
-      placed.add(checkpoint.ordinal);
-      rows.push({ kind: "checkpoint", key: `checkpoint-${checkpoint.ordinal}`, checkpoint });
-    }
-  };
 
   let pending: WorkItem[] = [];
   let start = 0;
@@ -165,8 +144,6 @@ export function buildTimeline(entries: Entry[], checkpoints: Checkpoint[]): Time
   };
 
   entries.forEach((entry, index) => {
-    placeCheckpoints(index);
-
     if ("Tool" in entry) {
       if (pending.length === 0) start = index;
       pending.push({ kind: "tool", index, call: entry.Tool });
@@ -204,13 +181,6 @@ export function buildTimeline(entries: Entry[], checkpoints: Checkpoint[]): Time
   });
 
   flush();
-  placeCheckpoints(entries.length);
-  // A checkpoint past the end of the conversation (a turn with no entries yet) still gets its marker.
-  for (const checkpoint of [...checkpoints].sort((a, b) => a.ordinal - b.ordinal)) {
-    if (placed.has(checkpoint.ordinal)) continue;
-    rows.push({ kind: "checkpoint", key: `checkpoint-${checkpoint.ordinal}`, checkpoint });
-  }
-
   return rows;
 }
 

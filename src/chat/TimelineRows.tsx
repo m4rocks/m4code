@@ -1,12 +1,4 @@
-import {
-  CircleAlert,
-  GitCommitHorizontal,
-  Info,
-  LoaderCircle,
-  SquareArrowOutUpRight,
-  Undo2,
-} from "lucide-react";
-import { useState } from "react";
+import { CircleAlert, Info, LoaderCircle } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 import type { Checkpoint } from "@/protocol/Checkpoint";
@@ -14,12 +6,9 @@ import type { ConfigOption } from "@/protocol/ConfigOption";
 
 import { AgentMessageActions, UserMessageActions } from "./MessageActions";
 import { ChatMarkdown } from "./ChatMarkdown";
-import { RewindDialog } from "./RewindDialog";
-import { openCheckpoint, rewindToCheckpoint } from "./actions";
 import type { TimelineRow } from "./timeline.logic";
-import { Button } from "@/ui/button";
 
-/** The plain rows of the conversation: what the user said, what the agent answered, notices and checkpoints. */
+/** The plain rows of the conversation: what the user said, what the agent answered, and notices. */
 
 export function UserMessageRow({
   threadId,
@@ -31,17 +20,16 @@ export function UserMessageRow({
   checkpoints: Checkpoint[];
 }) {
   return (
-    <div className="group/message min-w-0 rounded-lg border border-border/60 bg-muted/30 px-3 py-2">
-      <div className="mb-1 flex items-center justify-between gap-2">
-        <span className="text-xs tracking-wide text-subtle-foreground uppercase">You</span>
-        <UserMessageActions
-          threadId={threadId}
-          entryIndex={row.index}
-          text={row.text}
-          checkpoints={checkpoints}
-        />
+    <div className="group/message flex min-w-0 flex-col items-end gap-1">
+      <div className="max-w-[85%] min-w-0 rounded-2xl bg-secondary px-4 py-2.5">
+        <ChatMarkdown text={row.text} />
       </div>
-      <ChatMarkdown text={row.text} />
+      <UserMessageActions
+        threadId={threadId}
+        entryIndex={row.index}
+        text={row.text}
+        checkpoints={checkpoints}
+      />
     </div>
   );
 }
@@ -100,60 +88,6 @@ export function BoundaryRow({ row }: { row: Extract<TimelineRow, { kind: "bounda
     <div className="flex min-w-0 items-center gap-2 py-1 text-xs text-subtle-foreground">
       <span className="h-px flex-1 bg-border" aria-hidden />
       <span className="shrink-0">{row.text}</span>
-      <span className="h-px flex-1 bg-border" aria-hidden />
-    </div>
-  );
-}
-
-export function CheckpointRow({
-  threadId,
-  row,
-}: {
-  threadId: string;
-  row: Extract<TimelineRow, { kind: "checkpoint" }>;
-}) {
-  const checkpoint = row.checkpoint;
-  const [confirming, setConfirming] = useState(false);
-  const [restoreFiles, setRestoreFiles] = useState(true);
-  return (
-    <div className="flex min-w-0 items-center gap-2 py-1 text-xs text-subtle-foreground">
-      <span className="h-px flex-1 bg-border" aria-hidden />
-      <span className="flex shrink-0 items-center gap-1">
-        <GitCommitHorizontal className="size-3" aria-hidden />
-        <span>Turn {checkpoint.ordinal}</span>
-      </span>
-      <Button
-        type="button"
-        variant="ghost"
-        size="xs"
-        onClick={() => openCheckpoint(threadId, checkpoint.ordinal)}
-        className="h-5 px-1 text-xs text-muted-foreground hover:text-foreground"
-      >
-        <SquareArrowOutUpRight aria-hidden />
-        View changes
-      </Button>
-      <Button
-        type="button"
-        variant="ghost"
-        size="xs"
-        onClick={() => {
-          setRestoreFiles(true);
-          setConfirming(true);
-        }}
-        className="h-5 px-1 text-xs text-muted-foreground hover:text-foreground"
-      >
-        <Undo2 aria-hidden />
-        Rewind
-      </Button>
-      <RewindDialog
-        open={confirming}
-        title={`Rewind to before turn ${checkpoint.ordinal}?`}
-        prompt={checkpoint.prompt}
-        restoreFiles={restoreFiles}
-        onRestoreFilesChange={setRestoreFiles}
-        onOpenChange={setConfirming}
-        onConfirm={() => void rewindToCheckpoint(threadId, checkpoint.ordinal, restoreFiles)}
-      />
       <span className="h-px flex-1 bg-border" aria-hidden />
     </div>
   );

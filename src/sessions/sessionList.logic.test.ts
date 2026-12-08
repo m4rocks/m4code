@@ -247,31 +247,6 @@ describe("collapsing and searching", () => {
     expect(rows[0]).toMatchObject({ kind: "project", collapsed: true, count: 2, dot: null });
   });
 
-  it("filters by title and ignores case", () => {
-    const threads = [
-      thread({ id: "match", title: "Refactor the SIDEBAR" }),
-      thread({ id: "other", title: "Write the docs" }),
-      thread({ id: "kid", parentId: "match", title: "Sidebar subagent" }),
-    ];
-    const none = buildSessionList(threads, NOW, { projects: [project("p1", "app")], query: " deploy " });
-    expect(threadRowIds(none)).toEqual([]);
-
-    const both = buildSessionList(threads, NOW, { projects: [project("p1", "app")], query: " sidebar " });
-    expect(threadRows(both).map((row) => [row.thread.id, row.depth])).toEqual([
-      ["match", 0],
-      ["kid", 1],
-    ]);
-  });
-
-  it("stands a matching child alone when its parent does not match", () => {
-    const rows = buildSessionList(
-      [thread({ id: "parent", title: "Refactor the sidebar" }), thread({ id: "kid", parentId: "parent", title: "Subagent" })],
-      NOW,
-      { projects: [project("p1", "app")], query: " subagent " },
-    );
-    expect(threadRows(rows).map((row) => [row.thread.id, row.depth])).toEqual([["kid", 0]]);
-  });
-
   it("lists every session flat for stepping, hidden folders included", () => {
     const rows = buildSessionList(
       [thread({ id: "a" }), thread({ id: "kid", parentId: "a" }), thread({ id: "b", projectId: "p2" })],

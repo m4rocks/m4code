@@ -33,7 +33,7 @@ const SIZES_KEY = "m4code.shell.sizes";
 
 export const DEFAULT_LAYOUT: StoredLayout = {
   leftOpen: true,
-  rightOpen: true,
+  rightOpen: false,
   editorOpen: false,
   terminalOpen: false,
 };

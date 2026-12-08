@@ -30,7 +30,7 @@ export function EditorPane() {
   const tab = tabs[active] ?? tabs[tabs.length - 1];
 
   return (
-    <div data-editor-pane className="panel flex h-full min-h-0 flex-col overflow-hidden">
+    <div data-editor-pane className="flex h-full min-h-0 flex-col overflow-hidden">
       <EditorTabs />
       <div className="min-h-0 flex-1 overflow-hidden">
         {tab === undefined ? (

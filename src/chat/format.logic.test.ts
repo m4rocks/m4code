@@ -4,7 +4,6 @@ import {
   formatElapsed,
   formatToolDuration,
   statusIsBusy,
-  statusLabel,
 } from "./format.logic";
 
 describe("formatElapsed", () => {
@@ -50,13 +49,7 @@ describe("formatToolDuration", () => {
   });
 });
 
-describe("statusLabel", () => {
-  it("names every status", () => {
-    expect(statusLabel("needsYou")).toBe("Needs you");
-    expect(statusLabel("working")).toBe("Working");
-    expect(statusLabel("limited")).toBe("Limited");
-  });
-
+describe("statusIsBusy", () => {
   it("knows which statuses are busy", () => {
     expect(statusIsBusy("working")).toBe(true);
     expect(statusIsBusy("starting")).toBe(true);

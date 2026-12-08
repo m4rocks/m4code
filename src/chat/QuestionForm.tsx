@@ -1,4 +1,3 @@
-import { CircleHelp } from "lucide-react";
 import { useState } from "react";
 
 import type { ElicitationField } from "@/protocol/ElicitationField";
@@ -113,11 +112,8 @@ export function QuestionForm({
   };
 
   return (
-    <div className="rounded-lg border border-notice-border bg-notice p-3">
-      <div className="mb-2 flex items-center gap-1.5 text-sm font-medium text-foreground">
-        <CircleHelp className="size-3.5 shrink-0 text-warning" aria-hidden />
-        <span className="min-w-0 flex-1">{request.title}</span>
-      </div>
+    <div className="rounded-xl border bg-card p-3">
+      <p className="mb-3 text-sm text-foreground">{request.title}</p>
       <div className="flex flex-col gap-2">
         {request.fields.map((field) => (
           <div key={field.field} className="flex flex-col gap-1">
