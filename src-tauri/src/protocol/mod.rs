@@ -137,7 +137,7 @@ pub struct ContextUse {
 /// What happens when a usage window runs out mid-turn (D48).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
-#[serde(rename_all = "camelCase", tag = "kind")]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "kind")]
 pub enum LimitPolicy {
     /// Stop and tell the user.
     #[default]
@@ -180,7 +180,7 @@ pub struct ThreadState {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
-#[serde(rename_all = "camelCase", tag = "kind")]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "kind")]
 pub enum PendingRequest {
     Permission {
         id: String,
@@ -277,7 +277,7 @@ pub struct UsageWindow {
 /// How spending compares with the share of the window that has passed, with a five-point deadband.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
-#[serde(rename_all = "camelCase", tag = "kind")]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "kind")]
 pub enum Pace {
     #[default]
     Unknown,
@@ -289,7 +289,7 @@ pub enum Pace {
 /// A host-to-client notification: `{"jsonrpc":"2.0","method":"event","params":Event}`.
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[ts(export)]
-#[serde(rename_all = "camelCase", tag = "type")]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "type")]
 pub enum Event {
     Thread { seq: u64, thread: ThreadSummary },
     ThreadRemoved { seq: u64, id: String },

@@ -104,27 +104,27 @@ export function createAppStore() {
           case "settings":
             return { settings: event.settings };
           case "entry": {
-            const current = detailsOf(state.details, event.thread_id);
+            const current = detailsOf(state.details, event.threadId);
             const entries = current.entries.slice();
             if (event.index >= entries.length) entries.push(event.entry);
             else entries[event.index] = event.entry;
             return {
-              details: { ...state.details, [event.thread_id]: { ...current, entries } },
+              details: { ...state.details, [event.threadId]: { ...current, entries } },
             };
           }
           case "truncate": {
-            const current = detailsOf(state.details, event.thread_id);
+            const current = detailsOf(state.details, event.threadId);
             return {
               details: {
                 ...state.details,
-                [event.thread_id]: { ...current, entries: current.entries.slice(0, event.len) },
+                [event.threadId]: { ...current, entries: current.entries.slice(0, event.len) },
               },
             };
           }
           case "state": {
-            const current = detailsOf(state.details, event.thread_id);
+            const current = detailsOf(state.details, event.threadId);
             return {
-              details: { ...state.details, [event.thread_id]: { ...current, state: event.state } },
+              details: { ...state.details, [event.threadId]: { ...current, state: event.state } },
             };
           }
           // Terminal bytes, file notifications and toasts do not belong to workspace state.

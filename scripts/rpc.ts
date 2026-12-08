@@ -16,9 +16,14 @@ const bin = join(root, "src-tauri/target/debug", process.platform === "win32" ? 
 const fake = join(root, "src-tauri/target/debug", process.platform === "win32" ? "fake-agent.exe" : "fake-agent");
 const data = mkdtempSync(join(tmpdir(), "m4code-rpc-"));
 const work = mkdtempSync(join(tmpdir(), "m4code-work-"));
+// Checkpoints are git snapshots, so the project is a repository like a real one.
+Bun.spawnSync(["git", "init", "-q", work]);
 const fakeState = mkdtempSync(join(tmpdir(), "m4code-fake-"));
 
 type Json = any;
+
+// Every host this script starts, so a failure can stop them instead of leaving them holding the output pipe.
+const hosts: Subprocess[] = [];
 
 function startHost(): Promise<{ proc: Subprocess; url: string; token: string }> {
   const proc = spawn([bin, "--host", "--data", data], {
@@ -26,6 +31,7 @@ function startHost(): Promise<{ proc: Subprocess; url: string; token: string }> 
     stdout: "pipe",
     stderr: "inherit",
   });
+  hosts.push(proc);
   return (async () => {
     const reader = proc.stdout.getReader();
     let text = "";
@@ -87,7 +93,7 @@ class Client {
   until(what: string, check: () => boolean): Promise<void> {
     if (check()) return Promise.resolve();
     return new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error("never saw: " + what)), 30_000);
+      const timeout = setTimeout(() => reject(new Error(`never saw: ${what}\nthreads: ${JSON.stringify(this.threads)}\nstates: ${JSON.stringify(this.states)}\nentries: ${JSON.stringify(this.entries).slice(0, 2000)}`)), 30_000);
       const listener = (event: Json) => {
         if (event?.type === "thread" && event.thread.status === "failed") {
           clearTimeout(timeout);
@@ -174,6 +180,7 @@ async function main() {
 
 main().catch((error) => {
   console.error("M1 demo FAILED:", error.message);
+  for (const proc of hosts) proc.kill("SIGKILL");
   process.exit(1);
 });
 

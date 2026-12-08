@@ -108,26 +108,26 @@ describe("workspace store", () => {
 
   it("appends an entry when the index is the length", () => {
     const store = createAppStore();
-    store.getState().applyEvent({ type: "entry", thread_id: "t1", index: 0, entry: user });
-    store.getState().applyEvent({ type: "entry", thread_id: "t1", index: 1, entry: agent });
+    store.getState().applyEvent({ type: "entry", threadId: "t1", index: 0, entry: user });
+    store.getState().applyEvent({ type: "entry", threadId: "t1", index: 1, entry: agent });
     expect(store.getState().details.t1?.entries).toEqual([user, agent]);
   });
 
   it("replaces an entry when the index is inside", () => {
     const store = createAppStore();
-    store.getState().applyEvent({ type: "entry", thread_id: "t1", index: 0, entry: user });
-    store.getState().applyEvent({ type: "entry", thread_id: "t1", index: 1, entry: agent });
+    store.getState().applyEvent({ type: "entry", threadId: "t1", index: 0, entry: user });
+    store.getState().applyEvent({ type: "entry", threadId: "t1", index: 1, entry: agent });
     const updated: Entry = { Agent: "hi again" };
-    store.getState().applyEvent({ type: "entry", thread_id: "t1", index: 1, entry: updated });
+    store.getState().applyEvent({ type: "entry", threadId: "t1", index: 1, entry: updated });
     expect(store.getState().details.t1?.entries).toEqual([user, updated]);
   });
 
   it("cuts the conversation on truncate", () => {
     const store = createAppStore();
     for (const [index, entry] of [user, agent, { Agent: "third" } as Entry].entries()) {
-      store.getState().applyEvent({ type: "entry", thread_id: "t1", index, entry });
+      store.getState().applyEvent({ type: "entry", threadId: "t1", index, entry });
     }
-    store.getState().applyEvent({ type: "truncate", thread_id: "t1", len: 2 });
+    store.getState().applyEvent({ type: "truncate", threadId: "t1", len: 2 });
     expect(store.getState().details.t1?.entries).toEqual([user, agent]);
   });
 
@@ -135,7 +135,7 @@ describe("workspace store", () => {
     const store = createAppStore();
     const next = state();
     next.mode = "plan";
-    store.getState().applyEvent({ type: "state", thread_id: "t1", state: next });
+    store.getState().applyEvent({ type: "state", threadId: "t1", state: next });
     expect(store.getState().details.t1?.state?.mode).toBe("plan");
   });
 
