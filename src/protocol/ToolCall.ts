@@ -15,4 +15,9 @@ locations: Array<[string, number | null]>,
 /**
  * The agent type, when the call runs one of the harness's own subagents (`subagent_type`).
  */
-subagent: string | null, details?: ToolDetails, };
+subagent: string | null, 
+/**
+ * The adapter says the call runs on after its turn ends, until an update says it ended
+ * (`_meta.m4code.background`), as a subagent started in the background does. The turn ending doesn't settle it.
+ */
+background?: boolean, details?: ToolDetails, };

@@ -12,6 +12,9 @@ use serde_json::{Map, Value, json};
 
 pub(crate) const CONFIG_ENV: &str = "CODEX_CONFIG";
 
+/// How long Codex lets one of m4code's tools run: longer than the longest wait for the user (`bridge::PATIENCE`).
+const TOOL_TIMEOUT_SECS: u64 = crate::mcp::bridge::PATIENCE.as_secs() + 30;
+
 pub(crate) fn m4code_mcp_config(inherited: Option<&str>, command: &std::path::Path, env: &[(&str, String)]) -> Result<String, String> {
     let mut config: Map<String, Value> = match inherited.filter(|text| !text.is_empty()) {
         Some(text) => serde_json::from_str(text).map_err(|_| format!("{CONFIG_ENV} must be a JSON object."))?,
@@ -25,6 +28,8 @@ pub(crate) fn m4code_mcp_config(inherited: Option<&str>, command: &std::path::Pa
         "args": [crate::mcp::FLAG],
         "env": env.iter().map(|(name, value)| (name.to_string(), json!(value))).collect::<Map<_, _>>(),
         "required": true,
+        // Codex cuts a tool call off after 60 seconds by default; `ask_user` and `wait_subagent` wait for longer.
+        "tool_timeout_sec": TOOL_TIMEOUT_SECS,
     }));
     Ok(Value::Object(config).to_string())
 }
@@ -113,6 +118,46 @@ fn ignore_update(update: &Value) -> bool {
         && text.contains(" but is resuming with ")
         && text.contains("Consider switching back to ")
 }
+
+/// What codex-acp says its own way (`tool-calls/reporters` in codex-acp 2.6):
+/// - An MCP tool call comes as `kind: "execute"` titled `mcp.<server>.<tool>`, with its result only in `rawOutput` and
+///   `_meta.is_mcp_tool_call`. It is an MCP call here, named `<server>: <tool>`, whose result shows.
+/// - A subagent starts with a `spawnAgent` collaboration call (`rawInput.receiverThreadIds`); it counts as one.
+fn rewrite_update(update: &mut Value) {
+    if !matches!(update["sessionUpdate"].as_str(), Some("tool_call" | "tool_call_update")) {
+        return;
+    }
+    let input = update["rawInput"].clone();
+    let mcp = update["_meta"]["is_mcp_tool_call"] == true
+        || update["title"].as_str().is_some_and(|t| t.starts_with("mcp.")) && input["server"].is_string() && input["tool"].is_string();
+    if mcp && let Some(server) = input["server"].as_str() {
+        if update.get("kind").is_some() {
+            update["kind"] = json!("other");
+        }
+        if update["title"].as_str().is_some_and(|t| t.starts_with("mcp."))
+            && let Some(tool) = input["tool"].as_str()
+        {
+            update["title"] = json!(format!("{server}: {tool}"));
+        }
+        if !update["_meta"].is_object() {
+            update["_meta"] = json!({});
+        }
+        update["_meta"]["m4code"]["mcpServer"] = json!(server);
+        return;
+    }
+    if update["title"] == "spawnAgent" && input["receiverThreadIds"].is_array() && input["subagent_type"].is_null() {
+        update["rawInput"]["subagent_type"] = json!("codex");
+    }
+}
+
+/// codex-acp gives a question that takes an answer of the user's own a second field for it, marked
+/// `_meta.codex.role = "user_note"` with the question's id, and the question the option "None of the above"
+/// (`buildUserInputSchema` in codex-acp 2.6).
+fn elicitation_note(_field: &str, schema: &Value) -> Option<(String, Option<String>)> {
+    let codex = &schema["_meta"]["codex"];
+    (codex["role"] == "user_note").then(|| codex["questionId"].as_str().map(|q| (q.to_string(), Some("None of the above".to_string()))))?
+}
+
 /// A text-generation run: no web search, shell, apps, hooks or subagents, and read-only.
 fn text_generation_launch(launch: &mut super::acp::Launch, _: &std::path::Path) -> Result<Value, String> {
     let mut config = super::text_generation::inline_config("CODEX_CONFIG")?;
@@ -155,7 +200,6 @@ pub const ADAPTER: Adapter = Adapter {
     mode_aliases: &[("workspace-write", super::Permission::Auto)],
     full_access_relaunch: false,
     native_compaction_managed: false,
-    fallback_question: false,
     discover: |_| crate::platform::find_executable("codex-acp").or_else(|| {
         let codex = crate::platform::find_executable("codex")?;
         crate::platform::find_executable("npx").map(|_| codex)
@@ -175,6 +219,9 @@ pub const ADAPTER: Adapter = Adapter {
         }),
         live_execute_tools: true,
         ignore_update,
+        rewrite_update,
+        elicitation_note,
+        ..super::ProtocolHooks::DEFAULT
     },
     sign_in: super::SignIn {
         program: "codex",
@@ -404,10 +451,55 @@ mod tests {
                     "command": "/apps/m4code",
                     "args": ["--mcp-title"],
                     "env": {"M4CODE_RECORD": "session-1", "M4CODE_TOOLS_OFF": "ask_user"},
-                    "required": true
+                    "required": true,
+                    "tool_timeout_sec": 330
                 }
             }
         }));
+    }
+
+    // The form codex-acp 2.6 builds for `request_user_input` (`buildUserInputSchema`).
+    #[test]
+    fn a_questions_own_answer_goes_to_its_note_and_a_question_without_options_is_typed() {
+        let form = json!({"mode": "form", "message": "Codex needs your input to continue.", "requestedSchema": {"type": "object", "properties": {
+            "reviewer": {"type": "string", "title": "Which reviewer?", "oneOf": [{"const": "Neon", "title": "Neon"}, {"const": "None of the above", "title": "None of the above"}], "_meta": {"codex": {"isOther": true}}},
+            "reviewer_note": {"type": "string", "title": "Additional answer or note", "_meta": {"codex": {"questionId": "reviewer", "role": "user_note"}}},
+            "why": {"type": "string", "title": "Why?", "_meta": {"codex": {"isOther": false}}}
+        }}});
+        let fields = crate::harness::acp::parse_elicitation(&form, elicitation_note);
+        let summary: Vec<_> = fields.iter().map(|f| (f.field.as_str(), f.kind, f.note.as_ref().map(|n| (n.field.as_str(), n.value.as_deref())))).collect();
+        assert_eq!(summary, [
+            ("reviewer", crate::harness::acp::ElicitationKind::Choice, Some(("reviewer_note", Some("None of the above")))),
+            ("why", crate::harness::acp::ElicitationKind::Text, None),
+        ]);
+    }
+
+    // The shapes codex-acp 2.6 sends (`McpToolReporter`, `CollabAgentReporter`).
+    #[test]
+    fn an_mcp_call_and_a_spawned_subagent_read_as_what_they_are() {
+        let mut start = json!({"sessionUpdate": "tool_call", "toolCallId": "m", "kind": "execute", "title": "mcp.m4code.list_models", "status": "in_progress",
+            "rawInput": {"server": "m4code", "tool": "list_models", "arguments": {}}, "_meta": {"is_mcp_tool_call": true}});
+        rewrite_update(&mut start);
+        assert_eq!((start["kind"].as_str(), start["title"].as_str()), (Some("other"), Some("m4code: list_models")));
+        assert_eq!(start["_meta"]["m4code"]["mcpServer"], "m4code");
+        let mut done = json!({"sessionUpdate": "tool_call_update", "toolCallId": "m", "status": "completed",
+            "rawInput": {"server": "m4code", "tool": "list_models", "arguments": {}}, "rawOutput": {"result": {"content": []}, "error": null}});
+        rewrite_update(&mut done);
+        assert!(done.get("kind").is_none(), "an update without a kind gets none");
+        let mut thread = crate::harness::thread::Thread::default();
+        thread.apply(&start);
+        thread.apply(&done);
+        assert!(thread.tool("m").unwrap().details.response.is_some(), "the result shows");
+
+        let mut spawn = json!({"sessionUpdate": "tool_call", "toolCallId": "s", "kind": "other", "title": "spawnAgent",
+            "rawInput": {"prompt": "Review", "senderThreadId": "t0", "receiverThreadIds": [], "agentsStates": {}}});
+        rewrite_update(&mut spawn);
+        assert_eq!(spawn["rawInput"]["subagent_type"], "codex");
+
+        let mut shell = json!({"sessionUpdate": "tool_call", "toolCallId": "x", "kind": "execute", "title": "ls", "rawInput": {"command": "ls"}});
+        let before = shell.clone();
+        rewrite_update(&mut shell);
+        assert_eq!(shell, before);
     }
 
     #[test]

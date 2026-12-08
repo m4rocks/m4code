@@ -3,4 +3,4 @@
 /**
  * How an elicitation field's selected option value is serialized into `content`.
  */
-export type ElicitationKind = "Text" | "Choice" | "MultiChoice" | "Boolean";
+export type ElicitationKind = "Choice" | "MultiChoice" | "Boolean" | "Text" | { "Number": { whole: boolean, } };

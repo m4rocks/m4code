@@ -241,9 +241,6 @@ impl Actor {
             off: crate::mcp::tools_off(&settings.m4code_tools_off, adapter.mcp_off),
             ..Default::default()
         };
-        if !adapter.fallback_question {
-            plan.off.push("ask_user");
-        }
         let input = crate::harness::SessionInput {
             record: &self.id,
             cwd: &self.cwd,
@@ -476,9 +473,26 @@ impl Actor {
                         Some(answers) => {
                             let mut content = Map::new();
                             for field in &waiting.fields {
+                                // An answer of the user's own to a choice goes to the field the agent gave for it, and
+                                // the choice takes the option that says so ("None of the above").
+                                if let (Some(note), Some(Value::String(typed))) = (&field.note, answers.get(&field.field))
+                                    && field.kind == ElicitationKind::Choice
+                                    && !field.options.iter().any(|option| &option.value == typed)
+                                {
+                                    content.insert(note.field.clone(), json!(typed));
+                                    if let Some(value) = &note.value {
+                                        content.insert(field.field.clone(), json!(value));
+                                    }
+                                    continue;
+                                }
                                 if let Some(value) = answers.get(&field.field) {
                                     content.insert(field.field.clone(), match field.kind {
                                         ElicitationKind::Boolean => json!(value.as_bool().or_else(|| value.as_str().map(|s| s == "true")).unwrap_or(false)),
+                                        // A typed number arrives as the text the user typed.
+                                        ElicitationKind::Number { .. } => match value.as_str() {
+                                            Some(text) => field.kind.to_json_values(&[text]),
+                                            None => value.clone(),
+                                        },
                                         _ => value.clone(),
                                     });
                                 }
@@ -686,8 +700,20 @@ impl Actor {
             return;
         }
         match event {
-            AcpEvent::Update { update, .. } => {
-                if (self.harness.adapter().protocol.ignore_update)(&update) {
+            AcpEvent::Extension { method, params } => {
+                // An adapter that speaks through its own notifications turns them into ordinary updates.
+                for update in (self.harness.adapter().protocol.extension)(&method, &params) {
+                    Box::pin(self.on_event(AcpEvent::Update { session_id: self.session_id.clone(), update })).await;
+                }
+            }
+            AcpEvent::Update { mut update, .. } => {
+                let protocol = &self.harness.adapter().protocol;
+                if (protocol.ignore_update)(&update) {
+                    return;
+                }
+                (protocol.rewrite_update)(&mut update);
+                if update["sessionUpdate"] == "_m4code/session_ended" {
+                    self.ended(update["error"].as_str().map(String::from));
                     return;
                 }
                 let title = self.thread.title.clone();
@@ -733,7 +759,7 @@ impl Actor {
                 self.wait_on(shown, id, vec![], None);
             }
             AcpEvent::Elicitation { id, params } => {
-                let fields = acp::parse_elicitation(&params);
+                let fields = acp::parse_elicitation(&params, self.harness.adapter().protocol.elicitation_note);
                 if fields.is_empty() {
                     if let Some(c) = &self.connection {
                         c.respond(id, acp::elicitation_decline());

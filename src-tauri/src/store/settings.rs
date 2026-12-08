@@ -199,7 +199,7 @@ pub enum UsageDisplay {
     Left,
 }
 
-/// What a message sent while the agent works does. Cmd/Ctrl+Enter does the other one for a single message.
+/// What a message sent while the agent works does.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FollowUp {
@@ -208,15 +208,6 @@ pub enum FollowUp {
     Queue,
     /// Reach the agent in the turn it is working on when the harness advertises support.
     Steer,
-}
-
-impl FollowUp {
-    pub fn other(self) -> Self {
-        match self {
-            Self::Queue => Self::Steer,
-            Self::Steer => Self::Queue,
-        }
-    }
 }
 
 impl Settings {
@@ -397,7 +388,5 @@ mod tests {
         assert_eq!(older.follow_up, FollowUp::Queue, "the default Enter action queues while a turn is running");
         let queue: super::Settings = serde_json::from_str(r#"{"follow_up":"queue"}"#).unwrap();
         assert_eq!(queue.follow_up, FollowUp::Queue);
-        assert_eq!(FollowUp::Queue.other(), FollowUp::Steer);
-        assert_eq!(FollowUp::Steer.other(), FollowUp::Queue);
     }
 }

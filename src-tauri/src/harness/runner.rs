@@ -477,10 +477,10 @@ fn list_catalog_for(harness: crate::harness::Harness, from_agent: impl BufRead, 
     send(new_model_probe_session(harness, cwd))?;
     let session = reply(1)?;
     let options = session["configOptions"].as_array().into_iter().flatten();
-    let picker = options.clone().filter(|o| o["category"] == "model").find_map(|o| o["options"].as_array());
+    let picker = options.clone().find(|o| o["category"] == "model");
     let raw_models: Vec<AgentModel> = picker
         .into_iter()
-        .flatten()
+        .flat_map(super::thread::select_choices)
         .filter_map(|o| Some(AgentModel { id: o["value"].as_str()?.to_string(), name: o["name"].as_str().unwrap_or_default().to_string() }))
         .collect();
     let real_models: Vec<AgentModel> = raw_models.iter().filter(|m| m.id != "default").cloned().collect();
@@ -495,10 +495,9 @@ fn list_catalog_for(harness: crate::harness::Harness, from_agent: impl BufRead, 
         .collect();
     if modes.is_empty() {
         modes = options
-            .filter(|o| o["category"] == "mode")
-            .find_map(|o| o["options"].as_array())
+            .clone().find(|o| o["category"] == "mode")
             .into_iter()
-            .flatten()
+            .flat_map(super::thread::select_choices)
             .filter_map(|o| Some((o["value"].as_str()?.to_string(), o["name"].as_str().unwrap_or_default().to_string())))
             .collect();
     }

@@ -5,7 +5,7 @@ import type { ElicitationField } from "@/protocol/ElicitationField";
 import { collectAnswers } from "./question.logic";
 
 function field(overrides: Partial<ElicitationField>): ElicitationField {
-  return { title: "A field", field: "a", kind: "Text", options: [], ...overrides };
+  return { title: "A field", field: "a", kind: "Text", options: [], note: null, ...overrides };
 }
 
 describe("collectAnswers", () => {

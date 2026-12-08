@@ -96,7 +96,6 @@ pub struct Adapter {
     pub mode_aliases: &'static [(&'static str, Permission)],
     pub full_access_relaunch: bool,
     pub native_compaction_managed: bool,
-    pub fallback_question: bool,
     /// Finds the agent's executable, given the path set in Settings for an adapter with `custom_path`.
     pub discover: fn(Option<&Path>) -> Option<PathBuf>,
     /// Whether Settings has a field for the executable's path. Such an executable is found before any session starts;
@@ -322,6 +321,15 @@ pub struct ProtocolHooks {
     /// Execute tools can continue after a prompt response, until their completion update.
     pub live_execute_tools: bool,
     pub ignore_update: fn(&Value) -> bool,
+    /// `clientCapabilities._meta` at `initialize`: the agent's own extensions the adapter asks for.
+    pub client_meta: fn() -> Value,
+    /// Rewrites a `session/update` into what m4code reads, for an agent that says something its own way.
+    pub rewrite_update: fn(&mut Value),
+    /// The `session/update`s, for the session the agent was started for, that one of its own notifications stands for.
+    pub extension: fn(&str, &Value) -> Vec<Value>,
+    /// For a form field the agent offers to hold a typed answer to another field: that field, and the value the
+    /// answered field then takes (`acp::ElicitationNote`).
+    pub elicitation_note: acp::NoteField,
 }
 
 impl ProtocolHooks {
@@ -330,6 +338,10 @@ impl ProtocolHooks {
         background: None,
         live_execute_tools: false,
         ignore_update: |_| false,
+        client_meta: || Value::Null,
+        rewrite_update: |_| {},
+        extension: |_, _| Vec::new(),
+        elicitation_note: |_, _| None,
     };
 }
 
@@ -386,7 +398,6 @@ static UNAVAILABLE_ADAPTER: Adapter = Adapter {
     mode_aliases: &[],
     full_access_relaunch: false,
     native_compaction_managed: false,
-    fallback_question: false,
     discover: |_| None,
     custom_path: false,
     probe_env: no_probe_env,

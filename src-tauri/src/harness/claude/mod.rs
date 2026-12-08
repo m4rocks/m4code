@@ -42,7 +42,6 @@ pub const ADAPTER: Adapter = Adapter {
     ],
     full_access_relaunch: false,
     native_compaction_managed: false,
-    fallback_question: false,
     discover,
     custom_path: true,
     probe_env: |exe| exe.map(probe_env).ok_or_else(|| "Could not find the Claude Code CLI.".into()),

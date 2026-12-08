@@ -4,6 +4,7 @@ import { useState } from "react";
 import type { ElicitationField } from "@/protocol/ElicitationField";
 import type { PendingRequest } from "@/protocol/PendingRequest";
 import { Button } from "@/ui/button";
+import { Input } from "@/ui/input";
 import { Switch } from "@/ui/switch";
 import { Textarea } from "@/ui/textarea";
 
@@ -32,6 +33,18 @@ function FieldInput({
       />
     );
   }
+  if (typeof field.kind === "object") {
+    return (
+      <Input
+        type="number"
+        step={field.kind.Number.whole ? 1 : "any"}
+        value={typeof value === "string" ? value : ""}
+        onChange={(event) => onChange(event.currentTarget.value)}
+        aria-label={field.title}
+        className="h-8 w-40"
+      />
+    );
+  }
   if (field.kind === "Text") {
     return (
       <Textarea
@@ -47,7 +60,9 @@ function FieldInput({
   const selected: string[] =
     typeof value === "string" ? [value] : Array.isArray(value) ? value : [];
   const multi = field.kind === "MultiChoice";
+  const typed = field.note !== null && typeof value === "string" && !field.options.some((option) => option.value === value) ? value : "";
   return (
+    <div className="flex flex-col gap-1.5">
     <div className="flex flex-wrap gap-1" role="group" aria-label={field.title}>
       {field.options.map((option) => {
         const active = selected.includes(option.value);
@@ -68,6 +83,17 @@ function FieldInput({
           </Button>
         );
       })}
+    </div>
+    {field.note === null ? null : (
+      // The agent takes an answer of the user's own for this question; the host files it where the agent asked.
+      <Input
+        value={typed}
+        onChange={(event) => onChange(event.currentTarget.value)}
+        placeholder="Or type your own answer"
+        aria-label={`${field.title}: your own answer`}
+        className="h-8"
+      />
+    )}
     </div>
   );
 }

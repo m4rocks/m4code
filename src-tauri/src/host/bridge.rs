@@ -394,7 +394,7 @@ fn question(args: &Value) -> Result<PendingRequest, String> {
     Ok(PendingRequest::Question {
         id: uuid::Uuid::now_v7().to_string(),
         title: title.to_string(),
-        fields: vec![ElicitationField { title: title.to_string(), field: "answer".into(), kind, options }],
+        fields: vec![ElicitationField { title: title.to_string(), field: "answer".into(), kind, options, note: None }],
     })
 }
 
