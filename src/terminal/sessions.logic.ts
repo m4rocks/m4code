@@ -52,13 +52,21 @@ export function receiveOutput(hostId: string, data: string): void {
 }
 
 /** What a `terminalExit` event prints where the shell was. */
-export function exitNotice(code: number | null): string {
-  const reason = code === null ? "the shell ended" : `the shell exited with code ${code}`;
+export function exitNotice(code: number | null | "disconnected"): string {
+  const reason =
+    code === "disconnected"
+      ? "the connection to the host dropped, which closed this shell"
+      : code === null
+        ? "the shell ended"
+        : `the shell exited with code ${code}`;
   return `\r\n[${reason}]\r\n`;
 }
 
-/** The `terminalExit` event: the notice where the shell was, and no buffered output kept for it. */
-export function receiveExit(hostId: string, code: number | null): void {
+/**
+ * The `terminalExit` event, or a dropped connection (the host closes a socket's shells with it): the notice where the
+ * shell was, and no buffered output kept for it.
+ */
+export function receiveExit(hostId: string, code: number | null | "disconnected"): void {
   const notice = exitNotice(code);
   const sink = sinks.get(hostId);
   pending.delete(hostId);

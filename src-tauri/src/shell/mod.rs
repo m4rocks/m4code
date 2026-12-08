@@ -3,6 +3,7 @@
 //! lifetime rule 5) and hands the window a WebSocket URL. Everything the product does goes through that socket.
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem};
@@ -11,9 +12,13 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
+use tokio::sync::broadcast::error::RecvError;
 
 use crate::host::{self, Host, Launch};
-use crate::protocol::ThreadStatus;
+use crate::protocol::{Event, ThreadStatus};
+
+/// How long quitting waits for the sessions to save what they were doing before the process ends anyway.
+const STOP_WAIT: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Serialize)]
 struct HostConnection {
@@ -98,12 +103,20 @@ fn quit(app: &AppHandle) {
 }
 
 fn exit(app: &AppHandle) {
-    let state = app.state::<ShellState>();
-    *state.quitting.lock().unwrap() = true;
-    if let Some(host) = &state.host {
-        host.stop_all();
-    }
-    app.exit(0);
+    let host = {
+        let state = app.state::<ShellState>();
+        *state.quitting.lock().unwrap() = true;
+        state.host.clone()
+    };
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Some(host) = host {
+            // Stopping a session ends its turn and writes the row; the process waits for that rather than killing a
+            // transcript mid-write, but not forever.
+            host.stop_all_and_wait(STOP_WAIT).await;
+        }
+        app.exit(0);
+    });
 }
 
 /// Closing the window keeps the host alive (lifetime rules 1 and 2); only Quit ends sessions.
@@ -163,12 +176,20 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
             _ => {}
         })
         .build(app)?;
-    // The tooltip follows thread events, so it never polls.
+    // The tooltip follows thread events, so it never polls. A burst that outran this listener is skipped: letting it
+    // end the loop would freeze the tooltip for the rest of the run.
     if let Some(host) = host {
         let mut events = host.subscribe();
         tauri::async_runtime::spawn(async move {
-            while events.recv().await.is_ok() {
-                let _ = tray.set_tooltip(Some(tray_tooltip(Some(&host))));
+            loop {
+                match events.recv().await {
+                    Ok(published) if matches!(published.event, Event::Thread { .. } | Event::ThreadRemoved { .. }) => {
+                        let _ = tray.set_tooltip(Some(tray_tooltip(Some(&host))));
+                    }
+                    Ok(_) => {}
+                    Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Closed) => break,
+                }
             }
         });
     }
@@ -180,8 +201,14 @@ fn forward_notifications(app: &AppHandle, host: Arc<Host>) {
     let app = app.clone();
     let mut events = host.subscribe();
     tauri::async_runtime::spawn(async move {
-        while let Ok(published) = events.recv().await {
-            if let crate::protocol::Event::Notify { title, body, .. } = published.event {
+        loop {
+            let published = match events.recv().await {
+                Ok(published) => published,
+                // As with the tray: a burst of events must not end notifications for the rest of the run.
+                Err(RecvError::Lagged(_)) => continue,
+                Err(RecvError::Closed) => break,
+            };
+            if let Event::Notify { title, body, .. } = published.event {
                 let focused = app.get_webview_window("main").and_then(|w| w.is_focused().ok()).unwrap_or(false);
                 if !focused {
                     let _ = app.notification().builder().title(title).body(body).show();
@@ -279,11 +306,14 @@ pub fn run(args: &[String]) {
     // Keep the host's server and data-folder lock alive for the whole run.
     let _started = started;
     app.run(|app, event| {
-        // The last window closing must not end the process while the host serves sessions (lifetime rule 1).
+        // An exit the app did not ask for (Cmd+Q on macOS, the system's own quit) goes through Quit, which asks
+        // before stopping running sessions (lifetime rule 3). The window only ever hides, so this is never "the last
+        // window closed".
         if let RunEvent::ExitRequested { api, code, .. } = event {
             let quitting = *app.state::<ShellState>().quitting.lock().unwrap();
             if code.is_none() && !quitting && app.state::<ShellState>().host.is_some() {
                 api.prevent_exit();
+                quit(app);
             }
         }
     });

@@ -16,6 +16,8 @@ export interface TerminalTab {
   cwd: string;
   /** The shell's exit code once it ended, null while it runs. */
   exitCode: number | null;
+  /** The shell is gone: it exited (with or without a code, a signal gives none) or its connection dropped. */
+  ended: boolean;
 }
 
 export interface TerminalTabsState {
@@ -83,6 +85,7 @@ export function createTerminalTabs() {
         title: nextTitle(get().tabs.map((existing) => existing.title)),
         cwd,
         exitCode: null,
+        ended: false,
       };
       set((state) => ({ tabs: [...state.tabs, tab], activeKey: key }));
       return key;
@@ -108,7 +111,7 @@ export function createTerminalTabs() {
 
     exit: (hostId, code) =>
       set((state) => ({
-        tabs: state.tabs.map((tab) => (tab.hostId === hostId ? { ...tab, exitCode: code } : tab)),
+        tabs: state.tabs.map((tab) => (tab.hostId === hostId ? { ...tab, exitCode: code, ended: true } : tab)),
       })),
 
     reset: () => set({ tabs: [], activeKey: null }),

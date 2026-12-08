@@ -4,6 +4,7 @@
 //! own and published as UTF-8 text, and the child is dropped as soon as it ends.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -22,11 +23,40 @@ const SETTLE: Duration = Duration::from_millis(1_000);
 /// How often the same wait looks again.
 const SETTLE_STEP: Duration = Duration::from_millis(20);
 
+tokio::task_local! {
+    /// The socket a terminal call arrived on. `rpc::dispatch` carries no connection, so the transport sets this around
+    /// each call; without it a terminal belongs to nobody, which is how tests and host jobs call in.
+    pub static CALLER: Caller;
+}
+
+/// The socket a call arrived on, and what its device may do.
+#[derive(Clone, Debug)]
+pub struct Caller {
+    pub connection: String,
+    pub scopes: Vec<String>,
+}
+
+impl Caller {
+    fn opens_terminals(&self) -> bool {
+        self.scopes.iter().any(|scope| scope == "terminal")
+    }
+}
+
+/// Run `work` as `caller`, so a terminal opened in it records which socket owns it.
+pub async fn as_caller<F: Future>(caller: Caller, work: F) -> F::Output {
+    CALLER.scope(caller, work).await
+}
+
+fn caller() -> Option<Caller> {
+    CALLER.try_with(Clone::clone).ok()
+}
+
 /// One open terminal. Its reader lives on the output thread, so the master stays here to resize and to keep the
-/// session open for as long as a client holds it.
+/// session open for as long as a client holds it. The writer is behind its own lock: a shell that stopped reading
+/// blocks only the writes to it, never the map other calls need.
 struct Session {
     master: Box<dyn MasterPty + Send>,
-    writer: Box<dyn Write + Send>,
+    writer: Arc<Mutex<Box<dyn Write + Send>>>,
     child: Box<dyn Child + Send + Sync>,
 }
 
@@ -39,9 +69,11 @@ struct Opening {
     rows: u16,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Terminals {
     sessions: Arc<Mutex<HashMap<String, Session>>>,
+    /// Terminal id to the socket that opened it: its output goes there alone, and it ends with that socket.
+    owners: Arc<Mutex<HashMap<String, String>>>,
 }
 
 pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value, RpcError> {
@@ -66,7 +98,8 @@ fn stopped(error: tokio::task::JoinError) -> RpcError {
     RpcError::new(ErrorCode::Failed, format!("The terminal task stopped: {error}"))
 }
 
-/// `terminal.open`: start a shell in `cwd` and stream it. The client resizes it once it knows its own font.
+/// `terminal.open`: start a shell in `cwd` and stream it to the socket that asked. The client resizes it once it knows
+/// its own font.
 async fn open(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
     #[derive(Deserialize)]
     struct P {
@@ -74,14 +107,21 @@ async fn open(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
         cols: u16,
         rows: u16,
     }
+    let caller = caller();
+    // `rpc::dispatch` refuses a device without the scope already; the check is repeated here because this is where
+    // the owner is recorded, and a terminal with no owner streams to every socket.
+    if caller.as_ref().is_some_and(|caller| !caller.opens_terminals()) {
+        return Err(RpcError::new(ErrorCode::Forbidden, "This device may not terminal.open (needs the terminal scope)."));
+    }
     let P { cwd, cols, rows } = parse(params)?;
     let cwd = guarded(host, &cwd)?;
     let (program, args) = shell(&host.settings());
     let id = uuid::Uuid::now_v7().to_string();
+    let owner = caller.map(|caller| caller.connection);
     let opening = Opening { cwd, program, args, cols, rows };
     let started = id.clone();
     let host = host.clone();
-    tokio::task::spawn_blocking(move || host.terminals.start(&host, started, opening))
+    tokio::task::spawn_blocking(move || host.terminals.start(&host, started, owner, opening))
         .await
         .map_err(stopped)??;
     Ok(json!({ "id": id }))
@@ -95,12 +135,15 @@ async fn input(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
         data: String,
     }
     let P { id, data } = parse(params)?;
-    let sessions = host.terminals.sessions.clone();
-    // A child that stopped reading would block its PTY for as long as its input buffer is full.
+    // The writer is cloned out and the map lock released before the write: a child that stopped reading would
+    // otherwise hold the map and block resize, which runs on the runtime.
+    let writer = {
+        let sessions = host.terminals.sessions.lock().unwrap();
+        sessions.get(&id).ok_or_else(no_such_terminal)?.writer.clone()
+    };
     tokio::task::spawn_blocking(move || {
-        let mut sessions = sessions.lock().unwrap();
-        let session = sessions.get_mut(&id).ok_or_else(no_such_terminal)?;
-        session.writer.write_all(data.as_bytes()).and_then(|()| session.writer.flush()).map_err(|e| {
+        let mut writer = writer.lock().unwrap();
+        writer.write_all(data.as_bytes()).and_then(|()| writer.flush()).map_err(|e| {
             RpcError::new(ErrorCode::Failed, format!("The terminal did not take the input: {e}"))
         })
     })
@@ -109,7 +152,7 @@ async fn input(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
     Ok(Value::Null)
 }
 
-/// `terminal.resize`: tell the child's terminal the size the client draws.
+/// `terminal.resize`: tell the child's terminal the size the client draws. The map is held for the ioctl alone.
 fn resize(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
     #[derive(Deserialize)]
     struct P {
@@ -124,31 +167,35 @@ fn resize(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
     Ok(Value::Null)
 }
 
-/// `terminal.close`: end the child and forget it. Closing one that already exited is not an error: the client cannot
-/// know when the shell ended on its own.
+/// `terminal.close`: end the child and forget it.
 async fn close(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
     #[derive(Deserialize)]
     struct P {
         id: String,
     }
     let P { id } = parse(params)?;
-    let session = host.terminals.sessions.lock().unwrap().remove(&id);
-    if let Some(mut session) = session {
-        // Ending it off the runtime, and waiting so the child is reaped rather than left a zombie.
-        tokio::task::spawn_blocking(move || {
-            let _ = session.child.kill();
-            let _ = session.child.wait();
-        })
-        .await
-        .ok();
-    }
+    end(host, &id).await;
     Ok(Value::Null)
 }
 
 impl Terminals {
+    /// The socket that opened `id`, if one did.
+    pub fn owner(&self, id: &str) -> Option<String> {
+        self.owners.lock().unwrap().get(id).cloned()
+    }
+
+    /// Whether `event` may go to the socket `connection`. A terminal opened by a socket is that socket's alone; one
+    /// with no owner (opened by a host job, or in a test) still goes everywhere.
+    pub fn visible_to(&self, event: &Event, connection: &str) -> bool {
+        match event {
+            Event::Terminal { id, .. } | Event::TerminalExit { id, .. } => self.owner(id).is_none_or(|owner| owner == connection),
+            _ => true,
+        }
+    }
+
     /// Start `program` in a new PTY and read it on a thread of its own. Creating a process can take a moment, which is
     /// why every caller runs this off the async runtime.
-    fn start(&self, host: &Arc<Host>, id: String, opening: Opening) -> Result<(), RpcError> {
+    fn start(&self, host: &Arc<Host>, id: String, owner: Option<String>, opening: Opening) -> Result<(), RpcError> {
         let Opening { cwd, program, args, cols, rows } = opening;
         let PtyPair { slave, master } = native_pty_system().openpty(size(cols, rows))
             .map_err(|e| RpcError::new(ErrorCode::Failed, format!("The terminal could not be opened: {e}")))?;
@@ -161,11 +208,42 @@ impl Terminals {
         let child = slave.spawn_command(command).map_err(|e| RpcError::new(ErrorCode::Failed, format!("{program} could not be started: {e}")))?;
         // The slave must go, or the master never reads the end of the child's output.
         drop(slave);
+        let writer = Arc::new(Mutex::new(writer));
         self.sessions.lock().unwrap().insert(id.clone(), Session { master, writer, child });
-        let sessions = self.sessions.clone();
+        if let Some(owner) = owner {
+            self.owners.lock().unwrap().insert(id.clone(), owner);
+        }
+        let terminals = self.clone();
         let host = host.clone();
-        std::thread::spawn(move || pump(host, sessions, id, reader));
+        std::thread::spawn(move || pump(host, terminals, id, reader));
         Ok(())
+    }
+}
+
+/// Close every terminal `connection` opened, so a socket that goes away leaves no PTY running behind it.
+pub async fn close_of(host: &Arc<Host>, connection: &str) {
+    let ids: Vec<String> = {
+        let owners = host.terminals.owners.lock().unwrap();
+        owners.iter().filter(|(_, owner)| owner.as_str() == connection).map(|(id, _)| id.clone()).collect()
+    };
+    for id in ids {
+        end(host, &id).await;
+    }
+}
+
+/// End `id` and forget it. Closing one that already exited is not an error: the client cannot know when the shell
+/// ended on its own.
+async fn end(host: &Arc<Host>, id: &str) {
+    let session = host.terminals.sessions.lock().unwrap().remove(id);
+    host.terminals.owners.lock().unwrap().remove(id);
+    if let Some(mut session) = session {
+        // Ending it off the runtime, and waiting so the child is reaped rather than left a zombie.
+        tokio::task::spawn_blocking(move || {
+            let _ = session.child.kill();
+            let _ = session.child.wait();
+        })
+        .await
+        .ok();
     }
 }
 
@@ -174,8 +252,9 @@ fn size(cols: u16, rows: u16) -> PtySize {
 }
 
 /// Read the child's output until the PTY closes, publishing what the client draws; then report the exit and forget
-/// the terminal so a closed one holds nothing.
-fn pump(host: Arc<Host>, sessions: Arc<Mutex<HashMap<String, Session>>>, id: String, mut reader: Box<dyn Read + Send>) {
+/// the terminal so a closed one holds nothing. The events carry the terminal id, which is how `server.rs` knows whose
+/// socket they belong to.
+fn pump(host: Arc<Host>, terminals: Terminals, id: String, mut reader: Box<dyn Read + Send>) {
     let mut pending: Vec<u8> = Vec::new();
     let mut chunk = [0u8; 8192];
     loop {
@@ -191,10 +270,13 @@ fn pump(host: Arc<Host>, sessions: Arc<Mutex<HashMap<String, Session>>>, id: Str
         }
     }
     // A terminal a client closed is already gone from the map, and gets no event: the client knows it closed it.
-    let session = sessions.lock().unwrap().remove(&id);
+    let session = terminals.sessions.lock().unwrap().remove(&id);
     if let Some(mut session) = session {
         let code = settle(&mut session);
-        host.publish(Event::TerminalExit { id, code });
+        host.publish(Event::TerminalExit { id: id.clone(), code });
+        // The exit is the last word on this terminal. Its owner is dropped afterwards, so a socket that asks late
+        // sees the event rather than nobody seeing it.
+        terminals.owners.lock().unwrap().remove(&id);
     }
 }
 
@@ -418,5 +500,46 @@ mod tests {
         let mut pending = vec![b'a', 0xFF, b'b'];
         assert_eq!(take_text(&mut pending), "a\u{FFFD}b");
         assert!(pending.is_empty());
+    }
+
+    fn socket(connection: &str, scopes: &[&str]) -> Caller {
+        Caller { connection: connection.into(), scopes: scopes.iter().map(|scope| scope.to_string()).collect() }
+    }
+
+    async fn open_on(host: &Arc<Host>, cwd: &Path, connection: &str, scopes: &[&str]) -> Result<String, RpcError> {
+        let opened = as_caller(socket(connection, scopes), call(host, "terminal.open", json!({ "cwd": cwd.to_string_lossy(), "cols": 80, "rows": 24 }))).await?;
+        Ok(opened["id"].as_str().unwrap().to_string())
+    }
+
+    #[tokio::test]
+    async fn a_terminal_belongs_to_the_socket_that_opened_it() {
+        let (host, data) = host();
+        let id = open_on(&host, data.path(), "socket-a", &["read", "terminal"]).await.unwrap();
+        assert_eq!(host.terminals.owner(&id).as_deref(), Some("socket-a"));
+        let output = Event::Terminal { id: id.clone(), data: "hi".into() };
+        assert!(host.terminals.visible_to(&output, "socket-a"), "the socket that opened it gets the bytes");
+        assert!(!host.terminals.visible_to(&output, "socket-b"), "another socket does not");
+        assert!(!host.terminals.visible_to(&Event::TerminalExit { id: id.clone(), code: Some(0) }, "socket-b"));
+        assert!(host.terminals.visible_to(&Event::Settings { settings: json!({}) }, "socket-b"), "other events still reach every socket");
+        close_of(&host, "socket-a").await;
+    }
+
+    #[tokio::test]
+    async fn a_device_without_the_terminal_scope_cannot_open_one() {
+        let (host, data) = host();
+        let refused = open_on(&host, data.path(), "socket-a", &["read", "write"]).await.unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Forbidden, "{}", refused.message);
+    }
+
+    #[tokio::test]
+    async fn a_socket_going_away_ends_its_terminals() {
+        let (host, data) = host();
+        let mine = open_on(&host, data.path(), "socket-a", &["terminal"]).await.unwrap();
+        let other = open_on(&host, data.path(), "socket-b", &["terminal"]).await.unwrap();
+        close_of(&host, "socket-a").await;
+        assert_eq!(call(&host, "terminal.input", json!({ "id": mine, "data": "x" })).await.unwrap_err().code, ErrorCode::NotFound);
+        assert_eq!(host.terminals.owner(&mine), None, "the owner goes with the socket");
+        assert!(call(&host, "terminal.resize", json!({ "id": other, "cols": 100, "rows": 30 })).await.is_ok(), "another socket's terminal is left alone");
+        close_of(&host, "socket-b").await;
     }
 }

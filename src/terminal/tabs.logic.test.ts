@@ -10,7 +10,7 @@ import {
 } from "./tabs.logic";
 
 function tab(key: string, overrides: Partial<TerminalTab> = {}): TerminalTab {
-  return { key, hostId: null, title: key, cwd: "/work", exitCode: null, ...overrides };
+  return { key, hostId: null, title: key, cwd: "/work", exitCode: null, ended: false, ...overrides };
 }
 
 describe("nextTitle", () => {
@@ -114,6 +114,17 @@ describe("the tab store", () => {
     expect(store.getState().tabs[0]?.hostId).toBe("host-1");
     store.getState().exit("host-1", 3);
     expect(store.getState().tabs[0]?.exitCode).toBe(3);
+    expect(store.getState().tabs[0]?.ended).toBe(true);
+  });
+
+  it("marks a shell that ended without a code as ended", () => {
+    const store = createTerminalTabs();
+    const key = store.getState().add("/work");
+    store.getState().attach(key, "host-1");
+    expect(store.getState().tabs[0]?.ended).toBe(false);
+    store.getState().exit("host-1", null);
+    expect(store.getState().tabs[0]?.ended).toBe(true);
+    expect(store.getState().tabs[0]?.exitCode).toBeNull();
   });
 
   it("ignores a close for an unknown key", () => {

@@ -159,7 +159,7 @@ function TerminalView({ tab, active }: { tab: TerminalTab; active: boolean }) {
 }
 
 function TabButton({ tab, active }: { tab: TerminalTab; active: boolean }) {
-  const exited = tab.exitCode !== null;
+  const exited = tab.ended;
   return (
     <div
       className={cn(
@@ -230,6 +230,17 @@ export function TerminalPane() {
       }
     });
   }, [platform]);
+
+  // The host closes a socket's shells when the socket goes, so a dropped connection ends every shell this pane shows.
+  const status = useAppStore((state) => state.status);
+  useEffect(() => {
+    if (status === "open") return;
+    for (const tab of useTerminals.getState().tabs) {
+      if (tab.hostId === null || tab.ended) continue;
+      receiveExit(tab.hostId, "disconnected");
+      useTerminals.getState().exit(tab.hostId, null);
+    }
+  }, [status]);
 
   const openTab = () => {
     if (cwd === null) return;

@@ -3,21 +3,25 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path as UrlPath, Query, State};
+use axum::extract::{DefaultBodyLimit, Path as UrlPath, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use futures::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::mpsc::error::TrySendError;
 
 use super::Host;
 use super::auth::Identity;
 use super::rpc::{self, Client};
+use super::terminals;
 use crate::protocol::RpcError;
 
 /// The built web client, embedded so the host serves the same build the window loads.
@@ -31,6 +35,16 @@ pub const CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval';
 
 const MAX_FRAME: usize = 8 * 1024 * 1024;
 const MAX_UPLOAD: usize = 50 * 1024 * 1024;
+
+/// Messages that may wait for one socket. Past this the client is told to resync rather than the queue growing: a
+/// client that stops reading must cost the host nothing.
+const OUT_QUEUE: usize = 1024;
+
+/// How long a reply or an event may wait for a socket that is not reading it.
+const SEND_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How often a paired device is checked again, so a revoked one loses a socket that went quiet before its next call.
+const REVALIDATE: Duration = Duration::from_secs(30);
 
 pub struct Bound {
     pub addr: SocketAddr,
@@ -62,15 +76,19 @@ pub fn router(host: Arc<Host>) -> Router {
     Router::new()
         .route("/.well-known/m4code/host", get(descriptor))
         .route("/ws", get(websocket))
-        .route("/attachments", post(upload))
+        // The body limit is raised here and nowhere else: axum's 2 MB default would refuse an upload before `upload`
+        // ever sees it, and only attachments are that large.
+        .route("/attachments", post(upload).layer(DefaultBodyLimit::max(MAX_UPLOAD)))
         .route("/attachments/{id}", get(download))
         .route("/pair", post(pair))
         .fallback(get(asset))
-        // The window uploads and fetches attachments from its own origin, so those requests are cross-origin.
+        // The window uploads and fetches attachments from its own origin, so those requests are cross-origin. The
+        // origin list is explicit, so allowing the cookie with it cannot widen who may talk to the host.
         .layer(
             tower_http::cors::CorsLayer::new()
                 .allow_origin(WINDOW_ORIGINS.map(HeaderValue::from_static))
                 .allow_methods([axum::http::Method::GET, axum::http::Method::POST])
+                .allow_credentials(true)
                 .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE, axum::http::HeaderName::from_static("x-file-name")]),
         )
         .with_state(host)
@@ -88,9 +106,10 @@ struct TokenQuery {
 /// The desktop window's origins (and the Vite dev server's), which reach the host cross-origin.
 const WINDOW_ORIGINS: [&str; 5] = ["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost", "http://localhost:1420", "http://127.0.0.1:1420"];
 
-/// The caller, from `?token=`, a bearer header or the cookie. The Origin must be absent (a native client), the host's
-/// own, or one of the window's.
-fn identify(host: &Host, headers: &HeaderMap, query: Option<&str>) -> Result<Identity, (StatusCode, &'static str)> {
+/// The caller, from `?token=`, a bearer header or the cookie, with the token it presented so a socket can check again
+/// that its device is still paired. The Origin must be absent (a native client), the host's own, or one of the
+/// window's.
+fn identify(host: &Host, headers: &HeaderMap, query: Option<&str>) -> Result<(Identity, String), (StatusCode, &'static str)> {
     if let Some(origin) = headers.get(header::ORIGIN).and_then(|o| o.to_str().ok()) {
         let own = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
         let same = origin.split("://").nth(1) == Some(own);
@@ -102,7 +121,8 @@ fn identify(host: &Host, headers: &HeaderMap, query: Option<&str>) -> Result<Ide
         .or_else(|| headers.get(header::AUTHORIZATION).and_then(|h| h.to_str().ok()).and_then(|h| h.strip_prefix("Bearer ")).map(String::from))
         .or_else(|| cookie(headers, "m4code_token"));
     let Some(token) = token else { return Err((StatusCode::UNAUTHORIZED, "Pair this device first.")) };
-    host.auth.check(&host.db, &token).ok_or((StatusCode::UNAUTHORIZED, "This device is not paired, or its pairing was revoked."))
+    let identity = host.auth.check(&host.db, &token).ok_or((StatusCode::UNAUTHORIZED, "This device is not paired, or its pairing was revoked."))?;
+    Ok((identity, token))
 }
 
 fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
@@ -111,16 +131,18 @@ fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
 }
 
 async fn websocket(State(host): State<Arc<Host>>, headers: HeaderMap, Query(query): Query<TokenQuery>, upgrade: WebSocketUpgrade) -> Response {
-    let identity = match identify(&host, &headers, query.token.as_deref()) {
-        Ok(identity) => identity,
+    let (identity, token) = match identify(&host, &headers, query.token.as_deref()) {
+        Ok(pair) => pair,
         Err((status, why)) => return (status, why).into_response(),
     };
-    upgrade.max_message_size(MAX_FRAME).on_upgrade(move |socket| connection(host, socket, identity))
+    upgrade.max_message_size(MAX_FRAME).on_upgrade(move |socket| connection(host, socket, identity, token))
 }
 
-async fn connection(host: Arc<Host>, socket: WebSocket, identity: Identity) {
+/// One socket, from upgrade to close. Its id names it for terminals, and it ends when the device's token stops
+/// being valid or the client goes away.
+async fn connection(host: Arc<Host>, socket: WebSocket, identity: Identity, token: String) {
     let (mut sink, mut stream) = socket.split();
-    let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let (out_tx, mut out_rx) = tokio::sync::mpsc::channel::<String>(OUT_QUEUE);
     let writer = tokio::spawn(async move {
         while let Some(text) = out_rx.recv().await {
             if sink.send(Message::Text(text.into())).await.is_err() {
@@ -128,57 +150,90 @@ async fn connection(host: Arc<Host>, socket: WebSocket, identity: Identity) {
             }
         }
     });
+    let connection = uuid::Uuid::now_v7().to_string();
+    let scopes = identity.scopes.clone();
     let client = Arc::new(tokio::sync::Mutex::new(Client { identity, subscriptions: Default::default() }));
     let mut events = host.subscribe();
     let forward = {
         let client = client.clone();
         let out = out_tx.clone();
+        let host = host.clone();
+        let connection = connection.clone();
         tokio::spawn(async move {
             loop {
-                match events.recv().await {
-                    Ok(published) => {
-                        if let Some(thread) = &published.thread
-                            && !client.lock().await.subscriptions.contains(thread)
-                        {
-                            continue;
-                        }
-                        let message = json!({"jsonrpc": "2.0", "method": "event", "params": published.event});
-                        if out.send(message.to_string()).is_err() {
-                            break;
-                        }
-                    }
+                let published = match events.recv().await {
+                    Ok(published) => published,
                     // A client that fell behind reloads everything rather than missing events.
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        let message = json!({"jsonrpc": "2.0", "method": "resync", "params": {}});
-                        let _ = out.send(message.to_string());
+                    Err(RecvError::Lagged(_)) => {
+                        let _ = out.try_send(resync());
+                        continue;
                     }
-                    Err(_) => break,
+                    Err(RecvError::Closed) => break,
+                };
+                if let Some(thread) = &published.thread
+                    && !client.lock().await.subscriptions.contains(thread)
+                {
+                    continue;
+                }
+                // A terminal's bytes belong to the socket that opened it.
+                if !host.terminals.visible_to(&published.event, &connection) {
+                    continue;
+                }
+                let message = json!({"jsonrpc": "2.0", "method": "event", "params": published.event}).to_string();
+                match out.try_send(message) {
+                    Ok(()) => {}
+                    // The socket is not reading: dropping the backlog and asking it to reload costs less memory than
+                    // queueing a slow client's events, which this loop cannot bound otherwise.
+                    Err(TrySendError::Full(_)) => {
+                        let _ = out.try_send(resync());
+                    }
+                    Err(TrySendError::Closed(_)) => break,
                 }
             }
         })
     };
-    while let Some(Ok(message)) = stream.next().await {
+    let mut revalidate = tokio::time::interval(REVALIDATE);
+    revalidate.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    revalidate.tick().await;
+    loop {
+        let message = tokio::select! {
+            next = stream.next() => match next {
+                Some(Ok(message)) => message,
+                _ => break,
+            },
+            _ = revalidate.tick() => {
+                if host.auth.check(&host.db, &token).is_none() {
+                    break;
+                }
+                continue;
+            }
+        };
         let text = match message {
             Message::Text(text) => text.to_string(),
             Message::Close(_) => break,
             _ => continue,
         };
+        // A device whose pairing was revoked loses its socket before its next call is answered.
+        if host.auth.check(&host.db, &token).is_none() {
+            break;
+        }
         let Ok(request) = serde_json::from_str::<Value>(&text) else {
-            let _ = out_tx.send(json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "Parse error"}}).to_string());
+            send(&out_tx, json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "Parse error"}}).to_string()).await;
             continue;
         };
         let id = request.get("id").cloned().unwrap_or(Value::Null);
         let method = request["method"].as_str().unwrap_or_default().to_string();
         let params = request.get("params").cloned().unwrap_or(json!({}));
         if method == "ping" {
-            let _ = out_tx.send(json!({"jsonrpc": "2.0", "id": id, "result": "pong"}).to_string());
+            send(&out_tx, json!({"jsonrpc": "2.0", "id": id, "result": "pong"}).to_string()).await;
             continue;
         }
         let host = host.clone();
         let client = client.clone();
         let out = out_tx.clone();
+        let caller = terminals::Caller { connection: connection.clone(), scopes: scopes.clone() };
         // Each call runs on its own task so a slow one (a git push) never holds up the socket.
-        tokio::spawn(async move {
+        tokio::spawn(terminals::as_caller(caller, async move {
             let result = {
                 let mut client = client.lock().await;
                 // Subscriptions change the client; everything else only reads it, so release it before long work.
@@ -194,12 +249,25 @@ async fn connection(host: Arc<Host>, socket: WebSocket, identity: Identity) {
                 Ok(value) => json!({"jsonrpc": "2.0", "id": id, "result": value}),
                 Err(RpcError { code, message }) => json!({"jsonrpc": "2.0", "id": id, "error": {"code": code.rpc_code(), "message": message, "data": {"code": code}}}),
             };
-            let _ = out.send(reply.to_string());
-        });
+            send(&out, reply.to_string()).await;
+        }));
     }
     forward.abort();
+    // Its terminals belong to this socket: close them so no PTY outlives the connection that drove it.
+    terminals::close_of(&host, &connection).await;
     drop(out_tx);
     let _ = writer.await;
+}
+
+fn resync() -> String {
+    json!({"jsonrpc": "2.0", "method": "resync", "params": {}}).to_string()
+}
+
+/// Send one message, giving up on a socket that has not taken it in time: a hung writer must not pin a task forever.
+async fn send(out: &tokio::sync::mpsc::Sender<String>, text: String) {
+    if tokio::time::timeout(SEND_TIMEOUT, out.send(text)).await.is_err() {
+        tracing::debug!("a client did not take its message in time");
+    }
 }
 
 async fn upload(State(host): State<Arc<Host>>, headers: HeaderMap, body: Bytes) -> Response {
