@@ -66,7 +66,7 @@ Turn agents on or off, and pick defaults for model, effort, and permission mode,
 - **Editor**: Monaco tabs for files and diffs, `Ctrl+P` to open a file, `Ctrl+S` to save.
 - **Terminal**: shells on the host in the session's folder, in tabs.
 - **GitHub**: issues and pull requests for the session's repository (`Ctrl+Shift+G`).
-- **Command palette** (`Ctrl+K`) lists every command and its shortcut.
+- **Command palette** (`Ctrl+Shift+P`, `Cmd+Shift+P` on macOS) lists every command and its shortcut.
 
 ### Other devices
 

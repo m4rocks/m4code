@@ -1,21 +1,32 @@
 /**
  * How a host `terminal` event reaches the xterm instance that shows it. The host addresses output by terminal id,
- * while the pane only knows which ids it has mounted: output that arrives while no instance is attached (the pane
- * is remounting, or the tab is not drawn yet) is kept as a short tail and written when one attaches.
+ * while the pane only knows which ids it has mounted: output that arrives while no instance is attached (the tab
+ * is not drawn yet) is kept as a short tail and written when one attaches.
+ *
+ * Only the ids this client opened are kept at all. The host streams every terminal it has — a second window's, a
+ * shell from a closed tab — and buffering those would hold 64 KB per id nobody will ever draw.
  */
 
 export interface TerminalSink {
   write(data: string): void;
 }
 
-/** Characters kept for a terminal with no attached instance; enough for a Remounting pane, not for a scrollback. */
+/** Characters kept for a terminal with no attached instance; enough for a tab that is still opening, not a scrollback. */
 export const MAX_PENDING = 64_000;
 
 const sinks = new Map<string, TerminalSink>();
 const pending = new Map<string, string>();
+/** Ids `terminal.open` answered with, so their output is buffered until an instance claims it. */
+const opened = new Set<string>();
+
+/** Records a terminal this client opened, before anything is attached to show it. */
+export function noteOpen(hostId: string): void {
+  opened.add(hostId);
+}
 
 /** Attaches the instance that shows `hostId`'s output, flushing anything that already arrived. Returns the detach. */
 export function registerSink(hostId: string, sink: TerminalSink): () => void {
+  opened.add(hostId);
   sinks.set(hostId, sink);
   const buffered = pending.get(hostId);
   pending.delete(hostId);
@@ -32,6 +43,7 @@ export function receiveOutput(hostId: string, data: string): void {
     sink.write(data);
     return;
   }
+  if (!opened.has(hostId)) return;
   const buffered = (pending.get(hostId) ?? "") + data;
   pending.set(
     hostId,
@@ -62,4 +74,5 @@ export function pendingOutput(hostId: string): string | null {
 export function forgetTerminal(hostId: string): void {
   sinks.delete(hostId);
   pending.delete(hostId);
+  opened.delete(hostId);
 }

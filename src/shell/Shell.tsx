@@ -6,6 +6,9 @@ import { useNarrow } from "@/hooks/useMediaQuery";
 import { Home } from "@/home/Home";
 import { currentRuntime } from "@/runtime/boot";
 import { useSelection } from "@/runtime/selection";
+// The side effect is the registration: the session commands answer to the keyboard whether or not the sidebar
+// happens to be in the tree.
+import "@/sessions/sessionCommands";
 import { SettingsDialog } from "@/settings/SettingsDialog";
 import { chooseTheme } from "@/settings/writer";
 import { TerminalPane } from "@/terminal/TerminalPane";
@@ -14,7 +17,7 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/ui/sheet";
 import { CommandPalette } from "./CommandPalette";
 import { ConnectionBanner } from "./ConnectionBanner";
 import { ContextPanel } from "./ContextPanel";
-import { installKeybindings } from "./keybindings";
+import { APP_SHORTCUTS, installKeybindings } from "./keybindings";
 import { registerCommands } from "./commands";
 import { useShellLayout } from "./layout";
 import { PaneLayout } from "./PaneLayout";
@@ -38,35 +41,35 @@ export function Shell() {
           id: "palette.open",
           title: "Command palette",
           group: "General",
-          shortcut: "mod+k",
+          shortcut: APP_SHORTCUTS.palette,
           run: () => setPaletteOpen(true),
         },
         {
           id: "sessions.toggle",
           title: "Toggle sessions",
           group: "View",
-          shortcut: "mod+b",
+          shortcut: APP_SHORTCUTS.sessions,
           run: () => useShellLayout.getState().toggleLeft(),
         },
         {
           id: "context.toggle",
           title: "Toggle context",
           group: "View",
-          shortcut: "mod+alt+b",
+          shortcut: APP_SHORTCUTS.context,
           run: () => useShellLayout.getState().toggleRight(),
         },
         {
           id: "editor.toggle",
           title: "Toggle editor",
           group: "View",
-          shortcut: "mod+e",
+          shortcut: APP_SHORTCUTS.editor,
           run: () => useShellLayout.getState().toggleEditor(),
         },
         {
           id: "terminal.toggle",
           title: "Toggle terminal",
           group: "View",
-          shortcut: "mod+j",
+          shortcut: APP_SHORTCUTS.terminal,
           run: () => useShellLayout.getState().toggleTerminal(),
         },
         { id: "theme.dark", title: "Use the dark theme", group: "Appearance", run: () => chooseTheme("dark") },

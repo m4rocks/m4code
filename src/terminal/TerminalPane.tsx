@@ -11,12 +11,12 @@ import { api } from "@/runtime/api";
 import { currentRuntime } from "@/runtime/boot";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
-import { commandList } from "@/shell/commands";
-import { matchesCombo } from "@/shell/keybindings";
+import { appTakesKeyFromTerminal } from "@/shell/keybindings";
+import { useShellLayout } from "@/shell/layout";
 import { Button } from "@/ui/button";
 import { cn } from "@/lib/utils";
 
-import { forgetTerminal, receiveExit, receiveOutput, registerSink } from "./sessions.logic";
+import { forgetTerminal, noteOpen, receiveExit, receiveOutput, registerSink } from "./sessions.logic";
 import { preferredCwd, useTerminals, type TerminalTab } from "./tabs.logic";
 import { TERMINAL_FONT_FAMILY, xtermTheme } from "./theme.logic";
 
@@ -26,6 +26,9 @@ import { TERMINAL_FONT_FAMILY, xtermTheme } from "./theme.logic";
  * Output reaches a tab through `sessions.logic`, because the host addresses it by terminal id. The pane keeps
  * its subscriptions on the runtime's event stream: the terminal events are not workspace state, so the store
  * deliberately ignores them.
+ *
+ * A shell lives exactly as long as its tab: hiding the pane in `PaneLayout` collapses the panel and leaves the
+ * xterms, and the processes behind them, alone. Only the tab's close button, or the shell exiting, ends one.
  */
 
 function ignoreHostFailure(): void {
@@ -35,13 +38,6 @@ function ignoreHostFailure(): void {
 function cssTheme() {
   const style = getComputedStyle(document.documentElement);
   return xtermTheme((name) => style.getPropertyValue(name));
-}
-
-/** A command's shortcut wins over the shell, so mod+j does not also reach Bash as a control key. */
-function appTakesKey(event: KeyboardEvent): boolean {
-  return commandList().some(
-    (command) => command.shortcut !== undefined && matchesCombo(event, command.shortcut),
-  );
 }
 
 /** Fit is a no-op until the pane has a size; a container the layout has not measured yet has none. */
@@ -71,7 +67,7 @@ function TerminalView({ tab, active }: { tab: TerminalTab; active: boolean }) {
   const fit = useRef<FitAddon | null>(null);
   const { key, cwd } = tab;
 
-  // One host shell per tab, opened when the tab's xterm appears and closed when it goes away.
+  // One host shell per tab, opened when the tab's xterm appears and closed when the tab itself goes away.
   useEffect(() => {
     const element = container.current;
     if (element === null) return;
@@ -103,7 +99,8 @@ function TerminalView({ tab, active }: { tab: TerminalTab; active: boolean }) {
     const resized = term.onResize(({ cols, rows }) => {
       if (hostId !== null) void api.resizeTerminal(hostId, cols, rows).catch(ignoreHostFailure);
     });
-    term.attachCustomKeyEventHandler((event) => !appTakesKey(event));
+    // Only the app's own chords leave the terminal: every other Ctrl key is one bash and readline use.
+    term.attachCustomKeyEventHandler((event) => !appTakesKeyFromTerminal(event));
 
     const sizes = new ResizeObserver(() => fitQuietly(addon));
     sizes.observe(element);
@@ -120,6 +117,8 @@ function TerminalView({ tab, active }: { tab: TerminalTab; active: boolean }) {
           return;
         }
         hostId = opened.id;
+        // From here on the host may stream this shell; anything already sent waits for the sink below.
+        noteOpen(opened.id);
         useTerminals.getState().attach(key, opened.id);
         detach = registerSink(opened.id, { write: (output) => term.write(output) });
       })
@@ -201,6 +200,7 @@ export function TerminalPane() {
   const threads = useAppStore((state) => state.threads);
   const projects = useAppStore((state) => state.projects);
   const home = useAppStore((state) => state.welcome?.home ?? null);
+  const paneOpen = useShellLayout((state) => state.terminalOpen);
 
   const cwd = preferredCwd({
     threadCwd: threadId === null ? null : (threads[threadId]?.cwd ?? null),
@@ -208,15 +208,13 @@ export function TerminalPane() {
     home,
   });
 
-  // The first shell opens as soon as there is a folder to open it in; the runtime answers `host.hello` first.
+  // The first shell opens when the pane is first shown, in the folder there is to open it in; the runtime answers
+  // `host.hello` first. The pane stays mounted while hidden, so it must not start a shell nobody asked for.
   useEffect(() => {
-    if (cwd === null) return;
+    if (!paneOpen || cwd === null) return;
     if (useTerminals.getState().tabs.length > 0) return;
     useTerminals.getState().add(cwd);
-  }, [cwd]);
-
-  // Closing the pane takes its shells with it: their xterms are gone, so the tabs would show nothing.
-  useEffect(() => () => useTerminals.getState().reset(), []);
+  }, [cwd, paneOpen]);
 
   useEffect(() => {
     if (platform === null) return;

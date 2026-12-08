@@ -1,0 +1,61 @@
+import { useSelection } from "@/runtime/selection";
+import { registerCommands } from "@/shell/commands";
+
+import { startNewSession } from "./newSession";
+import { orderedSessionIds, setArchived, setSnoozed } from "./sessionActions";
+import { stepSessionId } from "./sessionList.logic";
+
+/**
+ * The session commands, registered on import rather than on mount.
+ *
+ * The list lives in the sidebar, which is closed most of the time and is mounted twice when a narrow window shows
+ * it in a sheet as well. A mount effect would take `threads.next` and friends away with it — and the sheet copy
+ * unregistering by id would take the desktop copy's shortcuts with it too.
+ */
+
+const SNOOZE_AN_HOUR_MS = 60 * 60 * 1000;
+
+function stepSession(delta: number): void {
+  const next = stepSessionId(orderedSessionIds(), useSelection.getState().threadId, delta);
+  if (next !== null) useSelection.getState().select(next);
+}
+
+function withOpenSession(action: (id: string) => void): void {
+  const { threadId } = useSelection.getState();
+  if (threadId !== null) action(threadId);
+}
+
+registerCommands([
+  {
+    id: "threads.new",
+    title: "New session",
+    group: "Sessions",
+    run: () => startNewSession(null),
+  },
+  {
+    id: "threads.next",
+    title: "Next session",
+    group: "Sessions",
+    shortcut: "mod+alt+arrowdown",
+    run: () => stepSession(1),
+  },
+  {
+    id: "threads.previous",
+    title: "Previous session",
+    group: "Sessions",
+    shortcut: "mod+alt+arrowup",
+    run: () => stepSession(-1),
+  },
+  {
+    id: "threads.archive",
+    title: "Archive the open session",
+    group: "Sessions",
+    run: () => withOpenSession((id) => setArchived(id, true)),
+  },
+  {
+    id: "threads.snooze",
+    title: "Snooze the open session for an hour",
+    group: "Sessions",
+    run: () => withOpenSession((id) => setSnoozed(id, Date.now() + SNOOZE_AN_HOUR_MS)),
+  },
+]);

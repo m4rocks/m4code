@@ -4,6 +4,7 @@ import {
   MAX_PENDING,
   exitNotice,
   forgetTerminal,
+  noteOpen,
   pendingOutput,
   receiveExit,
   receiveOutput,
@@ -22,7 +23,7 @@ function recorder(): TerminalSink & { written: string[] } {
 }
 
 describe("terminal output routing", () => {
-  const ids = ["t1", "t2", "t3"];
+  const ids = ["t1", "t2", "t3", "t4"];
 
   beforeEach(() => {
     for (const id of ids) forgetTerminal(id);
@@ -36,6 +37,7 @@ describe("terminal output routing", () => {
   });
 
   it("keeps output that arrives before an instance attaches, in order", () => {
+    noteOpen("t2");
     receiveOutput("t2", "first ");
     receiveOutput("t2", "second");
     const sink = recorder();
@@ -48,6 +50,7 @@ describe("terminal output routing", () => {
     const sink = recorder();
     const detach = registerSink("t3", sink);
     detach();
+    noteOpen("t3");
     receiveOutput("t3", "after detach");
     const again = recorder();
     registerSink("t3", again);
@@ -65,6 +68,7 @@ describe("terminal output routing", () => {
   });
 
   it("keeps only the tail of a long buffer", () => {
+    noteOpen("t2");
     receiveOutput("t2", "a".repeat(MAX_PENDING));
     receiveOutput("t2", "tail");
     const kept = pendingOutput("t2") ?? "";
@@ -73,6 +77,7 @@ describe("terminal output routing", () => {
   });
 
   it("prints the exit and forgets the buffer", () => {
+    noteOpen("t1");
     receiveOutput("t1", "stale");
     const sink = recorder();
     registerSink("t1", sink);
@@ -80,6 +85,21 @@ describe("terminal output routing", () => {
     receiveExit("t1", 2);
     expect(sink.written).toEqual(["stale", "kept", "\r\n[the shell exited with code 2]\r\n"]);
     expect(pendingOutput("t1")).toBeNull();
+  });
+
+  it("drops output for a terminal this client never opened", () => {
+    // The host streams every shell it has, including a second window's; holding their output would keep
+    // 64 KB per id nobody will draw.
+    receiveOutput("t4", "someone else's shell");
+    expect(pendingOutput("t4")).toBeNull();
+  });
+
+  it("forgets a terminal's buffer when it is dropped", () => {
+    noteOpen("t3");
+    receiveOutput("t3", "kept");
+    forgetTerminal("t3");
+    receiveOutput("t3", "ignored");
+    expect(pendingOutput("t3")).toBeNull();
   });
 
   it("says so when the shell ended without a code", () => {

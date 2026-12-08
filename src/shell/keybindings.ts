@@ -1,8 +1,13 @@
-import { commandList, runCommand } from "./commands";
+import { commandList, runCommand, type Command } from "./commands";
 
 /**
- * Keybindings for the command registry, on a plain `keydown` listener. `mod` is Command on macOS and Control
- * elsewhere (both are accepted, so a browser tab feels native on either side).
+ * Keybindings for the command registry, on a plain `keydown` listener.
+ *
+ * `mod` is Command on macOS and Control elsewhere, and only that one: on a Mac Control is the terminal's and the
+ * text field's modifier (Ctrl+E, Ctrl+K, Ctrl+B and Ctrl+P are readline and macOS editing keys), so an app
+ * shortcut must not answer to it. Every shortcut is therefore a `mod+shift` or `mod+alt` chord — on Windows and
+ * Linux, where `mod` is Control, a bare Ctrl+P, Ctrl+E, Ctrl+K, Ctrl+B, Ctrl+W or Ctrl+J belongs to whatever has
+ * the caret, bash included.
  */
 
 export interface Combo {
@@ -11,6 +16,15 @@ export interface Combo {
   shift: boolean;
   alt: boolean;
 }
+
+/** The app's own chords, in one place because the terminal has to know them: see `appTakesKeyFromTerminal`. */
+export const APP_SHORTCUTS = {
+  palette: "mod+shift+p",
+  sessions: "mod+shift+b",
+  context: "mod+alt+b",
+  editor: "mod+shift+e",
+  terminal: "mod+shift+j",
+} as const;
 
 export function isMac(): boolean {
   if (typeof navigator === "undefined") return false;
@@ -28,14 +42,90 @@ export function parseCombo(combo: string): Combo {
   };
 }
 
+/**
+ * The combo key a physical key is, from `event.code` (KeyB, Digit1, ArrowDown). Only the names a shortcut can
+ * use are mapped; anything else falls back to `event.key`.
+ */
+const KEY_BY_CODE: Record<string, string> = {
+  arrowup: "arrowup",
+  arrowdown: "arrowdown",
+  arrowleft: "arrowleft",
+  arrowright: "arrowright",
+  escape: "escape",
+  enter: "enter",
+  tab: "tab",
+  space: " ",
+  backspace: "backspace",
+  delete: "delete",
+  home: "home",
+  end: "end",
+  pageup: "pageup",
+  pagedown: "pagedown",
+  comma: ",",
+  period: ".",
+  slash: "/",
+  backslash: "\\",
+  semicolon: ";",
+  quote: "'",
+  bracketleft: "[",
+  bracketright: "]",
+  minus: "-",
+  equal: "=",
+  backquote: "`",
+};
+
+export function keyOfCode(code: string): string | null {
+  if (code === "") return null;
+  const named = KEY_BY_CODE[code.toLowerCase()];
+  if (named !== undefined) return named;
+  const letter = /^key([a-z])$/i.exec(code);
+  if (letter !== null) return letter[1].toLowerCase();
+  const digit = /^(?:digit|numpad)([0-9])$/i.exec(code);
+  if (digit !== null) return digit[1];
+  const fn = /^f([0-9]{1,2})$/i.exec(code);
+  if (fn !== null) return `f${fn[1]}`;
+  return null;
+}
+
+/**
+ * Whether the chord's key is this event's. Shift and Option rewrite `event.key` — Option+B is "∫" on macOS,
+ * Shift+1 is "!" — so with either held only `event.code` can still name the key the shortcut asked for.
+ */
+function keyMatches(event: KeyboardEvent, expected: string): boolean {
+  if (!event.shiftKey && !event.altKey) return event.key.toLowerCase() === expected;
+  const code = keyOfCode(event.code);
+  return code !== null ? code === expected : event.key.toLowerCase() === expected;
+}
+
+/** Command is macOS's app modifier and Control everyone else's; neither takes the other's chords. */
+function modMatches(event: KeyboardEvent, mod: boolean): boolean {
+  if (isMac()) return event.metaKey === mod && !event.ctrlKey;
+  return event.ctrlKey === mod && !event.metaKey;
+}
+
 export function matchesCombo(event: KeyboardEvent, combo: string): boolean {
   const parsed = parseCombo(combo);
-  const key = event.key.toLowerCase();
-  if (key !== parsed.key) return false;
   if (parsed.shift !== event.shiftKey) return false;
   if (parsed.alt !== event.altKey) return false;
-  if (parsed.mod) return event.metaKey || event.ctrlKey;
-  return !event.metaKey && !event.ctrlKey;
+  if (!keyMatches(event, parsed.key)) return false;
+  return modMatches(event, parsed.mod);
+}
+
+/**
+ * The chords a focused shell still lets through to the app: the palette, because a command can only be run from
+ * it, and the two toggles that get the keyboard back out of the pane. Everything else is the shell's — bash and
+ * readline own Ctrl+P (history), Ctrl+E and Ctrl+K (end and kill the line), Ctrl+B (back a character) and Ctrl+J
+ * (accept the line), and taking those would make the terminal unusable.
+ */
+const TERMINAL_CHORDS: readonly string[] = [
+  APP_SHORTCUTS.palette,
+  APP_SHORTCUTS.terminal,
+  APP_SHORTCUTS.context,
+];
+
+/** Whether a keystroke in a focused terminal belongs to the app rather than to the shell. */
+export function appTakesKeyFromTerminal(event: KeyboardEvent): boolean {
+  return TERMINAL_CHORDS.some((combo) => matchesCombo(event, combo));
 }
 
 /** Keys whose names are words in a combo but are drawn as symbols. */
@@ -66,18 +156,24 @@ export function formatShortcut(combo: string): string {
   return parts.join("+");
 }
 
+/** The command a keystroke asks for, or undefined when no registered shortcut matches it. */
+export function matchingCommand(event: KeyboardEvent): Command | undefined {
+  if (event.repeat) return undefined;
+  return commandList().find(
+    (command) =>
+      command.shortcut !== undefined && matchesCombo(event, command.shortcut) && (command.when?.() ?? true),
+  );
+}
+
 /** One listener for the whole app; returns its uninstaller. */
 export function installKeybindings(): () => void {
   if (typeof window === "undefined") return () => {};
   const handler = (event: KeyboardEvent) => {
-    if (event.defaultPrevented || event.repeat) return;
-    for (const command of commandList()) {
-      if (!command.shortcut) continue;
-      if (!matchesCombo(event, command.shortcut)) continue;
-      event.preventDefault();
-      runCommand(command.id);
-      return;
-    }
+    if (event.defaultPrevented) return;
+    const command = matchingCommand(event);
+    if (command === undefined) return;
+    event.preventDefault();
+    runCommand(command.id);
   };
   window.addEventListener("keydown", handler);
   return () => window.removeEventListener("keydown", handler);

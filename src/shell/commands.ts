@@ -11,6 +11,8 @@ export interface Command {
   group?: string;
   /** A combo this helper understands, such as `mod+k` or `mod+shift+p`. */
   shortcut?: string;
+  /** When the shortcut applies; otherwise the key goes to whatever has focus. The palette still lists the command. */
+  when?: () => boolean;
   run: () => void;
 }
 

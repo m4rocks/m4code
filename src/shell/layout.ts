@@ -105,6 +105,34 @@ export function loadSizes(group: string): Layout | undefined {
   return readSizes()[group];
 }
 
+/** The part of a panel's imperative handle the layout drives; `PanelImperativeHandle` satisfies it. */
+export interface CollapsiblePane {
+  collapse: () => void;
+  expand: () => void;
+}
+
+/**
+ * Collapse a hidden pane and expand a shown one. Both calls do nothing when the pane is already in that state, so
+ * this is safe to run on every render.
+ */
+export function syncPanel(panel: CollapsiblePane | null, shown: boolean): void {
+  if (panel === null) return;
+  if (shown) panel.expand();
+  else panel.collapse();
+}
+
+/**
+ * The sizes worth remembering: a collapsed pane reports 0, and storing that would restore it closed on the next
+ * start even though the layout says it is open.
+ */
+export function withoutCollapsed(layout: Layout): Layout {
+  const kept: Layout = {};
+  for (const [id, size] of Object.entries(layout)) {
+    if (size > 0) kept[id] = size;
+  }
+  return kept;
+}
+
 export function saveSizes(group: string, layout: Layout): void {
   const all = readSizes();
   all[group] = layout;
