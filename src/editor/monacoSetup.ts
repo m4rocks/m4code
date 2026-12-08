@@ -1,0 +1,121 @@
+import { loader } from "@monaco-editor/react";
+import * as monaco from "monaco-editor";
+import CssWorker from "monaco-editor/language/css/css.worker?worker";
+import HtmlWorker from "monaco-editor/language/html/html.worker?worker";
+import JsonWorker from "monaco-editor/language/json/json.worker?worker";
+import TsWorker from "monaco-editor/language/typescript/ts.worker?worker";
+import CoreWorker from "monaco-editor/editor/editor.worker?worker";
+
+import { EDITOR_FONT } from "./editor.logic";
+
+/**
+ * Monaco, from the installed package rather than the CDN.
+ *
+ * `@monaco-editor/react` loads Monaco from jsdelivr unless it is handed an instance, which a desktop app cannot
+ * do; `loader.config` pins it to the bundled one. The workers are Vite `?worker` imports, so the language
+ * services (JSON, CSS, HTML, TypeScript) run beside the app and the build ships them.
+ */
+
+export type ThemeMode = "dark" | "light";
+
+const WORKERS: Record<string, typeof CoreWorker> = {
+  json: JsonWorker,
+  css: CssWorker,
+  scss: CssWorker,
+  less: CssWorker,
+  html: HtmlWorker,
+  handlebars: HtmlWorker,
+  razor: HtmlWorker,
+  typescript: TsWorker,
+  javascript: TsWorker,
+};
+
+export const monacoEnvironment: monaco.Environment = {
+  getWorker(_workerId: string, label: string) {
+    const Worker = WORKERS[label] ?? CoreWorker;
+    return new Worker();
+  },
+};
+
+(globalThis as { MonacoEnvironment?: monaco.Environment }).MonacoEnvironment = monacoEnvironment;
+
+loader.config({ monaco });
+
+export const EDITOR_OPTIONS: monaco.editor.IStandaloneEditorConstructionOptions = {
+  fontFamily: EDITOR_FONT,
+  fontSize: 13,
+  lineHeight: 20,
+  fontLigatures: false,
+  minimap: { enabled: false },
+  scrollBeyondLastLine: false,
+  renderLineHighlight: "line",
+  smoothScrolling: true,
+  cursorBlinking: "smooth",
+  padding: { top: 10, bottom: 10 },
+  automaticLayout: true,
+  stickyScroll: { enabled: false },
+  guides: { indentation: true, bracketPairs: false },
+  scrollbar: { verticalScrollbarSize: 10, horizontalScrollbarSize: 10, useShadows: false },
+  overviewRulerLanes: 0,
+  renderWhitespace: "selection",
+  unicodeHighlight: { ambiguousCharacters: false },
+  fixedOverflowWidgets: true,
+};
+
+const THEMES: Record<ThemeMode, string> = { dark: "m4code-dark", light: "m4code-light" };
+
+/**
+ * The Monaco color slots that are not syntax: background, lines, widgets. They come from the app's own tokens so the
+ * editor sits in the window in both themes; syntax comes from the base theme this inherits. A token the page does
+ * not define is left out, and the base theme's color stands.
+ */
+const CHROME: ReadonlyArray<readonly [string, string]> = [
+  ["editor.background", "--background"],
+  ["editor.foreground", "--foreground"],
+  ["editorCursor.foreground", "--foreground"],
+  ["editor.lineHighlightBackground", "--row-hover"],
+  ["editor.selectionBackground", "--selection"],
+  ["editor.inactiveSelectionBackground", "--row-active"],
+  ["editorLineNumber.foreground", "--subtle-foreground"],
+  ["editorLineNumber.activeForeground", "--muted-foreground"],
+  ["editorGutter.background", "--background"],
+  ["editorIndentGuide.background1", "--border"],
+  ["editorIndentGuide.activeBackground1", "--selection"],
+  ["editorWidget.background", "--popover"],
+  ["editorWidget.border", "--border"],
+  ["editorSuggestWidget.background", "--popover"],
+  ["editorSuggestWidget.selectedBackground", "--row-active"],
+  ["editorHoverWidget.background", "--popover"],
+  ["editorBracketMatch.background", "--row-active"],
+  ["focusBorder", "--ring"],
+  ["menu.background", "--popover"],
+  ["menu.border", "--border"],
+  ["input.background", "--inset"],
+];
+
+const defined = new Set<ThemeMode>();
+
+function chromeColors(): Record<string, string> {
+  const style = getComputedStyle(document.documentElement);
+  const colors: Record<string, string> = {};
+  for (const [slot, token] of CHROME) {
+    const value = style.getPropertyValue(token).trim();
+    if (value) colors[slot] = value;
+  }
+  return colors;
+}
+
+/** Registers (once per mode) and returns the Monaco theme name for the app's theme. */
+export function monacoTheme(mode: ThemeMode): string {
+  const name = THEMES[mode];
+  if (!defined.has(mode)) {
+    defined.add(mode);
+    monaco.editor.defineTheme(name, {
+      base: mode === "dark" ? "vs-dark" : "vs",
+      inherit: true,
+      rules: [],
+      colors: chromeColors(),
+    });
+  }
+  return name;
+}

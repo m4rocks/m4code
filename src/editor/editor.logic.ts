@@ -1,0 +1,199 @@
+import type { EditorTab } from "./editorStore";
+
+/**
+ * The editor pane's decisions, without React or Monaco: what a tab is called, which language a path speaks,
+ * which theme a `data-theme` attribute resolves to, and how a host file answer becomes something to show.
+ */
+
+/** Files above this size open as a notice instead of in the editor; Monaco would choke and the user would not read it. */
+export const MAX_EDITABLE_BYTES = 2 * 1024 * 1024;
+
+/** JetBrains Mono is the app's monospace face; the fallbacks cover the moment before the webfont settles. */
+export const EDITOR_FONT = '"JetBrains Mono Variable", ui-monospace, SFMono-Regular, monospace';
+
+const LANGUAGES: Record<string, string> = {
+  js: "javascript",
+  jsx: "javascript",
+  mjs: "javascript",
+  cjs: "javascript",
+  ts: "typescript",
+  tsx: "typescript",
+  mts: "typescript",
+  cts: "typescript",
+  json: "json",
+  jsonc: "json",
+  css: "css",
+  scss: "scss",
+  less: "less",
+  html: "html",
+  htm: "html",
+  vue: "html",
+  svelte: "html",
+  md: "markdown",
+  markdown: "markdown",
+  mdx: "mdx",
+  py: "python",
+  pyi: "python",
+  rs: "rust",
+  go: "go",
+  java: "java",
+  kt: "kotlin",
+  kts: "kotlin",
+  c: "c",
+  h: "c",
+  cc: "cpp",
+  cpp: "cpp",
+  cxx: "cpp",
+  hpp: "cpp",
+  hh: "cpp",
+  cs: "csharp",
+  rb: "ruby",
+  php: "php",
+  sh: "shell",
+  bash: "shell",
+  zsh: "shell",
+  ps1: "powershell",
+  bat: "bat",
+  cmd: "bat",
+  sql: "sql",
+  yml: "yaml",
+  yaml: "yaml",
+  xml: "xml",
+  svg: "xml",
+  toml: "ini",
+  ini: "ini",
+  cfg: "ini",
+  conf: "ini",
+  swift: "swift",
+  lua: "lua",
+  dart: "dart",
+  ex: "elixir",
+  exs: "elixir",
+  clj: "clojure",
+  cljs: "clojure",
+  scala: "scala",
+  r: "r",
+  pl: "perl",
+  proto: "protobuf",
+  graphql: "graphql",
+  gql: "graphql",
+  vb: "vb",
+};
+
+/** File names without an extension that still have a language. */
+const NAMES: Record<string, string> = {
+  dockerfile: "dockerfile",
+  ".gitignore": "plaintext",
+  ".env": "ini",
+  justfile: "plaintext",
+};
+
+/** The last segment of a path, for tab titles and file headers. Understands both separators. */
+export function basename(path: string): string {
+  const parts = path.split(/[\\/]/);
+  return parts[parts.length - 1] || path;
+}
+
+/** Everything before the last segment, or `null` when the path has no directory part. */
+export function dirname(path: string): string | null {
+  const at = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  return at <= 0 ? null : path.slice(0, at);
+}
+
+/** The Monaco language id for a path, or `plaintext` when nothing matches. */
+export function languageForPath(path: string): string {
+  const name = basename(path).toLowerCase();
+  const named = NAMES[name];
+  if (named) return named;
+  const dot = name.lastIndexOf(".");
+  if (dot <= 0) return "plaintext";
+  return LANGUAGES[name.slice(dot + 1)] ?? "plaintext";
+}
+
+/** A stable identity per tab, so reopening what is already open focuses it instead of adding a second tab. */
+export function tabKey(tab: EditorTab): string {
+  switch (tab.kind) {
+    case "file":
+      return `file:${tab.path}`;
+    case "diff":
+      return `diff:${tab.cwd}:${tab.path ?? ""}:${tab.staged ? "staged" : "worktree"}`;
+    case "checkpoint":
+      return `checkpoint:${tab.threadId}:${tab.ordinal}`;
+  }
+}
+
+/** What the tab bar writes on a tab: a file name, the file a diff is about, or the turn a checkpoint belongs to. */
+export function tabTitle(tab: EditorTab): string {
+  switch (tab.kind) {
+    case "file":
+      return basename(tab.path);
+    case "diff":
+      return tab.path ? basename(tab.path) : "Changes";
+    case "checkpoint":
+      return `Checkpoint ${tab.ordinal}`;
+  }
+}
+
+/** The second line under a tab title, when it adds something: the folder a diff was taken in, say. */
+export function tabSubtitle(tab: EditorTab): string | null {
+  switch (tab.kind) {
+    case "file":
+      return null;
+    case "diff":
+      return `${tab.staged ? "Staged in " : "Changes in "}${basename(tab.cwd)}`;
+    case "checkpoint":
+      return "Changes in this turn";
+  }
+}
+
+/** `data-theme` is `dark`, `light` or anything else meaning "follow the system". */
+export function resolveThemeMode(theme: string | undefined, prefersDark: boolean): "dark" | "light" {
+  if (theme === "dark") return "dark";
+  if (theme === "light") return "light";
+  return prefersDark ? "dark" : "light";
+}
+
+/** Appends a host-relative path to a root, without doubling the separator. */
+export function joinPath(root: string, relative: string): string {
+  if (relative === "") return root;
+  const trimmed = root.replace(/[\\/]+$/, "");
+  return `${trimmed}/${relative.replace(/^[\\/]+/, "")}`;
+}
+
+/** Two paths naming the same file. The host may report either separator. */
+export function isSamePath(left: string, right: string): boolean {
+  return normalizePath(left) === normalizePath(right);
+}
+
+function normalizePath(path: string): string {
+  return path.replace(/\\/g, "/").replace(/\/+$/, "");
+}
+
+/** A readable size for the notices about files the editor will not open. */
+export function formatBytes(size: number): string {
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${Math.round(size / 1024)} KB`;
+  return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export type FileProblem = "binary" | "tooLarge" | "unreadable";
+
+/** Why a host file answer cannot go into the editor, or `null` when it can. */
+export function fileProblem(file: { text: string | null; binary: boolean; size: number }): FileProblem | null {
+  if (file.binary) return "binary";
+  if (file.size > MAX_EDITABLE_BYTES) return "tooLarge";
+  if (file.text === null) return "unreadable";
+  return null;
+}
+
+/** The sentence shown in place of the editor for a file that cannot open. */
+export function fileProblemMessage(problem: FileProblem, size: number): string {
+  switch (problem) {
+    case "binary":
+      return "This file is binary, so there is nothing to edit here.";
+    case "tooLarge":
+      return `This file is ${formatBytes(size)}, too large to open in the editor.`;
+    case "unreadable":
+      return "This file could not be read.";
+  }
+}

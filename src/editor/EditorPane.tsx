@@ -1,4 +1,51 @@
-/** The editor pane: file and diff tabs. */
+import { lazy, Suspense } from "react";
+
+import { useAppStore } from "@/runtime/store";
+import { useSelection } from "@/runtime/selection";
+
+import { DiffTab } from "./DiffTab";
+import { EditorEmptyState } from "./EditorEmptyState";
+import { EditorTabs } from "./EditorTabs";
+import { QuickOpen } from "./QuickOpen";
+import { tabKey } from "./editor.logic";
+import "./editorCommands";
+import { useEditor } from "./editorStore";
+
+/** Monaco is several megabytes of editor; it loads on the first file, not with the conversation. */
+const FileTab = lazy(() => import("./FileTab").then((module) => ({ default: module.FileTab })));
+
+/**
+ * The editor pane: a strip of tabs over a Monaco file, a diff review, or the changes one turn made. `editorCommands`
+ * is imported for its side effect, so the pane's commands exist even while the pane itself is closed.
+ */
 export function EditorPane() {
-  return <div className="p-3 text-xs text-subtle-foreground">Files and diffs land here.</div>;
+  const tabs = useEditor((store) => store.tabs);
+  const active = useEditor((store) => store.active);
+  const threadId = useSelection((state) => state.threadId);
+  const thread = useAppStore((state) => (threadId === null ? undefined : state.threads[threadId]));
+  const projectPath = useAppStore((state) => state.projects[0]?.path ?? null);
+
+  // The session's folder is where the file search runs; without a session, the first project stands in.
+  const root = thread?.cwd ?? projectPath ?? null;
+  const tab = tabs[active] ?? tabs[tabs.length - 1];
+
+  return (
+    <div data-editor-pane className="panel flex h-full min-h-0 flex-col overflow-hidden">
+      <EditorTabs />
+      <div className="min-h-0 flex-1 overflow-hidden">
+        {tab === undefined ? (
+          <EditorEmptyState />
+        ) : tab.kind === "file" ? (
+          <Suspense
+            fallback={<div className="flex h-full items-center justify-center text-xs text-subtle-foreground">Loading editor…</div>}
+          >
+            <FileTab key={tab.path} path={tab.path} root={root} />
+          </Suspense>
+        ) : (
+          <DiffTab key={tabKey(tab)} tab={tab} />
+        )}
+      </div>
+      <QuickOpen root={root} />
+    </div>
+  );
 }
