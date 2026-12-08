@@ -5,27 +5,32 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
+mod extras;
+mod files;
+mod git;
+mod scheduled;
+
 use super::Host;
 use crate::protocol::{ErrorCode, RpcError, ThreadSummary};
 
-fn unsupported(method: &str) -> RpcError {
+pub(crate) fn unsupported(method: &str) -> RpcError {
     RpcError::new(ErrorCode::Unsupported, format!("{method} is not available yet."))
 }
 
-pub async fn files(_host: &Arc<Host>, method: &str, _params: Value) -> Result<Value, RpcError> {
-    Err(unsupported(method))
+pub async fn files(host: &Arc<Host>, method: &str, params: Value) -> Result<Value, RpcError> {
+    files::call(host, method, params).await
 }
 
-pub async fn git(_host: &Arc<Host>, method: &str, _params: Value) -> Result<Value, RpcError> {
-    Err(unsupported(method))
+pub async fn git(host: &Arc<Host>, method: &str, params: Value) -> Result<Value, RpcError> {
+    git::call(host, method, params).await
 }
 
-pub async fn scheduled(_host: &Arc<Host>, method: &str, _params: Value) -> Result<Value, RpcError> {
-    Err(unsupported(method))
+pub async fn scheduled(host: &Arc<Host>, method: &str, params: Value) -> Result<Value, RpcError> {
+    scheduled::call(host, method, params).await
 }
 
-pub async fn extras(_host: &Arc<Host>, method: &str, _params: Value) -> Result<Value, RpcError> {
-    Err(unsupported(method))
+pub async fn extras(host: &Arc<Host>, method: &str, params: Value) -> Result<Value, RpcError> {
+    extras::call(host, method, params).await
 }
 
 pub async fn start_reviewer(_host: &Arc<Host>, _id: &str) -> Result<ThreadSummary, RpcError> {
