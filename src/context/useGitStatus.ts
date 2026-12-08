@@ -1,0 +1,105 @@
+import { useEffect, useRef, useState } from "react";
+
+import type { GitStatus } from "@/protocol/GitStatus";
+import type { ThreadStatus } from "@/protocol/ThreadStatus";
+import { api, getConnection } from "@/runtime/api";
+import { useAppStore } from "@/runtime/store";
+
+import { pathsOverlap } from "./changes.logic";
+
+/**
+ * The working tree of one folder, kept fresh without a poll: the host announces changed files by folder, and a
+ * turn that ends is the fallback for anything the shell never announced.
+ */
+
+export interface GitStatusResult {
+  status: GitStatus | null;
+  error: string | null;
+  loading: boolean;
+  reload: () => void;
+}
+
+/** A burst of `filesChanged` events arrives per file; wait for it to settle before asking again. */
+const SETTLE_MS = 250;
+
+interface Fetched {
+  cwd: string;
+  status: GitStatus | null;
+  error: string | null;
+}
+
+function messageOf(cause: unknown): string {
+  return cause instanceof Error ? cause.message : String(cause);
+}
+
+export function useGitStatus(cwd: string | null, threadStatus: ThreadStatus | null): GitStatusResult {
+  const [fetched, setFetched] = useState<Fetched | null>(null);
+  const [nonce, setNonce] = useState(0);
+  // A reconnect replaces the socket, so the subscription below is made again and the tree is read again.
+  const connectionStatus = useAppStore((state) => state.status);
+  const previousStatus = useRef<ThreadStatus | null>(threadStatus);
+
+  useEffect(() => {
+    if (cwd === null) return;
+    let cancelled = false;
+    const settle = (next: Fetched) => {
+      if (!cancelled) setFetched(next);
+    };
+    api.gitStatus(cwd).then(
+      (status) => settle({ cwd, status, error: null }),
+      (cause: unknown) => settle({ cwd, status: null, error: messageOf(cause) }),
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [cwd, nonce, connectionStatus]);
+
+  useEffect(() => {
+    if (cwd === null) return;
+    const connection = getConnection();
+    if (connection === null) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const unsubscribe = connection.onEvent((method, params) => {
+      if (method !== "event") return;
+      const event = params as { type?: string; root?: string };
+      if (event.type !== "filesChanged" || typeof event.root !== "string") return;
+      if (!pathsOverlap(cwd, event.root)) return;
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        setNonce((count) => count + 1);
+      }, SETTLE_MS);
+    });
+    return () => {
+      if (timer !== null) clearTimeout(timer);
+      unsubscribe();
+    };
+  }, [cwd, connectionStatus]);
+
+  useEffect(() => {
+    const was = previousStatus.current;
+    previousStatus.current = threadStatus;
+    if (cwd === null || threadStatus !== "idle") return;
+    if (was !== "working" && was !== "starting") return;
+    let cancelled = false;
+    api.gitStatus(cwd).then(
+      (status) => {
+        if (!cancelled) setFetched({ cwd, status, error: null });
+      },
+      (cause: unknown) => {
+        if (!cancelled) setFetched({ cwd, status: null, error: messageOf(cause) });
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [cwd, threadStatus]);
+
+  const current = fetched !== null && fetched.cwd === cwd ? fetched : null;
+  return {
+    status: current?.status ?? null,
+    error: current?.error ?? null,
+    loading: cwd !== null && current === null,
+    reload: () => setNonce((count) => count + 1),
+  };
+}
