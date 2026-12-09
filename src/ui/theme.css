@@ -137,11 +137,11 @@
 [data-theme="light"] {
   color-scheme: light;
 
-  --window: #ffffff;
+  --window: #f4f4f5;
   --background: #ffffff;
   --sidebar: #ffffff;
   --inset: oklch(0.97 0 0);
-  --card: oklch(0.985 0 0);
+  --card: #ffffff;
   --card-header: oklch(0.985 0 0);
   --popover: oklch(1 0 0);
   --backdrop: oklch(0 0 0 / 30%);
@@ -231,11 +231,11 @@
   [data-theme="system"] {
     color-scheme: light;
 
-    --window: #ffffff;
+    --window: #f4f4f5;
     --background: #ffffff;
     --sidebar: #ffffff;
     --inset: oklch(0.97 0 0);
-    --card: oklch(0.985 0 0);
+    --card: #ffffff;
     --card-header: oklch(0.985 0 0);
     --popover: oklch(1 0 0);
     --backdrop: oklch(0 0 0 / 30%);
