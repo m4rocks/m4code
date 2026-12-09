@@ -312,6 +312,18 @@ impl Host {
     }
 
     pub fn notify(&self, thread_id: Option<&str>, title: &str, body: &str, kind: NotifyKind) {
+        // The Notifications page decides which kinds leave the host at all: a switch that is off sends nothing.
+        let settings = self.settings();
+        let wanted = match kind {
+            NotifyKind::Finished => settings.notify_finished,
+            NotifyKind::NeedsYou => settings.notify_needs_you,
+            NotifyKind::Failed => settings.notify_failed,
+            NotifyKind::Limited => settings.notify_limited,
+            NotifyKind::Info => true,
+        };
+        if !wanted {
+            return;
+        }
         self.publish(Event::Notify { thread_id: thread_id.map(String::from), title: title.into(), body: body.into(), kind });
     }
 
@@ -642,6 +654,21 @@ mod tests {
         assert!(now.chrome_default, "the changed key is saved");
         assert_eq!(now.claude_picked, ["opus"]);
         assert_eq!(now.limits, before.limits, "a key that did not change is left alone");
+    }
+
+    #[test]
+    fn a_notification_kind_that_is_switched_off_never_leaves_the_host() {
+        let (host, _data) = host();
+        let mut events = host.subscribe();
+        host.notify(Some("t"), "Done", "Finished.", NotifyKind::Finished);
+        assert!(matches!(events.try_recv().map(|p| p.event), Ok(Event::Notify { .. })), "on by default");
+        host.set_setting("notify_finished", json!(false)).unwrap();
+        // The settings write is published too; only what follows it is under test.
+        while events.try_recv().is_ok() {}
+        host.notify(Some("t"), "Done", "Finished.", NotifyKind::Finished);
+        assert!(events.try_recv().is_err(), "the switch stops it at the host, so no desktop shows it");
+        host.notify(Some("t"), "Waiting", "Needs you.", NotifyKind::NeedsYou);
+        assert!(matches!(events.try_recv().map(|p| p.event), Ok(Event::Notify { .. })), "each kind has its own switch");
     }
 
     #[test]

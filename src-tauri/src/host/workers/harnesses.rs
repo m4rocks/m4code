@@ -245,15 +245,18 @@ fn apply(settings: &mut Settings, harness: Harness, path: &str, value: Value) ->
             settings.custom_subagents = serde_json::from_value(value).map_err(|e| format!("custom_subagents: {e}"))?;
         }
         "claude_subagents" => {
+            only_claude(harness)?;
             let asked: SubagentAccess = serde_json::from_value(value).map_err(|e| format!("claude_subagents: {e}"))?;
             let both = asked.on && asked.cross_harness;
             settings.claude_subagents = SubagentAccess { on: both, cross_harness: both, edits: asked.edits };
         }
         "claude_subagents.on" | "claude_subagents.cross_harness" => {
+            only_claude(harness)?;
             let on = serde_json::from_value::<bool>(value).map_err(|e| format!("{path}: {e}"))?;
             settings.claude_subagents = SubagentAccess { on, cross_harness: on, edits: settings.claude_subagents.edits };
         }
         "claude_subagents.edits" => {
+            only_claude(harness)?;
             settings.claude_subagents.edits = serde_json::from_value(value).map_err(|e| format!("{path}: {e}"))?;
         }
         other if other.starts_with("custom_subagents.") => {
@@ -500,6 +503,17 @@ mod tests {
         let err = apply(&mut settings, Harness::Claude, "limits", json!("not a skill!")).unwrap_err();
         assert!(err.contains("is not a skill name"), "{err}");
         assert_eq!(settings.limits.text(), "dataviz, claude-api", "a refused list leaves the old one");
+    }
+
+    #[test]
+    fn another_harness_page_cannot_write_claudes_subagent_switches() {
+        let mut settings = Settings::default();
+        for path in ["claude_subagents", "claude_subagents.on", "claude_subagents.edits"] {
+            let value = if path == "claude_subagents" { json!({ "on": true, "edits": true }) } else { json!(true) };
+            let err = apply(&mut settings, Harness::Codex, path, value).unwrap_err();
+            assert!(err.contains("Claude Code settings") || err.contains("own page"), "{path}: {err}");
+        }
+        assert!(apply(&mut settings, Harness::Claude, "claude_subagents.on", json!(true)).is_ok());
     }
 
     #[test]

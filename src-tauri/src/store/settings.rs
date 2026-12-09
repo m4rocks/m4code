@@ -66,6 +66,11 @@ fn default_auto_compact() -> bool {
     true
 }
 
+/// The Notifications switches start on: a desktop notice is what a background session is for.
+fn default_notify() -> bool {
+    true
+}
+
 fn default_auto_compact_threshold() -> u64 {
     crate::harness::compaction::THRESHOLD_PERCENT
 }
@@ -151,12 +156,16 @@ pub struct Settings {
     /// Whether m4code sends a one-time notice to the working model when usage reaches 90% (Settings → General).
     #[serde(default = "default_auto_compact")]
     pub notify_model_on_limit: bool,
-    /// Whether m4code automatically hands off a working session to another available model when its usage limit is hit.
-    #[serde(default = "default_auto_compact")]
-    pub auto_handoff_on_limit: bool,
-    /// Optional preferred model for auto-handoff when a harness hits its usage limit; `None` picks automatically.
-    #[serde(default)]
-    pub auto_handoff_model: Option<TextGenerationModel>,
+    /// Whether the host tells the desktop it finished a turn (`notify_finished`). The four switches are the
+    /// Notifications page; `Host::notify` reads them, so a kind that is off is never sent at all.
+    #[serde(default = "default_notify")]
+    pub notify_finished: bool,
+    #[serde(default = "default_notify")]
+    pub notify_needs_you: bool,
+    #[serde(default = "default_notify")]
+    pub notify_failed: bool,
+    #[serde(default = "default_notify")]
+    pub notify_limited: bool,
 }
 
 impl Default for Settings {
@@ -188,8 +197,10 @@ impl Default for Settings {
             auto_compact_threshold: default_auto_compact_threshold(),
             usage_display: Default::default(),
             notify_model_on_limit: true,
-            auto_handoff_on_limit: true,
-            auto_handoff_model: None,
+            notify_finished: true,
+            notify_needs_you: true,
+            notify_failed: true,
+            notify_limited: true,
         }
     }
 }

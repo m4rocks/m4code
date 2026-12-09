@@ -128,6 +128,21 @@ fn pace(used_pct: Option<f32>, resets_at: Option<i64>, duration_mins: Option<u32
     }
 }
 
+/// A harness's stored windows as the runway tracker reads them, so a nudge needs no reader of its own: the poll that
+/// fills the footer fills this too.
+pub fn stored_limits(host: &Host, harness: crate::harness::Harness) -> crate::store::UsageLimits {
+    let mut limits = crate::store::UsageLimits::default();
+    for row in host.db.usage_windows().into_iter().filter(|row| row.harness == harness.key()) {
+        let limit = crate::store::RateLimit { utilization: row.used_pct.map(|pct| pct / 100.0), resets_at: row.resets_at, seen_at: row.checked_at };
+        match row.id.as_str() {
+            "five_hour" => limits.five_hour = Some(limit),
+            "seven_day" => limits.seven_day = Some(limit),
+            _ => {}
+        }
+    }
+    limits
+}
+
 /// The enabled harnesses with a usage reader, in the footer's order.
 fn readers(host: &Host) -> Vec<Harness> {
     host.settings()

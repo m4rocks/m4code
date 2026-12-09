@@ -21,6 +21,9 @@ use crate::store::db::{Tokens, now_ms};
 
 use super::Host;
 
+/// How often a running session looks at the stored usage windows, as the old app's poll did.
+const LIMITS_TICK: Duration = Duration::from_secs(60);
+
 #[derive(Debug)]
 pub enum Command {
     Send(QueuedMessage, bool),
@@ -120,6 +123,8 @@ struct Actor {
     finished: bool,
     /// Seed the next prompt with the transcript, because the agent's own memory of it was lost (a rewind or a handoff).
     seed_history: bool,
+    /// The usage windows this session has watched, so the model is nudged once per window as it nears the limit.
+    runway: crate::harness::limits::RunwayTracker,
 }
 
 pub fn spawn(host: Arc<Host>, id: String) -> Handle {
@@ -171,6 +176,7 @@ async fn run(
         gone: false,
         finished: false,
         seed_history: false,
+        runway: Default::default(),
     };
     let seeded = host.db.thread_meta(&id)["seedHistory"].as_bool() == Some(true);
     actor.seed_history = seeded;
@@ -189,6 +195,9 @@ async fn run(
     actor.publish_state();
     let mut flush = tokio::time::interval(Duration::from_millis(250));
     flush.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // The usage foot is polled by the host's jobs; this reads what that stored, a minute apart, as the old app did.
+    let mut limits = tokio::time::interval(LIMITS_TICK);
+    limits.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut stopping = false;
     if !failed {
         loop {
@@ -209,6 +218,7 @@ async fn run(
                     let Some((generation, result)) = turn else { break };
                     actor.turn_ended(generation, result).await;
                 }
+                _ = limits.tick() => actor.nudge_near_limit().await,
                 _ = flush.tick() => actor.save(),
             }
             // The connection died for good: stop here, so the next send starts a fresh actor that resumes the thread
@@ -885,6 +895,27 @@ impl Actor {
         Box::pin(self.send_next()).await;
     }
 
+    /// Once per window, while a turn is running, tell the model how much of the limit is left and what to do about it.
+    /// The old app read the same figures from the usage poll and nudged through the same steering path.
+    async fn nudge_near_limit(&mut self) {
+        if self.turn.is_none() || !self.can_steer() {
+            return;
+        }
+        let settings = self.host.settings();
+        if !settings.notify_model_on_limit {
+            return;
+        }
+        let usage = crate::host::usage::stored_limits(&self.host, self.harness);
+        let cached = &self.thread.cache_usage;
+        let cumulative = cached.input_tokens.saturating_add(cached.output_tokens);
+        let handoff = matches!(settings.limit_policy, crate::protocol::LimitPolicy::Handoff { .. });
+        let Some(nudge) = self.runway.observe(&usage, cumulative, handoff, now_ms()) else { return };
+        let at = self.thread.notice(format!("Approaching the {} usage limit ({}%) — told the model.", nudge.window_label, nudge.percent_used), false);
+        self.changed(at);
+        let message = QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text: nudge.message, attachments: vec![], created_at: now_ms() };
+        self.on_command(Command::Send(message, true)).await;
+    }
+
     fn settle_running_tools(&mut self) {
         let mut first = None;
         for (at, entry) in self.thread.entries.iter_mut().enumerate() {
@@ -1092,6 +1123,7 @@ mod tests {
             gone: false,
             finished: false,
             seed_history: false,
+            runway: Default::default(),
         }
     }
 
