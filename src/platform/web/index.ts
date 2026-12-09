@@ -51,6 +51,6 @@ export const platform: Platform = {
     if (Notification.permission === "default") await Notification.requestPermission();
     if (Notification.permission === "granted") new Notification(title, { body });
   },
-  pickFolder: async () => null,
+  pickFolder: null,
   window: null,
 };

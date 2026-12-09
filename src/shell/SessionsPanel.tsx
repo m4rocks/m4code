@@ -1,5 +1,6 @@
 import { ChevronDown, FolderOpen, Plus, Search, Settings2 } from "lucide-react";
 import { useMemo, useState } from "react";
+import { toast } from "sonner";
 
 import {
   DropdownMenu,
@@ -9,6 +10,9 @@ import {
   DropdownMenuTrigger,
 } from "@/ui/dropdown-menu";
 
+import { messageOf } from "@/lib/errors";
+import { usePlatform } from "@/platform/usePlatform";
+import { api } from "@/runtime/api";
 import { AddProjectDialog } from "@/sessions/AddProjectDialog";
 import { SessionList } from "@/sessions/SessionList";
 import { startNewSession } from "@/sessions/newSession";
@@ -30,6 +34,19 @@ export function SessionsPanel() {
   const projectName = chosen?.name ?? "All projects";
 
   const query = useMemo(() => filter.trim().toLowerCase(), [filter]);
+
+  // The desktop's own folder picker when there is one, once per click; a browser browses the host's folders instead.
+  const platform = usePlatform();
+  const addProject = () => {
+    const pick = platform?.pickFolder ?? null;
+    if (pick === null) {
+      setAdding(true);
+      return;
+    }
+    void pick()
+      .then((folder) => (folder === null ? undefined : api.addProject(folder)))
+      .catch((cause: unknown) => toast.error("Could not add the project", { description: messageOf(cause) }));
+  };
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -53,7 +70,7 @@ export function SessionsPanel() {
               </DropdownMenuItem>
             ))}
             <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={() => setAdding(true)}>Add project…</DropdownMenuItem>
+            <DropdownMenuItem onSelect={addProject}>Add project…</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
         <button

@@ -117,7 +117,7 @@ export function SessionMenuEntries({
         if (entry.kind === "submenu") {
           return (
             <Sub key={entry.id}>
-              <SubTrigger disabled={entry.disabled}>
+              <SubTrigger disabled={entry.disabled} className="gap-2 text-xs">
                 <Icon className="size-3.5" />
                 {entry.label}
               </SubTrigger>

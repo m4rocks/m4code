@@ -65,7 +65,7 @@ function fakePlatform(kind: PlatformKind): Platform {
       mocks.notify(title, body);
       return Promise.resolve();
     },
-    pickFolder: () => Promise.resolve(null),
+    pickFolder: null,
     window: null,
   };
 }

@@ -10,6 +10,7 @@ import {
   isSamePath,
   joinPath,
   languageForPath,
+  rgbaToHex,
   MAX_EDITABLE_BYTES,
   resolvePath,
   resolveThemeMode,
@@ -116,5 +117,12 @@ describe("files the editor refuses", () => {
     expect(formatBytes(512)).toBe("512 B");
     expect(formatBytes(2048)).toBe("2 KB");
     expect(formatBytes(3 * 1024 * 1024)).toBe("3.0 MB");
+  });
+});
+
+describe("rgbaToHex", () => {
+  it("writes an opaque colour as six digits and a translucent one as eight", () => {
+    expect(rgbaToHex(18, 18, 18, 255)).toBe("#121212");
+    expect(rgbaToHex(0, 0, 0, 15)).toBe("#0000000f");
   });
 });

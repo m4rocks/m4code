@@ -30,8 +30,11 @@ export interface Platform {
   connection(): Promise<ConnectionInfo>;
   openExternal(url: string): Promise<void>;
   notify(title: string, body: string): Promise<void>;
-  /** A folder picker when the platform has one; null means the UI falls back to the host's folder browser. */
-  pickFolder(): Promise<string | null>;
+  /**
+   * The platform's own folder picker, resolving to the folder or null when cancelled; null where there is none (a
+   * browser), so the UI browses the host's folders instead.
+   */
+  pickFolder: (() => Promise<string | null>) | null;
   /** Window controls when the app draws its own top bar, null in a browser. */
   window: PlatformWindow | null;
 }

@@ -3,9 +3,9 @@ import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
 /**
- * A card in the right sidebar, as the old app drew it: an 8px radius, a 1px outline, 4px of padding, and cards
- * separated by the 6px gutter rather than by hairlines. The fill is the window's own, so a card reads as an outline
- * on the flat surface.
+ * A card in the right sidebar: an 8px radius, a 1px outline, 4px of padding, and cards separated by the 6px gutter
+ * rather than by hairlines. The sidebar has no fill of its own; a card is one step lighter than the page, with a
+ * faint shadow, so it reads as raised above it.
  */
 export function Panel({
   children,
@@ -19,7 +19,7 @@ export function Panel({
   return (
     <Tag
       className={cn(
-        "flex min-h-0 min-w-0 shrink-0 flex-col gap-1 overflow-hidden rounded-[var(--panel-radius)] border border-panel-border bg-background p-1",
+        "flex min-h-0 min-w-0 shrink-0 flex-col gap-1 overflow-hidden rounded-[var(--panel-radius)] border border-panel-border bg-card p-1 shadow-xs",
         className,
       )}
     >

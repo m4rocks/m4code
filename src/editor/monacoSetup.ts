@@ -6,7 +6,7 @@ import JsonWorker from "monaco-editor/language/json/json.worker?worker";
 import TsWorker from "monaco-editor/language/typescript/ts.worker?worker";
 import CoreWorker from "monaco-editor/editor/editor.worker?worker";
 
-import { EDITOR_FONT } from "./editor.logic";
+import { EDITOR_FONT, rgbaToHex } from "./editor.logic";
 
 /**
  * Monaco, from the installed package rather than the CDN.
@@ -95,12 +95,28 @@ const CHROME: ReadonlyArray<readonly [string, string]> = [
 
 const defined = new Set<ThemeMode>();
 
+/**
+ * Any colour the page can draw, as hex. The theme's tokens are `oklch(…)` and the like, which Monaco rejects (a theme
+ * holding one throws as the editor applies it), so a 1×1 canvas paints each and reads the pixel back.
+ */
+function toHex(value: string, paint: CanvasRenderingContext2D | null): string | null {
+  if (paint === null) return null;
+  paint.clearRect(0, 0, 1, 1);
+  paint.fillStyle = "#00000000";
+  paint.fillStyle = value;
+  paint.fillRect(0, 0, 1, 1);
+  const [red, green, blue, alpha] = paint.getImageData(0, 0, 1, 1).data;
+  return rgbaToHex(red, green, blue, alpha);
+}
+
 function chromeColors(): Record<string, string> {
   const style = getComputedStyle(document.documentElement);
+  const paint = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
   const colors: Record<string, string> = {};
   for (const [slot, token] of CHROME) {
     const value = style.getPropertyValue(token).trim();
-    if (value) colors[slot] = value;
+    const hex = value ? toHex(value, paint) : null;
+    if (hex) colors[slot] = hex;
   }
   return colors;
 }

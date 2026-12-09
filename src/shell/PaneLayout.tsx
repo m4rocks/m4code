@@ -169,8 +169,9 @@ export function PaneLayout({
                       panelRef={editorPanel}
                       collapsible
                       collapsedSize={0}
-                      defaultSize="45"
-                      minSize="20"
+                      // The editor is what the mode is for, so it takes most of the row and the chat keeps a column.
+                      defaultSize="68"
+                      minSize="30"
                       className="min-w-0"
                     >
                       <div inert={!showEditor} className="h-full min-h-0 overflow-hidden bg-background">{editor}</div>
@@ -192,7 +193,7 @@ export function PaneLayout({
                   groupResizeBehavior="preserve-pixel-size"
                   className="min-w-0"
                 >
-                  <div inert={!showRight} className="h-full min-h-0 overflow-hidden bg-window">{right}</div>
+                  <div inert={!showRight} className="h-full min-h-0 overflow-hidden bg-background">{right}</div>
                 </ResizablePanel>
               </ResizablePanelGroup>
             </ResizablePanel>

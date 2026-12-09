@@ -1,4 +1,4 @@
-import { Minus, PanelBottom, PanelLeft, PanelRight, Square, X } from "lucide-react";
+import { GalleryVerticalEnd, Minus, PanelBottom, PanelLeft, Square, X } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
@@ -9,8 +9,8 @@ import { useAppStore } from "@/runtime/store";
 import { hidesLeft, useShellLayout } from "./layout";
 
 /**
- * The strip above the panels, as the old app drew it: the open session's title and folder on the left after the
- * sidebar toggle, the panel toggles on the right, and — where the app draws its own chrome — the window buttons.
+ * The strip above the panels: the open session's title and folder on the left, the toggles for the sessions list, the
+ * cards column and the shell on the right, and — where the app draws its own chrome — the window buttons.
  * It is the window's own background, with no line under it; the panels below are cards in the gutter.
  */
 
@@ -68,10 +68,15 @@ export function TopBar({ narrow, onOpenLeft, onOpenRight }: TopBarProps) {
   const leftWidth = useShellLayout((state) => state.leftWidth);
   const expanded = useShellLayout((state) => state.expanded);
   const toggleTerminal = useShellLayout((state) => state.toggleTerminal);
+  const editing = hidesLeft(expanded);
 
   const thread = useAppStore((state) => (activeThreadId ? state.threads[activeThreadId] : undefined));
   const nativeWindow = platform?.window ?? null;
   const mac = platform?.platformName === "macos";
+  const sidebarShown = !narrow && leftOpen && !editing;
+  // The title sits over the conversation, so with the session list open it starts past the list's edge; macOS keeps
+  // room for its window buttons either way.
+  const titleStart = Math.max(mac ? 80 : 10, sidebarShown ? leftWidth + 12 : 0);
 
   const title = thread?.title ?? "m4code";
   const cwd = thread?.cwd ?? null;
@@ -83,17 +88,13 @@ export function TopBar({ narrow, onOpenLeft, onOpenRight }: TopBarProps) {
         void nativeWindow?.toggleMaximize();
       }}
       className="relative flex shrink-0 select-none items-center gap-1.5"
-      style={{ height: "var(--topbar-h)", paddingLeft: mac ? 80 : 10, paddingRight: nativeWindow ? 0 : 6 }}
+      style={{ height: "var(--topbar-h)", paddingLeft: titleStart, paddingRight: nativeWindow ? 0 : 6 }}
     >
       {/* The session list's divider runs to the top of the window, so the bar carries the part above it. A mode that
           gives the sidebar up has no divider to carry. */}
-      {narrow || !leftOpen || hidesLeft(expanded) ? null : (
+      {sidebarShown ? (
         <div aria-hidden className="absolute inset-y-0 w-px bg-border" style={{ left: leftWidth }} />
-      )}
-
-      <IconButton label={narrow ? "Open sessions" : "Toggle sessions"} active={leftOpen} onClick={onOpenLeft}>
-        <PanelLeft className="size-4" />
-      </IconButton>
+      ) : null}
 
       <div className="flex min-w-0 flex-1 items-center gap-2" data-tauri-drag-region>
         <span className="min-w-0 shrink truncate text-[13px] font-medium text-foreground">{title}</span>
@@ -105,8 +106,19 @@ export function TopBar({ narrow, onOpenLeft, onOpenRight }: TopBarProps) {
       </div>
 
       <div className="no-drag flex items-center gap-0.5">
-        <IconButton label={narrow ? "Open context" : "Toggle context"} active={rightOpen} onClick={onOpenRight}>
-          <PanelRight className="size-4" />
+        <IconButton
+          label={narrow ? "Open sessions" : "Toggle sessions"}
+          active={leftOpen && !editing}
+          onClick={onOpenLeft}
+        >
+          <PanelLeft className="size-4" />
+        </IconButton>
+        <IconButton
+          label={narrow ? "Open context" : "Toggle context"}
+          active={rightOpen && !editing}
+          onClick={onOpenRight}
+        >
+          <GalleryVerticalEnd className="size-4" />
         </IconButton>
         <IconButton label="Toggle shell" active={terminalOpen} onClick={toggleTerminal}>
           <PanelBottom className="size-4" />

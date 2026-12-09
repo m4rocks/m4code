@@ -207,3 +207,9 @@ export function fileProblemMessage(problem: FileProblem, size: number): string {
       return "This file could not be read.";
   }
 }
+
+/** `#rrggbb`, or `#rrggbbaa` when the colour is not opaque: the only forms Monaco's theme parser takes. */
+export function rgbaToHex(red: number, green: number, blue: number, alpha: number): string {
+  const byte = (value: number) => Math.round(value).toString(16).padStart(2, "0");
+  return `#${byte(red)}${byte(green)}${byte(blue)}${alpha >= 255 ? "" : byte(alpha)}`;
+}

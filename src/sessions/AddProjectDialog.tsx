@@ -1,7 +1,6 @@
 import { ArrowUp, Folder } from "lucide-react";
 import { useEffect, useState } from "react";
 
-import { usePlatform } from "@/platform/usePlatform";
 import { api, type BrowseResult } from "@/runtime/api";
 import { Button } from "@/ui/button";
 import {
@@ -15,9 +14,8 @@ import {
 import { Input } from "@/ui/input";
 
 /**
- * Adding a project. The desktop app shows its native folder picker as soon as the dialog opens; a browser
- * tab, which has no picker, browses the host's folders instead. Cancelling the picker falls back to the same
- * browser, so a change of mind lands somewhere useful.
+ * Adding a project from a browser tab, which has no folder picker of its own: the host's folders, browsed from home.
+ * The desktop app uses its native picker instead (the sidebar's project menu) and never opens this.
  */
 export function AddProjectDialog({
   open,
@@ -37,34 +35,26 @@ export function AddProjectDialog({
 }
 
 function ProjectPicker({ onClose }: { onClose: () => void }) {
-  const platform = usePlatform();
   const [listing, setListing] = useState<BrowseResult | null>(null);
   const [path, setPath] = useState("");
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    void (async () => {
-      try {
-        const picked = platform === null ? null : await platform.pickFolder();
-        if (cancelled) return;
-        if (picked !== null) {
-          await api.addProject(picked);
-          if (!cancelled) onClose();
-          return;
-        }
-        const home = await api.browse();
+    api.browse().then(
+      (home) => {
         if (cancelled) return;
         setListing(home);
         setPath(home.path);
-      } catch (cause) {
+      },
+      (cause: unknown) => {
         if (!cancelled) setError(String(cause));
-      }
-    })();
+      },
+    );
     return () => {
       cancelled = true;
     };
-  }, [platform, onClose]);
+  }, []);
 
   const browse = (to?: string) => {
     void api

@@ -1,4 +1,5 @@
 import {
+  Check,
   ChevronDown,
   CircleCheck,
   CircleDot,
@@ -16,6 +17,7 @@ import { cn } from "@/lib/utils";
 import type { GithubItem } from "@/protocol/GithubItem";
 import type { GithubPage } from "@/protocol/GithubPage";
 import { Input } from "@/ui/input";
+import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from "@/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
 
 import {
@@ -228,9 +230,7 @@ function optionsFor(chip: Chip, page: GithubPage | undefined): Option[] {
 
 function ChipButton({ chip, query, page, onAction }: { chip: Chip; query: ListQuery; page: GithubPage | undefined; onAction: (action: QueryAction) => void }) {
   const [open, setOpen] = useState(false);
-  const [filter, setFilter] = useState("");
   const options = optionsFor(chip, page);
-  const shown = options.filter((option) => option.label.toLowerCase().includes(filter.trim().toLowerCase()));
   const current = chip.id === "review" ? query.review : chip.id === "checks" ? query.checks : chip.id === "sort" ? query.sort : query[chip.id];
 
   const pick = (value: string) => {
@@ -239,17 +239,10 @@ function ChipButton({ chip, query, page, onAction }: { chip: Chip; query: ListQu
     else if (chip.id === "sort") onAction({ type: "sort", value: value as ListQuery["sort"] });
     else onAction({ type: "filter", field: chip.id, value });
     setOpen(false);
-    setFilter("");
   };
 
   return (
-    <Popover
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next);
-        if (!next) setFilter("");
-      }}
-    >
+    <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <button
           type="button"
@@ -264,56 +257,37 @@ function ChipButton({ chip, query, page, onAction }: { chip: Chip; query: ListQu
           <ChevronDown aria-hidden size={12} />
         </button>
       </PopoverTrigger>
-      <PopoverContent align="start" sideOffset={6} className="flex w-[260px] flex-col gap-2 rounded-[10px] border-panel-border p-2.5 shadow-lg">
-        <div className="flex items-center justify-between px-0.5">
-          <span className="text-[10.5px] font-semibold tracking-[0.08em] text-subtle-foreground uppercase">GitHub</span>
-          <span className="text-[10.5px] text-subtle-foreground">Esc closes</span>
-        </div>
-        <Input
-          autoFocus
-          aria-label={`Filter ${chip.id}`}
-          placeholder="Filter"
-          value={filter}
-          onChange={(event) => setFilter(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && shown.length === 1) pick(shown[0].value);
-          }}
-          className="h-7 text-xs"
-        />
-        <div className="flex max-h-[280px] flex-col gap-0.5 overflow-y-auto">
-          {chip.id === "review" || chip.id === "checks" || chip.id === "sort" ? null : (
-            <MenuRow label={ANY_LABELS[chip.id]} checked={current === ""} onClick={() => pick("")} />
-          )}
-          {shown.map((option) => (
-            <MenuRow
-              key={option.value}
-              label={option.label}
-              checked={current === option.value}
-              color={option.color}
-              onClick={() => pick(option.value)}
-            />
-          ))}
-          {shown.length === 0 ? <div className="px-2 py-1.5 text-[11.5px] text-subtle-foreground">Nothing matches</div> : null}
-        </div>
+      <PopoverContent align="start" sideOffset={6} className="w-[260px] p-0">
+        <Command>
+          <CommandInput aria-label={`Filter ${chip.id}`} placeholder="Filter" className="text-xs" />
+          <CommandList className="max-h-[280px]">
+            <CommandEmpty className="py-3 text-center text-[11.5px] text-subtle-foreground">Nothing matches</CommandEmpty>
+            {chip.id === "review" || chip.id === "checks" || chip.id === "sort" ? null : (
+              <MenuRow label={ANY_LABELS[chip.id]} checked={current === ""} onSelect={() => pick("")} />
+            )}
+            {options.map((option) => (
+              <MenuRow
+                key={option.value}
+                label={option.label}
+                checked={current === option.value}
+                color={option.color}
+                onSelect={() => pick(option.value)}
+              />
+            ))}
+          </CommandList>
+        </Command>
       </PopoverContent>
     </Popover>
   );
 }
 
-function MenuRow({ label, checked, color, onClick }: { label: string; checked: boolean; color?: string; onClick: () => void }) {
+function MenuRow({ label, checked, color, onSelect }: { label: string; checked: boolean; color?: string; onSelect: () => void }) {
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={cn(
-        "flex items-center gap-2 rounded-[6px] border border-transparent px-2 py-[5px] text-left text-[12.5px] text-foreground transition-colors hover:bg-secondary-hover",
-        checked && "border-ring",
-      )}
-    >
+    <CommandItem value={label} onSelect={onSelect} className="text-[12.5px]">
       {color === undefined ? null : <span aria-hidden className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: color }} />}
       <span className="min-w-0 flex-1 truncate">{label}</span>
-      {checked ? <span className="text-[10.5px] text-subtle-foreground">✓</span> : null}
-    </button>
+      {checked ? <Check aria-hidden className="size-3.5" /> : null}
+    </CommandItem>
   );
 }
 

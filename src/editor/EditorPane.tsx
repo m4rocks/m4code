@@ -6,6 +6,7 @@ import { useSelection } from "@/runtime/selection";
 import { DiffTab } from "./DiffTab";
 import { EditorEmptyState } from "./EditorEmptyState";
 import { EditorTabs } from "./EditorTabs";
+import { FileTree } from "./FileTree";
 import { QuickOpen } from "./QuickOpen";
 import { tabKey } from "./editor.logic";
 import "./editorCommands";
@@ -15,8 +16,9 @@ import { useEditor } from "./editorStore";
 const FileTab = lazy(() => import("./FileTab").then((module) => ({ default: module.FileTab })));
 
 /**
- * The editor pane: a strip of tabs over a Monaco file, a diff review, or the changes one turn made. `editorCommands`
- * is imported for its side effect, so the pane's commands exist even while the pane itself is closed.
+ * The editor pane: the project's files on the left, and a strip of tabs over a Monaco file, a diff review, or the
+ * changes one turn made. `editorCommands` is imported for its side effect, so the pane's commands exist even while
+ * the pane itself is closed.
  */
 export function EditorPane() {
   const tabs = useEditor((store) => store.tabs);
@@ -30,20 +32,27 @@ export function EditorPane() {
   const tab = tabs[active] ?? tabs[tabs.length - 1];
 
   return (
-    <div data-editor-pane className="flex h-full min-h-0 flex-col overflow-hidden">
-      <EditorTabs />
-      <div className="min-h-0 flex-1 overflow-hidden">
-        {tab === undefined ? (
-          <EditorEmptyState />
-        ) : tab.kind === "file" ? (
-          <Suspense
-            fallback={<div className="flex h-full items-center justify-center text-xs text-subtle-foreground">Loading editor…</div>}
-          >
-            <FileTab key={tab.path} path={tab.path} />
-          </Suspense>
-        ) : (
-          <DiffTab key={tabKey(tab)} tab={tab} />
-        )}
+    <div data-editor-pane className="flex h-full min-h-0 overflow-hidden">
+      {root === null ? null : (
+        <div className="w-[220px] shrink-0 border-r border-border">
+          <FileTree root={root} />
+        </div>
+      )}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        <EditorTabs />
+        <div className="min-h-0 flex-1 overflow-hidden">
+          {tab === undefined ? (
+            <EditorEmptyState />
+          ) : tab.kind === "file" ? (
+            <Suspense
+              fallback={<div className="flex h-full items-center justify-center text-xs text-subtle-foreground">Loading editor…</div>}
+            >
+              <FileTab key={tab.path} path={tab.path} />
+            </Suspense>
+          ) : (
+            <DiffTab key={tabKey(tab)} tab={tab} />
+          )}
+        </div>
       </div>
       <QuickOpen root={root} />
     </div>

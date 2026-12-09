@@ -96,8 +96,12 @@ export const useShellLayout = create<ShellLayoutState>()((set, get) => {
   };
   return {
     ...initial,
-    toggleLeft: () => patch({ leftOpen: !get().leftOpen }),
-    toggleRight: () => patch({ rightOpen: !get().rightOpen }),
+    // The editor takes both sidebars' room, so asking for either one is asking to leave the editor: it closes and the
+    // sidebar shows, rather than the toggle flipping a sidebar nobody can see.
+    toggleLeft: () =>
+      patch(get().expanded === "editor" ? { expanded: null, leftOpen: true } : { leftOpen: !get().leftOpen }),
+    toggleRight: () =>
+      patch(get().expanded === "editor" ? { expanded: null, rightOpen: true } : { rightOpen: !get().rightOpen }),
     toggleExpanded: (mode) => patch({ expanded: get().expanded === mode ? null : mode }),
     closeExpanded: () => patch({ expanded: null }),
     toggleTerminal: () => patch({ terminalOpen: !get().terminalOpen }),

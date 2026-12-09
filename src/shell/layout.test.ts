@@ -57,3 +57,21 @@ describe("the layout flags", () => {
     expect(JSON.parse(stored)).toMatchObject({ terminalOpen: true, leftOpen: true });
   });
 });
+
+describe("leaving the editor", () => {
+  it("closes the editor and shows the sidebar whose toggle was pressed", () => {
+    useShellLayout.setState({ leftOpen: false, rightOpen: false, expanded: "editor" });
+    useShellLayout.getState().toggleLeft();
+    expect(useShellLayout.getState()).toMatchObject({ expanded: null, leftOpen: true, rightOpen: false });
+
+    useShellLayout.setState({ expanded: "editor" });
+    useShellLayout.getState().toggleRight();
+    expect(useShellLayout.getState()).toMatchObject({ expanded: null, rightOpen: true });
+  });
+
+  it("keeps the editor open when the shell is toggled", () => {
+    useShellLayout.setState({ expanded: "editor" });
+    useShellLayout.getState().toggleTerminal();
+    expect(useShellLayout.getState().expanded).toBe("editor");
+  });
+});

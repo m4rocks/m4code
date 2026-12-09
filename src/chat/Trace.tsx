@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronRight } from "lucide-react";
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
 
@@ -118,7 +118,7 @@ export function TraceBadge({
   return (
     <span
       className={cn(
-        "shrink-0 rounded-[4px] border px-[5px] py-[1px] text-[10.5px] leading-[1.5] whitespace-nowrap",
+        "shrink-0 rounded-[4px] border px-[5px] text-[10.5px] leading-[14px] whitespace-nowrap",
         tone === "busy" && "border-panel-border bg-card text-busy",
         tone === "failed" &&
           "border-destructive-subtle-border bg-destructive-subtle text-destructive",
@@ -145,30 +145,29 @@ export function Kbd({ children, className }: { children: ReactNode; className?: 
   );
 }
 
-/** A message's action: 20 square, 5px radius, a 12.5px icon, muted until the pointer reaches it. */
+/**
+ * A message's action: 20 square, 5px radius, a 12.5px icon, muted until the pointer reaches it. Other props reach
+ * the button, so it can be a menu's trigger.
+ */
 export function MessageActionButton({
   label,
-  disabled = false,
-  onClick,
+  className,
   children,
-}: {
-  label: string;
-  disabled?: boolean;
-  onClick: () => void;
-  children: ReactNode;
-}) {
+  ...props
+}: Omit<ComponentProps<"button">, "aria-label"> & { label: string }) {
   return (
     <button
       type="button"
       title={label}
       aria-label={label}
-      disabled={disabled}
-      onClick={onClick}
       className={cn(
         "flex size-[20px] shrink-0 items-center justify-center rounded-[5px] text-subtle-foreground transition-colors outline-none",
         "hover:bg-secondary-hover hover:text-foreground focus-visible:bg-secondary-hover focus-visible:text-foreground",
+        "data-[state=open]:bg-secondary-hover data-[state=open]:text-foreground",
         "disabled:cursor-default disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-subtle-foreground",
+        className,
       )}
+      {...props}
     >
       {children}
     </button>

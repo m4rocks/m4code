@@ -10,6 +10,13 @@ import {
 import { useEffect, useRef, useState } from "react";
 
 import type { Checkpoint } from "@/protocol/Checkpoint";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/ui/dropdown-menu";
 import type { ConfigOption } from "@/protocol/ConfigOption";
 
 import { RewindDialog } from "./RewindDialog";
@@ -65,7 +72,7 @@ function CopyAction({ text, label }: { text: string; label: string }) {
   );
 }
 
-/** The models this turn can be retried with, under the button that opens it. */
+/** The models this turn can be retried with, in a menu under the button that opens it. */
 function RetryModelAction({
   threadId,
   prompt,
@@ -75,63 +82,33 @@ function RetryModelAction({
   prompt: string | null;
   config: ConfigOption[];
 }) {
-  const [open, setOpen] = useState(false);
-  const root = useRef<HTMLSpanElement>(null);
   const models = otherModels(config);
   const category = config.find((option) => option.category === "model")?.category ?? "model";
-  // A click anywhere else closes the list: choosing or dismissing it are the only two things it is for.
-  useEffect(() => {
-    if (!open) return undefined;
-    const onDown = (event: MouseEvent) => {
-      if (!root.current?.contains(event.target as Node)) setOpen(false);
-    };
-    document.addEventListener("mousedown", onDown);
-    return () => document.removeEventListener("mousedown", onDown);
-  }, [open]);
 
   if (prompt === null) return null;
   return (
-    <span className="relative" ref={root}>
-      <MessageActionButton
-        label={open ? "Close the retry list" : "Retry this turn, or with another model…"}
-        onClick={() => setOpen((current) => !current)}
-      >
-        <RefreshCw className={iconClass} aria-hidden />
-      </MessageActionButton>
-      {open ? (
-        <div
-          role="menu"
-          className="absolute right-0 bottom-[24px] z-30 w-[220px] rounded-[8px] border border-panel-border bg-popover p-[4px] shadow-lg"
-        >
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              setOpen(false);
-              if (prompt !== null) void retryTurn(threadId, prompt);
-            }}
-            className="flex h-[26px] w-full items-center rounded-[5px] px-[8px] text-left text-[12.5px] text-foreground hover:bg-row-hover"
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <MessageActionButton label="Retry this turn, or with another model…">
+          <RefreshCw className={iconClass} aria-hidden />
+        </MessageActionButton>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" side="top" className="w-[220px]">
+        <DropdownMenuItem className="text-[12.5px]" onSelect={() => void retryTurn(threadId, prompt)}>
+          Retry this turn
+        </DropdownMenuItem>
+        {models.length > 0 ? <DropdownMenuSeparator /> : null}
+        {models.map((model) => (
+          <DropdownMenuItem
+            key={model.value}
+            className="text-[12.5px]"
+            onSelect={() => void retryWithModel(threadId, prompt, category, model.value)}
           >
-            <span className="min-w-0 truncate">Retry this turn</span>
-          </button>
-          <div className="my-[2px] h-px bg-border" aria-hidden />
-          {models.map((model) => (
-            <button
-              key={model.value}
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setOpen(false);
-                if (prompt !== null) void retryWithModel(threadId, prompt, category, model.value);
-              }}
-              className="flex h-[26px] w-full items-center rounded-[5px] px-[8px] text-left text-[12.5px] text-foreground hover:bg-row-hover"
-            >
-              <span className="min-w-0 truncate">{model.label}</span>
-            </button>
-          ))}
-        </div>
-      ) : null}
-    </span>
+            <span className="min-w-0 truncate">{model.label}</span>
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
