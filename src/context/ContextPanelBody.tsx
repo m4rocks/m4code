@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import {
   ArrowDownToLine,
   ChevronDown,
+  ChevronRight,
   CornerDownRight,
   ExternalLink,
   FileCode,
@@ -14,16 +15,20 @@ import {
   Terminal,
   type LucideIcon,
 } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import { useFind } from "@/chat/find";
+import { useChatJump } from "@/chat/jump";
+import { collectTurnOutline } from "@/chat/timeline.logic";
 import { recentProjectId } from "@/composer/controls.logic";
+import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 import { api } from "@/runtime/api";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
 import { useNewSessionTarget } from "@/sessions/newSession";
+import { settingCount, settingFlag } from "@/settings/settings.logic";
 import { useShellLayout } from "@/shell/layout";
 import { useShellView } from "@/shell/view";
 import {
@@ -46,16 +51,12 @@ import { useGitStatus } from "./useGitStatus";
 
 type GitOp = "commit" | "pull";
 
-function describe(cause: unknown): string {
-  return cause instanceof Error ? cause.message : String(cause);
-}
-
 /** Run something that talks to the host, saying what failed when it does. */
 async function attempt(work: () => Promise<unknown>, failure: string): Promise<void> {
   try {
     await work();
   } catch (cause) {
-    toast.error(failure, { description: describe(cause) });
+    toast.error(failure, { description: messageOf(cause) });
   }
 }
 
@@ -169,7 +170,7 @@ function Actions() {
     try {
       toast.success(await work());
     } catch (cause) {
-      toast.error(failure, { description: describe(cause) });
+      toast.error(failure, { description: messageOf(cause) });
     } finally {
       setBusy(null);
       git.reload();
@@ -191,11 +192,11 @@ function Actions() {
   const continueFresh = async (id: string) => {
     setContinuing(true);
     try {
-      const entries = useAppStore.getState().details[id]?.entries ?? [];
-      const child = await api.forkThread(id, entries.length);
-      useSelection.getState().select(child.id);
+      // The host summarises the session and starts the new one seeded with that summary, as the old app did.
+      const fresh = await api.continueFresh(id);
+      useSelection.getState().select(fresh.id);
     } catch (cause) {
-      toast.error("Could not continue in a fresh session", { description: describe(cause) });
+      toast.error("Could not continue in a fresh session", { description: messageOf(cause) });
     } finally {
       setContinuing(false);
     }
@@ -271,7 +272,7 @@ function Actions() {
           label="GitHub"
           active={githubOpen}
           disabled={cwd === null}
-          onClick={() => useShellView.getState().openGithub()}
+          onClick={() => useShellView.getState().openGithub(cwd)}
         />
       </PanelRows>
     </Panel>
@@ -279,31 +280,38 @@ function Actions() {
 }
 
 /** The agent's own outline: turn number, then the first line of the prompt. */
+/** The old app's turn outline: one row per prompt the reader typed, a click scrolls the chat to it. */
 function Outline() {
   const threadId = useSelection((state) => state.threadId);
-  const plan = useAppStore((state) => (threadId === null ? undefined : state.details[threadId]?.state?.plan)) ?? [];
-  if (plan.length === 0) return null;
+  const entries = useAppStore((state) => (threadId === null ? undefined : state.details[threadId]?.entries));
+  const [collapsed, setCollapsed] = useState(false);
+  const items = useMemo(() => (entries === undefined ? [] : collectTurnOutline(entries)), [entries]);
+  if (items.length === 0) return null;
+  const Chevron = collapsed ? ChevronRight : ChevronDown;
   return (
     <Panel>
-      <PanelLabel>
-        <span className="min-w-0 flex-1">Outline</span>
-        <span className="shrink-0 tabular-nums">{plan.length}</span>
-      </PanelLabel>
-      <PanelRows>
-        {plan.map((item, index) => (
-          <PanelRow key={`${index}:${item.text}`}>
-            <span className="w-[22px] shrink-0 text-[11px] tabular-nums text-subtle-foreground">#{index + 1}</span>
-            <span
-              className={cn(
-                "min-w-0 flex-1 truncate",
-                item.status === "completed" ? "text-subtle-foreground" : "text-foreground",
-              )}
-            >
-              {item.text}
-            </span>
-          </PanelRow>
-        ))}
-      </PanelRows>
+      <button
+        type="button"
+        aria-expanded={!collapsed}
+        onClick={() => setCollapsed((open) => !open)}
+        className="flex shrink-0 items-center justify-between gap-2 rounded-[6px] px-2 pt-1 text-[10.5px] font-semibold text-subtle-foreground uppercase outline-none transition-colors hover:bg-row-hover focus-visible:bg-row-hover"
+      >
+        <span className="flex min-w-0 items-center gap-1">
+          <Chevron aria-hidden className="size-3 shrink-0" />
+          <span className="min-w-0 truncate">Outline</span>
+        </span>
+        <span className="shrink-0 tabular-nums">{items.length}</span>
+      </button>
+      {collapsed ? null : (
+        <PanelRows className="scroll-thin max-h-[240px] overflow-y-auto">
+          {items.map((item) => (
+            <PanelRow key={`outline-${item.index}`} onClick={() => useChatJump.getState().jumpTo(item.index)}>
+              <span className="w-[22px] shrink-0 text-[11px] tabular-nums text-subtle-foreground">#{item.turn}</span>
+              <span className="min-w-0 flex-1 truncate text-foreground">{item.preview}</span>
+            </PanelRow>
+          ))}
+        </PanelRows>
+      )}
     </Panel>
   );
 }
@@ -360,9 +368,9 @@ function Meter({
   );
 }
 
-/** `124k of 200k tokens`: the old app's integer thousands, so the caption never moves as the reading climbs. */
-function contextCaption(used: number, size: number): string {
-  return `${Math.round(used / 1000)}k of ${Math.round(size / 1000)}k tokens`;
+/** `124k of 200k tokens`, in whole thousands as the old app read it: 124,900 tokens is 124k, never 125k. */
+export function contextCaption(used: number, size: number): string {
+  return `${Math.trunc(used / 1000)}k of ${Math.trunc(size / 1000)}k tokens`;
 }
 
 function Status() {
@@ -370,7 +378,8 @@ function Status() {
   const thread = useAppStore((state) => (threadId === null ? undefined : state.threads[threadId]));
   const settings = useAppStore((state) => state.settings);
   const fraction = thread ? contextFraction(thread.context ?? null) : null;
-  const threshold = Number((settings as { auto_compact_threshold?: unknown } | null)?.auto_compact_threshold ?? 90);
+  const autoCompact = settingFlag(settings, "auto_compact", true);
+  const threshold = settingCount(settings, "auto_compact_threshold", 90, { min: 50, max: 95 });
 
   if (!thread) {
     return (
@@ -398,13 +407,13 @@ function Status() {
                 ? contextCaption(context.used, context.size)
                 : `${formatTokens(context.used)} tokens`
           }
-          mark={context === null ? null : threshold}
+          mark={autoCompact && context !== null ? threshold : null}
         />
       </div>
       <PanelRows>
         <div className="flex min-h-6 items-center justify-between gap-2.5 px-2 text-[12px]">
           <span className="shrink-0 text-muted-foreground">Auto-compact</span>
-          <span className="min-w-0 truncate tabular-nums text-subtle-foreground">{threshold}% (global)</span>
+          <span className="min-w-0 truncate text-subtle-foreground">{autoCompact ? "On" : "Off"} (global)</span>
         </div>
         <div className="flex min-h-6 items-center justify-between gap-2.5 px-2 text-[12px]">
           <span className="shrink-0 text-muted-foreground">Tokens</span>

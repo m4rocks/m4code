@@ -83,7 +83,7 @@ function StatusIndicator({ thread }: { thread: SessionThread }) {
     default:
       return (
         <span className="grid size-[14px] shrink-0 place-items-center">
-          <span aria-hidden className="size-[7px] rounded-full border border-[#444]" />
+          <span aria-hidden className="size-[7px] rounded-full border border-subtle-foreground/60" />
         </span>
       );
   }

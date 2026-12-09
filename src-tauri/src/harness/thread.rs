@@ -624,19 +624,25 @@ impl Thread {
     }
 
     pub fn transcript_after(&self, after: usize, last: usize) -> String {
-        let after = if after <= self.entries.len() { after } else { 0 };
-        let start = self.entries.len().saturating_sub(last).max(after);
-        self.entries[start..]
-            .iter()
-            .filter_map(|e| match e {
-                Entry::User(t) => Some(format!("User: {t}")),
-                Entry::Agent(t) => Some(format!("Agent: {t}")),
-                Entry::Tool(call) => Some(format!("[{}: {}]", call.kind, call.title)),
-                Entry::Thought(_) | Entry::Notice { .. } | Entry::WorkspaceBoundary(_) => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n\n")
+        transcript_of(&self.entries, after, last)
     }
+}
+
+/// `transcript` over entries that are not a live `Thread` (a saved session's, say): the conversation as plain text,
+/// newest last, keeping the last `last` entries at or after `after`, without thoughts, notices or boundaries.
+pub fn transcript_of(entries: &[Entry], after: usize, last: usize) -> String {
+    let after = if after <= entries.len() { after } else { 0 };
+    let start = entries.len().saturating_sub(last).max(after);
+    entries[start..]
+        .iter()
+        .filter_map(|e| match e {
+            Entry::User(t) => Some(format!("User: {t}")),
+            Entry::Agent(t) => Some(format!("Agent: {t}")),
+            Entry::Tool(call) => Some(format!("[{}: {}]", call.kind, call.title)),
+            Entry::Thought(_) | Entry::Notice { .. } | Entry::WorkspaceBoundary(_) => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 /// Only the fields an update carries change; the rest of the call stays as it was.

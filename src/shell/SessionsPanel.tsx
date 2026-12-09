@@ -83,7 +83,7 @@ export function SessionsPanel() {
 
       <button
         type="button"
-        onClick={() => startNewSession(null)}
+        onClick={() => startNewSession(chosen?.id ?? null)}
         className="mx-2 mt-1.5 flex h-8 shrink-0 items-center gap-2 rounded-md px-2 text-left text-[13px] text-muted-foreground outline-none transition-colors hover:bg-row-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
       >
         <Plus aria-hidden className="size-3.5" />

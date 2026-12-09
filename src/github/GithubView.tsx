@@ -15,6 +15,7 @@ import { useEffect, useRef, useState, type ReactNode, type RefObject } from "rea
 import { toast } from "sonner";
 
 import { initialNewSession } from "@/composer/controls.logic";
+import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 import { usePlatform } from "@/platform/usePlatform";
 import type { GithubKind } from "@/protocol/GithubKind";
@@ -38,7 +39,6 @@ import {
   initialQuery,
   itemsParams,
   listQuery,
-  messageOf,
   type AgentAction,
   type ListQuery,
   type QueryAction,
@@ -58,6 +58,7 @@ const WIDE = 860;
 
 export function GithubView() {
   const closeGithub = useShellView((state) => state.closeGithub);
+  const openedFor = useShellView((state) => state.githubCwd);
   const threadId = useSelection((state) => state.threadId);
   const threads = useAppStore((state) => state.threads);
   const projects = useAppStore((state) => state.projects);
@@ -66,13 +67,17 @@ export function GithubView() {
   const platform = usePlatform();
 
   const threadCwd = threadId === null ? null : (threads[threadId]?.cwd ?? null);
-  const cwd = preferredCwd({ threadCwd, projects, home });
+  // The folder the pane was opened for wins: the old app's GitHub view never followed the selection, so browsing
+  // issues in one repository stays there while another session is picked behind it.
+  const cwd = openedFor ?? preferredCwd({ threadCwd, projects, home });
   const project = projects.find((candidate) => candidate.path === cwd) ?? null;
   const projectName = project?.name ?? folderName(cwd) ?? "GitHub";
 
   const [kind, setKind] = useState<GithubKind>("issues");
   const [queries, setQueries] = useState<Record<GithubKind, ListQuery>>({ issues: initialQuery("issues"), pulls: initialQuery("pulls") });
-  const [selected, setSelected] = useState<GithubItem | null>(null);
+  // The item the detail column shows, with the folder it belongs to: a folder change is a different repository, so an
+  // item opened in the old one reads as closed rather than as another repository's issue 12.
+  const [opened, setOpened] = useState<{ item: GithubItem; cwd: string | null } | null>(null);
 
   const root = useRef<HTMLDivElement | null>(null);
   const width = useContainerWidth(root);
@@ -103,6 +108,9 @@ export function GithubView() {
     // A filter change keeps the rows that were there on screen instead of flashing the skeleton.
     placeholderData: (previous) => previous,
   });
+
+  const selected = opened !== null && opened.cwd === cwd ? opened.item : null;
+  const setSelected = (item: GithubItem | null) => setOpened(item === null ? null : { item, cwd });
 
   const detailQuery = useQuery({
     queryKey: ["github", "detail", cwd, selected?.number],

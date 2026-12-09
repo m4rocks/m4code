@@ -10,6 +10,7 @@ import { focusComposer, interruptThread } from "./actions";
 import { ChatStatusBanner } from "./ChatStatusBanner";
 import { matchesFor } from "./find.logic";
 import { useFind } from "./find";
+import { useChatJump } from "./jump";
 import { FindBar } from "./FindBar";
 import {
   INITIAL_EXPAND,
@@ -210,6 +211,19 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
     virtualizer.scrollToIndex(at, { align: "center" });
   }, [findOpen, findCursor, matchKey, virtualizer]);
 
+  // The inspector's outline scrolls the chat to the prompt it names; the request is a store, so one is taken once.
+  const jumpEntry = useChatJump((state) => state.entry);
+  useEffect(() => {
+    if (jumpEntry === null) return;
+    const asked = useChatJump.getState().take();
+    if (asked === null) return;
+    const at = items.findIndex((item) => item.kind === "row" && item.row.index === asked);
+    if (at === -1) return;
+    stickRef.current = false;
+    setAtEnd(false);
+    virtualizer.scrollToIndex(at, { align: "start" });
+  }, [jumpEntry, items, virtualizer]);
+
   // Follow the end after every commit while the reader is at the end, so streamed text and measured rows stay in view.
   useEffect(() => {
     const scroller = scrollRef.current;
@@ -223,16 +237,6 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
       const typing =
         target !== null &&
         (target.tagName === "TEXTAREA" || target.tagName === "INPUT" || target.isContentEditable);
-      if (
-        (event.ctrlKey || event.metaKey) &&
-        !event.altKey &&
-        event.key.toLowerCase() === "f" &&
-        !typing
-      ) {
-        event.preventDefault();
-        useFind.getState().openFind();
-        return;
-      }
       if (event.ctrlKey && !event.metaKey && !event.altKey && event.key.toLowerCase() === "o") {
         event.preventDefault();
         dispatch({ type: "detail", value: !expand.detail });
@@ -274,7 +278,7 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
             if ((window.getSelection()?.toString() ?? "").length > 0) return;
             focusComposer();
           }}
-          className="h-full overflow-y-auto pt-[14px] [scrollbar-gutter:stable] [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-[#333333] [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar]:w-[10px]"
+          className="scroll-thin h-full overflow-y-auto pt-[14px]"
         >
           <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
             {virtualizer.getVirtualItems().map((virtual) => {

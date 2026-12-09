@@ -9,12 +9,18 @@ type MainView = "session" | "github";
 
 interface ShellViewState {
   main: MainView;
-  openGithub: () => void;
+  /**
+   * The folder the GitHub pane was opened for. The old app opened it from a session's actions, so the pane always
+   * showed that session's repository; kept here, it does not follow the selection afterwards.
+   */
+  githubCwd: string | null;
+  openGithub: (cwd: string | null) => void;
   closeGithub: () => void;
 }
 
 export const useShellView = create<ShellViewState>()((set) => ({
   main: "session",
-  openGithub: () => set({ main: "github" }),
-  closeGithub: () => set({ main: "session" }),
+  githubCwd: null,
+  openGithub: (cwd) => set({ main: "github", githubCwd: cwd }),
+  closeGithub: () => set({ main: "session", githubCwd: null }),
 }));

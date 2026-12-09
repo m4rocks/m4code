@@ -480,6 +480,29 @@
   .no-drag {
     -webkit-app-region: no-drag;
   }
+
+  /* The conversation's scrollbar, as the old app drew it: a thin, rounded thumb in the theme's handle colour, on a
+     transparent track, with the gutter reserved so a row never shifts when it appears. */
+  .scroll-thin {
+    scrollbar-gutter: stable;
+  }
+
+  .scroll-thin::-webkit-scrollbar {
+    width: 10px;
+  }
+
+  .scroll-thin::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .scroll-thin::-webkit-scrollbar-thumb {
+    border-radius: 9999px;
+    background: var(--resize-handle);
+  }
+
+  .scroll-thin::-webkit-scrollbar-thumb:hover {
+    background: var(--resize-handle-hover);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

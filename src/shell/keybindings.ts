@@ -24,6 +24,7 @@ export const APP_SHORTCUTS = {
   context: "mod+alt+b",
   editor: "mod+shift+e",
   terminal: "mod+shift+j",
+  find: "mod+f",
 } as const;
 
 export function isMac(): boolean {

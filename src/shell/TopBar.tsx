@@ -6,7 +6,7 @@ import { usePlatform } from "@/platform/usePlatform";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
 
-import { useShellLayout } from "./layout";
+import { hidesLeft, useShellLayout } from "./layout";
 
 /**
  * The strip above the panels, as the old app drew it: the open session's title and folder on the left after the
@@ -66,6 +66,7 @@ export function TopBar({ narrow, onOpenLeft, onOpenRight }: TopBarProps) {
   const rightOpen = useShellLayout((state) => state.rightOpen);
   const terminalOpen = useShellLayout((state) => state.terminalOpen);
   const leftWidth = useShellLayout((state) => state.leftWidth);
+  const expanded = useShellLayout((state) => state.expanded);
   const toggleTerminal = useShellLayout((state) => state.toggleTerminal);
 
   const thread = useAppStore((state) => (activeThreadId ? state.threads[activeThreadId] : undefined));
@@ -84,8 +85,9 @@ export function TopBar({ narrow, onOpenLeft, onOpenRight }: TopBarProps) {
       className="relative flex shrink-0 select-none items-center gap-1.5"
       style={{ height: "var(--topbar-h)", paddingLeft: mac ? 80 : 10, paddingRight: nativeWindow ? 0 : 6 }}
     >
-      {/* The session list's divider runs to the top of the window, so the bar carries the part above it. */}
-      {narrow || !leftOpen ? null : (
+      {/* The session list's divider runs to the top of the window, so the bar carries the part above it. A mode that
+          gives the sidebar up has no divider to carry. */}
+      {narrow || !leftOpen || hidesLeft(expanded) ? null : (
         <div aria-hidden className="absolute inset-y-0 w-px bg-border" style={{ left: leftWidth }} />
       )}
 

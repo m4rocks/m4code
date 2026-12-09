@@ -1,10 +1,12 @@
 import { ExternalLink, RefreshCw } from "lucide-react";
 import { Fragment } from "react";
+import { toast } from "sonner";
 
 import { formatResetIn } from "@/context/format.logic";
 import { harnessLabel } from "@/context/session.logic";
 import { windowFraction } from "@/context/usage.logic";
 import { useNow } from "@/context/useNow";
+import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 import type { Harness } from "@/protocol/Harness";
 import type { UsageWindow } from "@/protocol/UsageWindow";
@@ -125,13 +127,25 @@ export function UsageFooter() {
   const now = useNow();
   const platform = usePlatform();
 
+  // As the old app's foot read it: an enabled harness whose adapter can read limits gets its bars, and one that cannot
+  // but whose provider has a dashboard gets the link instead.
   const rows = harnesses
-    .filter((info) => info.enabled && info.capabilities.includes("usage"))
-    .map((info) => info.harness);
-  const dashboard = rows.map((harness) => [harness, DASHBOARDS[harness]] as const).find(([, url]) => url !== undefined) ?? null;
+    .filter((info) => info.enabled)
+    .map((info) => ({
+      harness: info.harness,
+      bars: info.capabilities.includes("usage"),
+      dashboard: DASHBOARDS[info.harness] ?? null,
+    }))
+    .filter((row) => row.bars || row.dashboard !== null);
 
-  const refresh = () => {
-    void api.usageWindows().then((next) => useAppStore.setState({ usage: next }));
+  const refresh = async () => {
+    try {
+      // Forced: the button is the reader asking for a reading now, not waiting for the poll to go stale.
+      const next = await api.usageWindows(true);
+      useAppStore.setState({ usage: next });
+    } catch (cause) {
+      toast.error("Could not read the usage limits", { description: messageOf(cause) });
+    }
   };
 
   if (rows.length === 0) return null;
@@ -143,7 +157,7 @@ export function UsageFooter() {
           type="button"
           aria-label="Refresh usage limits"
           title="Refresh usage limits"
-          onClick={refresh}
+          onClick={() => void refresh()}
           className="grid w-[30px] shrink-0 place-items-center rounded-[3px] text-subtle-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
         >
           <RefreshCw aria-hidden className="size-[11px]" />
@@ -156,36 +170,33 @@ export function UsageFooter() {
         </span>
       </div>
 
-      {rows.map((harness, index) => (
-        <Fragment key={harness}>
+      {rows.map((row, index) => (
+        <Fragment key={row.harness}>
           {index === 0 ? null : <div className="my-[2px] h-px w-full bg-border" />}
-          <SourceRow
-            harness={harness}
-            windows={windows.filter((window) => window.harness === harness)}
-            left={left}
-            now={now}
-          />
+          {row.bars ? (
+            <SourceRow
+              harness={row.harness}
+              windows={windows.filter((window) => window.harness === row.harness)}
+              left={left}
+              now={now}
+            />
+          ) : (
+            <div className="flex items-center gap-1.5">
+              <span className="grid w-[30px] shrink-0 place-items-center" title={harnessLabel(row.harness)}>
+                <HarnessLogo harness={row.harness} className="size-3" />
+              </span>
+              <button
+                type="button"
+                onClick={() => void platform?.openExternal(row.dashboard ?? "")}
+                className="flex h-[18px] min-w-0 flex-1 items-center justify-between gap-1 rounded-[4px] border border-panel-border bg-background px-1.5 text-[10.5px] text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+              >
+                <span className="min-w-0 truncate">Usage dashboard</span>
+                <ExternalLink aria-hidden className="size-[10.5px] shrink-0" />
+              </button>
+            </div>
+          )}
         </Fragment>
       ))}
-
-      {dashboard === null ? null : (
-        <>
-          <div className="my-[2px] h-px w-full bg-border" />
-          <div className="flex items-center gap-1.5">
-            <span className="grid w-[30px] shrink-0 place-items-center">
-              <HarnessLogo harness={dashboard[0]} className="size-3" />
-            </span>
-            <button
-              type="button"
-              onClick={() => void platform?.openExternal(dashboard[1] ?? "")}
-              className="flex h-[18px] min-w-0 flex-1 items-center justify-between gap-1 rounded-[4px] border border-panel-border bg-background px-1.5 text-[10.5px] text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
-            >
-              <span className="min-w-0 truncate">Usage dashboard</span>
-              <ExternalLink aria-hidden className="size-[10.5px] shrink-0" />
-            </button>
-          </div>
-        </>
-      )}
     </footer>
   );
 }

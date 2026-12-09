@@ -120,25 +120,27 @@ describe("ContextPanelBody", () => {
     expect(screen.queryByText("Outline")).toBeNull();
   });
 
-  it("shows the outline and the status for the selected session", () => {
+  it("shows the outline of the reader's prompts and the status for the selected session", () => {
     useSelection.setState({ threadId: "t1" });
     useAppStore.setState({
       threads: { t1: thread() },
       details: {
         t1: {
-          entries: [],
-          state: state({
-            plan: [
-              { text: "Read the contract", status: "completed" },
-              { text: "Wire the panel", status: "in_progress" },
-            ],
-          }),
+          entries: [
+            { User: "Read the contract\nand then the rest" },
+            { Agent: "Done." },
+            { User: "Wire the panel" },
+          ],
+          state: state({ plan: [{ text: "Read the contract", status: "completed" }] }),
         },
       },
     });
     draw();
     expect(screen.getByText("Outline")).toBeTruthy();
     expect(screen.getByText("2")).toBeTruthy();
+    // The preview is the prompt's first non-empty line, as the old outline read it.
+    expect(screen.getByText("Read the contract")).toBeTruthy();
+    expect(screen.getByText("#2")).toBeTruthy();
     expect(screen.getByText("Wire the panel")).toBeTruthy();
     expect(screen.getByText("Status")).toBeTruthy();
     expect(screen.getByText("12.4k")).toBeTruthy();

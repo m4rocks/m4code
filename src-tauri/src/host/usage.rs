@@ -61,9 +61,16 @@ fn windows_at(host: &Host, now: i64) -> Vec<UsageWindow> {
 pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value, RpcError> {
     match method {
         "usage.windows" => {
-            let stale = stale(host, now_ms());
-            if !stale.is_empty() {
-                refresh(host, stale).await;
+            // A client asking for a fresh reading (the footer's refresh) reads every harness, not only the stale ones.
+            #[derive(Deserialize, Default)]
+            struct P {
+                #[serde(default)]
+                force: bool,
+            }
+            let P { force } = serde_json::from_value(params).unwrap_or_default();
+            let wanted = if force { readers(host) } else { stale(host, now_ms()) };
+            if !wanted.is_empty() {
+                refresh(host, wanted).await;
             }
             Ok(serde_json::to_value(windows(host))?)
         }
@@ -121,14 +128,21 @@ fn pace(used_pct: Option<f32>, resets_at: Option<i64>, duration_mins: Option<u32
     }
 }
 
-/// The harnesses that are due a reading: those an adapter can read, whose stored windows are old, and whose last try
-/// is old too, so a harness that answers with nothing is not asked on every poll.
-fn stale(host: &Host, now: i64) -> Vec<Harness> {
-    let stored = host.db.usage_windows();
+/// The enabled harnesses with a usage reader, in the footer's order.
+fn readers(host: &Host) -> Vec<Harness> {
     host.settings()
         .enabled_harnesses_list()
         .into_iter()
         .filter(|harness| harness.adapter().usage.is_some())
+        .collect()
+}
+
+/// The harnesses that are due a reading: those an adapter can read, whose stored windows are old, and whose last try
+/// is old too, so a harness that answers with nothing is not asked on every poll.
+fn stale(host: &Host, now: i64) -> Vec<Harness> {
+    let stored = host.db.usage_windows();
+    readers(host)
+        .into_iter()
         .filter(|harness| {
             let checked = stored.iter().filter(|row| row.harness == harness.key()).map(|row| row.checked_at).max();
             let attempted = host.db.setting("usage", harness.key()).and_then(|value| value.as_i64());

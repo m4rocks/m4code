@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 
+import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 import type { GithubItem } from "@/protocol/GithubItem";
 import type { GithubPage } from "@/protocol/GithubPage";
@@ -25,7 +26,6 @@ import {
   chipsOf,
   formatQuery,
   hasFilters,
-  messageOf,
   plural,
   reviewTag,
   rowMeta,

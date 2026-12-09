@@ -34,13 +34,45 @@ fn ok() -> Result<Value, RpcError> {
     Ok(Value::Null)
 }
 
-/// The scope a method needs. Reads need `read`; everything else `write`, except terminals and pairing.
+/// The methods that only read, so a device holding the `read` scope may call exactly these. Spelled out rather than
+/// guessed from the verb: `harness.config` reads and `harness.set` writes, `git.status` reads and `git.commit` writes,
+/// and `platform.editors` reads while `platform.openEditor` runs something.
+const READS: &[&str] = &[
+    "host.hello",
+    "devices.list",
+    "settings.get",
+    "files.list",
+    "files.read",
+    "files.search",
+    "fs.browse",
+    "git.status",
+    "git.diff",
+    "git.branches",
+    "git.checkpointDiff",
+    "github.list",
+    "github.items",
+    "github.detail",
+    "github.repo",
+    "harness.config",
+    "harness.models",
+    "harness.doctor",
+    "platform.editors",
+    "skills.list",
+    "threads.get",
+    "threads.unsubscribe",
+    "usage.windows",
+    "usage.spend",
+];
+
+/// The scope a method needs. Reads need `read`; everything else `write`, except terminals, pairing and the settings
+/// that shape every session (`orchestrate`).
 fn scope(method: &str) -> &'static str {
-    let verb = method.split('.').nth(1).unwrap_or("");
+    if method.starts_with("terminal.") {
+        return "terminal";
+    }
     match method {
-        m if m.starts_with("terminal.") => "terminal",
         "devices.pair" | "devices.revoke" | "settings.set" | "projects.update" => "orchestrate",
-        _ if matches!(verb, "hello" | "get" | "unsubscribe" | "list" | "status" | "diff" | "checkpointDiff" | "read" | "search" | "browse" | "windows" | "spend" | "branches" | "preview") => "read",
+        _ if READS.contains(&method) => "read",
         _ => "write",
     }
 }
@@ -295,6 +327,11 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             host.publish(Event::Thread { seq: host.next_seq(), thread: thread.clone() });
             Ok(serde_json::to_value(thread)?)
         }
+        "threads.continueFresh" => {
+            let id = id_param(params)?;
+            let thread = super::fresh::continue_fresh(host, &id).await?;
+            Ok(serde_json::to_value(thread)?)
+        }
         "threads.review" => {
             let id = id_param(params)?;
             let reviewer = super::workers::start_reviewer(host, &id).await?;
@@ -445,7 +482,7 @@ pub async fn create_thread(host: &Arc<Host>, p: CreateThread) -> Result<crate::p
 
 /// A new thread in a folder the guard accepts. `anywhere` is the `orchestrate` scope: without it the folder must be
 /// one the host already works in, because a new thread in a folder makes that folder a trusted project.
-async fn create_thread_in(host: &Arc<Host>, p: CreateThread, anywhere: bool) -> Result<crate::protocol::ThreadSummary, RpcError> {
+pub async fn create_thread_in(host: &Arc<Host>, p: CreateThread, anywhere: bool) -> Result<crate::protocol::ThreadSummary, RpcError> {
     let path = host.workspace(&p.cwd, anywhere).map_err(|(code, why)| RpcError::new(code, why))?;
     let settings = host.settings();
     let harness = p.harness.unwrap_or(settings.harness);
@@ -573,6 +610,18 @@ mod tests {
     fn thread(host: &Host, id: &str, parent: Option<&str>) {
         let summary = ThreadSummary { id: id.into(), cwd: "/w".into(), title: format!("thread {id}"), parent_id: parent.map(String::from), ..Default::default() };
         host.db.insert_thread(&summary).unwrap();
+    }
+
+    #[test]
+    fn a_read_only_device_reads_the_harness_page_and_writes_nothing() {
+        for method in ["harness.config", "harness.models", "platform.editors", "github.list", "git.status", "skills.list"] {
+            assert_eq!(scope(method), "read", "{method} only reads");
+        }
+        for method in ["harness.set", "harness.setModels", "git.pull", "git.commit", "platform.openEditor", "skills.toggle"] {
+            assert_ne!(scope(method), "read", "{method} changes something");
+        }
+        assert_eq!(scope("settings.set"), "orchestrate");
+        assert_eq!(scope("terminal.spawn"), "terminal");
     }
 
     #[tokio::test]

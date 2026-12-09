@@ -109,6 +109,7 @@ export const api = {
   rewindThread: (id: string, ordinal: number, files: boolean) =>
     call<null>("threads.rewind", { id, ordinal, files }),
   forkThread: (id: string, entryIndex: number) => call<ThreadSummary>("threads.fork", { id, entryIndex }),
+  continueFresh: (id: string) => call<ThreadSummary>("threads.continueFresh", { id }),
   reviewThread: (id: string) => call<ThreadSummary>("threads.review", { id }),
 
   sendMessage: (message: SendMessage) => call<{ queued: boolean }>("message.send", { ...message }),
@@ -160,7 +161,7 @@ export const api = {
     call<null>("terminal.resize", { id, cols, rows }),
   closeTerminal: (id: string) => call<null>("terminal.close", { id }),
 
-  usageWindows: () => call<UsageWindow[]>("usage.windows"),
+  usageWindows: (force = false) => call<UsageWindow[]>("usage.windows", { force }),
 
   getSettings: () => call<JsonValue>("settings.get"),
   setSettings: (path: string, value: JsonValue) => call<null>("settings.set", { path, value }),

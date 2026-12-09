@@ -3,6 +3,7 @@
 
 pub mod auth;
 pub mod bridge;
+pub mod fresh;
 pub mod rpc;
 pub mod server;
 pub mod session;

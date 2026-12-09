@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { ChatView } from "@/chat/ChatView";
+import { useFind } from "@/chat/find";
 import { GithubView } from "@/github/GithubView";
 import { EditorPane } from "@/editor/EditorPane";
 import { useNarrow } from "@/hooks/useMediaQuery";
@@ -66,6 +67,14 @@ export function Shell() {
           group: "View",
           shortcut: APP_SHORTCUTS.context,
           run: () => useShellLayout.getState().toggleRight(),
+        },
+        {
+          id: "chat.find",
+          title: "Find in session",
+          group: "Session",
+          shortcut: APP_SHORTCUTS.find,
+          when: () => useSelection.getState().threadId !== null,
+          run: () => useFind.getState().openFind(),
         },
         {
           id: "editor.toggle",
