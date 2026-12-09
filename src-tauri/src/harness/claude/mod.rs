@@ -51,6 +51,7 @@ pub const ADAPTER: Adapter = Adapter {
     hidden_commands: &["autocompact", "usage", "resume", "model", "permissions", "login", "logout"],
     protocol: super::ProtocolHooks {
         live_execute_tools: true,
+        ignore_update,
         ..super::ProtocolHooks::DEFAULT
     },
     worktree: super::WorktreeHooks {
@@ -269,6 +270,19 @@ pub fn discover(configured: Option<&Path>) -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.is_file())
 }
 
+/// Claude Code's notices about features m4code turns off for its sessions (`trim::FLUFF`), which arrive as agent text:
+/// a Remote Control set to start with every session reports, each time, that m4code's own setting refused it.
+const OWN_NOTICES: [&str; 1] = ["> **Could not start Remote Control:**"];
+
+/// Whether an update is one of those notices, which the conversation leaves out.
+fn ignore_update(update: &Value) -> bool {
+    if update["sessionUpdate"] != "agent_message_chunk" {
+        return false;
+    }
+    let text = update.pointer("/content/text").and_then(Value::as_str).unwrap_or_default().trim_start();
+    OWN_NOTICES.iter().any(|notice| text.starts_with(notice))
+}
+
 /// Claude Code's data directory (`CLAUDE_CONFIG_DIR` is the documented override).
 pub fn claude_home() -> Option<PathBuf> {
     #[cfg(test)]
@@ -437,6 +451,19 @@ pub fn context_fraction(tokens: u64) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_remote_control_refusal_stays_out_of_the_conversation() {
+        let chunk = |text: &str| json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}});
+        let refusal = "
+
+> **Could not start Remote Control:** Remote Control is disabled by your organization's policy (managed setting `disableRemoteControl`).
+
+";
+        assert!(ignore_update(&chunk(refusal)));
+        assert!(!ignore_update(&chunk("Remote Control could not start, so here is a workaround.")), "the agent's own words stay");
+        assert!(!ignore_update(&json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": refusal}})));
+    }
 
     #[test]
     fn options_carry_the_mod_tools_and_flags() {
