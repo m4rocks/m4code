@@ -1,3 +1,14 @@
+import {
+  defaultHandoffTarget,
+  harnessLabel,
+  LIMIT_KINDS,
+  limitKindHint,
+  limitKindLabel,
+  toPolicy,
+  type LimitKind,
+} from "@/context/session.logic";
+import type { Harness } from "@/protocol/Harness";
+import type { LimitPolicy } from "@/protocol/LimitPolicy";
 import { useAppStore } from "@/runtime/store";
 import { Switch } from "@/ui/switch";
 
@@ -9,6 +20,7 @@ import {
   SettingText,
 } from "./rows";
 import {
+  readSetting,
   settingChoice,
   settingCount,
   settingFlag,
@@ -31,6 +43,12 @@ export function GeneralSection() {
   const followUp = settingChoice(settings, "follow_up", ["queue", "steer"] as const, "queue");
   const usageDisplay = settingChoice(settings, "usage_display", ["used", "left"] as const, "used");
   const shell = settingText(settings, "shell");
+  const harnesses = useAppStore((state) => state.harnesses);
+  const limit = (readSetting(settings, "limit_policy") as LimitPolicy | null) ?? { kind: "pause" };
+  const pickLimit = (kind: LimitKind) => {
+    const policy = toPolicy(kind, limit.kind === "handoff" ? limit : defaultHandoffTarget(harnesses));
+    if (policy !== null) writeSetting("limit_policy", policy);
+  };
 
   return (
     <div>
@@ -88,6 +106,32 @@ export function GeneralSection() {
                 max={95}
                 suffix="%"
                 onCommit={(next) => writeSetting("auto_compact_threshold", next)}
+              />
+            }
+          />
+        ) : null}
+        <SettingRow
+          label="When a usage limit runs out"
+          description={limitKindHint(limit.kind)}
+          control={
+            <SettingChoices
+              label="When a usage limit runs out"
+              value={limit.kind}
+              options={LIMIT_KINDS.map((value) => ({ value, label: limitKindLabel(value) }))}
+              onPick={pickLimit}
+            />
+          }
+        />
+        {limit.kind === "handoff" ? (
+          <SettingRow
+            label="Hand off to"
+            description="The harness that takes the turn over, with its default model."
+            control={
+              <SettingChoices
+                label="Hand off to"
+                value={limit.harness}
+                options={harnesses.map((info) => ({ value: info.harness, label: harnessLabel(info.harness) }))}
+                onPick={(harness: Harness) => writeSetting("limit_policy", { kind: "handoff", harness, model: null })}
               />
             }
           />

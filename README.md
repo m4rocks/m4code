@@ -48,7 +48,7 @@ Turn agents on or off, and pick defaults for model, effort, and permission mode,
 
 - **One list, grouped by project.** Working, waiting, idle, and failed sessions all stay in view. Only snoozed and archived sessions fold away at the bottom. Right-click a session to rename, pin, snooze, archive, fork, review, compact, or delete it.
 - **Sessions outlive the window.** Closing the window keeps m4code in the tray and the agents running. Quitting asks first and names the sessions it would stop. Where the desktop shows no tray, closing asks whether to keep running.
-- **Usage limits.** When an agent hits its limit, the session can pause, resume by itself when the window resets, or hand the conversation to another agent. Choose per session in the right sidebar.
+- **Usage limits.** When an agent hits its limit, the session can pause, resume by itself when the window resets, or hand the conversation to another agent. Choose once for every session in **Settings** under **General**.
 - **Scheduled prompts** start a session, or continue one, at a set time or on a repeat.
 
 ### Chat
