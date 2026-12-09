@@ -1,15 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import type { HarnessInfo } from "@/protocol/HarnessInfo";
-import type { LimitPolicy } from "@/protocol/LimitPolicy";
-import type { ThreadSummary } from "@/protocol/ThreadSummary";
 
 import {
-  childThreads,
   harnessLabel,
   defaultHandoffTarget,
-  handoffTarget,
-  limitKind,
   limitKindHint,
   limitKindLabel,
   LIMIT_KINDS,
@@ -30,36 +25,6 @@ function info(overrides: Partial<HarnessInfo> = {}): HarnessInfo {
   };
 }
 
-function thread(overrides: Partial<ThreadSummary> = {}): ThreadSummary {
-  return {
-    id: "t1",
-    projectId: null,
-    cwd: "/work/app",
-    title: "Thread one",
-    harness: "claude",
-    model: null,
-    effort: null,
-    permission: null,
-    status: "idle",
-    statusReason: null,
-    createdAt: 1,
-    lastActivity: 2,
-    lastVisitedAt: null,
-    settledAt: null,
-    snoozedUntil: null,
-    pinnedAt: null,
-    archivedAt: null,
-    parentId: null,
-    side: false,
-    worktree: null,
-    tokens: 0,
-    costUsd: null,
-    context: null,
-    limitPolicy: { kind: "pause" },
-    ...overrides,
-  };
-}
-
 describe("harnessLabel", () => {
   it("writes each harness the way it writes itself", () => {
     expect(harnessLabel("claude")).toBe("Claude Code");
@@ -68,12 +33,6 @@ describe("harnessLabel", () => {
 });
 
 describe("limit kinds", () => {
-  it("reads a policy's kind", () => {
-    expect(limitKind({ kind: "pause" })).toBe("pause");
-    expect(limitKind({ kind: "autoResume" })).toBe("autoResume");
-    expect(limitKind({ kind: "handoff", harness: "codex", model: "gpt-5" })).toBe("handoff");
-  });
-
   it("labels and explains every kind", () => {
     for (const kind of LIMIT_KINDS) {
       expect(limitKindLabel(kind).length).toBeGreaterThan(0);
@@ -105,18 +64,6 @@ describe("toPolicy", () => {
   });
 });
 
-describe("handoffTarget", () => {
-  it("is the harness and model of a handoff policy", () => {
-    const policy: LimitPolicy = { kind: "handoff", harness: "opencode", model: null };
-    expect(handoffTarget(policy)).toEqual({ harness: "opencode", model: null });
-  });
-
-  it("is null for the policies that stay on the same harness", () => {
-    expect(handoffTarget({ kind: "pause" })).toBeNull();
-    expect(handoffTarget({ kind: "autoResume" })).toBeNull();
-  });
-});
-
 describe("defaultHandoffTarget", () => {
   it("picks the first harness that can run", () => {
     const target = defaultHandoffTarget([
@@ -143,22 +90,5 @@ describe("defaultHandoffTarget", () => {
 
   it("has nothing to offer with no harnesses", () => {
     expect(defaultHandoffTarget([])).toBeNull();
-  });
-});
-
-describe("childThreads", () => {
-  const threads = {
-    a: thread({ id: "a", parentId: "root", createdAt: 20 }),
-    b: thread({ id: "b", parentId: "root", createdAt: 10 }),
-    c: thread({ id: "c", parentId: null, createdAt: 5 }),
-    d: thread({ id: "d", parentId: "root", createdAt: 10 }),
-  };
-
-  it("lists a parent's sessions oldest first", () => {
-    expect(childThreads(threads, "root").map((child) => child.id)).toEqual(["b", "d", "a"]);
-  });
-
-  it("has none for a leaf", () => {
-    expect(childThreads(threads, "a")).toEqual([]);
   });
 });

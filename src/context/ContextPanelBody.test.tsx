@@ -1,18 +1,18 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ThreadState } from "@/protocol/ThreadState";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
-import type { UsageWindow } from "@/protocol/UsageWindow";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
+import { useShellLayout } from "@/shell/layout";
 import { TooltipProvider } from "@/ui/tooltip";
 
 import { ContextPanelBody } from "./ContextPanelBody";
 
 /**
- * The panel as a whole: which sections appear for the shown session, and that the sections that need the host
- * still render while it is unreachable (this suite has no connection, so every host call fails).
+ * The panel as a whole: the actions on the folder in front of you, the agent's plan, and the session's status.
+ * With nothing selected the actions stand alone, aimed at the folder a new session would start in.
  */
 
 function thread(overrides: Partial<ThreadSummary> = {}): ThreadSummary {
@@ -40,7 +40,6 @@ function thread(overrides: Partial<ThreadSummary> = {}): ThreadSummary {
     tokens: 12_400,
     costUsd: 0.42,
     context: { used: 50_000, size: 200_000 },
-    limitPolicy: { kind: "pause" },
     ...overrides,
   };
 }
@@ -71,20 +70,6 @@ function state(overrides: Partial<ThreadState> = {}): ThreadState {
   };
 }
 
-function window(overrides: Partial<UsageWindow> = {}): UsageWindow {
-  return {
-    harness: "claude",
-    id: "five-hour",
-    label: "5 hour",
-    usedPct: 40,
-    resetsAt: null,
-    windowDurationMins: 300,
-    checkedAt: 1,
-    pace: { kind: "onPace" },
-    ...overrides,
-  };
-}
-
 beforeAll(() => {
   // Radix's scroll area measures its viewport; happy-dom has no ResizeObserver.
   vi.stubGlobal(
@@ -99,7 +84,8 @@ beforeAll(() => {
 
 beforeEach(() => {
   useSelection.setState({ threadId: null });
-  useAppStore.setState({ threads: {}, details: {}, usage: [], harnesses: [] });
+  useAppStore.setState({ threads: {}, details: {}, usage: [], harnesses: [], projects: [] });
+  useShellLayout.setState({ editorOpen: false, terminalOpen: false });
 });
 
 afterEach(() => {
@@ -115,28 +101,23 @@ function draw() {
 }
 
 describe("ContextPanelBody", () => {
-  it("shows only the usage windows with nothing selected", () => {
-    useAppStore.setState({ usage: [window()] });
+  it("draws only the actions with nothing selected", () => {
     draw();
-    expect(screen.getByText("Usage")).toBeTruthy();
-    expect(screen.getByText("5 hour")).toBeTruthy();
-    expect(screen.getByText("40%")).toBeTruthy();
-    expect(screen.getByText("on pace")).toBeTruthy();
+    expect(screen.getByText("Actions")).toBeTruthy();
+    expect(screen.getByText("Editor mode")).toBeTruthy();
+    expect(screen.getByText("Show terminal")).toBeTruthy();
+    expect(screen.getByText("GitHub")).toBeTruthy();
+    // No session, so nothing to say about one; and without a connection the folder's tree is unknown, which
+    // leaves out the git actions instead of drawing dead buttons.
+    expect(screen.queryByText("Status")).toBeNull();
     expect(screen.queryByText("Plan")).toBeNull();
-    expect(screen.queryByText("Changes")).toBeNull();
-    expect(screen.queryByText("Turns")).toBeNull();
-    expect(screen.queryByText("Session")).toBeNull();
+    expect(screen.queryByText("Commit & push")).toBeNull();
+    expect(screen.queryByText("Pull")).toBeNull();
   });
 
-  it("says so when no harness reports a window", () => {
-    draw();
-    expect(screen.getByText("No usage limits reported.")).toBeTruthy();
-  });
-
-  it("shows every section for the selected session", async () => {
+  it("shows the plan and the status for the selected session", () => {
     useSelection.setState({ threadId: "t1" });
     useAppStore.setState({
-      usage: [window({ pace: { kind: "ahead", points: 12 } })],
       threads: { t1: thread() },
       details: {
         t1: {
@@ -146,7 +127,6 @@ describe("ContextPanelBody", () => {
               { text: "Read the contract", status: "completed" },
               { text: "Wire the panel", status: "in_progress" },
             ],
-            checkpoints: [{ ordinal: 0, gitRef: "refs/x", entryIndex: 0, createdAt: 1, prompt: "Start here" }],
           }),
         },
       },
@@ -155,37 +135,25 @@ describe("ContextPanelBody", () => {
     expect(screen.getByText("Plan")).toBeTruthy();
     expect(screen.getByText("1/2")).toBeTruthy();
     expect(screen.getByText("Wire the panel")).toBeTruthy();
-    expect(screen.getByText("Changes")).toBeTruthy();
-    expect(screen.getByText("Turns")).toBeTruthy();
-    expect(screen.getByText("Start here")).toBeTruthy();
-    expect(screen.getByText("Session")).toBeTruthy();
-    expect(screen.getByText("12 pts ahead")).toBeTruthy();
+    expect(screen.getByText("Status")).toBeTruthy();
     expect(screen.getByText("12.4k")).toBeTruthy();
     expect(screen.getByText("$0.42")).toBeTruthy();
     expect(screen.getByText("25% of 200k")).toBeTruthy();
-    // Without a connection the working tree cannot be read, and the section says why instead of staying blank.
-    expect(await screen.findByText(/host is not connected/)).toBeTruthy();
   });
 
-  it("hides the plan and the turns when the session has neither", () => {
+  it("hides the plan when the session has none", () => {
     useSelection.setState({ threadId: "t1" });
     useAppStore.setState({ threads: { t1: thread() }, details: { t1: { entries: [], state: state() } } });
     draw();
     expect(screen.queryByText("Plan")).toBeNull();
-    expect(screen.queryByText("Turns")).toBeNull();
-    expect(screen.getByText("Changes")).toBeTruthy();
-    expect(screen.getByText("Session")).toBeTruthy();
+    expect(screen.getByText("Status")).toBeTruthy();
   });
 
-  it("links to the sessions a thread started", () => {
-    useSelection.setState({ threadId: "t1" });
-    const child = thread({ id: "t2", title: "Review the diff", parentId: "t1" });
-    useAppStore.setState({
-      threads: { t1: thread(), t2: child },
-      details: { t1: { entries: [], state: state() } },
-    });
+  it("toggles the terminal from its action", () => {
     draw();
-    expect(screen.getByText("Child")).toBeTruthy();
-    expect(screen.getByText("Review the diff")).toBeTruthy();
+    fireEvent.click(screen.getByText("Show terminal"));
+    expect(screen.getByText("Hide terminal")).toBeTruthy();
+    fireEvent.click(screen.getByText("Hide terminal"));
+    expect(screen.getByText("Show terminal")).toBeTruthy();
   });
 });
