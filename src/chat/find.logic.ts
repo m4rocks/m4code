@@ -6,7 +6,7 @@ import type { TimelineRow } from "./timeline.logic";
  */
 
 /** Everything a row would say if it were open: the answer, the thought, the call and what it returned. */
-export function rowText(row: TimelineRow): string {
+function rowText(row: TimelineRow): string {
   switch (row.kind) {
     case "user":
     case "agent":

@@ -5,9 +5,9 @@ import { create } from "zustand";
  * conversation and the inspector share, as it did in the old app, and gives it back when it closes.
  */
 
-export type MainView = "session" | "github";
+type MainView = "session" | "github";
 
-export interface ShellViewState {
+interface ShellViewState {
   main: MainView;
   openGithub: () => void;
   closeGithub: () => void;
