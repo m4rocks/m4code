@@ -105,8 +105,7 @@ export function runSessionMenuAction(thread: SessionThread, entryId: string): vo
   }
 }
 
-/** Every listed session, in row order, whatever the panel's folds and filters say. Feeds `threads.next`. */
+/** Every listed session, in row order, whatever the panel's folds say. Feeds `threads.next`. */
 export function orderedSessionIds(): string[] {
-  const { threads, projects } = useAppStore.getState();
-  return threadRowIds(buildSessionList(Object.values(threads), Date.now(), { projects, flat: true }));
+  return threadRowIds(buildSessionList(Object.values(useAppStore.getState().threads), Date.now(), { flat: true }));
 }

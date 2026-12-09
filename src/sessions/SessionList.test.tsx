@@ -55,7 +55,6 @@ function thread(overrides: Partial<ThreadSummary> = {}): ThreadSummary {
     tokens: 0,
     costUsd: null,
     context: null,
-    limitPolicy: { kind: "pause" },
     ...overrides,
   };
 }
@@ -88,15 +87,30 @@ afterEach(() => {
 });
 
 describe("the session list", () => {
-  it("lists sessions under their project, pinned first", () => {
+  it("lists every session in one list, pinned first, each naming its project", () => {
     seed([
       thread({ id: "fresh", title: "Fresh", lastActivity: NOW - MINUTE }),
       thread({ id: "pinned", title: "Pinned", lastActivity: NOW - 5 * HOUR, pinnedAt: NOW - DAY_MS }),
     ]);
     render(<SessionList />);
 
-    expect(screen.getByText("app")).toBeTruthy();
     expect(listedIds()).toEqual(["pinned", "fresh"]);
+    expect(screen.getAllByText("app")).toHaveLength(2);
+  });
+
+  it("keeps two projects' sessions in one list, ordered by activity", () => {
+    seed(
+      [
+        thread({ id: "other-fresh", projectId: "p2", cwd: "/work/other", title: "Other", lastActivity: NOW - MINUTE }),
+        thread({ id: "app-old", projectId: "p1", title: "App", lastActivity: NOW - 2 * HOUR }),
+      ],
+      [...projects, { id: "p2", name: "other", path: "/work/other", branch: "main", remote: null, trusted: true, addedAt: 2 }],
+    );
+    render(<SessionList />);
+
+    expect(listedIds()).toEqual(["other-fresh", "app-old"]);
+    expect(screen.queryByText("other")).toBeTruthy();
+    expect(screen.queryByText("app")).toBeTruthy();
   });
 
   it("keeps a working session in the list beside the settled ones", () => {
@@ -153,19 +167,6 @@ describe("the session list", () => {
     render(<SessionList />);
 
     expect(listedIds()).toEqual(["parent", "child"]);
-  });
-
-  it("folds a project's sessions away", () => {
-    seed([
-      thread({ id: "one", title: "One" }),
-      thread({ id: "two", title: "Two", lastActivity: NOW - 2 * HOUR }),
-    ]);
-    render(<SessionList />);
-
-    expect(listedIds()).toHaveLength(2);
-    fireEvent.click(screen.getByTitle("/work/app"));
-    expect(listedIds()).toEqual([]);
-    expect(screen.getByTitle("/work/app")).toBeTruthy();
   });
 
   it("opens a row's menu from its hover button", async () => {

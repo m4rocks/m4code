@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 import type { Harness } from "@/protocol/Harness";
 import { useSelection } from "@/runtime/selection";
+import { useAppStore } from "@/runtime/store";
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/ui/context-menu";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/ui/dropdown-menu";
 
@@ -131,6 +132,9 @@ export function SessionRow({
   const timeValue = snoozed ? snoozeWakeLabel(thread.snoozedUntil ?? now, now) : elapsed.value;
   const timeLabel = snoozed ? `wakes in ${timeValue}` : elapsed.label;
   const worktree = thread.worktree === null ? null : lastPathSegment(thread.worktree);
+  const project = useAppStore((state) =>
+    thread.projectId === null ? null : (state.projects.find((entry) => entry.id === thread.projectId)?.name ?? null),
+  ) ?? lastPathSegment(thread.cwd);
   const menu = buildSessionMenu(thread, now);
 
   const describe =
@@ -162,9 +166,8 @@ export function SessionRow({
             }}
             style={{ paddingLeft: `${8 + depth * 14}px` }}
             className={cn(
-              "group/session relative flex min-h-8 min-w-0 flex-col justify-center gap-0.5 rounded-md py-1.5 pr-2 text-left outline-none select-none",
-              selected ? "bg-row-active text-foreground" : "text-muted-foreground hover:bg-row-hover hover:text-foreground",
-              unread && "text-foreground",
+              "group/session relative flex min-w-0 flex-col justify-center gap-0.5 rounded-md py-1.5 pr-2 text-left outline-none select-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+              selected ? "bg-row-active" : "hover:bg-row-hover",
             )}
           >
             <div className="flex min-w-0 items-center gap-1.5">
@@ -179,7 +182,14 @@ export function SessionRow({
                   onCancel={onEndRename}
                 />
               ) : (
-                <span className="min-w-0 flex-1 truncate text-sm leading-5">{thread.title}</span>
+                <span
+                  className={cn(
+                    "min-w-0 flex-1 truncate text-sm leading-5",
+                    selected || unread ? "font-medium text-foreground" : "text-foreground/75 group-hover/session:text-foreground",
+                  )}
+                >
+                  {thread.title}
+                </span>
               )}
               <span className="relative ml-auto flex h-4 shrink-0 items-center">
                 <span className="text-xs tabular-nums text-subtle-foreground group-hover/session:opacity-0 group-focus-within/session:opacity-0">
@@ -198,7 +208,7 @@ export function SessionRow({
               </span>
             </div>
 
-            {childCount > 0 || worktree ? (
+            {depth === 0 || childCount > 0 || worktree ? (
               <div className="flex min-w-0 items-center gap-1.5 text-xs text-subtle-foreground">
                 {childCount > 0 && (
                   <button
@@ -218,6 +228,7 @@ export function SessionRow({
                     {childCount}
                   </button>
                 )}
+                {depth === 0 && <span className="min-w-0 truncate">{project}</span>}
                 {worktree && (
                   <span title={thread.worktree ?? undefined} className="flex min-w-0 items-center gap-1 truncate">
                     <GitBranch aria-hidden className="size-3 shrink-0" />

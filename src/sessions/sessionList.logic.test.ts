@@ -1,14 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import type { Project } from "@/protocol/Project";
-
 import {
   buildSessionList,
   byPinnedThenActivity,
   isUnread,
   lastPathSegment,
   relativeTime,
-  sessionGroupDot,
   sessionPlacement,
   sessionStatus,
   showsUnreadDot,
@@ -47,12 +44,6 @@ function thread(overrides: Partial<SessionThread> = {}): SessionThread {
     ...overrides,
   };
 }
-
-function project(id: string, name: string, path = `/work/${name}`): Project {
-  return { id, name, path, branch: null, remote: null, trusted: true, addedAt: 1 };
-}
-
-const projects = [project("p1", "app"), project("p2", "docs")];
 
 function threadRows(rows: readonly SessionRow[]): Extract<SessionRow, { kind: "thread" }>[] {
   return rows.filter((row): row is Extract<SessionRow, { kind: "thread" }> => row.kind === "thread");
@@ -103,44 +94,9 @@ describe("session status", () => {
       showsUnreadDot(thread({ status: "idle", lastVisitedAt: null, snoozedUntil: NOW + HOUR }), NOW),
     ).toBe(false);
   });
-
-  it("gives a closed project the dot of its most urgent session", () => {
-    expect(sessionGroupDot([thread({ status: "needsYou" }), thread({ status: "failed" })], NOW)).toBe("attention");
-    expect(sessionGroupDot([thread({ status: "limited" })], NOW)).toBe("attention");
-    expect(sessionGroupDot([thread({ status: "failed" })], NOW)).toBe("failed");
-    expect(sessionGroupDot([thread({ status: "idle", lastVisitedAt: null })], NOW)).toBe("unread");
-    expect(sessionGroupDot([thread({ status: "working", lastVisitedAt: null })], NOW)).toBe("working");
-    expect(sessionGroupDot([thread({ status: "idle", lastVisitedAt: NOW })], NOW)).toBeNull();
-    expect(sessionGroupDot([], NOW)).toBeNull();
-  });
 });
 
-describe("grouping and sorting", () => {
-  it("groups sessions under their project, newest project first", () => {
-    const rows = buildSessionList(
-      [
-        thread({ id: "a", projectId: "p1", lastActivity: NOW - 2 * HOUR }),
-        thread({ id: "b", projectId: "p2", lastActivity: NOW - MINUTE }),
-      ],
-      NOW,
-      { projects },
-    );
-    const headings = rows.filter((row) => row.kind === "project").map((row) => row.name);
-    expect(headings).toEqual(["docs", "app"]);
-  });
-
-  it("keeps a project with no sessions so a session can start there", () => {
-    const rows = buildSessionList([], NOW, { projects });
-    expect(rows.filter((row) => row.kind === "project").map((row) => row.name)).toEqual(["app", "docs"]);
-  });
-
-  it("puts sessions with no project under their folder, beside the projects", () => {
-    const rows = buildSessionList([thread({ projectId: null, cwd: "/scratch/notes" })], NOW, { projects });
-    const headings = rows.filter((row) => row.kind === "project").map((row) => row.name);
-    expect(headings).toEqual(["notes", "app", "docs"]);
-    expect(rows.filter((row) => row.kind === "project").map((row) => row.projectId)).toEqual([null, "p1", "p2"]);
-  });
-
+describe("sorting", () => {
   it("puts pinned sessions first, then the newest activity", () => {
     const rows = buildSessionList(
       [
@@ -149,22 +105,30 @@ describe("grouping and sorting", () => {
         thread({ id: "pinned", lastActivity: NOW - 9 * HOUR, pinnedAt: NOW - DAY }),
       ],
       NOW,
-      { projects: [project("p1", "app")] },
     );
     expect(threadRowIds(rows)).toEqual(["pinned", "new", "old"]);
   });
 
-  it("tucks snoozed and archived sessions into collapsed shelves", () => {
+  it("orders pinned sessions among themselves by when they were pinned", () => {
     const rows = buildSessionList(
       [
-        thread({ id: "live" }),
-        thread({ id: "later", snoozedUntil: NOW + 2 * HOUR }),
-        thread({ id: "gone", archivedAt: NOW - DAY }),
+        thread({ id: "pinned-late", pinnedAt: NOW - HOUR, lastActivity: NOW - DAY }),
+        thread({ id: "pinned-early", pinnedAt: NOW - 2 * DAY, lastActivity: NOW - 9 * HOUR }),
       ],
       NOW,
-      { projects: [project("p1", "app")] },
+    );
+    expect(threadRowIds(rows)).toEqual(["pinned-late", "pinned-early"]);
+  });
+});
+
+describe("shelves", () => {
+  it("tucks snoozed and archived sessions into collapsed shelves", () => {
+    const rows = buildSessionList(
+      [thread({ id: "live" }), thread({ id: "later", snoozedUntil: NOW + 2 * HOUR }), thread({ id: "gone", archivedAt: NOW - DAY })],
+      NOW,
     );
     expect(threadRowIds(rows)).toEqual(["live"]);
+
     const shelves = rows.filter((row) => row.kind === "shelf");
     expect(shelves).toEqual([
       { kind: "shelf", shelf: "snoozed", count: 1, expanded: false },
@@ -174,18 +138,15 @@ describe("grouping and sorting", () => {
 
   it("lists a shelf's sessions when it is open, soonest to wake first", () => {
     const rows = buildSessionList(
-      [
-        thread({ id: "soon", snoozedUntil: NOW + HOUR }),
-        thread({ id: "late", snoozedUntil: NOW + DAY }),
-      ],
+      [thread({ id: "soon", snoozedUntil: NOW + HOUR }), thread({ id: "late", snoozedUntil: NOW + DAY })],
       NOW,
-      { projects: [], shelves: { snoozed: true, archived: false } },
+      { shelves: { snoozed: true, archived: false } },
     );
     expect(threadRowIds(rows)).toEqual(["soon", "late"]);
   });
 
   it("leaves out a shelf that holds nothing", () => {
-    const rows = buildSessionList([thread({ id: "live" })], NOW, { projects: [project("p1", "app")] });
+    const rows = buildSessionList([thread({ id: "live" })], NOW);
     expect(rows.some((row) => row.kind === "shelf")).toBe(false);
   });
 });
@@ -195,9 +156,7 @@ describe("child sessions", () => {
   const child = thread({ id: "child", parentId: "parent", createdAt: NOW - HOUR, lastActivity: NOW - 2 * MINUTE });
 
   it("nests a child under its parent, closed while the parent has settled", () => {
-    const rows = buildSessionList([{ ...parent, settledAt: NOW - HOUR }, child], NOW, {
-      projects: [project("p1", "app")],
-    });
+    const rows = buildSessionList([{ ...parent, settledAt: NOW - HOUR }, child], NOW);
     expect(threadRowIds(rows)).toEqual(["parent"]);
 
     const [row] = threadRows(rows);
@@ -206,9 +165,7 @@ describe("child sessions", () => {
   });
 
   it("shows the children of a working parent", () => {
-    const rows = buildSessionList([{ ...parent, settledAt: null, status: "working" }, child], NOW, {
-      projects: [project("p1", "app")],
-    });
+    const rows = buildSessionList([{ ...parent, settledAt: null, status: "working" }, child], NOW);
     expect(threadRows(rows).map((row) => [row.thread.id, row.depth, row.childrenOpen])).toEqual([
       ["parent", 0, true],
       ["child", 1, false],
@@ -217,7 +174,6 @@ describe("child sessions", () => {
 
   it("follows a settled parent that the user reopens", () => {
     const rows = buildSessionList([{ ...parent, settledAt: NOW - DAY }, child], NOW, {
-      projects: [project("p1", "app")],
       childrenOpen: { parent: true },
     });
     expect(threadRowIds(rows)).toEqual(["parent", "child"]);
@@ -225,36 +181,33 @@ describe("child sessions", () => {
 
   it("folds a child away with the archived parent it belongs to", () => {
     const rows = buildSessionList([{ ...parent, archivedAt: NOW - DAY }, child], NOW, {
-      projects: [project("p1", "app")],
       childrenOpen: { parent: true },
     });
     expect(threadRowIds(rows)).toEqual([]);
   });
 
   it("stands a child on its own when its parent is gone", () => {
-    const rows = buildSessionList([child], NOW, { projects: [] });
+    const rows = buildSessionList([child], NOW);
     expect(threadRows(rows).map((row) => [row.thread.id, row.depth])).toEqual([["child", 0]]);
   });
 });
 
-describe("collapsing and searching", () => {
-  it("hides the sessions of a closed project and counts them", () => {
-    const rows = buildSessionList([thread({ id: "a" }), thread({ id: "b", lastActivity: NOW - HOUR })], NOW, {
-      projects: [project("p1", "app")],
-      collapsed: { "project:p1": true },
-    });
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ kind: "project", collapsed: true, count: 2, dot: null });
-  });
-
-  it("lists every session flat for stepping, hidden folders included", () => {
+describe("the flat list", () => {
+  it("lists every session at the top level for stepping", () => {
     const rows = buildSessionList(
       [thread({ id: "a" }), thread({ id: "kid", parentId: "a" }), thread({ id: "b", projectId: "p2" })],
       NOW,
-      { projects, flat: true },
+      { flat: true },
     );
     expect(threadRowIds(rows).sort()).toEqual(["a", "b", "kid"]);
     expect(threadRows(rows).every((row) => row.depth === 0)).toBe(true);
+  });
+
+  it("still leaves shelves out of the inbox", () => {
+    const rows = buildSessionList([thread({ id: "a" }), thread({ id: "gone", archivedAt: NOW })], NOW, {
+      flat: true,
+    });
+    expect(threadRowIds(rows)).toEqual(["a"]);
   });
 });
 

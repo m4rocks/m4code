@@ -33,7 +33,7 @@
   /* Surfaces. */
   --window: oklch(0.145 0 0);
   --background: oklch(0.145 0 0);
-  --sidebar: oklch(0.165 0 0);
+  --sidebar: oklch(0.145 0 0);
   --inset: oklch(0.185 0 0);
   --card: oklch(0.185 0 0);
   --card-header: oklch(0.185 0 0);
@@ -134,7 +134,7 @@
 
   --window: oklch(1 0 0);
   --background: oklch(1 0 0);
-  --sidebar: oklch(0.985 0 0);
+  --sidebar: oklch(1 0 0);
   --inset: oklch(0.97 0 0);
   --card: oklch(0.985 0 0);
   --card-header: oklch(0.985 0 0);
@@ -228,7 +228,7 @@
 
     --window: oklch(1 0 0);
     --background: oklch(1 0 0);
-    --sidebar: oklch(0.985 0 0);
+    --sidebar: oklch(1 0 0);
     --inset: oklch(0.97 0 0);
     --card: oklch(0.985 0 0);
     --card-header: oklch(0.985 0 0);

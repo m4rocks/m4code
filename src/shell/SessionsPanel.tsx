@@ -6,6 +6,8 @@ import { SessionList } from "@/sessions/SessionList";
 import { startNewSession } from "@/sessions/newSession";
 import { Button } from "@/ui/button";
 
+import { UsageFooter } from "./UsageFooter";
+
 /** The sessions slot: the list and the buttons over it. Its commands live in `sessions/sessionCommands`. */
 export function SessionsPanel() {
   const [adding, setAdding] = useState(false);
@@ -35,6 +37,7 @@ export function SessionsPanel() {
       <div className="min-h-0 flex-1">
         <SessionList />
       </div>
+      <UsageFooter />
       <AddProjectDialog open={adding} onOpenChange={setAdding} />
     </div>
   );
