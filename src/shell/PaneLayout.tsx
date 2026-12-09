@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import type { Layout, LayoutChangedMeta, PanelImperativeHandle } from "react-resizable-panels";
 
 import { useNarrow } from "@/hooks/useMediaQuery";
@@ -8,13 +8,11 @@ import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/ui/resiz
 import { hidesLeft, loadSizes, saveSizes, syncPanel, useShellLayout, withoutCollapsed } from "./layout";
 
 /**
- * The one pane layout of the app: left sidebar, chat, right sidebar, editor, terminal, flush on one surface and
- * separated by hairlines that double as resize handles.
+ * The one pane layout of the app: one flat surface for the top bar, the conversation and the sidebar, separated by
+ * hairlines that double as resize handles, and the right sidebar as a stack of cards on that surface.
  *
- * The sidebar is a full-height column, so its hairline runs from the window's top edge down; the header (`top`)
- * belongs to the main column beside it. `preset="editor"` keeps chat and gives it an editor beside it, and
- * minimises the right sidebar (D54). Panels are slots: the timeline, composer, editor and terminal arrive through
- * these props.
+ * `preset="editor"` keeps chat and gives it an editor beside it, and minimises the right sidebar (D54). Panels are
+ * slots: the timeline, composer, editor and terminal arrive through these props.
  *
  * The tree never changes shape. A hidden pane is collapsed to zero rather than left out of the tree, because
  * adding or removing a panel rebuilds the groups around it and React remounts everything inside them: the
@@ -26,13 +24,14 @@ export type PanePreset = "default" | "editor";
 
 export interface PaneLayoutProps {
   preset?: PanePreset;
-  /** The header strip over the main column: the title bar, and the banner under it. */
-  top?: ReactNode;
-  /** What fills the left column's top strip, beside the window controls: nothing, or a drag region. */
-  sidebarTop?: ReactNode;
   left?: ReactNode;
   main?: ReactNode;
+  /** False when the main slot draws its own panels, as the GitHub pane does. */
+  mainCard?: boolean;
+  /** The right column: the inspector's own stack of cards, so this slot is not a card itself. */
   right?: ReactNode;
+  /** The right column holds a view that wants the room, as the GitHub pane does: wider, and no hairline before it. */
+  rightWide?: boolean;
   editor?: ReactNode;
   /** A terminal under the conversation, opened from the top bar. */
   bottom?: ReactNode;
@@ -41,30 +40,38 @@ export interface PaneLayoutProps {
 
 const line = "bg-border transition-colors hover:bg-resize-handle-hover data-[separator=active]:bg-resize-handle-hover";
 
-/** Sizes are remembered from a drag the user made, never from a toggle: a toggle is not a size. */
-function rememberRows(layout: Layout, meta: LayoutChangedMeta): void {
-  if (meta.isUserInteraction) saveSizes("rows", withoutCollapsed(layout));
+/**
+ * The right column's own edge: no hairline, because the cards already draw their own outlines on the same surface.
+ * The old app put a 2x28 pill in the 6px gutter and showed it on hover; so does this.
+ */
+function Grip() {
+  return (
+    <div
+      data-grip
+      aria-hidden
+      className="grid h-full w-full place-items-center bg-transparent outline-none"
+    >
+      <div className="h-7 w-[2px] rounded-full bg-transparent transition-colors group-hover/right-handle:bg-resize-handle data-[separator=active]:bg-resize-handle-hover" />
+    </div>
+  );
 }
 
-function rememberColumns(layout: Layout, meta: LayoutChangedMeta): void {
-  if (meta.isUserInteraction) saveSizes("columns", withoutCollapsed(layout));
-}
+const rightHandle =
+  "group/right-handle w-[6px] bg-transparent transition-colors data-[separator=active]:bg-transparent";
 
-function rememberChatEditor(layout: Layout, meta: LayoutChangedMeta): void {
-  if (meta.isUserInteraction) saveSizes("chat-editor", withoutCollapsed(layout));
-}
-
-function rememberContentSplit(layout: Layout, meta: LayoutChangedMeta): void {
-  if (meta.isUserInteraction) saveSizes("content-split", withoutCollapsed(layout));
+function remember(group: string) {
+  return (layout: Layout, meta: LayoutChangedMeta): void => {
+    if (meta.isUserInteraction) saveSizes(group, withoutCollapsed(layout));
+  };
 }
 
 export function PaneLayout({
   preset = "default",
-  top,
-  sidebarTop,
   left,
   main,
+  mainCard = true,
   right,
+  rightWide = false,
   editor,
   bottom,
   className,
@@ -80,15 +87,24 @@ export function PaneLayout({
   const editorPanel = useRef<PanelImperativeHandle | null>(null);
   const terminalPanel = useRef<PanelImperativeHandle | null>(null);
 
-  // A narrow window shows the sidebars as sheets instead, an expanded mode can take the left sidebar's room, and
-  // editor mode hands the right sidebar's room to the editor.
   const showLeft = !narrow && leftOpen && left != null && !hidesLeft(expanded);
   const showRight = !narrow && rightOpen && right != null && preset !== "editor";
   const showEditor = !narrow && expanded === "editor" && editor != null && preset === "editor";
   const showTerminal = terminalOpen && bottom != null;
 
+  // The GitHub pane wants the old app's 560 and the inspector its 272, so opening one resizes the column once.
+  const wide = useRef(rightWide);
+  useEffect(() => {
+    if (wide.current === rightWide) return;
+    wide.current = rightWide;
+    rightPanel.current?.resize(rightWide ? 560 : 272);
+  }, [rightWide]);
+
   // Before paint, so a pane that starts closed never flashes open for a frame.
   useLayoutEffect(() => {
+    // The top bar draws the session list's divider, so it needs the width the panes just gave it.
+    const width = leftPanel.current?.getSize().inPixels;
+    if (width !== undefined && showLeft) useShellLayout.getState().setLeftWidth(width);
     syncPanel(leftPanel.current, showLeft);
     syncPanel(rightPanel.current, showRight);
     syncPanel(editorPanel.current, showEditor);
@@ -96,107 +112,99 @@ export function PaneLayout({
   });
 
   return (
-    <div className={className ?? "flex h-full min-h-0 flex-col"}>
-      <ResizablePanelGroup
-        orientation="horizontal"
-        id="columns"
-        defaultLayout={loadSizes("columns")}
-        onLayoutChanged={rememberColumns}
-        className="h-full"
-      >
+    <div className={cn("flex min-h-0 flex-1 flex-col bg-background", className)}>
+      <ResizablePanelGroup orientation="vertical" id="rows" defaultLayout={loadSizes("rows")} onLayoutChanged={remember("rows")} className="min-h-0">
+        <ResizablePanel id="content" className="min-h-0">
+          <ResizablePanelGroup
+            orientation="horizontal"
+            id="columns"
+            defaultLayout={loadSizes("columns")}
+            onLayoutChanged={remember("columns")}
+            className="h-full"
+          >
+            <ResizablePanel
+              id="left"
+              panelRef={leftPanel}
+              collapsible
+              collapsedSize={0}
+              defaultSize={272}
+              minSize={220}
+              maxSize={420}
+              className="min-w-0"
+            >
+              <div className="h-full min-h-0 overflow-hidden bg-background">{left}</div>
+            </ResizablePanel>
+            <ResizableHandle className={cn(line, !showLeft && "hidden")} />
+
+            <ResizablePanel id="center" minSize="30" className="min-w-0">
+              <ResizablePanelGroup
+                orientation="horizontal"
+                id="content-split"
+                defaultLayout={loadSizes("content-split")}
+                onLayoutChanged={remember("content-split")}
+                className="h-full"
+              >
+                <ResizablePanel id="chat-editor-pane" minSize="30" className="min-w-0">
+                  <ResizablePanelGroup
+                    orientation="horizontal"
+                    id="chat-editor"
+                    defaultLayout={loadSizes("chat-editor")}
+                    onLayoutChanged={remember("chat-editor")}
+                    className="h-full"
+                  >
+                    <ResizablePanel id="main" minSize="30" className="min-w-0">
+                      {mainCard ? (
+                        <div className="h-full min-h-0 overflow-hidden bg-background">{main}</div>
+                      ) : (
+                        main
+                      )}
+                    </ResizablePanel>
+                    <ResizableHandle className={cn(line, !showEditor && "hidden")} />
+                    <ResizablePanel
+                      id="editor"
+                      panelRef={editorPanel}
+                      collapsible
+                      collapsedSize={0}
+                      defaultSize="45"
+                      minSize="20"
+                      className="min-w-0"
+                    >
+                      <div className="h-full min-h-0 overflow-hidden bg-background">{editor}</div>
+                    </ResizablePanel>
+                  </ResizablePanelGroup>
+                </ResizablePanel>
+
+                <ResizableHandle className={cn(rightHandle, !showRight && "hidden")}>
+                  <Grip />
+                </ResizableHandle>
+                <ResizablePanel
+                  id="right"
+                  panelRef={rightPanel}
+                  collapsible
+                  collapsedSize={0}
+                  defaultSize={rightWide ? 560 : 272}
+                  minSize={rightWide ? 380 : 240}
+                  maxSize={rightWide ? 720 : 440}
+                  className="min-w-0"
+                >
+                  <div className="h-full min-h-0 overflow-hidden bg-background">{right}</div>
+                </ResizablePanel>
+              </ResizablePanelGroup>
+            </ResizablePanel>
+          </ResizablePanelGroup>
+        </ResizablePanel>
+
+        <ResizableHandle className={cn(line, !showTerminal && "hidden")} />
         <ResizablePanel
-          id="left"
-          panelRef={leftPanel}
+          id="terminal"
+          panelRef={terminalPanel}
           collapsible
           collapsedSize={0}
-          defaultSize={280}
-          minSize={220}
-          maxSize={420}
-          className="min-w-0"
+          defaultSize="30"
+          minSize="12"
+          className="min-h-0"
         >
-          <div className="flex h-full min-h-0 flex-col overflow-hidden bg-sidebar">
-            <div className="shrink-0" style={{ height: "var(--topbar-h)" }}>
-              {sidebarTop}
-            </div>
-            <div className="min-h-0 flex-1 overflow-hidden">{left}</div>
-          </div>
-        </ResizablePanel>
-        <ResizableHandle className={cn(line, !showLeft && "hidden")} />
-
-        <ResizablePanel id="center" minSize="30" className="min-w-0">
-          <div className="flex h-full min-h-0 flex-col">
-            {top}
-            <ResizablePanelGroup
-              orientation="vertical"
-              id="rows"
-              defaultLayout={loadSizes("rows")}
-              onLayoutChanged={rememberRows}
-              className="min-h-0 flex-1"
-            >
-              <ResizablePanel id="content" className="min-h-0">
-                <ResizablePanelGroup
-                  orientation="horizontal"
-                  id="content-split"
-                  defaultLayout={loadSizes("content-split")}
-                  onLayoutChanged={rememberContentSplit}
-                  className="h-full"
-                >
-                  <ResizablePanel id="chat-editor-pane" minSize="30" className="min-w-0">
-                    <ResizablePanelGroup
-                      orientation="horizontal"
-                      id="chat-editor"
-                      defaultLayout={loadSizes("chat-editor")}
-                      onLayoutChanged={rememberChatEditor}
-                      className="h-full"
-                    >
-                      <ResizablePanel id="main" minSize="30" className="min-w-0">
-                        <div className="h-full min-h-0 overflow-hidden bg-background">{main}</div>
-                      </ResizablePanel>
-                      <ResizableHandle className={cn(line, !showEditor && "hidden")} />
-                      <ResizablePanel
-                        id="editor"
-                        panelRef={editorPanel}
-                        collapsible
-                        collapsedSize={0}
-                        defaultSize="45"
-                        minSize="20"
-                        className="min-w-0"
-                      >
-                        <div className="h-full min-h-0 overflow-hidden bg-background">{editor}</div>
-                      </ResizablePanel>
-                    </ResizablePanelGroup>
-                  </ResizablePanel>
-
-                  <ResizableHandle className={cn(line, !showRight && "hidden")} />
-                  <ResizablePanel
-                    id="right"
-                    panelRef={rightPanel}
-                    collapsible
-                    collapsedSize={0}
-                    defaultSize={300}
-                    minSize={240}
-                    maxSize={420}
-                    className="min-w-0"
-                  >
-                    <div className="h-full min-h-0 overflow-hidden bg-sidebar">{right}</div>
-                  </ResizablePanel>
-                </ResizablePanelGroup>
-              </ResizablePanel>
-
-              <ResizableHandle className={cn(line, !showTerminal && "hidden")} />
-              <ResizablePanel
-                id="terminal"
-                panelRef={terminalPanel}
-                collapsible
-                collapsedSize={0}
-                defaultSize="30"
-                minSize="12"
-                className="min-h-0"
-              >
-                <div className="h-full min-h-0 overflow-hidden bg-background">{bottom}</div>
-              </ResizablePanel>
-            </ResizablePanelGroup>
-          </div>
+          <div className="h-full min-h-0 overflow-hidden bg-background">{bottom}</div>
         </ResizablePanel>
       </ResizablePanelGroup>
     </div>

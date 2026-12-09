@@ -31,6 +31,8 @@ export default defineConfig({
   server: {
     port: 1420,
     strictPort: true,
+    // Rust's build output and the bundle are not the client's source; watching them exhausts the inotify budget.
+    watch: { ignored: ["**/src-tauri/target/**", "**/target/**", "**/dist/**"] },
     proxy: {
       "/ws": { target: host, ws: true },
       "/attachments": { target: host },

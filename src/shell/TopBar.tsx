@@ -1,18 +1,17 @@
-import { Minus, PanelBottom, PanelLeft, PanelRight, Square, SquareSplitHorizontal, X } from "lucide-react";
+import { Minus, PanelBottom, PanelLeft, PanelRight, Square, X } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
 import { usePlatform } from "@/platform/usePlatform";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
-import { Button } from "@/ui/button";
 
 import { useShellLayout } from "./layout";
 
 /**
- * The strip above the panels: the open session's title, the panel toggles and (on Windows and Linux,
- * where the app draws its own chrome) the window buttons. The strip is a native drag region and a double-click
- * maximises the window.
+ * The strip above the panels, as the old app drew it: the open session's title and folder on the left after the
+ * sidebar toggle, the panel toggles on the right, and — where the app draws its own chrome — the window buttons.
+ * It is the window's own background, with no line under it; the panels below are cards in the gutter.
  */
 
 export interface TopBarProps {
@@ -21,33 +20,43 @@ export interface TopBarProps {
   onOpenRight: () => void;
 }
 
-function ToggleButton({
+function IconButton({
   label,
   active,
   onClick,
+  disabled,
   children,
 }: {
   label: string;
-  active: boolean;
+  active?: boolean;
   onClick: () => void;
+  disabled?: boolean;
   children: ReactNode;
 }) {
   return (
-    <Button
-      variant="ghost"
-      size="icon-xs"
+    <button
+      type="button"
       aria-label={label}
       aria-pressed={active}
       title={label}
+      disabled={disabled}
       onClick={onClick}
       className={cn(
-        "no-drag text-muted-foreground transition-colors hover:text-foreground",
+        "no-drag grid size-[22px] shrink-0 place-items-center rounded-md text-muted-foreground outline-none transition-colors",
+        "hover:bg-row-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring",
         active && "text-foreground",
+        disabled && "pointer-events-none opacity-40",
       )}
     >
       {children}
-    </Button>
+    </button>
   );
+}
+
+/** The last two segments of a path, the way the old title bar showed a folder. */
+function shortPath(path: string): string {
+  const parts = path.split("/").filter(Boolean);
+  return `…/${parts.slice(-2).join("/")}`;
 }
 
 export function TopBar({ narrow, onOpenLeft, onOpenRight }: TopBarProps) {
@@ -55,16 +64,16 @@ export function TopBar({ narrow, onOpenLeft, onOpenRight }: TopBarProps) {
   const activeThreadId = useSelection((state) => state.threadId);
   const leftOpen = useShellLayout((state) => state.leftOpen);
   const rightOpen = useShellLayout((state) => state.rightOpen);
-  const expanded = useShellLayout((state) => state.expanded);
   const terminalOpen = useShellLayout((state) => state.terminalOpen);
-  const toggleExpanded = useShellLayout((state) => state.toggleExpanded);
+  const leftWidth = useShellLayout((state) => state.leftWidth);
   const toggleTerminal = useShellLayout((state) => state.toggleTerminal);
 
   const thread = useAppStore((state) => (activeThreadId ? state.threads[activeThreadId] : undefined));
-
-  const title = thread?.title ?? "m4code";
   const nativeWindow = platform?.window ?? null;
   const mac = platform?.platformName === "macos";
+
+  const title = thread?.title ?? "m4code";
+  const cwd = thread?.cwd ?? null;
 
   return (
     <header
@@ -72,66 +81,65 @@ export function TopBar({ narrow, onOpenLeft, onOpenRight }: TopBarProps) {
       onDoubleClick={() => {
         void nativeWindow?.toggleMaximize();
       }}
-      className="flex shrink-0 items-center gap-1.5 select-none"
-      style={{
-        height: "var(--topbar-h)",
-        paddingLeft: mac ? 78 : 8,
-        paddingRight: nativeWindow ? 0 : 8,
-      }}
+      className="relative flex shrink-0 select-none items-center gap-1.5"
+      style={{ height: "var(--topbar-h)", paddingLeft: mac ? 80 : 10, paddingRight: nativeWindow ? 0 : 6 }}
     >
+      {/* The session list's divider runs to the top of the window, so the bar carries the part above it. */}
+      {narrow || !leftOpen ? null : (
+        <div aria-hidden className="absolute inset-y-0 w-px bg-border" style={{ left: leftWidth }} />
+      )}
+
+      <IconButton label={narrow ? "Open sessions" : "Toggle sessions"} active={leftOpen} onClick={onOpenLeft}>
+        <PanelLeft className="size-4" />
+      </IconButton>
+
+      <div className="flex min-w-0 flex-1 items-center gap-2" data-tauri-drag-region>
+        <span className="min-w-0 shrink truncate text-[13px] font-medium text-foreground">{title}</span>
+        {cwd === null ? null : (
+          <span className="min-w-0 shrink-0 truncate text-[11.5px] text-subtle-foreground" title={cwd}>
+            {shortPath(cwd)}
+          </span>
+        )}
+      </div>
+
       <div className="no-drag flex items-center gap-0.5">
-        <ToggleButton label={narrow ? "Open sessions" : "Toggle sessions"} active={leftOpen} onClick={onOpenLeft}>
-          <PanelLeft />
-        </ToggleButton>
+        <IconButton label={narrow ? "Open context" : "Toggle context"} active={rightOpen} onClick={onOpenRight}>
+          <PanelRight className="size-4" />
+        </IconButton>
+        <IconButton label="Toggle shell" active={terminalOpen} onClick={toggleTerminal}>
+          <PanelBottom className="size-4" />
+        </IconButton>
       </div>
 
-      <div className="flex min-w-0 flex-1 justify-center" data-tauri-drag-region>
-        <span className="truncate text-xs text-muted-foreground" title={thread?.cwd}>
-          {title}
-        </span>
-      </div>
-
-      <div className="no-drag flex items-center gap-0.5">
-        <ToggleButton label={narrow ? "Open context" : "Toggle context"} active={rightOpen} onClick={onOpenRight}>
-          <PanelRight />
-        </ToggleButton>
-        <ToggleButton label="Editor mode" active={expanded === "editor"} onClick={() => toggleExpanded("editor")}>
-          <SquareSplitHorizontal />
-        </ToggleButton>
-        <ToggleButton label="Toggle terminal" active={terminalOpen} onClick={toggleTerminal}>
-          <PanelBottom />
-        </ToggleButton>
-      </div>
-
-      {nativeWindow && (
+      {nativeWindow === null ? null : (
         <div className="no-drag ml-1 flex h-full items-stretch">
-          <Button
-            variant="ghost"
+          <button
+            type="button"
             aria-label="Minimize"
             title="Minimize"
             onClick={() => void nativeWindow.minimize()}
-            className="h-full w-11 rounded-none text-muted-foreground hover:text-foreground"
+            className="grid h-full w-11 place-items-center text-muted-foreground transition-colors hover:bg-row-hover hover:text-foreground"
           >
-            <Minus />
-          </Button>
-          <Button
-            variant="ghost"
+            <Minus className="size-3.5" />
+          </button>
+          <button
+            type="button"
             aria-label="Maximize"
             title="Maximize"
             onClick={() => void nativeWindow.toggleMaximize()}
-            className="h-full w-11 rounded-none text-muted-foreground hover:text-foreground"
+            className="grid h-full w-11 place-items-center text-muted-foreground transition-colors hover:bg-row-hover hover:text-foreground"
           >
             <Square className="size-3" />
-          </Button>
-          <Button
-            variant="ghost"
+          </button>
+          <button
+            type="button"
             aria-label="Close"
             title="Close"
             onClick={() => void nativeWindow.close()}
-            className="h-full w-11 rounded-none text-muted-foreground hover:bg-destructive-solid hover:text-destructive-solid-foreground"
+            className="grid h-full w-11 place-items-center text-muted-foreground transition-colors hover:bg-destructive-solid hover:text-destructive-solid-foreground"
           >
-            <X />
-          </Button>
+            <X className="size-3.5" />
+          </button>
         </div>
       )}
     </header>

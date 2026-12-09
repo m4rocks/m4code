@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
 
 import { ChatView } from "@/chat/ChatView";
+import { GithubView } from "@/github/GithubView";
 import { EditorPane } from "@/editor/EditorPane";
 import { useNarrow } from "@/hooks/useMediaQuery";
 import { Home } from "@/home/Home";
 import { currentRuntime } from "@/runtime/boot";
-import { usePlatform } from "@/platform/usePlatform";
 import { useSelection } from "@/runtime/selection";
 // The side effect is the registration: the session commands answer to the keyboard whether or not the sidebar
 // happens to be in the tree.
@@ -22,22 +22,9 @@ import { APP_SHORTCUTS, installKeybindings } from "./keybindings";
 import { registerCommands } from "./commands";
 import { useShellLayout } from "./layout";
 import { PaneLayout } from "./PaneLayout";
+import { useShellView } from "./view";
 import { SessionsPanel } from "./SessionsPanel";
 import { TopBar } from "./TopBar";
-
-/** The strip beside the window controls over the sidebar: a drag region, and room for macOS's traffic lights. */
-function WindowDragStrip() {
-  const platform = usePlatform();
-  const mac = platform?.platformName === "macos";
-  return (
-    <div
-      data-tauri-drag-region
-      className="h-full"
-      style={{ paddingLeft: mac ? 78 : 8 }}
-      onDoubleClick={() => void platform?.window?.toggleMaximize()}
-    />
-  );
-}
 
 /** The window: top bar, connection state, the panes, the palette, and the sheets a narrow window uses instead. */
 export function Shell() {
@@ -46,6 +33,13 @@ export function Shell() {
   const [sheet, setSheet] = useState<"left" | "right" | null>(null);
   const expanded = useShellLayout((state) => state.expanded);
   const threadId = useSelection((state) => state.threadId);
+  const view = useShellView((state) => state.main);
+  const github = view === "github";
+
+  // The GitHub pane takes the inspector's room, so opening it has to show that column; closing the column leaves it.
+  useEffect(() => {
+    if (github) useShellLayout.getState().setRightOpen(true);
+  }, [github]);
 
   useEffect(() => installKeybindings(), []);
 
@@ -107,22 +101,18 @@ export function Shell() {
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-window">
+      <TopBar
+        narrow={narrow}
+        onOpenLeft={() => (narrow ? setSheet("left") : useShellLayout.getState().toggleLeft())}
+        onOpenRight={() => (narrow ? setSheet("right") : useShellLayout.getState().toggleRight())}
+      />
+      <ConnectionBanner />
       <PaneLayout
         preset={expanded === "editor" ? "editor" : "default"}
-        top={
-          <>
-            <TopBar
-              narrow={narrow}
-              onOpenLeft={() => (narrow ? setSheet("left") : useShellLayout.getState().toggleLeft())}
-              onOpenRight={() => (narrow ? setSheet("right") : useShellLayout.getState().toggleRight())}
-            />
-            <ConnectionBanner />
-          </>
-        }
-        sidebarTop={<WindowDragStrip />}
         left={<SessionsPanel />}
         main={threadId ? <ChatView key={threadId} threadId={threadId} /> : <Home />}
-        right={<ContextPanel />}
+        right={github ? <GithubView /> : <ContextPanel />}
+        rightWide={github}
         editor={<EditorPane />}
         bottom={<TerminalPane />}
       />

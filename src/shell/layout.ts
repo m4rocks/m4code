@@ -8,10 +8,11 @@ import { create } from "zustand";
  */
 
 /**
- * What takes the right sidebar's room beside the conversation: the editor today, the side chat and the GitHub view
- * next. The mode decides for itself whether the left sidebar goes with it (`hidesLeft`).
+ * What the window shows instead of the conversation and the inspector: the editor beside the chat, the GitHub view
+ * in the inspector's room, and the side chat next. The mode decides for itself whether the left sidebar goes with
+ * it (`hidesLeft`).
  */
-export type ExpandedMode = "editor";
+export type ExpandedMode = "editor" | "github";
 
 /** Only the editor gives up the left sidebar: it needs the width, and the session list is a click away. */
 export function hidesLeft(mode: ExpandedMode | null): boolean {
@@ -23,6 +24,8 @@ export interface ShellLayoutState {
   rightOpen: boolean;
   expanded: ExpandedMode | null;
   terminalOpen: boolean;
+  /** The session list's width in pixels, as the panes last laid it out: the top bar's divider sits on it. */
+  leftWidth: number;
 
   toggleLeft: () => void;
   toggleRight: () => void;
@@ -31,6 +34,7 @@ export interface ShellLayoutState {
   toggleTerminal: () => void;
   setLeftOpen: (open: boolean) => void;
   setRightOpen: (open: boolean) => void;
+  setLeftWidth: (width: number) => void;
 }
 
 interface StoredLayout {
@@ -45,7 +49,7 @@ const SIZES_KEY = "m4code.shell.sizes";
 
 export const DEFAULT_LAYOUT: StoredLayout = {
   leftOpen: true,
-  rightOpen: false,
+  rightOpen: true,
   expanded: null,
   terminalOpen: false,
 };
@@ -65,7 +69,7 @@ function persisted(): StoredLayout {
   return {
     leftOpen: Boolean(stored.leftOpen),
     rightOpen: Boolean(stored.rightOpen),
-    expanded: stored.expanded === "editor" ? "editor" : null,
+    expanded: stored.expanded === "editor" || stored.expanded === "github" ? stored.expanded : null,
     terminalOpen: Boolean(stored.terminalOpen),
   };
 }
@@ -99,6 +103,11 @@ export const useShellLayout = create<ShellLayoutState>()((set, get) => {
     toggleTerminal: () => patch({ terminalOpen: !get().terminalOpen }),
     setLeftOpen: (open) => patch({ leftOpen: open }),
     setRightOpen: (open) => patch({ rightOpen: open }),
+    leftWidth: 272,
+    setLeftWidth: (width) => {
+      if (Math.abs(get().leftWidth - width) < 0.5) return;
+      set({ leftWidth: width });
+    },
   };
 });
 
