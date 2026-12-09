@@ -91,8 +91,8 @@ export function buildSessionMenu(thread: SessionThread, now: number): SessionMen
       : { kind: "action", id: "unpin", label: "Unpin", icon: "unpin" },
     snooze,
     thread.settledAt === null
-      ? { kind: "action", id: "settle", label: "Settle", icon: "settle" }
-      : { kind: "action", id: "unsettle", label: "Unsettle", icon: "unsettle" },
+      ? { kind: "action", id: "settle", label: "Mark done", icon: "settle" }
+      : { kind: "action", id: "unsettle", label: "Mark not done", icon: "unsettle" },
     { kind: "separator" },
     isUnread(thread)
       ? { kind: "action", id: "read", label: "Mark read", icon: "read" }

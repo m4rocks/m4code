@@ -1,4 +1,4 @@
-import { ChevronRight, Clock, Ellipsis, GitBranch, Loader2 } from "lucide-react";
+import { Check, ChevronRight, Clock, Ellipsis, GitBranch, Loader2 } from "lucide-react";
 
 import { HarnessLogo } from "@/settings/HarnessLogo";
 import { useRef, useState } from "react";
@@ -55,7 +55,16 @@ const HARNESS_NAME: Record<Harness, string> = {
 
 /** The one mark a row gets, as the old app drew them: a spinner, a check, a warning, or a quiet ring. */
 function StatusIndicator({ thread }: { thread: SessionThread }) {
-  switch (sessionStatus(thread)) {
+  const status = sessionStatus(thread);
+  // Done is the user's word on the session, so it shows over a quiet status; work or trouble still shows first.
+  if (thread.settledAt !== null && (status === "idle" || status === "closed")) {
+    return (
+      <span className="grid size-[14px] shrink-0 place-items-center">
+        <Check aria-hidden className="size-[12px] text-muted-foreground" />
+      </span>
+    );
+  }
+  switch (status) {
     case "working":
       return (
         <span className="grid size-[14px] shrink-0 place-items-center">

@@ -5,6 +5,7 @@ import { cn } from "@/lib/utils";
 import type { SessionShelf, SessionShelfRow as ShelfRow } from "./sessionList.logic";
 
 const SHELF_LABEL: Record<SessionShelf, string> = {
+  done: "Done",
   snoozed: "Snoozed",
   archived: "Archived",
 };

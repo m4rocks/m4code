@@ -98,11 +98,11 @@ describe("the session list", () => {
     expect(screen.getAllByText("app")).toHaveLength(2);
   });
 
-  it("keeps two projects' sessions in one list, ordered by activity", () => {
+  it("keeps two projects' sessions in one list, newest started first", () => {
     seed(
       [
-        thread({ id: "other-fresh", projectId: "p2", cwd: "/work/other", title: "Other", lastActivity: NOW - MINUTE }),
-        thread({ id: "app-old", projectId: "p1", title: "App", lastActivity: NOW - 2 * HOUR }),
+        thread({ id: "other-fresh", projectId: "p2", cwd: "/work/other", title: "Other", createdAt: NOW - MINUTE }),
+        thread({ id: "app-old", projectId: "p1", title: "App", createdAt: NOW - 2 * HOUR, lastActivity: NOW }),
       ],
       [...projects, { id: "p2", name: "other", path: "/work/other", branch: "main", remote: null, trusted: true, addedAt: 2 }],
     );
@@ -147,16 +147,13 @@ describe("the session list", () => {
     expect(useSelection.getState().threadId).toBe("t1");
   });
 
-  it("folds a settled parent's children until they are asked for", () => {
-    seed([
-      thread({ id: "parent", title: "Parent", settledAt: NOW - HOUR }),
-      thread({ id: "child", title: "Child", parentId: "parent", createdAt: NOW - 2 * HOUR }),
-    ]);
+  it("tucks done sessions under a folded Done shelf, each with a check", () => {
+    seed([thread({ id: "live", title: "Live" }), thread({ id: "finished", title: "Finished", settledAt: NOW - HOUR })]);
     render(<SessionList />);
 
-    expect(listedIds()).toEqual(["parent"]);
-    fireEvent.click(screen.getByRole("button", { name: "Show sessions under Parent" }));
-    expect(listedIds()).toEqual(["parent", "child"]);
+    expect(listedIds()).toEqual(["live"]);
+    fireEvent.click(screen.getByRole("button", { name: /Done/ }));
+    expect(listedIds()).toEqual(["live", "finished"]);
   });
 
   it("shows the children of a parent that is still going", () => {

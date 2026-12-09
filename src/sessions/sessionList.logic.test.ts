@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   buildSessionList,
-  byPinnedThenActivity,
+  byPinnedThenCreated,
   isUnread,
   lastPathSegment,
   relativeTime,
@@ -121,6 +121,14 @@ describe("sorting", () => {
   });
 });
 
+describe("order", () => {
+  it("keeps a session's place when it works again", () => {
+    const older = thread({ id: "older", createdAt: NOW - DAY, lastActivity: NOW });
+    const newer = thread({ id: "newer", createdAt: NOW - HOUR, lastActivity: NOW - HOUR });
+    expect(threadRowIds(buildSessionList([older, newer], NOW))).toEqual(["newer", "older"]);
+  });
+});
+
 describe("shelves", () => {
   it("tucks snoozed and archived sessions into collapsed shelves", () => {
     const rows = buildSessionList(
@@ -140,7 +148,7 @@ describe("shelves", () => {
     const rows = buildSessionList(
       [thread({ id: "soon", snoozedUntil: NOW + HOUR }), thread({ id: "late", snoozedUntil: NOW + DAY })],
       NOW,
-      { shelves: { snoozed: true, archived: false } },
+      { shelves: { done: false, snoozed: true, archived: false } },
     );
     expect(threadRowIds(rows)).toEqual(["soon", "late"]);
   });
@@ -155,13 +163,15 @@ describe("child sessions", () => {
   const parent = thread({ id: "parent", createdAt: NOW - DAY, lastActivity: NOW - MINUTE });
   const child = thread({ id: "child", parentId: "parent", createdAt: NOW - HOUR, lastActivity: NOW - 2 * MINUTE });
 
-  it("nests a child under its parent, closed while the parent has settled", () => {
+  it("moves a done parent onto the Done shelf, its children with it", () => {
     const rows = buildSessionList([{ ...parent, settledAt: NOW - HOUR }, child], NOW);
-    expect(threadRowIds(rows)).toEqual(["parent"]);
+    expect(threadRowIds(rows)).toEqual([]);
+    expect(rows.filter((row) => row.kind === "shelf")).toEqual([{ kind: "shelf", shelf: "done", count: 1, expanded: false }]);
 
-    const [row] = threadRows(rows);
-    expect(row?.childCount).toBe(1);
-    expect(row?.childrenOpen).toBe(false);
+    const open = buildSessionList([{ ...parent, settledAt: NOW - HOUR }, child], NOW, {
+      shelves: { done: true, snoozed: false, archived: false },
+    });
+    expect(threadRowIds(open)).toEqual(["parent"]);
   });
 
   it("shows the children of a working parent", () => {
@@ -172,10 +182,8 @@ describe("child sessions", () => {
     ]);
   });
 
-  it("follows a settled parent that the user reopens", () => {
-    const rows = buildSessionList([{ ...parent, settledAt: NOW - DAY }, child], NOW, {
-      childrenOpen: { parent: true },
-    });
+  it("keeps a finished subagent under its parent that is still going", () => {
+    const rows = buildSessionList([{ ...parent, status: "working" }, { ...child, settledAt: NOW - MINUTE }], NOW);
     expect(threadRowIds(rows)).toEqual(["parent", "child"]);
   });
 
@@ -226,9 +234,9 @@ describe("stepping the list", () => {
   });
 
   it("orders pinned sessions first", () => {
-    const pinned = thread({ id: "pinned", pinnedAt: NOW, lastActivity: NOW - DAY });
-    const fresh = thread({ id: "fresh", lastActivity: NOW });
-    expect([fresh, pinned].sort(byPinnedThenActivity).map((entry) => entry.id)).toEqual(["pinned", "fresh"]);
+    const pinned = thread({ id: "pinned", pinnedAt: NOW, createdAt: NOW - DAY });
+    const fresh = thread({ id: "fresh", createdAt: NOW });
+    expect([fresh, pinned].sort(byPinnedThenCreated).map((entry) => entry.id)).toEqual(["pinned", "fresh"]);
   });
 });
 

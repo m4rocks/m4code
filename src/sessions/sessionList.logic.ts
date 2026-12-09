@@ -1,11 +1,11 @@
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 
 /**
- * What the session list draws, in order: the sessions, then the two shelves the tucked-away sessions live on.
- * Pure, so sorting, nesting and the snooze clock are testable without a host.
+ * What the session list draws, in order: the sessions, then the shelves the tucked-away sessions live on (done,
+ * snoozed, archived). Pure, so ordering, nesting and the snooze clock are testable without a host.
  *
- * One deliberate difference from t3code's sidebar: a working session is not moved into a separate section
- * and hidden. Only snoozed and archived sessions leave the main list.
+ * The list does not reorder itself as sessions work: a session keeps its place (pinned first, then newest started
+ * first), as the old app's list did. A session marked done leaves it for the Done shelf.
  */
 
 /** The fields the list reads. Narrower than `ThreadSummary` so a test can build one in three lines. */
@@ -47,13 +47,14 @@ export function sessionStatus(thread: Pick<SessionThread, "status">): SessionSta
 }
 
 /** Where a session sits: the main list, a shelf, or nowhere (a side chat is a second conversation). */
-export type SessionPlacement = "inbox" | "snoozed" | "archived" | "hidden";
+export type SessionPlacement = "inbox" | "done" | "snoozed" | "archived" | "hidden";
 
 export function sessionPlacement(thread: SessionThread, now: number): SessionPlacement {
   if (thread.side) return "hidden";
   if (thread.archivedAt !== null) return "archived";
   // A snooze that has run out is not a snooze: the session is back in the list by itself.
   if (thread.snoozedUntil !== null && thread.snoozedUntil > now) return "snoozed";
+  if (thread.settledAt !== null) return "done";
   return "inbox";
 }
 
@@ -89,7 +90,7 @@ export interface SessionThreadRow {
   childrenOpen: boolean;
 }
 
-export type SessionShelf = "snoozed" | "archived";
+export type SessionShelf = "done" | "snoozed" | "archived";
 
 export interface SessionShelfRow {
   kind: "shelf";
@@ -123,11 +124,12 @@ export function buildSessionList(
   options: SessionListOptions = {},
 ): SessionRow[] {
   const childrenOpen = options.childrenOpen ?? {};
-  const shelves = options.shelves ?? { snoozed: false, archived: false };
+  const shelves = options.shelves ?? { done: false, snoozed: false, archived: false };
   const flat = options.flat === true;
 
   const known = new Set(threads.map((thread) => thread.id));
   const inbox = new Map<string, SessionThread>();
+  const done: SessionThread[] = [];
   const snoozed: SessionThread[] = [];
   const archived: SessionThread[] = [];
 
@@ -136,6 +138,8 @@ export function buildSessionList(
     if (placement === "hidden") continue;
     if (placement === "archived") archived.push(thread);
     else if (placement === "snoozed") snoozed.push(thread);
+    // A subagent finishes long before its parent: it stays under the parent rather than leaving for the shelf.
+    else if (placement === "done" && (flat || thread.parentId === null || !known.has(thread.parentId))) done.push(thread);
     else inbox.set(thread.id, thread);
   }
 
@@ -168,7 +172,7 @@ export function buildSessionList(
     for (const child of kids) push(child, depth + 1, branch);
   };
   const seen = new Set<string>();
-  for (const root of [...roots].sort(byPinnedThenActivity)) push(root, 0, seen);
+  for (const root of [...roots].sort(byPinnedThenCreated)) push(root, 0, seen);
 
   snoozed.sort(
     (left, right) => (left.snoozedUntil ?? 0) - (right.snoozedUntil ?? 0) || byActivityDesc(left, right),
@@ -184,6 +188,8 @@ export function buildSessionList(
       rows.push({ kind: "thread", thread, depth: 0, childCount: 0, childrenOpen: false });
     }
   };
+  done.sort((left, right) => (right.settledAt ?? 0) - (left.settledAt ?? 0) || byCreatedDesc(left, right));
+  pushShelf("done", done);
   pushShelf("snoozed", snoozed);
   pushShelf("archived", archived);
 
@@ -198,8 +204,13 @@ function byActivityDesc(left: SessionThread, right: SessionThread): number {
   );
 }
 
-/** Pinned sessions lead; the rest follow the newest activity first. */
-export function byPinnedThenActivity(left: SessionThread, right: SessionThread): number {
+/** Newest started first; a session's place does not change while it works. */
+function byCreatedDesc(left: SessionThread, right: SessionThread): number {
+  return right.createdAt - left.createdAt || left.id.localeCompare(right.id);
+}
+
+/** Pinned sessions lead; the rest follow the order they were started in, newest first. */
+export function byPinnedThenCreated(left: SessionThread, right: SessionThread): number {
   const leftPinned = left.pinnedAt !== null;
   const rightPinned = right.pinnedAt !== null;
   if (leftPinned !== rightPinned) return leftPinned ? -1 : 1;
@@ -207,7 +218,7 @@ export function byPinnedThenActivity(left: SessionThread, right: SessionThread):
     const byPin = (right.pinnedAt ?? 0) - (left.pinnedAt ?? 0);
     if (byPin !== 0) return byPin;
   }
-  return byActivityDesc(left, right);
+  return byCreatedDesc(left, right);
 }
 
 /** Subagents read in the order they started. */

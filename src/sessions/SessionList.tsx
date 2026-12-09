@@ -1,8 +1,5 @@
-import { ChevronDown } from "lucide-react";
 import { useState } from "react";
 
-import { cn } from "@/lib/utils";
-import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
 import {
   AlertDialog,
@@ -28,45 +25,21 @@ import { useNow } from "./useNow";
 
 type Confirmation = { id: string; title: string };
 
-/** The old app's section heading: a chevron, an uppercase label and the count. */
-function SectionHeader({
-  label,
-  count,
-  open,
-  onToggle,
-}: {
-  label: string;
-  count: number;
-  open: boolean;
-  onToggle: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      aria-expanded={open}
-      onClick={onToggle}
-      className="mt-1 flex h-7 w-full items-center gap-1.5 rounded-md px-1.5 text-subtle-foreground outline-none transition-colors hover:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring"
-    >
-      <ChevronDown aria-hidden className={cn("size-3 shrink-0 transition-transform", !open && "-rotate-90")} />
-      <span className="text-[10.5px] font-semibold tracking-[0.08em] uppercase">{label}</span>
-      <span className="text-[10.5px] tabular-nums">{count}</span>
-    </button>
-  );
-}
-
 /**
- * The session list: the open session first, then everything else under RECENT, pinned first and newest activity
- * first, each row naming its project. Snoozed and archived sessions keep their folded shelves at the bottom.
+ * The session list: every session in one list that keeps its order, pinned first and then newest started, each row
+ * naming its project. Done, snoozed and archived sessions sit on folded shelves at the bottom.
  */
 export function SessionList({ query = "", projectId = null }: { query?: string; projectId?: string | null }) {
   const projects = useAppStore((state) => state.projects);
   const threads = useAppStore((state) => state.threads);
-  const selectedId = useSelection((state) => state.threadId);
   const now = useNow();
 
-  const [recentOpen, setRecentOpen] = useState(true);
   const [childrenOpen, setChildrenOpen] = useState<Record<string, boolean>>({});
-  const [shelves, setShelves] = useState<Record<SessionShelf, boolean>>({ snoozed: false, archived: false });
+  const [shelves, setShelves] = useState<Record<SessionShelf, boolean>>({
+    done: false,
+    snoozed: false,
+    archived: false,
+  });
   const [renamingThreadId, setRenamingThreadId] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
 
@@ -112,8 +85,6 @@ export function SessionList({ query = "", projectId = null }: { query?: string; 
   const visible = top.filter((row): row is Extract<Row, { kind: "thread" }> =>
     row.kind === "thread" ? keeps(row.thread) : false,
   );
-  const selected = visible.find((row) => row.thread.id === selectedId);
-  const recent = visible.filter((row) => row !== selected);
   // A folded shelf still shows its header and count; only a search that nothing in it holds hides it.
   const folded = groups.filter(
     (group) => query === "" || group.rows.some((row) => row.kind === "thread" && keeps(row.thread)),
@@ -169,15 +140,7 @@ export function SessionList({ query = "", projectId = null }: { query?: string; 
           <p className="px-2 py-3 text-[12px] text-subtle-foreground">Nothing matches “{query}”.</p>
         ) : (
           <>
-            {selected === undefined ? null : (
-              <div className="pb-1">{draw(selected)}</div>
-            )}
-            {recent.length === 0 ? null : (
-              <>
-                <SectionHeader label="Recent" count={recent.length} open={recentOpen} onToggle={() => setRecentOpen((open) => !open)} />
-                {recentOpen ? <div className="flex flex-col gap-0.5">{recent.map(draw)}</div> : null}
-              </>
-            )}
+            <div className="flex flex-col gap-0.5">{visible.map(draw)}</div>
             {folded.map((group) => (
               <div key={`shelf:${group.shelf.shelf}`} className="flex flex-col">
                 {draw(group.shelf)}
