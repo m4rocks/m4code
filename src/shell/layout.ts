@@ -24,8 +24,6 @@ export interface ShellLayoutState {
   rightOpen: boolean;
   expanded: ExpandedMode | null;
   terminalOpen: boolean;
-  /** The session list's width in pixels, as the panes last laid it out: the top bar's divider sits on it. */
-  leftWidth: number;
 
   toggleLeft: () => void;
   toggleRight: () => void;
@@ -34,7 +32,6 @@ export interface ShellLayoutState {
   toggleTerminal: () => void;
   setLeftOpen: (open: boolean) => void;
   setRightOpen: (open: boolean) => void;
-  setLeftWidth: (width: number) => void;
 }
 
 interface StoredLayout {
@@ -107,11 +104,6 @@ export const useShellLayout = create<ShellLayoutState>()((set, get) => {
     toggleTerminal: () => patch({ terminalOpen: !get().terminalOpen }),
     setLeftOpen: (open) => patch({ leftOpen: open }),
     setRightOpen: (open) => patch({ rightOpen: open }),
-    leftWidth: 272,
-    setLeftWidth: (width) => {
-      if (Math.abs(get().leftWidth - width) < 0.5) return;
-      set({ leftWidth: width });
-    },
   };
 });
 

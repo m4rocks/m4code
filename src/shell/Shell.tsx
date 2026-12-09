@@ -104,13 +104,17 @@ export function Shell() {
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
-      <TopBar
-        narrow={narrow}
-        onOpenLeft={() => (narrow ? setSheet("left") : useShellLayout.getState().toggleLeft())}
-        onOpenRight={() => (narrow ? setSheet("right") : useShellLayout.getState().toggleRight())}
-      />
-      <ConnectionBanner />
       <PaneLayout
+        top={
+          <>
+            <TopBar
+              narrow={narrow}
+              onOpenLeft={() => (narrow ? setSheet("left") : useShellLayout.getState().toggleLeft())}
+              onOpenRight={() => (narrow ? setSheet("right") : useShellLayout.getState().toggleRight())}
+            />
+            <ConnectionBanner />
+          </>
+        }
         preset={expanded === "editor" ? "editor" : "default"}
         left={<SessionsPanel />}
         main={threadId ? <ChatView key={threadId} threadId={threadId} /> : <Home />}

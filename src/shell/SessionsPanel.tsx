@@ -11,9 +11,12 @@ import {
 } from "@/ui/dropdown-menu";
 
 import { messageOf } from "@/lib/errors";
+import { cn } from "@/lib/utils";
+import { Button } from "@/ui/button";
 import { usePlatform } from "@/platform/usePlatform";
 import { api } from "@/runtime/api";
 import { AddProjectDialog } from "@/sessions/AddProjectDialog";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/ui/input-group";
 import { SessionList } from "@/sessions/SessionList";
 import { startNewSession } from "@/sessions/newSession";
 import { useAppStore } from "@/runtime/store";
@@ -37,6 +40,7 @@ export function SessionsPanel() {
 
   // The desktop's own folder picker when there is one, once per click; a browser browses the host's folders instead.
   const platform = usePlatform();
+  const mac = platform?.platformName === "macos";
   const addProject = () => {
     const pick = platform?.pickFolder ?? null;
     if (pick === null) {
@@ -50,7 +54,13 @@ export function SessionsPanel() {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex items-center gap-1 px-2 pt-2">
+      {/* The list reaches the window's top edge, so its first row is where the window is dragged from, as tall as the
+          top bar beside it; on macOS it sits under the window buttons. */}
+      <div
+        data-tauri-drag-region
+        className={cn("flex shrink-0 items-center gap-1 px-2", mac && "mt-7")}
+        style={{ height: "var(--topbar-h)" }}
+      >
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button
@@ -73,29 +83,33 @@ export function SessionsPanel() {
             <DropdownMenuItem onSelect={addProject}>Add project…</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size="icon-xs"
           aria-label="Settings"
           title="Settings"
           onClick={() => runCommand("settings.open")}
-          className="ms-auto grid size-[22px] shrink-0 place-items-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-row-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+          className="ms-auto size-[22px] text-muted-foreground hover:text-foreground"
         >
           <Settings2 aria-hidden className="size-[13px]" />
-        </button>
+        </Button>
       </div>
 
-      <div className="px-2 pt-2">
-        <label className="flex h-[26px] items-center gap-1.5 rounded-md border border-border bg-inset px-2 focus-within:border-ring">
-          <Search aria-hidden className="size-3 shrink-0 text-subtle-foreground" />
-          <input
+      <div className="px-2">
+        <InputGroup className="h-[26px] bg-inset shadow-none dark:bg-inset">
+          <InputGroupAddon className="pl-2">
+            <Search aria-hidden className="size-3 text-subtle-foreground" />
+          </InputGroupAddon>
+          <InputGroupInput
             type="search"
             value={filter}
             onChange={(event) => setFilter(event.target.value)}
             placeholder="Search sessions and projects"
             aria-label="Search sessions and projects"
-            className="min-w-0 flex-1 bg-transparent text-[12.5px] text-foreground outline-none placeholder:text-subtle-foreground"
+            className="h-full text-[12.5px] placeholder:text-subtle-foreground"
           />
-        </label>
+        </InputGroup>
       </div>
 
       <button
