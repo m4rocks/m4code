@@ -1,33 +1,105 @@
 # AGENTS.md
 
-m4code is a desktop app that runs coding-agent sessions (Claude Code, Codex, OpenCode and Antigravity) around the user's own CLIs. A Rust **host** owns the sessions and talks to agents over ACP; a React **client** talks to the host over one WebSocket. The Tauri window runs the host in-process; `--host` runs it alone for a browser or a paired device. The repository is `m4rocks/m4code`; issue #170 is the design contract.
+m4code is a desktop app for running coding agents (Claude Code, Codex, OpenCode and Antigravity) through the user's own
+CLIs. A Rust **host** owns the sessions and talks to each agent over ACP. A React **client** talks to the host over a
+single WebSocket, using JSON-RPC 2.0. The Tauri window runs the host in the same process. `m4code --host` runs the host
+alone, for a browser or a paired device. The repository is `m4rocks/m4code`, and `README.md` describes what users see.
 
-## Layout
+## Where things live
 
-- `src-tauri/`: the one Rust crate (lib `m4code_lib`, bins `m4code` and `fake-agent`).
-  - `src/host/`: sessions (`session.rs`, one actor per thread), JSON-RPC routing (`rpc.rs`), HTTP and WebSocket server (`server.rs`), auth and pairing (`auth.rs`), and the method areas in `workers/`, `terminals.rs`, `usage.rs`, `importer.rs`, `bridge.rs`. `CONTRACT.md` lists every method.
-  - `src/protocol/`: the wire types. `ts-rs` exports them to `src/protocol/*.ts`.
-  - `src/store/db.rs`: SQLite. Migrations are append-only.
-  - `src/harness/`: the harness-agnostic core plus one adapter per harness. `src/mcp/`: m4code's MCP server for agents.
-  - `src/shell/`: the Tauri window, tray and native dialogs. The only module that sees Tauri, behind the default `gui` feature.
-  - `src/bin/fake_agent.rs`: a scripted ACP agent for tests.
-- `src/`: the web client. `runtime/` (connection, store, selection, typed `api`), `shell/` (layout, top bar, palette, commands), one folder per feature (`sessions/`, `chat/`, `composer/`, `home/`, `context/`, `editor/`, `terminal/`, `settings/`, `github/`), `ui/` (stock shadcn components and the theme), `platform/` (desktop vs browser).
-- `mod/`: the Claude Code plugin m4code installs. `scripts/`: the host demo, module-edge and commit-message checks.
+**`src-tauri/`** is one crate: the library `m4code_lib` plus the binaries `m4code` and `fake-agent`.
+
+- `host/`: the server.
+  - `session.rs`: one actor per thread.
+  - `rpc.rs`: routes JSON-RPC calls. `CONTRACT.md` lists every method.
+  - `server.rs`: HTTP and WebSocket.
+  - `auth.rs`: tokens and pairing.
+  - `peers.rs`: links between desktops.
+  - `usage.rs`: usage limits.
+  - `bridge.rs`: sessions that ask other sessions.
+  - `fresh.rs`: continuing in a fresh session.
+  - `workers/`: the other method areas: files, git, harnesses, jobs, the GitHub pane.
+- `harness/`: the harness-agnostic core and one adapter per harness.
+  - `thread.rs`: turns ACP updates into conversation entries.
+  - `runner/`: drives a session.
+  - `claude/`, `codex/`, `antigravity/`, `opencode.rs`: the adapters.
+- `protocol/`: the wire types. ts-rs exports them to `src/protocol/*.ts`, and the exported files are committed.
+- `store/db.rs`: SQLite. Migrations are a list of `("NNNN_name", sql)` pairs, applied in order.
+- `mcp/`: the MCP server that m4code gives its agents.
+- `shell/`: the Tauri window, tray and native dialogs. It is the only module that sees Tauri, behind the default `gui` feature.
+- `bin/fake_agent.rs`: a scripted ACP agent for tests and demos.
+
+**`src/`** is the web client.
+
+- `runtime/`: the connection, the zustand store, selection, the typed `api`, and saved hosts.
+- `shell/`: the window layout, top bar, command palette and keybindings. The right column and the editor dock beside the
+  chat while `fitsBeside` in `layout.ts` allows it; otherwise they open over the chat as a `RightOverlay`.
+- One folder per feature: `sessions/`, `chat/`, `composer/` (a TipTap editor), `home/`, `context/`, `editor/` (Monaco),
+  `terminal/`, `settings/`, `github/`, `pairing/`.
+- `ui/`: stock shadcn/ui components on `radix-ui`, plus `theme.css`, which holds every color token, and `backdrop.tsx`, the one backdrop every
+  overlay uses.
+- `components/`: components that several features share.
+- `platform/`: what differs between the desktop window and a browser tab.
+- `protocol/`: generated. Never edit it by hand.
+
+**Other folders:**
+
+- `mod/`: the Claude Code plugin that m4code installs (hooks and their tests).
+- `scripts/`:
+  - `rpc.ts`: the host demo.
+  - `module-edges.ts`: the Rust layering rules.
+  - `commit-msg.ts`: the commit-message check.
 
 ## Commands
 
-`just` lists every recipe. The main ones:
+`just` lists every recipe.
 
-- `just setup` once: installs the web dependencies and the commit-msg hook.
-- `just dev`: the desktop app with live reload. `just host` plus `just web`: the host alone and the client in a browser.
-- `just check`: everything CI checks. Narrower: `just rust`, `just web-check`, `just protocol-drift`, `just demo`.
-- `just protocol` after changing a type in `src-tauri/src/protocol/` or one it re-exports; commit the regenerated `src/protocol/`.
+- `just setup`: installs the web dependencies and points git at `.githooks/`.
+- `just dev`: runs the desktop app with live reload.
+- `just host` plus `just web`: run the host alone and the client in a browser.
+- `just check`: runs everything CI runs.
+  - Rust: clippy with `-D warnings` and the tests, both without the `gui` feature.
+  - Web: typecheck, lint and vitest.
+  - The protocol drift check, the host demo, the module-edge rules and the commit-message check.
+- `just protocol`: regenerates `src/protocol/` after any change to a type in `src-tauri/src/protocol/`.
 
-## Things to know
+## Working here
 
-- Cargo runs without the window in checks (`--no-default-features`), so a host module that reaches for Tauri fails to compile. `scripts/module-edges.ts` enforces the rest of the layering.
-- `M4CODE_ACP_SERVER=<path to fake-agent>` points every harness at the fake agent and skips harness setup; `scripts/rpc.ts` uses it. Never point a dev host at the real data folder: pass `--data <temp dir>` or set `M4CODE_DATA_DIR`.
-- Tagged protocol enums need `rename_all_fields = "camelCase"` as well as `rename_all`, or their fields go out in snake_case.
-- The headless and GUI builds share `src-tauri/target/debug/m4code`; whichever built last is the one you run.
-- A NUL byte in any `.rs` file fails `source_tests::no_source_file_holds_a_nul_byte`. Write `'\0'` instead.
-- The README describes user-visible behavior; update it when that changes.
+### Building alongside a running dev app
+
+- If the user has `just dev` running, build in a separate target with `CARGO_TARGET_DIR=<temp dir>`. Building into
+  `src-tauri/target` fights the running app over its binary.
+- The headless build and the GUI build share `src-tauri/target/debug/m4code`. Whichever was built last is the one that runs.
+- `scripts/rpc.ts` expects its binaries in `src-tauri/target/debug`.
+
+### Running a host to try something
+
+- Run it against the fake agent, with its own data folder:
+  `M4CODE_ACP_SERVER=<fake-agent> m4code --host --port <port> --data <temp dir>`.
+- Never point a dev host at the real data folder.
+- The host writes its address and token to `host.json` in the data folder; it does not print the token.
+- A new token is issued every time the host starts.
+- To point the Vite client at it: `M4CODE_HOST_PORT=<port> bunx vite --port <other port>`.
+
+### Rust
+
+- Tagged protocol enums need `rename_all_fields = "camelCase"` as well as `rename_all`. Without it, their fields go out
+  in snake_case.
+- Never edit an existing migration; append a new one.
+- A NUL byte in any `.rs` file fails a source test. Write `'\0'` instead.
+
+### Web client
+
+- The repository does not use Prettier, so keep the formatting of the code you touch.
+- ESLint runs the React compiler rules, which forbid calling `setState` inside an effect. To make state follow a prop,
+  adjust it during render instead.
+- Pressable things get a finger-sized target on small and touch screens from one rule in `theme.css`
+  (`--touch-target`). Rely on that rule rather than adding mobile sizes per component. Opt an element out with
+  `data-touch="off"`.
+- Overlays use `backdropClassName` or `<Backdrop>` from `ui/backdrop.tsx`, never a backdrop of their own.
+
+### Commits
+
+- Commit messages are imperative sentences with a plain-prose body.
+- The commit-msg hook rejects AI attribution: no `Co-Authored-By` naming an AI, no session links, no "Generated with" lines.
+- Update `README.md` when behavior a user can see changes.
