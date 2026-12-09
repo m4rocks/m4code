@@ -117,7 +117,6 @@ pub struct ThreadSummary {
     pub tokens: u64,
     pub cost_usd: Option<f64>,
     pub context: Option<ContextUse>,
-    pub limit_policy: LimitPolicy,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, TS)]

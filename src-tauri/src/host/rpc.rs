@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
 use crate::harness::permission::Permission;
-use crate::protocol::{CreateThread, ErrorCode, Event, LimitPolicy, Project, QueuedMessage, RpcError, SendMessage, ThreadDetail, ThreadStatus, Welcome};
+use crate::protocol::{CreateThread, ErrorCode, Event, Project, QueuedMessage, RpcError, SendMessage, ThreadDetail, ThreadStatus, Welcome};
 use crate::store::db::{Stamp, now_ms};
 
 use super::auth::Identity;
@@ -199,17 +199,6 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             struct P { id: String, harness: crate::harness::Harness, model: Option<String> }
             let P { id, harness, model } = parse(params)?;
             handoff(host, &id, harness, model).await?;
-            ok()
-        }
-        "threads.setLimitPolicy" => {
-            #[derive(Deserialize)]
-            struct P { id: String, policy: LimitPolicy }
-            let P { id, policy } = parse(params)?;
-            if host.db.thread(&id).is_none() {
-                return Err(not_found("thread"));
-            }
-            host.db.set_limit_policy(&id, &policy);
-            host.publish_row(&id);
             ok()
         }
         "threads.triage" => {

@@ -37,7 +37,6 @@ const detail: ThreadDetail = {
     tokens: 10,
     costUsd: null,
     context: { used: 12_300, size: 200_000 },
-    limitPolicy: { kind: "pause" },
   },
   entries: [
     { User: "Fix the parser" },

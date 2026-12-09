@@ -94,6 +94,9 @@ pub struct Settings {
     /// The harness new sessions run in.
     #[serde(default)]
     pub harness: crate::harness::Harness,
+    /// What a session does when a usage window runs out mid-turn; one choice for every session.
+    #[serde(default)]
+    pub limit_policy: crate::protocol::LimitPolicy,
     /// Harnesses enabled under Settings → Harnesses. `None` (older state files) enables all supported harnesses.
     #[serde(default)]
     pub enabled_harnesses: Option<Vec<crate::harness::Harness>>,
@@ -166,6 +169,7 @@ impl Default for Settings {
             scale: None,
             chrome_default: false,
             harness: Default::default(),
+            limit_policy: Default::default(),
             enabled_harnesses: None,
             new_session: Default::default(),
             text_generation_model: None,

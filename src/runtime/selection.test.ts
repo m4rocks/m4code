@@ -72,7 +72,6 @@ function detail(id: string, entries: Entry[]): ThreadDetail {
       tokens: 0,
       costUsd: null,
       context: null,
-      limitPolicy: { kind: "pause" },
     },
     entries,
     state: state(),

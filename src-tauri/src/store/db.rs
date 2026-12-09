@@ -7,7 +7,7 @@ use std::sync::{Mutex, MutexGuard};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
-use crate::protocol::{Checkpoint, ContextUse, Device, Entry, LimitPolicy, Permission, Project, QueuedMessage, Scheduled, ThreadStatus, ThreadSummary};
+use crate::protocol::{Checkpoint, ContextUse, Device, Entry, Permission, Project, QueuedMessage, Scheduled, ThreadStatus, ThreadSummary};
 
 /// Each entry runs once, in order, inside the transaction that records it. Never edit or reorder one.
 const MIGRATIONS: &[(&str, &str)] = &[
@@ -380,7 +380,7 @@ impl Db {
 
     const THREAD_COLUMNS: &'static str = "id, project_id, cwd, title, harness, model, effort, permission, status, status_reason, created_at, \
         last_activity, last_visited_at, settled_at, snoozed_until, pinned_at, archived_at, parent_id, side, worktree, tokens, cost_usd, \
-        context_used, context_size, limit_policy";
+        context_used, context_size";
 
     fn thread_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ThreadSummary> {
         let text = |value: Option<String>| value.map(Value::String);
@@ -411,7 +411,6 @@ impl Db {
                 (Some(used), Some(size)) => Some(ContextUse { used: used as u64, size: size as u64 }),
                 _ => None,
             },
-            limit_policy: r.get::<_, Option<String>>(24)?.and_then(|s| serde_json::from_str::<LimitPolicy>(&s).ok()).unwrap_or_default(),
         })
     }
 
@@ -432,8 +431,8 @@ impl Db {
         let connection = self.lock();
         let enum_text = |value: Value| value.as_str().map(String::from);
         connection.execute(
-            "INSERT INTO threads (id, project_id, cwd, title, harness, model, effort, permission, status, created_at, last_activity, parent_id, side, worktree, limit_policy)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            "INSERT INTO threads (id, project_id, cwd, title, harness, model, effort, permission, status, created_at, last_activity, parent_id, side, worktree)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             params![
                 thread.id, thread.project_id, thread.cwd, thread.title,
                 enum_text(serde_json::to_value(thread.harness).unwrap()),
@@ -441,7 +440,6 @@ impl Db {
                 thread.permission.and_then(|p| enum_text(serde_json::to_value(p).unwrap())),
                 enum_text(serde_json::to_value(thread.status).unwrap()),
                 thread.created_at, thread.last_activity, thread.parent_id, thread.side as i64, thread.worktree,
-                serde_json::to_string(&thread.limit_policy).unwrap(),
             ],
         ).map_err(|e| e.to_string())?;
         Ok(())
@@ -455,7 +453,7 @@ impl Db {
         let _ = connection.execute(
             "UPDATE threads SET project_id = ?2, cwd = ?3, title = ?4, harness = ?5, model = ?6, effort = ?7, permission = ?8, status = ?9,
              status_reason = ?10, last_activity = ?11, last_visited_at = ?12, settled_at = ?13, snoozed_until = ?14, pinned_at = ?15,
-             archived_at = ?16, worktree = ?17, tokens = ?18, cost_usd = ?19, context_used = ?20, context_size = ?21, limit_policy = ?22
+             archived_at = ?16, worktree = ?17, tokens = ?18, cost_usd = ?19, context_used = ?20, context_size = ?21
              WHERE id = ?1",
             params![
                 thread.id, thread.project_id, thread.cwd, thread.title,
@@ -466,7 +464,6 @@ impl Db {
                 thread.status_reason, thread.last_activity, thread.last_visited_at, thread.settled_at, thread.snoozed_until,
                 thread.pinned_at, thread.archived_at, thread.worktree, thread.tokens as i64, thread.cost_usd,
                 thread.context.map(|c| c.used as i64), thread.context.map(|c| c.size as i64),
-                serde_json::to_string(&thread.limit_policy).unwrap(),
             ],
         );
     }
@@ -539,11 +536,6 @@ impl Db {
     pub fn set_harness(&self, id: &str, harness: crate::harness::Harness, model: Option<&str>, effort: Option<&str>) {
         let harness = serde_json::to_value(harness).ok().and_then(|value| value.as_str().map(String::from));
         let _ = self.lock().execute("UPDATE threads SET harness = ?2, model = ?3, effort = ?4 WHERE id = ?1", params![id, harness, model, effort]);
-    }
-
-    pub fn set_limit_policy(&self, id: &str, policy: &LimitPolicy) {
-        let policy = serde_json::to_string(policy).unwrap_or_else(|_| "{\"kind\":\"pause\"}".into());
-        let _ = self.lock().execute("UPDATE threads SET limit_policy = ?2 WHERE id = ?1", params![id, policy]);
     }
 
     pub fn delete_thread(&self, id: &str) {

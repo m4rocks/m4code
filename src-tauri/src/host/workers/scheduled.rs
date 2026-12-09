@@ -107,10 +107,13 @@ fn next_run(next_at: i64, every_mins: Option<u32>, now: i64) -> Option<i64> {
     Some(next)
 }
 
-/// Apply a thread's limit policy after it hit a usage limit: pause, resume when the window resets, or hand off.
+/// Apply the limit policy (one setting for every session) after a thread hit a usage limit: pause, resume when the
+/// window resets, or hand off.
 pub fn apply_limit_policy(host: &Arc<Host>, id: &str) {
-    let Some(thread) = host.db.thread(id) else { return };
-    match thread.limit_policy.clone() {
+    if host.db.thread(id).is_none() {
+        return;
+    }
+    match host.settings().limit_policy {
         LimitPolicy::Pause => {}
         LimitPolicy::AutoResume => host.notify(
             Some(id),
@@ -223,8 +226,11 @@ fn send_prompt(host: &Arc<Host>, id: &str, text: &str) {
 
 /// Continue the threads whose policy is to resume once their usage window reset.
 fn resume_limited(host: &Arc<Host>) {
+    if !matches!(host.settings().limit_policy, LimitPolicy::AutoResume) {
+        return;
+    }
     for thread in host.db.threads() {
-        if thread.status != ThreadStatus::Limited || !matches!(thread.limit_policy, LimitPolicy::AutoResume) {
+        if thread.status != ThreadStatus::Limited {
             continue;
         }
         if !window_reset_passed(host, thread.harness) {

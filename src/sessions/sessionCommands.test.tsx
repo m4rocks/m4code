@@ -45,7 +45,6 @@ function thread(id: string, title: string, lastActivity: number): ThreadSummary 
     tokens: 0,
     costUsd: null,
     context: null,
-    limitPolicy: { kind: "pause" },
   };
 }
 

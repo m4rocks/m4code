@@ -21,7 +21,6 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `threads.setOption` | `{ id, category, value }` (category from `ConfigOption.category`: `model`, `thought_level`, …) | `null` |
 | `threads.setPermission` | `{ id, permission: Permission }` | `null` |
 | `threads.setHarness` | `{ id, harness, model? }` hands the conversation to another harness | `null` |
-| `threads.setLimitPolicy` | `{ id, policy: LimitPolicy }` | `null` |
 | `threads.triage` | `{ id, action: "settle"\|"unsettle"\|"pin"\|"unpin"\|"archive"\|"unarchive"\|"snooze"\|"unsnooze"\|"read"\|"unread", until?: number }` | `null` |
 | `threads.interrupt` | `{ id }` stops the running turn | `null` |
 | `threads.stop` | `{ id }` ends the agent process | `null` |
@@ -47,6 +46,7 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `git.checkpointDiff` | `{ threadId, ordinal }` (changes made during turn `ordinal`) | `FileDiff[]` |
 | `git.generateMessage` | `{ cwd }` | `string` |
 | `git.commit` | `{ cwd, message, push: boolean }` | `string` (summary) |
+| `git.pull` | `{ cwd }` | `string` (summary); fast-forward only |
 | `git.push` | `{ cwd }` | `string` |
 | `git.createPr` | `{ cwd, title, body, threadId? }` | `string` (URL) |
 | `git.branches` | `{ cwd }` | `{ current: string \| null, local: string[] }` |

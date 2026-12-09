@@ -5,14 +5,12 @@ import type { FileDiff } from "@/protocol/FileDiff";
 import type { GitStatus } from "@/protocol/GitStatus";
 import type { Harness } from "@/protocol/Harness";
 import type { JsonValue } from "@/protocol/serde_json/JsonValue";
-import type { LimitPolicy } from "@/protocol/LimitPolicy";
 import type { Pairing } from "@/protocol/Pairing";
 import type { Permission } from "@/protocol/Permission";
 import type { Project } from "@/protocol/Project";
 import type { Scheduled } from "@/protocol/Scheduled";
 import type { SendMessage } from "@/protocol/SendMessage";
 import type { SkillInfo } from "@/protocol/SkillInfo";
-import type { SpendDay } from "@/protocol/SpendDay";
 import type { ThreadDetail } from "@/protocol/ThreadDetail";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import type { UsageWindow } from "@/protocol/UsageWindow";
@@ -114,8 +112,6 @@ export const api = {
     call<null>("threads.setPermission", { id, permission }),
   setThreadHarness: (id: string, harness: Harness, model?: string | null) =>
     call<null>("threads.setHarness", { id, harness, ...(model === undefined ? {} : { model }) }),
-  setThreadLimitPolicy: (id: string, policy: LimitPolicy) =>
-    call<null>("threads.setLimitPolicy", { id, policy }),
   triageThread: (id: string, action: TriageAction, until?: number) =>
     call<null>("threads.triage", { id, action, ...(until === undefined ? {} : { until }) }),
   compactThread: (id: string) => call<null>("threads.compact", { id }),
@@ -159,6 +155,7 @@ export const api = {
   commit: (cwd: string, message: string, push: boolean) =>
     call<string>("git.commit", { cwd, message, push }),
   push: (cwd: string) => call<string>("git.push", { cwd }),
+  pull: (cwd: string) => call<string>("git.pull", { cwd }),
   createPr: (cwd: string, title: string, body: string, threadId?: string) =>
     call<string>("git.createPr", { cwd, title, body, ...(threadId === undefined ? {} : { threadId }) }),
   branches: (cwd: string) => call<Branches>("git.branches", { cwd }),
@@ -173,7 +170,6 @@ export const api = {
   closeTerminal: (id: string) => call<null>("terminal.close", { id }),
 
   usageWindows: () => call<UsageWindow[]>("usage.windows"),
-  usageSpend: (days: number) => call<SpendDay[]>("usage.spend", { days }),
 
   getSettings: () => call<JsonValue>("settings.get"),
   setSettings: (path: string, value: JsonValue) => call<null>("settings.set", { path, value }),

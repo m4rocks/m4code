@@ -114,6 +114,12 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
             let summary = blocking(move || push_branch(&root(&cwd)?)).await?;
             Ok(Value::String(summary))
         }
+        "git.pull" => {
+            let Cwd { cwd } = parse::<Cwd>(params)?;
+            let cwd = folder(host, &cwd)?;
+            let summary = blocking(move || pull_branch(&root(&cwd)?)).await?;
+            Ok(Value::String(summary))
+        }
         "git.createPr" => {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]
@@ -577,6 +583,15 @@ fn push_branch(root: &Path) -> Result<String, String> {
     }
 }
 
+/// Fast-forward only: a pull never makes a merge commit the user did not ask for.
+fn pull_branch(root: &Path) -> Result<String, String> {
+    let branch = current_branch(root)?;
+    let before = git(root, &["rev-parse", "HEAD"]).unwrap_or_default();
+    git(root, &["pull", "--ff-only"])?;
+    let after = git(root, &["rev-parse", "HEAD"]).unwrap_or_default();
+    Ok(if before == after { format!("{branch} is up to date") } else { format!("Pulled {branch}") })
+}
+
 fn create_pr(cwd: &Path, title: &str, body: &str) -> Result<String, String> {
     let exe = cli::locate().ok_or("The GitHub CLI (gh) is not installed.")?;
     let gh = cli::Gh::new(exe, cwd.to_path_buf());
@@ -717,6 +732,29 @@ mod tests {
     fn commit_everything(dir: &Path, message: &str) {
         git(dir, &["add", "-A"]).unwrap();
         git(dir, &["commit", "-q", "-m", message]).unwrap();
+    }
+
+    #[test]
+    fn pull_fast_forwards_and_says_when_there_was_nothing() {
+        let origin = tempfile::tempdir().unwrap();
+        git(origin.path(), &["init", "-q", "--bare", "-b", "main"]).unwrap();
+        let ours = repo();
+        std::fs::write(ours.path().join("a.txt"), "one").unwrap();
+        commit_everything(ours.path(), "one");
+        git(ours.path(), &["remote", "add", "origin", &origin.path().to_string_lossy()]).unwrap();
+        git(ours.path(), &["push", "-q", "-u", "origin", "main"]).unwrap();
+        let theirs = tempfile::tempdir().unwrap();
+        git(theirs.path(), &["clone", "-q", &origin.path().to_string_lossy(), "."]).unwrap();
+        for args in [&["config", "user.email", "t@t"][..], &["config", "user.name", "t"]] {
+            git(theirs.path(), args).unwrap();
+        }
+        std::fs::write(theirs.path().join("b.txt"), "two").unwrap();
+        commit_everything(theirs.path(), "two");
+        git(theirs.path(), &["push", "-q"]).unwrap();
+
+        assert_eq!(pull_branch(ours.path()).unwrap(), "Pulled main");
+        assert!(ours.path().join("b.txt").exists());
+        assert_eq!(pull_branch(ours.path()).unwrap(), "main is up to date");
     }
 
     #[test]

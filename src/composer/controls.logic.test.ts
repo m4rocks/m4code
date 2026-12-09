@@ -44,7 +44,6 @@ function thread(overrides: Partial<ThreadSummary> = {}): ThreadSummary {
     tokens: 0,
     costUsd: null,
     context: null,
-    limitPolicy: { kind: "pause" },
     ...overrides,
   };
 }
