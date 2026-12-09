@@ -25,7 +25,15 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
             let host = host.clone();
             tokio::task::spawn_blocking(move || config(&host, params)).await.map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()))?
         }
-        "harness.set" => set(host, params),
+        "harness.set" => {
+            let finds_models = matches!(params["path"].as_str(), Some("enabled_harnesses" | "claude_path"));
+            let done = set(host, params)?;
+            // A harness switched on, or Claude Code found somewhere else, has models nobody has asked it for yet.
+            if finds_models {
+                host.refresh_models();
+            }
+            Ok(done)
+        }
         "harness.models" => models(host, params),
         "harness.setModels" => set_models(host, params),
         other => Err(super::unsupported(other)),

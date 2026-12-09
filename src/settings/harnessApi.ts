@@ -13,6 +13,11 @@ export function readHarness(harness: Harness): Promise<HarnessConfig> {
   return call<HarnessConfig>("harness.config", { harness });
 }
 
+/** Ask every enabled harness for its models again; the answers arrive as a `harnesses` event. */
+export function refreshHarnesses(): Promise<unknown> {
+  return call<unknown>("harness.doctor");
+}
+
 /** One write of the page, as a settings path and the value it takes. */
 export function writeHarness(harness: Harness, path: string, value: unknown): Promise<null> {
   return call<null>("harness.set", { harness, path, value });

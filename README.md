@@ -38,7 +38,7 @@ Sign in through the CLI of each agent you plan to use. m4code uses your existing
 | **OpenCode** | `opencode` on `PATH` | Uses the providers configured in OpenCode. |
 | **Google Antigravity** | `agy` CLI, signed in | Runs the unmodified CLI through ACP. |
 
-Turn agents on or off, choose which of each one's models the pickers offer and whether harnesses may delegate to each other, and pick defaults for model, effort, and permission mode, in **Settings** under **Harnesses**.
+Turn agents on or off, choose which of each one's models the pickers offer and whether harnesses may delegate to each other, and pick defaults for model, effort, and permission mode, in **Settings** under **Harnesses**. m4code asks each agent you turned on for its models when it starts and whenever that page opens, so the pickers list them before your first session.
 
 > **Antigravity terms note.** Google's [Antigravity terms (§6)](https://antigravity.google/terms) and [FAQ](https://antigravity.google/docs/faq) permit third-party ACP interfaces and headless CLI tasks around the unmodified runtime. Antigravity credentials stay with its runtime. Using it as a raw model proxy or sharing individual entitlements remains prohibited.
 

@@ -67,20 +67,6 @@ export function applyTheme(theme: Theme): void {
   document.documentElement.dataset.theme = theme;
 }
 
-/**
- * The harnesses switched on. A missing list means every harness is on (the host's own reading of an older
- * settings file), so the dialog shows the switches as all on until one is turned off.
- */
-export function enabledHarnesses(settings: JsonValue | null, known: Harness[]): Harness[] {
-  const stored = readSetting(settings, "enabled_harnesses");
-  if (!Array.isArray(stored)) return [...known];
-  return known.filter((harness) => stored.includes(harness));
-}
-
-export function toggleHarness(ids: Harness[], harness: Harness): Harness[] {
-  return ids.includes(harness) ? ids.filter((id) => id !== harness) : [...ids, harness];
-}
-
 export const PERMISSIONS: readonly Permission[] = ["read-only", "auto", "full-access"];
 
 export function permissionLabel(permission: Permission): string {

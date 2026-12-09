@@ -23,7 +23,7 @@ import {
   toggledHarnesses,
   type RowTone,
 } from "./harness.logic";
-import { readHarness, writeHarness } from "./harnessApi";
+import { readHarness, refreshHarnesses, writeHarness } from "./harnessApi";
 import { SettingRow, SettingSelect, SettingsSection } from "./rows";
 import {
   HARNESSES,
@@ -565,7 +565,14 @@ export function HarnessSection() {
   const known: Harness[] = infos.length > 0 ? infos.map((info) => info.harness) : [...HARNESSES];
   const key = known.join(",");
 
-  // Every harness's page reads one answer each, and every write asks for them again: the host holds the rules.
+  // Opening the page asks each harness for its models again, as the old app did, so a sign-in or an update made
+  // since the host started shows here.
+  useEffect(() => {
+    refreshHarnesses().catch((error: unknown) => setFailure(String(error)));
+  }, []);
+
+  // Every harness's page reads one answer each, and every write asks for them again: the host holds the rules. A new
+  // `harnesses` event (a model lookup finished) reads them again too.
   useEffect(() => {
     let live = true;
     const ids = key.split(",").filter((id): id is Harness => (HARNESSES as readonly string[]).includes(id));
@@ -583,7 +590,7 @@ export function HarnessSection() {
     return () => {
       live = false;
     };
-  }, [key, reloads]);
+  }, [key, reloads, infos]);
 
   const reload = () => setReloads((count) => count + 1);
 

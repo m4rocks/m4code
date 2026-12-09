@@ -6,10 +6,11 @@ import type { HarnessInfo } from "@/protocol/HarnessInfo";
 import { useAppStore } from "@/runtime/store";
 
 import { HarnessSection } from "./HarnessSection";
-import { readHarness, writeHarness } from "./harnessApi";
+import { readHarness, refreshHarnesses, writeHarness } from "./harnessApi";
 
 vi.mock("./harnessApi", () => ({
   readHarness: vi.fn(),
+  refreshHarnesses: vi.fn(),
   writeHarness: vi.fn(),
   readHarnessModels: vi.fn(),
   writeHarnessModels: vi.fn(),
@@ -83,6 +84,7 @@ function setup(configs: HarnessConfig[]) {
     return found;
   });
   vi.mocked(writeHarness).mockResolvedValue(null);
+  vi.mocked(refreshHarnesses).mockResolvedValue([]);
   useAppStore.setState({ settings: null, harnesses: infos });
   render(<HarnessSection />);
 }
@@ -98,6 +100,12 @@ describe("HarnessSection", () => {
     setup([claude, { ...codex, models: [], problem: "codex is not installed" }]);
     await screen.findByText("Enabled · 2 models · cross-harness subagents on");
     expect(screen.getByText("Enabled · couldn't load models (codex is not installed)")).toBeDefined();
+  });
+
+  it("asks the harnesses for their models again when it opens", async () => {
+    setup([claude, codex]);
+    await screen.findByText("Enabled · 2 models · cross-harness subagents on");
+    expect(refreshHarnesses).toHaveBeenCalledTimes(1);
   });
 
   it("opens a harness on its own page, with the breadcrumb and every declared feature", async () => {

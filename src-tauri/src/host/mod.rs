@@ -42,6 +42,10 @@ pub struct Host {
     pub terminals: terminals::Terminals,
     pub auth: auth::Auth,
     harnesses: Mutex<Vec<HarnessInfo>>,
+    /// Harnesses whose models are being asked for, so a second refresh doesn't start a second adapter.
+    probing: Mutex<HashSet<crate::harness::Harness>>,
+    /// Why the last model lookup of a harness failed, shown as its problem until one succeeds.
+    lookup_errors: Mutex<HashMap<crate::harness::Harness, String>>,
 }
 
 impl Host {
@@ -73,6 +77,8 @@ impl Host {
             terminals: Default::default(),
             auth: auth::Auth::default(),
             harnesses: Default::default(),
+            probing: Default::default(),
+            lookup_errors: Default::default(),
         });
         host.recover();
         Ok(host)
@@ -373,7 +379,7 @@ impl Host {
             let problem = if std::env::var("M4CODE_ACP_SERVER").is_ok_and(|s| !s.is_empty()) {
                 None
             } else {
-                (adapter.server)().err()
+                (adapter.server)().err().or_else(|| self.lookup_errors.lock().unwrap().get(&harness).cloned())
             };
             let mut models: Vec<ModelInfo> = settings.aggregated_models_for(&[harness]).into_iter()
                 .map(|m| ModelInfo { id: m.id, name: m.name }).collect();
@@ -408,6 +414,46 @@ impl Host {
                 capabilities,
             }
         }).collect()
+    }
+
+    /// Ask each enabled harness's adapter for the models and permission modes it offers this account, in the
+    /// background, as the old app did at start: a session reports its catalog only once one runs, and the model
+    /// picker and the harness page need it before that. The fake agent stands in for every harness, so it is not asked.
+    pub fn refresh_models(self: &Arc<Self>) {
+        if std::env::var("M4CODE_ACP_SERVER").is_ok_and(|s| !s.is_empty()) {
+            return;
+        }
+        let settings = self.settings();
+        for harness in settings.enabled_harnesses_list() {
+            if !self.probing.lock().unwrap().insert(harness) {
+                continue;
+            }
+            let host = self.clone();
+            let configured = settings.executable_path(harness).map(Path::to_path_buf);
+            std::thread::spawn(move || {
+                let adapter = harness.adapter();
+                let found = (adapter.probe_env)((adapter.discover)(configured.as_deref()).as_deref())
+                    .and_then(|env| crate::harness::probe(harness, &host.data, &env));
+                host.probing.lock().unwrap().remove(&harness);
+                match found {
+                    Ok(catalog) => {
+                        host.lookup_errors.lock().unwrap().remove(&harness);
+                        let before = host.settings();
+                        let mut after = before.clone();
+                        after.set_harness_models(harness, catalog.models);
+                        after.set_harness_modes(harness, catalog.modes);
+                        if let Err(why) = host.save_settings(&before, &after) {
+                            tracing::warn!(harness = harness.key(), %why, "the models a harness listed were not saved");
+                        }
+                    }
+                    Err(why) => {
+                        tracing::warn!(harness = harness.key(), %why, "a harness did not list its models");
+                        host.lookup_errors.lock().unwrap().insert(harness, why);
+                    }
+                }
+                host.refresh_harnesses();
+            });
+        }
     }
 
     pub fn refresh_harnesses(&self) {
@@ -613,6 +659,7 @@ pub async fn start(options: Options) -> Result<Launch, String> {
     workers::start(host.clone());
     bridge::start(host.clone());
     watch::start(host.clone());
+    host.refresh_models();
     Ok(Launch::Started(Started { host, addr: bound.addr, server, _lock: lock }))
 }
 

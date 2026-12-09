@@ -63,6 +63,7 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `harness.set` | `{ harness, path: string, value }`, one of the paths that page writes: `enabled_harnesses`, `claude_path`, `chrome_default`, `limits` (the hidden-skills text), `claude_models`, `claude_picked`, `claude_subagents[.on\|.cross_harness\|.edits]`, `custom_subagents[.codex\|.opencode\|.antigravity]`, `custom_subagents.<agent>_cross_harness\|_edits\|_models\|_catalog` | `null`; refuses the last enabled harness, a path another harness owns, an executable that is neither a file nor on the PATH, and a bad skill name |
 | `harness.models` | `{ harness, query? }` (`query` filters on every word of the name or id) | `HarnessModelRow[]`: what the adapter offers, then any ticked id it no longer offers, marked `offered: false` |
 | `harness.setModels` | `{ harness, picked: string[] }` (empty means every model on, as the page stores an untouched harness) | `null` |
+| `harness.doctor` | `{}` | `HarnessInfo[]` as they stand; also asks every enabled harness's adapter for its models and permission modes in the background (a `harnesses` event carries the answers, a failed lookup becomes the harness's `problem`). The host does the same at start and when `enabled_harnesses` or `claude_path` changes |
 | `devices.list` | `{}` | `Device[]` |
 | `devices.pair` | `{}` | `Pairing` |
 | `devices.revoke` | `{ id }` | `null` |

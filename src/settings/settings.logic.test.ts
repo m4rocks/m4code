@@ -12,7 +12,6 @@ import {
   applyTheme,
   decodeModel,
   effortLabel,
-  enabledHarnesses,
   encodeModel,
   formatPairCode,
   harnessLabel,
@@ -27,7 +26,6 @@ import {
   settingText,
   storedModel,
   themeSetting,
-  toggleHarness,
 } from "./settings.logic";
 
 const settings: JsonValue = {
@@ -42,7 +40,6 @@ const settings: JsonValue = {
   client: { theme: "light" },
 };
 
-const known: Harness[] = ["claude", "codex", "opencode", "antigravity"];
 
 describe("readSetting", () => {
   it("walks dot paths", () => {
@@ -95,27 +92,6 @@ describe("themeSetting", () => {
   it("writes the attribute the theme is drawn from", () => {
     applyTheme("dark");
     expect(document.documentElement.dataset.theme).toBe("dark");
-  });
-});
-
-describe("enabledHarnesses", () => {
-  it("reads the stored list", () => {
-    expect(enabledHarnesses(settings, known)).toEqual(["claude", "codex"]);
-  });
-
-  it("means every harness when the list is missing", () => {
-    expect(enabledHarnesses(null, known)).toEqual(known);
-  });
-
-  it("drops harnesses this client does not know", () => {
-    expect(
-      enabledHarnesses({ enabled_harnesses: ["codex", "future"] }, known),
-    ).toEqual(["codex"]);
-  });
-
-  it("toggles one off and back on", () => {
-    expect(toggleHarness(["claude", "codex"], "claude")).toEqual(["codex"]);
-    expect(toggleHarness(["codex"], "claude")).toEqual(["codex", "claude"]);
   });
 });
 

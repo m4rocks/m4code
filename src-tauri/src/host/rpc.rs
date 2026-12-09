@@ -430,10 +430,12 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             host.set_setting(&path, value).map_err(|e| RpcError::new(ErrorCode::BadRequest, e))?;
             if path.starts_with("enabled_harnesses") || path.ends_with("_path") {
                 host.refresh_harnesses();
+                host.refresh_models();
             }
             ok()
         }
         "harness.doctor" => {
+            host.refresh_models();
             host.refresh_harnesses();
             Ok(serde_json::to_value(host.harnesses())?)
         }
