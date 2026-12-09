@@ -1,0 +1,145 @@
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { HarnessConfig } from "@/protocol/HarnessConfig";
+import type { HarnessInfo } from "@/protocol/HarnessInfo";
+import { useAppStore } from "@/runtime/store";
+
+import { HarnessSection } from "./HarnessSection";
+import { readHarness, writeHarness } from "./harnessApi";
+
+vi.mock("./harnessApi", () => ({
+  readHarness: vi.fn(),
+  writeHarness: vi.fn(),
+  readHarnessModels: vi.fn(),
+  writeHarnessModels: vi.fn(),
+}));
+
+const claude: HarnessConfig = {
+  harness: "claude",
+  enabled: true,
+  problem: null,
+  models: [
+    { id: "opus", name: "Opus" },
+    { id: "haiku", name: "Haiku" },
+  ],
+  picked: null,
+  delegation: { on: true, crossHarness: true, refusal: null },
+  claude: { chrome: true, hiddenSkills: "dataviz", executable: null, found: "/usr/local/bin/claude", costly: [] },
+  features: [
+    { label: "Rewind messages", available: true, status: "Supported", reason: null },
+    {
+      label: "Usage readings",
+      available: false,
+      status: "Unavailable",
+      reason: "This adapter does not provide usage readings.",
+    },
+  ],
+  warning: null,
+};
+
+const codex: HarnessConfig = {
+  harness: "codex",
+  enabled: true,
+  problem: null,
+  models: [
+    { id: "gpt", name: "GPT" },
+    { id: "mini", name: "Mini" },
+  ],
+  picked: ["gpt"],
+  delegation: { on: false, crossHarness: false, refusal: "Codex cannot run as a subagent here." },
+  claude: null,
+  features: [{ label: "Rewind messages", available: true, status: "Supported", reason: null }],
+  warning: null,
+};
+
+const infos: HarnessInfo[] = [
+  {
+    harness: "claude",
+    name: "Claude Code",
+    enabled: true,
+    problem: null,
+    models: [],
+    efforts: [],
+    permissions: [],
+    capabilities: [],
+  },
+  {
+    harness: "codex",
+    name: "Codex",
+    enabled: true,
+    problem: null,
+    models: [],
+    efforts: [],
+    permissions: [],
+    capabilities: [],
+  },
+];
+
+function setup(configs: HarnessConfig[]) {
+  vi.mocked(readHarness).mockImplementation(async (harness) => {
+    const found = configs.find((config) => config.harness === harness);
+    if (found === undefined) throw new Error(`no config for ${harness}`);
+    return found;
+  });
+  vi.mocked(writeHarness).mockResolvedValue(null);
+  useAppStore.setState({ settings: null, harnesses: infos });
+  render(<HarnessSection />);
+}
+
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+  useAppStore.setState({ settings: null, harnesses: [] });
+});
+
+describe("HarnessSection", () => {
+  it("reads each harness's real status line", async () => {
+    setup([claude, { ...codex, models: [], problem: "codex is not installed" }]);
+    await screen.findByText("Enabled · 2 models · cross-harness subagents on");
+    expect(screen.getByText("Enabled · couldn't load models (codex is not installed)")).toBeDefined();
+  });
+
+  it("opens a harness on its own page, with the breadcrumb and every declared feature", async () => {
+    setup([claude, codex]);
+    fireEvent.click(await screen.findByRole("button", { name: "Configure Claude Code" }));
+
+    expect(screen.getByRole("button", { name: "Back to Harnesses" })).toBeDefined();
+    expect(screen.getByRole("heading", { name: "Claude Code", level: 2 })).toBeDefined();
+    expect(screen.getByRole("switch", { name: "Enable Claude Code" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("switch", { name: "Claude in Chrome" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByLabelText("Hidden skills")).toHaveProperty("value", "dataviz");
+    expect(screen.getByText("2 of 2 on")).toBeDefined();
+    expect(screen.getByText("This adapter does not provide usage readings.")).toBeDefined();
+    expect(screen.getByText("Usage readings")).toBeDefined();
+  });
+
+  it("disables the delegation switch with the adapter's refusal", async () => {
+    setup([claude, codex]);
+    fireEvent.click(await screen.findByRole("button", { name: "Configure Codex" }));
+
+    const delegation = screen.getByRole("switch", { name: "Allow cross-harness subagents" });
+    expect(delegation).toHaveProperty("disabled", true);
+    expect(delegation.getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByText("Codex cannot run as a subagent here.")).toBeDefined();
+    expect(screen.queryByRole("heading", { name: "Claude Code", level: 2 })).toBeNull();
+  });
+
+  it("writes the switch that was flipped", async () => {
+    setup([claude, codex]);
+    fireEvent.click(await screen.findByRole("button", { name: "Configure Claude Code" }));
+    fireEvent.click(screen.getByRole("switch", { name: "Claude in Chrome" }));
+    await waitFor(() => expect(writeHarness).toHaveBeenCalledWith("claude", "chrome_default", false));
+    fireEvent.click(screen.getByRole("switch", { name: "Allow cross-harness subagents" }));
+    await waitFor(() =>
+      expect(writeHarness).toHaveBeenCalledWith("claude", "claude_subagents.cross_harness", false),
+    );
+  });
+
+  it("switches a harness off from the list", async () => {
+    setup([claude, codex]);
+    await screen.findByRole("button", { name: "Configure Claude Code" });
+    fireEvent.click(screen.getByRole("switch", { name: "Disable Claude Code" }));
+    await waitFor(() => expect(writeHarness).toHaveBeenCalledWith("claude", "enabled_harnesses", ["codex"]));
+  });
+});

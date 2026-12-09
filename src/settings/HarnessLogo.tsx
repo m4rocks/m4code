@@ -25,18 +25,31 @@ const MARKS: Record<Harness, { name: string; path: string }> = {
   },
 };
 
-/** One harness's mark at the size of the text beside it. */
-export function HarnessLogo({ harness, className }: { harness: Harness; className?: string }) {
+/**
+ * One harness's mark, in the colour of the text beside it and at the size the old page drew it: 15 in the list, 17 in a
+ * detail header, 11.5 in the models picker.
+ */
+export function HarnessLogo({
+  harness,
+  size = 16,
+  className,
+}: {
+  harness: Harness;
+  size?: number;
+  className?: string;
+}) {
   const mark = MARKS[harness];
   return (
     <svg
+      width={size}
+      height={size}
       viewBox="0 0 24 24"
       role="img"
       aria-label={mark.name}
       fill="currentColor"
       fillRule="evenodd"
       clipRule="evenodd"
-      className={cn("size-4 shrink-0", className)}
+      className={cn("shrink-0", className)}
     >
       <path d={mark.path} />
     </svg>
