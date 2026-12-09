@@ -1,11 +1,19 @@
+import { ArrowLeft, Check } from "lucide-react";
+import { useState } from "react";
+
 import type { Effort } from "@/protocol/Effort";
 import type { Harness } from "@/protocol/Harness";
+import type { HarnessInfo } from "@/protocol/HarnessInfo";
 import type { Permission } from "@/protocol/Permission";
+import type { JsonValue } from "@/protocol/serde_json/JsonValue";
+import { cn } from "@/lib/utils";
 import { useAppStore } from "@/runtime/store";
 import { Badge } from "@/ui/badge";
+import { Button } from "@/ui/button";
+import { Input } from "@/ui/input";
 import { Switch } from "@/ui/switch";
 
-import { SettingRow, SettingSelect, SettingsSection } from "./rows";
+import { HarnessLogo } from "./HarnessLogo";
 import {
   HARNESSES,
   MODEL_DEFAULT,
@@ -18,10 +26,12 @@ import {
   modelChoices,
   permissionLabel,
   settingChoice,
+  settingFlag,
   settingText,
   storedModel,
   toggleHarness,
 } from "./settings.logic";
+import { SettingRow, SettingSelect, SettingsSection } from "./rows";
 import { writeSetting } from "./writer";
 
 const EFFORTS: readonly Effort[] = ["low", "medium", "high", "xhigh", "max"];
@@ -33,13 +43,209 @@ function withStored(choices: { value: string; label: string }[], stored: string)
   return [{ value: stored, label: stored }, ...choices];
 }
 
+/** The setting that lets a harness delegate to the others, and be delegated to: one switch per provider. */
+function delegationPath(harness: Harness): string {
+  return harness === "claude" ? "claude_subagents.cross_harness" : `custom_subagents.${harness}_cross_harness`;
+}
+
+/** The adapter's own list of what it can do, in the words the settings page uses. */
+const FEATURES: Record<string, string> = {
+  rewind: "Rewind to an earlier message",
+  fork: "Fork a session from a message",
+  compaction: "Compaction",
+  textGeneration: "Writes titles, commit messages and summaries",
+  subagents: "Starts subagents",
+  usage: "Reports usage limits",
+  images: "Reads images and attachments",
+  steering: "Steers a running turn",
+};
+
+function statusLine(info: HarnessInfo, enabled: boolean, settings: JsonValue | null): string {
+  if (!enabled) return "Disabled";
+  const models = info.models.length;
+  const count = models === 0 ? "" : models === 1 ? " · 1 model" : ` · ${models} models`;
+  const delegation = settingFlag(settings, delegationPath(info.harness), false)
+    ? "cross-harness subagents on"
+    : "cross-harness subagents off";
+  return `Enabled${count} · ${delegation}`;
+}
+
+/** A harness's row: its mark, what it is doing, and the two ways in — Configure, or the switch. */
+function HarnessRow({
+  info,
+  enabled,
+  settings,
+  onOpen,
+  onToggle,
+}: {
+  info: HarnessInfo;
+  enabled: boolean;
+  settings: JsonValue | null;
+  onOpen: () => void;
+  onToggle: () => void;
+}) {
+  const status = statusLine(info, enabled, settings);
+  return (
+    <div className="flex items-center gap-3 px-3 py-2.5 transition-colors hover:bg-row-hover">
+      <button
+        type="button"
+        onClick={onOpen}
+        className="flex min-w-0 flex-1 items-center gap-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+      >
+        <HarnessLogo
+          harness={info.harness}
+          className={enabled ? "text-foreground" : "text-subtle-foreground"}
+        />
+        <span className="flex min-w-0 flex-col gap-0.5">
+          <span
+            className={cn(
+              "truncate text-[13px] font-medium",
+              enabled ? "text-foreground" : "text-muted-foreground",
+            )}
+          >
+            {info.name}
+          </span>
+          <span
+            className={cn(
+              "truncate text-[11.5px]",
+              !enabled
+                ? "text-subtle-foreground"
+                : info.problem === null
+                  ? "text-muted-foreground"
+                  : "text-warning",
+            )}
+          >
+            {info.problem === null ? status : `Enabled · ${info.problem}`}
+          </span>
+        </span>
+      </button>
+      <Button variant="outline" size="xs" onClick={onOpen} className="shrink-0">
+        Configure
+      </Button>
+      <Switch aria-label={`Enable ${info.name}`} checked={enabled} onCheckedChange={onToggle} />
+    </div>
+  );
+}
+
+/** A path setting: committed on Enter or when the field loses focus, cleared by an empty value. */
+function PathField({ label, value }: { label: string; value: string }) {
+  const [draft, setDraft] = useState(value);
+  const commit = () => {
+    if (draft.trim() === value) return;
+    writeSetting("claude_path", draft.trim() === "" ? null : draft.trim());
+  };
+  return (
+    <Input
+      aria-label={label}
+      value={draft}
+      placeholder="claude on the PATH"
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={commit}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          commit();
+        }
+      }}
+      className="h-8"
+    />
+  );
+}
+
+function HarnessDetail({ info, onBack }: { info: HarnessInfo; onBack: () => void }) {
+  const settings = useAppStore((state) => state.settings);
+  const harnesses = useAppStore((state) => state.harnesses);
+  const enabledList = enabledHarnesses(settings, harnesses.map((candidate) => candidate.harness));
+  const enabled = enabledList.includes(info.harness);
+  const features = info.capabilities.filter((name) => FEATURES[name] !== undefined);
+
+  return (
+    <div>
+      <Button variant="ghost" size="xs" onClick={onBack} className="mt-2 text-muted-foreground">
+        <ArrowLeft aria-hidden />
+        Harnesses
+      </Button>
+
+      <div className="mt-3 flex items-center gap-2.5 px-1">
+        <HarnessLogo
+          harness={info.harness}
+          className={enabled ? "text-foreground" : "text-subtle-foreground"}
+        />
+        <h3 className="text-sm font-medium text-foreground">{info.name}</h3>
+        {info.problem === null ? null : (
+          <Badge variant="outline" className="text-warning">
+            cannot run
+          </Badge>
+        )}
+      </div>
+
+      <SettingsSection title="Connection">
+        <SettingRow
+          label={`Enable ${info.name}`}
+          description="Make this harness available for new sessions."
+          control={
+            <Switch
+              aria-label={`Enable ${info.name} from its settings`}
+              checked={enabled}
+              onCheckedChange={() =>
+                writeSetting("enabled_harnesses", toggleHarness(enabledList, info.harness))
+              }
+            />
+          }
+        />
+        {info.harness === "claude" ? (
+          <SettingRow
+            label="Executable"
+            description="The claude CLI this host starts. Leave it empty to use the one on the PATH."
+          >
+            <PathField label="Claude executable" value={settingText(settings, "claude_path")} />
+          </SettingRow>
+        ) : null}
+      </SettingsSection>
+
+      <SettingsSection title="Delegation">
+        <SettingRow
+          label="Allow cross-harness subagents"
+          description="Let other harnesses call this one, and let this harness call others."
+          control={
+            <Switch
+              aria-label={`Allow cross-harness subagents from ${info.name}`}
+              checked={settingFlag(settings, delegationPath(info.harness), false)}
+              onCheckedChange={(next) => writeSetting(delegationPath(info.harness), next)}
+            />
+          }
+        />
+      </SettingsSection>
+
+      <SettingsSection
+        title="Adapter features"
+        footnote="Reported by the adapter. What it can do also depends on its sign-in and your settings."
+      >
+        {features.length === 0 ? (
+          <SettingRow label="Nothing reported yet" description="The adapter answers on its first session." />
+        ) : (
+          features.map((name) => (
+            <div key={name} className="flex items-start gap-2 px-3 py-1.5">
+              <Check aria-hidden className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+              <span className="min-w-0 text-xs leading-5 text-foreground">{FEATURES[name]}</span>
+            </div>
+          ))
+        )}
+      </SettingsSection>
+    </div>
+  );
+}
+
 /** Settings → Harnesses: which adapters run, and what a new session starts with. */
 export function HarnessSection() {
   const settings = useAppStore((state) => state.settings);
   const harnesses = useAppStore((state) => state.harnesses);
+  const [open, setOpen] = useState<Harness | null>(null);
 
   const known: Harness[] = harnesses.length > 0 ? harnesses.map((info) => info.harness) : [...HARNESSES];
   const enabled = enabledHarnesses(settings, known);
+  const opened = harnesses.find((info) => info.harness === open);
+
   const defaultHarness = settingChoice<Harness>(settings, "harness", known, known[0] ?? "claude");
   const info = harnesses.find((candidate) => candidate.harness === defaultHarness);
 
@@ -81,38 +287,27 @@ export function HarnessSection() {
     writeSetting("new_session.model", at === -1 ? value : value.slice(at + 1));
   };
 
+  if (opened !== undefined) {
+    return <HarnessDetail info={opened} onBack={() => setOpen(null)} />;
+  }
+
   return (
     <div>
-      <SettingsSection title="Enabled harnesses" footnote="A disabled harness does not show in the composer or the session list.">
+      <SettingsSection
+        title="Connected harnesses"
+        footnote="Click any harness to choose its models and configure how it behaves."
+      >
         {harnesses.length === 0 ? (
           <SettingRow label="No harness has answered yet" description="The host reports them with its first frame." />
         ) : (
           harnesses.map((candidate) => (
-            <SettingRow
+            <HarnessRow
               key={candidate.harness}
-              label={
-                <span className="flex items-center gap-2">
-                  {candidate.name}
-                  {candidate.problem === null ? null : (
-                    <Badge variant="outline" className="text-warning">
-                      cannot run
-                    </Badge>
-                  )}
-                </span>
-              }
-              description={candidate.problem ?? undefined}
-              control={
-                <Switch
-                  aria-label={`Enable ${candidate.name}`}
-                  checked={enabled.includes(candidate.harness)}
-                  onCheckedChange={() =>
-                    writeSetting(
-                      "enabled_harnesses",
-                      toggleHarness(enabled, candidate.harness),
-                    )
-                  }
-                />
-              }
+              info={candidate}
+              enabled={enabled.includes(candidate.harness)}
+              settings={settings}
+              onOpen={() => setOpen(candidate.harness)}
+              onToggle={() => writeSetting("enabled_harnesses", toggleHarness(enabled, candidate.harness))}
             />
           ))
         )}
