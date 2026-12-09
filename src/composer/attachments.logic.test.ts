@@ -4,12 +4,9 @@ import type { Attachment } from "@/protocol/Attachment";
 
 import {
   MAX_ATTACHMENT_BYTES,
-  appendAttachments,
   filesFromTransfer,
-  formatBytes,
   isImageFile,
   isTooLarge,
-  removeAttachment,
   uploadFiles,
 } from "./attachments.logic";
 
@@ -57,28 +54,6 @@ describe("image and size checks", () => {
   });
 });
 
-describe("formatBytes", () => {
-  it("scales to the unit that reads best", () => {
-    expect(formatBytes(0)).toBe("0 B");
-    expect(formatBytes(820)).toBe("820 B");
-    expect(formatBytes(12 * 1024)).toBe("12 KB");
-    expect(formatBytes(3.4 * 1024 * 1024)).toBe("3.4 MB");
-  });
-});
-
-describe("appendAttachments and removeAttachment", () => {
-  it("keeps the order and drops duplicates", () => {
-    expect(appendAttachments([attachment("a")], [attachment("a"), attachment("b")])).toEqual([
-      attachment("a"),
-      attachment("b"),
-    ]);
-  });
-
-  it("removes by id", () => {
-    expect(removeAttachment([attachment("a"), attachment("b")], "a")).toEqual([attachment("b")]);
-  });
-});
-
 describe("uploadFiles", () => {
   it("uploads in order and reports the failures by name", async () => {
     const seen: string[] = [];
@@ -91,7 +66,7 @@ describe("uploadFiles", () => {
       },
     );
     expect(seen).toEqual(["one.png", "two.png", "three.png"]);
-    expect(result.uploaded.map((item) => item.id)).toEqual(["one.png", "three.png"]);
+    expect(result.uploaded.map((item) => item.attachment.id)).toEqual(["one.png", "three.png"]);
     expect(result.failed).toEqual(["two.png"]);
   });
 

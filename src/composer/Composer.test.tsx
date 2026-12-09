@@ -1,11 +1,13 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render as renderPlain, screen, waitFor } from "@testing-library/react";
+import type { Editor } from "@tiptap/react";
 import type { ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Attachment } from "@/protocol/Attachment";
 import type { ThreadState } from "@/protocol/ThreadState";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
+import { useComposerDraft } from "@/chat/composerDraft";
 import { useAppStore } from "@/runtime/store";
 
 import { Composer } from "./Composer";
@@ -132,6 +134,18 @@ beforeEach(() => {
   useAppStore.setState({ threads: {}, details: {}, projects: [], harnesses: [] });
 });
 
+/** The TipTap editor behind the box: TipTap keeps it on the element it edits. */
+function editorOf(box: HTMLElement): Editor {
+  return (box as HTMLElement & { editor: Editor }).editor;
+}
+
+/** Replaces what the box holds, as typing would, leaving the caret at the end so a `/` or `@` menu can open. */
+function type(box: HTMLElement, text: string): void {
+  act(() => {
+    editorOf(box).chain().clearContent().insertContent(text).run();
+  });
+}
+
 /** Mounted the way a pane mounts it, with no provider of its own above it. */
 function renderComposer() {
   return render(<Composer threadId="t1" />);
@@ -144,7 +158,7 @@ describe("Composer", () => {
     seed();
     renderComposer();
     const box = screen.getByLabelText("Message the agent");
-    fireEvent.change(box, { target: { value: "ship it" } });
+    type(box, "ship it");
     fireEvent.keyDown(box, { key: "Enter" });
 
     await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
@@ -154,7 +168,7 @@ describe("Composer", () => {
       attachments: [],
       steer: false,
     });
-    await waitFor(() => expect((box as HTMLTextAreaElement).value).toBe(""));
+    await waitFor(() => expect(editorOf(box).isEmpty).toBe(true));
   });
 
   it("queues on Enter and steers on Mod+Enter while the session works", async () => {
@@ -162,12 +176,12 @@ describe("Composer", () => {
     renderComposer();
     const box = screen.getByLabelText("Message the agent");
 
-    fireEvent.change(box, { target: { value: "one more thing" } });
+    type(box, "one more thing");
     fireEvent.keyDown(box, { key: "Enter" });
     await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
     expect(sendMessage.mock.calls[0][0]).toMatchObject({ steer: false });
 
-    fireEvent.change(box, { target: { value: "actually" } });
+    type(box, "actually");
     fireEvent.keyDown(box, { key: "Enter", metaKey: true });
     await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(2));
     expect(sendMessage.mock.calls[1][0]).toMatchObject({ text: "actually", steer: true });
@@ -177,7 +191,7 @@ describe("Composer", () => {
     seed();
     renderComposer();
     const box = screen.getByLabelText("Message the agent");
-    fireEvent.change(box, { target: { value: "ship it" } });
+    type(box, "ship it");
 
     fireEvent.keyDown(box, { key: "Enter" });
     fireEvent.keyDown(box, { key: "Enter" });
@@ -190,7 +204,7 @@ describe("Composer", () => {
     createThread.mockResolvedValue({ id: "t2" });
     render(<Composer threadId={null} />);
     const box = screen.getByLabelText("First message");
-    fireEvent.change(box, { target: { value: "build it" } });
+    type(box, "build it");
 
     fireEvent.keyDown(box, { key: "Enter" });
     fireEvent.keyDown(box, { key: "Enter" });
@@ -206,7 +220,7 @@ describe("Composer", () => {
     );
     const { container } = render(<Composer threadId="t1" />);
     const box = screen.getByLabelText("Message the agent");
-    fireEvent.change(box, { target: { value: "look at this" } });
+    type(box, "look at this");
 
     const input = container.querySelector('input[type="file"]') as HTMLInputElement;
     fireEvent.change(input, {
@@ -235,12 +249,12 @@ describe("Composer", () => {
     const box = screen.getByLabelText("Message the agent");
 
     expect(screen.getByLabelText("Queue message")).toBeTruthy();
-    fireEvent.change(box, { target: { value: "go ahead" } });
+    type(box, "go ahead");
     fireEvent.keyDown(box, { key: "Enter" });
     await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
     expect(sendMessage.mock.calls[0][0]).toMatchObject({ steer: false });
 
-    fireEvent.change(box, { target: { value: "actually, wait" } });
+    type(box, "actually, wait");
     fireEvent.keyDown(box, { key: "Enter", metaKey: true });
     await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(2));
     expect(sendMessage.mock.calls[1][0]).toMatchObject({ steer: true });
@@ -251,7 +265,7 @@ describe("Composer", () => {
     searchFiles.mockResolvedValue(["src/main.ts"]);
     render(<Composer threadId={null} />);
     const box = screen.getByLabelText("First message");
-    fireEvent.change(box, { target: { value: "read @src" } });
+    type(box, "read @src");
 
     expect(await screen.findByRole("option", { name: /main\.ts/ })).toBeTruthy();
     expect(searchFiles).toHaveBeenCalledWith("/work/one", "src", 20);
@@ -261,7 +275,7 @@ describe("Composer", () => {
     seed();
     renderComposer();
     const box = screen.getByLabelText("Message the agent");
-    fireEvent.change(box, { target: { value: "line" } });
+    type(box, "line");
     fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
     expect(sendMessage).not.toHaveBeenCalled();
   });
@@ -269,13 +283,13 @@ describe("Composer", () => {
   it("opens the slash menu and inserts the picked command", async () => {
     seed();
     renderComposer();
-    const box = screen.getByLabelText("Message the agent") as HTMLTextAreaElement;
-    fireEvent.change(box, { target: { value: "/comp" } });
+    const box = screen.getByLabelText("Message the agent");
+    type(box, "/comp");
 
     const option = await screen.findByRole("option", { name: /\/compact/ });
     expect(option).toBeTruthy();
     fireEvent.keyDown(box, { key: "Enter" });
-    await waitFor(() => expect(box.value).toBe("/compact "));
+    await waitFor(() => expect(editorOf(box).getText()).toBe("/compact "));
     expect(sendMessage).not.toHaveBeenCalled();
   });
 
@@ -284,10 +298,76 @@ describe("Composer", () => {
     searchFiles.mockResolvedValue(["src/main.ts"]);
     renderComposer();
     const box = screen.getByLabelText("Message the agent");
-    fireEvent.change(box, { target: { value: "read @src" } });
+    type(box, "read @src");
 
     const option = await screen.findByRole("option", { name: /main\.ts/ });
     expect(option).toBeTruthy();
     expect(searchFiles).toHaveBeenCalledWith("/work/one", "src", 20);
+  });
+
+  it("sends a picked file at its line range as a path the agent reads", async () => {
+    seed();
+    searchFiles.mockResolvedValue(["src/main.ts"]);
+    renderComposer();
+    const box = screen.getByLabelText("Message the agent");
+    type(box, "look at @main.ts:12-30");
+
+    expect(await screen.findByRole("option", { name: /main\.ts:12-30/ })).toBeTruthy();
+    expect(searchFiles).toHaveBeenCalledWith("/work/one", "main.ts", 20);
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(editorOf(box).getJSON().content?.[0].content?.[1]?.type).toBe("fileRef"));
+
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
+    expect(sendMessage.mock.calls[0][0].text).toBe("look at @src/main.ts:12-30");
+  });
+
+  it("names another session and tells the agent how to read it", async () => {
+    seed();
+    useAppStore.setState((current) => ({
+      threads: { ...current.threads, t9: summary({ id: "t9", title: "Fix the parser" }) },
+    }));
+    renderComposer();
+    const box = screen.getByLabelText("Message the agent");
+    type(box, "as in @parser");
+
+    fireEvent.mouseDown(await screen.findByRole("option", { name: /Fix the parser/ }));
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
+    expect(sendMessage.mock.calls[0][0].text).toBe(
+      'as in the m4code session "Fix the parser" (id t9; read it with read_code_session)',
+    );
+  });
+
+  it("takes a citation from the chat as a block and sends it as a quote", async () => {
+    seed();
+    renderComposer();
+    const box = screen.getByLabelText("Message the agent");
+    useComposerDraft.getState().insert("t1", { kind: "citation", text: "use a map", source: "Claude Code" });
+    act(() => {
+      editorOf(box).commands.blur();
+      box.focus();
+      editorOf(box).commands.focus();
+    });
+    await waitFor(() => expect(editorOf(box).getJSON().content?.[0].type).toBe("citation"));
+
+    act(() => {
+      editorOf(box).commands.insertContent("why?");
+    });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
+    expect(sendMessage.mock.calls[0][0].text).toBe("> use a map\n>\n> — Claude Code\n\nwhy?");
+  });
+
+  it("sends formatting as markdown", async () => {
+    seed();
+    renderComposer();
+    const box = screen.getByLabelText("Message the agent");
+    act(() => {
+      editorOf(box).chain().clearContent().insertContent("<p>make it <strong>bold</strong></p>").run();
+    });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
+    expect(sendMessage.mock.calls[0][0].text).toBe("make it **bold**");
   });
 });

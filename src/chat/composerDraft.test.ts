@@ -1,14 +1,14 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { quoteBlock, useComposerDraft } from "./composerDraft";
+import { clipQuote, quoteBlock, useComposerDraft } from "./composerDraft";
 
 describe("quoteBlock", () => {
   it("marks every line of the message", () => {
-    expect(quoteBlock("first\nsecond")).toBe("> first\n> second\n\n");
+    expect(quoteBlock("first\nsecond")).toBe("> first\n> second");
   });
 
   it("keeps paragraph breaks as empty quotes", () => {
-    expect(quoteBlock("one\n\ntwo")).toBe("> one\n>\n> two\n\n");
+    expect(quoteBlock("one\n\ntwo")).toBe("> one\n>\n> two");
   });
 
   it("has nothing to quote for empty text", () => {
@@ -16,9 +16,9 @@ describe("quoteBlock", () => {
   });
 
   it("clips a message that would flood the composer", () => {
-    const quoted = quoteBlock("x".repeat(3000));
-    expect(quoted.length).toBeLessThan(2100);
-    expect(quoted.endsWith("…\n\n")).toBe(true);
+    const clipped = clipQuote("x".repeat(3000));
+    expect(clipped.length).toBeLessThan(2100);
+    expect(clipped.endsWith("…")).toBe(true);
   });
 });
 
@@ -27,27 +27,30 @@ describe("useComposerDraft", () => {
     useComposerDraft.setState({ pending: {} });
   });
 
-  it("appends what a second quote adds", () => {
-    useComposerDraft.getState().insert("t1", quoteBlock("one"));
-    useComposerDraft.getState().insert("t1", quoteBlock("two"));
-    expect(useComposerDraft.getState().pending.t1).toBe("> one\n\n> two\n\n");
+  it("keeps what is asked for, in order", () => {
+    useComposerDraft.getState().insert("t1", { kind: "citation", text: "one", source: "Claude Code" });
+    useComposerDraft.getState().insert("t1", { kind: "text", text: "two" });
+    expect(useComposerDraft.getState().pending.t1).toEqual([
+      { kind: "citation", text: "one", source: "Claude Code" },
+      { kind: "text", text: "two" },
+    ]);
   });
 
-  it("gives the text back once", () => {
-    useComposerDraft.getState().insert("t1", "hello");
-    expect(useComposerDraft.getState().take("t1")).toBe("hello");
-    expect(useComposerDraft.getState().take("t1")).toBeNull();
+  it("gives the items back once", () => {
+    useComposerDraft.getState().insert("t1", { kind: "text", text: "hello" });
+    expect(useComposerDraft.getState().take("t1")).toEqual([{ kind: "text", text: "hello" }]);
+    expect(useComposerDraft.getState().take("t1")).toEqual([]);
   });
 
   it("keeps sessions apart", () => {
-    useComposerDraft.getState().insert("t1", "one");
-    useComposerDraft.getState().insert("t2", "two");
-    expect(useComposerDraft.getState().take("t2")).toBe("two");
-    expect(useComposerDraft.getState().pending.t1).toBe("one");
+    useComposerDraft.getState().insert("t1", { kind: "text", text: "one" });
+    useComposerDraft.getState().insert("t2", { kind: "text", text: "two" });
+    expect(useComposerDraft.getState().take("t2")).toEqual([{ kind: "text", text: "two" }]);
+    expect(useComposerDraft.getState().pending.t1).toHaveLength(1);
   });
 
   it("ignores empty insertions", () => {
-    useComposerDraft.getState().insert("t1", "");
+    useComposerDraft.getState().insert("t1", { kind: "text", text: "  " });
     expect(useComposerDraft.getState().pending.t1).toBeUndefined();
   });
 });

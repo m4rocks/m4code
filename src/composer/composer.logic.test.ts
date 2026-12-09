@@ -9,9 +9,9 @@ import {
   hasSendableContent,
   isBusy,
   mentionRows,
+  parseMention,
   modifierLabel,
   readDraft,
-  replaceTrigger,
   resolveKeyIntent,
   slashRows,
   stepIndex,
@@ -129,22 +129,6 @@ describe("detectTrigger", () => {
   });
 });
 
-describe("replaceTrigger", () => {
-  it("swaps the mention token and leaves the caret after it", () => {
-    const trigger = detectTrigger("read @src/ma", "read @src/ma".length);
-    expect(trigger).not.toBeNull();
-    const next = replaceTrigger("read @src/ma now", trigger!, "@src/main.rs ");
-    expect(next.text).toBe("read @src/main.rs  now");
-    expect(next.caret).toBe("read @src/main.rs ".length);
-  });
-
-  it("swaps a slash command", () => {
-    const next = replaceTrigger("/co", { kind: "slash", query: "co", start: 0, end: 3 }, "/compact ");
-    expect(next.text).toBe("/compact ");
-    expect(next.caret).toBe(9);
-  });
-});
-
 const COMMANDS: Command[] = [
   { name: "compact", description: "Summarise the conversation" },
   { name: "clear", description: "Start over" },
@@ -167,26 +151,64 @@ describe("slashRows", () => {
   });
 
   it("inserts the command with a trailing space", () => {
-    expect(slashRows(COMMANDS, "clear")[0].insert).toBe("/clear ");
+    expect(slashRows(COMMANDS, "clear")[0].insert).toEqual({ kind: "text", text: "/clear " });
+  });
+});
+
+describe("parseMention", () => {
+  it("reads a symbol, a line, a range and a plain name", () => {
+    expect(parseMention("#parse")).toEqual({ kind: "symbol", name: "parse" });
+    expect(parseMention("src/main.rs:12")).toEqual({ kind: "path", path: "src/main.rs", line: 12, endLine: null });
+    expect(parseMention("main.rs:12-30")).toEqual({ kind: "path", path: "main.rs", line: 12, endLine: 30 });
+    expect(parseMention("main.rs:30-12")).toEqual({ kind: "path", path: "main.rs", line: 30, endLine: null });
+    expect(parseMention("Composer")).toEqual({ kind: "path", path: "Composer", line: null, endLine: null });
   });
 });
 
 describe("mentionRows", () => {
-  it("splits the path into a name and its folder", () => {
-    const [row] = mentionRows(["src/composer/Composer.tsx"], "Composer");
+  const rows = (query: string, paths: string[], sessions = [] as { id: string; title: string; project: string }[]) =>
+    mentionRows({ query, paths, symbols: [], sessions });
+
+  it("splits the path into a name and its folder, and inserts a file reference", () => {
+    const [row] = rows("Composer", ["src/composer/Composer.tsx"]);
     expect(row.title).toBe("Composer.tsx");
     expect(row.subtitle).toBe("src/composer");
-    expect(row.insert).toBe("@src/composer/Composer.tsx ");
+    expect(row.insert).toEqual({ kind: "file", path: "src/composer/Composer.tsx", line: null, endLine: null });
+  });
+
+  it("carries a typed line range onto the file", () => {
+    const [row] = rows("main.rs:12-30", ["src/main.rs"]);
+    expect(row.title).toBe("main.rs:12-30");
+    expect(row.insert).toEqual({ kind: "file", path: "src/main.rs", line: 12, endLine: 30 });
   });
 
   it("puts the shortest matching paths first", () => {
-    const rows = mentionRows(["src/a/b/deep.ts", "src/deep.ts"], "deep");
-    expect(rows.map((row) => row.title)).toEqual(["deep.ts", "deep.ts"]);
-    expect(rows[0].subtitle).toBe("src");
+    const listed = rows("deep", ["src/a/b/deep.ts", "src/deep.ts"]);
+    expect(listed.map((row) => row.title)).toEqual(["deep.ts", "deep.ts"]);
+    expect(listed[0].subtitle).toBe("src");
   });
 
   it("keeps a root file's subtitle empty", () => {
-    expect(mentionRows(["README.md"], "read")[0].subtitle).toBe("");
+    expect(rows("read", ["README.md"])[0].subtitle).toBe("");
+  });
+
+  it("lists matching sessions after the files, but not for a line range", () => {
+    const sessions = [{ id: "s1", title: "Fix the parser", project: "app" }];
+    expect(rows("parser", [], sessions).map((row) => row.insert)).toEqual([
+      { kind: "session", id: "s1", title: "Fix the parser" },
+    ]);
+    expect(rows("parser:3", [], sessions)).toEqual([]);
+  });
+
+  it("lists symbols for a # query", () => {
+    const [row] = mentionRows({
+      query: "#parse",
+      paths: [],
+      symbols: [{ name: "parse", kind: "fn", path: "src/a.rs", line: 4 }],
+      sessions: [],
+    });
+    expect(row.subtitle).toBe("fn · src/a.rs:4");
+    expect(row.insert).toEqual({ kind: "symbol", path: "src/a.rs", line: 4, name: "parse", symbolKind: "fn" });
   });
 });
 

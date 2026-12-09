@@ -43,43 +43,21 @@ export function isTooLarge(file: { size: number }): boolean {
   return file.size > MAX_ATTACHMENT_BYTES;
 }
 
-/** "820 B", "12 KB", "3.4 MB"; the strip is dense, so one decimal at most. */
-export function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${Math.max(0, Math.round(bytes))} B`;
-  const units = ["KB", "MB", "GB"];
-  let value = bytes / 1024;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit += 1;
-  }
-  return `${value >= 10 ? Math.round(value) : Math.round(value * 10) / 10} ${units[unit]}`;
-}
-
-export function appendAttachments(current: Attachment[], added: Attachment[]): Attachment[] {
-  const seen = new Set(current.map((attachment) => attachment.id));
-  return [...current, ...added.filter((attachment) => !seen.has(attachment.id))];
-}
-
-export function removeAttachment(current: Attachment[], id: string): Attachment[] {
-  return current.filter((attachment) => attachment.id !== id);
-}
-
-/** `ws://127.0.0.1:8734/ws` → `http://127.0.0.1:8734`: the attachment endpoint shares the socket's host. */
+/** What an upload stored, next to the file it came from (for an image's picture in the message box). */
 export interface UploadResult {
-  uploaded: Attachment[];
+  uploaded: { attachment: Attachment; file: File }[];
   failed: string[];
 }
 
 /**
- * Uploads in order, one at a time: a dozen parallel bodies would saturate a loopback host for no gain, and the
- * strip then fills left to right. A failure names the file instead of aborting the rest.
+ * Uploads in order, one at a time: a dozen parallel bodies would saturate a loopback host for no gain, and the files
+ * then land in the text in the order they were given. A failure names the file instead of aborting the rest.
  */
 export async function uploadFiles(
   files: File[],
   upload: (file: File) => Promise<Attachment>,
 ): Promise<UploadResult> {
-  const uploaded: Attachment[] = [];
+  const uploaded: UploadResult["uploaded"] = [];
   const failed: string[] = [];
   for (const file of files) {
     if (isTooLarge(file)) {
@@ -87,7 +65,7 @@ export async function uploadFiles(
       continue;
     }
     try {
-      uploaded.push(await upload(file));
+      uploaded.push({ attachment: await upload(file), file });
     } catch {
       failed.push(file.name);
     }

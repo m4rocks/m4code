@@ -515,3 +515,52 @@
     scroll-behavior: auto !important;
   }
 }
+
+/* The message box's editor (TipTap): plain text at the box's size, markdown formatting kept compact so a heading or a
+   list reads as formatted without making the box jump in height. */
+@layer components {
+  .composer-editor {
+    @apply min-h-[22px] text-[14px] leading-relaxed text-foreground outline-none;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .composer-editor p {
+    @apply my-0;
+  }
+  .composer-editor p.is-editor-empty:first-child::before {
+    content: attr(data-placeholder);
+    @apply pointer-events-none float-left h-0 text-muted-foreground;
+  }
+  .composer-editor h1,
+  .composer-editor h2,
+  .composer-editor h3 {
+    @apply my-1 font-semibold;
+  }
+  .composer-editor h1 {
+    @apply text-[17px];
+  }
+  .composer-editor h2 {
+    @apply text-[15.5px];
+  }
+  .composer-editor h3 {
+    @apply text-[14.5px];
+  }
+  .composer-editor ul {
+    @apply my-1 list-disc pl-5;
+  }
+  .composer-editor ol {
+    @apply my-1 list-decimal pl-5;
+  }
+  .composer-editor blockquote {
+    @apply my-1 border-l-2 border-border pl-3 text-muted-foreground;
+  }
+  .composer-editor code {
+    @apply rounded-[4px] bg-muted px-1 py-px font-mono text-[12.5px];
+  }
+  .composer-editor pre {
+    @apply my-1 rounded-[6px] bg-muted px-2.5 py-1.5 font-mono text-[12.5px];
+  }
+  .composer-editor pre code {
+    @apply bg-transparent p-0;
+  }
+}

@@ -79,15 +79,15 @@ export function detectTrigger(text: string, caret: number): Trigger | null {
   return { kind: "mention", query, start: at, end: caret };
 }
 
-/** Swaps the trigger token for what the menu picked, and puts the caret after it. */
-export function replaceTrigger(
-  text: string,
-  trigger: Trigger,
-  insert: string,
-): { text: string; caret: number } {
-  const head = text.slice(0, trigger.start) + insert;
-  return { text: head + text.slice(trigger.end), caret: head.length };
-}
+/**
+ * What a menu row puts in the message: plain text (a slash command), or one of the inline references the editor
+ * draws as a chip and sends as text the agent can follow.
+ */
+export type MenuInsert =
+  | { kind: "text"; text: string }
+  | { kind: "file"; path: string; line: number | null; endLine: number | null }
+  | { kind: "symbol"; path: string; line: number; name: string; symbolKind: string }
+  | { kind: "session"; id: string; title: string };
 
 /** One row of the slash or mention menu. */
 export interface MenuRow {
@@ -95,8 +95,7 @@ export interface MenuRow {
   key: string;
   title: string;
   subtitle: string;
-  /** What replaces the trigger when the row is picked. */
-  insert: string;
+  insert: MenuInsert;
 }
 
 const MENU_LIMIT = 20;
@@ -120,25 +119,89 @@ export function slashRows(commands: Command[], query: string): MenuRow[] {
     key: `slash:${command.name}`,
     title: `/${command.name}`,
     subtitle: command.description,
-    insert: `/${command.name} `,
+    insert: { kind: "text", text: `/${command.name} ` },
   }));
 }
 
-/** Paths under the project root for the typed `@` query, shortest first so the nearest files win ties. */
-export function mentionRows(paths: string[], query: string): MenuRow[] {
-  const matches = ranked(paths, query, (path) => path);
-  return matches
+/**
+ * What an `@` query asks for: `@#parse` a symbol by name; `@src/main.rs:12` or `@src/main.rs:12-30` a file at a line
+ * or a range; anything else a file or a session by name.
+ */
+export type MentionQuery =
+  | { kind: "symbol"; name: string }
+  | { kind: "path"; path: string; line: number | null; endLine: number | null };
+
+export function parseMention(query: string): MentionQuery {
+  if (query.startsWith("#")) return { kind: "symbol", name: query.slice(1) };
+  const lines = /^(.*?):(\d+)(?:-(\d+))?$/.exec(query);
+  if (lines === null) return { kind: "path", path: query, line: null, endLine: null };
+  const line = Number(lines[2]);
+  const end = lines[3] === undefined ? null : Number(lines[3]);
+  return { kind: "path", path: lines[1], line, endLine: end !== null && end > line ? end : null };
+}
+
+/** `12`, or `12-30` for a range: how a line reference reads in a chip and in the message. */
+export function lineLabel(line: number | null, endLine: number | null): string {
+  if (line === null) return "";
+  return endLine === null ? `${line}` : `${line}-${endLine}`;
+}
+
+/** A session the `@` menu can name: the fields it searches and shows. */
+export interface MentionSession {
+  id: string;
+  title: string;
+  project: string;
+}
+
+const SESSION_ROWS = 5;
+
+/**
+ * The `@` menu: symbols for `@#name`, otherwise the files the host found (nearest first, each at the typed line or
+ * range) and then the sessions whose title or project holds the query.
+ */
+export function mentionRows({
+  query,
+  paths,
+  symbols,
+  sessions,
+}: {
+  query: string;
+  paths: string[];
+  symbols: { name: string; kind: string; path: string; line: number }[];
+  sessions: MentionSession[];
+}): MenuRow[] {
+  const parsed = parseMention(query);
+  if (parsed.kind === "symbol") {
+    return symbols.slice(0, MENU_LIMIT).map((symbol) => ({
+      key: `symbol:${symbol.path}:${symbol.line}:${symbol.name}`,
+      title: symbol.name,
+      subtitle: `${symbol.kind} · ${symbol.path}:${symbol.line}`,
+      insert: { kind: "symbol", path: symbol.path, line: symbol.line, name: symbol.name, symbolKind: symbol.kind },
+    }));
+  }
+  const at = lineLabel(parsed.line, parsed.endLine);
+  const files: MenuRow[] = ranked(paths, parsed.path, (path) => path)
     .slice()
     .sort((left, right) => left.length - right.length || left.localeCompare(right))
     .map((path) => {
       const cut = path.lastIndexOf("/");
+      const name = cut === -1 ? path : path.slice(cut + 1);
       return {
-        key: `mention:${path}`,
-        title: cut === -1 ? path : path.slice(cut + 1),
+        key: `file:${path}`,
+        title: at === "" ? name : `${name}:${at}`,
         subtitle: cut === -1 ? "" : path.slice(0, cut),
-        insert: `@${path} `,
+        insert: { kind: "file", path, line: parsed.line, endLine: parsed.endLine },
       };
     });
+  // A line range names a file, never a session.
+  const named = at === "" ? ranked(sessions, parsed.path, (session) => `${session.title} ${session.project}`) : [];
+  const sessionRows: MenuRow[] = named.slice(0, SESSION_ROWS).map((session) => ({
+    key: `session:${session.id}`,
+    title: session.title,
+    subtitle: `session · ${session.project}`,
+    insert: { kind: "session", id: session.id, title: session.title },
+  }));
+  return [...files, ...sessionRows];
 }
 
 /** Wraps menu navigation around the ends, so ArrowDown past the last row lands on the first. */

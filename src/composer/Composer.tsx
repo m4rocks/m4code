@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
+import type { Editor } from "@tiptap/react";
 import { ArrowUp, Loader2, Paperclip, Square } from "lucide-react";
 import { toast } from "sonner";
 
 import { useComposerDraft } from "@/chat/composerDraft";
-import type { Attachment } from "@/protocol/Attachment";
-import type { MenuRow, Trigger } from "./composer.logic";
+import type { CodeSymbol } from "@/protocol/CodeSymbol";
+import type { MenuRow } from "./composer.logic";
 import { api } from "@/runtime/api";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
@@ -13,24 +14,23 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/ui/t
 import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 
-import { AttachmentStrip } from "./AttachmentStrip";
 import { ComposerMenu } from "./ComposerMenu";
 import { ModelPicker } from "./ModelPicker";
 import { GitChip } from "./GitChip";
 import { PermissionChip } from "./PermissionChip";
 import { ProjectChip } from "./ProjectChip";
 import { newSessionPicker, threadPicker } from "./pickers";
-import { appendAttachments, filesFromTransfer, uploadFiles } from "./attachments.logic";
+import { filesFromTransfer, isImageFile, uploadFiles } from "./attachments.logic";
+import { MessageEditor, draftContent, type EditorTrigger, type MessageEditorHandle } from "./editor/MessageEditor";
 import {
   clampIndex,
-  detectTrigger,
   hasSendableContent,
   isBusy,
   localDrafts,
   mentionRows,
   modifierLabel,
+  parseMention,
   readDraft,
-  replaceTrigger,
   resolveKeyIntent,
   slashRows,
   stepIndex,
@@ -41,7 +41,7 @@ import { initialNewSession, type NewSessionDraft } from "./controls.logic";
 /** Drafts survive a reload; a blocked storage just means no drafts. */
 const drafts = localDrafts();
 
-interface OpenMenu extends Trigger {
+interface OpenMenu extends EditorTrigger {
   index: number;
 }
 
@@ -65,17 +65,23 @@ export function Composer({
   const harnesses = useAppStore((store) => store.harnesses);
   const targetProjectId = useNewSessionTarget((store) => store.projectId);
 
-  const [text, setText] = useState(() => readDraft(drafts, threadId));
-  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  // The saved draft seeds the editor once; after that the editor holds the text and this only tracks emptiness.
+  const [initial] = useState(() => draftContent(readDraft(drafts, threadId)));
+  const [empty, setEmpty] = useState(initial === undefined);
+  const [attachmentCount, setAttachmentCount] = useState(0);
   const [uploading, setUploading] = useState(0);
   const [sending, setSending] = useState(false);
   const [menu, setMenu] = useState<OpenMenu | null>(null);
-  const [mention, setMention] = useState<{ query: string; paths: string[] }>({ query: "", paths: [] });
+  const [found, setFound] = useState<{ query: string; paths: string[]; symbols: CodeSymbol[] }>({
+    query: "",
+    paths: [],
+    symbols: [],
+  });
   const [dragging, setDragging] = useState(false);
   // `null` fields follow the project or harness that is available right now, so a late `host.hello` still lands.
   const [picked, setPicked] = useState<Partial<NewSessionDraft>>({});
 
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const editorRef = useRef<MessageEditorHandle>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   // A ref as well as the state: two Enter presses can land before React has re-rendered the button to disabled.
   const sendingRef = useRef(false);
@@ -105,41 +111,48 @@ export function Composer({
   const cwd = summary?.cwd ?? project?.path ?? null;
 
   const mentionQuery = menu?.kind === "mention" ? menu.query : null;
+  // Other sessions the `@` menu can name: every one but this, with its project's name to tell them apart.
+  const sessions = Object.values(threads)
+    .filter((thread) => thread.id !== threadId && !thread.side)
+    .map((thread) => ({
+      id: thread.id,
+      title: thread.title,
+      project: projects.find((entry) => entry.id === thread.projectId)?.name ?? "",
+    }));
   const rows: MenuRow[] =
     menu === null
       ? []
       : menu.kind === "slash"
         ? slashRows(commands, menu.query)
-        : mentionRows(mention.query === menu.query ? mention.paths : [], menu.query);
+        : mentionRows({
+            query: menu.query,
+            paths: found.query === menu.query ? found.paths : [],
+            symbols: found.query === menu.query ? found.symbols : [],
+            sessions,
+          });
   const highlighted = clampIndex(menu?.index ?? 0, rows.length);
   const canStart = threadId !== null || (newSession.projectId !== null && newSession.harness !== null);
-  const canSend = hasSendableContent(text, attachments.length) && uploading === 0 && !sending && canStart;
+  const canSend = (!empty || attachmentCount > 0) && uploading === 0 && !sending && canStart;
   const modLabel = modifierLabel(typeof navigator === "undefined" ? "" : navigator.userAgent);
 
-  // The box grows with the message up to a ceiling, then scrolls like any long field.
-  useEffect(() => {
-    const field = textareaRef.current;
-    if (!field) return;
-    field.style.height = "auto";
-    field.style.height = `${Math.min(field.scrollHeight, 208)}px`;
-  }, [text]);
-
-  useEffect(() => {
-    textareaRef.current?.focus();
-  }, []);
-
-  // `@` paths are searched on the host, so the query waits for a pause rather than one request per keystroke.
+  // `@` paths and symbols are searched on the host, so the query waits for a pause rather than one request per key.
   useEffect(() => {
     if (mentionQuery === null || cwd === null) return;
     let cancelled = false;
+    const parsed = parseMention(mentionQuery);
     const timer = setTimeout(() => {
-      api
-        .searchFiles(cwd, mentionQuery, 20)
-        .then((paths) => {
-          if (!cancelled) setMention({ query: mentionQuery, paths });
+      const search =
+        parsed.kind === "symbol"
+          ? parsed.name === ""
+            ? Promise.resolve({ paths: [], symbols: [] })
+            : api.searchSymbols(cwd, parsed.name, 20).then((symbols) => ({ paths: [], symbols }))
+          : api.searchFiles(cwd, parsed.path, 20).then((paths) => ({ paths, symbols: [] }));
+      search
+        .then((result) => {
+          if (!cancelled) setFound({ query: mentionQuery, ...result });
         })
         .catch(() => {
-          if (!cancelled) setMention({ query: mentionQuery, paths: [] });
+          if (!cancelled) setFound({ query: mentionQuery, paths: [], symbols: [] });
         });
     }, 120);
     return () => {
@@ -148,38 +161,17 @@ export function Composer({
     };
   }, [mentionQuery, cwd]);
 
-  const update = (next: string, caret: number) => {
-    setText(next);
-    writeDraft(drafts, threadId, next);
-    const trigger = detectTrigger(next, caret);
-    setMenu(trigger ? { ...trigger, index: 0 } : null);
-  };
-
   const accept = (row: MenuRow) => {
-    const caret = textareaRef.current?.selectionStart ?? text.length;
-    const trigger = menu ?? detectTrigger(text, caret);
-    if (!trigger) return;
-    const next = replaceTrigger(text, trigger, row.insert);
-    setText(next.text);
-    writeDraft(drafts, threadId, next.text);
+    if (menu === null) return;
+    editorRef.current?.pick(menu, row.insert);
     setMenu(null);
-    // The caret lands after the insert once the new value has painted.
-    requestAnimationFrame(() => {
-      const field = textareaRef.current;
-      if (!field) return;
-      field.focus();
-      field.setSelectionRange(next.caret, next.caret);
-    });
   };
 
-  /** A quote or an edit-and-rewind from the timeline waits in the draft store until the box has focus. */
+  /** A citation or an edit-and-rewind from the timeline waits in the draft store until the box has focus. */
   const drainPending = () => {
     if (threadId === null) return;
     const pending = useComposerDraft.getState().take(threadId);
-    if (!pending) return;
-    const next = text.length === 0 ? pending : `${text}${pending}`;
-    setText(next);
-    writeDraft(drafts, threadId, next);
+    if (pending.length > 0) editorRef.current?.receive(pending);
   };
 
   const addFiles = (files: File[]) => {
@@ -187,7 +179,13 @@ export function Composer({
     setUploading((count) => count + files.length);
     uploadFiles(files, api.uploadAttachment)
       .then((result) => {
-        setAttachments((current) => appendAttachments(current, result.uploaded));
+        editorRef.current?.attach(
+          result.uploaded.map(({ attachment, file }) => ({
+            attachment,
+            // The picture comes from the file on this device, so the host never sends the bytes back.
+            preview: isImageFile(file) ? URL.createObjectURL(file) : "",
+          })),
+        );
         if (result.failed.length > 0) {
           toast.error(
             result.failed.length === 1
@@ -201,6 +199,14 @@ export function Composer({
         toast.error("Could not attach the files", { description: messageOf(error) });
       })
       .finally(() => setUploading((count) => Math.max(0, count - files.length)));
+  };
+
+  const cleared = () => {
+    editorRef.current?.clear();
+    writeDraft(drafts, threadId, "");
+    setEmpty(true);
+    setAttachmentCount(0);
+    setMenu(null);
   };
 
   const createSession = async (prompt: string, attachmentIds: string[]) => {
@@ -230,10 +236,7 @@ export function Composer({
         side: false,
         worktree: newSession.worktree,
       });
-      setText("");
-      writeDraft(drafts, null, "");
-      setAttachments([]);
-      setMenu(null);
+      cleared();
       useSelection.getState().select(created.id);
       onCreated?.(created.id);
     } catch (error) {
@@ -244,23 +247,21 @@ export function Composer({
   const submit = async (intent: "send" | "queue" | "steer") => {
     // Enter and the button both arrive here, so the guard lives here: a second Enter mid-flight would start a
     // second session, and one during an upload would send without the file it is waiting for.
-    if (sendingRef.current || uploading > 0 || !canStart) return;
-    const trimmed = text.trim();
-    if (!hasSendableContent(trimmed, attachments.length)) return;
-    const ids = attachments.map((attachment) => attachment.id);
+    const box = editorRef.current;
+    if (box === null || sendingRef.current || uploading > 0 || !canStart) return;
+    const text = box.markdown();
+    const ids = box.attachmentIds();
+    if (!hasSendableContent(text, ids.length)) return;
     sendingRef.current = true;
     setSending(true);
     try {
       if (threadId === null) {
-        await createSession(trimmed, ids);
+        await createSession(text, ids);
         return;
       }
-      await api.sendMessage({ threadId, text: trimmed, attachments: ids, steer: intent === "steer" });
-      setText("");
-      writeDraft(drafts, threadId, "");
-      setAttachments([]);
-      setMenu(null);
-      requestAnimationFrame(() => textareaRef.current?.focus());
+      await api.sendMessage({ threadId, text, attachments: ids, steer: intent === "steer" });
+      cleared();
+      requestAnimationFrame(() => editorRef.current?.focus());
     } catch (error) {
       toast.error(intent === "steer" ? "Could not steer the turn" : "Could not send the message", {
         description: messageOf(error),
@@ -271,8 +272,9 @@ export function Composer({
     }
   };
 
-  const onKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    const composing = event.nativeEvent.isComposing || event.key === "Process";
+  /** Every key reaches this first: the open menu takes its keys, Enter sends or queues, the rest is the editor's. */
+  const onKeyDown = (event: KeyboardEvent, editor: Editor): boolean => {
+    const composing = event.isComposing || event.key === "Process";
     const keyPress = {
       key: event.key,
       shiftKey: event.shiftKey,
@@ -286,7 +288,9 @@ export function Composer({
     if (intent === "menu" && rows.length === 0) {
       intent = resolveKeyIntent({ ...keyPress, menu: false });
     }
-    if (intent === "none" || intent === "newline") return;
+    if (intent === "none" || intent === "newline") return false;
+    // Inside a code block Enter is a new line, as in any editor; Mod+Enter still sends.
+    if (intent !== "menu" && editor.isActive("codeBlock") && !keyPress.modKey) return false;
     event.preventDefault();
     if (intent === "menu") {
       if (event.key === "Escape") setMenu(null);
@@ -296,9 +300,10 @@ export function Composer({
       } else if (menu) {
         setMenu({ ...menu, index: stepIndex(highlighted, event.key === "ArrowDown" ? 1 : -1, rows.length) });
       }
-      return;
+      return true;
     }
-    void submit(intent);
+    void submit(intent === "send" && working ? "queue" : intent);
+    return true;
   };
 
   const pick = (patch: Partial<NewSessionDraft>) => {
@@ -333,7 +338,7 @@ export function Composer({
               addFiles(filesFromTransfer(event.dataTransfer));
             }}
             className={cn(
-              "relative overflow-hidden rounded-[14px] border border-panel-border bg-card transition-colors",
+              "relative rounded-[14px] border border-panel-border bg-card transition-colors",
               "focus-within:border-ring",
               dragging && "border-ring bg-accent/40",
             )}
@@ -341,6 +346,7 @@ export function Composer({
             {menu ? (
               <ComposerMenu
                 kind={menu.kind}
+                symbols={menu.kind === "mention" && menu.query.startsWith("#")}
                 rows={rows}
                 index={highlighted}
                 onPick={accept}
@@ -348,36 +354,26 @@ export function Composer({
               />
             ) : null}
 
-            <AttachmentStrip
-              attachments={attachments}
-              uploading={uploading}
-              disabled={sending}
-              onChange={setAttachments}
-            />
-
-            <textarea
-              ref={textareaRef}
-              value={text}
-              rows={1}
-              aria-label={threadId === null ? "First message" : "Message the agent"}
-              role="combobox"
-              aria-expanded={menu !== null}
-              aria-controls={menu ? "composer-menu" : undefined}
-              aria-activedescendant={menu && rows.length > 0 ? `composer-row-${highlighted}` : undefined}
-              aria-autocomplete="list"
+            <MessageEditor
+              ref={editorRef}
+              label={threadId === null ? "First message" : "Message the agent"}
               placeholder={placeholder}
-              onKeyDown={onKeyDown}
-              onFocus={drainPending}
-              onChange={(event) =>
-                update(event.target.value, event.target.selectionStart ?? event.target.value.length)
-              }
-              onPaste={(event) => {
-                const files = filesFromTransfer(event.clipboardData);
-                if (files.length === 0) return;
-                event.preventDefault();
-                addFiles(files);
+              initial={initial}
+              onChange={(isEmpty, json) => {
+                setEmpty(isEmpty);
+                setAttachmentCount(editorRef.current?.attachmentIds().length ?? 0);
+                writeDraft(drafts, threadId, isEmpty ? "" : JSON.stringify(json));
               }}
-              className="block max-h-52 min-h-[22px] w-full resize-none bg-transparent px-3.5 pt-3 pb-2 text-[14px] leading-relaxed outline-none placeholder:text-muted-foreground"
+              onTrigger={(trigger) =>
+                setMenu((current) =>
+                  trigger === null
+                    ? null
+                    : { ...trigger, index: current?.kind === trigger.kind && current.from === trigger.from ? current.index : 0 },
+                )
+              }
+              onKeyDown={onKeyDown}
+              onFiles={addFiles}
+              onFocus={drainPending}
             />
 
             {/* Wraps rather than shrinks: a narrow column would otherwise crush the chips into each other and push

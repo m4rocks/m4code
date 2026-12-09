@@ -66,7 +66,7 @@ Turn agents on or off, choose which of each one's models the pickers offer and w
 
 ### Workspace
 
-- **Right sidebar**: cards for the session's actions (open in an editor, commit and push, pull, pull request, shell, find, continue in a fresh session, GitHub) and its status (context use, tokens and cost).
+- **Right sidebar**: cards for the session's actions (open in an editor, commit and push, pull, shell, find, continue in a fresh session, GitHub) and its status (context use, tokens and cost).
 - **Editor**: the project's files in a tree, Monaco tabs for files and diffs, `Ctrl+P` to open a file, `Ctrl+S` to save. Either sidebar's button leaves the editor.
 - **Terminal**: shells on the host in the session's folder, in tabs.
 - **GitHub**: issues and pull requests for the session's repository (`Ctrl+Shift+G`).

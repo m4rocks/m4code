@@ -1,5 +1,6 @@
 import type { CreateThread } from "@/protocol/CreateThread";
 import type { Device } from "@/protocol/Device";
+import type { CodeSymbol } from "@/protocol/CodeSymbol";
 import type { DirEntry } from "@/protocol/DirEntry";
 import type { EditorChoice } from "@/protocol/EditorChoice";
 import type { FileDiff } from "@/protocol/FileDiff";
@@ -25,10 +26,13 @@ import { uploadAttachment } from "./upload";
  * See `src-tauri/src/host/CONTRACT.md` for the table these wrap.
  */
 
-let connection: Connection | null = null;
+// Kept across a hot reload of this module in development: re-running it would otherwise drop the live connection,
+// and every call would fail as "not connected" while the socket itself stays open.
+let connection: Connection | null = (import.meta.hot?.data.connection as Connection | null | undefined) ?? null;
 
 export function setConnection(next: Connection | null): void {
   connection = next;
+  if (import.meta.hot) import.meta.hot.data.connection = next;
 }
 
 export function getConnection(): Connection | null {
@@ -118,6 +122,8 @@ export const api = {
     call<null>("projects.update", { id, ...patch }),
 
   browse: (path?: string) => call<BrowseResult>("fs.browse", path === undefined ? {} : { path }),
+  searchSymbols: (root: string, query: string, limit = 20) =>
+    call<CodeSymbol[]>("files.symbols", { root, query, limit }),
   listFiles: (root: string, path?: string) =>
     call<DirEntry[]>("files.list", path === undefined ? { root } : { root, path }),
   readFile: (path: string) => call<FileText>("files.read", { path }),
@@ -139,8 +145,6 @@ export const api = {
     call<string>("git.commit", { cwd, message, push }),
   push: (cwd: string) => call<string>("git.push", { cwd }),
   pull: (cwd: string) => call<string>("git.pull", { cwd }),
-  createPr: (cwd: string, title: string, body: string, threadId?: string) =>
-    call<string>("git.createPr", { cwd, title, body, ...(threadId === undefined ? {} : { threadId }) }),
   branches: (cwd: string) => call<Branches>("git.branches", { cwd }),
   switchBranch: (cwd: string, branch: string, create: boolean) =>
     call<string>("git.switch", { cwd, branch, create }),

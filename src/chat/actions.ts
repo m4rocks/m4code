@@ -3,11 +3,13 @@ import { toast } from "sonner";
 import { useEditor } from "@/editor/editorStore";
 import type { Checkpoint } from "@/protocol/Checkpoint";
 import type { ConfigOption } from "@/protocol/ConfigOption";
+import { harnessLabel } from "@/context/session.logic";
 import { api, call } from "@/runtime/api";
 import { useSelection } from "@/runtime/selection";
+import { useAppStore } from "@/runtime/store";
 import { useShellLayout } from "@/shell/layout";
 
-import { quoteBlock, useComposerDraft } from "./composerDraft";
+import { clipQuote, useComposerDraft } from "./composerDraft";
 import { buildRetryPrompt, nextThinkingLevel } from "./retry.logic";
 import { checkpointForEntry } from "./timeline.logic";
 
@@ -44,15 +46,19 @@ export function copyText(text: string): void {
  * composer owns its markup; a miss just leaves the text waiting for the reader's next click.
  */
 export function focusComposer(): void {
-  document
-    .querySelector<HTMLTextAreaElement>('textarea[aria-label="Message the agent"]')
-    ?.focus();
+  document.querySelector<HTMLElement>('[aria-label="Message the agent"]')?.focus();
 }
 
+/** Cites an agent's message in the composer, as a citation block naming the agent it came from. */
 export function quoteMessage(threadId: string, text: string): void {
-  const block = quoteBlock(text);
-  if (block.length === 0) return;
-  useComposerDraft.getState().insert(threadId, block);
+  const quoted = clipQuote(text);
+  if (quoted.length === 0) return;
+  const harness = useAppStore.getState().threads[threadId]?.harness;
+  useComposerDraft.getState().insert(threadId, {
+    kind: "citation",
+    text: quoted,
+    source: harness === undefined ? "The agent" : harnessLabel(harness),
+  });
   focusComposer();
 }
 
@@ -173,7 +179,7 @@ export async function rewindToMessage(
   }
   try {
     await api.rewindThread(threadId, checkpoint.ordinal, files);
-    useComposerDraft.getState().insert(threadId, text);
+    useComposerDraft.getState().insert(threadId, { kind: "text", text });
     focusComposer();
   } catch (error) {
     notifyFailure("Could not rewind to this message", error);

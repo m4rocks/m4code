@@ -41,6 +41,7 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `files.read` | `{ path }` | `{ text: string \| null, binary: boolean, size: number }` |
 | `files.write` | `{ path, text }` | `null` |
 | `files.search` | `{ root, query, limit? }` | `string[]` (paths relative to root) |
+| `files.symbols` | `{ root, query, limit? }` | `CodeSymbol[]`: definitions (`fn`, `class`, `struct`, `interface`, `def`, …) whose name holds `query`, exact and prefix matches first |
 | `git.status` | `{ cwd }` | `GitStatus` |
 | `git.diff` | `{ cwd, path?, staged?: boolean }` | `FileDiff[]` |
 | `git.checkpointDiff` | `{ threadId, ordinal }` (changes made during turn `ordinal`) | `FileDiff[]` |

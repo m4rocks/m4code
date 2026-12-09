@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::host::Host;
-use crate::protocol::{DirEntry, ErrorCode, RpcError};
+use crate::protocol::{CodeSymbol, DirEntry, ErrorCode, RpcError};
 
 /// The most text `files.read` hands back. A larger file is reported with no text, so a client never waits on it.
 const MAX_TEXT: u64 = 5 * 1024 * 1024;
@@ -28,6 +28,7 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
         "files.read" => read(host, params).await,
         "files.write" => write(host, params).await,
         "files.search" => search(host, params).await,
+        "files.symbols" => symbols(host, params).await,
         _ => Err(super::unsupported(method)),
     }
 }
@@ -297,6 +298,80 @@ fn rank_project(root: &Path, query: &str, limit: usize) -> Vec<String> {
     crate::files::rank_paths(query, &paths, limit).into_iter().map(|i| paths[i].clone()).collect()
 }
 
+// ---- files.symbols ----------------------------------------------------------------------------------------------
+
+/// The biggest file the symbol scan reads; past it a file is generated or data, not code someone names.
+const SYMBOL_FILE_LIMIT: u64 = 512 * 1024;
+
+/// Words that may stand before a definition's keyword: `pub async fn`, `export default class`, `public static`.
+const MODIFIERS: &[&str] = &[
+    "pub", "pub(crate)", "pub(super)", "export", "default", "async", "unsafe", "extern", "static", "abstract",
+    "public", "private", "protected", "internal", "final", "sealed", "open", "override", "declare",
+];
+
+/// Keywords that start a definition, across the languages a project usually holds.
+const DEFINERS: &[&str] = &[
+    "fn", "function", "class", "struct", "enum", "trait", "interface", "type", "mod", "def", "const", "func",
+    "impl", "union", "record", "object", "module", "namespace",
+];
+
+async fn symbols(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
+    #[derive(Deserialize)]
+    struct Params {
+        root: String,
+        query: String,
+        limit: Option<usize>,
+    }
+    let params: Params = parse(params)?;
+    let root = guarded(host, &params.root)?;
+    let query = params.query;
+    let limit = params.limit.unwrap_or(30);
+    let found = tokio::task::spawn_blocking(move || find_symbols(&root, &query, limit)).await.map_err(joined)?;
+    Ok(json!(found))
+}
+
+/// Every definition in the project whose name holds `query`, ignoring case: exact names first, then prefixes, then the
+/// rest, shorter names before longer. A line scan, not a parser, so it is fast and good enough to name a symbol.
+fn find_symbols(root: &Path, query: &str, limit: usize) -> Vec<CodeSymbol> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() || limit == 0 {
+        return Vec::new();
+    }
+    let listing = crate::files::list(root, WALK_LIMIT);
+    let mut found: Vec<(u8, CodeSymbol)> = Vec::new();
+    for path in crate::files::files_of(&listing.nodes) {
+        if std::fs::metadata(&path).map(|meta| meta.len() > SYMBOL_FILE_LIMIT).unwrap_or(true) {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        for (at, line) in text.lines().enumerate() {
+            let Some((kind, name)) = definition(line) else { continue };
+            let lower = name.to_lowercase();
+            let rank = if lower == needle { 0 } else if lower.starts_with(&needle) { 1 } else if lower.contains(&needle) { 2 } else { continue };
+            let line = u32::try_from(at + 1).unwrap_or(u32::MAX);
+            found.push((rank, CodeSymbol { name: name.to_string(), kind: kind.to_string(), path: relative(&path, &listing.root), line }));
+        }
+    }
+    found.sort_by(|(left_rank, left), (right_rank, right)| {
+        left_rank.cmp(right_rank).then(left.name.len().cmp(&right.name.len())).then(left.path.cmp(&right.path)).then(left.line.cmp(&right.line))
+    });
+    found.into_iter().take(limit).map(|(_, symbol)| symbol).collect()
+}
+
+/// The keyword and name a line defines, if it starts with a definition: `pub async fn run(` gives `("fn", "run")`.
+fn definition(line: &str) -> Option<(&'static str, &str)> {
+    let mut words = line.split_whitespace().peekable();
+    while words.peek().is_some_and(|word| MODIFIERS.contains(word)) {
+        words.next();
+    }
+    let keyword = words.next()?;
+    let kind = DEFINERS.iter().copied().find(|definer| *definer == keyword)?;
+    let rest = words.next()?;
+    let name_end = rest.find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$')).unwrap_or(rest.len());
+    let name = &rest[..name_end];
+    (!name.is_empty() && !name.starts_with(|c: char| c.is_ascii_digit())).then_some((kind, name))
+}
+
 /// `path` under `root`, with `/` separators: what a client shows and sends back.
 fn relative(path: &Path, root: &Path) -> String {
     path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/")
@@ -310,6 +385,28 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let host = Host::open(dir.path().to_path_buf()).unwrap();
         (host, dir)
+    }
+
+    #[test]
+    fn a_definition_line_names_its_keyword_and_symbol() {
+        assert_eq!(definition("pub async fn run(host: &Host) {"), Some(("fn", "run")));
+        assert_eq!(definition("export default class Composer extends Base {"), Some(("class", "Composer")));
+        assert_eq!(definition("    def parse_args(argv):"), Some(("def", "parse_args")));
+        assert_eq!(definition("interface Props<T> {"), Some(("interface", "Props")));
+        assert_eq!(definition("let fn = 3;"), None, "not a definition keyword first");
+        assert_eq!(definition("// fn commented"), None);
+    }
+
+    #[test]
+    fn symbols_rank_exact_then_prefix_then_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.rs"), "fn parse() {}\nfn parse_args() {}\nstruct Unparsed;\n").unwrap();
+        std::fs::write(dir.path().join("b.ts"), "export function Parser() {}\n").unwrap();
+        let found = find_symbols(dir.path(), "parse", 10);
+        let names: Vec<&str> = found.iter().map(|symbol| symbol.name.as_str()).collect();
+        assert_eq!(names, ["parse", "Parser", "parse_args", "Unparsed"]);
+        assert_eq!((found[0].path.as_str(), found[0].line, found[0].kind.as_str()), ("a.rs", 1, "fn"));
+        assert!(find_symbols(dir.path(), "  ", 10).is_empty());
     }
 
     fn names(entries: &[DirEntry]) -> Vec<&str> {

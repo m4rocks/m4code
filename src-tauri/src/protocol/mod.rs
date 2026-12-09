@@ -392,6 +392,19 @@ pub struct DirEntry {
     pub dir: bool,
 }
 
+/// A definition `files.symbols` found: a function, type or constant, where it is, and what kind it is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeSymbol {
+    pub name: String,
+    /// The keyword it was declared with: `fn`, `class`, `struct`, `interface`, `def`, …
+    pub kind: String,
+    /// Relative to the root that was searched, with `/` separators.
+    pub path: String,
+    /// 1-based.
+    pub line: u32,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct GitStatus {
