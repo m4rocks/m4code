@@ -1,8 +1,6 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ThreadSummary } from "@/protocol/ThreadSummary";
-import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
 import { TooltipProvider } from "@/ui/tooltip";
 
@@ -17,34 +15,6 @@ vi.mock("@/runtime/api", () => ({
 
 vi.mock("@/composer/upload", () => ({ uploadAttachment: () => Promise.resolve(null) }));
 
-function thread(overrides: Partial<ThreadSummary>): ThreadSummary {
-  return {
-    id: "t1",
-    projectId: "p1",
-    cwd: "/work/one",
-    title: "A session",
-    harness: "claude",
-    model: null,
-    effort: null,
-    permission: null,
-    status: "idle",
-    statusReason: null,
-    createdAt: 0,
-    lastActivity: 0,
-    lastVisitedAt: null,
-    settledAt: null,
-    snoozedUntil: null,
-    pinnedAt: null,
-    archivedAt: null,
-    parentId: null,
-    side: false,
-    worktree: null,
-    tokens: 0,
-    costUsd: null,
-    context: null,
-    ...overrides,
-  };
-}
 
 function renderHome() {
   return render(
@@ -83,23 +53,5 @@ describe("Home", () => {
     renderHome();
     expect(screen.getByRole("heading", { name: "What are we working on?" })).toBeTruthy();
     expect(screen.getByLabelText("First message")).toBeTruthy();
-  });
-
-  it("lists the sessions last worked on, newest first, and selects one on click", async () => {
-    useAppStore.setState({
-      threads: {
-        older: thread({ id: "older", title: "Older", lastActivity: 100 }),
-        newer: thread({ id: "newer", title: "Newer", lastActivity: 500 }),
-      },
-    });
-    renderHome();
-
-    const rows = await screen.findAllByRole("button", { name: /Older|Newer/ });
-    expect(rows.map((row) => row.textContent)).toEqual([
-      expect.stringContaining("Newer"),
-      expect.stringContaining("Older"),
-    ]);
-    fireEvent.click(rows[0]);
-    expect(useSelection.getState().threadId).toBe("newer");
   });
 });

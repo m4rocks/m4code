@@ -1,4 +1,5 @@
 import { ExternalLink, RefreshCw } from "lucide-react";
+import { Fragment } from "react";
 
 import { formatResetIn } from "@/context/format.logic";
 import { harnessLabel } from "@/context/session.logic";
@@ -156,20 +157,20 @@ export function UsageFooter() {
       </div>
 
       {rows.map((harness, index) => (
-        <div key={harness} className="flex flex-col gap-[3px]">
-          {index === 0 ? null : <div className="my-2 h-px w-full bg-border" />}
+        <Fragment key={harness}>
+          {index === 0 ? null : <div className="my-[2px] h-px w-full bg-border" />}
           <SourceRow
             harness={harness}
             windows={windows.filter((window) => window.harness === harness)}
             left={left}
             now={now}
           />
-        </div>
+        </Fragment>
       ))}
 
       {dashboard === null ? null : (
         <>
-          <div className="my-2 h-px w-full bg-border" />
+          <div className="my-[2px] h-px w-full bg-border" />
           <div className="flex items-center gap-1.5">
             <span className="grid w-[30px] shrink-0 place-items-center">
               <HarnessLogo harness={dashboard[0]} className="size-3" />
