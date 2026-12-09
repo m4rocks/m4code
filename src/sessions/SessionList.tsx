@@ -58,7 +58,7 @@ function SectionHeader({
  * The session list: the open session first, then everything else under RECENT, pinned first and newest activity
  * first, each row naming its project. Snoozed and archived sessions keep their folded shelves at the bottom.
  */
-export function SessionList({ query = "" }: { query?: string }) {
+export function SessionList({ query = "", projectId = null }: { query?: string; projectId?: string | null }) {
   const projects = useAppStore((state) => state.projects);
   const threads = useAppStore((state) => state.threads);
   const selectedId = useSelection((state) => state.threadId);
@@ -74,6 +74,7 @@ export function SessionList({ query = "" }: { query?: string }) {
   const projectName = (id: string | null) => projects.find((project) => project.id === id)?.name ?? "";
 
   const matches = (row: { thread: SessionThread }) => {
+    if (projectId !== null && row.thread.projectId !== projectId) return false;
     if (query === "") return true;
     const title = row.thread.title.toLowerCase();
     const project = projectName(row.thread.projectId).toLowerCase();

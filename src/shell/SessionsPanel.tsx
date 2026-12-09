@@ -1,5 +1,13 @@
-import { ChevronDown, FolderOpen, FolderPlus, Plus, Search, Settings2 } from "lucide-react";
+import { ChevronDown, FolderOpen, Plus, Search, Settings2 } from "lucide-react";
 import { useMemo, useState } from "react";
+
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/ui/dropdown-menu";
 
 import { AddProjectDialog } from "@/sessions/AddProjectDialog";
 import { SessionList } from "@/sessions/SessionList";
@@ -17,31 +25,37 @@ export function SessionsPanel() {
   const [adding, setAdding] = useState(false);
   const [filter, setFilter] = useState("");
   const projects = useAppStore((state) => state.projects);
-  const projectName = projects.length === 1 ? projects[0].name : "All projects";
+  const [projectId, setProjectId] = useState<string | null>(null);
+  const chosen = projects.find((project) => project.id === projectId) ?? null;
+  const projectName = chosen?.name ?? "All projects";
 
   const query = useMemo(() => filter.trim().toLowerCase(), [filter]);
 
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex items-center gap-1 px-2 pt-2">
-        <button
-          type="button"
-          onClick={() => setAdding(true)}
-          className="flex h-6 min-w-0 items-center gap-1.5 rounded-md px-2 text-[13px] text-muted-foreground outline-none transition-colors hover:bg-row-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
-        >
-          <FolderOpen aria-hidden className="size-[13px]" />
-          <span className="min-w-0 truncate">{projectName}</span>
-          <ChevronDown aria-hidden className="size-3 shrink-0" />
-        </button>
-        <button
-          type="button"
-          aria-label="Add a project"
-          title="Add a project"
-          onClick={() => setAdding(true)}
-          className="grid size-[22px] shrink-0 place-items-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-row-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
-        >
-          <FolderPlus aria-hidden className="size-[13px]" />
-        </button>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              className="flex h-6 min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-2 text-[13px] text-muted-foreground outline-none transition-colors hover:bg-row-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+            >
+              <FolderOpen aria-hidden className="size-[13px]" />
+              <span className="min-w-0 truncate">{projectName}</span>
+              <ChevronDown aria-hidden className="size-3 shrink-0" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="min-w-[200px]">
+            <DropdownMenuItem onSelect={() => setProjectId(null)}>All projects</DropdownMenuItem>
+            {projects.map((project) => (
+              <DropdownMenuItem key={project.id} onSelect={() => setProjectId(project.id)}>
+                <span className="min-w-0 flex-1 truncate">{project.name}</span>
+              </DropdownMenuItem>
+            ))}
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={() => setAdding(true)}>Add project…</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
         <button
           type="button"
           aria-label="Settings"
@@ -77,7 +91,7 @@ export function SessionsPanel() {
       </button>
 
       <div className="min-h-0 flex-1 pt-1">
-        <SessionList query={query} />
+        <SessionList query={query} projectId={chosen?.id ?? null} />
       </div>
 
       <UsageFooter />
