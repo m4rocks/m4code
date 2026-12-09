@@ -50,7 +50,6 @@ fn export_protocol() {
     crate::protocol::FileDiff::export_all().unwrap();
     crate::protocol::Device::export_all().unwrap();
     crate::protocol::Pairing::export_all().unwrap();
-    crate::protocol::Scheduled::export_all().unwrap();
     crate::protocol::SkillInfo::export_all().unwrap();
     crate::protocol::SpendDay::export_all().unwrap();
     crate::harness::defaults::Effort::export_all().unwrap();

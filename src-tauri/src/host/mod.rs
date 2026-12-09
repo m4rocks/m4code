@@ -3,7 +3,6 @@
 
 pub mod auth;
 pub mod bridge;
-pub mod importer;
 pub mod rpc;
 pub mod server;
 pub mod session;

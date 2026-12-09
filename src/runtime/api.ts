@@ -8,7 +8,6 @@ import type { JsonValue } from "@/protocol/serde_json/JsonValue";
 import type { Pairing } from "@/protocol/Pairing";
 import type { Permission } from "@/protocol/Permission";
 import type { Project } from "@/protocol/Project";
-import type { Scheduled } from "@/protocol/Scheduled";
 import type { SendMessage } from "@/protocol/SendMessage";
 import type { SkillInfo } from "@/protocol/SkillInfo";
 import type { ThreadDetail } from "@/protocol/ThreadDetail";
@@ -66,17 +65,6 @@ export interface GithubItem {
   author: string;
   url: string;
   updatedAt: number;
-}
-
-export interface ImporterPreview {
-  projects: number;
-  threads: number;
-  path: string | null;
-}
-
-export interface ImporterResult {
-  projects: number;
-  threads: number;
 }
 
 export interface ClientIdentity {
@@ -178,18 +166,11 @@ export const api = {
   pairDevice: () => call<Pairing>("devices.pair"),
   revokeDevice: (id: string) => call<null>("devices.revoke", { id }),
 
-  scheduled: () => call<Scheduled[]>("scheduled.list"),
-  saveScheduled: (entry: Scheduled) => call<null>("scheduled.save", { ...entry }),
-  deleteScheduled: (id: string) => call<null>("scheduled.delete", { id }),
-
   skills: () => call<SkillInfo[]>("skills.list"),
   toggleSkill: (name: string, enabled: boolean) => call<null>("skills.toggle", { name, enabled }),
 
   github: (cwd: string, kind: "issues" | "pulls", state?: "open" | "closed") =>
     call<GithubItem[]>("github.list", { cwd, kind, ...(state === undefined ? {} : { state }) }),
-
-  importerPreview: () => call<ImporterPreview>("importer.preview"),
-  runImporter: () => call<ImporterResult>("importer.run"),
 
   /** `POST /attachments`: the bytes go over HTTP, not JSON-RPC. Auth is the same cookie or token. */
   uploadAttachment,

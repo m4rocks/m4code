@@ -1,38 +1,16 @@
 import { useEffect, useState } from "react";
-import { toast } from "sonner";
 
 import { Composer } from "@/composer/Composer";
-import { api, type ImporterPreview } from "@/runtime/api";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
 
-import { importOffer, recentThreads, relativeTime } from "./home.logic";
+import { recentThreads, relativeTime } from "./home.logic";
 
-/**
- * The main pane when no session is selected: the serif question, the box that starts one, the sessions last
- * worked on, and, when the host finds an older m4code's data, one line offering to bring it over.
- */
+/** The main pane when no session is selected: the question, the box that starts one, and the sessions last worked on. */
 export function Home() {
   const threads = useAppStore((store) => store.threads);
   const projects = useAppStore((store) => store.projects);
-  const [preview, setPreview] = useState<ImporterPreview | null>(null);
-  const [importing, setImporting] = useState(false);
   const [now, setNow] = useState(() => Date.now());
-
-  useEffect(() => {
-    let cancelled = false;
-    api
-      .importerPreview()
-      .then((found) => {
-        if (!cancelled) setPreview(found);
-      })
-      .catch(() => {
-        // An older host has no importer; home just does not offer the import.
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   // The ages in the list are relative, so they are re-read once a minute while home is open.
   useEffect(() => {
@@ -41,27 +19,8 @@ export function Home() {
   }, []);
 
   const recent = recentThreads(Object.values(threads));
-  const offer = importOffer(preview);
   const projectName = (projectId: string | null) =>
     projects.find((project) => project.id === projectId)?.name ?? null;
-
-  const runImport = async () => {
-    setImporting(true);
-    try {
-      const result = await api.runImporter();
-      setPreview(null);
-      toast.success(
-        `Imported ${result.threads} ${result.threads === 1 ? "session" : "sessions"}`,
-        { description: `In ${result.projects} ${result.projects === 1 ? "project" : "projects"}.` },
-      );
-    } catch (error) {
-      toast.error("Could not import the old sessions", {
-        description: error instanceof Error ? error.message : String(error),
-      });
-    } finally {
-      setImporting(false);
-    }
-  };
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-y-auto">
@@ -101,19 +60,6 @@ export function Home() {
           </section>
         ) : null}
 
-        {offer ? (
-          <p className="text-center text-xs text-muted-foreground">
-            {offer}{" "}
-            <button
-              type="button"
-              disabled={importing}
-              onClick={() => void runImport()}
-              className="rounded-sm underline underline-offset-4 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 disabled:pointer-events-none disabled:opacity-50"
-            >
-              {importing ? "Importing…" : "Import them"}
-            </button>
-          </p>
-        ) : null}
       </div>
     </div>
   );

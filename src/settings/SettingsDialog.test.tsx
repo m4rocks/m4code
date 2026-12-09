@@ -30,7 +30,7 @@ describe("SettingsDialog", () => {
     renderDialog();
     runCommand("settings.open");
     await waitFor(() => expect(screen.getByRole("heading", { name: "General" })).toBeDefined());
-    for (const page of ["Harnesses", "Notifications", "Devices", "Import", "About", "General"]) {
+    for (const page of ["Harnesses", "Notifications", "Devices", "About", "General"]) {
       fireEvent.click(screen.getAllByRole("button", { name: page })[0] as HTMLElement);
       expect(screen.getByRole("heading", { name: page })).toBeDefined();
     }

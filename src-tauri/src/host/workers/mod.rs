@@ -1,4 +1,4 @@
-//! Background jobs and the file, git, schedule, skills and GitHub areas of the RPC surface.
+//! Background jobs and the file, git, skills and GitHub areas of the RPC surface.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -8,7 +8,7 @@ use serde_json::Value;
 mod extras;
 mod files;
 mod git;
-mod scheduled;
+mod jobs;
 
 use super::Host;
 use crate::protocol::{ErrorCode, RpcError, ThreadSummary};
@@ -23,10 +23,6 @@ pub async fn files(host: &Arc<Host>, method: &str, params: Value) -> Result<Valu
 
 pub async fn git(host: &Arc<Host>, method: &str, params: Value) -> Result<Value, RpcError> {
     git::call(host, method, params).await
-}
-
-pub async fn scheduled(host: &Arc<Host>, method: &str, params: Value) -> Result<Value, RpcError> {
-    scheduled::call(host, method, params).await
 }
 
 pub async fn extras(host: &Arc<Host>, method: &str, params: Value) -> Result<Value, RpcError> {
@@ -47,10 +43,10 @@ pub fn side_job_model(settings: &crate::store::Settings) -> Option<crate::store:
 }
 
 pub fn apply_limit_policy(host: &Arc<Host>, id: &str) {
-    scheduled::apply_limit_policy(host, id)
+    jobs::apply_limit_policy(host, id)
 }
 
-/// Start the host's periodic jobs: snooze wake, schedule, limit recovery, attachment sweep, event pruning.
+/// Start the host's periodic jobs: snooze wake, limit recovery, attachment sweep, event pruning.
 pub fn start(host: Arc<Host>) {
-    scheduled::start(host)
+    jobs::start(host)
 }

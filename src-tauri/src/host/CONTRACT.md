@@ -62,14 +62,9 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `devices.list` | `{}` | `Device[]` |
 | `devices.pair` | `{}` | `Pairing` |
 | `devices.revoke` | `{ id }` | `null` |
-| `scheduled.list` | `{}` | `Scheduled[]` |
-| `scheduled.save` | `Scheduled` | `null` |
-| `scheduled.delete` | `{ id }` | `null` |
 | `skills.list` | `{}` | `SkillInfo[]` |
 | `skills.toggle` | `{ name, enabled }` | `null` |
 | `github.list` | `{ cwd, kind: "issues" \| "pulls", state?: "open" \| "closed" }` | `{ number, title, state, author, url, updatedAt }[]` |
-| `importer.preview` | `{}` | `{ projects: number, threads: number, path: string \| null }` |
-| `importer.run` | `{}` | `{ projects: number, threads: number }` |
 
 Opening a folder needs the `orchestrate` scope unless the host already works in it: `threads.create` and
 `projects.add` take a folder that must exist and must not be a filesystem root, the home folder itself or a system

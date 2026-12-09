@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
@@ -8,13 +8,8 @@ import { TooltipProvider } from "@/ui/tooltip";
 
 import { Home } from "./Home";
 
-const importerPreview = vi.fn();
-const runImporter = vi.fn();
-
 vi.mock("@/runtime/api", () => ({
   api: {
-    importerPreview: (...args: unknown[]) => importerPreview(...args),
-    runImporter: (...args: unknown[]) => runImporter(...args),
     searchFiles: () => Promise.resolve([]),
     createThread: () => Promise.resolve(null),
   },
@@ -60,8 +55,6 @@ function renderHome() {
 }
 
 beforeEach(() => {
-  importerPreview.mockReset().mockResolvedValue({ projects: 0, threads: 0, path: null });
-  runImporter.mockReset().mockResolvedValue({ projects: 1, threads: 2 });
   useAppStore.setState({
     threads: {},
     details: {},
@@ -108,21 +101,5 @@ describe("Home", () => {
     ]);
     fireEvent.click(rows[0]);
     expect(useSelection.getState().threadId).toBe("newer");
-  });
-
-  it("offers the legacy sessions the host found and imports them", async () => {
-    importerPreview.mockResolvedValue({ projects: 3, threads: 2, path: "/old" });
-    renderHome();
-
-    const offer = await screen.findByText(/Found 2 sessions in 3 projects from an earlier m4code\./);
-    expect(offer).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Import them" }));
-    await waitFor(() => expect(runImporter).toHaveBeenCalledTimes(1));
-  });
-
-  it("stays quiet when there is nothing to import", async () => {
-    renderHome();
-    await waitFor(() => expect(importerPreview).toHaveBeenCalled());
-    expect(screen.queryByRole("button", { name: "Import them" })).toBeNull();
   });
 });

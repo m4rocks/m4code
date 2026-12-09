@@ -122,13 +122,6 @@ impl Store {
         dir.join("v1").join("state.json")
     }
 
-    /// The legacy app's `state.json`, read once by the importer and never written.
-    pub fn legacy_path() -> Option<PathBuf> {
-        let org = if cfg!(windows) { "m4rocks" } else { "" };
-        let app = if cfg!(debug_assertions) { "m4code Dev" } else { "m4code" };
-        directories::ProjectDirs::from("", org, app).map(|dirs| dirs.data_local_dir().join("state.json"))
-    }
-
     /// No state file yet: m4code has never run here. Ask before anything calls `load`, which moves a corrupt file aside
     /// (a corrupt file still means the user has been here).
     pub fn is_first_launch(path: &Path) -> bool {

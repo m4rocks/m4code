@@ -1,4 +1,4 @@
-import { Bell, Bot, CalendarClock, Download, Info, Puzzle, Settings2, Smartphone, type LucideIcon } from "lucide-react";
+import { Bell, Bot, Info, Puzzle, Settings2, Smartphone, type LucideIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { GithubDialog } from "@/github/GithubDialog";
@@ -12,13 +12,11 @@ import { AboutSection } from "./AboutSection";
 import { DevicesSection } from "./DevicesSection";
 import { GeneralSection } from "./GeneralSection";
 import { HarnessSection } from "./HarnessSection";
-import { ImportSection } from "./ImportSection";
 import { NotificationsSection } from "./NotificationsSection";
-import { SchedulesSection } from "./SchedulesSection";
 import { SkillsSection } from "./SkillsSection";
 import { applyTheme, themeSetting } from "./settings.logic";
 
-type PageId = "general" | "harnesses" | "skills" | "schedules" | "notifications" | "devices" | "import" | "about";
+type PageId = "general" | "harnesses" | "skills" | "notifications" | "devices" | "about";
 
 interface Page {
   id: PageId;
@@ -47,12 +45,6 @@ const PAGES: Page[] = [
     icon: Puzzle,
   },
   {
-    id: "schedules",
-    label: "Schedules",
-    blurb: "Prompts that start a session at a set time, once or on a repeat.",
-    icon: CalendarClock,
-  },
-  {
     id: "notifications",
     label: "Notifications",
     blurb: "When the host speaks up about usage limits and hands a session on.",
@@ -63,12 +55,6 @@ const PAGES: Page[] = [
     label: "Devices",
     blurb: "The clients paired with this host, and a code to pair another one.",
     icon: Smartphone,
-  },
-  {
-    id: "import",
-    label: "Import",
-    blurb: "Bring projects and sessions over from the previous m4code.",
-    icon: Download,
   },
   {
     id: "about",
@@ -86,14 +72,10 @@ function PageContent({ page }: { page: PageId }) {
       return <HarnessSection />;
     case "skills":
       return <SkillsSection />;
-    case "schedules":
-      return <SchedulesSection />;
     case "notifications":
       return <NotificationsSection />;
     case "devices":
       return <DevicesSection />;
-    case "import":
-      return <ImportSection />;
     case "about":
       return <AboutSection />;
   }

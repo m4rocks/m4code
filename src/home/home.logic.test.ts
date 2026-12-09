@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 
-import { importOffer, recentThreads, relativeTime } from "./home.logic";
+import { recentThreads, relativeTime } from "./home.logic";
 
 function thread(overrides: Partial<ThreadSummary> = {}): ThreadSummary {
   return {
@@ -79,27 +79,5 @@ describe("relativeTime", () => {
 
   it("names the date for anything older than a week", () => {
     expect(relativeTime(Date.UTC(2024, 2, 4, 9), now)).toBe("Mar 4");
-  });
-});
-
-describe("importOffer", () => {
-  it("says nothing when there is nothing to import", () => {
-    expect(importOffer(null)).toBeNull();
-    expect(importOffer({ projects: 2, threads: 0, path: "/old" })).toBeNull();
-  });
-
-  it("offers the legacy sessions in one line", () => {
-    expect(importOffer({ projects: 3, threads: 2, path: "/old" })).toBe(
-      "Found 2 sessions in 3 projects from an earlier m4code.",
-    );
-    expect(importOffer({ projects: 1, threads: 1, path: null })).toBe(
-      "Found 1 session in 1 project from an earlier m4code.",
-    );
-  });
-
-  it("mentions no projects when the sessions carry none", () => {
-    expect(importOffer({ projects: 0, threads: 4, path: "/old" })).toBe(
-      "Found 4 sessions from an earlier m4code.",
-    );
   });
 });

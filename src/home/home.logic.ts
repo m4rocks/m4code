@@ -1,9 +1,5 @@
-/**
- * The home pane's decisions: which sessions count as recent, how their age reads, and whether the host has
- * older sessions to offer.
- */
+/** The home pane's decisions: which sessions count as recent, and how their age reads. */
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
-import type { ImporterPreview } from "@/runtime/api";
 
 /** Five fits beside the new-session composer without turning home into a list. */
 export const RECENT_LIMIT = 5;
@@ -33,15 +29,4 @@ export function relativeTime(at: number, now: number): string {
   if (elapsed < 7 * DAY) return `${Math.floor(elapsed / DAY)}d`;
   const date = new Date(at);
   return `${MONTHS[date.getMonth()]} ${date.getDate()}`;
-}
-
-/** The one line offering the host's legacy sessions, or null when there is nothing to import. */
-export function importOffer(preview: ImporterPreview | null): string | null {
-  if (!preview || preview.threads === 0) return null;
-  const sessions = `${preview.threads} ${preview.threads === 1 ? "session" : "sessions"}`;
-  const projects =
-    preview.projects === 0
-      ? ""
-      : ` in ${preview.projects} ${preview.projects === 1 ? "project" : "projects"}`;
-  return `Found ${sessions}${projects} from an earlier m4code.`;
 }

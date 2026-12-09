@@ -416,9 +416,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
         m if m.starts_with("git.") => super::workers::git(host, m, params).await,
         m if m.starts_with("terminal.") => super::terminals::call(host, m, params).await,
         m if m.starts_with("usage.") => super::usage::call(host, m, params).await,
-        m if m.starts_with("scheduled.") => super::workers::scheduled(host, m, params).await,
         m if m.starts_with("skills.") || m.starts_with("github.") => super::workers::extras(host, m, params).await,
-        m if m.starts_with("importer.") => super::importer::call(host, m, params).await,
         other => Err(RpcError::new(ErrorCode::Unsupported, format!("Unknown method {other}."))),
     }
 }

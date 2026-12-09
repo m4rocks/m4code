@@ -20,8 +20,8 @@ pub const CAPABILITIES: &[&str] = &[
     "threads", "turn-steering", "turn-queue", "approvals", "questions", "plans", "attachments", "compaction",
     "thread.settle", "thread.snooze", "thread.pin", "thread.archive", "usage.windows", "usage.pace", "usage.spend",
     "git.status", "git.diff", "git.commit", "git.push", "git.checkpoints", "git.worktrees", "files.read",
-    "files.write", "files.search", "terminal", "lsp", "skills", "github", "scheduled", "devices.pair", "handoff",
-    "side-chat", "cards", "importer",
+    "files.write", "files.search", "terminal", "lsp", "skills", "github", "devices.pair", "handoff", "side-chat",
+    "cards",
 ];
 
 /// `GET /.well-known/m4code/host`, unauthenticated.
@@ -436,20 +436,6 @@ pub struct Pairing {
     pub code: String,
     pub expires_at: i64,
     pub url: String,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct Scheduled {
-    pub id: String,
-    pub thread_id: Option<String>,
-    pub cwd: String,
-    pub prompt: String,
-    /// Minutes between runs, or none for a one-off at `next_at`.
-    pub every_mins: Option<u32>,
-    pub next_at: i64,
-    pub last_fired_at: Option<i64>,
-    pub paused: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]

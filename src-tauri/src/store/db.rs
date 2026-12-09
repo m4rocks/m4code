@@ -7,7 +7,7 @@ use std::sync::{Mutex, MutexGuard};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
-use crate::protocol::{Checkpoint, ContextUse, Device, Entry, Permission, Project, QueuedMessage, Scheduled, ThreadStatus, ThreadSummary};
+use crate::protocol::{Checkpoint, ContextUse, Device, Entry, Permission, Project, QueuedMessage, ThreadStatus, ThreadSummary};
 
 /// Each entry runs once, in order, inside the transaction that records it. Never edit or reorder one.
 const MIGRATIONS: &[(&str, &str)] = &[
@@ -190,6 +190,8 @@ const MIGRATIONS: &[(&str, &str)] = &[
             state TEXT NOT NULL DEFAULT 'queued'
         );
     "#),
+    // Migrations are append-only, so the table the schedules feature created stays in `0001` and goes here.
+    ("0002_drop_scheduled", "DROP TABLE IF EXISTS scheduled;"),
 ];
 
 pub struct Db(Mutex<Connection>);
@@ -771,36 +773,6 @@ impl Db {
 
     pub fn revoke_device(&self, id: &str) {
         let _ = self.lock().execute("DELETE FROM devices WHERE id = ?1", [id]);
-    }
-
-    // ---- scheduled ----------------------------------------------------------------------------------------------
-
-    pub fn scheduled(&self) -> Vec<Scheduled> {
-        let connection = self.lock();
-        let mut statement = connection.prepare("SELECT id, thread_id, cwd, prompt, every_mins, next_at, last_fired_at, state FROM scheduled ORDER BY next_at").unwrap();
-        statement.query_map([], |r| Ok(Scheduled {
-            id: r.get(0)?,
-            thread_id: r.get(1)?,
-            cwd: r.get(2)?,
-            prompt: r.get(3)?,
-            every_mins: r.get(4)?,
-            next_at: r.get(5)?,
-            last_fired_at: r.get(6)?,
-            paused: r.get::<_, String>(7)? == "paused",
-        })).unwrap().filter_map(Result::ok).collect()
-    }
-
-    pub fn save_scheduled(&self, task: &Scheduled) {
-        let _ = self.lock().execute(
-            "INSERT INTO scheduled (id, thread_id, cwd, prompt, every_mins, next_at, last_fired_at, state) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-             ON CONFLICT(id) DO UPDATE SET thread_id = excluded.thread_id, cwd = excluded.cwd, prompt = excluded.prompt, every_mins = excluded.every_mins,
-             next_at = excluded.next_at, last_fired_at = excluded.last_fired_at, state = excluded.state",
-            params![task.id, task.thread_id, task.cwd, task.prompt, task.every_mins, task.next_at, task.last_fired_at, if task.paused { "paused" } else { "active" }],
-        );
-    }
-
-    pub fn delete_scheduled(&self, id: &str) {
-        let _ = self.lock().execute("DELETE FROM scheduled WHERE id = ?1", [id]);
     }
 
     // ---- usage windows ------------------------------------------------------------------------------------------
