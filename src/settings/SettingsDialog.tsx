@@ -57,7 +57,7 @@ const PAGES: Page[] = [
   {
     id: "notifications",
     label: "Notifications",
-    blurb: "When the host speaks up about usage limits and hands a session on.",
+    blurb: "Which notices the host sends to the desktop, and the heads-up it gives the model.",
     icon: Bell,
   },
   {
