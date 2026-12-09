@@ -18,17 +18,59 @@ import {
   effortLabel,
   harnessInfo,
   modeChoices,
-  modeName,
-  permissionChoice,
   PERMISSION_CHOICES,
   type NewSessionDraft,
 } from "./controls.logic";
-import type { Picker, Toggle } from "./OptionsMenu";
 
 /**
- * What the options menu offers: the settings of an open session, written to the host as they are picked, or the
- * draft of a session not started yet.
+ * What the composer's model picker offers, as data: the models of every harness that can run, grouped by harness,
+ * then the thinking level, the permission mode and the agent's mode as rows of choices. An open session writes each
+ * pick to the host; a session not started yet keeps them in its draft.
  */
+
+export interface ModelChoice {
+  harness: Harness;
+  harnessName: string;
+  id: string;
+  name: string;
+}
+
+export interface Choice {
+  value: string;
+  label: string;
+  /** Why the choice cannot be picked, when it cannot. */
+  refusal?: string;
+}
+
+export interface ChoiceRow {
+  id: string;
+  label: string;
+  value: string;
+  choices: Choice[];
+  onPick: (value: string) => void;
+}
+
+export interface Toggle {
+  id: string;
+  label: string;
+  checked: boolean;
+  disabled?: boolean;
+  onChange: (checked: boolean) => void;
+}
+
+export interface PickerModel {
+  models: ModelChoice[];
+  selected: { harness: Harness | null; model: string | null };
+  /** The name on the button. */
+  modelName: string;
+  /** The short thinking level beside it, when the harness has one. */
+  effortName: string | null;
+  onPickModel: (choice: ModelChoice) => void;
+  rows: ChoiceRow[];
+  /** The project a new session starts in; an open session has its own. */
+  project: ChoiceRow | null;
+  toggles: Toggle[];
+}
 
 /** A rejected pick leaves the setting where it was and says so; the host's message is the useful part. */
 function report(what: string) {
@@ -37,32 +79,30 @@ function report(what: string) {
   };
 }
 
-function permissionPicker(
-  info: HarnessInfo | null,
-  permission: Permission,
-  onPick: (value: Permission) => void,
-  disabled = false,
-): Picker {
+/** Every model of every harness that can run, the harness's own order kept. */
+function catalog(harnesses: HarnessInfo[], own?: { harness: Harness; models: Array<[string, string]> }): ModelChoice[] {
+  return availableHarnesses(harnesses).flatMap((info) => {
+    const models =
+      own && own.harness === info.harness ? own.models : info.models.map((model) => [model.id, model.name] as [string, string]);
+    return models.map(([id, name]) => ({ harness: info.harness, harnessName: info.name, id, name }));
+  });
+}
+
+function permissionRow(info: HarnessInfo | null, permission: Permission, onPick: (value: Permission) => void): ChoiceRow {
   return {
     id: "permission",
     label: "Permissions",
     value: permission,
-    current: permissionChoice(permission).label,
-    disabled,
-    choices: PERMISSION_CHOICES.map((choice) => {
-      const unavailable = info ? !info.permissions.includes(choice.value) : false;
-      return {
-        value: choice.value,
-        label: choice.label,
-        detail: unavailable ? "Unavailable for this harness" : choice.detail,
-        disabled: unavailable,
-      };
-    }),
+    choices: PERMISSION_CHOICES.map((choice) => ({
+      value: choice.value,
+      label: choice.label,
+      refusal: info && !info.permissions.includes(choice.value) ? "Unavailable for this harness" : undefined,
+    })),
     onPick: (value) => onPick(value as Permission),
   };
 }
 
-export function threadPickers({
+export function threadPicker({
   threadId,
   summary,
   state,
@@ -72,182 +112,127 @@ export function threadPickers({
   summary: ThreadSummary | undefined;
   state: ThreadState | null;
   harnesses: HarnessInfo[];
-}): Picker[] {
+}): PickerModel {
   const current = summary?.harness ?? null;
   const info = harnessInfo(harnesses, current);
-
   const modelOption = configOption(state, "model");
-  const modelChoices: Array<[string, string]> =
+  const ownModels: Array<[string, string]> =
     modelOption?.choices ?? info?.models.map((model) => [model.id, model.name] as [string, string]) ?? [];
   const modelValue = summary?.model ?? modelOption?.current ?? null;
   const modelName =
-    choiceName(modelOption, modelValue) ?? modelChoices.find(([id]) => id === modelValue)?.[1] ?? "Default model";
+    choiceName(modelOption, modelValue) ?? ownModels.find(([id]) => id === modelValue)?.[1] ?? info?.name ?? "Model";
 
-  const pickers: Picker[] = [
-    {
-      id: "harness",
-      label: "Harness",
-      value: current ?? "",
-      current: info?.name ?? "None",
-      empty: "No harness can run right now.",
-      choices: availableHarnesses(harnesses).map((entry) => ({ value: entry.harness, label: entry.name })),
-      onPick: (value) => {
-        if (value === current) return;
-        api.setThreadHarness(threadId, value as Harness).catch(report("Could not switch harness"));
-      },
-    },
-    {
-      id: "model",
-      label: "Model",
-      value: modelValue ?? "",
-      current: modelName,
-      inSummary: true,
-      empty: "This harness picks its own model.",
-      choices: modelChoices.map(([id, name]) => ({ value: id, label: name })),
-      onPick: (value) => {
-        if (value === modelValue) return;
-        const request = modelOption
-          ? api.setThreadOption(threadId, "model", value)
-          : current
-            ? api.setThreadHarness(threadId, current, value)
-            : Promise.reject(new Error("this session has no harness to change the model on"));
-        request.catch(report("Could not change the model"));
-      },
-    },
-  ];
-
+  const rows: ChoiceRow[] = [];
   const thought = configOption(state, "thought_level");
   if (thought) {
-    pickers.push({
+    rows.push({
       id: "thinking",
       label: "Thinking",
       value: thought.current,
-      current: choiceName(thought, thought.current) ?? thought.name,
-      inSummary: true,
-      choices: thought.choices.map(([id, name]) => ({ value: id, label: name })),
+      choices: thought.choices.map(([value, label]) => ({ value, label })),
       onPick: (value) =>
         api.setThreadOption(threadId, "thought_level", value).catch(report("Could not change the thinking level")),
     });
   }
-
+  rows.push(
+    permissionRow(info, summary?.permission ?? defaultPermission(info), (value) =>
+      api.setThreadPermission(threadId, value).catch(report("Could not change the permission mode")),
+    ),
+  );
   const modes = modeChoices(state);
   if (modes.length > 0) {
-    pickers.push({
+    rows.push({
       id: "mode",
       label: "Mode",
       value: currentMode(state) ?? "",
-      current: modeName(state) ?? "Default",
-      choices: modes.map(([id, name]) => ({ value: id, label: name })),
+      choices: modes.map(([value, label]) => ({ value, label })),
       // ACP modes travel as a config option; the host routes the category to the session.
       onPick: (value) => api.setThreadOption(threadId, "mode", value).catch(report("Could not change the mode")),
     });
   }
 
-  pickers.push(
-    permissionPicker(info, summary?.permission ?? defaultPermission(info), (value) =>
-      api.setThreadPermission(threadId, value).catch(report("Could not change the permission mode")),
-    ),
-  );
-  return pickers;
+  return {
+    models: catalog(harnesses, current ? { harness: current, models: ownModels } : undefined),
+    selected: { harness: current, model: modelValue },
+    modelName,
+    effortName: thought ? choiceName(thought, thought.current) : null,
+    onPickModel: (choice) => {
+      if (choice.harness === current && choice.id === modelValue) return;
+      // The session's own option when it has one; a harness switch otherwise, which carries the model along.
+      const request =
+        choice.harness === current && modelOption
+          ? api.setThreadOption(threadId, "model", choice.id)
+          : api.setThreadHarness(threadId, choice.harness, choice.id);
+      request.catch(report("Could not change the model"));
+    },
+    rows,
+    project: null,
+    toggles: [],
+  };
 }
 
-export function newSessionPickers({
+export function newSessionPicker({
   value,
   onChange,
   projects,
   harnesses,
-  disabled = false,
 }: {
   value: NewSessionDraft;
   onChange: (patch: Partial<NewSessionDraft>) => void;
   projects: Project[];
   harnesses: HarnessInfo[];
-  disabled?: boolean;
-}): { pickers: Picker[]; toggles: Toggle[] } {
-  const available = availableHarnesses(harnesses);
+}): PickerModel {
   const info = harnessInfo(harnesses, value.harness);
-  const project = projects.find((entry) => entry.id === value.projectId) ?? null;
   const permission = value.permission ?? defaultPermission(info);
+  const project = projects.find((entry) => entry.id === value.projectId) ?? null;
 
-  const pickers: Picker[] = [
-    {
-      id: "project",
-      label: "Project",
-      value: value.projectId ?? "",
-      current: project?.name ?? "None",
-      inSummary: true,
-      disabled,
-      empty: "Add a project to start a session.",
-      choices: projects.map((entry) => ({ value: entry.id, label: entry.name, detail: entry.path })),
-      onPick: (projectId) => onChange({ projectId }),
-    },
-    {
-      id: "harness",
-      label: "Harness",
-      value: value.harness ?? "",
-      current: info?.name ?? "None",
-      disabled,
-      empty: "No harness can run right now.",
-      choices: available.map((entry) => ({ value: entry.harness, label: entry.name })),
-      onPick: (harness) => {
-        const next = available.find((entry) => entry.harness === harness) ?? null;
-        if (!next) return;
-        // A harness only offers its own models and levels, so the pick resets to what the new one can run.
-        const effort =
-          value.effort && next.efforts.includes(value.effort) ? value.effort : (next.efforts[0] ?? null);
-        onChange({
-          harness: next.harness,
-          model: next.models[0]?.id ?? null,
-          effort,
-          permission: next.permissions.includes(permission) ? permission : defaultPermission(next),
-        });
-      },
-    },
-  ];
-
-  if (info && info.models.length > 0) {
-    pickers.push({
-      id: "model",
-      label: "Model",
-      value: value.model ?? "",
-      current: info.models.find((model) => model.id === value.model)?.name ?? "Default model",
-      inSummary: true,
-      disabled,
-      choices: info.models.map((model) => ({ value: model.id, label: model.name })),
-      onPick: (model) => onChange({ model }),
-    });
-  }
-
+  const rows: ChoiceRow[] = [];
   if (info && info.efforts.length > 0) {
-    pickers.push({
+    rows.push({
       id: "thinking",
       label: "Thinking",
       value: value.effort ?? "",
-      current: value.effort ? effortLabel(value.effort) : "Default",
-      inSummary: value.effort !== null,
-      disabled,
       choices: info.efforts.map((effort) => ({ value: effort, label: effortLabel(effort) })),
       onPick: (effort) => onChange({ effort: effort as Effort }),
     });
   }
+  rows.push(permissionRow(info, permission, (next) => onChange({ permission: next })));
 
-  pickers.push(permissionPicker(info, permission, (next) => onChange({ permission: next }), disabled));
-
-  const toggles: Toggle[] = [
-    {
-      id: "worktree",
-      label: "Work in a worktree",
-      checked: value.worktree,
-      disabled: disabled || project === null,
-      onChange: (worktree) => onChange({ worktree }),
+  return {
+    models: catalog(harnesses),
+    selected: { harness: value.harness, model: value.model },
+    modelName: info?.models.find((model) => model.id === value.model)?.name ?? info?.name ?? "No harness",
+    effortName: value.effort ? effortLabel(value.effort) : null,
+    onPickModel: (choice) => {
+      const next = harnessInfo(harnesses, choice.harness);
+      if (!next) return;
+      // A harness only offers its own levels and modes, so a switch keeps what the new one can run.
+      const effort = value.effort && next.efforts.includes(value.effort) ? value.effort : (next.efforts[0] ?? null);
+      onChange({
+        harness: choice.harness,
+        model: choice.id,
+        effort,
+        permission: next.permissions.includes(permission) ? permission : defaultPermission(next),
+      });
     },
-    {
-      id: "side",
-      label: "Side chat",
-      checked: value.side,
-      disabled,
-      onChange: (side) => onChange({ side }),
+    rows,
+    project: {
+      id: "project",
+      label: "Project",
+      value: value.projectId ?? "",
+      choices: projects.map((entry) => ({ value: entry.id, label: entry.name })),
+      onPick: (projectId) => onChange({ projectId }),
     },
-  ];
-  return { pickers, toggles };
+    toggles: [
+      {
+        id: "worktree",
+        label: "Worktree",
+        checked: value.worktree,
+        disabled: project === null,
+        onChange: (worktree) => onChange({ worktree }),
+      },
+      { id: "side", label: "Side chat", checked: value.side, onChange: (side) => onChange({ side }) },
+    ],
+  };
 }
+

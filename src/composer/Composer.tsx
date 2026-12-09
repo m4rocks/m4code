@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowUp, Loader2 } from "lucide-react";
+import { ArrowUp, Loader2, Paperclip } from "lucide-react";
 import { toast } from "sonner";
 
 import { useComposerDraft } from "@/chat/composerDraft";
@@ -14,8 +14,8 @@ import { cn } from "@/lib/utils";
 
 import { AttachmentStrip } from "./AttachmentStrip";
 import { ComposerMenu } from "./ComposerMenu";
-import { OptionsMenu } from "./OptionsMenu";
-import { newSessionPickers, threadPickers } from "./pickers";
+import { ModelPicker } from "./ModelPicker";
+import { newSessionPicker, threadPicker } from "./pickers";
 import { appendAttachments, filesFromTransfer, uploadFiles } from "./attachments.logic";
 import {
   clampIndex,
@@ -302,19 +302,18 @@ export function Composer({
     void submit(intent);
   };
 
-  const options =
+  const picker =
     threadId === null
-      ? newSessionPickers({
+      ? newSessionPicker({
           value: newSession,
           projects,
           harnesses,
-          disabled: sending,
           onChange: (patch) => {
             if (patch.projectId !== undefined) useNewSessionTarget.getState().set(patch.projectId);
             setPicked((current) => ({ ...current, ...patch }));
           },
         })
-      : { pickers: threadPickers({ threadId, summary, state, harnesses }), toggles: [] };
+      : threadPicker({ threadId, summary, state, harnesses });
 
   const placeholder = threadId === null ? "Ask anything…" : "Reply…";
 
@@ -384,12 +383,18 @@ export function Composer({
             />
 
             <div className="flex items-center gap-1.5 px-2 pb-2">
-              <OptionsMenu
-                pickers={options.pickers}
-                toggles={options.toggles}
+              <ModelPicker picker={picker} disabled={sending} />
+
+              <button
+                type="button"
+                aria-label="Attach files"
+                title="Attach files, or paste and drop them"
                 disabled={sending}
-                onAttach={() => fileInputRef.current?.click()}
-              />
+                onClick={() => fileInputRef.current?.click()}
+                className="ms-auto inline-flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 disabled:pointer-events-none disabled:opacity-50"
+              >
+                <Paperclip className="size-4" aria-hidden="true" />
+              </button>
 
               <Tooltip>
                 <TooltipTrigger asChild>
@@ -399,7 +404,7 @@ export function Composer({
                     aria-busy={sending || undefined}
                     disabled={!canSend}
                     onClick={() => void submit(working ? "queue" : "send")}
-                    className="ms-auto inline-flex size-7 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground outline-none transition-colors hover:bg-primary-hover focus-visible:ring-2 focus-visible:ring-ring/60 disabled:pointer-events-none disabled:opacity-30"
+                    className="inline-flex size-7 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground outline-none transition-colors hover:bg-primary-hover focus-visible:ring-2 focus-visible:ring-ring/60 disabled:pointer-events-none disabled:opacity-30"
                   >
                     {sending ? (
                       <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
