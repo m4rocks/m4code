@@ -60,15 +60,6 @@ export interface Branches {
   local: string[];
 }
 
-export interface GithubItem {
-  number: number;
-  title: string;
-  state: string;
-  author: string;
-  url: string;
-  updatedAt: number;
-}
-
 export interface ClientIdentity {
   clientKind: "desktop" | "browser" | "mobile";
   deviceName: string;
@@ -178,8 +169,6 @@ export const api = {
   skills: () => call<SkillInfo[]>("skills.list"),
   toggleSkill: (name: string, enabled: boolean) => call<null>("skills.toggle", { name, enabled }),
 
-  github: (cwd: string, kind: "issues" | "pulls", state?: "open" | "closed") =>
-    call<GithubItem[]>("github.list", { cwd, kind, ...(state === undefined ? {} : { state }) }),
 
   /** `POST /attachments`: the bytes go over HTTP, not JSON-RPC. Auth is the same cookie or token. */
   uploadAttachment,

@@ -2,10 +2,15 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import type { ThreadDetail } from "@/protocol/ThreadDetail";
+import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
 import { TooltipProvider } from "@/ui/tooltip";
 
+import { installKeybindings } from "@/shell/keybindings";
+
 import { ChatView } from "./ChatView";
+// The side effect registers the find command; the chord is the app's, installed here as the shell installs it.
+import "./commands";
 import { useFind } from "./find";
 
 /**
@@ -186,8 +191,15 @@ describe("ChatTimeline", () => {
       ...detail,
       state: { ...detail.state!, pending: [], queued: [] },
     });
-    renderChat();
-    fireEvent.keyDown(window, { key: "f", ctrlKey: true });
+    // The chord is the app's, which only answers while a session is open; installed here as the shell installs it.
+    useSelection.setState({ threadId: "t1" });
+    const off = installKeybindings();
+    try {
+      renderChat();
+      fireEvent.keyDown(window, { key: "f", ctrlKey: true });
+    } finally {
+      off();
+    }
     // The prompt and the answer both say "parser"; only the tool call names the file.
     fireEvent.change(screen.getByLabelText("Find in session"), { target: { value: "parser" } });
     expect(screen.getByText("1 of 2")).toBeTruthy();

@@ -1,15 +1,15 @@
 import { useEffect, useState } from "react";
 
 import { ChatView } from "@/chat/ChatView";
-import { useFind } from "@/chat/find";
 import { GithubView } from "@/github/GithubView";
 import { EditorPane } from "@/editor/EditorPane";
 import { useNarrow } from "@/hooks/useMediaQuery";
 import { Home } from "@/home/Home";
 import { currentRuntime } from "@/runtime/boot";
 import { useSelection } from "@/runtime/selection";
-// The side effect is the registration: the session commands answer to the keyboard whether or not the sidebar
-// happens to be in the tree.
+// The side effects are the registrations: these commands answer to the keyboard whether or not the pane they belong
+// to happens to be in the tree.
+import "@/chat/commands";
 import "@/sessions/sessionCommands";
 import { SettingsDialog } from "@/settings/SettingsDialog";
 import { chooseTheme } from "@/settings/writer";
@@ -67,14 +67,6 @@ export function Shell() {
           group: "View",
           shortcut: APP_SHORTCUTS.context,
           run: () => useShellLayout.getState().toggleRight(),
-        },
-        {
-          id: "chat.find",
-          title: "Find in session",
-          group: "Session",
-          shortcut: APP_SHORTCUTS.find,
-          when: () => useSelection.getState().threadId !== null,
-          run: () => useFind.getState().openFind(),
         },
         {
           id: "editor.toggle",
