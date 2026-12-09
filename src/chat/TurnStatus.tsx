@@ -15,6 +15,9 @@ interface Clock {
   startedAt: number | null;
   /** What the last finished turn took, once a tick has seen it end. */
   lastTurnMs: number | null;
+  /** The `turnStartedAt` the last render saw. The host clears it when a turn ends while `startedAt` keeps it, so the
+   *  change test needs its own copy or it fires on every render. */
+  seen: number | null;
 }
 
 /** How long the running turn has taken, and what the last finished one cost. */
@@ -27,15 +30,17 @@ export function useTurnClock(
     busy,
     startedAt: busy ? turnStartedAt : null,
     lastTurnMs: null,
+    seen: turnStartedAt,
   });
 
   // A turn starts or ends between renders. A new turn forgets the last one's duration; a finished one keeps its own
   // start so the next tick can measure it (reading the clock during render is not something a component may do).
-  if (clock.busy !== busy || clock.startedAt !== turnStartedAt) {
+  if (clock.busy !== busy || clock.seen !== turnStartedAt) {
     setClock({
       busy,
       startedAt: turnStartedAt ?? clock.startedAt,
       lastTurnMs: busy ? null : clock.lastTurnMs,
+      seen: turnStartedAt,
     });
   }
 

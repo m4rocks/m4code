@@ -353,41 +353,6 @@ pub fn no_window(cmd: &mut Command) {
     let _ = cmd;
 }
 
-/// The app ID of the installed m4code, as its Start menu shortcut carries it (`velopack.m4code`), so Windows shows
-/// notifications as m4code's. Without one, notify-rust sends them as PowerShell's, which is all a dev build can do:
-/// Windows only shows a notification under an ID that has a shortcut.
-#[cfg(target_os = "windows")]
-fn windows_app_id() -> Option<&'static str> {
-    static ID: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    ID.get_or_init(|| {
-        let installed = velopack::locator::auto_locate_app_manifest(velopack::locator::LocationContext::FromCurrentExe).ok()?;
-        let id = installed.get_app_user_model_id();
-        register_notification_icon(&id);
-        Some(id)
-    })
-    .as_deref()
-}
-
-/// Gives the app ID a name and icon for the notification's header, which the shortcut alone doesn't. The icon is
-/// copied into the data folder, which an update leaves in place. A failure only leaves the header without an icon.
-#[cfg(target_os = "windows")]
-fn register_notification_icon(id: &str) {
-    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegSetKeyValueW};
-    let icon = crate::datadir::data_dir().join("notification-icon.png");
-    if std::fs::write(&icon, include_bytes!("../assets/m4code.png")).is_err() {
-        return;
-    }
-    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(Some(0)).collect() };
-    let key = wide(&format!(r"Software\Classes\AppUserModelId\{id}"));
-    for (name, value) in [("DisplayName", "m4code".to_string()), ("IconUri", icon.to_string_lossy().into_owned())] {
-        let (name, value) = (wide(name), wide(&value));
-        // SAFETY: NUL-terminated names, and a value buffer whose size in bytes is passed with it.
-        unsafe {
-            RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), REG_SZ, value.as_ptr().cast(), (value.len() * 2) as u32);
-        }
-    }
-}
-
 /// Strip the Windows verbatim prefix (`\?\`) so paths compare and display normally.
 pub fn clean_path(path: &Path) -> PathBuf {
     dunce::simplified(path).to_path_buf()
