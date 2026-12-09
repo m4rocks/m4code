@@ -16,6 +16,7 @@ import { AttachmentStrip } from "./AttachmentStrip";
 import { ComposerMenu } from "./ComposerMenu";
 import { ModelPicker } from "./ModelPicker";
 import { PermissionChip } from "./PermissionChip";
+import { ReviewChip } from "./ReviewChip";
 import { newSessionPicker, threadPicker } from "./pickers";
 import { appendAttachments, filesFromTransfer, uploadFiles } from "./attachments.logic";
 import {
@@ -401,6 +402,8 @@ export function Composer({
                     );
                 }}
               />
+
+              {threadId === null ? null : <ReviewChip cwd={cwd} />}
 
               <button
                 type="button"

@@ -24,10 +24,16 @@ function SectionLabel({ children }: { children: string }) {
 }
 
 function Segmented({ row }: { row: ChoiceRow }) {
+  // Four modes at 12px do not fit one line in 348px; they wrap into two rather than truncating every label.
+  const many = row.choices.length > 3;
   return (
     <div className="flex flex-col gap-1">
       <SectionLabel>{row.label}</SectionLabel>
-      <div role="group" aria-label={row.label} className="mx-1 flex rounded-md bg-muted p-[3px]">
+      <div
+        role="group"
+        aria-label={row.label}
+        className={cn("mx-1 flex rounded-md bg-muted p-[3px]", many && "flex-wrap gap-[3px]")}
+      >
         {row.choices.map((choice) => (
           <button
             key={choice.value}
@@ -37,7 +43,8 @@ function Segmented({ row }: { row: ChoiceRow }) {
             title={choice.refusal}
             onClick={() => row.onPick(choice.value)}
             className={cn(
-              "min-w-0 flex-1 truncate rounded-sm px-2 py-1 text-xs outline-none transition-colors disabled:opacity-40",
+              "min-w-0 truncate rounded-sm px-2 py-1 text-xs outline-none transition-colors disabled:opacity-40",
+              many ? "flex-1 basis-[calc(50%-2px)]" : "flex-1",
               choice.value === row.value
                 ? "bg-background text-foreground shadow-xs"
                 : "text-muted-foreground hover:text-foreground",
@@ -80,7 +87,12 @@ export function ModelPicker({ picker, disabled = false }: { picker: PickerModel;
           <ChevronDown className="size-3 shrink-0 text-subtle-foreground" aria-hidden="true" />
         </button>
       </PopoverTrigger>
-      <PopoverContent align="start" side="top" className="flex w-[340px] flex-col gap-3 p-2">
+      <PopoverContent
+        align="start"
+        side="top"
+        collisionPadding={8}
+        className="flex max-h-[min(78vh,520px)] w-[348px] flex-col gap-2 overflow-y-auto p-2"
+      >
         <div className="flex h-8 items-center gap-2 rounded-md bg-muted px-2">
           <Search className="size-3.5 shrink-0 text-subtle-foreground" aria-hidden="true" />
           <input
@@ -93,7 +105,7 @@ export function ModelPicker({ picker, disabled = false }: { picker: PickerModel;
           />
         </div>
 
-        <div role="listbox" aria-label="Models" className="-mx-1 max-h-56 overflow-y-auto px-1">
+        <div role="listbox" aria-label="Models" className="-mx-1 max-h-[260px] overflow-y-auto px-1">
           {shown.length === 0 ? (
             <p className="px-2 py-2 text-xs text-subtle-foreground">No models match.</p>
           ) : (
