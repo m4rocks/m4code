@@ -41,6 +41,8 @@ jobs:
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # The Monaco and Shiki bundle needs more than Node's default heap.
+          NODE_OPTIONS: --max-old-space-size=8192
         with:
           tagName: ${{ github.ref_name }}
           releaseName: m4code ${{ github.ref_name }}

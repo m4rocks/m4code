@@ -38,10 +38,25 @@ pub fn start(host: Arc<Host>) {
     }
 }
 
-/// One watched root and the ignore rules that apply under it.
+/// One watched root and the ignore rules that apply under it. `root` is the path as the project was added, which is
+/// what events name; `real` is where it resolves, which is what the OS reports changes under (on macOS `/var` is
+/// `/private/var`) and what git's work tree is.
 struct Watched {
     root: PathBuf,
+    real: PathBuf,
     rules: Ignored,
+}
+
+impl Watched {
+    fn new(root: PathBuf) -> Self {
+        let real = dunce::canonicalize(&root).unwrap_or_else(|_| root.clone());
+        Self { rules: Ignored::at(&real), real, root }
+    }
+
+    /// `path` relative to this root, under either spelling of it.
+    fn relative<'a>(&self, path: &'a Path) -> Option<&'a Path> {
+        path.strip_prefix(&self.real).or_else(|_| path.strip_prefix(&self.root)).ok()
+    }
 }
 
 fn run(host: Arc<Host>) {
@@ -118,7 +133,7 @@ fn watch_projects(host: &Host, watcher: &mut impl Watcher, watched: &mut Vec<Wat
         }
         // A root that vanished between the query and now is only missing until the next pass.
         if watcher.watch(&root, RecursiveMode::Recursive).is_ok() {
-            watched.push(Watched { rules: Ignored::at(&root), root });
+            watched.push(Watched::new(root));
         }
     }
 }
@@ -131,12 +146,12 @@ fn same(left: &Path, right: &Path) -> bool {
 /// The paths one batch changed, relative to the root they are under, ignoring `.git` and what the repository ignores.
 fn collect(event: &notify::Event, watched: &[Watched], pending: &mut BTreeMap<PathBuf, BTreeSet<String>>) {
     for path in &event.paths {
-        let Some(watching) = watched.iter().find(|watching| path.starts_with(&watching.root)) else { continue };
-        if hidden(path, &watching.rules) {
+        let Some((watching, relative)) =
+            watched.iter().find_map(|watching| watching.relative(path).map(|relative| (watching, relative)))
+        else {
             continue;
-        }
-        let Ok(relative) = path.strip_prefix(&watching.root) else { continue };
-        if relative.as_os_str().is_empty() {
+        };
+        if relative.as_os_str().is_empty() || hidden(&watching.real.join(relative), &watching.rules) {
             continue;
         }
         pending.entry(watching.root.clone()).or_default().insert(relative.to_string_lossy().replace('\\', "/"));
@@ -201,7 +216,7 @@ mod tests {
     }
 
     fn watched(project: &Path) -> Vec<Watched> {
-        vec![Watched { root: project.to_path_buf(), rules: Ignored::at(project) }]
+        vec![Watched::new(project.to_path_buf())]
     }
 
     fn batch(paths: &[PathBuf]) -> notify::Event {
@@ -230,6 +245,24 @@ mod tests {
         collect(&batch(&[project.join("target").join("build.o"), project.join("kept.txt")]), &watched(project), &mut pending);
         let paths: Vec<String> = pending.into_values().flatten().collect();
         assert_eq!(paths, vec!["kept.txt".to_string()]);
+    }
+
+    /// macOS reports changes under `/private/var` for a project added as `/var/...`; a symlinked root is the same case.
+    #[cfg(unix)]
+    #[test]
+    fn a_root_reached_through_a_symlink_matches_what_the_os_reports() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        std::fs::create_dir_all(real.join("target")).unwrap();
+        git2::Repository::init(&real).unwrap();
+        std::fs::write(real.join(".gitignore"), "target/\n").unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let mut pending = BTreeMap::new();
+        collect(&batch(&[real.join("target").join("build.o"), real.join("kept.txt"), link.join("also.txt")]), &watched(&link), &mut pending);
+        assert_eq!(pending.keys().collect::<Vec<_>>(), vec![&link], "events name the root as it was added");
+        let paths: Vec<String> = pending.into_values().flatten().collect();
+        assert_eq!(paths, vec!["also.txt".to_string(), "kept.txt".to_string()]);
     }
 
     #[test]

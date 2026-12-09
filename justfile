@@ -15,8 +15,9 @@ dev:
     bun tauri dev
 
 # The host alone, for a browser or a paired device. Extra arguments go to the host, e.g. `just host --port 8734`.
+[working-directory: 'src-tauri']
 host *args:
-    cd src-tauri && cargo run --locked --no-default-features -- --host {{args}}
+    cargo run --locked --no-default-features -- --host {{args}}
 
 # The web client against a host on port 8734 (`just host --port 8734` in another terminal).
 web:
@@ -31,21 +32,24 @@ release:
     bun tauri build
 
 # Regenerate the TypeScript protocol types from the Rust ones.
+[working-directory: 'src-tauri']
 protocol:
-    cd src-tauri && cargo test --locked --no-default-features --lib ts_export -- --ignored -q
+    cargo test --locked --no-default-features --lib ts_export -- --ignored -q
 
 # Fail when the committed protocol types differ from what the Rust types generate.
 protocol-drift: protocol
     git diff --exit-code -- src/protocol
 
 # Rust lints and tests without the window, which is how CI runs them.
+[working-directory: 'src-tauri']
 rust:
-    cd src-tauri && cargo clippy --locked --no-default-features --all-targets -- -D warnings
-    cd src-tauri && cargo test --locked --no-default-features
+    cargo clippy --locked --no-default-features --all-targets -- -D warnings
+    cargo test --locked --no-default-features
 
 # Clippy on the desktop shell too (needs the WebKitGTK dev packages on Linux).
+[working-directory: 'src-tauri']
 rust-gui:
-    cd src-tauri && cargo clippy --locked --all-targets -- -D warnings
+    cargo clippy --locked --all-targets -- -D warnings
 
 # Web client checks.
 web-check:
@@ -54,9 +58,13 @@ web-check:
     bun run test
 
 # The scripted host demo: send, approve, answer, checkpoints, kill and restart, no duplicate prompt.
-demo:
-    cd src-tauri && cargo build --locked --no-default-features
+demo: host-build
     bun scripts/rpc.ts
+
+# The headless host and the fake agent, which the demo drives.
+[working-directory: 'src-tauri']
+host-build:
+    cargo build --locked --no-default-features
 
 # Everything CI checks.
 check: rust web-check protocol-drift demo

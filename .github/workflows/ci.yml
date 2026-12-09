@@ -84,6 +84,9 @@ jobs:
         run: just rust-gui
       - name: Debug bundle
         run: bun tauri build --debug --no-bundle
+        env:
+          # The Monaco and Shiki bundle needs more than Node's default heap.
+          NODE_OPTIONS: --max-old-space-size=8192
 
   mod:
     runs-on: ubuntu-latest
