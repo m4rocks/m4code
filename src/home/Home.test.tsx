@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -10,6 +11,7 @@ vi.mock("@/runtime/api", () => ({
   api: {
     searchFiles: () => Promise.resolve([]),
     createThread: () => Promise.resolve(null),
+    branches: () => Promise.resolve({ current: "main", local: ["main"] }),
   },
 }));
 
@@ -17,10 +19,14 @@ vi.mock("@/composer/upload", () => ({ uploadAttachment: () => Promise.resolve(nu
 
 
 function renderHome() {
+  // The branch chip reads the folder's branches through React Query.
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
-    <TooltipProvider>
-      <Home />
-    </TooltipProvider>,
+    <QueryClientProvider client={client}>
+      <TooltipProvider>
+        <Home />
+      </TooltipProvider>
+    </QueryClientProvider>,
   );
 }
 

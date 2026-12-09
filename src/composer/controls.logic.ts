@@ -94,8 +94,8 @@ export interface NewSessionDraft {
   model: string | null;
   effort: Effort | null;
   permission: Permission | null;
+  /** Start the session in a worktree of its own, on a branch of its own. */
   worktree: boolean;
-  side: boolean;
 }
 
 /** The project used most recently, else the newest one, so the picker opens on something plausible. */
@@ -139,7 +139,6 @@ export function initialNewSession(input: {
     effort: null,
     permission: defaultPermission(harness),
     worktree: false,
-    side: false,
   };
 }
 

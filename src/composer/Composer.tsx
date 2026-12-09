@@ -16,8 +16,9 @@ import { cn } from "@/lib/utils";
 import { AttachmentStrip } from "./AttachmentStrip";
 import { ComposerMenu } from "./ComposerMenu";
 import { ModelPicker } from "./ModelPicker";
+import { GitChip } from "./GitChip";
 import { PermissionChip } from "./PermissionChip";
-import { ReviewChip } from "./ReviewChip";
+import { ProjectChip } from "./ProjectChip";
 import { newSessionPicker, threadPicker } from "./pickers";
 import { appendAttachments, filesFromTransfer, uploadFiles } from "./attachments.logic";
 import {
@@ -97,7 +98,6 @@ export function Composer({
     effort: picked.effort ?? fallback.effort,
     permission: picked.permission ?? fallback.permission,
     worktree: picked.worktree ?? false,
-    side: picked.side ?? false,
   };
 
   // Mentions are searched in the session's folder; a new session has none yet, so the chosen project stands in.
@@ -227,7 +227,7 @@ export function Composer({
         prompt,
         attachments: attachmentIds,
         parentId: null,
-        side: newSession.side,
+        side: false,
         worktree: newSession.worktree,
       });
       setText("");
@@ -301,18 +301,17 @@ export function Composer({
     void submit(intent);
   };
 
+  const pick = (patch: Partial<NewSessionDraft>) => {
+    if (patch.projectId !== undefined) useNewSessionTarget.getState().set(patch.projectId);
+    setPicked((current) => ({ ...current, ...patch }));
+  };
   const picker =
     threadId === null
-      ? newSessionPicker({
-          value: newSession,
-          projects,
-          harnesses,
-          onChange: (patch) => {
-            if (patch.projectId !== undefined) useNewSessionTarget.getState().set(patch.projectId);
-            setPicked((current) => ({ ...current, ...patch }));
-          },
-        })
+      ? newSessionPicker({ value: newSession, harnesses, onChange: pick })
       : threadPicker({ threadId, summary, state, harnesses });
+  const permissionHarness = harnesses.find(
+    (info) => info.harness === (threadId === null ? newSession.harness : (summary?.harness ?? null)),
+  );
 
   const placeholder = "Ask anything…";
 
@@ -383,15 +382,16 @@ export function Composer({
 
             {/* Wraps rather than shrinks: a narrow column would otherwise crush the chips into each other and push
                 the send button out of the box. */}
-            <div className="flex flex-wrap items-center gap-1.5 border-t border-border px-[10px] py-2">
+            <div className="flex flex-wrap items-center gap-1.5 px-[10px] py-2">
               <ModelPicker picker={picker} disabled={sending} />
 
               <PermissionChip
                 value={threadId === null ? newSession.permission : (summary?.permission ?? null)}
+                allowed={permissionHarness?.permissions}
                 disabled={sending}
                 onPick={(permission) => {
                   if (threadId === null) {
-                    setPicked((current) => ({ ...current, permission }));
+                    pick({ permission });
                     return;
                   }
                   void api
@@ -402,7 +402,21 @@ export function Composer({
                 }}
               />
 
-              {threadId === null ? null : <ReviewChip cwd={cwd} />}
+              {threadId === null ? (
+                <ProjectChip
+                  projects={projects}
+                  value={newSession.projectId}
+                  disabled={sending}
+                  onPick={(projectId) => pick({ projectId, worktree: false })}
+                />
+              ) : null}
+
+              <GitChip
+                cwd={cwd}
+                worktree={threadId === null ? newSession.worktree : (summary?.worktree ?? null)}
+                onWorktree={threadId === null ? (worktree) => pick({ worktree }) : undefined}
+                disabled={sending}
+              />
 
               <button
                 type="button"

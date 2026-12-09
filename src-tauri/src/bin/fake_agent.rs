@@ -472,6 +472,31 @@ impl Agent {
             }))
         } else if text.contains("crash") {
             std::process::exit(3);
+        } else if text.contains("steps") {
+            // A run of several steps in one turn: a thought, then two tool calls, so the client folds them together.
+            self.send_update(
+                &session_id,
+                json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "looking around"}}),
+            );
+            for (id, command) in [("st1", "ls"), ("st2", "cat README.md")] {
+                self.send_update(
+                    &session_id,
+                    json!({
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": id,
+                        "title": format!("Run {command}"),
+                        "kind": "execute",
+                        "status": "in_progress",
+                        "rawInput": {"command": command}
+                    }),
+                );
+                self.send_update(
+                    &session_id,
+                    json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed"}),
+                );
+            }
+            self.send_chunk(&session_id, "agent", "looked");
+            Turn::Done("looked".to_string())
         } else if text.contains("think") {
             self.send_update(
                 &session_id,

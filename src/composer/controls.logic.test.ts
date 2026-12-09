@@ -247,7 +247,6 @@ describe("initialNewSession", () => {
       effort: null,
       permission: "auto",
       worktree: false,
-      side: false,
     });
   });
 

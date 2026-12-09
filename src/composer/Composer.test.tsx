@@ -1,4 +1,6 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, fireEvent, render as renderPlain, screen, waitFor } from "@testing-library/react";
+import type { ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Attachment } from "@/protocol/Attachment";
@@ -22,8 +24,15 @@ vi.mock("@/runtime/api", () => ({
     setThreadOption: () => Promise.resolve(null),
     setThreadPermission: () => Promise.resolve(null),
     setThreadHarness: () => Promise.resolve(null),
+    branches: () => Promise.resolve({ current: "main", local: ["main"] }),
   },
 }));
+
+/** The branch chip reads the folder's branches through React Query, so every composer needs a client. */
+function render(ui: ReactElement) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return renderPlain(<QueryClientProvider client={client}>{ui}</QueryClientProvider>);
+}
 
 vi.mock("./upload", () => ({ uploadAttachment: () => Promise.resolve({ id: "a1", name: "x", mime: "", bytes: 1 }) }));
 

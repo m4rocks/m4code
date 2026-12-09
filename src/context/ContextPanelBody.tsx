@@ -41,7 +41,7 @@ import { Panel, PanelLabel, PanelRow, PanelRows } from "@/ui/panel";
 
 import { formatCost, formatPercent, formatTokens } from "./format.logic";
 import { contextFraction } from "./usage.logic";
-import { BranchRow, CreatePrRow } from "./GitRows";
+import { CreatePrRow } from "./GitRows";
 import { useGitStatus } from "./useGitStatus";
 
 /**
@@ -253,7 +253,6 @@ function Actions() {
               disabled={busy !== null}
               onClick={() => void run("pull", () => api.pull(cwd), "Could not pull")}
             />
-            <BranchRow cwd={cwd} branch={status?.branch ?? null} onSwitched={git.reload} />
             <CreatePrRow cwd={cwd} threadId={threadId} />
           </>
         ) : null}
@@ -441,7 +440,8 @@ function Status() {
 
 export function ContextPanelBody() {
   return (
-    <div className="flex h-full min-h-0 flex-col gap-[var(--panel-gap)] overflow-y-auto">
+    // The left edge has the resize gutter; the right and the foot get the same gap, so no card touches the window.
+    <div className="flex h-full min-h-0 flex-col gap-[var(--panel-gap)] overflow-y-auto pr-[var(--panel-gap)] pb-[var(--panel-gap)]">
       <Actions />
       <Outline />
       <Status />

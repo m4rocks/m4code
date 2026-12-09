@@ -1,8 +1,6 @@
-import { ChevronDown, Lock, LockOpen, ShieldCheck } from "lucide-react";
+import { Check, ChevronDown, Lock, LockOpen, ShieldCheck } from "lucide-react";
 
 import type { Permission } from "@/protocol/Permission";
-import { cn } from "@/lib/utils";
-import { Button } from "@/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -10,6 +8,8 @@ import {
   DropdownMenuTrigger,
 } from "@/ui/dropdown-menu";
 import { PERMISSIONS, permissionLabel } from "@/settings/settings.logic";
+
+import { ComposerChip } from "./ComposerChip";
 
 /**
  * The permission chip, as the old composer had it: a lock, the mode, and the menu that changes it. A read-only
@@ -24,40 +24,40 @@ const ICONS: Record<Permission, typeof Lock> = {
 
 export function PermissionChip({
   value,
+  allowed,
   disabled,
   onPick,
-  className,
 }: {
   value: Permission | null;
+  /** The modes the session's harness can run; the others stay listed but cannot be picked. */
+  allowed?: readonly Permission[];
   disabled?: boolean;
   onPick: (permission: Permission) => void;
-  className?: string;
 }) {
   const Icon = ICONS[value ?? "read-only"];
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild disabled={disabled}>
-        <Button
-          variant="outline"
-          size="sm"
-          aria-label="Permission mode"
-          className={cn(
-            "h-7 gap-1.5 rounded-md border-border bg-card px-2 text-[12.5px] font-normal text-foreground/90 shadow-none hover:bg-accent",
-            className,
-          )}
-        >
+        <ComposerChip aria-label="Permission mode">
           <Icon aria-hidden className="size-3.5 text-muted-foreground" />
           <span className="truncate">{value === null ? "Harness default" : permissionLabel(value)}</span>
           <ChevronDown aria-hidden className="size-3 text-subtle-foreground" />
-        </Button>
+        </ComposerChip>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-48">
         {PERMISSIONS.map((permission) => {
           const ModeIcon = ICONS[permission];
+          const refused = allowed !== undefined && !allowed.includes(permission);
           return (
-            <DropdownMenuItem key={permission} onSelect={() => onPick(permission)}>
+            <DropdownMenuItem
+              key={permission}
+              disabled={refused}
+              title={refused ? "Unavailable for this harness" : undefined}
+              onSelect={() => onPick(permission)}
+            >
               <ModeIcon aria-hidden className="size-3.5 text-muted-foreground" />
-              {permissionLabel(permission)}
+              <span className="flex-1">{permissionLabel(permission)}</span>
+              {permission === value ? <Check aria-hidden className="size-3.5" /> : null}
             </DropdownMenuItem>
           );
         })}

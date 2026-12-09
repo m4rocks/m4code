@@ -1,10 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { HarnessInfo } from "@/protocol/HarnessInfo";
-import type { Project } from "@/protocol/Project";
 
 import { effortLabel, type NewSessionDraft } from "./controls.logic";
-import { newSessionPicker } from "./pickers";
+import { newSessionPicker, stepChoice } from "./pickers";
 
 function harness(overrides: Partial<HarnessInfo> = {}): HarnessInfo {
   return {
@@ -20,16 +19,6 @@ function harness(overrides: Partial<HarnessInfo> = {}): HarnessInfo {
   };
 }
 
-const project: Project = {
-  id: "p1",
-  name: "app",
-  path: "/work/app",
-  branch: null,
-  remote: null,
-  trusted: true,
-  addedAt: 0,
-};
-
 const draft: NewSessionDraft = {
   projectId: "p1",
   harness: "claude",
@@ -37,7 +26,6 @@ const draft: NewSessionDraft = {
   effort: "high",
   permission: "full-access",
   worktree: false,
-  side: false,
 };
 
 const codex = harness({
@@ -49,7 +37,7 @@ const codex = harness({
 });
 
 function picker(value: NewSessionDraft, onChange = vi.fn()) {
-  return newSessionPicker({ value, onChange, projects: [project], harnesses: [harness(), codex] });
+  return newSessionPicker({ value, onChange, harnesses: [harness(), codex] });
 }
 
 describe("newSessionPicker", () => {
@@ -58,7 +46,6 @@ describe("newSessionPicker", () => {
     const model = newSessionPicker({
       value: draft,
       onChange,
-      projects: [project],
       harnesses: [harness(), codex],
     });
 
@@ -74,22 +61,18 @@ describe("newSessionPicker", () => {
     });
   });
 
-  it("refuses a permission the picked harness does not offer", () => {
-    const model = picker({ ...draft, harness: "codex", model: "gpt", effort: "medium", permission: "auto" });
-    const permission = model.rows.find((row) => row.id === "permission")!;
+  it("offers the harness's thinking levels as the slider's steps", () => {
+    const onChange = vi.fn();
+    const model = picker(draft, onChange);
 
-    expect(permission.value).toBe("auto");
-    expect(permission.choices.find((choice) => choice.value === "full-access")?.refusal).toBe(
-      "Unavailable for this harness",
-    );
-    expect(permission.choices.find((choice) => choice.value === "auto")?.refusal).toBeUndefined();
+    expect(model.thinking?.choices.map((choice) => choice.value)).toEqual(["low", "high"]);
+    expect(model.thinking?.value).toBe("high");
+    model.thinking!.onPick("low");
+    expect(onChange).toHaveBeenCalledWith({ effort: "low" });
   });
 
-  it("cannot put a session in a worktree before a project is picked", () => {
-    expect(picker({ ...draft, projectId: null }).toggles.find((toggle) => toggle.id === "worktree")?.disabled).toBe(
-      true,
-    );
-    expect(picker(draft).toggles.find((toggle) => toggle.id === "worktree")?.disabled).toBe(false);
+  it("has no thinking slider for a harness without levels", () => {
+    expect(newSessionPicker({ value: draft, onChange: vi.fn(), harnesses: [harness({ efforts: [] })] }).thinking).toBeNull();
   });
 
   it("names the model on the button with the level beside it", () => {
@@ -98,13 +81,24 @@ describe("newSessionPicker", () => {
     expect(model.modelName).toBe("Opus");
     expect(model.effortName).toBe(effortLabel("high"));
   });
+});
 
-  it("offers every project to start in", () => {
-    const onChange = vi.fn();
-    const model = picker(draft, onChange);
+describe("stepChoice", () => {
+  const row = {
+    id: "thinking",
+    label: "Thinking",
+    value: "medium",
+    choices: ["low", "medium", "high"].map((value) => ({ value, label: value })),
+    onPick: () => {},
+  };
 
-    expect(model.project?.choices).toEqual([{ value: "p1", label: "app" }]);
-    model.project!.onPick("p1");
-    expect(onChange).toHaveBeenCalledWith({ projectId: "p1" });
+  it("steps one level either way", () => {
+    expect(stepChoice(row, -1)).toBe("low");
+    expect(stepChoice(row, 1)).toBe("high");
+  });
+
+  it("stays put at either end", () => {
+    expect(stepChoice({ ...row, value: "high" }, 1)).toBeNull();
+    expect(stepChoice({ ...row, value: "low" }, -1)).toBeNull();
   });
 });
