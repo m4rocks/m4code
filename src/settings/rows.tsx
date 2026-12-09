@@ -77,7 +77,7 @@ export interface Choice {
 }
 
 /** A picker for one setting; `value` is what the setting holds, `onPick` gets the chosen value back. */
-export function SettingSelect({
+export function SettingSelect<T extends string = string>({
   label,
   value,
   choices,
@@ -86,14 +86,14 @@ export function SettingSelect({
   className,
 }: {
   label: string;
-  value: string;
-  choices: Choice[];
-  onPick: (value: string) => void;
+  value: T;
+  choices: { value: T; label: string }[];
+  onPick: (value: T) => void;
   disabled?: boolean;
   className?: string;
 }) {
   return (
-    <Select value={value} onValueChange={onPick} disabled={disabled}>
+    <Select value={value} onValueChange={(next) => onPick(next as T)} disabled={disabled}>
       <SelectTrigger size="sm" aria-label={label} className={cn("min-w-40 border-border bg-card", className)}>
         <SelectValue />
       </SelectTrigger>
@@ -105,44 +105,6 @@ export function SettingSelect({
         ))}
       </SelectContent>
     </Select>
-  );
-}
-
-/** A few options shown side by side, for a setting with three or so values. */
-export function SettingChoices<T extends string>({
-  label,
-  value,
-  options,
-  onPick,
-}: {
-  label: string;
-  value: T;
-  options: { value: T; label: string }[];
-  onPick: (value: T) => void;
-}) {
-  return (
-    <div
-      role="group"
-      aria-label={label}
-      className="flex h-7 items-center gap-0.5 rounded-md bg-muted p-0.5"
-    >
-      {options.map((option) => (
-        <button
-          key={option.value}
-          type="button"
-          aria-pressed={option.value === value}
-          onClick={() => onPick(option.value)}
-          className={cn(
-            "grid h-6 min-w-0 flex-1 place-items-center rounded-[4px] px-2 text-[12px] whitespace-nowrap outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring",
-            option.value === value
-              ? "bg-card text-foreground shadow-sm"
-              : "text-muted-foreground hover:text-foreground",
-          )}
-        >
-          {option.label}
-        </button>
-      ))}
-    </div>
   );
 }
 

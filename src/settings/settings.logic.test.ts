@@ -15,7 +15,6 @@ import {
   encodeModel,
   formatPairCode,
   harnessLabel,
-  modelChoices,
   momentLabel,
   permissionLabel,
   readSetting,
@@ -140,12 +139,6 @@ describe("model choices", () => {
     expect(decodeModel("default")).toBeNull();
     expect(decodeModel("future:opus")).toBeNull();
     expect(decodeModel("claude:")).toBeNull();
-  });
-
-  it("labels one harness's models plainly", () => {
-    const choices = modelChoices(info("codex", "Codex", [{ id: "gpt", name: "GPT" }]));
-    expect(choices).toEqual([{ value: "codex:gpt", label: "GPT" }]);
-    expect(modelChoices(undefined)).toEqual([]);
   });
 
   it("labels every harness's models with the harness", () => {

@@ -33,7 +33,6 @@ import {
   decodeModel,
   effortLabel,
   harnessLabel,
-  modelChoices,
   permissionLabel,
   settingChoice,
   settingText,
@@ -625,7 +624,11 @@ export function HarnessSection() {
   const info = infos.find((candidate) => candidate.harness === defaultHarness);
   const modelStored = settingText(settings, "new_session.model");
   const modelValue = modelStored === "" ? MODEL_DEFAULT : `${defaultHarness}:${modelStored}`;
-  const modelChoicesForHarness = withStored(modelChoices(info), modelValue);
+  // The model picks the harness too: a model belongs to one, so a separate harness row only repeated it.
+  const modelChoicesForHarness = withStored(
+    allModelChoices(infos.filter((candidate) => candidate.enabled)),
+    modelValue,
+  );
   const effortStored = settingChoice<Effort | typeof MODEL_DEFAULT>(
     settings,
     "new_session.effort",
@@ -653,8 +656,10 @@ export function HarnessSection() {
       writeSetting("new_session.model", null);
       return;
     }
-    const at = value.indexOf(":");
-    writeSetting("new_session.model", at === -1 ? value : value.slice(at + 1));
+    const picked = decodeModel(value);
+    if (picked === null) return;
+    writeSetting("harness", picked.harness);
+    writeSetting("new_session.model", picked.id);
   };
 
   return (
@@ -686,23 +691,8 @@ export function HarnessSection() {
 
       <SettingsSection title="New session defaults">
         <SettingRow
-          label="Harness"
-          description="What a session started from Home runs in."
-          control={
-            <SettingSelect
-              label="Default harness"
-              value={defaultHarness}
-              choices={known.map((harness) => ({
-                value: harness,
-                label: harnessLabel(harness, infos.find((candidate) => candidate.harness === harness)),
-              }))}
-              onPick={(next) => writeSetting("harness", next)}
-            />
-          }
-        />
-        <SettingRow
           label="Model"
-          description="Leave it on the harness default to let the adapter choose."
+          description="The harness and model a session started from Home runs. Harness default lets the adapter choose."
           control={
             <SettingSelect
               label="Default model"

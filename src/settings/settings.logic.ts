@@ -147,15 +147,6 @@ export interface ModelChoice {
 /** `default` is the harness's own pick, which is what an unset setting means. */
 export const MODEL_DEFAULT = "default";
 
-/** Every model of one harness, as a picker value. */
-export function modelChoices(info: HarnessInfo | undefined): ModelChoice[] {
-  if (info === undefined) return [];
-  return info.models.map((model) => ({
-    value: encodeModel(info.harness, model.id),
-    label: model.name,
-  }));
-}
-
 /** Every model of every harness, labelled with the harness, for the text-generation picker. */
 export function allModelChoices(infos: HarnessInfo[]): ModelChoice[] {
   return infos.flatMap((info) =>

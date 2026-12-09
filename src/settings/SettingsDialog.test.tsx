@@ -39,7 +39,8 @@ describe("SettingsDialog", () => {
   it("applies the theme it is asked for", async () => {
     renderDialog();
     runCommand("settings.open");
-    fireEvent.click(await screen.findByRole("button", { name: "Dark" }));
+    fireEvent.keyDown(await screen.findByRole("combobox", { name: "Theme" }), { key: "ArrowDown" });
+    fireEvent.click(await screen.findByRole("option", { name: "Dark" }));
     expect(document.documentElement.dataset.theme).toBe("dark");
   });
 
@@ -49,8 +50,8 @@ describe("SettingsDialog", () => {
     });
     renderDialog();
     runCommand("settings.open");
-    const light = await screen.findByRole("button", { name: "Light" });
-    expect(light.getAttribute("aria-pressed")).toBe("true");
+    const theme = await screen.findByRole("combobox", { name: "Theme" });
+    expect(theme.textContent).toBe("Light");
     expect(screen.queryByLabelText("Auto-compact threshold")).toBeNull();
     expect(document.documentElement.dataset.theme).toBe("light");
   });

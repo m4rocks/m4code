@@ -13,9 +13,9 @@ import { useAppStore } from "@/runtime/store";
 import { Switch } from "@/ui/switch";
 
 import {
-  SettingChoices,
   SettingNumber,
   SettingRow,
+  SettingSelect,
   SettingsSection,
   SettingText,
 } from "./rows";
@@ -57,10 +57,10 @@ export function GeneralSection() {
           label="Theme"
           description="System follows the desktop's own light or dark appearance."
           control={
-            <SettingChoices
+            <SettingSelect
               label="Theme"
               value={theme}
-              options={THEMES.map((value) => ({ value, label: THEME_LABELS[value] }))}
+              choices={THEMES.map((value) => ({ value, label: THEME_LABELS[value] }))}
               onPick={chooseTheme}
             />
           }
@@ -72,10 +72,10 @@ export function GeneralSection() {
           label="While the agent is working"
           description="Steer reaches the agent in the turn it is on; Queue waits for it to finish. Cmd/Ctrl+Enter does the other one for a single message."
           control={
-            <SettingChoices
+            <SettingSelect
               label="While the agent is working"
               value={followUp}
-              options={[
+              choices={[
                 { value: "queue", label: "Queue" },
                 { value: "steer", label: "Steer" },
               ]}
@@ -114,10 +114,10 @@ export function GeneralSection() {
           label="When a usage limit runs out"
           description={limitKindHint(limit.kind)}
           control={
-            <SettingChoices
+            <SettingSelect
               label="When a usage limit runs out"
               value={limit.kind}
-              options={LIMIT_KINDS.map((value) => ({ value, label: limitKindLabel(value) }))}
+              choices={LIMIT_KINDS.map((value) => ({ value, label: limitKindLabel(value) }))}
               onPick={pickLimit}
             />
           }
@@ -127,10 +127,10 @@ export function GeneralSection() {
             label="Hand off to"
             description="The harness that takes the turn over, with its default model."
             control={
-              <SettingChoices
+              <SettingSelect
                 label="Hand off to"
                 value={limit.harness}
-                options={harnesses.map((info) => ({ value: info.harness, label: harnessLabel(info.harness) }))}
+                choices={harnesses.map((info) => ({ value: info.harness, label: harnessLabel(info.harness) }))}
                 onPick={(harness: Harness) => writeSetting("limit_policy", { kind: "handoff", harness, model: null })}
               />
             }
@@ -140,10 +140,10 @@ export function GeneralSection() {
           label="Usage meters"
           description="Show sidebar usage limits as the share used or the share left."
           control={
-            <SettingChoices
+            <SettingSelect
               label="Usage meters"
               value={usageDisplay}
-              options={[
+              choices={[
                 { value: "used", label: "Used" },
                 { value: "left", label: "Left" },
               ]}
