@@ -10,7 +10,7 @@ use serde_json::Value;
 use tokio::time::Instant;
 
 use super::Host;
-use super::session::Command;
+use super::session::{Asker, Command};
 use crate::harness::thread::Entry;
 use crate::harness::Harness;
 use crate::mcp::bridge::{self, Request};
@@ -68,6 +68,9 @@ async fn handle(host: &Arc<Host>, request: &Request) -> Result<String, String> {
         "start_code_session" => start_session(host, asking, args).await,
         "set_tab_title" => set_title(host, asking, args),
         "ask_user" => ask_user(host, asking, args, request.deadline).await,
+        "ask_user_async" => ask_later(host, asking, args),
+        // `ask_user` already turns its question into one answered by a message when it stops waiting.
+        bridge::DETACH_ASK => Ok(String::new()),
         other => Err(format!("m4code has no answer for {other}.")),
     }
 }
@@ -341,6 +344,7 @@ async fn start_session(host: &Arc<Host>, asking: &str, args: &Value) -> Result<S
         model: chosen.map(|model| model.id),
         effort: effort.map(str::to_string),
         prompt,
+        origin: host.db.thread(asking).map(|from| crate::protocol::EntryOrigin::Session { id: from.id, title: from.title }),
         ..Default::default()
     }).await.map_err(|e| e.message)?;
     Ok(format!("Started “{}” (id {}) in {}.", thread.title, thread.id, path.display()))
@@ -353,7 +357,7 @@ async fn ask_user(host: &Arc<Host>, asking: &str, args: &Value, deadline: i64) -
     let id = shown.id().to_string();
     let session = host.running_session(asking).ok_or("This session is not running, so nobody can see a question.")?;
     let (reply, answer) = tokio::sync::oneshot::channel();
-    if !session.send(Command::Ask { shown, reply }) {
+    if !session.send(Command::Ask { shown, asker: Asker::Tool(reply) }) {
         return Err("This session stopped before the question could be shown.".into());
     }
     let wait = Duration::from_secs(deadline.saturating_sub(crate::store::now()).max(0) as u64);
@@ -365,10 +369,20 @@ async fn ask_user(host: &Arc<Host>, asking: &str, args: &Value, deadline: i64) -
         }),
         Ok(Err(_)) => Err("The user dismissed the question.".into()),
         Err(_) => {
-            session.send(Command::Answer { request_id: id, answers: None });
-            Err("The user did not answer in time.".into())
+            session.send(Command::Defer(id));
+            Err(bridge::DETACHED_ASK.into())
         }
     }
+}
+
+/// `ask_user_async`: show the question and return at once; the answer reaches the session as the user's next message.
+fn ask_later(host: &Arc<Host>, asking: &str, args: &Value) -> Result<String, String> {
+    let shown = question(args)?;
+    let session = host.running_session(asking).ok_or("This session is not running, so nobody can see a question.")?;
+    if !session.send(Command::Ask { shown, asker: Asker::Message }) {
+        return Err("This session stopped before the question could be shown.".into());
+    }
+    Ok("The question is showing in m4code. The user's answer will reach you as their next message, quoting the question; don't ask again.".into())
 }
 
 /// The `ask_user` arguments as a one-field question whose option values are their labels, so the answer reads back.
@@ -513,10 +527,14 @@ mod tests {
         let error = start_session(&host, "t1", &json!({"folder": "/nowhere/at/all"})).await.unwrap_err();
         assert!(error.contains("No project or folder"), "{error}");
         // A folder of the test's own is outside the user's home and the projects: refused before any agent starts.
+        // On Windows `%TEMP%` sits inside `%USERPROFILE%`, so skip when the tempdir is already under home.
         let outside = dirs.path().join("outside");
         std::fs::create_dir_all(&outside).unwrap();
-        let error = start_session(&host, "t1", &json!({"folder": outside.to_string_lossy()})).await.unwrap_err();
-        assert!(error.contains("outside the folders"), "{error}");
+        let under_home = directories::BaseDirs::new().is_some_and(|base| outside.starts_with(base.home_dir()));
+        if !under_home {
+            let error = start_session(&host, "t1", &json!({"folder": outside.to_string_lossy()})).await.unwrap_err();
+            assert!(error.contains("outside the folders"), "{error}");
+        }
     }
 
     #[test]

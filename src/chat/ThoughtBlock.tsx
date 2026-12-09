@@ -1,6 +1,7 @@
-import { CircleCheck, LoaderCircle } from "lucide-react";
+import { CircleCheck } from "lucide-react";
 
 import { cn } from "@/lib/utils";
+import { Spinner } from "@/ui/spinner";
 
 import { ChatMarkdown } from "./ChatMarkdown";
 import { renderedPreview } from "./markdown.logic";
@@ -37,7 +38,7 @@ export function ThoughtBlock({
       >
         <TraceLeading>
           {streaming ? (
-            <LoaderCircle className="size-3 animate-spin text-muted-foreground" aria-hidden />
+            <Spinner className="size-3 text-muted-foreground" />
           ) : (
             <CircleCheck
               className={cn(

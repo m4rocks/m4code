@@ -38,6 +38,7 @@ const detail: ThreadDetail = {
     snoozedUntil: null,
     pinnedAt: null,
     archivedAt: null,
+    position: null,
     parentId: null,
     side: false,
     worktree: null,
@@ -223,8 +224,8 @@ describe("ChatTimeline", () => {
       state: { ...detail.state!, pending: [], queued: [], turnStartedAt: Date.now() - 42_000 },
     });
     renderChat();
-    expect(screen.getByText("Working…")).toBeTruthy();
+    expect(screen.getByLabelText("Agent is working")).toBeTruthy();
     expect(screen.getByText("42s")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Stop the running turn" })).toBeTruthy();
+    expect(screen.queryByText("Working…")).toBeNull();
   });
 });

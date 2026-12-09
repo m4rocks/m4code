@@ -1,7 +1,8 @@
-import { ExternalLink, RefreshCw } from "lucide-react";
+import { ExternalLink } from "lucide-react";
 import { Fragment } from "react";
 import { toast } from "sonner";
 
+import { RefreshButton } from "@/components/RefreshButton";
 import { formatResetIn } from "@/context/format.logic";
 import { harnessLabel } from "@/context/session.logic";
 import { usagePools, windowFraction, type UsagePool } from "@/context/usage.logic";
@@ -13,7 +14,7 @@ import type { UsageWindow } from "@/protocol/UsageWindow";
 import { usePlatform } from "@/platform/usePlatform";
 import { api } from "@/runtime/api";
 import { useAppStore } from "@/runtime/store";
-import { HarnessLogo } from "@/settings/HarnessLogo";
+import { HarnessLogo } from "@/components/HarnessLogo";
 import { settingChoice } from "@/settings/settings.logic";
 
 /**
@@ -154,7 +155,12 @@ export function UsageFooter() {
     try {
       // Forced: the button is the reader asking for a reading now, not waiting for the poll to go stale.
       const next = await api.usageWindows(true);
-      useAppStore.setState({ usage: next });
+      const store = useAppStore.getState();
+      if (store.primaryHostId && store.environments[store.primaryHostId]) {
+        store.applyEnvironmentEvent(store.primaryHostId, { type: "usage", windows: next });
+      } else {
+        useAppStore.setState({ usage: next });
+      }
     } catch (cause) {
       toast.error("Could not read the usage limits", { description: messageOf(cause) });
     }
@@ -165,15 +171,11 @@ export function UsageFooter() {
   return (
     <footer className="flex shrink-0 flex-col gap-[3px] border-t border-border px-3.5 pt-2 pb-2.5">
       <div className="flex items-center gap-1.5">
-        <button
-          type="button"
-          aria-label="Refresh usage limits"
-          title="Refresh usage limits"
-          onClick={() => void refresh()}
-          className="grid w-[30px] shrink-0 place-items-center rounded-[3px] text-subtle-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
-        >
-          <RefreshCw aria-hidden className="size-[11px]" />
-        </button>
+        <RefreshButton
+          label="Refresh usage limits"
+          onRefresh={refresh}
+          className="h-4 w-[30px] shrink-0 rounded-[3px] text-subtle-foreground [&_svg:not([class*='size-'])]:size-[11px]"
+        />
         <span className="min-w-0 flex-1 truncate text-[10.5px] font-semibold text-subtle-foreground uppercase">
           {left ? "5h left" : "5 hour"}
         </span>

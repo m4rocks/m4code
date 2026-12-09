@@ -1,0 +1,46 @@
+import { CornerDownRight, MessagesSquare, type LucideIcon } from "lucide-react";
+
+import type { EntryOrigin } from "@/protocol/EntryOrigin";
+import { useSelection } from "@/runtime/selection";
+
+/**
+ * The quiet line above a user message that did not come from the composer the usual way: steered into a running
+ * turn, or sent by another session. Each kind of origin is one entry in `NOTES`, so a new one is a line there.
+ */
+
+interface Note {
+  icon: LucideIcon;
+  label: string;
+  /** A session the note names, opened by clicking its name. */
+  session?: { id: string; title: string };
+}
+
+const NOTES: { [K in EntryOrigin["kind"]]: (origin: Extract<EntryOrigin, { kind: K }>) => Note } = {
+  steer: () => ({ icon: CornerDownRight, label: "Steered" }),
+  session: (origin) => ({ icon: MessagesSquare, label: "From", session: { id: origin.id, title: origin.title } }),
+};
+
+function entryNote(origin: EntryOrigin): Note {
+  return (NOTES[origin.kind] as (origin: EntryOrigin) => Note)(origin);
+}
+
+export function EntryNote({ origin }: { origin: EntryOrigin }) {
+  const note = entryNote(origin);
+  const Icon = note.icon;
+  return (
+    <div className="flex min-w-0 items-center justify-end gap-[5px] px-[4px] text-[11px] text-subtle-foreground">
+      <Icon aria-hidden className="size-3 shrink-0" />
+      <span className="shrink-0">{note.label}</span>
+      {note.session === undefined ? null : (
+        <button
+          type="button"
+          title={`Open ${note.session.title}`}
+          onClick={() => useSelection.getState().select(note.session!.id)}
+          className="min-w-0 truncate rounded-sm text-muted-foreground underline-offset-2 outline-none hover:text-foreground hover:underline focus-visible:ring-1 focus-visible:ring-ring"
+        >
+          {note.session.title}
+        </button>
+      )}
+    </div>
+  );
+}

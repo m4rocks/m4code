@@ -1,7 +1,9 @@
 import { ArrowUp, Folder } from "lucide-react";
 import { useEffect, useState } from "react";
 
+import type { Project } from "@/protocol/Project";
 import { api, type BrowseResult } from "@/runtime/api";
+import { useAppStore } from "@/runtime/store";
 import { Button } from "@/ui/button";
 import {
   Dialog,
@@ -12,40 +14,65 @@ import {
   DialogTitle,
 } from "@/ui/dialog";
 import { Input } from "@/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/ui/select";
 
 /**
- * Adding a project from a browser tab, which has no folder picker of its own: the host's folders, browsed from home.
- * The desktop app uses its native picker instead (the sidebar's project menu) and never opens this.
+ * Adding a project on a remote host (or from the browser): browses that host's folders over `fs.browse` and calls
+ * `projects.add` on the chosen device.
  */
 export function AddProjectDialog({
   open,
   onOpenChange,
+  defaultHostId,
+  onAdded,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  defaultHostId?: string | null;
+  onAdded?: (project: Project) => void;
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-md">
-        {/* The dialog only mounts its content while open, so each visit starts from the picker again. */}
-        <ProjectPicker onClose={() => onOpenChange(false)} />
+        <ProjectBrowser
+          defaultHostId={defaultHostId ?? null}
+          onAdded={onAdded}
+          onClose={() => onOpenChange(false)}
+        />
       </DialogContent>
     </Dialog>
   );
 }
 
-function ProjectPicker({ onClose }: { onClose: () => void }) {
+function ProjectBrowser({
+  defaultHostId,
+  onAdded,
+  onClose,
+}: {
+  defaultHostId: string | null;
+  onAdded?: (project: Project) => void;
+  onClose: () => void;
+}) {
+  const environments = useAppStore((state) => state.environments);
+  const primaryHostId = useAppStore((state) => state.primaryHostId);
+  const orderedEnvs = Object.values(environments).sort(
+    (a, b) => Number(b.isLocal) - Number(a.isLocal) || a.name.localeCompare(b.name),
+  );
+  const [hostId, setHostId] = useState<string | null>(
+    () => defaultHostId ?? primaryHostId ?? orderedEnvs[0]?.id ?? null,
+  );
   const [listing, setListing] = useState<BrowseResult | null>(null);
   const [path, setPath] = useState("");
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    api.browse().then(
+    api.browse(undefined, hostId).then(
       (home) => {
         if (cancelled) return;
         setListing(home);
         setPath(home.path);
+        setError(null);
       },
       (cause: unknown) => {
         if (!cancelled) setError(String(cause));
@@ -54,11 +81,11 @@ function ProjectPicker({ onClose }: { onClose: () => void }) {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [hostId]);
 
   const browse = (to?: string) => {
     void api
-      .browse(to)
+      .browse(to, hostId)
       .then((next) => {
         setListing(next);
         setPath(next.path);
@@ -69,8 +96,11 @@ function ProjectPicker({ onClose }: { onClose: () => void }) {
 
   const submit = (target: string) => {
     void api
-      .addProject(target)
-      .then(onClose)
+      .addProject(target, hostId)
+      .then((project) => {
+        onAdded?.(project);
+        onClose();
+      })
       .catch((cause: unknown) => setError(String(cause)));
   };
 
@@ -84,6 +114,22 @@ function ProjectPicker({ onClose }: { onClose: () => void }) {
       </DialogHeader>
 
       <div className="flex flex-col gap-2">
+        {orderedEnvs.length > 1 ? (
+          <Select value={hostId ?? ""} onValueChange={(next) => setHostId(next)}>
+            <SelectTrigger size="sm" aria-label="Target device" className="h-7 text-xs">
+              <SelectValue placeholder="Choose device" />
+            </SelectTrigger>
+            <SelectContent>
+              {orderedEnvs.map((env) => (
+                <SelectItem key={env.id} value={env.id} className="text-xs">
+                  {env.name}
+                  {env.isLocal ? " (this computer)" : ""}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        ) : null}
+
         <div className="flex items-center gap-1.5">
           <Button
             variant="outline"
@@ -123,15 +169,15 @@ function ProjectPicker({ onClose }: { onClose: () => void }) {
           )}
         </div>
 
-        {error !== null && <p className="text-xs text-destructive">{error}</p>}
+        {error === null ? null : <p className="text-xs text-destructive">{error}</p>}
       </div>
 
       <DialogFooter>
-        <Button variant="ghost" size="sm" onClick={onClose}>
+        <Button variant="outline" size="sm" onClick={onClose}>
           Cancel
         </Button>
         <Button size="sm" disabled={path.trim().length === 0} onClick={() => submit(path.trim())}>
-          Add this folder
+          Add folder
         </Button>
       </DialogFooter>
     </>

@@ -25,7 +25,6 @@ export function attachmentMarker(name: string, mime: string): string {
   return mime.startsWith("image/") ? `[image: ${name}]` : `[file: ${name}]`;
 }
 
-export function citationBlock(text: string, source: string): string {
-  const quoted = quoteBlock(text);
-  return quoted === "" ? "" : `${quoted}\n>\n> — ${source}`;
+export function citationBlock(text: string): string {
+  return quoteBlock(text);
 }

@@ -28,10 +28,10 @@ describe("useComposerDraft", () => {
   });
 
   it("keeps what is asked for, in order", () => {
-    useComposerDraft.getState().insert("t1", { kind: "citation", text: "one", source: "Claude Code" });
+    useComposerDraft.getState().insert("t1", { kind: "citation", text: "one" });
     useComposerDraft.getState().insert("t1", { kind: "text", text: "two" });
     expect(useComposerDraft.getState().pending.t1).toEqual([
-      { kind: "citation", text: "one", source: "Claude Code" },
+      { kind: "citation", text: "one" },
       { kind: "text", text: "two" },
     ]);
   });

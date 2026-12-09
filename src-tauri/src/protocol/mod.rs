@@ -23,7 +23,7 @@ pub const CAPABILITIES: &[&str] = &[
     "threads", "turn-steering", "turn-queue", "approvals", "questions", "plans", "attachments", "compaction",
     "thread.settle", "thread.snooze", "thread.pin", "thread.archive", "usage.windows", "usage.pace", "usage.spend",
     "git.status", "git.diff", "git.commit", "git.push", "git.checkpoints", "git.worktrees", "files.read",
-    "files.write", "files.search", "terminal", "lsp", "skills", "github", "platform", "devices.pair", "handoff", "side-chat",
+    "files.write", "files.search", "terminal", "lsp", "skills", "github", "platform", "devices.pair", "peers", "handoff", "side-chat",
     "cards",
 ];
 
@@ -33,6 +33,8 @@ pub const CAPABILITIES: &[&str] = &[
 pub struct HostDescriptor {
     pub environment_id: String,
     pub host_name: String,
+    #[serde(default)]
+    pub address: Option<String>,
     pub protocol_version: u32,
     pub version: String,
     pub capabilities: Vec<String>,
@@ -58,6 +60,9 @@ pub struct Welcome {
     pub harnesses: Vec<HarnessInfo>,
     pub usage: Vec<UsageWindow>,
     pub settings: Value,
+    /// Linked and discovered peer hosts known to this machine.
+    #[serde(default)]
+    pub peers: Vec<PeerSummary>,
     /// The sequence of the last workspace event, so a reconnect can ask for what it missed.
     pub seq: u64,
 }
@@ -120,6 +125,9 @@ pub struct ThreadSummary {
     pub tokens: u64,
     pub cost_usd: Option<f64>,
     pub context: Option<ContextUse>,
+    /// Where the user dragged the session in the list: it sorts as if it had been created at this time (ms). `None`
+    /// keeps it at its creation time.
+    pub position: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
@@ -148,6 +156,13 @@ pub enum LimitPolicy {
 pub struct ThreadDetail {
     pub summary: ThreadSummary,
     pub entries: Vec<Entry>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub entry_timestamps: Option<Vec<Option<i64>>>,
+    /// Per entry, how a user message arrived when not the usual way (`EntryOrigin`); `null` elsewhere.
+    #[serde(default)]
+    #[ts(optional)]
+    pub entry_origins: Option<Vec<Option<EntryOrigin>>>,
     pub state: ThreadState,
 }
 
@@ -210,6 +225,21 @@ pub struct QueuedMessage {
     pub text: String,
     pub attachments: Vec<String>,
     pub created_at: i64,
+    /// Where the message came from, when not straight from the user's composer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub origin: Option<EntryOrigin>,
+}
+
+/// How a user message reached the conversation, when it was not typed into the composer and sent the usual way. The
+/// client draws it as a small note above the message.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "kind")]
+pub enum EntryOrigin {
+    /// Sent into the running turn instead of waiting for it to end.
+    Steer,
+    /// Sent by another session's agent, such as the first message of a session it started.
+    Session { id: String, title: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
@@ -280,8 +310,16 @@ pub enum Event {
     Harnesses { harnesses: Vec<HarnessInfo> },
     Usage { windows: Vec<UsageWindow> },
     Settings { settings: Value },
+    Peers { peers: Vec<PeerSummary> },
     /// One conversation entry changed or was appended (`index == len`). Only sent to subscribers of the thread.
-    Entry { thread_id: String, index: u32, entry: Entry },
+    Entry {
+        thread_id: String,
+        index: u32,
+        entry: Entry,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        origin: Option<EntryOrigin>,
+    },
     /// The conversation was cut (a rewind) or replaced (a reload); the client drops what it has past `len`.
     Truncate { thread_id: String, len: u32 },
     State { thread_id: String, state: ThreadState },
@@ -363,6 +401,10 @@ pub struct CreateThread {
     pub parent_id: Option<String>,
     pub side: bool,
     pub worktree: bool,
+    /// Set by the host for a session another session's agent started; never read from the wire.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub origin: Option<EntryOrigin>,
 }
 
 /// `message.send`. `steer` delivers it into the running turn where the harness can take that; otherwise it queues.
@@ -435,7 +477,7 @@ pub struct FileDiff {
     pub binary: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Device {
     pub id: String,
@@ -444,6 +486,10 @@ pub struct Device {
     pub paired_at: i64,
     pub last_seen_at: Option<i64>,
     pub current: bool,
+    #[serde(default)]
+    pub online: bool,
+    #[serde(default)]
+    pub client_kind: Option<ClientKind>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
@@ -452,6 +498,33 @@ pub struct Pairing {
     pub code: String,
     pub expires_at: i64,
     pub url: String,
+}
+
+/// Another m4code host linked directly to this host or discovered through a linked peer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerSummary {
+    pub host_id: String,
+    pub host_name: String,
+    pub address: String,
+    pub linked: bool,
+    pub reachable: bool,
+    pub last_reached_at: Option<i64>,
+    pub last_error: Option<String>,
+    pub via_host_id: Option<String>,
+    #[serde(default)]
+    pub clients: Vec<Device>,
+}
+
+/// A short-lived pairing invitation brokered by a linked peer so another client can connect directly.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerInvite {
+    pub host_id: String,
+    pub host_name: String,
+    pub address: String,
+    pub code: String,
+    pub expires_at: i64,
 }
 
 /// One editor "Open in …" can launch, and whether it is on this machine.
@@ -470,9 +543,37 @@ pub struct EditorChoice {
 #[serde(rename_all = "camelCase")]
 pub struct SkillInfo {
     pub name: String,
+    pub source: String,
+    pub skill_id: String,
     pub description: String,
     pub path: String,
     pub enabled: bool,
+    pub global_enabled: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillCatalogEntry {
+    pub source: String,
+    pub skill_id: String,
+    pub name: String,
+    pub installs: u64,
+    pub is_official: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoSkillInfo {
+    pub name: String,
+    pub description: String,
+    pub folder: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillsUpdateResult {
+    pub updated: u32,
+    pub failures: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]

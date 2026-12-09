@@ -1,33 +1,32 @@
 import type { GithubDetail } from "@/protocol/GithubDetail";
 import type { GithubPage } from "@/protocol/GithubPage";
 import type { GithubRepo } from "@/protocol/GithubRepo";
-import { call } from "@/runtime/api";
+import { callForSession } from "@/runtime/api";
 
 import type { ItemsParams } from "./pane.logic";
 
 /**
- * The GitHub pane's own methods. The host answers them through the user's `gh`, so nothing here holds a
- * credential; a `gh` failure arrives as `unsupported` (not installed), `unauthorized` (not signed in) or
- * `not_found` (the folder has no GitHub remote), which is what the pane draws its states from.
+ * The GitHub pane's own methods. Calls route to the active session's owning host (`callForSession`), so inspecting a
+ * remote session talks to `gh` on that machine.
  */
 
-export function githubRepo(cwd: string): Promise<GithubRepo> {
-  return call<GithubRepo>("github.repo", { cwd });
+export function githubRepo(cwd: string, hostId?: string | null): Promise<GithubRepo> {
+  return callForSession<GithubRepo>("github.repo", { cwd }, hostId);
 }
 
-export function githubItems(params: ItemsParams & { cwd: string }): Promise<GithubPage> {
-  return call<GithubPage>("github.items", { ...params });
+export function githubItems(params: ItemsParams & { cwd: string }, hostId?: string | null): Promise<GithubPage> {
+  return callForSession<GithubPage>("github.items", { ...params }, hostId);
 }
 
-export function githubDetail(cwd: string, number: number): Promise<GithubDetail> {
-  return call<GithubDetail>("github.detail", { cwd, number });
+export function githubDetail(cwd: string, number: number, hostId?: string | null): Promise<GithubDetail> {
+  return callForSession<GithubDetail>("github.detail", { cwd, number }, hostId);
 }
 
-export function githubComment(cwd: string, number: number, body: string): Promise<null> {
-  return call<null>("github.comment", { cwd, number, body });
+export function githubComment(cwd: string, number: number, body: string, hostId?: string | null): Promise<null> {
+  return callForSession<null>("github.comment", { cwd, number, body }, hostId);
 }
 
 /** `gh pr checkout <n>` in the folder; answers with the branch it left checked out. */
-export function githubCheckout(cwd: string, number: number): Promise<string> {
-  return call<string>("github.checkout", { cwd, number });
+export function githubCheckout(cwd: string, number: number, hostId?: string | null): Promise<string> {
+  return callForSession<string>("github.checkout", { cwd, number }, hostId);
 }

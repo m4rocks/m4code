@@ -37,9 +37,10 @@ fn run_host(args: &[String]) -> i32 {
     runtime.block_on(async move {
         match host::start(options).await {
             Ok(host::Launch::Started(started)) => {
-                let token = started.host.auth.bootstrap().to_string();
                 println!("m4code host listening on http://{}", started.addr);
-                println!("Open http://{}/?token={token} in a browser on this machine, or pair a device from Settings.", started.addr);
+                if let Some(remote) = started.host.pair_address() {
+                    println!("Pair from another desktop or the hosted web app using {remote}.");
+                }
                 tokio::select! {
                     _ = started.server => {}
                     _ = tokio::signal::ctrl_c() => {

@@ -16,4 +16,9 @@ parentId: string | null,
 /**
  * A side chat is a second conversation beside `parent_id`, outside the inbox.
  */
-side: boolean, worktree: string | null, tokens: number, costUsd: number | null, context: ContextUse | null, };
+side: boolean, worktree: string | null, tokens: number, costUsd: number | null, context: ContextUse | null, 
+/**
+ * Where the user dragged the session in the list: it sorts as if it had been created at this time (ms). `None`
+ * keeps it at its creation time.
+ */
+position: number | null, };

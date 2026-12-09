@@ -5,7 +5,6 @@ import {
   Clock,
   FileText,
   Link as LinkIcon,
-  LoaderCircle,
   Pencil,
   Search,
   Terminal,
@@ -16,6 +15,7 @@ import { cn } from "@/lib/utils";
 import { Dialog, DialogContent, DialogTitle } from "@/ui/dialog";
 import type { ToolCall } from "@/protocol/ToolCall";
 import type { ToolContent } from "@/protocol/ToolContent";
+import { Spinner } from "@/ui/spinner";
 
 import { openFile } from "./actions";
 import { formatDuration } from "./status.logic";
@@ -60,7 +60,7 @@ function KindIcon({ kind, className }: { kind: string; className?: string }) {
 
 function Leading({ call, open }: { call: ToolCall; open: boolean }) {
   if (call.status === "Running") {
-    return <LoaderCircle className="size-3 animate-spin text-muted-foreground" aria-hidden />;
+    return <Spinner className="size-3 text-muted-foreground" />;
   }
   if (call.status === "Failed") {
     return <CircleX className="size-[12.5px] text-destructive" aria-hidden />;
@@ -169,6 +169,20 @@ export function ToolCard({
         open={open}
         onToggle={onToggle}
         label={`${title}${expandable ? (open ? ", hide the details" : ", show the details") : ""}`}
+        after={
+          locations.length > 0 ? (
+            <>
+              {locations.map(([path, line], index) => (
+                <LocationChip
+                  key={`${path}:${line ?? ""}:${index}`}
+                  path={path}
+                  label={locationLabel(path, line, index === 0 ? (details?.end_line ?? null) : null, cwd)}
+                  onOpen={() => openFile(path)}
+                />
+              ))}
+            </>
+          ) : undefined
+        }
       >
         <TraceLeading>
           <Leading call={call} open={open} />
@@ -187,14 +201,6 @@ export function ToolCard({
           {title}
         </TraceTitle>
         <StatusBadge status={call.status} />
-        {locations.map(([path, line], index) => (
-          <LocationChip
-            key={`${path}:${line ?? ""}:${index}`}
-            path={path}
-            label={locationLabel(path, line, index === 0 ? (details?.end_line ?? null) : null, cwd)}
-            onOpen={() => openFile(path)}
-          />
-        ))}
         {details?.elapsed_ms !== null && details?.elapsed_ms !== undefined ? (
           <span className="shrink-0 whitespace-nowrap text-subtle-foreground">
             {formatDuration(details.elapsed_ms)}

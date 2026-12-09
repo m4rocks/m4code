@@ -87,6 +87,7 @@ fn send_prompt(host: &Arc<Host>, id: &str, text: &str) {
         text: text.to_string(),
         attachments: vec![],
         created_at: now_ms(),
+        origin: None,
     };
     host.session(id).send(Command::Send(message, false));
 }

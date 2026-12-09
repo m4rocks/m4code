@@ -111,10 +111,14 @@ function refetchAfterGap(id: string): void {
  * One host notification. Events for a thread being fetched are held back for the replay, so they land on the
  * answer rather than under it.
  */
-export function routeEvent(event: Event): void {
+export function routeEvent(event: Event, hostId?: string): void {
   const id = detailThreadId(event);
+  const apply = (ev: Event) => {
+    if (hostId !== undefined) useAppStore.getState().applyEnvironmentEvent(hostId, ev);
+    else useAppStore.getState().applyEvent(ev);
+  };
   if (id === null) {
-    useAppStore.getState().applyEvent(event);
+    apply(event);
     return;
   }
   const held = buffering.get(id);
@@ -130,7 +134,7 @@ export function routeEvent(event: Event): void {
       return;
     }
   }
-  useAppStore.getState().applyEvent(event);
+  apply(event);
 }
 
 /** Unsubscribes and forgets one conversation, so the next selection is the only one the socket carries. */

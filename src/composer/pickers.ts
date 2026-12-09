@@ -6,6 +6,7 @@ import type { HarnessInfo } from "@/protocol/HarnessInfo";
 import type { ThreadState } from "@/protocol/ThreadState";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import { api } from "@/runtime/api";
+import { useAppStore } from "@/runtime/store";
 
 import {
   availableHarnesses,
@@ -79,6 +80,27 @@ function catalog(harnesses: HarnessInfo[], own?: { harness: Harness; models: Arr
 /** The model value an agent uses for "whatever the account defaults to". */
 const AGENT_DEFAULT = "default";
 
+/** Optimistically patches a thread's summary in the store so composer picks reflect immediately. */
+function patchThreadOptimistically(
+  threadId: string,
+  patch: Partial<Pick<ThreadSummary, "model" | "effort" | "permission" | "harness">>,
+): (() => void) | null {
+  const state = useAppStore.getState();
+  const prev = state.threads[threadId];
+  if (!prev) return null;
+  const hostId = state.threadHosts[threadId] ?? state.primaryHostId;
+  const apply = (next: ThreadSummary) => {
+    const cur = useAppStore.getState();
+    if (hostId !== null && cur.environments[hostId] !== undefined) {
+      cur.applyEnvironmentEvent(hostId, { type: "thread", seq: 0, thread: next });
+    } else {
+      useAppStore.setState((s) => ({ threads: { ...s.threads, [threadId]: next } }));
+    }
+  };
+  apply({ ...prev, ...patch });
+  return () => apply(prev);
+}
+
 export function threadPicker({
   threadId,
   summary,
@@ -108,16 +130,34 @@ export function threadPicker({
     "Model";
 
   const thought = configOption(state, "thought_level");
-  const thinking: ChoiceRow | null = thought
-    ? {
-        id: "thinking",
-        label: "Thinking",
-        value: thought.current,
-        choices: thought.choices.map(([value, label]) => ({ value, label })),
-        onPick: (value) =>
-          api.setThreadOption(threadId, "thought_level", value).catch(report("Could not change the thinking level")),
-      }
-    : null;
+  const fallbackEfforts: Choice[] =
+    info && info.efforts.length > 0
+      ? info.efforts.map((effort) => ({ value: effort, label: effortLabel(effort) }))
+      : [];
+  const thinkingChoices: Choice[] = thought
+    ? thought.choices.map(([value, label]) => ({ value, label }))
+    : fallbackEfforts;
+  const thinkingValue =
+    (summary?.effort ?? null) ??
+    thought?.current ??
+    thinkingChoices[0]?.value ??
+    "";
+  const thinking: ChoiceRow | null =
+    thinkingChoices.length > 0
+      ? {
+          id: "thinking",
+          label: "Thinking",
+          value: thinkingValue,
+          choices: thinkingChoices,
+          onPick: (value) => {
+            const rollback = patchThreadOptimistically(threadId, { effort: value });
+            void api.setThreadOption(threadId, "thought_level", value).catch((error) => {
+              rollback?.();
+              report("Could not change the thinking level")(error);
+            });
+          },
+        }
+      : null;
   const modes = modeChoices(state);
   const mode: ChoiceRow | null =
     modes.length > 0
@@ -131,19 +171,32 @@ export function threadPicker({
         }
       : null;
 
+  const effortName =
+    thinking !== null && thinkingValue !== ""
+      ? (thinkingChoices.find((choice) => choice.value === thinkingValue)?.label ??
+        effortLabel(thinkingValue as Effort))
+      : null;
+
   return {
     models: catalog(harnesses, current ? { harness: current, models: ownModels } : undefined),
     selected: { harness: current, model: modelValue },
     modelName,
-    effortName: thought ? choiceName(thought, thought.current) : null,
+    effortName,
     onPickModel: (choice) => {
       if (choice.harness === current && choice.id === modelValue) return;
+      const rollback = patchThreadOptimistically(threadId, {
+        harness: choice.harness,
+        model: choice.id,
+      });
       // The session's own option when it has one; a harness switch otherwise, which carries the model along.
       const request =
         choice.harness === current && modelOption
           ? api.setThreadOption(threadId, "model", choice.id)
           : api.setThreadHarness(threadId, choice.harness, choice.id);
-      request.catch(report("Could not change the model"));
+      request.catch((error) => {
+        rollback?.();
+        report("Could not change the model")(error);
+      });
     },
     thinking,
     mode,

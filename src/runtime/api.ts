@@ -1,50 +1,183 @@
+import type { CodeSymbol } from "@/protocol/CodeSymbol";
 import type { CreateThread } from "@/protocol/CreateThread";
 import type { Device } from "@/protocol/Device";
-import type { CodeSymbol } from "@/protocol/CodeSymbol";
 import type { DirEntry } from "@/protocol/DirEntry";
 import type { EditorChoice } from "@/protocol/EditorChoice";
 import type { FileDiff } from "@/protocol/FileDiff";
 import type { GitStatus } from "@/protocol/GitStatus";
 import type { Harness } from "@/protocol/Harness";
-import type { JsonValue } from "@/protocol/serde_json/JsonValue";
 import type { Pairing } from "@/protocol/Pairing";
+import type { PeerInvite } from "@/protocol/PeerInvite";
+import type { PeerSummary } from "@/protocol/PeerSummary";
 import type { Permission } from "@/protocol/Permission";
 import type { Project } from "@/protocol/Project";
+import type { RepoSkillInfo } from "@/protocol/RepoSkillInfo";
 import type { SendMessage } from "@/protocol/SendMessage";
+import type { JsonValue } from "@/protocol/serde_json/JsonValue";
+import type { SkillCatalogEntry } from "@/protocol/SkillCatalogEntry";
 import type { SkillInfo } from "@/protocol/SkillInfo";
+import type { SkillsUpdateResult } from "@/protocol/SkillsUpdateResult";
 import type { ThreadDetail } from "@/protocol/ThreadDetail";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import type { UsageWindow } from "@/protocol/UsageWindow";
 import type { Welcome } from "@/protocol/Welcome";
 
 import type { Connection } from "./rpc";
-
+import { useAppStore } from "./store";
 import { uploadAttachment } from "./upload";
 
 /**
- * Every host method, typed. One `Connection` is shared app-wide; `setConnection` is called once at startup.
- * See `src-tauri/src/host/CONTRACT.md` for the table these wrap.
+ * Every host method, typed, with automatic session-level host routing.
+ *
+ * Multiple hosts stay connected simultaneously in `connections`. Thread-scoped calls route to the thread's owning
+ * host, project-scoped calls route to the project's owning host, terminal calls route to the host that spawned the
+ * PTY, and cwd-scoped calls default to the active session's (or new-session composer's) target host.
  */
 
-// Kept across a hot reload of this module in development: re-running it would otherwise drop the live connection,
-// and every call would fail as "not connected" while the socket itself stays open.
-let connection: Connection | null = (import.meta.hot?.data.connection as Connection | null | undefined) ?? null;
-
-export function setConnection(next: Connection | null): void {
-  connection = next;
-  if (import.meta.hot) import.meta.hot.data.connection = next;
+export interface ConnectionEntry {
+  connection: Connection;
+  url: string;
+  token: string | null;
 }
 
-export function getConnection(): Connection | null {
-  return connection;
+const hotData = import.meta.hot?.data as
+  | {
+      connections?: Map<string, ConnectionEntry>;
+      defaultHostId?: string | null;
+      terminalHosts?: Map<string, string>;
+    }
+  | undefined;
+
+const connections: Map<string, ConnectionEntry> = hotData?.connections ?? new Map();
+const terminalHosts: Map<string, string> = hotData?.terminalHosts ?? new Map();
+let defaultHostId: string | null = hotData?.defaultHostId ?? null;
+
+function syncHot(): void {
+  if (!import.meta.hot) return;
+  import.meta.hot.data.connections = connections;
+  import.meta.hot.data.defaultHostId = defaultHostId;
+  import.meta.hot.data.terminalHosts = terminalHosts;
+}
+
+export function registerConnection(
+  hostId: string,
+  connection: Connection,
+  meta: { url: string; token: string | null; primary?: boolean },
+): void {
+  connections.set(hostId, { connection, url: meta.url, token: meta.token });
+  if (meta.primary || defaultHostId === null || !connections.has(defaultHostId)) {
+    defaultHostId = hostId;
+  }
+  syncHot();
+}
+
+export function rekeyConnection(oldId: string, newId: string): void {
+  if (oldId === newId) return;
+  const entry = connections.get(oldId);
+  if (!entry) return;
+  connections.delete(oldId);
+  connections.set(newId, entry);
+  if (defaultHostId === oldId) defaultHostId = newId;
+  for (const [termId, owner] of terminalHosts.entries()) {
+    if (owner === oldId) terminalHosts.set(termId, newId);
+  }
+  syncHot();
+}
+
+export function unregisterConnection(hostId: string): void {
+  connections.delete(hostId);
+  if (defaultHostId === hostId) {
+    defaultHostId = connections.keys().next().value ?? null;
+  }
+  for (const [termId, owner] of terminalHosts.entries()) {
+    if (owner === hostId) terminalHosts.delete(termId);
+  }
+  syncHot();
+}
+
+export function connectedHostIds(): string[] {
+  return [...connections.keys()];
+}
+
+/** Single-connection compatibility helper (used by unit tests). */
+export function setConnection(next: Connection | null): void {
+  connections.clear();
+  terminalHosts.clear();
+  if (next === null) {
+    defaultHostId = null;
+  } else {
+    connections.set("default", { connection: next, url: "", token: null });
+    defaultHostId = "default";
+  }
+  syncHot();
+}
+
+export function activeSessionHostId(): string | null {
+  const state = useAppStore.getState();
+  if (state.activeSessionHostId && connections.has(state.activeSessionHostId)) {
+    return state.activeSessionHostId;
+  }
+  if (state.primaryHostId && connections.has(state.primaryHostId)) {
+    return state.primaryHostId;
+  }
+  return defaultHostId;
+}
+
+function hostForThread(id: string): string | null {
+  const owner = useAppStore.getState().threadHosts[id];
+  if (owner && connections.has(owner)) return owner;
+  return activeSessionHostId();
+}
+
+function hostForProject(id: string): string | null {
+  const owner = useAppStore.getState().projectHosts[id];
+  if (owner && connections.has(owner)) return owner;
+  return activeSessionHostId();
+}
+
+function resolveTarget(hostId?: string | null): ConnectionEntry | null {
+  if (hostId) {
+    const exact = connections.get(hostId);
+    if (exact) return exact;
+  }
+  const primaryId = useAppStore.getState().primaryHostId;
+  const fallback =
+    (primaryId ? connections.get(primaryId) : undefined) ??
+    (defaultHostId ? connections.get(defaultHostId) : undefined) ??
+    connections.values().next().value;
+  return fallback ?? null;
+}
+
+export function getConnection(hostId?: string | null): Connection | null {
+  return resolveTarget(hostId)?.connection ?? null;
+}
+
+export function getConnectionEndpoint(hostId?: string | null): { url: string; token: string | null } | null {
+  const target = resolveTarget(hostId ?? activeSessionHostId());
+  if (!target || !target.url) return null;
+  return { url: target.url, token: target.token };
 }
 
 /** One JSON-RPC call; a feature area adds its own methods in its own module rather than here. */
-export function call<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
-  if (!connection) {
+export function call<T>(
+  method: string,
+  params: Record<string, unknown> = {},
+  hostId?: string | null,
+): Promise<T> {
+  const target = resolveTarget(hostId);
+  if (!target) {
     return Promise.reject(new Error(`cannot call ${method}: the host is not connected`));
   }
-  return connection.request<T>(method, params);
+  return target.connection.request<T>(method, params);
+}
+
+/** Calls a method against the active session's owning host (or an explicit `hostId`). */
+export function callForSession<T>(
+  method: string,
+  params: Record<string, unknown> = {},
+  hostId?: string | null,
+): Promise<T> {
+  return call<T>(method, params, hostId ?? activeSessionHostId());
 }
 
 export interface BrowseResult {
@@ -84,95 +217,163 @@ export type TriageAction =
 export type QuestionAnswers = Record<string, string | string[] | boolean>;
 
 export const api = {
-  hello: (identity: ClientIdentity) => call<Welcome>("host.hello", { ...identity }),
+  hello: (identity: ClientIdentity, hostId?: string | null) =>
+    call<Welcome>("host.hello", { ...identity }, hostId),
 
-  getThread: (id: string) => call<ThreadDetail>("threads.get", { id }),
-  unsubscribeThread: (id: string) => call<null>("threads.unsubscribe", { id }),
-  createThread: (thread: CreateThread) => call<ThreadSummary>("threads.create", { ...thread }),
-  renameThread: (id: string, title: string) => call<null>("threads.rename", { id, title }),
-  deleteThread: (id: string) => call<null>("threads.delete", { id }),
+  getThread: (id: string) => call<ThreadDetail>("threads.get", { id }, hostForThread(id)),
+  unsubscribeThread: (id: string) => call<null>("threads.unsubscribe", { id }, hostForThread(id)),
+  createThread: (thread: CreateThread, hostId?: string | null) =>
+    call<ThreadSummary>("threads.create", { ...thread }, hostId ?? activeSessionHostId()),
+  renameThread: (id: string, title: string) => call<null>("threads.rename", { id, title }, hostForThread(id)),
+  deleteThread: (id: string) => call<null>("threads.delete", { id }, hostForThread(id)),
   setThreadOption: (id: string, category: string, value: string) =>
-    call<null>("threads.setOption", { id, category, value }),
-  interruptThread: (id: string) => call<null>("threads.interrupt", { id }),
+    call<null>("threads.setOption", { id, category, value }, hostForThread(id)),
+  interruptThread: (id: string) => call<null>("threads.interrupt", { id }, hostForThread(id)),
   setThreadPermission: (id: string, permission: Permission) =>
-    call<null>("threads.setPermission", { id, permission }),
+    call<null>("threads.setPermission", { id, permission }, hostForThread(id)),
   setThreadHarness: (id: string, harness: Harness, model?: string | null) =>
-    call<null>("threads.setHarness", { id, harness, ...(model === undefined ? {} : { model }) }),
+    call<null>(
+      "threads.setHarness",
+      { id, harness, ...(model === undefined ? {} : { model }) },
+      hostForThread(id),
+    ),
   triageThread: (id: string, action: TriageAction, until?: number) =>
-    call<null>("threads.triage", { id, action, ...(until === undefined ? {} : { until }) }),
-  compactThread: (id: string) => call<null>("threads.compact", { id }),
+    call<null>("threads.triage", { id, action, ...(until === undefined ? {} : { until }) }, hostForThread(id)),
+  moveThread: (id: string, position: number) =>
+    call<null>("threads.triage", { id, action: "move", position }, hostForThread(id)),
+  compactThread: (id: string) => call<null>("threads.compact", { id }, hostForThread(id)),
   rewindThread: (id: string, ordinal: number, files: boolean) =>
-    call<null>("threads.rewind", { id, ordinal, files }),
-  forkThread: (id: string, entryIndex: number) => call<ThreadSummary>("threads.fork", { id, entryIndex }),
-  continueFresh: (id: string) => call<ThreadSummary>("threads.continueFresh", { id }),
-  reviewThread: (id: string) => call<ThreadSummary>("threads.review", { id }),
+    call<null>("threads.rewind", { id, ordinal, files }, hostForThread(id)),
+  forkThread: (id: string, entryIndex: number) =>
+    call<ThreadSummary>("threads.fork", { id, entryIndex }, hostForThread(id)),
+  continueFresh: (id: string) => call<ThreadSummary>("threads.continueFresh", { id }, hostForThread(id)),
+  reviewThread: (id: string) => call<ThreadSummary>("threads.review", { id }, hostForThread(id)),
 
-  sendMessage: (message: SendMessage) => call<{ queued: boolean }>("message.send", { ...message }),
-  removeQueued: (threadId: string, id: string) => call<null>("queue.remove", { threadId, id }),
+  sendMessage: (message: SendMessage) =>
+    call<{ queued: boolean }>("message.send", { ...message }, hostForThread(message.threadId)),
+  removeQueued: (threadId: string, id: string) =>
+    call<null>("queue.remove", { threadId, id }, hostForThread(threadId)),
   editQueued: (threadId: string, id: string, text: string) =>
-    call<null>("queue.edit", { threadId, id, text }),
+    call<null>("queue.edit", { threadId, id, text }, hostForThread(threadId)),
   respondApproval: (threadId: string, requestId: string, optionId: string | null) =>
-    call<null>("approval.respond", { threadId, requestId, optionId }),
+    call<null>("approval.respond", { threadId, requestId, optionId }, hostForThread(threadId)),
   respondQuestion: (threadId: string, requestId: string, answers: QuestionAnswers | null) =>
-    call<null>("question.respond", { threadId, requestId, answers }),
+    call<null>("question.respond", { threadId, requestId, answers }, hostForThread(threadId)),
 
-  addProject: (path: string) => call<Project>("projects.add", { path }),
-  removeProject: (id: string) => call<null>("projects.remove", { id }),
+  addProject: (path: string, hostId?: string | null) =>
+    call<Project>("projects.add", { path }, hostId ?? activeSessionHostId()),
+  removeProject: (id: string) => call<null>("projects.remove", { id }, hostForProject(id)),
   updateProject: (id: string, patch: { name?: string; trusted?: boolean }) =>
-    call<null>("projects.update", { id, ...patch }),
+    call<null>("projects.update", { id, ...patch }, hostForProject(id)),
 
-  browse: (path?: string) => call<BrowseResult>("fs.browse", path === undefined ? {} : { path }),
-  searchSymbols: (root: string, query: string, limit = 20) =>
-    call<CodeSymbol[]>("files.symbols", { root, query, limit }),
-  listFiles: (root: string, path?: string) =>
-    call<DirEntry[]>("files.list", path === undefined ? { root } : { root, path }),
-  readFile: (path: string) => call<FileText>("files.read", { path }),
-  writeFile: (path: string, text: string) => call<null>("files.write", { path, text }),
-  searchFiles: (root: string, query: string, limit?: number) =>
-    call<string[]>("files.search", { root, query, ...(limit === undefined ? {} : { limit }) }),
+  browse: (path?: string, hostId?: string | null) =>
+    call<BrowseResult>("fs.browse", path === undefined ? {} : { path }, hostId ?? activeSessionHostId()),
+  searchSymbols: (root: string, query: string, limit = 20, hostId?: string | null) =>
+    callForSession<CodeSymbol[]>("files.symbols", { root, query, limit }, hostId),
+  listFiles: (root: string, path?: string, hostId?: string | null) =>
+    callForSession<DirEntry[]>("files.list", path === undefined ? { root } : { root, path }, hostId),
+  readFile: (path: string, hostId?: string | null) => callForSession<FileText>("files.read", { path }, hostId),
+  writeFile: (path: string, text: string, hostId?: string | null) =>
+    callForSession<null>("files.write", { path, text }, hostId),
+  searchFiles: (root: string, query: string, limit?: number, hostId?: string | null) =>
+    callForSession<string[]>("files.search", { root, query, ...(limit === undefined ? {} : { limit }) }, hostId),
 
-  gitStatus: (cwd: string) => call<GitStatus>("git.status", { cwd }),
-  gitDiff: (cwd: string, path?: string, staged?: boolean) =>
-    call<FileDiff[]>("git.diff", {
-      cwd,
-      ...(path === undefined ? {} : { path }),
-      ...(staged === undefined ? {} : { staged }),
-    }),
+  gitStatus: (cwd: string, hostId?: string | null) => callForSession<GitStatus>("git.status", { cwd }, hostId),
+  gitDiff: (cwd: string, path?: string, staged?: boolean, hostId?: string | null) =>
+    callForSession<FileDiff[]>(
+      "git.diff",
+      {
+        cwd,
+        ...(path === undefined ? {} : { path }),
+        ...(staged === undefined ? {} : { staged }),
+      },
+      hostId,
+    ),
   checkpointDiff: (threadId: string, ordinal: number) =>
-    call<FileDiff[]>("git.checkpointDiff", { threadId, ordinal }),
-  generateCommitMessage: (cwd: string) => call<string>("git.generateMessage", { cwd }),
-  commit: (cwd: string, message: string, push: boolean) =>
-    call<string>("git.commit", { cwd, message, push }),
-  push: (cwd: string) => call<string>("git.push", { cwd }),
-  pull: (cwd: string) => call<string>("git.pull", { cwd }),
-  branches: (cwd: string) => call<Branches>("git.branches", { cwd }),
-  switchBranch: (cwd: string, branch: string, create: boolean) =>
-    call<string>("git.switch", { cwd, branch, create }),
+    call<FileDiff[]>("git.checkpointDiff", { threadId, ordinal }, hostForThread(threadId)),
+  generateCommitMessage: (cwd: string, hostId?: string | null) =>
+    callForSession<string>("git.generateMessage", { cwd }, hostId),
+  commit: (cwd: string, message: string, push: boolean, hostId?: string | null) =>
+    callForSession<string>("git.commit", { cwd, message, push }, hostId),
+  push: (cwd: string, hostId?: string | null) => callForSession<string>("git.push", { cwd }, hostId),
+  pull: (cwd: string, hostId?: string | null) => callForSession<string>("git.pull", { cwd }, hostId),
+  branches: (cwd: string, hostId?: string | null) => callForSession<Branches>("git.branches", { cwd }, hostId),
+  switchBranch: (cwd: string, branch: string, create: boolean, hostId?: string | null) =>
+    callForSession<string>("git.switch", { cwd, branch, create }, hostId),
 
-  openTerminal: (cwd: string, cols: number, rows: number) =>
-    call<{ id: string }>("terminal.open", { cwd, cols, rows }),
-  terminalInput: (id: string, data: string) => call<null>("terminal.input", { id, data }),
+  openTerminal: async (cwd: string, cols: number, rows: number, hostId?: string | null) => {
+    const resolved = hostId ?? activeSessionHostId();
+    const res = await call<{ id: string }>("terminal.open", { cwd, cols, rows }, resolved);
+    if (resolved) terminalHosts.set(res.id, resolved);
+    return res;
+  },
+  terminalInput: (id: string, data: string) =>
+    call<null>("terminal.input", { id, data }, terminalHosts.get(id) ?? activeSessionHostId()),
   resizeTerminal: (id: string, cols: number, rows: number) =>
-    call<null>("terminal.resize", { id, cols, rows }),
-  closeTerminal: (id: string) => call<null>("terminal.close", { id }),
+    call<null>("terminal.resize", { id, cols, rows }, terminalHosts.get(id) ?? activeSessionHostId()),
+  closeTerminal: (id: string) => {
+    const owner = terminalHosts.get(id) ?? activeSessionHostId();
+    terminalHosts.delete(id);
+    return call<null>("terminal.close", { id }, owner);
+  },
 
-  usageWindows: (force = false) => call<UsageWindow[]>("usage.windows", { force }),
+  usageWindows: (force = false, hostId?: string | null) =>
+    call<UsageWindow[]>("usage.windows", { force }, hostId),
 
-  getSettings: () => call<JsonValue>("settings.get"),
-  setSettings: (path: string, value: JsonValue) => call<null>("settings.set", { path, value }),
+  getSettings: (hostId?: string | null) => call<JsonValue>("settings.get", {}, hostId),
+  setSettings: (path: string, value: JsonValue, hostId?: string | null) =>
+    call<null>("settings.set", { path, value }, hostId),
 
-  devices: () => call<Device[]>("devices.list"),
-  pairDevice: () => call<Pairing>("devices.pair"),
-  revokeDevice: (id: string) => call<null>("devices.revoke", { id }),
+  devices: (hostId?: string | null) => call<Device[]>("devices.list", {}, hostId),
+  pairDevice: (hostId?: string | null) => call<Pairing>("devices.pair", {}, hostId),
+  revokeDevice: (id: string, hostId?: string | null) => call<null>("devices.revoke", { id }, hostId),
 
-  editors: () => call<EditorChoice[]>("platform.editors"),
-  revealFolder: (path: string) => call<null>("platform.reveal", { path }),
-  openEditor: (path: string, editor?: string) =>
-    call<null>("platform.openEditor", { path, ...(editor === undefined ? {} : { editor }) }),
+  peers: (hostId?: string | null) => call<PeerSummary[]>("peers.list", {}, hostId),
+  linkPeer: (address: string, code: string, hostId?: string | null) =>
+    call<PeerSummary>("peers.link", { address, code }, hostId),
+  unlinkPeer: (peerHostId: string, hostId?: string | null) =>
+    call<null>("peers.unlink", { hostId: peerHostId }, hostId),
+  syncPeers: (hostId?: string | null) => call<PeerSummary[]>("peers.sync", {}, hostId),
+  invitePeer: (peerHostId: string, hostId?: string | null) =>
+    call<PeerInvite>("peers.invite", { hostId: peerHostId }, hostId),
 
-  skills: () => call<SkillInfo[]>("skills.list"),
-  toggleSkill: (name: string, enabled: boolean) => call<null>("skills.toggle", { name, enabled }),
+  editors: (hostId?: string | null) => callForSession<EditorChoice[]>("platform.editors", {}, hostId),
+  revealFolder: (path: string, hostId?: string | null) =>
+    callForSession<null>("platform.reveal", { path }, hostId),
+  openEditor: (path: string, editor?: string, hostId?: string | null) =>
+    callForSession<null>("platform.openEditor", { path, ...(editor === undefined ? {} : { editor }) }, hostId),
 
+  skills: (projectId?: string, hostId?: string | null) =>
+    call<SkillInfo[]>(
+      "skills.list",
+      projectId === undefined ? {} : { projectId },
+      projectId ? hostForProject(projectId) : hostId,
+    ),
+  repoSkills: (projectId: string) => call<RepoSkillInfo[]>("skills.repo", { projectId }, hostForProject(projectId)),
+  skillsCatalog: (query?: string, hostId?: string | null) =>
+    call<SkillCatalogEntry[]>("skills.catalog", query === undefined ? {} : { query }, hostId),
+  toggleSkill: (name: string, enabled: boolean, projectId?: string, hostId?: string | null) =>
+    call<null>(
+      "skills.toggle",
+      { name, enabled, ...(projectId === undefined ? {} : { projectId }) },
+      projectId ? hostForProject(projectId) : hostId,
+    ),
+  installSkill: (entry: SkillCatalogEntry, projectId?: string, hostId?: string | null) =>
+    call<SkillInfo>(
+      "skills.install",
+      { entry, ...(projectId === undefined ? {} : { projectId }) },
+      projectId ? hostForProject(projectId) : hostId,
+    ),
+  installSkillRepo: (source: string, projectId?: string, hostId?: string | null) =>
+    call<SkillInfo[]>(
+      "skills.installRepo",
+      { source, ...(projectId === undefined ? {} : { projectId }) },
+      projectId ? hostForProject(projectId) : hostId,
+    ),
+  updateSkills: (names: string[], hostId?: string | null) =>
+    call<SkillsUpdateResult>("skills.update", { names }, hostId),
+  uninstallSkill: (name: string, hostId?: string | null) =>
+    call<null>("skills.uninstall", { name }, hostId),
 
   /** `POST /attachments`: the bytes go over HTTP, not JSON-RPC. Auth is the same cookie or token. */
   uploadAttachment,

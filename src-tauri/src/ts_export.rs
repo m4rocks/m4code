@@ -34,6 +34,7 @@ fn export_protocol() {
     crate::protocol::PendingRequest::export_all().unwrap();
     crate::protocol::PermissionOption::export_all().unwrap();
     crate::protocol::QueuedMessage::export_all().unwrap();
+    crate::protocol::EntryOrigin::export_all().unwrap();
     crate::protocol::Checkpoint::export_all().unwrap();
     crate::protocol::HarnessInfo::export_all().unwrap();
     crate::protocol::ModelInfo::export_all().unwrap();
@@ -53,8 +54,13 @@ fn export_protocol() {
     crate::protocol::FileDiff::export_all().unwrap();
     crate::protocol::Device::export_all().unwrap();
     crate::protocol::Pairing::export_all().unwrap();
+    crate::protocol::PeerSummary::export_all().unwrap();
+    crate::protocol::PeerInvite::export_all().unwrap();
     crate::protocol::EditorChoice::export_all().unwrap();
     crate::protocol::SkillInfo::export_all().unwrap();
+    crate::protocol::SkillCatalogEntry::export_all().unwrap();
+    crate::protocol::RepoSkillInfo::export_all().unwrap();
+    crate::protocol::SkillsUpdateResult::export_all().unwrap();
     crate::protocol::SpendDay::export_all().unwrap();
     crate::harness::defaults::Effort::export_all().unwrap();
     crate::harness::acp::ElicitationKind::export_all().unwrap();

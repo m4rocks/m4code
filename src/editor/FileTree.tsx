@@ -6,7 +6,7 @@ import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 import type { DirEntry } from "@/protocol/DirEntry";
 import { api } from "@/runtime/api";
-import { lastPathSegment } from "@/sessions/sessionList.logic";
+import { lastPathSegment } from "@/lib/path";
 import { ScrollArea } from "@/ui/scroll-area";
 
 import { useEditor } from "./editorStore";

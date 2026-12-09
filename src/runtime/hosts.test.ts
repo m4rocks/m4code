@@ -1,0 +1,57 @@
+import { afterEach, describe, expect, it } from "vitest";
+
+import { normalizeHostUrl, readHostedPairingParams, useHosts } from "./hosts";
+
+afterEach(() => {
+  localStorage.clear();
+  useHosts.setState({ hosts: [], dismissedPeerIds: [] });
+});
+
+describe("hosts", () => {
+  it("normalizes Tailnet IPs, LAN IPs, MagicDNS hostnames, and full URLs", () => {
+    expect(normalizeHostUrl("100.64.0.5:8734")).toEqual({
+      httpBaseUrl: "http://100.64.0.5:8734",
+      wsUrl: "ws://100.64.0.5:8734/ws",
+      displayHost: "100.64.0.5:8734",
+    });
+    expect(normalizeHostUrl("192.168.1.42:8734")).toEqual({
+      httpBaseUrl: "http://192.168.1.42:8734",
+      wsUrl: "ws://192.168.1.42:8734/ws",
+      displayHost: "192.168.1.42:8734",
+    });
+    expect(normalizeHostUrl("my-mac.tailnet.ts.net")).toEqual({
+      httpBaseUrl: "https://my-mac.tailnet.ts.net",
+      wsUrl: "wss://my-mac.tailnet.ts.net/ws",
+      displayHost: "my-mac.tailnet.ts.net",
+    });
+    expect(normalizeHostUrl("wss://mac.ts.net:8443/ws")).toEqual({
+      httpBaseUrl: "https://mac.ts.net:8443",
+      wsUrl: "wss://mac.ts.net:8443/ws",
+      displayHost: "mac.ts.net:8443",
+    });
+    expect(normalizeHostUrl("ftp://invalid")).toBeNull();
+    expect(normalizeHostUrl("   ")).toBeNull();
+  });
+
+  it("reads hosted pairing query parameters", () => {
+    expect(readHostedPairingParams("https://app.m4code.dev/?host=100.64.0.5:8734&code=123-456")).toEqual({
+      host: "100.64.0.5:8734",
+      code: "123456",
+    });
+    expect(readHostedPairingParams("https://app.m4code.dev/")).toBeNull();
+  });
+
+  it("adds, deduplicates, removes, and tracks dismissed peer hosts", () => {
+    useHosts.getState().addHost({ id: "mac", name: "MacBook", url: "wss://mac.ts.net/ws", token: "tok-1" });
+    useHosts.getState().addHost({ id: "pc", name: "Desktop", url: "ws://100.64.0.2:8734/ws", token: "tok-2" });
+    expect(useHosts.getState().hosts.map((h) => h.id)).toEqual(["mac", "pc"]);
+    expect(useHosts.getState().hasHost("pc")).toBe(true);
+
+    useHosts.getState().removeHost("pc", true);
+    expect(useHosts.getState().hasHost("pc")).toBe(false);
+    expect(useHosts.getState().dismissedPeerIds).toContain("pc");
+
+    useHosts.getState().undismissPeer("pc");
+    expect(useHosts.getState().dismissedPeerIds).not.toContain("pc");
+  });
+});

@@ -130,4 +130,17 @@ describe("threadPicker", () => {
     expect(model.modelName).toBe("Opus");
     expect(model.models.map((choice) => choice.id)).not.toContain("default");
   });
+
+  it("falls back to the harness catalog's thinking levels while live session state is closed or loading", () => {
+    const model = threadPicker({
+      threadId: "t1",
+      summary: { harness: "claude", model: "opus", effort: "high" } as Parameters<typeof threadPicker>[0]["summary"],
+      state: null,
+      harnesses: [harness()],
+    });
+
+    expect(model.thinking?.choices.map((choice) => choice.value)).toEqual(["low", "high"]);
+    expect(model.thinking?.value).toBe("high");
+    expect(model.effortName).toBe(effortLabel("high"));
+  });
 });

@@ -35,10 +35,11 @@ export function RewindDialog({
   onConfirm: () => void;
   onOpenChange: (open: boolean) => void;
 }) {
-  const preview = prompt?.trim() ?? "";
+  // Messages sent before the composer stopped escaping markdown hold `ask\_user`; the preview shows what was typed.
+  const preview = (prompt?.trim() ?? "").replace(/\\([\\`*_[\]~])/g, "$1");
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent size="sm">
+      <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{title}</AlertDialogTitle>
           <AlertDialogDescription>
@@ -51,7 +52,7 @@ export function RewindDialog({
             Also restore the files to how they were
           </label>
           {preview !== "" ? (
-            <p className="rounded-md bg-inset px-2 py-1 text-[10px] leading-4 text-subtle-foreground">
+            <p className="line-clamp-3 rounded-md bg-inset px-2 py-1 text-xs leading-4 text-subtle-foreground">
               {preview}
             </p>
           ) : null}

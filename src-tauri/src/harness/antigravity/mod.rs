@@ -64,7 +64,7 @@ pub const ADAPTER: Adapter = Adapter {
     },
     usage: Some(super::UsageSource {
         read: |_| limits::read(&super::runner::locate(Agent::Antigravity).ok_or("agy was not found")?, &crate::datadir::data_dir()),
-        every: Some(std::time::Duration::from_secs(300)),
+        every: Some(std::time::Duration::from_secs(120)),
         after_turn: true,
         live: None,
     }),

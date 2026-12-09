@@ -6,6 +6,7 @@ import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
 
+import { moveSession } from "./sessionActions";
 import { SessionList } from "./SessionList";
 
 /**
@@ -15,6 +16,7 @@ import { SessionList } from "./SessionList";
 
 const host = vi.hoisted(() => ({
   triageThread: vi.fn(async () => null),
+  moveThread: vi.fn(async () => null),
   renameThread: vi.fn(async () => null),
   deleteThread: vi.fn(async () => null),
   updateProject: vi.fn(async () => null),
@@ -49,6 +51,7 @@ function thread(overrides: Partial<ThreadSummary> = {}): ThreadSummary {
     snoozedUntil: null,
     pinnedAt: null,
     archivedAt: null,
+    position: null,
     parentId: null,
     side: false,
     worktree: null,
@@ -78,6 +81,7 @@ function listedIds(): string[] {
 
 beforeEach(() => {
   useSelection.setState({ threadId: null });
+  useAppStore.setState({ welcome: null });
   seed([]);
 });
 
@@ -186,6 +190,63 @@ describe("the session list", () => {
     expect(await screen.findByRole("menuitem", { name: "Rename" })).toBeTruthy();
     expect(screen.getByRole("menuitem", { name: "Pin" })).toBeTruthy();
     expect(screen.getByRole("menuitem", { name: "Delete" })).toBeTruthy();
+  });
+
+  it("shows the host device name on each session row when connected", () => {
+    useAppStore.setState({
+      welcome: {
+        host: {
+          environmentId: "env-1",
+          hostName: "workstation-1",
+          address: null,
+          protocolVersion: 1,
+          version: "1.0.0",
+          capabilities: [],
+          pairingOpen: false,
+        },
+        home: "/home/user",
+        projects,
+        threads: [],
+        harnesses: [],
+        usage: [],
+        settings: {},
+        peers: [],
+        seq: 1,
+      },
+    });
+    seed([thread({ id: "t1", title: "Session one" })]);
+    render(<SessionList />);
+
+    expect(screen.getByText("workstation-1")).toBeTruthy();
+  });
+
+  it("reorders a session optimistically, pins before moving across groups, and rolls back on failure", async () => {
+    seed([thread({ id: "t1", position: 100, pinnedAt: null })]);
+    const calls: string[] = [];
+    host.triageThread.mockImplementationOnce(async () => {
+      calls.push("pin");
+      return null;
+    });
+    host.moveThread.mockImplementationOnce(async () => {
+      calls.push("move");
+      return null;
+    });
+
+    moveSession("t1", 500, true);
+    expect(useAppStore.getState().threads.t1?.position).toBe(500);
+    expect(useAppStore.getState().threads.t1?.pinnedAt).not.toBeNull();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(calls).toEqual(["pin", "move"]);
+    expect(host.triageThread).toHaveBeenCalledWith("t1", "pin");
+    expect(host.moveThread).toHaveBeenCalledWith("t1", 500);
+
+    seed([thread({ id: "t2", position: 100 })]);
+    host.moveThread.mockRejectedValueOnce(new Error("disconnected"));
+    moveSession("t2", 250);
+    expect(useAppStore.getState().threads.t2?.position).toBe(250);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(useAppStore.getState().threads.t2?.position).toBe(100);
   });
 });
 

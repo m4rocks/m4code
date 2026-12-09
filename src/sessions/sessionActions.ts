@@ -50,6 +50,52 @@ export function setSnoozed(id: string, until: number | null): void {
   );
 }
 
+/**
+ * Places a session at `position` in its group; when dropped across the pinned boundary, pins or unpins first so
+ * the host's pin handler does not clear the new position.
+ */
+export function moveSession(id: string, position: number, pinned?: boolean): void {
+  const existing = useAppStore.getState().threads[id];
+  const applyLocal = (nextThread: typeof existing) => {
+    if (nextThread === undefined) return;
+    useAppStore.setState((state) => {
+      const owner = state.threadHosts[id];
+      const ownerEnv = owner ? state.environments[owner] : undefined;
+      return {
+        threads: { ...state.threads, [id]: nextThread },
+        ...(owner && ownerEnv
+          ? {
+              environments: {
+                ...state.environments,
+                [owner]: { ...ownerEnv, threads: { ...ownerEnv.threads, [id]: nextThread } },
+              },
+            }
+          : {}),
+      };
+    });
+  };
+  if (existing !== undefined) {
+    applyLocal({
+      ...existing,
+      position,
+      ...(pinned === undefined ? {} : { pinnedAt: pinned ? Date.now() : null }),
+    });
+  }
+  const work =
+    pinned === undefined
+      ? api.moveThread(id, position)
+      : api.triageThread(id, pinned ? "pin" : "unpin").then(() => api.moveThread(id, position));
+  void work.catch((error: unknown) => {
+    if (existing !== undefined) {
+      const current = useAppStore.getState().threads[id];
+      if (current !== undefined && current.position === position) {
+        applyLocal(existing);
+      }
+    }
+    report("Cannot reorder the session", error);
+  });
+}
+
 export function forkSession(id: string): void {
   api
     .forkThread(id, FORK_FROM_THE_END)

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import {
   DEFAULT_LAYOUT,
+  fitsBeside,
   loadSizes,
   saveSizes,
   syncPanel,
@@ -12,6 +13,15 @@ import {
 afterEach(() => {
   useShellLayout.setState(DEFAULT_LAYOUT);
   localStorage.clear();
+});
+
+describe("fitting beside the conversation", () => {
+  it("docks a pane while the conversation keeps its minimum, and overlays it past that", () => {
+    expect(fitsBeside(1280, 240, 256)).toBe(true);
+    expect(fitsBeside(900, 240, 256)).toBe(false);
+    expect(fitsBeside(900, 0, 256)).toBe(true);
+    expect(fitsBeside(1100, 240, 520)).toBe(false);
+  });
 });
 
 describe("remembered sizes", () => {

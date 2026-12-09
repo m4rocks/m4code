@@ -53,7 +53,7 @@ interface Option {
   color?: string;
 }
 
-export const LIST_WIDTH = 380;
+export const LIST_WIDTH = 340;
 
 export function GithubList({
   query,
@@ -82,11 +82,15 @@ export function GithubList({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex shrink-0 flex-col gap-2 border-b border-border p-3">
-        {/* Keyed on the committed query, so a filter picked elsewhere replaces anything left uncommitted in the box. */}
-        <SearchBox key={formatQuery(query)} query={query} onAction={onAction} />
-        <StateTabs query={query} page={page} onAction={onAction} />
+      <div className="flex shrink-0 flex-col gap-1.5 border-b border-border px-2.5 py-2">
         <div className="flex flex-wrap items-center gap-1.5">
+          {/* Keyed on the committed query, so a filter picked elsewhere replaces anything left uncommitted in the box. */}
+          <div className="min-w-[150px] flex-1">
+            <SearchBox key={formatQuery(query)} query={query} onAction={onAction} />
+          </div>
+          <StateTabs query={query} page={page} onAction={onAction} />
+        </div>
+        <div className="flex flex-wrap items-center gap-1">
           {chips.map((chip) => (
             <ChipButton key={chip.id} chip={chip} query={query} page={page} onAction={onAction} />
           ))}
@@ -94,7 +98,7 @@ export function GithubList({
             <button
               type="button"
               onClick={() => onAction({ type: "clear" })}
-              className="inline-flex h-[26px] items-center gap-1 rounded-[6px] px-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
+              className="inline-flex h-6 items-center gap-1 rounded-[5px] px-1.5 text-[11.5px] text-muted-foreground transition-colors hover:text-foreground"
             >
               <X aria-hidden size={12} />
               Clear
@@ -125,7 +129,7 @@ export function GithubList({
       </div>
 
       {error === null && items.length > 0 && page ? (
-        <div className="shrink-0 border-t border-border p-3 text-[11.5px] text-subtle-foreground">
+        <div className="shrink-0 border-t border-border px-3 py-1.5 text-[11px] text-subtle-foreground">
           {page.next === null ? `${plural(page.total, "result")}` : `Showing ${items.length} of ${page.total}`}
         </div>
       ) : null}
@@ -157,7 +161,7 @@ function SearchBox({ query, onAction }: { query: ListQuery; onAction: (action: Q
             event.currentTarget.blur();
           }
         }}
-        className="h-[30px] rounded-[6px] border-panel-border bg-inset pl-8 text-[12.5px] shadow-none placeholder:text-subtle-foreground focus-visible:ring-0"
+        className="h-7 rounded-[6px] border-panel-border bg-inset pl-7 text-[12px] shadow-none placeholder:text-subtle-foreground focus-visible:ring-0"
       />
     </div>
   );
@@ -171,15 +175,15 @@ function StateTabs({ query, page, onAction }: { query: ListQuery; page: GithubPa
   ];
   return (
     <Tabs value={query.state} onValueChange={(state) => onAction({ type: "state", state: state as "open" | "closed" })}>
-      <TabsList aria-label="Open or closed" className="h-[30px]">
+      <TabsList aria-label="Open or closed" className="h-7">
         {tabs.map((tab) => {
           const Icon = tab.icon;
           return (
-            <TabsTrigger key={tab.state} value={tab.state} className="gap-1.5 px-2.5 text-[12.5px]">
-              <Icon aria-hidden size={13} />
+            <TabsTrigger key={tab.state} value={tab.state} className="gap-1 px-2 text-[12px]">
+              <Icon aria-hidden size={12.5} />
               {tab.label}
               {tab.count === undefined ? null : (
-                <span className="inline-flex h-4 min-w-[18px] items-center justify-center rounded-full bg-accent px-[5px] text-[10.5px] text-muted-foreground">
+                <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-accent px-1 text-[10px] text-muted-foreground">
                   {tab.count}
                 </span>
               )}
@@ -237,7 +241,7 @@ function ChipButton({ chip, query, page, onAction }: { chip: Chip; query: ListQu
         <button
           type="button"
           className={cn(
-            "inline-flex h-[26px] items-center gap-1 rounded-[6px] border px-[9px] text-xs font-medium transition-colors",
+            "inline-flex h-6 items-center gap-1 rounded-[5px] border px-2 text-[11.5px] font-medium transition-colors",
             chip.active
               ? "border-ring bg-accent text-foreground"
               : "border-panel-border bg-background text-muted-foreground hover:bg-secondary-hover hover:text-foreground",
@@ -291,7 +295,7 @@ function ItemRow({ item, now, selected, onOpen }: { item: GithubItem; now: numbe
       onClick={onOpen}
       aria-current={selected}
       className={cn(
-        "relative flex w-full items-start gap-2.5 border-b border-border px-3.5 py-[9px] text-left transition-colors",
+        "relative flex w-full items-start gap-2 border-b border-border px-3 py-2 text-left transition-colors",
         selected ? "bg-row-active" : "hover:bg-row-hover",
       )}
     >

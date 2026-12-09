@@ -3,7 +3,7 @@
 //! from the RPC layer, and publishes entry, state and summary events. Lifted from the legacy `ThreadView`
 //! (`legacy-gpui:src/thread/mod.rs`): `open`, `launch_session`, `on_event`, `steer` and `send_next`.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -16,7 +16,7 @@ use crate::harness::acp::{self, Connection, ElicitationField, ElicitationKind, E
 use crate::harness::permission::Permission;
 use crate::harness::thread::{Entry, Thread, ToolStatus};
 use crate::harness::{Harness, Reopen};
-use crate::protocol::{Checkpoint, ContextUse, Event, NotifyKind, PendingRequest, PermissionOption, QueuedMessage, ThreadState, ThreadStatus};
+use crate::protocol::{Checkpoint, ContextUse, EntryOrigin, Event, NotifyKind, PendingRequest, PermissionOption, QueuedMessage, ThreadState, ThreadStatus};
 use crate::store::db::{Tokens, now_ms};
 
 use super::Host;
@@ -37,9 +37,11 @@ pub enum Command {
     EditQueued(String, String),
     /// Cut the conversation to `len` entries (a rewind); the agent's own history is reset with a fresh session.
     Truncate(usize),
-    /// A question from one of m4code's own tools (`ask_user`), not from ACP: the answers go back over `reply`, and a
-    /// dismissal or an interrupt drops it.
-    Ask { shown: PendingRequest, reply: oneshot::Sender<Map<String, Value>> },
+    /// A question from one of m4code's own tools (`ask_user`, `ask_user_async`), not from ACP; `asker` says who reads
+    /// the answer.
+    Ask { shown: PendingRequest, asker: Asker },
+    /// An `ask_user` question whose tool stopped waiting: it stays open and its answer goes out as the user's message.
+    Defer(String),
     Stop,
 }
 
@@ -75,14 +77,25 @@ fn fire_waiters(waiters: &Mutex<Vec<oneshot::Sender<()>>>) {
     }
 }
 
+/// Who reads the answer to a request.
+#[derive(Debug)]
+pub enum Asker {
+    /// The agent, over ACP.
+    Agent,
+    /// One of m4code's own tools, waiting on the answer (`ask_user`). A dismissal or an interrupt drops the sender.
+    Tool(oneshot::Sender<Map<String, Value>>),
+    /// Nobody waits: the answer reaches the agent as the user's next message (`ask_user_async`, or an `ask_user` that
+    /// stopped waiting). Such a question outlives the turn that asked it.
+    Message,
+}
+
 /// A request the agent made and is waiting on.
 struct Waiting {
     shown: PendingRequest,
     acp_id: Value,
     /// For a question: the field names in order, to build the reply's `content`.
     fields: Vec<ElicitationField>,
-    /// Set for a question m4code's own tool asked; the answer goes here instead of to the agent over ACP.
-    reply: Option<oneshot::Sender<Map<String, Value>>>,
+    asker: Asker,
 }
 
 struct Turn {
@@ -101,6 +114,8 @@ struct Actor {
     session_id: Option<String>,
     capabilities: Value,
     waiting: Vec<Waiting>,
+    /// How the user messages that did not come from the composer arrived, by entry index (`EntryOrigin`).
+    origins: BTreeMap<usize, EntryOrigin>,
     queue: VecDeque<QueuedMessage>,
     turn: Option<Turn>,
     turn_started_at: Option<i64>,
@@ -147,6 +162,7 @@ async fn run(
         host.forget_session(&id);
         return;
     };
+    super::workers::sync_skills(host.clone(), Some(summary.harness));
     let (events_tx, events) = futures::channel::mpsc::unbounded();
     let (turns_tx, turns) = mpsc::unbounded_channel();
     let mut thread = Thread::default();
@@ -162,6 +178,7 @@ async fn run(
         session_id: host.db.session_id(&id),
         capabilities: Value::Null,
         waiting: vec![],
+        origins: host.db.entry_origins(&id).into_iter().enumerate().filter_map(|(at, origin)| Some((at, origin?))).collect(),
         queue: host.db.queued(&id).into(),
         turn: None,
         turn_started_at: None,
@@ -496,12 +513,23 @@ impl Actor {
             Command::Answer { request_id, answers } => {
                 if let Some(at) = self.waiting.iter().position(|w| w.shown.id() == request_id) {
                     let waiting = self.waiting.remove(at);
-                    if let Some(reply) = waiting.reply {
-                        if let Some(answers) = answers {
-                            let _ = reply.send(answers);
+                    match waiting.asker {
+                        Asker::Agent => {}
+                        Asker::Tool(reply) => {
+                            if let Some(answers) = answers {
+                                let _ = reply.send(answers);
+                            }
+                            self.after_answer();
+                            return;
                         }
-                        self.after_answer();
-                        return;
+                        Asker::Message => {
+                            self.after_answer();
+                            if let Some(text) = answers.as_ref().and_then(|answers| answer_message(&waiting.shown, answers)) {
+                                let message = QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text, attachments: vec![], created_at: now_ms(), origin: None };
+                                Box::pin(self.on_command(Command::Send(message, true))).await;
+                            }
+                            return;
+                        }
                     }
                     let reply = match answers {
                         None => acp::elicitation_cancel(),
@@ -554,7 +582,7 @@ impl Actor {
             }
             Command::Compact => {
                 let command = self.harness.adapter().compact_command.unwrap_or("/compact");
-                let message = QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text: command.into(), attachments: vec![], created_at: now_ms() };
+                let message = QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text: command.into(), attachments: vec![], created_at: now_ms(), origin: None };
                 self.queue.push_front(message);
                 self.send_next().await;
             }
@@ -578,6 +606,7 @@ impl Actor {
                 self.turn_started_at = None;
                 self.generation += 1;
                 self.thread.entries.truncate(len);
+                self.origins.retain(|&at, _| at < len);
                 self.dirty = Some(self.dirty.map_or(len, |d| d.min(len)));
                 self.save();
                 self.host.publish_thread(Event::Truncate { thread_id: self.id.clone(), len: len as u32 }, &self.id);
@@ -601,12 +630,17 @@ impl Actor {
                 }
                 self.set_status(ThreadStatus::Idle, None);
             }
-            Command::Ask { shown, reply } => {
+            Command::Ask { shown, asker } => {
                 let fields = match &shown {
                     PendingRequest::Question { fields, .. } => fields.clone(),
                     PendingRequest::Permission { .. } => vec![],
                 };
-                self.wait_on(shown, Value::Null, fields, Some(reply));
+                self.wait_on(shown, Value::Null, fields, asker);
+            }
+            Command::Defer(request_id) => {
+                if let Some(waiting) = self.waiting.iter_mut().find(|w| w.shown.id() == request_id) {
+                    waiting.asker = Asker::Message;
+                }
             }
             Command::Stop => {}
         }
@@ -626,9 +660,8 @@ impl Actor {
         }));
         match deadline("steering the session", reply).await {
             Ok(result) if result["outcome"] == "injected" => {
-                if let Some(at) = self.thread.sent(message.text.clone()) {
-                    self.changed(at);
-                }
+                // A message from another session keeps saying so; otherwise it reads as steered in.
+                self.sent(message.text.clone(), Some(message.origin.clone().unwrap_or(EntryOrigin::Steer)), true);
             }
             _ => {
                 self.host.db.enqueue(&self.id, &message);
@@ -643,8 +676,10 @@ impl Actor {
         {
             c.notify("session/cancel", json!({"sessionId": sid}));
         }
-        // A tool's own question is dismissed by dropping its reply.
-        for waiting in self.waiting.drain(..).filter(|w| w.reply.is_none()) {
+        // A tool's own question is dismissed by dropping its reply; one answered by a later message stays open.
+        let (later, dropped): (Vec<_>, Vec<_>) = self.waiting.drain(..).partition(|w| matches!(w.asker, Asker::Message));
+        self.waiting = later;
+        for waiting in dropped.into_iter().filter(|w| matches!(w.asker, Asker::Agent)) {
             if let Some(c) = &self.connection {
                 let reply = match waiting.shown {
                     PendingRequest::Permission { .. } => acp::permission_outcome(None),
@@ -673,9 +708,7 @@ impl Actor {
         self.host.db.set_queued(&message.id, "sent", None);
         let entry_index = self.thread.entries.len();
         let compact = message.text.starts_with('/');
-        if let Some(at) = self.thread.sent(message.text.clone()) {
-            self.changed(at);
-        }
+        self.sent(message.text.clone(), message.origin.clone(), false);
         let ordinal = self.host.db.checkpoints(&self.id).last().map_or(1, |c| c.ordinal + 1);
         // A checkpoint is captured before the turn starts, never mid-turn (invariant 6).
         if !compact {
@@ -791,7 +824,7 @@ impl Actor {
                 }).collect();
                 let title = if title.is_empty() { tool.as_ref().map_or("The agent asks for permission", |t| t.title.as_str()) } else { title };
                 let shown = PendingRequest::Permission { id: uuid::Uuid::now_v7().to_string(), title: title.into(), tool, options };
-                self.wait_on(shown, id, vec![], None);
+                self.wait_on(shown, id, vec![], Asker::Agent);
             }
             AcpEvent::Elicitation { id, params } => {
                 let fields = acp::parse_elicitation(&params, self.harness.adapter().protocol.elicitation_note);
@@ -803,7 +836,7 @@ impl Actor {
                 }
                 let title = params["message"].as_str().or_else(|| fields.first().map(|f| f.title.as_str())).unwrap_or("The agent has a question").to_string();
                 let shown = PendingRequest::Question { id: uuid::Uuid::now_v7().to_string(), title, fields: fields.clone() };
-                self.wait_on(shown, id, fields, None);
+                self.wait_on(shown, id, fields, Asker::Agent);
             }
             AcpEvent::RequestFailed(error) => {
                 if error.authentication_required() {
@@ -822,11 +855,11 @@ impl Actor {
         }
     }
 
-    fn wait_on(&mut self, shown: PendingRequest, acp_id: Value, fields: Vec<ElicitationField>, reply: Option<oneshot::Sender<Map<String, Value>>>) {
+    fn wait_on(&mut self, shown: PendingRequest, acp_id: Value, fields: Vec<ElicitationField>, asker: Asker) {
         let title = match &shown {
             PendingRequest::Permission { title, .. } | PendingRequest::Question { title, .. } => title.clone(),
         };
-        self.waiting.push(Waiting { shown, acp_id, fields, reply });
+        self.waiting.push(Waiting { shown, acp_id, fields, asker });
         self.set_status(ThreadStatus::NeedsYou, None);
         let thread_title = self.host.db.thread(&self.id).map(|t| t.title).unwrap_or_default();
         self.host.notify(Some(&self.id), &thread_title, &title, NotifyKind::NeedsYou);
@@ -846,10 +879,9 @@ impl Actor {
         }
         let Some(turn) = self.turn.take() else { return };
         self.turn_started_at = None;
+        self.thread.turn_over();
         self.settle_running_tools();
-        for waiting in self.waiting.drain(..) {
-            let _ = waiting;
-        }
+        self.waiting.retain(|w| matches!(w.asker, Asker::Message));
         let thread_title = self.host.db.thread(&self.id).map(|t| t.title).unwrap_or_default();
         match result {
             Ok(value) => {
@@ -870,10 +902,12 @@ impl Actor {
                     let at = self.thread.notice("Stopped.", false);
                     self.changed(at);
                 }
-                self.set_status(ThreadStatus::Idle, None);
-                if !cancelled && self.queue.is_empty() {
+                // A question answered by a later message is still open once the turn that asked it ends.
+                self.set_status(if self.waiting.is_empty() { ThreadStatus::Idle } else { ThreadStatus::NeedsYou }, None);
+                if !cancelled && self.queue.is_empty() && self.waiting.is_empty() {
                     self.host.notify(Some(&self.id), &thread_title, "Finished.", NotifyKind::Finished);
                 }
+                super::usage::refresh_after_turn(self.host.clone(), self.harness);
             }
             Err(why) => {
                 let limited = crate::harness::limits::looks_like_usage_limit_error(&why);
@@ -881,6 +915,7 @@ impl Actor {
                 let at = self.thread.notice(why.clone(), true);
                 self.changed(at);
                 if limited {
+                    super::usage::refresh_after_turn(self.host.clone(), self.harness);
                     self.set_status(ThreadStatus::Limited, Some(why.clone()));
                     self.host.notify(Some(&self.id), &thread_title, &why, NotifyKind::Limited);
                     self.host.on_limited(&self.id, turn.ordinal);
@@ -912,7 +947,7 @@ impl Actor {
         let Some(nudge) = self.runway.observe(&usage, cumulative, handoff, now_ms()) else { return };
         let at = self.thread.notice(format!("Approaching the {} usage limit ({}%) — told the model.", nudge.window_label, nudge.percent_used), false);
         self.changed(at);
-        let message = QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text: nudge.message, attachments: vec![], created_at: now_ms() };
+        let message = QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text: nudge.message, attachments: vec![], created_at: now_ms(), origin: None };
         self.on_command(Command::Send(message, true)).await;
     }
 
@@ -975,16 +1010,29 @@ impl Actor {
         self.host.db.touch_activity(&self.id, now_ms());
     }
 
+    /// A user message joins the conversation, saying how it arrived when that was not the composer's usual send.
+    /// `steered` is a message the running turn took in, whose echo the agent may send back.
+    fn sent(&mut self, text: String, origin: Option<EntryOrigin>, steered: bool) {
+        let at = if steered { self.thread.steered(text) } else { self.thread.sent(text) };
+        let Some(at) = at else { return };
+        match origin {
+            Some(origin) => self.origins.insert(at, origin),
+            None => self.origins.remove(&at),
+        };
+        self.changed(at);
+    }
+
     fn publish_entry(&self, index: usize) {
         if let Some(entry) = self.thread.entries.get(index) {
-            self.host.publish_thread(Event::Entry { thread_id: self.id.clone(), index: index as u32, entry: entry.clone() }, &self.id);
+            let origin = self.origins.get(&index).cloned();
+            self.host.publish_thread(Event::Entry { thread_id: self.id.clone(), index: index as u32, entry: entry.clone(), origin }, &self.id);
         }
     }
 
     fn save(&mut self) {
         let Some(from) = self.dirty.take() else { return };
         let changed: Vec<_> = self.thread.entries.iter().enumerate().skip(from).collect();
-        self.host.db.save_entries(&self.id, &changed, self.thread.entries.len());
+        self.host.db.save_entries_with_origins(&self.id, &changed, self.thread.entries.len(), &self.origins);
     }
 
     fn state(&self) -> ThreadState {
@@ -1057,6 +1105,18 @@ impl Actor {
 /// this way says the transport died, not that the turn did.
 const AGENT_GONE: &str = "the agent stopped";
 
+/// The user's answer to a question nobody waits on, as the message that carries it to the agent; `None` when nothing
+/// was chosen.
+fn answer_message(shown: &PendingRequest, answers: &Map<String, Value>) -> Option<String> {
+    let PendingRequest::Question { title, fields, .. } = shown else { return None };
+    let chosen: Vec<String> = fields.iter().filter_map(|field| match answers.get(&field.field)? {
+        Value::Array(values) => Some(values.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")),
+        Value::String(value) => Some(value.clone()),
+        other => Some(other.to_string()),
+    }).filter(|text| !text.is_empty()).collect();
+    (!chosen.is_empty()).then(|| format!("My answer to your question “{title}”: {}", chosen.join("; ")))
+}
+
 fn is_conversation_update(update: &Value) -> bool {
     matches!(
         update["sessionUpdate"].as_str(),
@@ -1092,7 +1152,7 @@ mod tests {
     }
 
     fn message(text: &str) -> QueuedMessage {
-        QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text: text.into(), attachments: vec![], created_at: now_ms() }
+        QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text: text.into(), attachments: vec![], created_at: now_ms(), origin: None }
     }
 
     /// The actor's own construction, without an agent behind it.
@@ -1109,6 +1169,7 @@ mod tests {
             session_id: None,
             capabilities: Value::Null,
             waiting: vec![],
+            origins: BTreeMap::new(),
             queue: host.db.queued(&summary.id).into(),
             turn: None,
             turn_started_at: None,

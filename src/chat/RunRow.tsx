@@ -1,6 +1,7 @@
-import { CircleCheck, CircleX, LoaderCircle } from "lucide-react";
+import { CircleCheck, CircleX } from "lucide-react";
 
 import { cn } from "@/lib/utils";
+import { Spinner } from "@/ui/spinner";
 
 import { ToolCard } from "./ToolCard";
 import { ThoughtBlock } from "./ThoughtBlock";
@@ -81,7 +82,7 @@ export function RunRow({
   const summary = runSummary(row.items);
   const preview = open ? "" : runPreview(row.items, cwd);
   const leading = running ? (
-    <LoaderCircle className="size-3 animate-spin text-muted-foreground" aria-hidden />
+    <Spinner className="size-3 text-muted-foreground" />
   ) : failed ? (
     <CircleX className="size-[12.5px] text-destructive" aria-hidden />
   ) : (

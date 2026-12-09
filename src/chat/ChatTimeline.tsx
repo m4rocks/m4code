@@ -23,6 +23,7 @@ import {
   type ExpandState,
 } from "./expand.logic";
 import { RunRow } from "./RunRow";
+import { SelectionQuote } from "./SelectionQuote";
 import { noticeOwnsStatus } from "./status.logic";
 import {
   AgentMessageRow,
@@ -39,7 +40,7 @@ import { DockChip } from "./Trace";
  * The conversation, virtualized so a long session stays smooth.
  *
  * The shape is the old app's `ThreadView`: a 14px-topped list in an 840px column with 22px gutters, each row 10px
- * from the next (18 for the last), an 18px fade at the bottom and a "Jump to latest" pill in the corner once the
+ * from the next (18 for the last), an 18px fade at the bottom and a "Jump to latest" pill at the end of the composer's column once the
  * reader leaves the end. A turn reads as its bubble, its steps folded into runs, the answer, and either
  * "Working… 42s Esc to stop" or "Worked for 42s" — never a rule between turns.
  */
@@ -147,6 +148,8 @@ function StepRow({
 
 export function ChatTimeline({ threadId }: { threadId: string }) {
   const entries = useAppStore((state) => state.details[threadId]?.entries) ?? EMPTY_ENTRIES;
+  const entryTimestamps = useAppStore((state) => state.details[threadId]?.entryTimestamps);
+  const entryOrigins = useAppStore((state) => state.details[threadId]?.entryOrigins);
   const state = useAppStore((state) => state.details[threadId]?.state) ?? null;
   const thread = useAppStore((store) => store.threads[threadId]);
   const busy = thread?.status === "working" || thread?.status === "starting";
@@ -168,7 +171,7 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
   const stickRef = useRef(true);
   const [atEnd, setAtEnd] = useState(true);
 
-  const rows = buildTimeline(entries);
+  const rows = buildTimeline(entries, entryTimestamps, entryOrigins);
   const items = itemsFor(rows, sessionNotice);
 
   // Find in session: the bar's own store holds the query; the timeline counts what matches and brings the cursor's
@@ -329,6 +332,8 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
           </div>
         </div>
 
+        <SelectionQuote threadId={threadId} container={scrollRef} />
+
         {/* The old app's 18px fade: content dissolves into the strip above the message box. */}
         <div
           aria-hidden
@@ -337,17 +342,20 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
         />
 
         {atEnd ? null : (
-          <div className="absolute right-[24px] bottom-[22px]">
-            <DockChip
-              lead={<ArrowDownToLine className="size-3" aria-hidden />}
-              onClick={() => {
-                stickRef.current = true;
-                setAtEnd(true);
-                virtualizer.scrollToIndex(items.length - 1, { align: "end" });
-              }}
-            >
-              Jump to latest
-            </DockChip>
+          // The composer's own column and gutter, so the pill lines up with the box's end rather than the pane's.
+          <div className="pointer-events-none absolute inset-x-0 bottom-[10px] flex px-4">
+            <div className="mx-auto flex w-full max-w-[840px] justify-end [&>*]:pointer-events-auto">
+              <DockChip
+                lead={<ArrowDownToLine className="size-3" aria-hidden />}
+                onClick={() => {
+                  stickRef.current = true;
+                  setAtEnd(true);
+                  virtualizer.scrollToIndex(items.length - 1, { align: "end" });
+                }}
+              >
+                Jump to latest
+              </DockChip>
+            </div>
           </div>
         )}
       </div>

@@ -4,31 +4,40 @@ import type { HarnessModelRow } from "@/protocol/HarnessModelRow";
 import { call } from "@/runtime/api";
 
 /**
- * Settings → Harnesses. The host owns the settings this page shows and the rules it enforces (`workers/harnesses.rs`):
- * the last enabled harness stays on, the last ticked model stays ticked, and a path only writes its own harness.
+ * Settings → Harnesses. Strictly per-device: every method targets `hostId` (defaulting to the primary host) so
+ * harness availability and paths never sync across machines.
  */
 
 /** Everything the page shows for one harness: its models, its switches and what the adapter declares. */
-export function readHarness(harness: Harness): Promise<HarnessConfig> {
-  return call<HarnessConfig>("harness.config", { harness });
+export function readHarness(harness: Harness, hostId?: string | null): Promise<HarnessConfig> {
+  return call<HarnessConfig>("harness.config", { harness }, hostId);
 }
 
 /** Ask every enabled harness for its models again; the answers arrive as a `harnesses` event. */
-export function refreshHarnesses(): Promise<unknown> {
-  return call<unknown>("harness.doctor");
+export function refreshHarnesses(hostId?: string | null): Promise<unknown> {
+  return call<unknown>("harness.doctor", {}, hostId);
 }
 
 /** One write of the page, as a settings path and the value it takes. */
-export function writeHarness(harness: Harness, path: string, value: unknown): Promise<null> {
-  return call<null>("harness.set", { harness, path, value });
+export function writeHarness(
+  harness: Harness,
+  path: string,
+  value: unknown,
+  hostId?: string | null,
+): Promise<null> {
+  return call<null>("harness.set", { harness, path, value }, hostId);
 }
 
 /** The models picker's rows: what the adapter offers, then any ticked id it no longer offers. */
-export function readHarnessModels(harness: Harness): Promise<HarnessModelRow[]> {
-  return call<HarnessModelRow[]>("harness.models", { harness });
+export function readHarnessModels(harness: Harness, hostId?: string | null): Promise<HarnessModelRow[]> {
+  return call<HarnessModelRow[]>("harness.models", { harness }, hostId);
 }
 
 /** The ticked models. No list means every model is on, which is how an untouched harness is stored. */
-export function writeHarnessModels(harness: Harness, picked: string[]): Promise<null> {
-  return call<null>("harness.setModels", { harness, picked });
+export function writeHarnessModels(
+  harness: Harness,
+  picked: string[],
+  hostId?: string | null,
+): Promise<null> {
+  return call<null>("harness.setModels", { harness, picked }, hostId);
 }

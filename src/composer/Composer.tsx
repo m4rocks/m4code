@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Editor } from "@tiptap/react";
-import { ArrowUp, Loader2, Paperclip, Square } from "lucide-react";
+import { ArrowUp, Paperclip, Square } from "lucide-react";
 import { toast } from "sonner";
 
 import { useComposerDraft } from "@/chat/composerDraft";
@@ -13,8 +13,10 @@ import { useNewSessionTarget } from "@/sessions/newSession";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/ui/tooltip";
 import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
+import { Spinner } from "@/ui/spinner";
 
 import { ComposerMenu } from "./ComposerMenu";
+import { DeviceChip } from "./DeviceChip";
 import { ModelPicker } from "./ModelPicker";
 import { GitChip } from "./GitChip";
 import { PermissionChip } from "./PermissionChip";
@@ -36,7 +38,9 @@ import {
   stepIndex,
   writeDraft,
 } from "./composer.logic";
-import { initialNewSession, type NewSessionDraft } from "./controls.logic";
+import { readSetting } from "@/settings/settings.logic";
+
+import { defaultEffort, initialNewSession, type NewSessionDraft } from "./controls.logic";
 
 /** Drafts survive a reload; a blocked storage just means no drafts. */
 const drafts = localDrafts();
@@ -60,10 +64,35 @@ export function Composer({
   const state = useAppStore((store) =>
     threadId === null ? null : (store.details[threadId]?.state ?? null),
   );
-  const projects = useAppStore((store) => store.projects);
+  const allProjects = useAppStore((store) => store.projects);
   const threads = useAppStore((store) => store.threads);
-  const harnesses = useAppStore((store) => store.harnesses);
+  const allHarnesses = useAppStore((store) => store.harnesses);
+  const environments = useAppStore((store) => store.environments);
+  const threadHosts = useAppStore((store) => store.threadHosts);
+  const primaryHostId = useAppStore((store) => store.primaryHostId);
   const targetProjectId = useNewSessionTarget((store) => store.projectId);
+  const targetHostPref = useNewSessionTarget((store) => store.hostId);
+
+  const orderedEnvironments = Object.values(environments).sort(
+    (a, b) => Number(b.isLocal) - Number(a.isLocal) || a.name.localeCompare(b.name),
+  );
+  const targetHostId =
+    threadId !== null
+      ? (threadHosts[threadId] ?? primaryHostId)
+      : targetHostPref !== null && environments[targetHostPref] !== undefined
+        ? targetHostPref
+        : (primaryHostId ?? orderedEnvironments.find((env) => env.status === "open")?.id ?? orderedEnvironments[0]?.id ?? null);
+  const targetEnv = targetHostId !== null ? environments[targetHostId] : undefined;
+  // Strictly use the target device's own projects and harnesses so unavailable harnesses/models never appear.
+  const projects = targetEnv ? targetEnv.projects : allProjects;
+  const harnesses = targetEnv ? targetEnv.harnesses : allHarnesses;
+  const settings = useAppStore((state) => (targetHostId !== null ? state.environments[targetHostId]?.settings : null) ?? state.settings);
+
+  useEffect(() => {
+    if (threadId === null && targetHostId !== null) {
+      useAppStore.getState().setActiveSessionHost(targetHostId);
+    }
+  }, [threadId, targetHostId]);
 
   // The saved draft seeds the editor once; after that the editor holds the text and this only tracks emptiness.
   const [initial] = useState(() => draftContent(readDraft(drafts, threadId)));
@@ -91,7 +120,7 @@ export function Composer({
 
   const fallback = initialNewSession({
     projects,
-    threads: Object.values(threads),
+    threads: targetEnv ? Object.values(targetEnv.threads) : Object.values(threads),
     harnesses,
     preferredProjectId: targetProjectId,
   });
@@ -101,7 +130,13 @@ export function Composer({
     projectId: knownTarget ?? fallback.projectId,
     harness: picked.harness ?? fallback.harness,
     model: picked.model ?? fallback.model,
-    effort: picked.effort ?? fallback.effort,
+    effort:
+      picked.effort ??
+      fallback.effort ??
+      defaultEffort(
+        harnesses.find((info) => info.harness === (picked.harness ?? fallback.harness)),
+        readSetting(settings, "new_session.effort"),
+      ),
     permission: picked.permission ?? fallback.permission,
     worktree: picked.worktree ?? false,
   };
@@ -132,7 +167,7 @@ export function Composer({
           });
   const highlighted = clampIndex(menu?.index ?? 0, rows.length);
   const canStart = threadId !== null || (newSession.projectId !== null && newSession.harness !== null);
-  const canSend = (!empty || attachmentCount > 0) && uploading === 0 && !sending && canStart;
+  const canSend = (!empty || attachmentCount > 0) && uploading === 0 && (threadId !== null || !sending) && canStart;
   const modLabel = modifierLabel(typeof navigator === "undefined" ? "" : navigator.userAgent);
 
   // `@` paths and symbols are searched on the host, so the query waits for a pause rather than one request per key.
@@ -145,8 +180,14 @@ export function Composer({
         parsed.kind === "symbol"
           ? parsed.name === ""
             ? Promise.resolve({ paths: [], symbols: [] })
-            : api.searchSymbols(cwd, parsed.name, 20).then((symbols) => ({ paths: [], symbols }))
-          : api.searchFiles(cwd, parsed.path, 20).then((paths) => ({ paths, symbols: [] }));
+            : (targetHostId
+                ? api.searchSymbols(cwd, parsed.name, 20, targetHostId)
+                : api.searchSymbols(cwd, parsed.name, 20)
+              ).then((symbols) => ({ paths: [], symbols }))
+          : (targetHostId
+              ? api.searchFiles(cwd, parsed.path, 20, targetHostId)
+              : api.searchFiles(cwd, parsed.path, 20)
+            ).then((paths) => ({ paths, symbols: [] }));
       search
         .then((result) => {
           if (!cancelled) setFound({ query: mentionQuery, ...result });
@@ -159,7 +200,7 @@ export function Composer({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [mentionQuery, cwd]);
+  }, [mentionQuery, cwd, targetHostId]);
 
   const accept = (row: MenuRow) => {
     if (menu === null) return;
@@ -177,7 +218,7 @@ export function Composer({
   const addFiles = (files: File[]) => {
     if (files.length === 0) return;
     setUploading((count) => count + files.length);
-    uploadFiles(files, api.uploadAttachment)
+    uploadFiles(files, (file) => api.uploadAttachment(file, targetHostId))
       .then((result) => {
         editorRef.current?.attach(
           result.uploaded.map(({ attachment, file }) => ({
@@ -224,7 +265,7 @@ export function Composer({
       return;
     }
     try {
-      const created = await api.createThread({
+      const payload = {
         cwd: project.path,
         harness: newSession.harness,
         model: newSession.model,
@@ -235,7 +276,11 @@ export function Composer({
         parentId: null,
         side: false,
         worktree: newSession.worktree,
-      });
+      };
+      const created = targetHostId ? await api.createThread(payload, targetHostId) : await api.createThread(payload);
+      if (targetHostId !== null) {
+        useAppStore.getState().applyEnvironmentEvent(targetHostId, { type: "thread", seq: 0, thread: created });
+      }
       cleared();
       useSelection.getState().select(created.id);
       onCreated?.(created.id);
@@ -245,30 +290,35 @@ export function Composer({
   };
 
   const submit = async (intent: "send" | "queue" | "steer") => {
-    // Enter and the button both arrive here, so the guard lives here: a second Enter mid-flight would start a
-    // second session, and one during an upload would send without the file it is waiting for.
+    // Enter and the button both arrive here: guard duplicate session creation on home and in-flight uploads, while
+    // existing sessions clear optimistically so you can queue the next message immediately without waiting.
     const box = editorRef.current;
-    if (box === null || sendingRef.current || uploading > 0 || !canStart) return;
+    if (box === null || uploading > 0 || !canStart) return;
+    if (threadId === null && sendingRef.current) return;
     const text = box.markdown();
     const ids = box.attachmentIds();
     if (!hasSendableContent(text, ids.length)) return;
-    sendingRef.current = true;
-    setSending(true);
-    try {
-      if (threadId === null) {
+    if (threadId === null) {
+      sendingRef.current = true;
+      setSending(true);
+      try {
         await createSession(text, ids);
-        return;
+      } finally {
+        sendingRef.current = false;
+        setSending(false);
       }
+      return;
+    }
+    cleared();
+    requestAnimationFrame(() => editorRef.current?.focus());
+    try {
       await api.sendMessage({ threadId, text, attachments: ids, steer: intent === "steer" });
-      cleared();
-      requestAnimationFrame(() => editorRef.current?.focus());
     } catch (error) {
+      // The box cleared before the host answered; a message it refused comes back so nothing typed is lost.
+      editorRef.current?.receive([{ kind: "text", text }]);
       toast.error(intent === "steer" ? "Could not steer the turn" : "Could not send the message", {
         description: messageOf(error),
       });
-    } finally {
-      sendingRef.current = false;
-      setSending(false);
     }
   };
 
@@ -307,8 +357,13 @@ export function Composer({
   };
 
   const pick = (patch: Partial<NewSessionDraft>) => {
-    if (patch.projectId !== undefined) useNewSessionTarget.getState().set(patch.projectId);
+    if (patch.projectId !== undefined) useNewSessionTarget.getState().set(patch.projectId, targetHostId);
     setPicked((current) => ({ ...current, ...patch }));
+  };
+  const pickDevice = (nextHostId: string) => {
+    if (nextHostId === targetHostId) return;
+    useNewSessionTarget.getState().setHost(nextHostId);
+    setPicked({});
   };
   const picker =
     threadId === null
@@ -379,46 +434,45 @@ export function Composer({
             {/* Wraps rather than shrinks: a narrow column would otherwise crush the chips into each other and push
                 the send button out of the box. */}
             <div className="flex flex-wrap items-center gap-1.5 px-[10px] py-2">
-              <ModelPicker picker={picker} disabled={sending} />
+              <ModelPicker picker={picker} />
 
               <PermissionChip
                 value={threadId === null ? newSession.permission : (summary?.permission ?? null)}
                 allowed={permissionHarness?.permissions}
-                disabled={sending}
                 onPick={(permission) => {
                   if (threadId === null) {
                     pick({ permission });
                     return;
                   }
-                  void api
-                    .setThreadPermission(threadId, permission)
-                    .catch((error: unknown) =>
-                      toast.error("Could not change the permission mode", { description: messageOf(error) }),
-                    );
+                  const store = useAppStore.getState();
+                  const prev = store.threads[threadId];
+                  const hostId = store.threadHosts[threadId] ?? store.primaryHostId;
+                  if (prev) {
+                    const next = { ...prev, permission };
+                    if (hostId !== null && store.environments[hostId] !== undefined) {
+                      store.applyEnvironmentEvent(hostId, { type: "thread", seq: 0, thread: next });
+                    } else {
+                      useAppStore.setState((s) => ({ threads: { ...s.threads, [threadId]: next } }));
+                    }
+                  }
+                  void api.setThreadPermission(threadId, permission).catch((error: unknown) => {
+                    if (prev) {
+                      const cur = useAppStore.getState();
+                      if (hostId !== null && cur.environments[hostId] !== undefined) {
+                        cur.applyEnvironmentEvent(hostId, { type: "thread", seq: 0, thread: prev });
+                      } else {
+                        useAppStore.setState((s) => ({ threads: { ...s.threads, [threadId]: prev } }));
+                      }
+                    }
+                    toast.error("Could not change the permission mode", { description: messageOf(error) });
+                  });
                 }}
-              />
-
-              {threadId === null ? (
-                <ProjectChip
-                  projects={projects}
-                  value={newSession.projectId}
-                  disabled={sending}
-                  onPick={(projectId) => pick({ projectId, worktree: false })}
-                />
-              ) : null}
-
-              <GitChip
-                cwd={cwd}
-                worktree={threadId === null ? newSession.worktree : (summary?.worktree ?? null)}
-                onWorktree={threadId === null ? (worktree) => pick({ worktree }) : undefined}
-                disabled={sending}
               />
 
               <button
                 type="button"
                 aria-label="Attach files"
                 title="Attach files, or paste and drop them"
-                disabled={sending}
                 onClick={() => fileInputRef.current?.click()}
                 className="ms-auto inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-row-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
               >
@@ -456,7 +510,7 @@ export function Composer({
                     className="inline-flex size-7 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground outline-none transition-colors hover:bg-primary-hover focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-30"
                   >
                     {sending ? (
-                      <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                      <Spinner className="size-3.5" />
                     ) : (
                       <ArrowUp className="size-4" aria-hidden="true" />
                     )}
@@ -478,6 +532,31 @@ export function Composer({
                 event.target.value = "";
                 addFiles(files);
               }}
+            />
+          </div>
+
+          <div className="mt-1.5 flex flex-wrap items-center gap-1 px-1">
+            <DeviceChip
+              environments={orderedEnvironments}
+              value={targetHostId}
+              locked={threadId !== null}
+              onPick={pickDevice}
+            />
+
+            {threadId === null ? (
+              <ProjectChip
+                projects={projects}
+                value={newSession.projectId}
+                hostId={targetHostId}
+                onPick={(projectId) => pick({ projectId, worktree: false })}
+              />
+            ) : null}
+
+            <GitChip
+              cwd={cwd}
+              hostId={targetHostId}
+              worktree={threadId === null ? newSession.worktree : (summary?.worktree ?? null)}
+              onWorktree={threadId === null ? (worktree) => pick({ worktree }) : undefined}
             />
           </div>
 

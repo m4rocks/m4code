@@ -43,6 +43,53 @@ interface StoredLayout {
 
 const SHELL_KEY = "m4code.shell.layout";
 const SIZES_KEY = "m4code.shell.sizes";
+const WIDTHS_KEY = "m4code.shell.widths";
+
+/** The side columns, whose widths are kept in pixels so a bigger or smaller window does not stretch them. */
+export type SideColumn = "left" | "cards" | "github";
+
+/** Each column's width until it is dragged, and its limits. The cards and the GitHub pane share the right column. */
+export const COLUMN_WIDTHS: Record<SideColumn, { initial: number; min: number; max: number }> = {
+  left: { initial: 240, min: 200, max: 420 },
+  cards: { initial: 256, min: 220, max: 440 },
+  github: { initial: 520, min: 380, max: 760 },
+};
+
+/** The narrowest the conversation may get before a pane beside it opens over it instead. */
+export const CHAT_MIN_WIDTH = 440;
+
+/** The narrowest the editor is worth opening beside the conversation. */
+export const EDITOR_MIN_WIDTH = 520;
+
+/**
+ * Whether a pane `side` pixels wide fits beside the conversation in a window `window` wide, with the session list
+ * taking `left` (0 when hidden). When it does not, the pane opens over the conversation instead.
+ */
+export function fitsBeside(window: number, left: number, side: number): boolean {
+  return window - left - side >= CHAT_MIN_WIDTH;
+}
+
+/** A column's remembered width, held to its limits. */
+export function loadWidth(column: SideColumn): number {
+  const { initial, min, max } = COLUMN_WIDTHS[column];
+  try {
+    const stored = (JSON.parse(localStorage.getItem(WIDTHS_KEY) ?? "{}") as Partial<Record<SideColumn, unknown>>)[column];
+    return typeof stored === "number" && Number.isFinite(stored) ? Math.min(max, Math.max(min, Math.round(stored))) : initial;
+  } catch {
+    return initial;
+  }
+}
+
+export function saveWidth(column: SideColumn, width: number): void {
+  if (!(width > 0)) return;
+  try {
+    const all = JSON.parse(localStorage.getItem(WIDTHS_KEY) ?? "{}") as Record<string, number>;
+    all[column] = Math.round(width);
+    localStorage.setItem(WIDTHS_KEY, JSON.stringify(all));
+  } catch {
+    // No storage, no memory.
+  }
+}
 
 export const DEFAULT_LAYOUT: StoredLayout = {
   leftOpen: true,

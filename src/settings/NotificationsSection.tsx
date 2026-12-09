@@ -8,7 +8,7 @@ import { writeSetting } from "./writer";
 /**
  * The desktop notices the host sends, one switch each, and the heads-up it gives the model: every row here is read by
  * the host (`Host::notify` and the session's limit watch), so nothing on this page is decoration. When a usage limit
- * runs out is a session policy, decided in General.
+ * runs out is a session policy, decided on Sessions.
  */
 export function NotificationsSection() {
   const settings = useAppStore((state) => state.settings);

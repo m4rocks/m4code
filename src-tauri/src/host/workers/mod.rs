@@ -61,6 +61,10 @@ pub fn apply_limit_policy(host: &Arc<Host>, id: &str) {
     jobs::apply_limit_policy(host, id)
 }
 
+pub fn sync_skills(host: Arc<Host>, extra: Option<crate::harness::Harness>) {
+    extras::sync_skills_background(host, extra);
+}
+
 /// Start the host's periodic jobs: snooze wake, limit recovery, attachment sweep, event pruning.
 pub fn start(host: Arc<Host>) {
     jobs::start(host)

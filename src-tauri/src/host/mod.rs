@@ -4,6 +4,7 @@
 pub mod auth;
 pub mod bridge;
 pub mod fresh;
+pub mod peers;
 pub mod rpc;
 pub mod server;
 pub mod session;
@@ -19,7 +20,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
-use crate::protocol::{ErrorCode, Event, HarnessInfo, HostDescriptor, ModelInfo, NotifyKind, ThreadState, ThreadStatus, ThreadSummary, CAPABILITIES, PROTOCOL_VERSION};
+use crate::protocol::{ClientKind, Device, ErrorCode, Event, HarnessInfo, HostDescriptor, ModelInfo, NotifyKind, ThreadState, ThreadStatus, ThreadSummary, CAPABILITIES, PROTOCOL_VERSION};
 use crate::store::db::{Db, now_ms};
 
 /// A published event and, for thread-scoped ones, the thread it belongs to so only subscribers receive it.
@@ -46,6 +47,18 @@ pub struct Host {
     probing: Mutex<HashSet<crate::harness::Harness>>,
     /// Why the last model lookup of a harness failed, shown as its problem until one succeeds.
     lookup_errors: Mutex<HashMap<crate::harness::Harness, String>>,
+    /// The loopback (or configured) listen address once the server is bound.
+    listen_addr: Mutex<Option<std::net::SocketAddr>>,
+    /// The Tailnet address reachable by remote clients once bound, if Tailscale is active.
+    remote_addr: Mutex<Option<std::net::SocketAddr>>,
+    /// Peers learned transitively through directly linked peers.
+    discovered_peers: Mutex<HashMap<String, peers::DiscoveredPeer>>,
+    /// Active WebSocket connections mapped to their paired device id.
+    active_connections: Mutex<HashMap<String, String>>,
+    /// Last reported client kind per paired device id.
+    device_kinds: Mutex<HashMap<String, ClientKind>>,
+    /// Paired clients reported by remote peers during sync.
+    peer_clients: Mutex<HashMap<String, Vec<Device>>>,
 }
 
 impl Host {
@@ -62,7 +75,10 @@ impl Host {
                 id
             }
         };
-        let host_name = crate::platform::host_name();
+        let host_name = std::env::var("M4CODE_HOST_NAME")
+            .ok()
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(crate::platform::host_name);
         let (events, _) = broadcast::channel(4096);
         let host = Arc::new(Self {
             db,
@@ -79,6 +95,12 @@ impl Host {
             harnesses: Default::default(),
             probing: Default::default(),
             lookup_errors: Default::default(),
+            listen_addr: Default::default(),
+            remote_addr: Default::default(),
+            discovered_peers: Default::default(),
+            active_connections: Default::default(),
+            device_kinds: Default::default(),
+            peer_clients: Default::default(),
         });
         host.recover();
         Ok(host)
@@ -98,10 +120,74 @@ impl Host {
         }
     }
 
+    /// Address another machine or hosted web client can reach this host at (prefers the Tailnet listener).
+    pub fn pair_address(&self) -> Option<String> {
+        let addr = (*self.remote_addr.lock().unwrap()).or(*self.listen_addr.lock().unwrap())?;
+        Some(format!("http://{addr}"))
+    }
+
+    pub fn discovered_peers(&self) -> Vec<peers::DiscoveredPeer> {
+        self.discovered_peers.lock().unwrap().values().cloned().collect()
+    }
+
+    pub fn record_discovered_peer(&self, peer: peers::DiscoveredPeer) -> bool {
+        let mut map = self.discovered_peers.lock().unwrap();
+        let changed = map.get(&peer.host_id) != Some(&peer);
+        if changed {
+            map.insert(peer.host_id.clone(), peer);
+        }
+        changed
+    }
+
+    pub fn register_device_connection(&self, connection_id: &str, device_id: &str) {
+        self.active_connections.lock().unwrap().insert(connection_id.to_string(), device_id.to_string());
+    }
+
+    pub fn unregister_device_connection(&self, connection_id: &str) {
+        self.active_connections.lock().unwrap().remove(connection_id);
+    }
+
+    pub fn set_device_kind(&self, device_id: &str, kind: ClientKind) {
+        self.device_kinds.lock().unwrap().insert(device_id.to_string(), kind);
+    }
+
+    pub fn devices_with_status(&self, current_device: Option<&str>) -> Vec<Device> {
+        let active: HashSet<String> = self.active_connections.lock().unwrap().values().cloned().collect();
+        let kinds = self.device_kinds.lock().unwrap().clone();
+        let mut devices = self.db.devices();
+        for device in &mut devices {
+            device.current = current_device == Some(device.id.as_str());
+            device.online = active.contains(&device.id);
+            device.client_kind = kinds.get(&device.id).copied();
+        }
+        devices
+    }
+
+    pub fn record_peer_clients(&self, host_id: &str, mut clients: Vec<Device>) -> bool {
+        for client in &mut clients {
+            client.current = false;
+        }
+        let mut map = self.peer_clients.lock().unwrap();
+        let changed = map.get(host_id) != Some(&clients);
+        if changed {
+            map.insert(host_id.to_string(), clients);
+        }
+        changed
+    }
+
+    pub fn peer_clients_for(&self, host_id: &str) -> Vec<Device> {
+        self.peer_clients.lock().unwrap().get(host_id).cloned().unwrap_or_default()
+    }
+
+    pub fn remove_discovered_peer(&self, host_id: &str) {
+        self.discovered_peers.lock().unwrap().remove(host_id);
+    }
+
     pub fn descriptor(&self) -> HostDescriptor {
         HostDescriptor {
             environment_id: self.environment_id.clone(),
             host_name: self.host_name.clone(),
+            address: self.pair_address(),
             protocol_version: PROTOCOL_VERSION,
             version: env!("CARGO_PKG_VERSION").into(),
             capabilities: CAPABILITIES.iter().map(|c| c.to_string()).collect(),
@@ -145,9 +231,8 @@ impl Host {
         value
     }
 
-    /// Set one dot-path in the settings and publish the result. A path under `client.` is stored as given; anything
-    /// else must still decode as `Settings`, so a typo cannot corrupt what the adapters read.
-    pub fn set_setting(&self, path: &str, value: Value) -> Result<(), String> {
+    /// Set one dot-path in the settings without touching sync timestamps (used when applying synced peer updates).
+    pub fn apply_synced_setting(&self, path: &str, value: Value) -> Result<(), String> {
         if let Some(rest) = path.strip_prefix("client.") {
             let mut client = self.db.setting("environment", "client").unwrap_or_else(|| json!({}));
             set_path(&mut client, rest, value);
@@ -159,6 +244,14 @@ impl Host {
             self.db.set_setting("environment", "settings", &serde_json::to_value(parsed).map_err(|e| e.to_string())?);
         }
         self.publish(Event::Settings { settings: self.settings_value() });
+        Ok(())
+    }
+
+    /// Set one dot-path in the settings, record its sync timestamp if shared, and publish the result. A path under
+    /// `client.` is stored as given; anything else must still decode as `Settings`.
+    pub fn set_setting(&self, path: &str, value: Value) -> Result<(), String> {
+        self.apply_synced_setting(path, value.clone())?;
+        peers::record_setting_change(self, path, &value);
         Ok(())
     }
 
@@ -651,6 +744,8 @@ pub async fn start(options: Options) -> Result<Launch, String> {
     };
     let host = Host::open(options.data.clone())?;
     let (bound, server) = server::serve(host.clone(), options.bind, options.allow_any_bind).await?;
+    *host.listen_addr.lock().unwrap() = Some(bound.addr);
+    *host.remote_addr.lock().unwrap() = bound.remote_addr;
     let advert = json!({"url": format!("ws://{}/ws", bound.addr), "http": format!("http://{}", bound.addr), "token": host.auth.bootstrap(), "pid": std::process::id()});
     let path = advert_path(&options.data);
     if let Err(why) = write_advert(&path, &advert.to_string()) {
@@ -660,6 +755,7 @@ pub async fn start(options: Options) -> Result<Launch, String> {
     bridge::start(host.clone());
     watch::start(host.clone());
     usage::start(host.clone());
+    peers::start(host.clone());
     host.refresh_models();
     Ok(Launch::Started(Started { host, addr: bound.addr, server, _lock: lock }))
 }

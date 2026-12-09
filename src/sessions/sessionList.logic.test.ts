@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 
+import { lastPathSegment } from "@/lib/path";
+
 import {
   buildSessionList,
   byPinnedThenCreated,
   isUnread,
-  lastPathSegment,
   relativeTime,
   sessionPlacement,
   sessionStatus,
@@ -38,6 +39,7 @@ function thread(overrides: Partial<SessionThread> = {}): SessionThread {
     snoozedUntil: null,
     pinnedAt: null,
     archivedAt: null,
+    position: null,
     parentId: null,
     side: false,
     worktree: null,

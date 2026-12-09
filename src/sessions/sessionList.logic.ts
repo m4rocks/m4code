@@ -27,6 +27,7 @@ export type SessionThread = Pick<
   | "parentId"
   | "side"
   | "worktree"
+  | "position"
 >;
 
 /** The attention a row's indicator shows. `starting` reads as working: both are a spinner. */
@@ -110,12 +111,6 @@ export interface SessionListOptions {
   shelves?: Readonly<Record<SessionShelf, boolean>>;
   /** Lists every session at the top level, ignoring nesting. For stepping session to session. */
   flat?: boolean;
-}
-
-/** The last segment of a path, for a folder name or a worktree badge. */
-export function lastPathSegment(path: string): string {
-  const parts = path.split(/[\\/]+/).filter((part) => part.length > 0);
-  return parts.length > 0 ? parts[parts.length - 1]! : path;
 }
 
 export function buildSessionList(
@@ -209,16 +204,39 @@ function byCreatedDesc(left: SessionThread, right: SessionThread): number {
   return right.createdAt - left.createdAt || left.id.localeCompare(right.id);
 }
 
-/** Pinned sessions lead; the rest follow the order they were started in, newest first. */
+/**
+ * Where a session sorts in its group, newest first: where it was dragged to, else when it was pinned or started. All
+ * three are milliseconds, so a dragged session lands between the two it was dropped between.
+ */
+export function sortKey(thread: Pick<SessionThread, "position" | "pinnedAt" | "createdAt">): number {
+  return thread.position ?? thread.pinnedAt ?? thread.createdAt;
+}
+
+/** Pinned sessions lead; each group keeps the order it was dragged into, and otherwise the newest first. */
 export function byPinnedThenCreated(left: SessionThread, right: SessionThread): number {
   const leftPinned = left.pinnedAt !== null;
   const rightPinned = right.pinnedAt !== null;
   if (leftPinned !== rightPinned) return leftPinned ? -1 : 1;
-  if (leftPinned && rightPinned) {
-    const byPin = (right.pinnedAt ?? 0) - (left.pinnedAt ?? 0);
-    if (byPin !== 0) return byPin;
+  return sortKey(right) - sortKey(left) || byCreatedDesc(left, right);
+}
+
+/**
+ * Where a session dropped between `above` and `below` (either missing at an end of the list) goes: between their
+ * keys, and in the pinned group when it lands among pinned sessions.
+ */
+export function dropPlace(
+  above: SessionThread | undefined,
+  below: SessionThread | undefined,
+): { position: number; pinned: boolean } | null {
+  if (above === undefined && below === undefined) return null;
+  // The group follows the session above, or the one below at the very top.
+  const pinned = (above ?? below)!.pinnedAt !== null;
+  const STEP = 1000;
+  if (above !== undefined && below !== undefined && (below.pinnedAt !== null) === pinned) {
+    return { position: Math.round((sortKey(above) + sortKey(below)) / 2), pinned };
   }
-  return byCreatedDesc(left, right);
+  if (above !== undefined) return { position: sortKey(above) - STEP, pinned };
+  return { position: sortKey(below!) + STEP, pinned };
 }
 
 /** Subagents read in the order they started. */

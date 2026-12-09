@@ -76,6 +76,7 @@ pub async fn continue_fresh(host: &Arc<Host>, id: &str) -> Result<ThreadSummary,
             parent_id: None,
             side: false,
             worktree: false,
+            origin: None,
         },
         false,
     )
@@ -86,7 +87,9 @@ pub async fn continue_fresh(host: &Arc<Host>, id: &str) -> Result<ThreadSummary,
     host.db.save_entries(&created.id, &[(0, &notice)], 1);
     host.publish_row(&created.id);
     // The seed goes in as the session's first message, so the agent starts from the summary rather than an empty prompt.
-    let message = QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text: seed_prompt(&source.title, &summary), attachments: vec![], created_at: now_ms() };
+    let message = QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text: seed_prompt(&source.title, &summary), attachments: vec![], created_at: now_ms(),
+        // The summary comes from the session this one continues, so the message says where it came from.
+        origin: Some(crate::protocol::EntryOrigin::Session { id: source.id.clone(), title: source.title.clone() }) };
     host.session(&created.id).send(super::session::Command::Send(message, false));
     let mut thread = host.db.thread(&created.id).unwrap_or(created);
     thread.title = title;

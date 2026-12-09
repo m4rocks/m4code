@@ -1,7 +1,15 @@
-import { ChevronDown, FolderOpen, Plus, Search, Settings2 } from "lucide-react";
+import { Check, ChevronDown, FolderOpen, Monitor, Plus, Search, Settings2 } from "lucide-react";
 import { useMemo, useState } from "react";
-import { toast } from "sonner";
 
+import { DeviceIcon } from "@/components/DeviceIcon";
+import { ProjectMenu } from "@/components/ProjectMenu";
+import { cn } from "@/lib/utils";
+import { usePlatform } from "@/platform/usePlatform";
+import { useAppStore } from "@/runtime/store";
+import { SessionList } from "@/sessions/SessionList";
+import { startNewSession } from "@/sessions/newSession";
+import { runCommand } from "@/shell/commands";
+import { Button } from "@/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -9,48 +17,59 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/ui/dropdown-menu";
-
-import { messageOf } from "@/lib/errors";
-import { cn } from "@/lib/utils";
-import { Button } from "@/ui/button";
-import { usePlatform } from "@/platform/usePlatform";
-import { api } from "@/runtime/api";
-import { AddProjectDialog } from "@/sessions/AddProjectDialog";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/ui/input-group";
-import { SessionList } from "@/sessions/SessionList";
-import { startNewSession } from "@/sessions/newSession";
-import { useAppStore } from "@/runtime/store";
-import { runCommand } from "@/shell/commands";
 
 import { UsageFooter } from "./UsageFooter";
 
 /**
- * The sessions panel, as the old app had it: the project chip and the way into Settings, the search field, the
- * row that starts a session, the list, and the usage limits at the foot.
+ * The sessions panel: project filter, optional device filter when multiple devices are connected, Settings, search,
+ * "New session", the unified session list across every connected device, and usage limits at the foot.
  */
-export function SessionsPanel() {
-  const [adding, setAdding] = useState(false);
+export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } = {}) {
   const [filter, setFilter] = useState("");
   const projects = useAppStore((state) => state.projects);
+  const projectHosts = useAppStore((state) => state.projectHosts);
+  const environments = useAppStore((state) => state.environments);
+  const primaryHostId = useAppStore((state) => state.primaryHostId);
   const [projectId, setProjectId] = useState<string | null>(null);
-  const chosen = projects.find((project) => project.id === projectId) ?? null;
+  const [deviceId, setDeviceId] = useState<string | null>(null);
+
+  const orderedEnvs = useMemo(
+    () =>
+      Object.values(environments).sort(
+        (a, b) => Number(b.isLocal) - Number(a.isLocal) || a.name.localeCompare(b.name),
+      ),
+    [environments],
+  );
+  const multiDevice = orderedEnvs.length > 1;
+  const activeDeviceFilter = deviceId !== null && environments[deviceId] !== undefined ? deviceId : null;
+  const visibleProjects = useMemo(
+    () =>
+      activeDeviceFilter === null
+        ? projects
+        : projects.filter((project) => projectHosts[project.id] === activeDeviceFilter),
+    [projects, projectHosts, activeDeviceFilter],
+  );
+  const deviceNames = useMemo(() => {
+    if (!multiDevice || activeDeviceFilter !== null) return undefined;
+    const names: Record<string, string> = {};
+    for (const project of visibleProjects) {
+      const hostId = projectHosts[project.id];
+      const owner = hostId ? environments[hostId] : undefined;
+      if (owner) names[project.id] = owner.name;
+    }
+    return names;
+  }, [multiDevice, activeDeviceFilter, visibleProjects, projectHosts, environments]);
+  const chosen = visibleProjects.find((project) => project.id === projectId) ?? null;
   const projectName = chosen?.name ?? "All projects";
+  const chosenDevice = activeDeviceFilter !== null ? (environments[activeDeviceFilter] ?? null) : null;
 
   const query = useMemo(() => filter.trim().toLowerCase(), [filter]);
 
-  // The desktop's own folder picker when there is one, once per click; a browser browses the host's folders instead.
   const platform = usePlatform();
   const mac = platform?.platformName === "macos";
-  const addProject = () => {
-    const pick = platform?.pickFolder ?? null;
-    if (pick === null) {
-      setAdding(true);
-      return;
-    }
-    void pick()
-      .then((folder) => (folder === null ? undefined : api.addProject(folder)))
-      .catch((cause: unknown) => toast.error("Could not add the project", { description: messageOf(cause) }));
-  };
+
+  const addTargetHostId = activeDeviceFilter ?? primaryHostId ?? orderedEnvs[0]?.id ?? null;
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -61,28 +80,79 @@ export function SessionsPanel() {
         className={cn("flex shrink-0 items-center gap-1 px-2", mac && "mt-7")}
         style={{ height: "var(--topbar-h)" }}
       >
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button
-              type="button"
-              className="flex h-6 min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-2 text-[13px] text-muted-foreground outline-none transition-colors hover:bg-row-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
-            >
-              <FolderOpen aria-hidden className="size-[13px]" />
-              <span className="min-w-0 truncate">{projectName}</span>
-              <ChevronDown aria-hidden className="size-3 shrink-0" />
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className="min-w-[200px]">
-            <DropdownMenuItem onSelect={() => setProjectId(null)}>All projects</DropdownMenuItem>
-            {projects.map((project) => (
-              <DropdownMenuItem key={project.id} onSelect={() => setProjectId(project.id)}>
-                <span className="min-w-0 flex-1 truncate">{project.name}</span>
+        <ProjectMenu
+          projects={visibleProjects}
+          value={chosen?.id ?? null}
+          allLabel="All projects"
+          addHostId={addTargetHostId}
+          deviceNames={deviceNames}
+          side="bottom"
+          onPick={setProjectId}
+        >
+          <button
+            type="button"
+            className="flex h-6 min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-md px-1.5 text-[12.5px] text-muted-foreground outline-none transition-colors hover:bg-row-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+          >
+            <FolderOpen aria-hidden className="size-[13px] shrink-0" />
+            <span className="min-w-0 truncate">{projectName}</span>
+            <ChevronDown aria-hidden className="size-3 shrink-0" />
+          </button>
+        </ProjectMenu>
+
+        {multiDevice ? (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                aria-label={`Filter by device: ${chosenDevice?.name ?? "All devices"}`}
+                title={chosenDevice ? `Showing ${chosenDevice.name}` : "All connected devices"}
+                className={cn(
+                  "flex h-6 max-w-[42%] shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-[12px] outline-none transition-colors hover:bg-row-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring",
+                  chosenDevice ? "bg-row-hover text-foreground" : "text-muted-foreground",
+                )}
+              >
+                {chosenDevice ? (
+                  <DeviceIcon name={chosenDevice.name} isLocal={chosenDevice.isLocal} className="size-3 shrink-0" />
+                ) : (
+                  <Monitor aria-hidden className="size-3 shrink-0" />
+                )}
+                <span className="min-w-0 truncate">{chosenDevice?.name ?? "All"}</span>
+                <ChevronDown aria-hidden className="size-3 shrink-0" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="min-w-[200px]">
+              <DropdownMenuItem
+                onSelect={() => {
+                  setDeviceId(null);
+                  setProjectId(null);
+                }}
+              >
+                <Monitor aria-hidden className="size-3.5 text-muted-foreground" />
+                <span className="min-w-0 flex-1 truncate">All devices</span>
+                {activeDeviceFilter === null ? <Check aria-hidden className="size-3.5" /> : null}
               </DropdownMenuItem>
-            ))}
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={addProject}>Add project…</DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+              {orderedEnvs.map((env) => (
+                <DropdownMenuItem
+                  key={env.id}
+                  onSelect={() => {
+                    setDeviceId(env.id);
+                    setProjectId(null);
+                  }}
+                >
+                  <DeviceIcon name={env.name} isLocal={env.isLocal} className="size-3.5 text-muted-foreground" />
+                  <span className="min-w-0 flex-1 truncate">{env.name}</span>
+                  {activeDeviceFilter === env.id ? <Check aria-hidden className="size-3.5" /> : null}
+                </DropdownMenuItem>
+              ))}
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={() => runCommand("settings.devices")}>
+                <Plus aria-hidden className="size-3.5 text-muted-foreground" />
+                Manage devices…
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        ) : null}
+
         <Button
           type="button"
           variant="ghost"
@@ -96,37 +166,46 @@ export function SessionsPanel() {
         </Button>
       </div>
 
-      <div className="px-2">
-        <InputGroup className="h-[26px] bg-inset shadow-none dark:bg-inset">
-          <InputGroupAddon className="pl-2">
+      <div className="shrink-0 px-2 pb-1.5">
+        <InputGroup className="h-[26px] rounded-md border-transparent bg-inset shadow-none">
+          <InputGroupAddon align="inline-start" className="ps-2">
             <Search aria-hidden className="size-3 text-subtle-foreground" />
           </InputGroupAddon>
           <InputGroupInput
             type="search"
             value={filter}
             onChange={(event) => setFilter(event.target.value)}
-            placeholder="Search sessions and projects"
-            aria-label="Search sessions and projects"
-            className="h-full text-[12.5px] placeholder:text-subtle-foreground"
+            placeholder="Filter sessions"
+            aria-label="Filter sessions"
+            className="h-full px-1.5 text-xs placeholder:text-subtle-foreground"
           />
         </InputGroup>
       </div>
 
-      <button
-        type="button"
-        onClick={() => startNewSession(chosen?.id ?? null)}
-        className="mx-2 mt-1.5 flex h-8 shrink-0 items-center gap-2 rounded-md px-2 text-left text-[13px] text-muted-foreground outline-none transition-colors hover:bg-row-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
-      >
-        <Plus aria-hidden className="size-3.5" />
-        New session
-      </button>
+      <div className="shrink-0 px-2 pb-1.5">
+        <button
+          type="button"
+          onClick={() => {
+            startNewSession(chosen?.id ?? null, activeDeviceFilter ?? undefined);
+            onOpenSession?.();
+          }}
+          className="flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground outline-none transition-colors hover:bg-row-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+        >
+          <Plus aria-hidden className="size-3.5" />
+          <span>New session</span>
+        </button>
+      </div>
 
-      <div className="min-h-0 flex-1 pt-1">
-        <SessionList query={query} projectId={chosen?.id ?? null} />
+      <div className="min-h-0 flex-1">
+        <SessionList
+          query={query}
+          projectId={chosen?.id ?? null}
+          hostId={activeDeviceFilter}
+          onOpenSession={onOpenSession}
+        />
       </div>
 
       <UsageFooter />
-      <AddProjectDialog open={adding} onOpenChange={setAdding} />
     </div>
   );
 }

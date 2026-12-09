@@ -505,6 +505,59 @@
   }
 }
 
+/* Touch targets. On a small screen (the app's narrow breakpoint, `NARROW_QUERY`) or under a finger, everything pressable
+   grows to at least `--touch-target` each way: buttons, icon buttons, menu and list items, tabs, pills, fields. It sits
+   outside any layer so it beats a component's own `h-*`, `size-*` or `min-*` classes; content stays centred because the
+   stock components are `inline-flex` with `justify-center`. Toggles that draw their own shape (checkbox, switch, radio,
+   slider) keep theirs. The top bar and input groups grow to hold them; an element that must stay small opts out with
+   `data-touch="off"`. */
+:root {
+  --touch-target: 2.5rem;
+}
+
+@media (max-width: 767px), (pointer: coarse) {
+  :root {
+    --topbar-h: calc(var(--touch-target) + 0.25rem);
+  }
+
+  [data-slot="input-group"] {
+    min-height: var(--touch-target);
+  }
+
+  /* A dialog's or sheet's close button sits 1rem in from the corner around a 1rem icon. Grown, it keeps the icon
+     where it was by moving out by half the growth. */
+  :is([data-slot="dialog-close"], [data-slot="sheet-close"]).absolute {
+    top: calc(1rem - (var(--touch-target) - 1rem) / 2);
+    right: calc(1rem - (var(--touch-target) - 1rem) / 2);
+  }
+
+  :is(
+      button,
+      [role="button"],
+      [role="menuitem"],
+      [role="menuitemcheckbox"],
+      [role="menuitemradio"],
+      [role="option"],
+      [role="tab"],
+      [role="combobox"],
+      a[href],
+      select,
+      input:not([type="checkbox"], [type="radio"], [type="range"], [type="hidden"], [data-slot="input-group-control"])
+    ):not([role="checkbox"], [role="switch"], [role="radio"], [role="slider"], [data-touch="off"]) {
+    min-height: var(--touch-target);
+  }
+
+  :is(button, [role="button"], [role="tab"], a[href]):not(
+      [role="checkbox"],
+      [role="switch"],
+      [role="radio"],
+      [role="slider"],
+      [data-touch="off"]
+    ) {
+    min-width: var(--touch-target);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -563,4 +616,9 @@
   .composer-editor pre code {
     @apply bg-transparent p-0;
   }
+}
+
+/* Panes the app opens, closes or resizes ease to their new width (`PaneLayout` sets the class for the move only). */
+.panes-moving [data-panel] {
+  transition: flex-grow 220ms cubic-bezier(0.32, 0.72, 0, 1);
 }

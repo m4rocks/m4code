@@ -7,7 +7,7 @@ use std::sync::{Mutex, MutexGuard};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
-use crate::protocol::{Checkpoint, ContextUse, Device, Entry, Permission, Project, QueuedMessage, ThreadStatus, ThreadSummary};
+use crate::protocol::{Checkpoint, ContextUse, Device, Entry, EntryOrigin, Permission, Project, QueuedMessage, ThreadStatus, ThreadSummary};
 
 /// Each entry runs once, in order, inside the transaction that records it. Never edit or reorder one.
 const MIGRATIONS: &[(&str, &str)] = &[
@@ -192,6 +192,9 @@ const MIGRATIONS: &[(&str, &str)] = &[
     "#),
     // Migrations are append-only, so the table the schedules feature created stays in `0001` and goes here.
     ("0002_drop_scheduled", "DROP TABLE IF EXISTS scheduled;"),
+    ("0003_thread_position", "ALTER TABLE threads ADD COLUMN position INTEGER;"),
+    ("0004_entry_timestamps", "ALTER TABLE thread_items ADD COLUMN created_at INTEGER;"),
+    ("0005_entry_origins", "ALTER TABLE thread_items ADD COLUMN origin TEXT; ALTER TABLE queued_messages ADD COLUMN origin TEXT;"),
 ];
 
 pub struct Db(Mutex<Connection>);
@@ -216,6 +219,8 @@ pub enum Stamp {
     Archived,
     Snoozed,
     Visited,
+    /// Where the user dragged a session in the list (`ThreadSummary::position`).
+    Position,
 }
 
 impl Stamp {
@@ -226,6 +231,7 @@ impl Stamp {
             Self::Archived => "archived_at",
             Self::Snoozed => "snoozed_until",
             Self::Visited => "last_visited_at",
+            Self::Position => "position",
         }
     }
 }
@@ -233,6 +239,18 @@ impl Stamp {
 /// How long a claimed command id is held for the call that claimed it: past this the call is taken for dead and a
 /// retry may run, so a host that died mid-call cannot block a command id forever.
 const CLAIM_MS: i64 = 10 * 60 * 1000;
+
+/// A linked peer host stored in the `peers` table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredPeer {
+    pub host_id: String,
+    pub host_name: String,
+    pub address: String,
+    pub token: String,
+    pub return_device_id: Option<String>,
+    pub last_reached_at: Option<i64>,
+    pub last_error: Option<String>,
+}
 
 /// A usage window as last read from a harness, with its harness key as stored.
 #[derive(Clone, Debug)]
@@ -382,7 +400,7 @@ impl Db {
 
     const THREAD_COLUMNS: &'static str = "id, project_id, cwd, title, harness, model, effort, permission, status, status_reason, created_at, \
         last_activity, last_visited_at, settled_at, snoozed_until, pinned_at, archived_at, parent_id, side, worktree, tokens, cost_usd, \
-        context_used, context_size";
+        context_used, context_size, position";
 
     fn thread_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ThreadSummary> {
         let text = |value: Option<String>| value.map(Value::String);
@@ -413,6 +431,7 @@ impl Db {
                 (Some(used), Some(size)) => Some(ContextUse { used: used as u64, size: size as u64 }),
                 _ => None,
             },
+            position: r.get(24)?,
         })
     }
 
@@ -585,15 +604,39 @@ impl Db {
             .filter_map(Result::ok).filter_map(|s| serde_json::from_str(&s).ok()).collect()
     }
 
+    pub fn entry_timestamps(&self, thread_id: &str) -> Vec<Option<i64>> {
+        let connection = self.lock();
+        let mut statement = connection.prepare("SELECT created_at FROM thread_items WHERE thread_id = ?1 ORDER BY position").unwrap();
+        statement.query_map([thread_id], |r| r.get::<_, Option<i64>>(0)).unwrap()
+            .filter_map(Result::ok).collect()
+    }
+
+    /// How each user message arrived, by position (`EntryOrigin`), `None` for the usual way and for other entries.
+    pub fn entry_origins(&self, thread_id: &str) -> Vec<Option<EntryOrigin>> {
+        let connection = self.lock();
+        let mut statement = connection.prepare("SELECT origin FROM thread_items WHERE thread_id = ?1 ORDER BY position").unwrap();
+        statement.query_map([thread_id], |r| r.get::<_, Option<String>>(0)).unwrap()
+            .filter_map(Result::ok).map(|origin| origin.and_then(|text| serde_json::from_str(&text).ok())).collect()
+    }
+
     /// Upsert the given positions and cut anything at or past `len`.
     pub fn save_entries(&self, thread_id: &str, changed: &[(usize, &Entry)], len: usize) {
+        self.save_entries_with_origins(thread_id, changed, len, &std::collections::BTreeMap::new());
+    }
+
+    /// `save_entries`, naming the positions that arrived some other way than the composer (`EntryOrigin`); a position
+    /// it leaves out keeps the origin it has.
+    pub fn save_entries_with_origins(&self, thread_id: &str, changed: &[(usize, &Entry)], len: usize, origins: &std::collections::BTreeMap<usize, EntryOrigin>) {
         let mut connection = self.lock();
         let Ok(tx) = connection.transaction() else { return };
+        let stamp = now_ms();
         for (position, entry) in changed {
             if let Ok(text) = serde_json::to_string(entry) {
                 let _ = tx.execute(
-                    "INSERT INTO thread_items (thread_id, position, item) VALUES (?1, ?2, ?3) ON CONFLICT(thread_id, position) DO UPDATE SET item = excluded.item",
-                    params![thread_id, *position as i64, text],
+                    "INSERT INTO thread_items (thread_id, position, item, created_at, origin) VALUES (?1, ?2, ?3, ?4, ?5)
+                     ON CONFLICT(thread_id, position) DO UPDATE SET item = excluded.item, created_at = COALESCE(thread_items.created_at, excluded.created_at),
+                     origin = COALESCE(excluded.origin, thread_items.origin)",
+                    params![thread_id, *position as i64, text, stamp, origins.get(position).and_then(|origin| serde_json::to_string(origin).ok())],
                 );
             }
         }
@@ -671,19 +714,21 @@ impl Db {
 
     pub fn queued(&self, thread_id: &str) -> Vec<QueuedMessage> {
         let connection = self.lock();
-        let mut statement = connection.prepare("SELECT id, text, attachments, created_at FROM queued_messages WHERE thread_id = ?1 AND state = 'queued' ORDER BY created_at").unwrap();
+        let mut statement = connection.prepare("SELECT id, text, attachments, created_at, origin FROM queued_messages WHERE thread_id = ?1 AND state = 'queued' ORDER BY created_at").unwrap();
         statement.query_map([thread_id], |r| Ok(QueuedMessage {
             id: r.get(0)?,
             text: r.get(1)?,
             attachments: serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default(),
             created_at: r.get(3)?,
+            origin: r.get::<_, Option<String>>(4)?.and_then(|text| serde_json::from_str(&text).ok()),
         })).unwrap().filter_map(Result::ok).collect()
     }
 
     pub fn enqueue(&self, thread_id: &str, message: &QueuedMessage) {
         let _ = self.lock().execute(
-            "INSERT INTO queued_messages (id, thread_id, text, attachments, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![message.id, thread_id, message.text, serde_json::to_string(&message.attachments).unwrap(), message.created_at],
+            "INSERT INTO queued_messages (id, thread_id, text, attachments, created_at, origin) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![message.id, thread_id, message.text, serde_json::to_string(&message.attachments).unwrap(), message.created_at,
+                message.origin.as_ref().and_then(|origin| serde_json::to_string(origin).ok())],
         );
     }
 
@@ -737,6 +782,72 @@ impl Db {
         );
     }
 
+    pub fn settings_in_scope(&self, scope: &str) -> Vec<(String, Value)> {
+        let connection = self.lock();
+        let mut statement = connection.prepare("SELECT path, value FROM settings_kv WHERE scope = ?1 ORDER BY path").unwrap();
+        statement
+            .query_map([scope], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter_map(|(path, raw)| serde_json::from_str::<Value>(&raw).ok().map(|v| (path, v)))
+            .collect()
+    }
+
+    // ---- peers --------------------------------------------------------------------------------------------------
+
+    pub fn peers(&self) -> Vec<StoredPeer> {
+        let connection = self.lock();
+        let mut statement = connection.prepare("SELECT host_id, addresses, descriptor, token FROM peers ORDER BY host_id").unwrap();
+        statement
+            .query_map([], |r| {
+                let host_id: String = r.get(0)?;
+                let addresses_raw: String = r.get(1)?;
+                let descriptor_raw: Option<String> = r.get(2)?;
+                let token: Option<String> = r.get(3)?;
+                Ok((host_id, addresses_raw, descriptor_raw, token))
+            })
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter_map(|(host_id, addresses_raw, descriptor_raw, token)| {
+                let token = token.filter(|t| !t.is_empty())?;
+                let addresses: Vec<String> = serde_json::from_str(&addresses_raw).unwrap_or_default();
+                let address = addresses.into_iter().next()?;
+                let meta: Value = descriptor_raw.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or(Value::Null);
+                let host_name = meta.get("hostName").and_then(Value::as_str).unwrap_or(&host_id).to_string();
+                let return_device_id = meta.get("returnDeviceId").and_then(Value::as_str).map(String::from);
+                let last_reached_at = meta.get("lastReachedAt").and_then(Value::as_i64);
+                let last_error = meta.get("lastError").and_then(Value::as_str).map(String::from);
+                Some(StoredPeer { host_id, host_name, address, token, return_device_id, last_reached_at, last_error })
+            })
+            .collect()
+    }
+
+    pub fn peer(&self, host_id: &str) -> Option<StoredPeer> {
+        self.peers().into_iter().find(|p| p.host_id == host_id)
+    }
+
+    pub fn upsert_peer(&self, peer: &StoredPeer) {
+        let addresses = serde_json::json!([peer.address]).to_string();
+        let descriptor = serde_json::json!({
+            "hostName": peer.host_name,
+            "returnDeviceId": peer.return_device_id,
+            "lastReachedAt": peer.last_reached_at,
+            "lastError": peer.last_error,
+        })
+        .to_string();
+        let _ = self.lock().execute(
+            "INSERT INTO peers (host_id, addresses, descriptor, token) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(host_id) DO UPDATE SET addresses = excluded.addresses, descriptor = excluded.descriptor, token = excluded.token",
+            params![peer.host_id, addresses, descriptor, peer.token],
+        );
+    }
+
+    pub fn remove_peer(&self, host_id: &str) -> Option<StoredPeer> {
+        let existing = self.peer(host_id);
+        let _ = self.lock().execute("DELETE FROM peers WHERE host_id = ?1", [host_id]);
+        existing
+    }
+
     // ---- devices ------------------------------------------------------------------------------------------------
 
     pub fn add_device(&self, id: &str, name: &str, token_hash: &str, scopes: &[String]) {
@@ -767,6 +878,8 @@ impl Db {
             paired_at: r.get(3)?,
             last_seen_at: r.get(4)?,
             current: false,
+            online: false,
+            client_kind: None,
         }))
             .unwrap().filter_map(Result::ok).collect()
     }
@@ -928,6 +1041,22 @@ mod tests {
         assert_eq!(db.entries("t"), entries);
         db.save_entries("t", &[(1, &Entry::Agent("changed".into()))], 2);
         assert_eq!(db.entries("t"), [Entry::User("hi".into()), Entry::Agent("changed".into())]);
+    }
+
+    #[test]
+    fn an_entry_keeps_how_it_arrived_across_later_saves() {
+        let db = Db::in_memory();
+        let entries = [Entry::User("steered".into()), Entry::Agent("ok".into())];
+        let origins = std::collections::BTreeMap::from([(0, EntryOrigin::Steer)]);
+        db.save_entries_with_origins("t", &entries.iter().enumerate().collect::<Vec<_>>(), 2, &origins);
+        // A later save that names no origins (an agent message growing) leaves the one stored alone.
+        db.save_entries("t", &[(0, &entries[0]), (1, &Entry::Agent("ok, more".into()))], 2);
+        assert_eq!(db.entry_origins("t"), [Some(EntryOrigin::Steer), None]);
+
+        let queued = QueuedMessage { id: "q".into(), text: "hi".into(), attachments: vec![], created_at: 1,
+            origin: Some(EntryOrigin::Session { id: "s".into(), title: "Other".into() }) };
+        db.enqueue("t", &queued);
+        assert_eq!(db.queued("t"), [queued]);
     }
 
     #[test]

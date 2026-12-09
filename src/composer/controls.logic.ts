@@ -142,6 +142,20 @@ export function initialNewSession(input: {
   };
 }
 
+/**
+ * The thinking level a new session starts at when none was picked: the Settings default where the harness offers
+ * it, else Medium, else the middle of what it offers. A level is always named, so the model picker can say it and
+ * the session runs at what it says.
+ */
+export function defaultEffort(harness: HarnessInfo | null | undefined, preferred: unknown): Effort | null {
+  const offered = harness?.efforts ?? [];
+  if (offered.length === 0) return null;
+  const chosen = offered.find((effort) => effort === preferred);
+  if (chosen !== undefined) return chosen;
+  if (offered.includes("medium")) return "medium";
+  return offered[Math.floor(offered.length / 2)] ?? null;
+}
+
 /** Auto where the harness offers it, so a fresh session can edit without a prompt every time. */
 export function defaultPermission(harness: HarnessInfo | null): Permission {
   const offered = harness?.permissions ?? PERMISSION_CHOICES.map((choice) => choice.value);

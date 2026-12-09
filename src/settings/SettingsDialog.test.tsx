@@ -30,7 +30,7 @@ describe("SettingsDialog", () => {
     renderDialog();
     runCommand("settings.open");
     await waitFor(() => expect(screen.getByRole("heading", { name: "General" })).toBeDefined());
-    for (const page of ["Harnesses", "Notifications", "Devices", "About", "General"]) {
+    for (const page of ["Sessions", "Harnesses", "Projects", "Notifications", "Devices", "About", "General"]) {
       fireEvent.click(screen.getAllByRole("button", { name: page })[0] as HTMLElement);
       expect(screen.getByRole("heading", { name: page })).toBeDefined();
     }
@@ -52,6 +52,8 @@ describe("SettingsDialog", () => {
     runCommand("settings.open");
     const theme = await screen.findByRole("combobox", { name: "Theme" });
     expect(theme.textContent).toBe("Light");
+    fireEvent.click(screen.getAllByRole("button", { name: "Sessions" })[0] as HTMLElement);
+    expect(screen.getByRole("switch", { name: "Auto-compact" }).getAttribute("aria-checked")).toBe("false");
     expect(screen.queryByLabelText("Auto-compact threshold")).toBeNull();
     expect(document.documentElement.dataset.theme).toBe("light");
   });

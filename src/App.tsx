@@ -3,10 +3,12 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
 import { PairingScreen } from "@/pairing/PairingScreen";
-import { useUnpaired } from "@/pairing/usePairing";
 import type { Platform } from "@/platform";
 import { PlatformProvider } from "@/platform/usePlatform";
-import { currentRuntime, startRuntime } from "@/runtime/boot";
+import { connectSavedHost, startRuntime } from "@/runtime/boot";
+import { useHosts, type SavedHost } from "@/runtime/hosts";
+import { useAppStore } from "@/runtime/store";
+import { applyTheme, themeSetting } from "@/settings/settings.logic";
 import { ErrorBoundary } from "@/shell/ErrorBoundary";
 import { Shell } from "@/shell/Shell";
 import { Toaster } from "@/ui/sonner";
@@ -20,20 +22,40 @@ const queryClient = new QueryClient({
 
 export function App() {
   const [platform, setPlatform] = useState<Platform | null>(null);
-  const [hostUrl, setHostUrl] = useState<string | null>(null);
-  /** Pairing happens once per page: after it succeeds the card must not come back under the shell. */
-  const [paired, setPaired] = useState(false);
-  const unpaired = useUnpaired(platform, hostUrl) && !paired;
+  const hosts = useHosts((state) => state.hosts);
+  const settings = useAppStore((state) => state.settings);
+
+  const isWeb = platform !== null && platform.kind !== "desktop";
+  // The hosted web build is gated until at least one desktop host is paired.
+  const gated = isWeb && hosts.length === 0;
+
+  // Apply synced theme immediately whenever settings arrive from any connected host.
+  useEffect(() => {
+    if (settings === null) return;
+    applyTheme(themeSetting(settings));
+  }, [settings]);
+
+  useEffect(() => {
+    // When any host updates settings (including synced skills), keep React Query caches in step.
+    let previous = useAppStore.getState().environments;
+    return useAppStore.subscribe((state) => {
+      if (state.environments !== previous) {
+        const settingsChanged = Object.keys(state.environments).some(
+          (id) => state.environments[id]?.settings !== previous[id]?.settings,
+        );
+        previous = state.environments;
+        if (settingsChanged) {
+          void queryClient.invalidateQueries({ queryKey: ["skills", "list"] });
+        }
+      }
+    });
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
     startRuntime()
-      .then(async (runtime) => {
-        if (cancelled) return;
-        setPlatform(runtime.platform);
-        // `/?token=` is spent on the first call, so ask once and keep the socket's own address for `/pair`.
-        const info = await runtime.platform.connection();
-        if (!cancelled) setHostUrl(info.url);
+      .then((runtime) => {
+        if (!cancelled) setPlatform(runtime.platform);
       })
       .catch((error: unknown) => {
         console.error("cannot start the host connection", error);
@@ -44,10 +66,9 @@ export function App() {
     };
   }, []);
 
-  const onPaired = () => {
-    setPaired(true);
-    // The socket that was refused at the handshake cannot pick up the new cookie: open a fresh one.
-    currentRuntime()?.connection.connect();
+  const onPaired = (host: SavedHost) => {
+    useHosts.getState().addHost(host);
+    connectSavedHost(host);
   };
 
   return (
@@ -55,7 +76,13 @@ export function App() {
       <QueryClientProvider client={queryClient}>
         <PlatformProvider platform={platform}>
           <TooltipProvider delayDuration={200}>
-            {unpaired && hostUrl !== null ? <PairingScreen url={hostUrl} onPaired={onPaired} /> : <Shell />}
+            {platform === null ? (
+              <div className="h-full bg-background" />
+            ) : gated ? (
+              <PairingScreen onPaired={onPaired} />
+            ) : (
+              <Shell />
+            )}
             <Toaster position="bottom-right" />
           </TooltipProvider>
         </PlatformProvider>

@@ -21,7 +21,7 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `threads.setOption` | `{ id, category, value }` (category from `ConfigOption.category`: `model`, `thought_level`, …) | `null` |
 | `threads.setPermission` | `{ id, permission: Permission }` | `null` |
 | `threads.setHarness` | `{ id, harness, model? }` hands the conversation to another harness | `null` |
-| `threads.triage` | `{ id, action: "settle"\|"unsettle"\|"pin"\|"unpin"\|"archive"\|"unarchive"\|"snooze"\|"unsnooze"\|"read"\|"unread", until?: number }` | `null` |
+| `threads.triage` | `{ id, action: "settle"\|"unsettle"\|"pin"\|"unpin"\|"archive"\|"unarchive"\|"snooze"\|"unsnooze"\|"read"\|"unread"\|"move", until?: number, position?: number }`; `move` sets where the session sorts in the list, on the ms scale of `createdAt` | `null` |
 | `threads.interrupt` | `{ id }` stops the running turn | `null` |
 | `threads.stop` | `{ id }` ends the agent process | `null` |
 | `threads.compact` | `{ id }` | `null` |
@@ -68,11 +68,22 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `devices.list` | `{}` | `Device[]` |
 | `devices.pair` | `{}` | `Pairing` |
 | `devices.revoke` | `{ id }` | `null` |
+| `peers.list` | `{}` | `PeerSummary[]`: directly linked peers and peers discovered transitively through them |
+| `peers.link` | `{ address, code }` | `PeerSummary`; links bi-directionally with another host over LAN/Tailscale and syncs shared settings and skills |
+| `peers.unlink` | `{ hostId }` | `null`; removes the peer link, revokes its return token, and notifies the peer best-effort |
+| `peers.sync` | `{}` | `PeerSummary[]`; triggers an immediate bi-directional settings and skills sync with every linked peer |
+| `peers.invite` | `{ hostId }` | `PeerInvite`; asks a linked (or transitively discovered) peer for a fresh one-time pairing code |
 | `platform.editors` | `{}` | `EditorChoice[]`: VS Code and Zed with `available`, and which one a click opens |
 | `platform.reveal` | `{ path }` | `null`; shows the folder in the machine's file manager |
 | `platform.openEditor` | `{ path, editor? }` | `null`; opens the folder in `editor` (else the remembered one) and remembers it |
-| `skills.list` | `{}` | `SkillInfo[]` |
-| `skills.toggle` | `{ name, enabled }` | `null` |
+| `skills.list` | `{ projectId?: string }` | `SkillInfo[]` (enabled reflects `projectId` if given, else global; `globalEnabled` always reflects global) |
+| `skills.repo` | `{ projectId }` | `RepoSkillInfo[]`; skills shipped inside the project repository itself |
+| `skills.catalog` | `{ query?: string }` | `SkillCatalogEntry[]`; popular skills from `skills.sh` when `query` is empty, else search / GitHub `owner/repo` listing |
+| `skills.toggle` | `{ name, enabled, projectId?: string }` | `null`; toggles global or project enablement and syncs symlinks across active harnesses |
+| `skills.install` | `{ entry: SkillCatalogEntry, projectId?: string }` | `SkillInfo`; downloads from GitHub, enables in scope, and syncs symlinks |
+| `skills.installRepo` | `{ source, projectId?: string }` | `SkillInfo[]`; downloads every `SKILL.md` in `owner/repo`, enables in scope, and syncs symlinks |
+| `skills.update` | `{ names: string[] }` | `SkillsUpdateResult`; re-downloads named installed skills, keeps toggles, and syncs symlinks |
+| `skills.uninstall` | `{ name }` | `null`; removes the skill from settings, cleans up symlinks everywhere, and deletes stored files |
 | `github.list` | `{ cwd, kind: "issues" \| "pulls", state?: "open" \| "closed" }` (the list before the pane had a detail column; still answers) | `{ number, title, state, author, url, updatedAt }[]` |
 | `github.repo` | `{ cwd }` | `GithubRepo`: the folder's `repo` and `info`, plus the `branch` it has out. Every failure says which screen to draw: `Unsupported` = `gh` not installed, `Unauthorized` = not signed in, `NotFound` = not a GitHub repository |
 | `github.items` | `{ cwd, kind: "issues" \| "pulls", state: "open" \| "closed" \| "merged", search?, author?, label?, assignee?, milestone? }` (a qualifier is a plain value; `search` is any further GitHub search text) | `GithubPage`: `{ items: GithubItem[], total, open, closed, next }`, `open`/`closed` counted with the same search |
@@ -87,9 +98,11 @@ folder, and a folder outside home becomes a trusted project.
 HTTP besides `/ws`:
 
 - `GET /.well-known/m4code/host` → `HostDescriptor` (no auth).
-- `POST /pair` with `{ "code": "<six digits>", "name": "<device name>" }` → `{ "token": "<token>" }`. Unauthenticated
-  by design: the code is the credential. It also sets the `m4code_token` cookie a browser keeps. Pairing is opened by
-  `devices.pair` and is good for one redemption.
+- `POST /pair` with `{ "code": "<six digits>", "name": "<device name>", "peer"?: PeerBacklink }` → `{ "token", "hostName", "environmentId", "address" }`. Unauthenticated
+  by design: the code is the credential. If `peer` is included, this host automatically links back to it.
+- `POST /sync` (orchestrate bearer auth) with `SyncPayload` → `SyncPayload`. Bi-directional LWW merge of shared settings, managed skills, and peer discovery.
+- `POST /peer-code` (orchestrate bearer auth) → `PeerInvite`. Issues a fresh pairing code for this host to an already-linked peer.
+- `POST /peer-invite` (orchestrate bearer auth) with `{ "hostId", "hops" }` → `PeerInvite`. Transitive peer invite relay (up to 3 hops).
+- `POST /peer-unlink` (orchestrate bearer auth) with `{ "environmentId" }` → `{ "ok": true }`. Removes a peer link when the other side unlinks.
 - `POST /attachments` with the file as the raw body, headers `Content-Type` and `X-File-Name` → `Attachment` JSON. Auth as above.
 - `GET /attachments/<id>` → the bytes.
-- `GET /*` → the embedded web build (`dist/`), `index.html` for unknown paths.

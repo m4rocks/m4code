@@ -57,6 +57,7 @@ function summary(overrides: Partial<ThreadSummary> = {}): ThreadSummary {
     snoozedUntil: null,
     pinnedAt: null,
     archivedAt: null,
+    position: null,
     parentId: null,
     side: false,
     worktree: null,
@@ -343,7 +344,7 @@ describe("Composer", () => {
     seed();
     renderComposer();
     const box = screen.getByLabelText("Message the agent");
-    useComposerDraft.getState().insert("t1", { kind: "citation", text: "use a map", source: "Claude Code" });
+    useComposerDraft.getState().insert("t1", { kind: "citation", text: "use a map" });
     act(() => {
       editorOf(box).commands.blur();
       box.focus();
@@ -356,7 +357,7 @@ describe("Composer", () => {
     });
     fireEvent.keyDown(box, { key: "Enter" });
     await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
-    expect(sendMessage.mock.calls[0][0].text).toBe("> use a map\n>\n> — Claude Code\n\nwhy?");
+    expect(sendMessage.mock.calls[0][0].text).toBe("> use a map\n\nwhy?");
   });
 
   it("sends formatting as markdown", async () => {

@@ -98,6 +98,23 @@ function insertContent(insert: MenuInsert): JSONContent[] {
 
 const space: JSONContent = { type: "text", text: " " };
 
+/**
+ * The serializer backslash-escapes `_`, `*`, `` ` `` and their like in plain text and writes `<` as `&lt;`, so
+ * `ask_user_async` would reach the agent, and come back on a rewind, as `ask\_user\_async`. A message is read the way
+ * the user typed it, so its text goes out as it is; formatting still goes out as markdown.
+ */
+function sendTextAsTyped(editor: Editor): void {
+  const manager = editor.markdown as unknown as { encodeTextForMarkdown?: (text: string) => string } | undefined;
+  if (manager) manager.encodeTextForMarkdown = (text) => text;
+}
+
+/** A message's markdown as blocks, so a rewound message comes back formatted; plain paragraphs without a parser. */
+function markdownBlocks(editor: Editor, text: string): JSONContent[] {
+  const parsed = editor.markdown?.parse(text).content;
+  if (parsed && parsed.length > 0) return parsed;
+  return text.split("\n").map((line) => ({ type: "paragraph", content: line === "" ? [] : [{ type: "text", text: line }] }));
+}
+
 export function MessageEditor({
   ref,
   label,
@@ -157,6 +174,7 @@ export function MessageEditor({
     },
     onSelectionUpdate: ({ editor: current }) => latest.current.onTrigger(triggerAt(current)),
     onFocus: () => latest.current.onFocus(),
+    onCreate: ({ editor: created }) => sendTextAsTyped(created),
   });
   const editorRef = useRef<Editor | null>(null);
   useEffect(() => {
@@ -199,10 +217,10 @@ export function MessageEditor({
           .run();
       },
       receive: (items) => {
-        const content = items.map((item): JSONContent =>
+        const content = items.flatMap((item): JSONContent[] =>
           item.kind === "citation"
-            ? { type: "citation", attrs: { text: item.text, source: item.source } }
-            : { type: "paragraph", content: [{ type: "text", text: item.text }] },
+            ? [{ type: "citation", attrs: { text: item.text } }]
+            : markdownBlocks(editor, item.text),
         );
         if (editor.isEmpty) editor.commands.setContent({ type: "doc", content: [...content, { type: "paragraph" }] });
         else editor.chain().focus("end").insertContent(content).run();

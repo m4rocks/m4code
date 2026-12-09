@@ -362,6 +362,9 @@ pub struct Thread {
     speaking: Option<(String, usize)>,
     /// The `messageId` of the user message being replayed: another id starts another message, even right after it.
     hearing: Option<String>,
+    /// What is left of a message steered into the running turn that the agent may still echo back as a user message.
+    /// The echo is the message already on screen, so it is swallowed rather than added to it.
+    echo: Option<String>,
 }
 
 impl Thread {
@@ -376,6 +379,13 @@ impl Thread {
         }
         match kind {
             "user_message_chunk" => {
+                if let Some(rest) = self.echo.take()
+                    && let Some(after) = rest.strip_prefix(text())
+                {
+                    self.echo = (!after.is_empty()).then(|| after.to_string());
+                    self.hearing = update["messageId"].as_str().map(String::from);
+                    return None;
+                }
                 let id = update["messageId"].as_str();
                 let new_message = id.is_some() && id != self.hearing.as_deref();
                 self.hearing = id.map(String::from);
@@ -539,6 +549,20 @@ impl Thread {
         }
         self.entries.push(Entry::User(shown));
         Some(self.entries.len() - 1)
+    }
+
+    /// A message steered into the running turn: added like any sent message, and its echo, if the agent sends one
+    /// back, is not added again.
+    pub fn steered(&mut self, text: impl Into<String>) -> Option<usize> {
+        let text = text.into();
+        let at = self.sent(text.clone());
+        self.echo = Some(text);
+        at
+    }
+
+    /// The turn ended: an echo that never came will not come now, and a later message must not be taken for it.
+    pub fn turn_over(&mut self) {
+        self.echo = None;
     }
 
     /// What the user sent, oldest first: the composer's history.
@@ -860,6 +884,25 @@ mod tests {
         assert!(matches!(&thread.entries[0], Entry::Notice { text, error: true, event: Some(event) }
             if text == "Handoff did not finish." && !event.active));
         assert!(matches!(&thread.entries[1], Entry::Notice { text, error: false, .. } if text == "Done"));
+    }
+
+    #[test]
+    fn a_steered_message_is_not_doubled_by_its_echo() {
+        let mut live = Thread::default();
+        live.steered("steered in");
+        // The agent echoes it back, here in two pieces, and then a real message follows.
+        live.apply(&chunk("user_message_chunk", "steered "));
+        live.apply(&chunk("user_message_chunk", "in"));
+        live.apply(&chunk("agent_message_chunk", "ok"));
+        assert_eq!(live.entries, [Entry::User("steered in".into()), Entry::Agent("ok".into())]);
+
+        // An agent that never echoes: the next turn's user text is not mistaken for an echo.
+        let mut quiet = Thread::default();
+        quiet.steered("again");
+        quiet.turn_over();
+        quiet.apply(&chunk("agent_message_chunk", "ok"));
+        quiet.apply(&chunk("user_message_chunk", "again"));
+        assert_eq!(quiet.entries, [Entry::User("again".into()), Entry::Agent("ok".into()), Entry::User("again".into())]);
     }
 
     #[test]

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use axum::body::{Body, Bytes};
+use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Path as UrlPath, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -24,15 +24,6 @@ use super::rpc::{self, Client};
 use super::terminals;
 use crate::protocol::RpcError;
 
-/// The built web client, embedded so the host serves the same build the window loads.
-#[derive(rust_embed::Embed)]
-#[folder = "$CARGO_MANIFEST_DIR/../dist"]
-#[allow_missing = true]
-struct Assets;
-
-/// One CSP for both origins: the window's and a browser's. Agent output never runs scripts.
-pub const CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss: http://127.0.0.1:* ipc: http://ipc.localhost; worker-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'none'";
-
 const MAX_FRAME: usize = 8 * 1024 * 1024;
 const MAX_UPLOAD: usize = 50 * 1024 * 1024;
 
@@ -46,8 +37,33 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(30);
 /// How often a paired device is checked again, so a revoked one loses a socket that went quiet before its next call.
 const REVALIDATE: Duration = Duration::from_secs(30);
 
+/// Default port for the automatic Tailnet listener so other machines and hosted web clients have a stable address.
+const DEFAULT_TAILNET_PORT: u16 = 8734;
+
 pub struct Bound {
     pub addr: SocketAddr,
+    /// Reachable address for remote clients over Tailscale (either `--bind` itself or the auto-bound Tailnet listener).
+    pub remote_addr: Option<SocketAddr>,
+}
+
+/// Detects this machine's Tailscale IPv4 address (`100.64.0.0/10`) if the `tailscale` CLI is installed and connected.
+fn tailscale_ipv4() -> Option<std::net::Ipv4Addr> {
+    let mut cmd = std::process::Command::new("tailscale");
+    cmd.args(["ip", "-4"]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let output = cmd.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    stdout
+        .lines()
+        .find_map(|line| line.trim().parse::<std::net::Ipv4Addr>().ok())
+        .filter(|ip| is_safe_bind(&SocketAddr::from((*ip, 0))))
 }
 
 pub async fn serve(host: Arc<Host>, addr: SocketAddr, allow_any_bind: bool) -> Result<(Bound, tokio::task::JoinHandle<()>), String> {
@@ -56,13 +72,48 @@ pub async fn serve(host: Arc<Host>, addr: SocketAddr, allow_any_bind: bool) -> R
     }
     let listener = tokio::net::TcpListener::bind(addr).await.map_err(|e| format!("Could not listen on {addr}: {e}"))?;
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
-    let app = router(host);
+    let app = router(host.clone());
+
+    // When bound to loopback, also listen on the machine's Tailscale address (if present) so hosted web clients and
+    // other desktop builds can connect over the tailnet without CLI flags.
+    let mut tailnet_listener = None;
+    let mut remote_addr = if addr.ip().is_loopback() { None } else { Some(addr) };
+    if addr.ip().is_loopback()
+        && let Some(ts_ip) = tokio::task::spawn_blocking(tailscale_ipv4).await.ok().flatten()
+    {
+        let preferred = SocketAddr::from((ts_ip, DEFAULT_TAILNET_PORT));
+        let bound = match tokio::net::TcpListener::bind(preferred).await {
+            Ok(l) => Ok(l),
+            Err(_) => tokio::net::TcpListener::bind(SocketAddr::from((ts_ip, 0))).await,
+        };
+        match bound {
+            Ok(ts) => {
+                if let Ok(local) = ts.local_addr() {
+                    tracing::info!(%local, "listening on Tailscale interface");
+                    remote_addr = Some(local);
+                }
+                tailnet_listener = Some(ts);
+            }
+            Err(error) => {
+                tracing::debug!(%error, "could not bind Tailscale listener");
+            }
+        }
+    }
+
     let task = tokio::spawn(async move {
+        if let Some(ts) = tailnet_listener {
+            let ts_app = router(host);
+            tokio::spawn(async move {
+                if let Err(error) = axum::serve(ts, ts_app.into_make_service_with_connect_info::<SocketAddr>()).await {
+                    tracing::error!("tailnet server stopped: {error}");
+                }
+            });
+        }
         if let Err(error) = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await {
             tracing::error!("server stopped: {error}");
         }
     });
-    Ok((Bound { addr }, task))
+    Ok((Bound { addr, remote_addr }, task))
 }
 
 pub fn is_safe_bind(addr: &SocketAddr) -> bool {
@@ -81,13 +132,15 @@ pub fn router(host: Arc<Host>) -> Router {
         .route("/attachments", post(upload).layer(DefaultBodyLimit::max(MAX_UPLOAD)))
         .route("/attachments/{id}", get(download))
         .route("/pair", post(pair))
-        .fallback(get(asset))
-        // The window uploads and fetches attachments from its own origin, so those requests are cross-origin. The
-        // origin list is explicit, so allowing the cookie with it cannot widen who may talk to the host.
+        .route("/sync", post(peer_sync))
+        .route("/peer-code", post(peer_code))
+        .route("/peer-invite", post(peer_invite))
+        .route("/peer-unlink", post(peer_unlink))
+        // Hosted web clients and remote desktops connect cross-origin over the tailnet using bearer tokens.
         .layer(
             tower_http::cors::CorsLayer::new()
-                .allow_origin(WINDOW_ORIGINS.map(HeaderValue::from_static))
-                .allow_methods([axum::http::Method::GET, axum::http::Method::POST])
+                .allow_origin(tower_http::cors::AllowOrigin::mirror_request())
+                .allow_methods([axum::http::Method::GET, axum::http::Method::POST, axum::http::Method::OPTIONS])
                 .allow_credentials(true)
                 .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE, axum::http::HeaderName::from_static("x-file-name")]),
         )
@@ -103,24 +156,32 @@ struct TokenQuery {
     token: Option<String>,
 }
 
-/// The desktop window's origins (and the Vite dev server's), which reach the host cross-origin.
+/// The desktop window's origins (and the Vite dev server's), which may use cookie auth cross-origin.
 const WINDOW_ORIGINS: [&str; 5] = ["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost", "http://localhost:1420", "http://127.0.0.1:1420"];
 
 /// The caller, from `?token=`, a bearer header or the cookie, with the token it presented so a socket can check again
-/// that its device is still paired. The Origin must be absent (a native client), the host's own, or one of the
-/// window's.
+/// that its device is still paired. Cookie auth requires the host's own origin or a window origin (CSRF defence);
+/// explicit bearer/query tokens are never attached ambiently by a browser, so hosted web clients on any origin may
+/// connect to a desktop host over the tailnet.
 fn identify(host: &Host, headers: &HeaderMap, query: Option<&str>) -> Result<(Identity, String), (StatusCode, &'static str)> {
-    if let Some(origin) = headers.get(header::ORIGIN).and_then(|o| o.to_str().ok()) {
-        let own = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
-        let same = origin.split("://").nth(1) == Some(own);
-        if !same && !WINDOW_ORIGINS.contains(&origin) {
-            return Err((StatusCode::FORBIDDEN, "That origin may not connect to this host."));
+    let explicit = query.map(String::from)
+        .or_else(|| headers.get(header::AUTHORIZATION).and_then(|h| h.to_str().ok()).and_then(|h| h.strip_prefix("Bearer ")).map(String::from));
+    let token = match explicit {
+        Some(token) => token,
+        None => {
+            if let Some(origin) = headers.get(header::ORIGIN).and_then(|o| o.to_str().ok()) {
+                let own = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
+                let same = origin.split("://").nth(1) == Some(own);
+                if !same && !WINDOW_ORIGINS.contains(&origin) {
+                    return Err((StatusCode::FORBIDDEN, "That origin may not connect to this host."));
+                }
+            }
+            let Some(token) = cookie(headers, "m4code_token") else {
+                return Err((StatusCode::UNAUTHORIZED, "Pair this device first."));
+            };
+            token
         }
-    }
-    let token = query.map(String::from)
-        .or_else(|| headers.get(header::AUTHORIZATION).and_then(|h| h.to_str().ok()).and_then(|h| h.strip_prefix("Bearer ")).map(String::from))
-        .or_else(|| cookie(headers, "m4code_token"));
-    let Some(token) = token else { return Err((StatusCode::UNAUTHORIZED, "Pair this device first.")) };
+    };
     let identity = host.auth.check(&host.db, &token).ok_or((StatusCode::UNAUTHORIZED, "This device is not paired, or its pairing was revoked."))?;
     Ok((identity, token))
 }
@@ -138,6 +199,17 @@ async fn websocket(State(host): State<Arc<Host>>, headers: HeaderMap, Query(quer
     upgrade.max_message_size(MAX_FRAME).on_upgrade(move |socket| connection(host, socket, identity, token))
 }
 
+struct ConnectionGuard {
+    host: Arc<Host>,
+    connection: String,
+}
+
+impl Drop for ConnectionGuard {
+    fn drop(&mut self) {
+        self.host.unregister_device_connection(&self.connection);
+    }
+}
+
 /// One socket, from upgrade to close. Its id names it for terminals, and it ends when the device's token stops
 /// being valid or the client goes away.
 async fn connection(host: Arc<Host>, socket: WebSocket, identity: Identity, token: String) {
@@ -151,6 +223,10 @@ async fn connection(host: Arc<Host>, socket: WebSocket, identity: Identity, toke
         }
     });
     let connection = uuid::Uuid::now_v7().to_string();
+    let _connection_guard = identity.device.as_deref().map(|device_id| {
+        host.register_device_connection(&connection, device_id);
+        ConnectionGuard { host: host.clone(), connection: connection.clone() }
+    });
     let scopes = identity.scopes.clone();
     let client = Arc::new(tokio::sync::Mutex::new(Client { identity, subscriptions: Default::default() }));
     let mut events = host.subscribe();
@@ -310,14 +386,26 @@ async fn download(State(host): State<Arc<Host>>, headers: HeaderMap, Query(query
 struct PairBody {
     code: String,
     name: String,
+    #[serde(default)]
+    peer: Option<super::peers::PeerBacklink>,
 }
 
-/// Redeem a pairing code. Unauthenticated by design; the code is the credential. Sets the cookie a browser keeps.
+/// Redeem a pairing code. Unauthenticated by design; the code is the credential. Returns the bearer token and host
+/// metadata so hosted web clients and remote desktops can connect cross-origin over the tailnet. If the caller sends a
+/// `peer` backlink, this host automatically links back to it so device-to-device pairing is bi-directional.
 async fn pair(State(host): State<Arc<Host>>, axum::Json(body): axum::Json<PairBody>) -> Response {
     match host.auth.redeem(&host.db, &body.code, &body.name) {
         Ok(token) => {
+            if let Some(backlink) = body.peer {
+                super::peers::accept_backlink(&host, backlink);
+            }
             let cookie = format!("m4code_token={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000");
-            let mut response = axum::Json(json!({"token": token})).into_response();
+            let mut response = axum::Json(json!({
+                "token": token,
+                "hostName": host.host_name,
+                "environmentId": host.environment_id,
+                "address": host.pair_address(),
+            })).into_response();
             if let Ok(value) = HeaderValue::from_str(&cookie) {
                 response.headers_mut().insert(header::SET_COOKIE, value);
             }
@@ -327,33 +415,74 @@ async fn pair(State(host): State<Arc<Host>>, axum::Json(body): axum::Json<PairBo
     }
 }
 
-async fn asset(State(host): State<Arc<Host>>, Query(query): Query<TokenQuery>, uri: axum::http::Uri) -> Response {
-    let path = uri.path().trim_start_matches('/');
-    let path = if path.is_empty() { "index.html" } else { path };
-    let (file, served) = match Assets::get(path) {
-        Some(file) => (file, path),
-        None => match Assets::get("index.html") {
-            Some(file) => (file, "index.html"),
-            None => return (StatusCode::NOT_FOUND, "The web client was not built into this host. Run `bun run build` and rebuild.").into_response(),
-        },
-    };
-    let mime = mime_guess::from_path(served).first_or_octet_stream();
-    let mut response = Response::new(Body::from(file.data.into_owned()));
-    let headers = response.headers_mut();
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_str(mime.as_ref()).unwrap_or(HeaderValue::from_static("application/octet-stream")));
-    headers.insert("content-security-policy", HeaderValue::from_static(CSP));
-    headers.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
-    if served.starts_with("assets/") {
-        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=31536000, immutable"));
+fn require_orchestrate(host: &Host, headers: &HeaderMap) -> Result<Identity, (StatusCode, &'static str)> {
+    let (identity, _) = identify(host, headers, None)?;
+    if !identity.allows("orchestrate") {
+        return Err((StatusCode::FORBIDDEN, "This device lacks orchestrate permission."));
     }
-    // `/?token=` once: trade it for the cookie, so the token leaves the URL bar and history.
-    if let Some(token) = query.token
-        && host.auth.check(&host.db, &token).is_some()
-        && let Ok(value) = HeaderValue::from_str(&format!("m4code_token={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000"))
-    {
-        headers.insert(header::SET_COOKIE, value);
+    Ok(identity)
+}
+
+async fn peer_sync(
+    State(host): State<Arc<Host>>,
+    headers: HeaderMap,
+    axum::Json(payload): axum::Json<super::peers::SyncPayload>,
+) -> Response {
+    if let Err((status, why)) = require_orchestrate(&host, &headers) {
+        return (status, axum::Json(json!({"error": why}))).into_response();
     }
-    response
+    let (reply, _) = super::peers::apply_sync_payload(&host, payload).await;
+    axum::Json(reply).into_response()
+}
+
+async fn peer_code(State(host): State<Arc<Host>>, headers: HeaderMap) -> Response {
+    if let Err((status, why)) = require_orchestrate(&host, &headers) {
+        return (status, axum::Json(json!({"error": why}))).into_response();
+    }
+    match super::peers::invite_peer(&host, &host.environment_id, 0).await {
+        Ok(invite) => axum::Json(invite).into_response(),
+        Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, axum::Json(json!({"error": err.message}))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PeerInviteBody {
+    host_id: String,
+    #[serde(default)]
+    hops: u8,
+}
+
+async fn peer_invite(
+    State(host): State<Arc<Host>>,
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<PeerInviteBody>,
+) -> Response {
+    if let Err((status, why)) = require_orchestrate(&host, &headers) {
+        return (status, axum::Json(json!({"error": why}))).into_response();
+    }
+    match super::peers::invite_peer(&host, &body.host_id, body.hops).await {
+        Ok(invite) => axum::Json(invite).into_response(),
+        Err(err) => (StatusCode::BAD_GATEWAY, axum::Json(json!({"error": err.message}))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PeerUnlinkBody {
+    environment_id: String,
+}
+
+async fn peer_unlink(
+    State(host): State<Arc<Host>>,
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<PeerUnlinkBody>,
+) -> Response {
+    if let Err((status, why)) = require_orchestrate(&host, &headers) {
+        return (status, axum::Json(json!({"error": why}))).into_response();
+    }
+    super::peers::handle_remote_unlink(&host, &body.environment_id);
+    axum::Json(json!({"ok": true})).into_response()
 }
 
 #[cfg(test)]
@@ -368,5 +497,33 @@ mod tests {
         assert!(!is_safe_bind(&"0.0.0.0:1".parse().unwrap()));
         assert!(!is_safe_bind(&"192.168.1.2:1".parse().unwrap()));
         assert!(!is_safe_bind(&"100.200.1.2:1".parse().unwrap()));
+    }
+
+    #[test]
+    fn cross_origin_bearer_is_allowed_while_cross_origin_cookie_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::open(dir.path().to_path_buf()).unwrap();
+        let (code, _) = host.auth.open_pairing();
+        let token = host.auth.redeem(&host.db, &code, "Hosted Web").unwrap();
+
+        let mut bearer_headers = HeaderMap::new();
+        bearer_headers.insert(header::ORIGIN, HeaderValue::from_static("https://app.m4code.dev"));
+        bearer_headers.insert(header::HOST, HeaderValue::from_static("100.64.0.5:8734"));
+        bearer_headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Bearer {token}")).unwrap(),
+        );
+        assert!(identify(&host, &bearer_headers, None).is_ok());
+        assert!(identify(&host, &HeaderMap::new(), Some(&token)).is_ok());
+
+        let mut cookie_headers = HeaderMap::new();
+        cookie_headers.insert(header::ORIGIN, HeaderValue::from_static("https://evil.example"));
+        cookie_headers.insert(header::HOST, HeaderValue::from_static("100.64.0.5:8734"));
+        cookie_headers.insert(
+            header::COOKIE,
+            HeaderValue::from_str(&format!("m4code_token={token}")).unwrap(),
+        );
+        let err = identify(&host, &cookie_headers, None).unwrap_err();
+        assert_eq!(err.0, StatusCode::FORBIDDEN);
     }
 }

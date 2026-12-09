@@ -12,7 +12,9 @@ export function pairUrl(wsUrl: string): string {
 }
 
 /** What came of one attempt: the host's own sentence when it refuses, so the reason is never guessed at. */
-export type PairOutcome = { ok: true } | { ok: false; message: string };
+export type PairOutcome =
+  | { ok: true; token: string; hostName: string | null; environmentId: string | null }
+  | { ok: false; message: string };
 
 /** The host compares digits, so `123 456` from a grouped input is the same code as `123456`. */
 export function normalizeCode(input: string): string {
@@ -83,7 +85,19 @@ export async function pair(wsUrl: string, code: string, name: string): Promise<P
   } catch {
     return { ok: false, message: "Cannot reach the host. Check that it is still running, then try again." };
   }
-  if (response.ok) return { ok: true };
+  if (response.ok) {
+    const body = (await response.json().catch(() => null)) as {
+      token?: unknown;
+      hostName?: unknown;
+      environmentId?: unknown;
+    } | null;
+    return {
+      ok: true,
+      token: typeof body?.token === "string" ? body.token : "",
+      hostName: typeof body?.hostName === "string" && body.hostName !== "" ? body.hostName : null,
+      environmentId: typeof body?.environmentId === "string" && body.environmentId !== "" ? body.environmentId : null,
+    };
+  }
   const body = (await response.json().catch(() => null)) as { error?: unknown } | null;
   if (typeof body?.error === "string" && body.error !== "") return { ok: false, message: body.error };
   return { ok: false, message: refusalSentence(response.status) };

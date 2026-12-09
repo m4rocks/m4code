@@ -91,12 +91,18 @@ impl Auth {
             return Err(format!("Wrong code. {} attempts left.", open.attempts_left));
         }
         *pairing = None;
+        let (_, token) = self.mint_device(db, name);
+        Ok(token)
+    }
+
+    /// Issue a revocable device token directly (used when linking a remote peer host bi-directionally).
+    pub fn mint_device(&self, db: &Db, name: &str) -> (String, String) {
         let token = random_token();
         let id = uuid::Uuid::now_v7().to_string();
         let name = if name.trim().is_empty() { "Unnamed device" } else { name.trim() };
         let scopes: Vec<String> = ["read", "write", "terminal", "orchestrate"].iter().map(|s| s.to_string()).collect();
         db.add_device(&id, name, &hash(&token), &scopes);
-        Ok(token)
+        (id, token)
     }
 }
 

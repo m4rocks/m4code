@@ -26,8 +26,8 @@ export function quoteBlock(text: string): string {
 
 export type ComposerInsert =
   | { kind: "text"; text: string }
-  /** A cited message: its text and where it came from, drawn as a citation block. */
-  | { kind: "citation"; text: string; source: string };
+  /** A cited message, or part of one, drawn as a citation block. */
+  | { kind: "citation"; text: string };
 
 interface ComposerDraftState {
   /** What waits for a composer, per session, in the order it was asked for. */

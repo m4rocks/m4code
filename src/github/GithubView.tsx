@@ -8,12 +8,12 @@ import {
   GitPullRequest,
   Lock,
   Plus,
-  RefreshCw,
   Terminal,
 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { toast } from "sonner";
 
+import { RefreshButton } from "@/components/RefreshButton";
 import { initialNewSession } from "@/composer/controls.logic";
 import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
@@ -29,6 +29,7 @@ import { useShellView } from "@/shell/view";
 import { useTerminals, preferredCwd } from "@/terminal/tabs.logic";
 import { Button } from "@/ui/button";
 import { Panel } from "@/ui/panel";
+import { Spinner } from "@/ui/spinner";
 
 import { githubCheckout, githubComment, githubDetail, githubItems, githubRepo } from "./client";
 import { GithubDetailColumn } from "./GithubDetail";
@@ -135,11 +136,12 @@ export function GithubView() {
     setQueries((current) => ({ ...current, [kind]: listQuery(current[kind], action) }));
   };
 
-  const refresh = () => {
-    void repoQuery.refetch();
-    void listQueryResult.refetch();
-    if (selected !== null) void detailQuery.refetch();
-  };
+  const refresh = () =>
+    Promise.all([
+      repoQuery.refetch(),
+      listQueryResult.refetch(),
+      ...(selected !== null ? [detailQuery.refetch()] : []),
+    ]);
 
   const openUrl = (url: string) => {
     void platform?.openExternal(url).catch((error: unknown) => {
@@ -230,51 +232,51 @@ export function GithubView() {
       className="flex h-full min-h-0 flex-col bg-background pr-[var(--panel-gap)] pb-[var(--panel-gap)] outline-none"
     >
       <Panel className="min-h-0 flex-1">
-        <div className="flex h-8 shrink-0 items-center gap-1.5 border-b border-border px-1.5">
+        <div className="flex min-h-10 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border px-2 py-1.5">
           <IconButton label="Back to the session" onClick={closeGithub}>
             <ArrowLeft size={14} />
           </IconButton>
-          <span className="truncate text-[12.5px] font-medium text-foreground">GitHub · {projectName}</span>
-        </div>
-        <div className="flex min-h-[46px] flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5">
           <span className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
-            {repoQuery.data?.info.private ? <Lock aria-hidden size={14} /> : <FolderGit2 aria-hidden size={14} />}
-            <span className="truncate text-[13px] font-semibold text-foreground">
-              {repoQuery.data === undefined ? projectName : repoQuery.data.repo.owner + "/" + repoQuery.data.repo.name}
+            {repoQuery.data?.info.private ? <Lock aria-hidden size={13} /> : <FolderGit2 aria-hidden size={13} />}
+            <span className="truncate text-[12.5px] font-semibold text-foreground">
+              {repoQuery.data === undefined ? projectName : `${repoQuery.data.repo.owner}/${repoQuery.data.repo.name}`}
             </span>
           </span>
-          <span aria-hidden className="h-[18px] w-px shrink-0 bg-border" />
-          <div className="flex items-center gap-1.5">
+          <span aria-hidden className="h-4 w-px shrink-0 bg-border" />
+          <div className="flex items-center gap-1">
             <KindTab
               kind="issues"
               active={kind === "issues"}
               count={counts.issues?.open}
-              glyph={<CircleDot aria-hidden size={13} />}
+              glyph={<CircleDot aria-hidden size={12.5} />}
               onClick={() => dispatch({ type: "kind", kind: "issues" })}
             />
             <KindTab
               kind="pulls"
               active={kind === "pulls"}
               count={counts.pulls?.open}
-              glyph={<GitPullRequest aria-hidden size={13} />}
+              glyph={<GitPullRequest aria-hidden size={12.5} />}
               onClick={() => dispatch({ type: "kind", kind: "pulls" })}
             />
           </div>
           <div className="ml-auto flex shrink-0 items-center gap-1">
-            <IconButton label="Refresh" onClick={refresh}>
-              <RefreshCw size={14} className={cn(listQueryResult.isFetching && "animate-spin")} />
-            </IconButton>
+            <RefreshButton
+              label="Refresh"
+              onRefresh={refresh}
+              busy={repoQuery.isFetching || listQueryResult.isFetching || detailQuery.isFetching}
+              className="size-6 rounded-[5px]"
+            />
             <IconButton label="Open on GitHub" onClick={() => openUrl(repoQuery.data?.repo.url ?? "")} disabled={repoQuery.data === undefined}>
-              <ExternalLink size={14} />
+              <ExternalLink size={13.5} />
             </IconButton>
             <Button
               size="sm"
               onClick={newItem}
               disabled={repoQuery.data === undefined}
               title={kind === "issues" ? "New issue on GitHub" : "New pull request on GitHub"}
-              className="ml-1 h-[26px] gap-1 px-2.5 text-[12px]"
+              className="ml-0.5 h-6 gap-1 px-2 text-[11.5px]"
             >
-              <Plus size={13} />
+              <Plus size={12.5} />
               New
             </Button>
           </div>
@@ -289,7 +291,7 @@ export function GithubView() {
           />
         ) : repoQuery.isPending ? (
           <EmptyState
-            lead={<RefreshCw size={17} className="animate-spin" />}
+            lead={<Spinner className="size-4" />}
             title="Connecting to GitHub…"
             text={`Looking up the repository of ${projectName}.`}
           />
@@ -369,7 +371,7 @@ function IconButton({
       title={label}
       onClick={onClick}
       disabled={disabled}
-      className="size-[22px] rounded-[5px] text-muted-foreground hover:text-foreground"
+      className="size-6 rounded-[5px] text-muted-foreground hover:text-foreground"
     >
       {children}
     </Button>
@@ -396,7 +398,7 @@ function KindTab({
       aria-selected={active}
       onClick={onClick}
       className={cn(
-        "inline-flex h-[26px] items-center gap-1.5 rounded-[5px] border px-2.5 text-[12.5px] font-medium transition-colors",
+        "inline-flex h-6 items-center gap-1 rounded-[5px] border px-2 text-[12px] font-medium transition-colors",
         active
           ? "border-panel-border bg-secondary-hover text-foreground shadow-sm"
           : "border-transparent text-muted-foreground hover:text-foreground",

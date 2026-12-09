@@ -25,7 +25,7 @@ describe("what inline items send", () => {
   });
 
   it("quotes a citation and names its source", () => {
-    expect(citationBlock("one\ntwo", "Claude Code")).toBe("> one\n> two\n>\n> — Claude Code");
-    expect(citationBlock("  ", "Claude Code")).toBe("");
+    expect(citationBlock("one\ntwo")).toBe("> one\n> two");
+    expect(citationBlock("  ")).toBe("");
   });
 });

@@ -8,7 +8,7 @@ import { useEffect, useRef } from "react";
 import type { Event } from "@/protocol/Event";
 import { usePlatform } from "@/platform/usePlatform";
 import { api } from "@/runtime/api";
-import { currentRuntime } from "@/runtime/boot";
+import { currentRuntime, subscribeHostEvents } from "@/runtime/boot";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
 import { appTakesKeyFromTerminal } from "@/shell/keybindings";
@@ -218,9 +218,7 @@ export function TerminalPane() {
 
   useEffect(() => {
     if (platform === null) return;
-    const connection = currentRuntime()?.connection;
-    if (connection === undefined) return;
-    return connection.onEvent((method, params) => {
+    const handle = (method: string, params: unknown) => {
       if (method !== "event") return;
       const event = params as Event;
       if (event.type === "terminal") receiveOutput(event.id, event.data);
@@ -228,7 +226,14 @@ export function TerminalPane() {
         receiveExit(event.id, event.code);
         useTerminals.getState().exit(event.id, event.code);
       }
-    });
+    };
+    const unsubscribePool = subscribeHostEvents(handle);
+    const connection = currentRuntime()?.connection;
+    const unsubscribeDirect = connection ? connection.onEvent(handle) : null;
+    return () => {
+      unsubscribePool();
+      unsubscribeDirect?.();
+    };
   }, [platform]);
 
   // The host closes a socket's shells when the socket goes, so a dropped connection ends every shell this pane shows.

@@ -39,6 +39,7 @@ function thread(id: string, title: string, lastActivity: number): ThreadSummary 
     snoozedUntil: null,
     pinnedAt: null,
     archivedAt: null,
+    position: null,
     parentId: null,
     side: false,
     worktree: null,

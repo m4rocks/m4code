@@ -1,6 +1,6 @@
-import { LoaderCircle } from "lucide-react";
 
 import { useAppStore } from "@/runtime/store";
+import { Spinner } from "@/ui/spinner";
 
 /** A strip above the panels while the socket is down. The workspace stays readable; it is just stale. */
 export function ConnectionBanner() {
@@ -14,7 +14,7 @@ export function ConnectionBanner() {
       role="status"
       className="flex shrink-0 items-center justify-center gap-2 border-b border-notice-border bg-notice px-3 py-1 text-xs text-warning"
     >
-      <LoaderCircle className="size-3 animate-spin" />
+      <Spinner className="size-3" />
       {offline ? "Offline. Still trying to reach the host…" : "Reconnecting to the host…"}
     </div>
   );

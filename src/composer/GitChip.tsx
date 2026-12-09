@@ -1,11 +1,12 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, ChevronDown, FolderGit2, GitBranch, Loader2, RefreshCw } from "lucide-react";
+import { Check, ChevronDown, FolderGit2, GitBranch, RefreshCw } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 
 import { messageOf } from "@/lib/errors";
+import { cn } from "@/lib/utils";
 import { api, type Branches } from "@/runtime/api";
-import { lastPathSegment } from "@/sessions/sessionList.logic";
+import { lastPathSegment } from "@/lib/path";
 import {
   Command,
   CommandEmpty,
@@ -16,6 +17,7 @@ import {
   CommandSeparator,
 } from "@/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
+import { Spinner } from "@/ui/spinner";
 
 import { ComposerChip } from "./ComposerChip";
 
@@ -26,12 +28,15 @@ import { ComposerChip } from "./ComposerChip";
  */
 export function GitChip({
   cwd,
+  hostId,
   worktree,
   onWorktree,
   disabled,
 }: {
   /** The folder the session runs in, or the chosen project's; null before there is one. */
   cwd: string | null;
+  /** The host that owns `cwd`; defaults to the active session's host. */
+  hostId?: string | null;
   /**
    * An open session's worktree folder (null when it runs in the project itself), or, before a session starts,
    * whether it will get one.
@@ -45,8 +50,8 @@ export function GitChip({
   const [switching, setSwitching] = useState(false);
   const client = useQueryClient();
   const branches = useQuery<Branches>({
-    queryKey: ["branches", cwd],
-    queryFn: () => api.branches(cwd ?? ""),
+    queryKey: ["branches", hostId ?? null, cwd],
+    queryFn: () => api.branches(cwd ?? "", hostId),
     enabled: cwd !== null,
     staleTime: 15_000,
   });
@@ -58,33 +63,36 @@ export function GitChip({
     setOpen(false);
     setSwitching(true);
     try {
-      toast.success(await api.switchBranch(cwd, name, false));
+      toast.success(await api.switchBranch(cwd, name, false, hostId));
     } catch (cause) {
       toast.error(`Could not switch to ${name}`, { description: messageOf(cause) });
     } finally {
       setSwitching(false);
-      void client.invalidateQueries({ queryKey: ["branches", cwd] });
+      void client.invalidateQueries({ queryKey: ["branches", hostId ?? null, cwd] });
     }
   };
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild disabled={disabled || cwd === null}>
-        <ComposerChip aria-label={`Branch: ${current ?? "none"}${linked ? `, worktree ${linked}` : ""}`}>
+        <ComposerChip
+          tone="strip"
+          aria-label={`Branch: ${current ?? "none"}${linked ? `, worktree ${linked}` : ""}`}
+        >
           {switching ? (
-            <Loader2 aria-hidden className="size-3.5 animate-spin text-muted-foreground" />
+            <Spinner className="size-3 shrink-0" />
           ) : (
-            <GitBranch aria-hidden className="size-3.5 text-muted-foreground" />
+            <GitBranch aria-hidden className="size-3 shrink-0" />
           )}
           <span className="max-w-36 truncate">{current ?? (branches.isError ? "No repository" : "Branch")}</span>
           {linked ? (
             <>
-              <span className="text-subtle-foreground">·</span>
-              <FolderGit2 aria-hidden className="size-3 text-subtle-foreground" />
-              <span className="max-w-24 truncate text-muted-foreground">{linked}</span>
+              <span className="opacity-60">·</span>
+              <FolderGit2 aria-hidden className="size-2.5 shrink-0 opacity-75" />
+              <span className="max-w-24 truncate opacity-85">{linked}</span>
             </>
           ) : null}
-          <ChevronDown aria-hidden className="size-3 text-subtle-foreground" />
+          <ChevronDown aria-hidden className="size-2.5 opacity-70" />
         </ComposerChip>
       </PopoverTrigger>
       <PopoverContent align="start" side="top" collisionPadding={8} className="w-[300px] p-0">
@@ -122,7 +130,7 @@ export function GitChip({
             <CommandSeparator />
             <CommandGroup>
               <CommandItem value="refresh branches" onSelect={() => void branches.refetch()}>
-                <RefreshCw aria-hidden className="size-3.5" />
+                <RefreshCw aria-hidden className={cn("size-3.5", branches.isFetching && "animate-spin")} />
                 Refresh
               </CommandItem>
             </CommandGroup>

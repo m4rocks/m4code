@@ -1,4 +1,5 @@
 import { Bot, Link as LinkIcon } from "lucide-react";
+import type { ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
 import { getPlatform } from "@/platform";
@@ -7,6 +8,7 @@ import type { ConfigOption } from "@/protocol/ConfigOption";
 import { useSelection } from "@/runtime/selection";
 
 import { ChatMarkdown } from "./ChatMarkdown";
+import { EntryNote } from "./EntryNote";
 import { AgentMessageActions, UserMessageActions } from "./MessageActions";
 import { extractCitations, keepLineBreaks } from "./markdown.logic";
 import { reportLine, reportState } from "./report.logic";
@@ -27,6 +29,68 @@ import {
  * report, and nothing at all for a worktree boundary.
  */
 
+function formatMessageTimestamp(timestamp: number): { label: string; full: string; iso: string } {
+  const date = new Date(timestamp);
+  const now = new Date();
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  const label = sameDay
+    ? new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(date)
+    : new Intl.DateTimeFormat(undefined, {
+        month: "short",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+      }).format(date);
+  const full = new Intl.DateTimeFormat(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(date);
+  return { label, full, iso: date.toISOString() };
+}
+
+function MessageTimestamp({ timestamp }: { timestamp?: number | null }) {
+  if (typeof timestamp !== "number" || !Number.isFinite(timestamp) || timestamp <= 0) return null;
+  const formatted = formatMessageTimestamp(timestamp);
+  return (
+    <time
+      dateTime={formatted.iso}
+      title={formatted.full}
+      className="select-none text-[11px] tabular-nums text-subtle-foreground/80"
+    >
+      {formatted.label}
+    </time>
+  );
+}
+
+/**
+ * The time and the actions under a message, shown only while the message is hovered or focused (or one of its menus
+ * is open). An answer keeps them at its bottom left, time first; the user's own message mirrors that at the right.
+ */
+function MessageFooter({
+  timestamp,
+  side,
+  children,
+}: {
+  timestamp?: number | null;
+  side: "start" | "end";
+  children: ReactNode;
+}) {
+  return (
+    <div
+      className={cn(
+        "flex min-w-0 items-center gap-[8px] px-[2px] opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 has-[[data-state=open]]:opacity-100",
+        side === "end" ? "flex-row-reverse" : "flex-row",
+      )}
+    >
+      <MessageTimestamp timestamp={timestamp} />
+      {children}
+    </div>
+  );
+}
+
 export function UserMessageRow({
   threadId,
   row,
@@ -40,13 +104,14 @@ export function UserMessageRow({
 }) {
   const text = row.text.trim();
   return (
-    <div className="flex min-w-0 flex-col gap-[4px]">
+    <div className="group flex min-w-0 flex-col gap-[4px]">
+      {row.origin ? <EntryNote origin={row.origin} /> : null}
       {text.length === 0 ? null : (
         <div className="flex min-w-0 flex-col gap-[6px] rounded-[12px] border border-panel-border bg-row-active px-[14px] py-[10px]">
           <ChatMarkdown text={keepLineBreaks(row.text)} />
         </div>
       )}
-      <div className="flex min-w-0 items-center justify-end gap-[8px] px-[4px]">
+      <MessageFooter timestamp={row.timestamp} side="end">
         <UserMessageActions
           threadId={threadId}
           entryIndex={row.index}
@@ -54,7 +119,7 @@ export function UserMessageRow({
           checkpoints={checkpoints}
           config={config}
         />
-      </div>
+      </MessageFooter>
     </div>
   );
 }
@@ -99,11 +164,11 @@ export function AgentMessageRow({
   config: ConfigOption[];
 }) {
   return (
-    <div className="flex min-w-0 flex-col gap-[6px] px-[2px]">
+    <div className="group flex min-w-0 flex-col gap-[6px] px-[2px]">
       <ChatMarkdown text={row.text} />
       <CitationsRow text={row.text} />
       {row.text.trim().length === 0 ? null : (
-        <div className="flex items-center justify-end px-[2px]">
+        <MessageFooter timestamp={row.timestamp} side="start">
           <AgentMessageActions
             threadId={threadId}
             entryIndex={row.index}
@@ -111,7 +176,7 @@ export function AgentMessageRow({
             prompt={prompt}
             config={config}
           />
-        </div>
+        </MessageFooter>
       )}
     </div>
   );

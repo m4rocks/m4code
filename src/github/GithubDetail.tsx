@@ -7,8 +7,6 @@ import {
   GitBranch,
   GitCommitHorizontal,
   MessageSquare,
-  Pencil,
-  RefreshCw,
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
@@ -21,6 +19,7 @@ import type { GithubItem } from "@/protocol/GithubItem";
 import type { GithubRepo } from "@/protocol/GithubRepo";
 import { Button } from "@/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/ui/dropdown-menu";
+import { Spinner } from "@/ui/spinner";
 import { Textarea } from "@/ui/textarea";
 
 import {
@@ -81,22 +80,27 @@ export function GithubDetailColumn({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {stacked ? (
-        <div className="flex shrink-0 px-2.5 pt-2">
-          <Button variant="ghost" size="sm" onClick={onBack} className="h-7 gap-1 px-2 text-xs text-muted-foreground">
-            <ArrowLeft />
-            Back to list
-          </Button>
+      <div className="flex shrink-0 flex-col gap-2 border-b border-border px-3 py-2.5">
+        <div className="flex items-start gap-1.5">
+          {stacked ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Back to list"
+              title="Back to list"
+              onClick={onBack}
+              className="mt-0.5 size-6 shrink-0 rounded-[5px] text-muted-foreground hover:text-foreground"
+            >
+              <ArrowLeft size={14} />
+            </Button>
+          ) : null}
+          <h2 className="min-w-0 flex-1 text-[15.5px] leading-snug font-semibold break-words text-foreground">
+            {item.title} <span className="font-normal text-subtle-foreground">#{item.number}</span>
+          </h2>
         </div>
-      ) : null}
 
-      <div className="flex shrink-0 flex-col gap-2.5 border-b border-border px-4 pt-3.5 pb-3">
-        <div className="flex flex-wrap items-baseline gap-2">
-          <h2 className="min-w-0 flex-1 text-[18px] font-semibold break-words text-foreground">{item.title}</h2>
-          <span className="text-[18px] text-subtle-foreground">#{item.number}</span>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           <StatePill style={style} />
           <span className="text-[12px] text-muted-foreground">{openedLine(item, now)}</span>
           {pr === null ? null : (
@@ -118,15 +122,15 @@ export function GithubDetailColumn({
 
         <div className="flex flex-wrap items-center gap-1.5">
           <AskAgent item={item} onAsk={onAsk} />
-          <Button variant="outline" size="sm" onClick={() => onOpenUrl(item.url)} className="h-[26px] gap-1.5 border-panel-border px-2.5 text-[12px]">
+          <Button variant="outline" size="sm" onClick={() => onOpenUrl(item.url)} className="h-6 gap-1.5 border-panel-border px-2 text-[11.5px]">
             <ExternalLink />
             Open on GitHub
           </Button>
           <MoreActions onCheckout={onCheckout} onOpenUrl={() => onOpenUrl(item.url)} />
           {fetching ? (
             <span className="flex items-center gap-1.5 text-muted-foreground">
-              <RefreshCw aria-hidden size={12} className="animate-spin" />
-              <span className="text-[12px]">Refreshing…</span>
+              <Spinner className="size-3" />
+              <span className="text-[11.5px]">Refreshing…</span>
             </span>
           ) : null}
         </div>
@@ -139,17 +143,15 @@ export function GithubDetailColumn({
           <DetailSkeleton />
         ) : (
           <>
-            <div className="px-4 py-3">
-              <MetaCard detail={detail} repo={repo} />
-            </div>
+            <MetaCard detail={detail} />
             {pr === null ? null : (
-              <div className="flex items-end gap-0.5 border-b border-border px-4">
+              <div className="flex items-end gap-0.5 border-b border-border px-3">
                 <LineTab label="Conversation" active={tab === "conversation"} onClick={() => setTab("conversation")} />
                 <LineTab label="Commits" count={pr.commits} active={tab === "commits"} onClick={() => setTab("commits")} />
                 <LineTab label="Files changed" count={pr.files} active={tab === "files"} onClick={() => setTab("files")} />
               </div>
             )}
-            <div className="flex flex-col gap-3 px-4 py-3">
+            <div className="flex flex-col gap-2.5 px-3 py-2.5">
               {pr !== null && tab === "commits" ? (
                 <CommitsTab detail={detail} now={now} />
               ) : pr !== null && tab === "files" ? (
@@ -169,7 +171,7 @@ function AskAgent({ item, onAsk }: { item: GithubItem; onAsk: (action: AgentActi
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button size="sm" className="h-[26px] gap-1 px-2.5 text-[12px]">
+        <Button size="sm" className="h-6 gap-1 px-2 text-[11.5px]">
           Ask agent
           <ChevronDown aria-hidden size={12} />
         </Button>
@@ -193,7 +195,7 @@ function MoreActions({ onCheckout, onOpenUrl }: { onCheckout: () => void; onOpen
           variant="outline"
           size="sm"
           aria-label="More actions"
-          className="h-[26px] w-[26px] justify-center border-panel-border p-0"
+          className="size-6 justify-center border-panel-border p-0"
         >
           <Ellipsis />
         </Button>
@@ -246,48 +248,56 @@ function CardHeader({ children }: { children: ReactNode }) {
   return <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-2 border-b border-border bg-card-header px-3 py-1.5">{children}</div>;
 }
 
-function MetaCard({ detail, repo }: { detail: GithubDetail; repo: GithubRepo | null }) {
+function MetaCard({ detail }: { detail: GithubDetail }) {
   const pr = detail.pr;
-  const reviewers = pr === null ? [] : [...pr.reviews.map((review) => ({ who: review.who, state: review.state })), ...pr.requested.filter((who) => !pr.reviews.some((review) => review.who === who)).map((who) => ({ who, state: "REQUESTED" }))];
-  // Editing needs a write path this pane does not have yet; the pencil says so instead of doing nothing.
-  const canTriage = repo !== null && repo.info.canTriage;
+  const reviewers =
+    pr === null
+      ? []
+      : [
+          ...pr.reviews.map((review) => ({ who: review.who, state: review.state })),
+          ...pr.requested
+            .filter((who) => !pr.reviews.some((review) => review.who === who))
+            .map((who) => ({ who, state: "REQUESTED" })),
+        ];
+  const hasAny =
+    detail.item.labels.length > 0 ||
+    detail.item.assignees.length > 0 ||
+    detail.item.milestone !== null ||
+    reviewers.length > 0;
+  if (!hasAny) return null;
   return (
-    <Card>
-      <div className="flex flex-col gap-2 p-3">
-        <MetaRow label="LABELS" canTriage={canTriage}>
-          {detail.item.labels.length === 0 ? (
-            <span className="text-[12px] text-subtle-foreground">None yet</span>
-          ) : (
-            <span className="flex flex-wrap gap-1.5">
-              {detail.item.labels.map((label) => (
-                <LabelPill key={label.id || label.name} label={label} />
-              ))}
-            </span>
-          )}
-        </MetaRow>
-        <MetaRow label="ASSIGNEES" canTriage={canTriage}>
-          {detail.item.assignees.length === 0 ? (
-            <span className="text-[12px] text-subtle-foreground">No one</span>
-          ) : (
-            <span className="flex flex-wrap items-center gap-2.5">
-              {detail.item.assignees.map((user) => (
-                <span key={user.id || user.login} className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
-                  <Avatar login={user.login} size={16} />
-                  {user.login}
-                </span>
-              ))}
-            </span>
-          )}
-        </MetaRow>
-        <MetaRow label="MILESTONE" canTriage={canTriage}>
-          <span className="text-[12px] text-muted-foreground">{detail.item.milestone?.title ?? <span className="text-subtle-foreground">None</span>}</span>
-        </MetaRow>
-        {detail.item.kind === "pulls" ? (
-          <MetaRow label="REVIEWERS" canTriage={canTriage}>
-            {reviewers.length === 0 ? (
-              <span className="text-[12px] text-subtle-foreground">No reviews yet</span>
-            ) : (
-              <span className="flex flex-wrap items-center gap-2.5">
+    <div className="px-3 pt-2.5">
+      <Card>
+        <div className="flex flex-col gap-1.5 px-3 py-2">
+          {detail.item.labels.length > 0 ? (
+            <MetaRow label="LABELS">
+              <span className="flex flex-wrap gap-1.5">
+                {detail.item.labels.map((label) => (
+                  <LabelPill key={label.id || label.name} label={label} />
+                ))}
+              </span>
+            </MetaRow>
+          ) : null}
+          {detail.item.assignees.length > 0 ? (
+            <MetaRow label="ASSIGNEES">
+              <span className="flex flex-wrap items-center gap-2">
+                {detail.item.assignees.map((user) => (
+                  <span key={user.id || user.login} className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
+                    <Avatar login={user.login} size={16} />
+                    {user.login}
+                  </span>
+                ))}
+              </span>
+            </MetaRow>
+          ) : null}
+          {detail.item.milestone !== null ? (
+            <MetaRow label="MILESTONE">
+              <span className="text-[12px] text-muted-foreground">{detail.item.milestone.title}</span>
+            </MetaRow>
+          ) : null}
+          {reviewers.length > 0 ? (
+            <MetaRow label="REVIEWERS">
+              <span className="flex flex-wrap items-center gap-2">
                 {reviewers.map((reviewer) => {
                   const style = reviewerStyle(reviewer.state);
                   return (
@@ -298,32 +308,19 @@ function MetaCard({ detail, repo }: { detail: GithubDetail; repo: GithubRepo | n
                   );
                 })}
               </span>
-            )}
-          </MetaRow>
-        ) : null}
-      </div>
-    </Card>
+            </MetaRow>
+          ) : null}
+        </div>
+      </Card>
+    </div>
   );
 }
 
-function MetaRow({ label, canTriage, children }: { label: string; canTriage: boolean; children: ReactNode }) {
+function MetaRow({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="flex min-h-[22px] items-start gap-2.5">
-      <span className="w-[84px] shrink-0 pt-0.5 text-[10.5px] font-semibold tracking-[0.08em] text-subtle-foreground uppercase">{label}</span>
+    <div className="flex min-h-[20px] items-start gap-2.5">
+      <span className="w-[78px] shrink-0 pt-0.5 text-[10.5px] font-semibold tracking-[0.08em] text-subtle-foreground uppercase">{label}</span>
       <span className="min-w-0 flex-1 pt-px">{children}</span>
-      <button
-        type="button"
-        disabled
-        title={
-          canTriage
-            ? "Editing this from m4code is not available yet."
-            : "Only a triager of this repository can change this."
-        }
-        className="inline-flex h-[22px] shrink-0 items-center gap-1 rounded-[6px] px-2 text-[11.5px] font-medium text-muted-foreground/60"
-      >
-        <Pencil aria-hidden size={12} />
-        Edit
-      </button>
     </div>
   );
 }

@@ -1,18 +1,18 @@
 import { ArrowLeft, Check, ChevronDown, X } from "lucide-react";
-import { Fragment, useEffect, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
-import type { Effort } from "@/protocol/Effort";
 import type { Harness } from "@/protocol/Harness";
 import type { HarnessConfig } from "@/protocol/HarnessConfig";
 import type { JsonValue } from "@/protocol/serde_json/JsonValue";
 import { cn } from "@/lib/utils";
 import { useAppStore } from "@/runtime/store";
 import { Button } from "@/ui/button";
-import { Input } from "@/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
+import { Spinner } from "@/ui/spinner";
+import { Switch } from "@/ui/switch";
 
-import { HarnessLogo } from "./HarnessLogo";
+import { HarnessLogo } from "@/components/HarnessLogo";
 import { HarnessModelsPicker } from "./HarnessModelsPicker";
 import {
   delegationPath,
@@ -25,32 +25,8 @@ import {
   type RowTone,
 } from "./harness.logic";
 import { readHarness, refreshHarnesses, writeHarness } from "./harnessApi";
-import { SettingRow, SettingSelect, SettingsSection } from "./rows";
-import {
-  HARNESSES,
-  MODEL_DEFAULT,
-  PERMISSIONS,
-  allModelChoices,
-  decodeModel,
-  effortLabel,
-  harnessLabel,
-  permissionLabel,
-  settingChoice,
-  settingText,
-  storedModel,
-} from "./settings.logic";
-import { writeSetting } from "./writer";
-
-const EFFORTS: readonly Effort[] = ["low", "medium", "high", "xhigh", "max"];
-
-/** A model no harness reports any more would leave the picker on nothing; keep it visible as its own entry. */
-function withStored(choices: { value: string; label: string }[], stored: string) {
-  if (stored === MODEL_DEFAULT) return choices;
-  if (choices.some((choice) => choice.value === stored)) return choices;
-  return [{ value: stored, label: stored }, ...choices];
-}
-
-// ---- the old page's row primitives ----------------------------------------------------------------------------------
+import { SettingRow, SettingsSection, SettingText } from "./rows";
+import { HARNESSES, harnessLabel } from "./settings.logic";
 
 const TONE: Record<RowTone, string> = {
   subtle: "text-subtle-foreground",
@@ -58,263 +34,158 @@ const TONE: Record<RowTone, string> = {
   warning: "text-warning",
 };
 
-/** A Settings section: the quiet uppercase heading and the band of rows under it, divided by hairlines. */
-function Group({ title, rows }: { title: string; rows: ReactNode[] }) {
+/** A harness's mark and name, as its row and its page's heading show them. */
+function HarnessName({ harness, name, enabled }: { harness: Harness; name: string; enabled: boolean }) {
   return (
-    <section className="flex w-full flex-col gap-0.5">
-      <h3 className="px-[14px] text-[10.5px] font-semibold text-subtle-foreground uppercase">{title}</h3>
-      <div className="flex w-full flex-col">
-        {rows.map((row, index) => (
-          <Fragment key={index}>
-            {index === 0 ? null : <div className="h-px w-full bg-border" />}
-            {row}
-          </Fragment>
-        ))}
-      </div>
-    </section>
-  );
-}
-
-/** The label stack every row shares: a 13px title and, under it, its 11.5px line. */
-function Labels({ title, detail, children }: { title: ReactNode; detail?: ReactNode; children?: ReactNode }) {
-  return (
-    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-      <span className="text-[13px] leading-none text-foreground">{title}</span>
-      {detail === undefined ? null : <span className="text-[11.5px] text-subtle-foreground">{detail}</span>}
-      {children}
+    <span className="flex items-center gap-2">
+      <HarnessLogo harness={harness} size={14} className={enabled ? "text-primary" : "text-subtle-foreground"} />
+      <span className={enabled ? "text-foreground" : "text-muted-foreground"}>{name}</span>
     </span>
   );
-}
-
-/** The page's switch: 32×18, a 2px inset and a 14px thumb, drawn rather than focusable because its row is the target. */
-function SwitchMark({ on }: { on: boolean }) {
-  return (
-    <span
-      aria-hidden
-      className={cn(
-        "flex h-[18px] w-8 shrink-0 items-center rounded-full p-0.5",
-        on ? "justify-end bg-primary" : "justify-start bg-input",
-      )}
-    >
-      <span className={cn("size-3.5 rounded-full", on ? "bg-primary-foreground" : "bg-knob")} />
-    </span>
-  );
-}
-
-/** A row that is a switch: the whole row flips it, and the switch itself is only drawn. */
-function SwitchRow({
-  label,
-  detail,
-  on,
-  disabled,
-  onToggle,
-}: {
-  label: string;
-  detail?: string;
-  on: boolean;
-  disabled?: boolean;
-  onToggle: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={on}
-      aria-label={label}
-      disabled={disabled}
-      onClick={onToggle}
-      className={cn(
-        "flex w-full items-center justify-between gap-3 border border-transparent px-[14px] py-2 text-left outline-none transition-colors",
-        disabled ? "cursor-default opacity-50" : "cursor-pointer hover:bg-accent focus-visible:border-ring",
-      )}
-    >
-      <span className="flex min-w-0 flex-1 flex-col gap-[3px]">
-        <span className="text-[13px] leading-none text-foreground">{label}</span>
-        {detail === undefined ? null : <span className="text-[11.5px] text-subtle-foreground">{detail}</span>}
-      </span>
-      <SwitchMark on={on} />
-    </button>
-  );
-}
-
-/** A band inside a section: an uppercase label over a field, as the executable is drawn. */
-function Band({ children }: { children: ReactNode }) {
-  return <div className="flex w-full flex-col gap-1.5 px-[14px] py-2.5">{children}</div>;
-}
-
-/** The 11px line the old page used for notes and count lines. */
-function Faint({ children, className }: { children: ReactNode; className?: string }) {
-  return <p className={cn("px-[14px] text-[11px] text-subtle-foreground", className)}>{children}</p>;
-}
-
-/** A warning line: a provider's terms, a costly Claude setting, or models that would not load. */
-function Warn({ children, className }: { children: ReactNode; className?: string }) {
-  return <p className={cn("px-[14px] text-[11px] text-warning", className)}>{children}</p>;
 }
 
 // ---- the list -------------------------------------------------------------------------------------------------------
 
-/** A harness whose settings have not arrived yet: named, and with nothing to flip. */
-function PendingRow({ harness, name }: { harness: Harness; name: string }) {
-  return (
-    <div aria-busy className="flex w-full items-center px-[14px] py-3">
-      <div className="flex min-w-0 flex-1 items-center">
-        <span className="flex min-w-0 flex-1 flex-col gap-[3px]">
-          <span className="flex items-center gap-2">
-            <HarnessLogo harness={harness} size={15} className="text-subtle-foreground" />
-            <span className="text-[13px] font-medium text-muted-foreground">{name}</span>
-          </span>
-          <span className="text-[11.5px] text-muted-foreground">Loading…</span>
-        </span>
-      </div>
-      <Button variant="outline" size="xs" disabled>
-        Configure
-      </Button>
-      <span className="pl-3">
-        <SwitchMark on={false} />
-      </span>
-    </div>
-  );
-}
-
-/** One harness's row: its mark and name, what it is doing, the models it offers and the way into its settings. */
+/** One harness's row: its mark and name, what it is doing, the models it offers, the way into its page and its switch. */
 function HarnessRow({
+  harness,
   config,
   name,
   onOpen,
   onToggle,
 }: {
-  config: HarnessConfig;
+  harness: Harness;
+  /** Missing while its settings load: the row is named, with nothing to flip yet. */
+  config: HarnessConfig | undefined;
   name: string;
   onOpen: () => void;
   onToggle: () => void;
 }) {
+  if (config === undefined) {
+    return (
+      <SettingRow
+        label={<HarnessName harness={harness} name={name} enabled={false} />}
+        description={
+          <span className="inline-flex items-center gap-1.5">
+            <Spinner className="size-3" />
+            Loading…
+          </span>
+        }
+        control={
+          <>
+            <Button variant="outline" size="xs" disabled>
+              Configure
+            </Button>
+            <Switch aria-label={`Enable ${name}`} checked={false} disabled />
+          </>
+        }
+      />
+    );
+  }
   const status = statusLine(config);
   const names = pickedNames(config);
   const showPicked = config.enabled && config.delegation.on && names.length > 0;
   return (
-    <div className="flex w-full items-center px-[14px] py-3 transition-colors hover:bg-accent">
-      <div
-        role="button"
-        tabIndex={0}
-        aria-label={`Configure ${name}`}
-        onClick={onOpen}
-        onKeyDown={(event: KeyboardEvent) => {
-          if (event.key !== "Enter" && event.key !== " ") return;
-          event.preventDefault();
-          onOpen();
-        }}
-        className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-sm text-left outline-none focus-visible:ring-1 focus-visible:ring-ring"
-      >
-        <span className="flex min-w-0 flex-1 flex-col gap-[3px]">
-          <span className="flex items-center gap-2">
-            <HarnessLogo
-              harness={config.harness}
-              size={15}
-              className={config.enabled ? "text-primary" : "text-subtle-foreground"}
-            />
-            <span className={cn("text-[13px] font-medium", config.enabled ? "text-foreground" : "text-muted-foreground")}>
-              {name}
-            </span>
-          </span>
-          <span className={cn("text-[11.5px]", TONE[status.tone])}>{status.text}</span>
-          {showPicked ? (
-            <span className="overflow-hidden text-[11px] text-ellipsis whitespace-nowrap text-subtle-foreground">
-              {names.join(" · ")}
-            </span>
-          ) : null}
+    <SettingRow
+      label={<HarnessName harness={harness} name={name} enabled={config.enabled} />}
+      description={
+        <>
+          <span className={cn("block", TONE[status.tone])}>{status.text}</span>
+          {showPicked ? <span className="block truncate">{names.join(" · ")}</span> : null}
           {config.warning !== null && config.delegation.on ? (
-            <span className="text-[11px] text-warning">{config.warning}</span>
+            <span className="block text-warning">{config.warning}</span>
           ) : null}
-        </span>
-        <Button
-          variant="outline"
-          size="xs"
-          onClick={(event) => {
-            event.stopPropagation();
-            onOpen();
-          }}
-          className="shrink-0"
-        >
-          Configure
-        </Button>
-      </div>
-      <span className="pl-3">
-        <button
-          type="button"
-          role="switch"
-          aria-checked={config.enabled}
-          aria-label={`${config.enabled ? "Disable" : "Enable"} ${name}`}
-          onClick={onToggle}
-          className="flex cursor-pointer items-center rounded-sm outline-none focus-visible:ring-1 focus-visible:ring-ring"
-        >
-          <SwitchMark on={config.enabled} />
-        </button>
-      </span>
-    </div>
+        </>
+      }
+      control={
+        <>
+          <Button variant="outline" size="xs" aria-label={`Configure ${name}`} onClick={onOpen}>
+            Configure
+          </Button>
+          <Switch
+            aria-label={`${config.enabled ? "Disable" : "Enable"} ${name}`}
+            checked={config.enabled}
+            onCheckedChange={onToggle}
+          />
+        </>
+      }
+    />
   );
 }
 
 // ---- the detail -----------------------------------------------------------------------------------------------------
 
-/** The models row: a 26px pill of the count and a chevron, with the picker below it. */
+/** The models row: how many are on, and the picker that chooses them. */
 function ModelsRow({
   config,
   name,
-  open,
-  onOpen,
-  onClose,
+  hostId,
   onChanged,
 }: {
   config: HarnessConfig;
   name: string;
-  open: boolean;
-  onOpen: () => void;
-  onClose: () => void;
+  hostId?: string | null;
   onChanged: () => void;
 }) {
+  const [open, setOpen] = useState(false);
   return (
-    <Popover open={open} onOpenChange={(next) => (next ? onOpen() : onClose())}>
-      <PopoverTrigger asChild>
-        <button
-          type="button"
-          aria-label={`Choose ${name}'s models`}
-          className={cn(
-            "flex w-full cursor-pointer items-center justify-between gap-3 border border-transparent px-[14px] py-2 text-left outline-none hover:bg-accent focus-visible:border-ring",
-            open && "bg-row-active",
-          )}
-        >
-          <Labels title="Models" detail={modelsDetail(config)} />
-          <span className="flex h-[26px] shrink-0 items-center gap-1.5 text-[12.5px]">
-            <span className="max-w-[220px] overflow-hidden text-ellipsis whitespace-nowrap text-primary">
-              {modelsValue(config)}
+    <SettingRow
+      label="Models"
+      description={
+        <>
+          <span className="block">{modelsDetail(config)}</span>
+          {config.problem === null ? null : (
+            <span className="block text-warning">
+              Couldn't load {name}'s models: {config.problem}
             </span>
-            <ChevronDown aria-hidden className="size-[10.5px] text-subtle-foreground" />
-          </span>
-        </button>
-      </PopoverTrigger>
-      <PopoverContent align="end" className="w-[348px] p-0">
-        <HarnessModelsPicker harness={config.harness} name={name} picked={config.picked} onChanged={onChanged} />
-      </PopoverContent>
-    </Popover>
+          )}
+        </>
+      }
+      control={
+        <Popover open={open} onOpenChange={setOpen}>
+          <PopoverTrigger asChild>
+            <Button
+              variant="outline"
+              size="sm"
+              aria-label={`Choose ${name}'s models`}
+              className="min-w-40 justify-between bg-card font-normal"
+            >
+              <span className="max-w-[200px] truncate">{modelsValue(config)}</span>
+              <ChevronDown aria-hidden className="text-muted-foreground" />
+            </Button>
+          </PopoverTrigger>
+          <PopoverContent align="end" className="w-[348px] p-0">
+            <HarnessModelsPicker
+              harness={config.harness}
+              name={name}
+              picked={config.picked}
+              hostId={hostId}
+              onChanged={onChanged}
+            />
+          </PopoverContent>
+        </Popover>
+      }
+    />
   );
 }
 
-/** One declared adapter action: a check or a cross, its refusal under the label, and the trailing word. */
+/** One declared adapter action: a check or a cross, its refusal under the label, and the word for it. */
 function FeatureRow({ feature }: { feature: HarnessConfig["features"][number] }) {
   return (
-    <div className="flex w-full items-start gap-2.5 px-[14px] py-[7px]">
-      {feature.available ? (
-        <Check aria-hidden className="mt-px size-[13px] shrink-0 text-muted-foreground" />
-      ) : (
-        <X aria-hidden className="mt-px size-[13px] shrink-0 text-subtle-foreground" />
-      )}
-      <span className="flex min-w-0 flex-1 flex-col gap-[3px]">
-        <span className="text-[12px] text-foreground">{feature.label}</span>
-        {feature.reason === null ? null : <span className="text-[11px] text-subtle-foreground">{feature.reason}</span>}
-      </span>
-      <span className="text-[11px] text-subtle-foreground">{feature.status}</span>
-    </div>
+    <SettingRow
+      label={
+        <span className="flex items-center gap-2">
+          {feature.available ? (
+            <Check aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+          ) : (
+            <X aria-hidden className="size-3.5 shrink-0 text-subtle-foreground" />
+          )}
+          {feature.label}
+        </span>
+      }
+      description={feature.reason ?? undefined}
+      control={<span className="text-[11.5px] text-subtle-foreground">{feature.status}</span>}
+    />
   );
 }
 
@@ -323,6 +194,7 @@ function HarnessDetail({
   config,
   name,
   enabled,
+  hostId,
   onBack,
   onChanged,
 }: {
@@ -330,187 +202,44 @@ function HarnessDetail({
   name: string;
   /** The harnesses that are on now, which a switch writes back as a list. */
   enabled: Harness[];
+  hostId?: string | null;
   onBack: () => void;
   onChanged: () => void;
 }) {
-  const [picking, setPicking] = useState(false);
-  const [executableDraft, setExecutableDraft] = useState<{ base: string; text: string } | null>(null);
   const [executableError, setExecutableError] = useState<string | null>(null);
-  const [skillsDraft, setSkillsDraft] = useState<{ base: string; text: string } | null>(null);
   const [skillsError, setSkillsError] = useState<string | null>(null);
   const harness = config.harness;
   const claude = config.claude;
   const delegation = delegationView(config);
 
-  const executable = claude?.executable ?? "";
-  const executableText =
-    executableDraft !== null && executableDraft.base === executable ? executableDraft.text : executable;
-  const hiddenSkills = claude?.hiddenSkills ?? "";
-  const skillsText = skillsDraft !== null && skillsDraft.base === hiddenSkills ? skillsDraft.text : hiddenSkills;
-
-  const fail = (title: string) => (error: unknown) => {
-    toast.error(title, { description: String(error) });
-  };
-
   const write = (path: string, value: JsonValue, title?: string) => {
-    void writeHarness(harness, path, value)
+    const req = hostId ? writeHarness(harness, path, value, hostId) : writeHarness(harness, path, value);
+    void req
       .then(() => onChanged())
-      .catch(fail(title ?? "That setting was not saved"));
+      .catch((error: unknown) => toast.error(title ?? "That setting was not saved", { description: String(error) }));
   };
 
-  const commitExecutable = () => {
-    if (executableDraft === null) return;
-    const next = executableDraft.text.trim();
-    if (next === executable) {
-      setExecutableError(null);
-      return;
-    }
-    void writeHarness(harness, "claude_path", next === "" ? null : next)
+  /** A text setting whose refusal shows under its row rather than in a toast. */
+  const commit = (path: string, value: JsonValue, setError: (error: string | null) => void) => {
+    const req = hostId ? writeHarness(harness, path, value, hostId) : writeHarness(harness, path, value);
+    void req
       .then(() => {
-        setExecutableError(null);
+        setError(null);
         onChanged();
       })
-      .catch((error: unknown) => setExecutableError(String(error)));
+      .catch((error: unknown) => setError(String(error)));
   };
-
-  const commitSkills = () => {
-    if (skillsDraft === null) return;
-    const next = skillsDraft.text.trim();
-    if (next === hiddenSkills) {
-      setSkillsError(null);
-      return;
-    }
-    void writeHarness(harness, "limits", next)
-      .then(() => {
-        setSkillsError(null);
-        onChanged();
-      })
-      .catch((error: unknown) => setSkillsError(String(error)));
-  };
-
-  const connection: ReactNode[] = [
-    <SwitchRow
-      key="enabled"
-      label={`Enable ${name}`}
-      detail="Make this harness available for new sessions"
-      on={config.enabled}
-      onToggle={() =>
-        write("enabled_harnesses", toggledHarnesses(enabled, harness), `That harness was not changed`)
-      }
-    />,
-  ];
-  if (claude !== null) {
-    connection.push(
-      <Band key="executable">
-        <span className="text-[10.5px] font-semibold text-subtle-foreground uppercase">Executable</span>
-        <div className="flex flex-col gap-1">
-          <Input
-            aria-label="Claude executable"
-            value={executableText}
-            placeholder={claude.found ?? "not found"}
-            onChange={(event) => setExecutableDraft({ base: executable, text: event.target.value })}
-            onBlur={commitExecutable}
-            onKeyDown={(event) => {
-              if (event.key !== "Enter") return;
-              event.preventDefault();
-              event.currentTarget.blur();
-            }}
-            className="h-7 text-[12px]"
-          />
-          {executableError === null ? null : <p className="text-[11px] text-destructive">{executableError}</p>}
-        </div>
-      </Band>,
-    );
-  }
-
-  const delegationRows: ReactNode[] = [
-    <SwitchRow
-      key="delegation"
-      label="Allow cross-harness subagents"
-      detail={delegation.detail}
-      on={delegation.on}
-      disabled={delegation.disabled}
-      onToggle={() => write(delegationPath(harness), !delegation.on)}
-    />,
-  ];
-  if (config.warning !== null) {
-    delegationRows.push(
-      <div key="warning" className="px-[14px] pb-2">
-        <Warn className="px-0">{config.warning}</Warn>
-      </div>,
-    );
-  }
-
-  const models: ReactNode[] = [
-    <ModelsRow
-      key="models"
-      config={config}
-      name={name}
-      open={picking}
-      onOpen={() => setPicking(true)}
-      onClose={() => setPicking(false)}
-      onChanged={onChanged}
-    />,
-  ];
-  if (config.problem !== null) {
-    models.push(
-      <div key="models-error" className="px-[14px] pb-2">
-        <Warn className="px-0">
-          Couldn't load {name}'s models: {config.problem}
-        </Warn>
-      </div>,
-    );
-  }
-
-  const claudeRows: ReactNode[] = claude === null ? [] : [
-    <SwitchRow
-      key="chrome"
-      label="Claude in Chrome"
-      detail="Start new sessions with browser integration"
-      on={claude.chrome}
-      onToggle={() => write("chrome_default", !claude.chrome)}
-    />,
-    <Band key="skills">
-      <span className="text-[13px] text-foreground">Hidden skills</span>
-      <p className="text-[11px] text-subtle-foreground">
-        Comma-separated names. Claude Code’s settings.json takes precedence.
-      </p>
-      <div className="flex flex-col gap-1">
-        <Input
-          aria-label="Hidden skills"
-          value={skillsText}
-          placeholder="none, e.g. dataviz, claude-api"
-          onChange={(event) => setSkillsDraft({ base: hiddenSkills, text: event.target.value })}
-          onBlur={commitSkills}
-          onKeyDown={(event) => {
-            if (event.key !== "Enter") return;
-            event.preventDefault();
-            event.currentTarget.blur();
-          }}
-          className="h-7 text-[12px]"
-        />
-        {skillsError === null ? null : <p className="text-[11px] text-destructive">{skillsError}</p>}
-      </div>
-    </Band>,
-    ...claude.costly.map((found) => (
-      <div key={`costly-${found.name}`} className="px-[14px]">
-        <Warn className="px-0">
-          {found.name} is set in {found.source}. {found.effect}
-        </Warn>
-      </div>
-    )),
-  ];
 
   return (
-    <div className="mt-3 flex flex-col gap-4">
-      <header className="flex flex-col gap-2 px-[14px]">
+    <div className="mt-1">
+      <header className="flex flex-col gap-1.5 px-3.5">
         <div className="-ml-2 flex items-center gap-1 text-[12px] text-subtle-foreground">
           <Button
             variant="ghost"
             size="xs"
             aria-label="Back to Harnesses"
             onClick={onBack}
-            className="h-[22px] gap-1 px-2 text-[11.5px] font-medium text-subtle-foreground hover:bg-secondary-hover"
+            className="gap-1 px-2 text-[11.5px] font-medium text-subtle-foreground"
           >
             <ArrowLeft aria-hidden />
             Harnesses
@@ -518,26 +247,125 @@ function HarnessDetail({
           <span>/</span>
           <span className="pl-1 text-muted-foreground">{name}</span>
         </div>
-        <div className="flex items-center gap-[9px]">
-          <HarnessLogo harness={harness} size={17} className="text-primary" />
-          <h2 className="text-[17px] font-semibold text-foreground">{name}</h2>
+        <div className="flex items-center gap-2">
+          <HarnessLogo harness={harness} size={16} className="text-primary" />
+          <h2 className="text-[15px] font-semibold text-foreground">{name}</h2>
         </div>
-        <p className="text-[12px] text-muted-foreground">Models, subagents, and settings for {name}.</p>
       </header>
 
-      <div className="flex w-full flex-col gap-5">
-        <Group title="Connection" rows={connection} />
-        <Group title="Delegation" rows={delegationRows} />
-        <Group title="Models" rows={models} />
-        {claudeRows.length === 0 ? null : <Group title="Claude Code" rows={claudeRows} />}
-        <div className="flex w-full flex-col gap-2">
-          <Group title="Adapter features" rows={config.features.map((feature) => <FeatureRow key={feature.label} feature={feature} />)} />
-          <Faint>
-            Reported by the adapter. Availability can also depend on session commands, authentication and your
-            settings.
-          </Faint>
-        </div>
-      </div>
+      <SettingsSection title="Connection">
+        <SettingRow
+          label={`Enable ${name}`}
+          description="Make this harness available for new sessions."
+          control={
+            <Switch
+              aria-label={`Enable ${name}`}
+              checked={config.enabled}
+              onCheckedChange={() =>
+                write("enabled_harnesses", toggledHarnesses(enabled, harness), "That harness was not changed")
+              }
+            />
+          }
+        />
+        {claude === null ? null : (
+          <SettingRow
+            label="Executable"
+            description={
+              executableError === null ? (
+                "Leave empty to use the one on PATH."
+              ) : (
+                <span className="text-destructive">{executableError}</span>
+              )
+            }
+            control={
+              <SettingText
+                label="Claude executable"
+                value={claude.executable ?? ""}
+                placeholder={claude.found ?? "not found"}
+                onCommit={(next) => commit("claude_path", next === "" ? null : next, setExecutableError)}
+              />
+            }
+          />
+        )}
+      </SettingsSection>
+
+      <SettingsSection title="Delegation">
+        <SettingRow
+          label="Allow cross-harness subagents"
+          description={
+            <>
+              <span className="block">{delegation.detail}</span>
+              {config.warning === null ? null : <span className="block text-warning">{config.warning}</span>}
+            </>
+          }
+          control={
+            <Switch
+              aria-label="Allow cross-harness subagents"
+              checked={delegation.on}
+              disabled={delegation.disabled}
+              onCheckedChange={() => write(delegationPath(harness), !delegation.on)}
+            />
+          }
+        />
+      </SettingsSection>
+
+      <SettingsSection title="Models">
+        <ModelsRow config={config} name={name} hostId={hostId} onChanged={onChanged} />
+      </SettingsSection>
+
+      {claude === null ? null : (
+        <SettingsSection title="Claude Code">
+          <SettingRow
+            label="Claude in Chrome"
+            description="Start new sessions with browser integration."
+            control={
+              <Switch
+                aria-label="Claude in Chrome"
+                checked={claude.chrome}
+                onCheckedChange={() => write("chrome_default", !claude.chrome)}
+              />
+            }
+          />
+          <SettingRow
+            label="Hidden skills"
+            description={
+              skillsError === null ? (
+                "Comma-separated names. Claude Code’s settings.json takes precedence."
+              ) : (
+                <span className="text-destructive">{skillsError}</span>
+              )
+            }
+            control={
+              <SettingText
+                label="Hidden skills"
+                value={claude.hiddenSkills}
+                placeholder="none, e.g. dataviz"
+                onCommit={(next) => commit("limits", next, setSkillsError)}
+              />
+            }
+          />
+          {claude.costly.map((found) => (
+            <SettingRow
+              key={`costly-${found.name}`}
+              label={found.name}
+              description={
+                <span className="text-warning">
+                  Set in {found.source}. {found.effect}
+                </span>
+              }
+            />
+          ))}
+        </SettingsSection>
+      )}
+
+      <SettingsSection
+        title="Adapter features"
+        footnote="Reported by the adapter. Availability can also depend on session commands, authentication and your settings."
+      >
+        {config.features.map((feature) => (
+          <FeatureRow key={feature.label} feature={feature} />
+        ))}
+      </SettingsSection>
     </div>
   );
 }
@@ -545,12 +373,13 @@ function HarnessDetail({
 // ---- the page -------------------------------------------------------------------------------------------------------
 
 /**
- * Settings → Harnesses: which adapters run, what each one offers, and what a new session starts with. The host holds
+ * Settings → Harnesses: which adapters run and what each one offers. The host holds
  * every rule (`workers/harnesses.rs`); this page names them and draws them.
  */
-export function HarnessSection() {
-  const settings = useAppStore((state) => state.settings);
-  const infos = useAppStore((state) => state.harnesses);
+export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
+  const infos = useAppStore((state) =>
+    hostId && state.environments[hostId] ? state.environments[hostId].harnesses : state.harnesses,
+  );
   const [open, setOpen] = useState<Harness | null>(null);
   const [configs, setConfigs] = useState<Partial<Record<Harness, HarnessConfig>>>({});
   const [failure, setFailure] = useState<string | null>(null);
@@ -562,15 +391,15 @@ export function HarnessSection() {
   // Opening the page asks each harness for its models again, as the old app did, so a sign-in or an update made
   // since the host started shows here.
   useEffect(() => {
-    refreshHarnesses().catch((error: unknown) => setFailure(String(error)));
-  }, []);
+    refreshHarnesses(hostId).catch((error: unknown) => setFailure(String(error)));
+  }, [hostId]);
 
   // Every harness's page reads one answer each, and every write asks for them again: the host holds the rules. A new
   // `harnesses` event (a model lookup finished) reads them again too.
   useEffect(() => {
     let live = true;
     const ids = key.split(",").filter((id): id is Harness => (HARNESSES as readonly string[]).includes(id));
-    void Promise.all(ids.map((harness) => readHarness(harness)))
+    void Promise.all(ids.map((harness) => readHarness(harness, hostId)))
       .then((list) => {
         if (!live) return;
         setConfigs(
@@ -584,7 +413,7 @@ export function HarnessSection() {
     return () => {
       live = false;
     };
-  }, [key, reloads, infos]);
+  }, [key, reloads, infos, hostId]);
 
   const reload = () => setReloads((count) => count + 1);
 
@@ -593,7 +422,11 @@ export function HarnessSection() {
 
   const flipEnabled = (harness: Harness) => {
     if (configs[harness] === undefined) return;
-    void writeHarness(harness, "enabled_harnesses", toggledHarnesses(enabled, harness))
+    const next = toggledHarnesses(enabled, harness);
+    const req = hostId
+      ? writeHarness(harness, "enabled_harnesses", next, hostId)
+      : writeHarness(harness, "enabled_harnesses", next);
+    void req
       .then(reload)
       .catch((error: unknown) => {
         toast.error("That harness was not changed", { description: String(error) });
@@ -607,146 +440,33 @@ export function HarnessSection() {
         config={detail}
         name={nameOf(open)}
         enabled={enabled}
+        hostId={hostId}
         onBack={() => setOpen(null)}
         onChanged={reload}
       />
     );
   }
 
-  // ---- what a new session starts with, and where its titles come from (the old app keeps these on General) --------
-
-  const defaultHarness = settingChoice<Harness>(settings, "harness", known, known[0] ?? "claude");
-  const info = infos.find((candidate) => candidate.harness === defaultHarness);
-  const modelStored = settingText(settings, "new_session.model");
-  const modelValue = modelStored === "" ? MODEL_DEFAULT : `${defaultHarness}:${modelStored}`;
-  // The model picks the harness too: a model belongs to one, so a separate harness row only repeated it.
-  const modelChoicesForHarness = withStored(
-    allModelChoices(infos.filter((candidate) => candidate.enabled)),
-    modelValue,
-  );
-  const effortStored = settingChoice<Effort | typeof MODEL_DEFAULT>(
-    settings,
-    "new_session.effort",
-    [...EFFORTS, MODEL_DEFAULT],
-    MODEL_DEFAULT,
-  );
-  const efforts = info !== undefined && info.efforts.length > 0 ? info.efforts : EFFORTS;
-  const permissionStored = settingChoice<string>(
-    settings,
-    "new_session.permission_mode",
-    [...PERMISSIONS, MODEL_DEFAULT],
-    MODEL_DEFAULT,
-  );
-  const permissions = info !== undefined && info.permissions.length > 0 ? info.permissions : PERMISSIONS;
-  const generationValue = storedModel(settings, "text_generation_model");
-  const generationChoices = [
-    { value: MODEL_DEFAULT, label: "Local summary" },
-    ...withStored(
-      allModelChoices(infos.filter((candidate) => candidate.enabled)),
-      generationValue,
-    ),
-  ];
-  const writeModel = (value: string) => {
-    if (value === MODEL_DEFAULT) {
-      writeSetting("new_session.model", null);
-      return;
-    }
-    const picked = decodeModel(value);
-    if (picked === null) return;
-    writeSetting("harness", picked.harness);
-    writeSetting("new_session.model", picked.id);
-  };
-
   return (
-    <div className="mt-3 flex flex-col gap-3">
-      <div className="flex flex-col gap-3">
-        <Group
-          title="Connected harnesses"
-          rows={known.map((harness) => {
-            const config = configs[harness];
-            const name = nameOf(harness);
-            return config === undefined ? (
-              <PendingRow key={harness} harness={harness} name={name} />
-            ) : (
-              <HarnessRow
-                key={harness}
-                config={config}
-                name={name}
-                onOpen={() => setOpen(harness)}
-                onToggle={() => flipEnabled(harness)}
-              />
-            );
-          })}
-        />
-        <Faint>Click any harness to choose its models and configure how it behaves.</Faint>
-        {failure === null ? null : (
-          <Warn className="pb-1">Couldn't read the harness settings: {failure}</Warn>
-        )}
-      </div>
-
-      <SettingsSection title="New session defaults">
-        <SettingRow
-          label="Model"
-          description="The harness and model a session started from Home runs. Harness default lets the adapter choose."
-          control={
-            <SettingSelect
-              label="Default model"
-              value={modelValue}
-              choices={[{ value: MODEL_DEFAULT, label: "Harness default" }, ...modelChoicesForHarness]}
-              onPick={writeModel}
-            />
-          }
-        />
-        <SettingRow
-          label="Effort"
-          description="Reasoning depth for a new session."
-          control={
-            <SettingSelect
-              label="Default effort"
-              value={effortStored}
-              choices={[
-                { value: MODEL_DEFAULT, label: "Harness default" },
-                ...efforts.map((effort) => ({ value: effort, label: effortLabel(effort) })),
-              ]}
-              onPick={(next) => writeSetting("new_session.effort", next === MODEL_DEFAULT ? null : next)}
-            />
-          }
-        />
-        <SettingRow
-          label="Permission mode"
-          description="How tool calls and file edits are approved."
-          control={
-            <SettingSelect
-              label="Default permission mode"
-              value={permissionStored}
-              choices={[
-                { value: MODEL_DEFAULT, label: "Harness default" },
-                ...permissions.map((permission) => ({ value: permission, label: permissionLabel(permission) })),
-              ]}
-              onPick={(next) => writeSetting("new_session.permission_mode", next === MODEL_DEFAULT ? null : next)}
-            />
-          }
-        />
-      </SettingsSection>
-
+    <div>
       <SettingsSection
-        title="Text generation"
-        footnote="Session titles and commit messages come from this model. Local summary keeps them on the host."
+        title="Connected harnesses"
+        footnote="Configure a harness to choose its models and how it behaves."
       >
-        <SettingRow
-          label="Model"
-          control={
-            <SettingSelect
-              label="Text generation model"
-              value={generationValue}
-              choices={generationChoices}
-              onPick={(next) => {
-                writeSetting("text_generation_model", decodeModel(next));
-              }}
-            />
-          }
-        />
+        {known.map((harness) => (
+          <HarnessRow
+            key={harness}
+            harness={harness}
+            config={configs[harness]}
+            name={nameOf(harness)}
+            onOpen={() => setOpen(harness)}
+            onToggle={() => flipEnabled(harness)}
+          />
+        ))}
       </SettingsSection>
+      {failure === null ? null : (
+        <p className="mt-1.5 px-3.5 text-[11.5px] text-warning">Couldn't read the harness settings: {failure}</p>
+      )}
     </div>
   );
 }

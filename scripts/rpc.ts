@@ -35,14 +35,14 @@ function startHost(): Promise<{ proc: Subprocess; url: string; token: string }> 
   return (async () => {
     const reader = proc.stdout.getReader();
     let text = "";
-    while (!text.includes("?token=")) {
+    while (!/listening on http:\/\/\S+/.test(text)) {
       const { value, done } = await reader.read();
       if (done) throw new Error("host exited before listening: " + text);
       text += new TextDecoder().decode(value);
     }
-    const match = text.match(/http:\/\/([^/\s]+)\/\?token=(\w+)/);
-    if (!match) throw new Error("no address in " + text);
-    return { proc, url: `ws://${match[1]}/ws?token=${match[2]}`, token: match[2] };
+    // The host keeps its token off the console; it writes it, with its address, to host.json in its data folder.
+    const { token, url } = JSON.parse(readFileSync(join(data, "host.json"), "utf8")) as { token: string; url: string };
+    return { proc, url: `${url}?token=${token}`, token };
   })();
 }
 

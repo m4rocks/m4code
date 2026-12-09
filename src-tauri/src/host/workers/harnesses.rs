@@ -26,11 +26,16 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
             tokio::task::spawn_blocking(move || config(&host, params)).await.map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()))?
         }
         "harness.set" => {
-            let finds_models = matches!(params["path"].as_str(), Some("enabled_harnesses" | "claude_path"));
+            let path = params["path"].as_str().map(str::to_string);
+            let finds_models = matches!(path.as_deref(), Some("enabled_harnesses" | "claude_path"));
+            let syncs_skills = matches!(path.as_deref(), Some("enabled_harnesses" | "custom_subagents"));
             let done = set(host, params)?;
             // A harness switched on, or Claude Code found somewhere else, has models nobody has asked it for yet.
             if finds_models {
                 host.refresh_models();
+            }
+            if syncs_skills {
+                super::sync_skills(host.clone(), None);
             }
             Ok(done)
         }

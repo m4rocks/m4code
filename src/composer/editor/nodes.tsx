@@ -180,9 +180,9 @@ export const AttachmentRef = Node.create({
   renderMarkdown: (node) => attachmentMarker(String(node.attrs?.name ?? ""), String(node.attrs?.mime ?? "")),
 });
 
-/** A cited message: the quote, clipped to a few lines, under the name of who said it. */
+/** A cited message: the quote, clipped to a few lines. */
 function CitationView({ node, selected, deleteNode }: NodeViewProps) {
-  const { text: quote, source } = node.attrs as { text: string; source: string };
+  const { text: quote } = node.attrs as { text: string };
   return (
     <NodeViewWrapper
       className={cn(
@@ -191,10 +191,7 @@ function CitationView({ node, selected, deleteNode }: NodeViewProps) {
       )}
     >
       <MessageSquareQuote aria-hidden className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
-      <span className="flex min-w-0 flex-col gap-0.5">
-        <span className="text-[11px] font-medium text-muted-foreground">{source}</span>
-        <span className="line-clamp-3 text-[12.5px] whitespace-pre-wrap text-foreground/90">{quote}</span>
-      </span>
+      <span className="line-clamp-3 min-w-0 text-[12.5px] whitespace-pre-wrap text-foreground/90">{quote}</span>
       <button
         type="button"
         aria-label="Remove the citation"
@@ -213,11 +210,11 @@ export const Citation = Node.create({
   atom: true,
   selectable: true,
   draggable: false,
-  addAttributes: () => ({ text: text("text"), source: text("source") }),
+  addAttributes: () => ({ text: text("text") }),
   parseHTML: () => [{ tag: "div[data-citation]" }],
   renderHTML: ({ HTMLAttributes }) => ["div", { ...HTMLAttributes, "data-citation": "" }],
   addNodeView: () => ReactNodeViewRenderer(CitationView),
-  renderMarkdown: (node) => citationBlock(String(node.attrs?.text ?? ""), String(node.attrs?.source ?? "")),
+  renderMarkdown: (node) => citationBlock(String(node.attrs?.text ?? "")),
 });
 
 export const REFERENCE_NODES = [FileRef, SymbolRef, SessionRef, AttachmentRef, Citation];

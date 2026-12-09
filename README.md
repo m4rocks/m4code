@@ -60,13 +60,13 @@ Turn agents on or off, choose which of each one's models the pickers offer and w
 - **Approvals and questions.** The agent's pending request is a card above the message box: numbered options, `1-9` to pick or toggle, `Enter` to submit, `Esc` to decline, and a `Submit (n)` button.
 - **Queue.** Messages sent while the agent works wait in a `{n} queued` chip above the box; open it to send one now, edit it, or remove it.
 - **Message actions.** Under a user message: copy, edit and rewind, retry with more thinking, retry this turn or with another model, and fork from here. Under an agent message: copy, quote into the composer, and fork.
-- **Notices.** A failed or limited session shows its reason as a pill at the end of the conversation, with **Retry session** and a way to hand the conversation to another agent.
+- **Notices.** A failed or limited session shows its reason as a pill at the end of the conversation, with **Retry session**.
 - **Checkpoints.** Each turn snapshots the working tree first. **Edit and rewind** on a message takes the conversation back to before it, optionally restoring the files.
 - **Review.** Start a reviewer agent on the session's changes from the session menu or the command palette.
 
 ### Workspace
 
-- **Right sidebar**: cards for the session's actions (open in an editor, commit and push, pull, shell, find, continue in a fresh session, GitHub) and its status (context use, tokens and cost).
+- **Right sidebar**: cards for the session's actions (open in an editor, commit and push, pull, shell, find, continue in a fresh session, GitHub) and its status (context use, tokens and cost). When the window is too narrow to keep the conversation readable beside it, the sidebar, the GitHub pane and the editor open over the conversation instead.
 - **Editor**: the project's files in a tree, Monaco tabs for files and diffs, `Ctrl+P` to open a file, `Ctrl+S` to save. Either sidebar's button leaves the editor.
 - **Terminal**: shells on the host in the session's folder, in tabs.
 - **GitHub**: issues and pull requests for the session's repository (`Ctrl+Shift+G`).
@@ -74,13 +74,13 @@ Turn agents on or off, choose which of each one's models the pickers offer and w
 
 ### Other devices
 
-m4code can serve its interface to a browser on your tailnet or local machine. Run `m4code --host`, or pair from **Settings** under **Devices**: the host shows a six-digit code, and the browser asks for it once.
+m4code can serve its interface to a browser on your tailnet or local machine. Run `m4code --host`, or pair from **Settings** under **Devices**: the host shows a six-digit code, and the browser asks for it once. **Devices** draws a map of your desktops and paired clients that keeps itself current; click a device for its details. On a phone or other small screen, buttons and menu items grow to finger size.
 
 ## What it touches
 
-- **Local files and settings**: m4code never calls a model provider's API directly and never deletes a transcript. Its data lives in a `v1` folder inside the old app's data folder.
+- **Local files and settings**: m4code never sends prompts to a model provider itself and never deletes a transcript. Its data lives in a `v1` folder inside the old app's data folder.
 - **Git refs**: in a Git repository, each turn's snapshot is a commit under `refs/m4code-checkpoints/`. Snapshots never touch your index, branches, or stash, though `git log --all` shows them.
-- **Network**: the host listens on loopback, or on a Tailscale address when you ask it to. Outbound: GitHub (the GitHub pane, through your own `gh`), npm (the Claude and Codex ACP adapters), and whatever each agent's CLI contacts. No telemetry.
+- **Network**: the host listens on loopback, or on a Tailscale address when you ask it to. Outbound: GitHub (the GitHub pane, through your own `gh`), npm (the Claude and Codex ACP adapters), Anthropic's usage endpoint (Claude's usage limits, with the sign-in Claude Code already holds), and whatever each agent's CLI contacts. No telemetry.
 
 ## Development
 

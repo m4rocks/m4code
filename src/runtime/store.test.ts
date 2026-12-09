@@ -27,6 +27,7 @@ function thread(overrides: Partial<ThreadSummary> = {}): ThreadSummary {
     snoozedUntil: null,
     pinnedAt: null,
     archivedAt: null,
+    position: null,
     parentId: null,
     side: false,
     worktree: null,
@@ -77,6 +78,7 @@ function welcome(): Welcome {
     host: {
       environmentId: "env-1",
       hostName: "studio",
+      address: null,
       protocolVersion: 1,
       version: "1.0.0",
       capabilities: [],
@@ -88,6 +90,7 @@ function welcome(): Welcome {
     harnesses: [],
     usage: [],
     settings: null,
+    peers: [],
     seq: 4,
   };
 }
@@ -110,6 +113,17 @@ describe("workspace store", () => {
     store.getState().applyEvent({ type: "entry", threadId: "t1", index: 0, entry: user });
     store.getState().applyEvent({ type: "entry", threadId: "t1", index: 1, entry: agent });
     expect(store.getState().details.t1?.entries).toEqual([user, agent]);
+  });
+
+  it("keeps how a message arrived, and drops it with a rewind", () => {
+    const store = createAppStore();
+    store.getState().applyEvent({ type: "entry", threadId: "t1", index: 0, entry: user, origin: { kind: "steer" } });
+    store.getState().applyEvent({ type: "entry", threadId: "t1", index: 1, entry: agent });
+    // The same entry again without an origin (a resend) keeps the one it had.
+    store.getState().applyEvent({ type: "entry", threadId: "t1", index: 0, entry: user });
+    expect(store.getState().details.t1?.entryOrigins).toEqual([{ kind: "steer" }, null]);
+    store.getState().applyEvent({ type: "truncate", threadId: "t1", len: 0 });
+    expect(store.getState().details.t1?.entryOrigins).toEqual([]);
   });
 
   it("replaces an entry when the index is inside", () => {
@@ -167,5 +181,32 @@ describe("workspace store", () => {
     store.getState().applyEvent({ type: "settings", settings: { theme: "dark" } });
     expect(store.getState().projects).toEqual([project]);
     expect(store.getState().settings).toEqual({ theme: "dark" });
+  });
+
+  it("merges sessions and projects across multiple connected environments and tracks ownership", () => {
+    const store = createAppStore();
+    const wA = welcome();
+    wA.host.environmentId = "env-a";
+    wA.host.hostName = "Alpha";
+    wA.projects = [{ ...project, id: "pA", name: "alpha-app" }];
+    wA.threads = [thread({ id: "tA", projectId: "pA", title: "Alpha task" })];
+
+    const wB = welcome();
+    wB.host.environmentId = "env-b";
+    wB.host.hostName = "Beta";
+    wB.projects = [{ ...project, id: "pB", name: "beta-app" }];
+    wB.threads = [thread({ id: "tB", projectId: "pB", title: "Beta task" })];
+
+    store.getState().applyEnvironmentWelcome("local", wA, { isLocal: true, url: "ws://127.0.0.1:1/ws" });
+    store.getState().applyEnvironmentWelcome("env-b", wB, { isLocal: false, url: "ws://100.64.0.2:8734/ws" });
+
+    expect(Object.keys(store.getState().threads).sort()).toEqual(["tA", "tB"]);
+    expect(store.getState().threadHosts).toEqual({ tA: "env-a", tB: "env-b" });
+    expect(store.getState().projectHosts).toEqual({ pA: "env-a", pB: "env-b" });
+    expect(store.getState().primaryHostId).toBe("env-a");
+
+    store.getState().removeEnvironment("env-b");
+    expect(Object.keys(store.getState().threads)).toEqual(["tA"]);
+    expect(store.getState().threadHosts).toEqual({ tA: "env-a" });
   });
 });

@@ -2,6 +2,7 @@ import { create } from "zustand";
 
 import { api } from "./api";
 import { loadThread, releaseThread } from "./details";
+import { useAppStore } from "./store";
 
 /**
  * Which session the main pane shows. `null` shows Home (the new-session composer). Exactly one thread is open in
@@ -23,7 +24,13 @@ export const useSelection = create<SelectionState>()((set, get) => ({
       void api.triageThread(previous, "read").catch(() => undefined);
       releaseThread(previous);
     }
-    if (id === null) return;
+    if (id === null) {
+      return;
+    }
+    const owner = useAppStore.getState().threadHosts[id] ?? null;
+    if (owner !== null) {
+      useAppStore.getState().setActiveSessionHost(owner);
+    }
     // Every select, not only the first: an agent reply to the thread already on screen must clear its unread dot.
     void api.triageThread(id, "read").catch(() => undefined);
     void loadThread(id);

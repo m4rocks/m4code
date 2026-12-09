@@ -61,7 +61,7 @@ export function isMutating(method: string): boolean {
  * Methods that never carry a `commandId`. Terminal traffic is one request per keystroke and one per resize: the
  * host has nothing to deduplicate, and a replayed keystroke types the character twice.
  */
-const UNREPEATABLE = new Set(["terminal.input", "terminal.resize"]);
+const UNREPEATABLE = new Set(["terminal.input", "terminal.resize", "peers.invite"]);
 
 /** Whether a request gets a `commandId`, so a retry after a drop replays the first result instead of rerunning. */
 export function needsCommandId(method: string): boolean {

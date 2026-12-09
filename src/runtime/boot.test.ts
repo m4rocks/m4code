@@ -27,6 +27,9 @@ vi.mock("@/runtime/api", () => ({
     triageThread: (id: string, action: string) => mocks.triageThread(id, action),
   },
   setConnection: () => undefined,
+  registerConnection: () => undefined,
+  rekeyConnection: () => undefined,
+  unregisterConnection: () => undefined,
 }));
 
 class FakeSocket implements SocketLike {
@@ -75,6 +78,7 @@ function welcome(): Welcome {
     host: {
       environmentId: "env-1",
       hostName: "studio",
+      address: null,
       protocolVersion: 1,
       version: "1.0.0",
       capabilities: [],
@@ -86,6 +90,7 @@ function welcome(): Welcome {
     harnesses: [],
     usage: [],
     settings: null,
+    peers: [],
     seq: 1,
   };
 }
@@ -135,6 +140,7 @@ function detail(id: string, entries: Entry[]): ThreadDetail {
       snoozedUntil: null,
       pinnedAt: null,
       archivedAt: null,
+      position: null,
       parentId: null,
       side: false,
       worktree: null,

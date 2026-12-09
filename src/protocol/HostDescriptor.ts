@@ -3,4 +3,4 @@
 /**
  * `GET /.well-known/m4code/host`, unauthenticated.
  */
-export type HostDescriptor = { environmentId: string, hostName: string, protocolVersion: number, version: string, capabilities: Array<string>, pairingOpen: boolean, };
+export type HostDescriptor = { environmentId: string, hostName: string, address: string | null, protocolVersion: number, version: string, capabilities: Array<string>, pairingOpen: boolean, };

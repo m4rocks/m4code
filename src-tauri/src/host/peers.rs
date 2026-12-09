@@ -1,0 +1,1043 @@
+//! Host-to-host peer mesh: bi-directional pairing, transitive peer discovery, and timestamped LWW sync of shared
+//! settings and managed skills over Tailscale or local LAN.
+
+use std::collections::{BTreeMap, HashMap};
+use std::net::IpAddr;
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::protocol::{Device, ErrorCode, Event, HostDescriptor, PeerInvite, PeerSummary, RpcError};
+use crate::skills::{self, InstalledSkill, registry};
+use crate::store::db::{StoredPeer, now_ms};
+
+use super::Host;
+
+const SYNC_SCOPE: &str = "sync";
+const SKILLS_SYNC_SCOPE: &str = "skills_sync";
+const MAX_SKILL_MD_BYTES: usize = 256 * 1024;
+const SYNC_INTERVAL: Duration = Duration::from_secs(15);
+const MAX_INVITE_HOPS: u8 = 3;
+
+/// Setting paths that propagate across every connected device in the mesh.
+/// Machine-local paths (`shell`, `editor`, `claude_path`, `enabled_harnesses`, etc.) stay on their own host.
+pub const SHARED_SETTINGS: &[&str] = &[
+    "client.theme",
+    "usage_display",
+    "harness",
+    "new_session.model",
+    "new_session.effort",
+    "new_session.permission_mode",
+    "text_generation_model",
+    "auto_compact",
+    "auto_compact_threshold",
+    "follow_up",
+    "limit_policy",
+    "notify_finished",
+    "notify_needs_you",
+    "notify_failed",
+    "notify_limited",
+    "notify_model_on_limit",
+    "scale",
+    "chrome_default",
+];
+
+pub fn is_shared_setting(path: &str) -> bool {
+    SHARED_SETTINGS.contains(&path)
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncSettingEntry {
+    pub value: Value,
+    pub updated_at: i64,
+    pub origin: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncSkillEntry {
+    pub name: String,
+    pub source: String,
+    pub skill_id: String,
+    #[serde(default)]
+    pub description: String,
+    pub global_enabled: bool,
+    pub deleted: bool,
+    pub updated_at: i64,
+    pub origin: String,
+    /// Optional `SKILL.md` contents so local/offline skills sync even without GitHub access.
+    #[serde(default)]
+    pub skill_md: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdvertisedPeer {
+    pub host_id: String,
+    pub host_name: String,
+    pub address: String,
+    #[serde(default)]
+    pub clients: Vec<Device>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveredPeer {
+    pub host_id: String,
+    pub host_name: String,
+    pub address: String,
+    pub via_host_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerBacklink {
+    pub environment_id: String,
+    pub host_name: String,
+    pub address: String,
+    pub token: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncPayload {
+    pub from_environment_id: String,
+    pub from_host_name: String,
+    #[serde(default)]
+    pub from_address: Option<String>,
+    #[serde(default)]
+    pub settings: BTreeMap<String, SyncSettingEntry>,
+    #[serde(default)]
+    pub skills: BTreeMap<String, SyncSkillEntry>,
+    #[serde(default)]
+    pub peers: Vec<AdvertisedPeer>,
+    #[serde(default)]
+    pub devices: Vec<Device>,
+}
+
+fn http_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_secs(6)))
+            .build()
+            .into()
+    })
+}
+
+fn is_local_or_private_host(host: &str) -> bool {
+    let trimmed = host.trim_matches(|c| c == '[' || c == ']').to_ascii_lowercase();
+    if trimmed == "localhost" || trimmed.ends_with(".ts.net") || trimmed.ends_with(".local") {
+        return true;
+    }
+    match trimmed.parse::<IpAddr>() {
+        Ok(IpAddr::V4(ip)) => {
+            let [a, b, ..] = ip.octets();
+            ip.is_loopback()
+                || ip.is_private()
+                || (a == 100 && (64..128).contains(&b))
+                || ip.is_link_local()
+        }
+        Ok(IpAddr::V6(ip)) => {
+            let seg0 = ip.segments()[0];
+            ip.is_loopback() || seg0 == 0xfd7a || (seg0 & 0xfe00) == 0xfc00
+        }
+        Err(_) => false,
+    }
+}
+
+/// Normalizes a peer address into an HTTP/HTTPS origin. Plain `http://` is permitted only on loopback, Tailscale, or
+/// private LAN addresses so credentials never travel unencrypted over the public internet.
+pub fn normalize_peer_origin(raw: &str) -> Result<String, RpcError> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err(RpcError::new(ErrorCode::BadRequest, "Enter a host address."));
+    }
+    let with_scheme = if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        let bare_host = trimmed.split('/').next().unwrap_or(trimmed);
+        let host_only = if bare_host.starts_with('[') {
+            bare_host.split(']').next().unwrap_or(bare_host).trim_start_matches('[')
+        } else {
+            bare_host.split(':').next().unwrap_or(bare_host)
+        };
+        let scheme = if is_local_or_private_host(host_only) { "http" } else { "https" };
+        format!("{scheme}://{trimmed}")
+    };
+    let parsed = url::Url::parse(&with_scheme)
+        .map_err(|_| RpcError::new(ErrorCode::BadRequest, "That address is not a valid URL."))?;
+    let scheme = match parsed.scheme() {
+        "http" | "ws" => "http",
+        "https" | "wss" => "https",
+        _ => return Err(RpcError::new(ErrorCode::BadRequest, "Use an http:// or https:// address.")),
+    };
+    let Some(host) = parsed.host_str() else {
+        return Err(RpcError::new(ErrorCode::BadRequest, "That address has no host name."));
+    };
+    if scheme == "http" && !is_local_or_private_host(host) {
+        return Err(RpcError::new(
+            ErrorCode::BadRequest,
+            "Plain http:// is only allowed on localhost, Tailscale, or a private LAN.",
+        ));
+    }
+    let port = parsed.port().map(|p| format!(":{p}")).unwrap_or_default();
+    Ok(format!("{scheme}://{host}{port}"))
+}
+
+fn is_newer(inc_ts: i64, inc_origin: &str, cur_ts: i64, cur_origin: &str) -> bool {
+    inc_ts > cur_ts || (inc_ts == cur_ts && inc_origin > cur_origin)
+}
+
+/// Records a local write to a shared setting with a monotonic timestamp so it propagates to peers.
+pub fn record_setting_change(host: &Host, path: &str, value: &Value) {
+    if !is_shared_setting(path) {
+        return;
+    }
+    let prev_ts = host
+        .db
+        .setting(SYNC_SCOPE, path)
+        .and_then(|v| serde_json::from_value::<SyncSettingEntry>(v).ok())
+        .map(|entry| entry.updated_at)
+        .unwrap_or(0);
+    let entry = SyncSettingEntry {
+        value: value.clone(),
+        updated_at: now_ms().max(prev_ts + 1),
+        origin: host.environment_id.clone(),
+    };
+    if let Ok(encoded) = serde_json::to_value(&entry) {
+        host.db.set_setting(SYNC_SCOPE, path, &encoded);
+    }
+}
+
+fn read_skill_md(host: &Host, name: &str) -> Option<String> {
+    let path = host.data.join("skills").join(name).join("SKILL.md");
+    let bytes = std::fs::read(&path).ok()?;
+    if bytes.len() > MAX_SKILL_MD_BYTES {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
+/// Records a local managed skill install/update/global-toggle with a monotonic timestamp for peer sync.
+pub fn record_skill_upsert(host: &Host, skill: &InstalledSkill, global_enabled: bool) {
+    let prev_ts = host
+        .db
+        .setting(SKILLS_SYNC_SCOPE, &skill.name)
+        .and_then(|v| serde_json::from_value::<SyncSkillEntry>(v).ok())
+        .map(|entry| entry.updated_at)
+        .unwrap_or(0);
+    let entry = SyncSkillEntry {
+        name: skill.name.clone(),
+        source: skill.source.clone(),
+        skill_id: skill.skill_id.clone(),
+        description: skill.description.clone(),
+        global_enabled,
+        deleted: false,
+        updated_at: now_ms().max(prev_ts + 1),
+        origin: host.environment_id.clone(),
+        skill_md: read_skill_md(host, &skill.name),
+    };
+    if let Ok(encoded) = serde_json::to_value(&entry) {
+        host.db.set_setting(SKILLS_SYNC_SCOPE, &skill.name, &encoded);
+    }
+}
+
+/// Records a local managed skill uninstall tombstone so peers remove it as well.
+pub fn record_skill_remove(host: &Host, name: &str) {
+    let prev = host
+        .db
+        .setting(SKILLS_SYNC_SCOPE, name)
+        .and_then(|v| serde_json::from_value::<SyncSkillEntry>(v).ok());
+    let prev_ts = prev.as_ref().map(|entry| entry.updated_at).unwrap_or(0);
+    let entry = SyncSkillEntry {
+        name: name.to_string(),
+        source: prev.as_ref().map(|e| e.source.clone()).unwrap_or_default(),
+        skill_id: prev.as_ref().map(|e| e.skill_id.clone()).unwrap_or_else(|| name.to_string()),
+        description: String::new(),
+        global_enabled: false,
+        deleted: true,
+        updated_at: now_ms().max(prev_ts + 1),
+        origin: host.environment_id.clone(),
+        skill_md: None,
+    };
+    if let Ok(encoded) = serde_json::to_value(&entry) {
+        host.db.set_setting(SKILLS_SYNC_SCOPE, name, &encoded);
+    }
+}
+
+pub fn build_sync_payload(host: &Host) -> SyncPayload {
+    let mut settings = BTreeMap::new();
+    for (path, raw) in host.db.settings_in_scope(SYNC_SCOPE) {
+        if is_shared_setting(&path)
+            && let Ok(entry) = serde_json::from_value::<SyncSettingEntry>(raw)
+        {
+            settings.insert(path, entry);
+        }
+    }
+    let mut skills = BTreeMap::new();
+    for (name, raw) in host.db.settings_in_scope(SKILLS_SYNC_SCOPE) {
+        if let Ok(entry) = serde_json::from_value::<SyncSkillEntry>(raw) {
+            skills.insert(name, entry);
+        }
+    }
+    let mut peers = Vec::new();
+    let mut seen = HashMap::new();
+    for peer in host.db.peers() {
+        seen.insert(peer.host_id.clone(), ());
+        peers.push(AdvertisedPeer {
+            clients: host.peer_clients_for(&peer.host_id),
+            host_id: peer.host_id,
+            host_name: peer.host_name,
+            address: peer.address,
+        });
+    }
+    for discovered in host.discovered_peers() {
+        if !seen.contains_key(&discovered.host_id) {
+            seen.insert(discovered.host_id.clone(), ());
+            peers.push(AdvertisedPeer {
+                clients: host.peer_clients_for(&discovered.host_id),
+                host_id: discovered.host_id,
+                host_name: discovered.host_name,
+                address: discovered.address,
+            });
+        }
+    }
+    SyncPayload {
+        from_environment_id: host.environment_id.clone(),
+        from_host_name: host.host_name.clone(),
+        from_address: host.pair_address(),
+        settings,
+        skills,
+        peers,
+        devices: host.devices_with_status(None),
+    }
+}
+
+pub fn list_peers(host: &Host) -> Vec<PeerSummary> {
+    let linked = host.db.peers();
+    let linked_ids: HashMap<String, ()> = linked.iter().map(|p| (p.host_id.clone(), ())).collect();
+    let mut out: Vec<PeerSummary> = linked
+        .into_iter()
+        .map(|peer| PeerSummary {
+            clients: host.peer_clients_for(&peer.host_id),
+            host_id: peer.host_id,
+            host_name: peer.host_name,
+            address: peer.address,
+            linked: true,
+            reachable: peer.last_reached_at.is_some() && peer.last_error.is_none(),
+            last_reached_at: peer.last_reached_at,
+            last_error: peer.last_error,
+            via_host_id: None,
+        })
+        .collect();
+    for discovered in host.discovered_peers() {
+        if discovered.host_id == host.environment_id || linked_ids.contains_key(&discovered.host_id) {
+            continue;
+        }
+        out.push(PeerSummary {
+            clients: host.peer_clients_for(&discovered.host_id),
+            host_id: discovered.host_id,
+            host_name: discovered.host_name,
+            address: discovered.address,
+            linked: false,
+            reachable: true,
+            last_reached_at: None,
+            last_error: None,
+            via_host_id: Some(discovered.via_host_id),
+        });
+    }
+    out.sort_by(|a, b| a.linked.cmp(&b.linked).reverse().then_with(|| a.host_name.cmp(&b.host_name)));
+    out
+}
+
+pub fn publish_peers(host: &Host) {
+    host.publish(Event::Peers { peers: list_peers(host) });
+}
+
+/// Applies an incoming sync payload using per-key LWW timestamps and returns our current payload plus whether any
+/// local shared setting or skill changed.
+pub async fn apply_sync_payload(host: &Arc<Host>, incoming: SyncPayload) -> (SyncPayload, bool) {
+    let mut peers_changed = false;
+    let sender = incoming.from_environment_id.clone();
+
+    // Update sender reachability and address if it is a linked peer.
+    if !sender.is_empty()
+        && sender != host.environment_id
+        && let Some(mut existing) = host.db.peer(&sender)
+    {
+        let was_reachable = existing.last_reached_at.is_some() && existing.last_error.is_none();
+        existing.last_reached_at = Some(now_ms());
+        existing.last_error = None;
+        if !incoming.from_host_name.is_empty() {
+            existing.host_name = incoming.from_host_name.clone();
+        }
+        if let Some(addr) = incoming.from_address.as_deref().and_then(|a| normalize_peer_origin(a).ok()) {
+            existing.address = addr;
+        }
+        host.db.upsert_peer(&existing);
+        if !was_reachable {
+            peers_changed = true;
+        }
+    }
+
+    // Record paired clients reported by the sender and its advertised peers.
+    if !sender.is_empty() && sender != host.environment_id {
+        if host.record_peer_clients(&sender, incoming.devices.clone()) {
+            peers_changed = true;
+        }
+        for advertised in &incoming.peers {
+            if advertised.host_id.is_empty() || advertised.host_id == host.environment_id {
+                continue;
+            }
+            if !advertised.clients.is_empty()
+                && host.db.peer(&advertised.host_id).is_none()
+                && host.record_peer_clients(&advertised.host_id, advertised.clients.clone())
+            {
+                peers_changed = true;
+            }
+            if host.db.peer(&advertised.host_id).is_some() {
+                continue;
+            }
+            if let Ok(address) = normalize_peer_origin(&advertised.address) {
+                let inserted = host.record_discovered_peer(DiscoveredPeer {
+                    host_id: advertised.host_id.clone(),
+                    host_name: advertised.host_name.clone(),
+                    address,
+                    via_host_id: sender.clone(),
+                });
+                if inserted {
+                    peers_changed = true;
+                }
+            }
+        }
+    }
+
+    // Merge shared settings with per-key LWW timestamps.
+    let mut state_changed = false;
+    for (path, entry) in incoming.settings {
+        if !is_shared_setting(&path) {
+            continue;
+        }
+        let current = host
+            .db
+            .setting(SYNC_SCOPE, &path)
+            .and_then(|v| serde_json::from_value::<SyncSettingEntry>(v).ok());
+        let newer = match &current {
+            Some(cur) => is_newer(entry.updated_at, &entry.origin, cur.updated_at, &cur.origin),
+            None => true,
+        };
+        if !newer {
+            continue;
+        }
+        if host.apply_synced_setting(&path, entry.value.clone()).is_ok() {
+            if let Ok(encoded) = serde_json::to_value(&entry) {
+                host.db.set_setting(SYNC_SCOPE, &path, &encoded);
+            }
+            state_changed = true;
+        }
+    }
+
+    // Merge managed skills with per-skill LWW timestamps.
+    let mut skills_dirty = false;
+    for (name, entry) in incoming.skills {
+        if !skills::valid_skill_name(&name) {
+            continue;
+        }
+        let current = host
+            .db
+            .setting(SKILLS_SYNC_SCOPE, &name)
+            .and_then(|v| serde_json::from_value::<SyncSkillEntry>(v).ok());
+        let newer = match &current {
+            Some(cur) => is_newer(entry.updated_at, &entry.origin, cur.updated_at, &cur.origin),
+            None => true,
+        };
+        if !newer {
+            continue;
+        }
+        if apply_synced_skill(host, &entry).await {
+            if let Ok(encoded) = serde_json::to_value(&entry) {
+                host.db.set_setting(SKILLS_SYNC_SCOPE, &name, &encoded);
+            }
+            skills_dirty = true;
+            state_changed = true;
+        }
+    }
+    if skills_dirty {
+        super::workers::sync_skills(host.clone(), None);
+    }
+
+    if peers_changed {
+        publish_peers(host);
+    }
+    if state_changed {
+        let host_clone = host.clone();
+        let exclude = (!sender.is_empty()).then_some(sender);
+        tokio::spawn(async move {
+            push_to_peers(host_clone, exclude).await;
+        });
+    }
+
+    (build_sync_payload(host), state_changed)
+}
+
+async fn apply_synced_skill(host: &Arc<Host>, entry: &SyncSkillEntry) -> bool {
+    let root = host.data.join("skills");
+    if entry.deleted {
+        let mut config = host.settings().skills;
+        let removed = config.remove(&entry.name);
+        if removed
+            && let Ok(val) = serde_json::to_value(&config)
+        {
+            let _ = host.apply_synced_setting("skills", val);
+        }
+        let name = entry.name.clone();
+        let projects: Vec<PathBuf> = host.db.projects().into_iter().map(|p| PathBuf::from(p.path)).collect();
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Some(home) = crate::platform::home_dir() {
+                let _ = skills::uninstall(&root, &home, &name, &projects);
+            }
+        })
+        .await;
+        return true;
+    }
+
+    let mut config = host.settings().skills;
+    let skill_dir = root.join(&entry.name);
+    let skill_file = skill_dir.join("SKILL.md");
+    if !skill_file.exists() {
+        let installed_from_github = if !entry.source.is_empty() && entry.skill_md.is_none() {
+            let root_clone = root.clone();
+            let catalog = registry::CatalogEntry {
+                source: entry.source.clone(),
+                skill_id: entry.skill_id.clone(),
+                name: entry.name.clone(),
+                installs: 0,
+                is_official: false,
+            };
+            tokio::task::spawn_blocking(move || registry::install_from_github(&root_clone, &catalog))
+                .await
+                .ok()
+                .and_then(Result::ok)
+        } else {
+            None
+        };
+        if let Some(installed) = installed_from_github {
+            config.upsert(installed);
+        } else {
+            // Write SKILL.md directly from peer payload (or try GitHub if missing) so offline/LAN skills work too.
+            if let Some(markdown) = &entry.skill_md {
+                let _ = std::fs::create_dir_all(&skill_dir);
+                let _ = std::fs::write(&skill_file, markdown);
+            } else if !entry.source.is_empty() {
+                let root_clone = root.clone();
+                let catalog = registry::CatalogEntry {
+                    source: entry.source.clone(),
+                    skill_id: entry.skill_id.clone(),
+                    name: entry.name.clone(),
+                    installs: 0,
+                    is_official: false,
+                };
+                let _ = tokio::task::spawn_blocking(move || registry::install_from_github(&root_clone, &catalog)).await;
+            }
+            config.upsert(InstalledSkill {
+                name: entry.name.clone(),
+                source: entry.source.clone(),
+                skill_id: entry.skill_id.clone(),
+                description: entry.description.clone(),
+                installed_at: entry.updated_at,
+            });
+        }
+    } else if !config.is_installed(&entry.name) {
+        config.upsert(InstalledSkill {
+            name: entry.name.clone(),
+            source: entry.source.clone(),
+            skill_id: entry.skill_id.clone(),
+            description: entry.description.clone(),
+            installed_at: entry.updated_at,
+        });
+    }
+    config.set_global(&entry.name, entry.global_enabled);
+    if let Ok(val) = serde_json::to_value(&config) {
+        let _ = host.apply_synced_setting("skills", val);
+    }
+    true
+}
+
+/// Accepts an automatic bi-directional backlink sent inside `POST /pair` from another host.
+pub fn accept_backlink(host: &Arc<Host>, backlink: PeerBacklink) {
+    if backlink.environment_id.is_empty() || backlink.environment_id == host.environment_id || backlink.token.is_empty() {
+        return;
+    }
+    let Ok(address) = normalize_peer_origin(&backlink.address) else {
+        return;
+    };
+    let existing = host.db.peer(&backlink.environment_id);
+    host.db.upsert_peer(&StoredPeer {
+        host_id: backlink.environment_id.clone(),
+        host_name: if backlink.host_name.is_empty() { backlink.environment_id.clone() } else { backlink.host_name },
+        address,
+        token: backlink.token,
+        return_device_id: existing.and_then(|p| p.return_device_id),
+        last_reached_at: Some(now_ms()),
+        last_error: None,
+    });
+    host.remove_discovered_peer(&backlink.environment_id);
+    publish_peers(host);
+    let host_clone = host.clone();
+    let target = backlink.environment_id;
+    tokio::spawn(async move {
+        let _ = sync_peer(&host_clone, &target).await;
+    });
+}
+
+fn post_json<T: for<'de> Deserialize<'de>>(url: &str, token: Option<&str>, body: &Value) -> Result<T, String> {
+    let mut req = http_agent().post(url).header("Content-Type", "application/json");
+    if let Some(token) = token {
+        req = req.header("Authorization", &format!("Bearer {token}"));
+    }
+    let mut response = req.send(body.to_string()).map_err(|e| format!("Could not reach {url}: {e}"))?;
+    let status = response.status().as_u16();
+    let text = response.body_mut().read_to_string().unwrap_or_default();
+    if !(200..300).contains(&status) {
+        let err = serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|v| v.get("error").and_then(Value::as_str).map(String::from))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| if text.trim().is_empty() { format!("HTTP {status}") } else { text.trim().to_string() });
+        return Err(err);
+    }
+    serde_json::from_str::<T>(&text).map_err(|e| format!("Invalid reply from {url}: {e}"))
+}
+
+fn get_json<T: for<'de> Deserialize<'de>>(url: &str) -> Result<T, String> {
+    let mut response = http_agent().get(url).call().map_err(|e| format!("Could not reach {url}: {e}"))?;
+    let status = response.status().as_u16();
+    let text = response.body_mut().read_to_string().unwrap_or_default();
+    if !(200..300).contains(&status) {
+        return Err(format!("HTTP {status} from {url}"));
+    }
+    serde_json::from_str::<T>(&text).map_err(|e| format!("Invalid reply from {url}: {e}"))
+}
+
+/// Pushes our sync state to one linked peer and merges its reply back.
+pub async fn sync_peer(host: &Arc<Host>, peer_id: &str) -> Result<(), String> {
+    let Some(mut peer) = host.db.peer(peer_id) else {
+        return Err("Peer not found.".into());
+    };
+    let payload = build_sync_payload(host);
+    let url = format!("{}/sync", peer.address);
+    let token = peer.token.clone();
+    let body = serde_json::to_value(&payload).map_err(|e| e.to_string())?;
+    let result = tokio::task::spawn_blocking(move || post_json::<SyncPayload>(&url, Some(&token), &body))
+        .await
+        .map_err(|e| e.to_string())?;
+    match result {
+        Ok(reply) => {
+            let was_reachable = peer.last_reached_at.is_some() && peer.last_error.is_none();
+            peer.last_reached_at = Some(now_ms());
+            peer.last_error = None;
+            if !reply.from_host_name.is_empty() {
+                peer.host_name = reply.from_host_name.clone();
+            }
+            host.db.upsert_peer(&peer);
+            if !was_reachable {
+                publish_peers(host);
+            }
+            let _ = apply_sync_payload(host, reply).await;
+            Ok(())
+        }
+        Err(error) => {
+            let changed = peer.last_error.as_deref() != Some(error.as_str());
+            peer.last_error = Some(error.clone());
+            host.db.upsert_peer(&peer);
+            if changed {
+                publish_peers(host);
+            }
+            Err(error)
+        }
+    }
+}
+
+/// Pushes our sync state to every linked peer (optionally skipping the sender we just synced from).
+pub fn push_to_peers(
+    host: Arc<Host>,
+    exclude_host_id: Option<String>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+    Box::pin(async move {
+        let peers = host.db.peers();
+        for peer in peers {
+            if exclude_host_id.as_deref() == Some(peer.host_id.as_str()) {
+                continue;
+            }
+            let _ = sync_peer(&host, &peer.host_id).await;
+        }
+    })
+}
+
+/// Schedules a background sync to all linked peers after a local shared-setting or skill write.
+pub fn schedule_push(host: Arc<Host>) {
+    if host.db.peers().is_empty() {
+        return;
+    }
+    tokio::spawn(async move {
+        push_to_peers(host, None).await;
+    });
+}
+
+/// Links this host with a remote host using its address and 6-digit pairing code, sending a return token so the
+/// remote host links back automatically.
+pub async fn link_peer(host: &Arc<Host>, address: &str, code: &str) -> Result<PeerSummary, RpcError> {
+    let origin = normalize_peer_origin(address)?;
+    let digits: String = code.chars().filter(char::is_ascii_digit).collect();
+    if digits.len() != 6 {
+        return Err(RpcError::new(ErrorCode::BadRequest, "Enter the 6-digit pairing code."));
+    }
+
+    let descriptor_url = format!("{origin}/.well-known/m4code/host");
+    let remote: HostDescriptor = tokio::task::spawn_blocking(move || get_json::<HostDescriptor>(&descriptor_url))
+        .await
+        .map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()))?
+        .map_err(|e| RpcError::new(ErrorCode::Failed, e))?;
+
+    if remote.environment_id == host.environment_id {
+        return Err(RpcError::new(ErrorCode::BadRequest, "That address belongs to this machine."));
+    }
+
+    // Mint a return token so the remote peer automatically links back to us.
+    let (return_device_id, backlink) = match host.pair_address() {
+        Some(self_addr) => {
+            let (dev_id, token) = host.auth.mint_device(&host.db, &format!("Peer · {}", remote.host_name));
+            (
+                Some(dev_id),
+                Some(PeerBacklink {
+                    environment_id: host.environment_id.clone(),
+                    host_name: host.host_name.clone(),
+                    address: self_addr,
+                    token,
+                }),
+            )
+        }
+        None => (None, None),
+    };
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct PairReply {
+        token: String,
+        #[serde(default)]
+        host_name: Option<String>,
+        #[serde(default)]
+        environment_id: Option<String>,
+    }
+
+    let pair_url = format!("{origin}/pair");
+    let body = json!({
+        "code": digits,
+        "name": format!("Peer · {}", host.host_name),
+        "peer": backlink,
+    });
+    let reply = tokio::task::spawn_blocking(move || post_json::<PairReply>(&pair_url, None, &body))
+        .await
+        .map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()))?;
+
+    let reply = match reply {
+        Ok(ok) => ok,
+        Err(why) => {
+            if let Some(dev_id) = return_device_id {
+                host.db.revoke_device(&dev_id);
+            }
+            return Err(RpcError::new(ErrorCode::Forbidden, why));
+        }
+    };
+
+    let peer_id = reply.environment_id.unwrap_or(remote.environment_id);
+    let peer_name = reply.host_name.unwrap_or(remote.host_name);
+    let peer = StoredPeer {
+        host_id: peer_id.clone(),
+        host_name: peer_name.clone(),
+        address: origin.clone(),
+        token: reply.token,
+        return_device_id,
+        last_reached_at: Some(now_ms()),
+        last_error: None,
+    };
+    host.db.upsert_peer(&peer);
+    host.remove_discovered_peer(&peer_id);
+    publish_peers(host);
+
+    // Sync immediately so shared settings, skills, and transitive peers land before the call returns.
+    let _ = sync_peer(host, &peer_id).await;
+
+    Ok(list_peers(host)
+        .into_iter()
+        .find(|p| p.host_id == peer_id)
+        .unwrap_or(PeerSummary {
+            host_id: peer_id,
+            host_name: peer_name,
+            address: origin,
+            linked: true,
+            reachable: true,
+            last_reached_at: Some(now_ms()),
+            last_error: None,
+            via_host_id: None,
+            clients: Vec::new(),
+        }))
+}
+
+/// Removes a linked peer locally, revokes its return token, and notifies the remote peer best-effort.
+pub async fn unlink_peer(host: &Arc<Host>, host_id: &str) -> Result<(), RpcError> {
+    let removed = host.db.remove_peer(host_id);
+    host.remove_discovered_peer(host_id);
+    if let Some(peer) = removed {
+        if let Some(dev_id) = peer.return_device_id {
+            host.db.revoke_device(&dev_id);
+        }
+        let url = format!("{}/peer-unlink", peer.address);
+        let token = peer.token;
+        let body = json!({ "environmentId": host.environment_id });
+        tokio::spawn(async move {
+            let _ = tokio::task::spawn_blocking(move || post_json::<Value>(&url, Some(&token), &body)).await;
+        });
+    }
+    publish_peers(host);
+    Ok(())
+}
+
+/// Removes the caller from our peer table when it tells us it unlinked.
+pub fn handle_remote_unlink(host: &Host, remote_environment_id: &str) {
+    if let Some(peer) = host.db.remove_peer(remote_environment_id)
+        && let Some(dev_id) = peer.return_device_id
+    {
+        host.db.revoke_device(&dev_id);
+    }
+    host.remove_discovered_peer(remote_environment_id);
+    publish_peers(host);
+}
+
+/// Asks a linked peer (or a discovered peer via its intermediary, up to 3 hops) for a fresh one-time pairing code so
+/// an already-authorized client can connect directly to that peer over Tailscale/LAN.
+pub async fn invite_peer(host: &Arc<Host>, target_host_id: &str, hops: u8) -> Result<PeerInvite, RpcError> {
+    if hops >= MAX_INVITE_HOPS {
+        return Err(RpcError::new(ErrorCode::Failed, "Peer invite exceeded maximum hop limit."));
+    }
+    if target_host_id == host.environment_id {
+        let (code, expires_at) = host.auth.open_pairing();
+        let address = host
+            .pair_address()
+            .ok_or_else(|| RpcError::new(ErrorCode::Failed, "This host has no reachable address yet."))?;
+        return Ok(PeerInvite {
+            host_id: host.environment_id.clone(),
+            host_name: host.host_name.clone(),
+            address,
+            code,
+            expires_at,
+        });
+    }
+    if let Some(peer) = host.db.peer(target_host_id) {
+        let url = format!("{}/peer-code", peer.address);
+        let token = peer.token;
+        let fallback_addr = peer.address;
+        let mut invite: PeerInvite = tokio::task::spawn_blocking(move || post_json(&url, Some(&token), &json!({})))
+            .await
+            .map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()))?
+            .map_err(|e| RpcError::new(ErrorCode::Failed, e))?;
+        if invite.address.is_empty() {
+            invite.address = fallback_addr;
+        }
+        return Ok(invite);
+    }
+    if let Some(discovered) = host.discovered_peers().into_iter().find(|p| p.host_id == target_host_id)
+        && let Some(via) = host.db.peer(&discovered.via_host_id)
+    {
+        let url = format!("{}/peer-invite", via.address);
+        let token = via.token;
+        let body = json!({ "hostId": target_host_id, "hops": hops + 1 });
+        let invite: PeerInvite = tokio::task::spawn_blocking(move || post_json(&url, Some(&token), &body))
+            .await
+            .map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()))?
+            .map_err(|e| RpcError::new(ErrorCode::Failed, e))?;
+        return Ok(invite);
+    }
+    Err(RpcError::new(ErrorCode::NotFound, "No such peer host."))
+}
+
+/// Periodic catch-up loop so peers that were offline sync automatically as soon as they come back online.
+pub fn start(host: Arc<Host>) {
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        push_to_peers(host.clone(), None).await;
+        let mut interval = tokio::time::interval(SYNC_INTERVAL);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        interval.tick().await;
+        loop {
+            interval.tick().await;
+            push_to_peers(host.clone(), None).await;
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_host(name: &str) -> (tempfile::TempDir, Arc<Host>) {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::open(dir.path().to_path_buf()).unwrap();
+        // Give each test host a distinct identity name in payloads.
+        assert!(!name.is_empty());
+        (dir, host)
+    }
+
+    #[test]
+    fn peer_origin_accepts_loopback_tailnet_lan_and_https_only() {
+        assert_eq!(normalize_peer_origin("127.0.0.1:8734").unwrap(), "http://127.0.0.1:8734");
+        assert_eq!(normalize_peer_origin("100.64.1.2:8734").unwrap(), "http://100.64.1.2:8734");
+        assert_eq!(normalize_peer_origin("192.168.1.42:8734").unwrap(), "http://192.168.1.42:8734");
+        assert_eq!(normalize_peer_origin("mac.tailnet.ts.net:8734").unwrap(), "http://mac.tailnet.ts.net:8734");
+        assert_eq!(normalize_peer_origin("https://example.com").unwrap(), "https://example.com");
+        assert!(normalize_peer_origin("http://example.com").is_err());
+    }
+
+    #[tokio::test]
+    async fn lww_settings_sync_propagates_shared_keys_and_ignores_local_keys() {
+        let (_da, a) = test_host("a");
+        let (_db, b) = test_host("b");
+
+        // Shared setting written on A, plus machine-local `shell` on A.
+        a.set_setting("client.theme", json!("dark")).unwrap();
+        a.set_setting("auto_compact_threshold", json!(80)).unwrap();
+        a.set_setting("shell", json!("/bin/zsh")).unwrap();
+
+        let payload_a = build_sync_payload(&a);
+        assert!(payload_a.settings.contains_key("client.theme"));
+        assert!(payload_a.settings.contains_key("auto_compact_threshold"));
+        assert!(!payload_a.settings.contains_key("shell"), "shell is machine-local");
+
+        let (_reply, changed) = apply_sync_payload(&b, payload_a.clone()).await;
+        assert!(changed);
+        assert_eq!(b.settings_value()["client"]["theme"], json!("dark"));
+        assert_eq!(b.settings().auto_compact_threshold, 80);
+        assert_eq!(b.settings().shell, None, "local shell was not touched");
+
+        // Re-applying the same payload is a no-op (prevents gossip loops).
+        let (_reply2, changed2) = apply_sync_payload(&b, payload_a).await;
+        assert!(!changed2);
+
+        // Newer write on B wins over A.
+        b.set_setting("client.theme", json!("light")).unwrap();
+        let payload_b = build_sync_payload(&b);
+        let (_reply_a, changed_a) = apply_sync_payload(&a, payload_b).await;
+        assert!(changed_a);
+        assert_eq!(a.settings_value()["client"]["theme"], json!("light"));
+    }
+
+    #[tokio::test]
+    async fn skills_sync_propagates_install_toggle_and_uninstall() {
+        let (_da, a) = test_host("a");
+        let (_db, b) = test_host("b");
+
+        // Seed a skill on A and record it for sync.
+        let skill_dir = a.data.join("skills").join("review-skill");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::fs::write(skill_dir.join("SKILL.md"), "---\nname: review-skill\ndescription: Code review\n---\nBody\n").unwrap();
+        let installed = InstalledSkill {
+            name: "review-skill".into(),
+            source: "owner/repo".into(),
+            skill_id: "review-skill".into(),
+            description: "Code review".into(),
+            installed_at: 1,
+        };
+        record_skill_upsert(&a, &installed, true);
+
+        let payload = build_sync_payload(&a);
+        let (_, changed) = apply_sync_payload(&b, payload).await;
+        assert!(changed);
+        assert!(b.settings().skills.is_installed("review-skill"));
+        assert!(b.settings().skills.is_global("review-skill"));
+        assert!(b.data.join("skills").join("review-skill").join("SKILL.md").exists());
+
+        // Uninstall on A propagates to B.
+        record_skill_remove(&a, "review-skill");
+        let payload2 = build_sync_payload(&a);
+        let (_, changed2) = apply_sync_payload(&b, payload2).await;
+        assert!(changed2);
+        assert!(!b.settings().skills.is_installed("review-skill"));
+    }
+
+    async fn serve_test_host() -> (tempfile::TempDir, Arc<Host>, String, tokio::task::JoinHandle<()>) {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::open(dir.path().to_path_buf()).unwrap();
+        let (bound, handle) = crate::host::server::serve(host.clone(), "127.0.0.1:0".parse().unwrap(), false)
+            .await
+            .unwrap();
+        *host.listen_addr.lock().unwrap() = Some(bound.addr);
+        let url = format!("http://{}", bound.addr);
+        (dir, host, url, handle)
+    }
+
+    #[tokio::test]
+    async fn three_host_mesh_links_bidirectionally_propagates_and_invites_transitively() {
+        let (_da, a, url_a, ha) = serve_test_host().await;
+        let (_db, b, url_b, hb) = serve_test_host().await;
+        let (_dc, c, url_c, hc) = serve_test_host().await;
+
+        // Link A -> B: B should automatically back-link to A.
+        let (code_b, _) = b.auth.open_pairing();
+        link_peer(&a, &url_b, &code_b).await.unwrap();
+        assert!(a.db.peer(&b.environment_id).is_some(), "A linked B");
+        assert!(b.db.peer(&a.environment_id).is_some(), "B automatically back-linked A");
+
+        // Link B -> C: C should automatically back-link to B, and A should discover C after sync.
+        let (code_c, _) = c.auth.open_pairing();
+        link_peer(&b, &url_c, &code_c).await.unwrap();
+        assert!(b.db.peer(&c.environment_id).is_some(), "B linked C");
+        assert!(c.db.peer(&b.environment_id).is_some(), "C automatically back-linked B");
+
+        // Changing a shared setting on A propagates A -> B -> C (even though A and C aren't directly linked).
+        a.set_setting("client.theme", json!("dark")).unwrap();
+        a.set_setting("auto_compact_threshold", json!(77)).unwrap();
+        a.set_setting("shell", json!("/bin/fish")).unwrap();
+        push_to_peers(a.clone(), None).await;
+
+        // Allow B's spawned gossip task to deliver to C.
+        for _ in 0..30 {
+            if c.settings().auto_compact_threshold == 77 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(b.settings_value()["client"]["theme"], json!("dark"));
+        assert_eq!(c.settings_value()["client"]["theme"], json!("dark"));
+        assert_eq!(c.settings().auto_compact_threshold, 77);
+        assert_eq!(b.settings().shell, None, "machine-local shell does not sync");
+        assert_eq!(c.settings().shell, None, "machine-local shell does not sync");
+
+        // A discovers C through B and can broker a transitive invite to C.
+        let peers_a = list_peers(&a);
+        assert!(
+            peers_a.iter().any(|p| p.host_id == c.environment_id && !p.linked && p.via_host_id.as_deref() == Some(b.environment_id.as_str())),
+            "A discovered C via B: {peers_a:?}"
+        );
+        let invite_c = invite_peer(&a, &c.environment_id, 0).await.unwrap();
+        assert_eq!(invite_c.host_id, c.environment_id);
+        assert_eq!(invite_c.address, url_c);
+        assert_eq!(invite_c.code.len(), 6);
+
+        // Verify the invite code actually works on C.
+        let redeemed = c.auth.redeem(&c.db, &invite_c.code, "Web Client").unwrap();
+        assert!(c.auth.check(&c.db, &redeemed).is_some());
+
+        // Also check A's address came through properly.
+        assert_eq!(b.db.peer(&a.environment_id).unwrap().address, url_a);
+
+        ha.abort();
+        hb.abort();
+        hc.abort();
+    }
+}

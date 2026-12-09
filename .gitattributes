@@ -1,0 +1,2 @@
+# ts-rs writes LF; keep generated protocol files LF on Windows so `just protocol` does not dirty git status.
+src/protocol/**/*.ts text eol=lf

@@ -193,6 +193,7 @@ pub async fn start_reviewer(host: &Arc<Host>, id: &str) -> Result<ThreadSummary,
         parent_id: Some(id.to_string()),
         side: true,
         worktree: false,
+        origin: None,
     };
     crate::host::rpc::create_thread(host, create).await
 }

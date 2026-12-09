@@ -69,10 +69,20 @@ pub const ADAPTER: Adapter = Adapter {
         run_hint: "Sign in to Claude Code (`claude auth login`) first.",
     },
     usage: Some(super::UsageSource {
-        read: |_| Ok(vec![super::limits::Pool { name: "Claude Code".into(), usage: usage::latest_limits(&usage::snapshot_dir()) }]),
-        // A read of the sessions' reports on disk, cheap enough to take every minute.
+        // The account's live reading, with the sessions' own reports filling in whatever it lacks (offline, signed out).
+        read: |_| {
+            let mut limits = usage::latest_limits(&usage::snapshot_dir());
+            match usage::live_limits() {
+                Ok(live) => {
+                    super::limits::merge_usage(&mut limits, &live);
+                }
+                Err(why) => tracing::debug!(error = %why, "Claude's live usage was not read"),
+            }
+            Ok(vec![super::limits::Pool { name: "Claude Code".into(), usage: limits }])
+        },
+        // One small request and a read of files on disk: cheap enough every minute and right after each turn.
         every: Some(std::time::Duration::from_secs(60)),
-        after_turn: false,
+        after_turn: true,
         live: None,
     }),
     text_generation_launch: |_, _| Ok(json!({"claudeCode": {"options": {

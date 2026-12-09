@@ -1,28 +1,18 @@
 import { CircleAlert, RefreshCw } from "lucide-react";
 
-import type { HarnessInfo } from "@/protocol/HarnessInfo";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
-import { api } from "@/runtime/api";
 import { useAppStore } from "@/runtime/store";
 import { Button } from "@/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuTrigger,
-} from "@/ui/dropdown-menu";
 
-import { notifyFailure, retryTurn } from "./actions";
+import { retryTurn } from "./actions";
 import { userPromptText } from "./timeline.logic";
 
 /**
  * Why the session is not answering, and the one thing to do about it. Drawn as the old app's `notice` pill at the
- * end of the conversation: a failed or limited session offers the turn again or a different agent. A closed session
+ * end of the conversation: a failed or limited session offers the turn again; another model is picked in the composer. A closed session
  * gets nothing, since the next message starts its agent again.
  */
 export function ChatStatusBanner({ thread }: { thread: ThreadSummary }) {
-  const harnesses = useAppStore((state) => state.harnesses);
   const entries = useAppStore((state) => state.details[thread.id]?.entries ?? null);
 
   if (thread.status !== "failed" && thread.status !== "limited") {
@@ -31,18 +21,6 @@ export function ChatStatusBanner({ thread }: { thread: ThreadSummary }) {
 
   const failed = thread.status === "failed";
   const prompt = entries && entries.length > 0 ? userPromptText(entries, entries.length - 1) : null;
-  const alternatives = harnesses.filter(
-    (info) => info.enabled && info.harness !== thread.harness && info.problem === null,
-  );
-
-  const changeHarness = async (harness: HarnessInfo) => {
-    try {
-      await api.setThreadHarness(thread.id, harness.harness);
-    } catch (error) {
-      notifyFailure("Could not switch the agent", error);
-    }
-  };
-
   return (
     <div
       role="status"
@@ -70,23 +48,6 @@ export function ChatStatusBanner({ thread }: { thread: ThreadSummary }) {
             <RefreshCw aria-hidden />
             Retry session
           </Button>
-        ) : null}
-        {alternatives.length > 0 ? (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button type="button" size="xs" variant="outline">
-                Change agent
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuLabel>Hand this conversation to</DropdownMenuLabel>
-              {alternatives.map((info) => (
-                <DropdownMenuItem key={info.harness} onSelect={() => void changeHarness(info)}>
-                  {info.name}
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
         ) : null}
       </span>
     </div>

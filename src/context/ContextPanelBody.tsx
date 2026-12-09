@@ -8,7 +8,6 @@ import {
   FolderOpen,
   GitCommitHorizontal,
   GitPullRequest,
-  Loader2,
   Search,
   SquareTerminal,
   Terminal,
@@ -22,6 +21,7 @@ import { recentProjectId } from "@/composer/controls.logic";
 import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 import { Button } from "@/ui/button";
+import { Spinner } from "@/ui/spinner";
 import { api } from "@/runtime/api";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
@@ -60,7 +60,7 @@ async function attempt(work: () => Promise<unknown>, failure: string): Promise<v
 
 function Lead({ icon: Icon, busy }: { icon: LucideIcon; busy?: boolean }) {
   return busy === true ? (
-    <Loader2 aria-hidden className="size-[14px] shrink-0 animate-spin text-muted-foreground" />
+    <Spinner className="size-[14px] shrink-0 text-muted-foreground" />
   ) : (
     <Icon aria-hidden className="size-[14px] shrink-0 text-muted-foreground" />
   );

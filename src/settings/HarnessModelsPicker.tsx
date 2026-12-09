@@ -7,7 +7,7 @@ import type { HarnessModelRow } from "@/protocol/HarnessModelRow";
 import { cn } from "@/lib/utils";
 import { Command, CommandGroup, CommandInput, CommandItem, CommandList } from "@/ui/command";
 
-import { HarnessLogo } from "./HarnessLogo";
+import { HarnessLogo } from "@/components/HarnessLogo";
 import { catalogIds, pickerRows, tick } from "./harness.logic";
 import { readHarnessModels, writeHarnessModels } from "./harnessApi";
 
@@ -24,6 +24,7 @@ export function HarnessModelsPicker({
   harness,
   name,
   picked,
+  hostId,
   onChanged,
 }: {
   harness: Harness;
@@ -31,6 +32,7 @@ export function HarnessModelsPicker({
   name: string;
   /** The tick list the page holds; `null` means every model is on. */
   picked: string[] | null;
+  hostId?: string | null;
   onChanged: () => void;
 }) {
   const [rows, setRows] = useState<HarnessModelRow[] | null>(null);
@@ -44,7 +46,7 @@ export function HarnessModelsPicker({
 
   useEffect(() => {
     let live = true;
-    readHarnessModels(harness)
+    readHarnessModels(harness, hostId)
       .then((next) => {
         if (!live) return;
         setRows(next);
@@ -58,7 +60,7 @@ export function HarnessModelsPicker({
     return () => {
       live = false;
     };
-  }, [harness]);
+  }, [harness, hostId]);
 
   const catalog = useMemo(() => catalogIds(rows ?? []), [rows]);
   const visible = useMemo(() => pickerRows(rows ?? [], query), [rows, query]);
@@ -68,7 +70,8 @@ export function HarnessModelsPicker({
     if (sameList(next, ticked)) return;
     const previous = draft;
     setDraft({ base, list: next });
-    void writeHarnessModels(harness, next)
+    const write = hostId ? writeHarnessModels(harness, next, hostId) : writeHarnessModels(harness, next);
+    void write
       .then(() => onChanged())
       .catch((error: unknown) => {
         setDraft(previous);

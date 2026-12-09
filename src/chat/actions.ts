@@ -3,10 +3,8 @@ import { toast } from "sonner";
 import { useEditor } from "@/editor/editorStore";
 import type { Checkpoint } from "@/protocol/Checkpoint";
 import type { ConfigOption } from "@/protocol/ConfigOption";
-import { harnessLabel } from "@/context/session.logic";
 import { api, call } from "@/runtime/api";
 import { useSelection } from "@/runtime/selection";
-import { useAppStore } from "@/runtime/store";
 import { useShellLayout } from "@/shell/layout";
 
 import { clipQuote, useComposerDraft } from "./composerDraft";
@@ -49,16 +47,11 @@ export function focusComposer(): void {
   document.querySelector<HTMLElement>('[aria-label="Message the agent"]')?.focus();
 }
 
-/** Cites an agent's message in the composer, as a citation block naming the agent it came from. */
+/** Cites a message, or the part of one that is selected, in the composer as a citation block. */
 export function quoteMessage(threadId: string, text: string): void {
   const quoted = clipQuote(text);
   if (quoted.length === 0) return;
-  const harness = useAppStore.getState().threads[threadId]?.harness;
-  useComposerDraft.getState().insert(threadId, {
-    kind: "citation",
-    text: quoted,
-    source: harness === undefined ? "The agent" : harnessLabel(harness),
-  });
+  useComposerDraft.getState().insert(threadId, { kind: "citation", text: quoted });
   focusComposer();
 }
 

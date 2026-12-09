@@ -3,9 +3,11 @@ import { useAppStore } from "@/runtime/store";
 
 import { SettingRow, SettingsSection } from "./rows";
 
-/** Settings → About: the host this window talks to, from `host.hello`, and the client running it. */
-export function AboutSection() {
-  const welcome = useAppStore((state) => state.welcome);
+/** Settings → About: the selected host, from `host.hello`, and the client running it. */
+export function AboutSection({ hostId }: { hostId?: string | null } = {}) {
+  const welcome = useAppStore((state) =>
+    hostId && state.environments[hostId] ? state.environments[hostId].welcome : state.welcome,
+  );
   const platform = usePlatform();
 
   if (welcome === null) {
@@ -22,6 +24,9 @@ export function AboutSection() {
     <div>
       <SettingsSection title="This host">
         <SettingRow label="Name" control={<span className="text-sm">{host.hostName}</span>} />
+        {host.address ? (
+          <SettingRow label="Address" control={<span className="font-mono text-xs">{host.address}</span>} />
+        ) : null}
         <SettingRow
           label="Version"
           control={<span className="font-mono text-xs">{host.version}</span>}

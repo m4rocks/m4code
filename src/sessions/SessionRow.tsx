@@ -1,6 +1,8 @@
-import { AlarmClock, Check, ChevronRight, Clock, Ellipsis, GitBranch, Loader2 } from "lucide-react";
+import { AlarmClock, Check, ChevronRight, Clock, Ellipsis, GitBranch } from "lucide-react";
 
-import { HarnessLogo } from "@/settings/HarnessLogo";
+import { DeviceIcon } from "@/components/DeviceIcon";
+import { HarnessLogo } from "@/components/HarnessLogo";
+import { lastPathSegment } from "@/lib/path";
 import { useRef, useState, type ComponentProps } from "react";
 
 import { cn } from "@/lib/utils";
@@ -10,13 +12,13 @@ import { useAppStore } from "@/runtime/store";
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/ui/context-menu";
 import { Button } from "@/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/ui/dropdown-menu";
+import { Spinner } from "@/ui/spinner";
 
 import { renameSession, runSessionMenuAction, setSettled, setSnoozed } from "./sessionActions";
 import { SessionMenuEntries, contextMenuPrimitives, dropdownMenuPrimitives } from "./SessionMenu";
 import { buildSessionMenu } from "./sessionMenu.logic";
 import {
   isSnoozed,
-  lastPathSegment,
   relativeTime,
   sessionStatus,
   showsUnreadDot,
@@ -37,6 +39,7 @@ export interface SessionRowProps {
   onStartRename: (thread: SessionThread) => void;
   onEndRename: () => void;
   onRequestDelete: (thread: SessionThread) => void;
+  onSelect?: () => void;
 }
 
 const STATUS_LABEL: Record<SessionStatus, string> = {
@@ -70,7 +73,7 @@ function StatusIndicator({ thread }: { thread: SessionThread }) {
     case "working":
       return (
         <span className="grid size-[14px] shrink-0 place-items-center">
-          <Loader2 aria-hidden className="size-[11px] animate-spin text-muted-foreground" />
+          <Spinner className="size-[11px] text-muted-foreground" />
         </span>
       );
     case "needsYou":
@@ -207,6 +210,7 @@ export function SessionRow({
   onStartRename,
   onEndRename,
   onRequestDelete,
+  onSelect,
 }: SessionRowProps) {
   const selected = useSelection((state) => state.threadId === thread.id);
   const status = sessionStatus(thread);
@@ -221,6 +225,13 @@ export function SessionRow({
   const project = useAppStore((state) =>
     thread.projectId === null ? null : (state.projects.find((entry) => entry.id === thread.projectId)?.name ?? null),
   ) ?? lastPathSegment(thread.cwd);
+  const ownerEnv = useAppStore((state) => {
+    const ownerId = state.threadHosts[thread.id];
+    return ownerId ? state.environments[ownerId] : undefined;
+  });
+  const welcomeHostName = useAppStore((state) => state.welcome?.host.hostName ?? null);
+  const hostName = ownerEnv?.name ?? welcomeHostName;
+  const isLocalHost = ownerEnv?.isLocal ?? false;
   const menu = buildSessionMenu(thread, now);
 
   const describe =
@@ -243,11 +254,15 @@ export function SessionRow({
             aria-label={describe}
             aria-current={selected ? "true" : undefined}
             data-session-id={thread.id}
-            onClick={() => useSelection.getState().select(thread.id)}
+            onClick={() => {
+              useSelection.getState().select(thread.id);
+              onSelect?.();
+            }}
             onKeyDown={(event) => {
               if (event.key === "Enter" || event.key === " ") {
                 event.preventDefault();
                 useSelection.getState().select(thread.id);
+                onSelect?.();
               }
             }}
             style={{ paddingLeft: `${6 + depth * 12}px` }}
@@ -286,6 +301,12 @@ export function SessionRow({
                   <span className="truncate">{worktree}</span>
                 </span>
               )}
+              {hostName && (
+                <span title={hostName} className="flex min-w-0 items-center gap-1 truncate text-[11px] text-subtle-foreground">
+                  <DeviceIcon name={hostName} isLocal={isLocalHost} className="size-2.5 shrink-0" />
+                  <span className="truncate">{hostName}</span>
+                </span>
+              )}
             </div>
 
             <div className="flex min-w-0 items-center gap-1.5 ps-[22px]">
@@ -309,13 +330,13 @@ export function SessionRow({
                 </span>
               )}
               <span className="ml-auto flex h-4 shrink-0 items-center">
-                <span className="text-[11px] tabular-nums text-subtle-foreground group-hover/session:hidden group-focus-within/session:hidden">
+                <span className="text-[11px] tabular-nums text-subtle-foreground group-hover/session:hidden group-focus-within/session:hidden group-has-[[data-state=open]]/session:hidden">
                   {timeValue}
                 </span>
                 {/* Under the pointer the time gives way to the two triage actions a row is most often given, then the
                     full menu. */}
                 <span
-                  className="hidden items-center gap-0.5 group-hover/session:flex group-focus-within/session:flex"
+                  className="hidden items-center gap-0.5 group-hover/session:flex group-focus-within/session:flex has-[[data-state=open]]:flex"
                   onClick={(event) => event.stopPropagation()}
                   onKeyDown={(event) => event.stopPropagation()}
                 >

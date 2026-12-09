@@ -1,12 +1,11 @@
-import { useEffect, useState } from "react";
-
-import { cn } from "@/lib/utils";
+import { useEffect, useRef, useState } from "react";
 
 import { ChatView } from "@/chat/ChatView";
-import { GithubView } from "@/github/GithubView";
 import { EditorPane } from "@/editor/EditorPane";
-import { useNarrow } from "@/hooks/useMediaQuery";
+import { GithubView } from "@/github/GithubView";
 import { Home } from "@/home/Home";
+import { useNarrow, useWindowWidth } from "@/hooks/useMediaQuery";
+import { cn } from "@/lib/utils";
 import { currentRuntime } from "@/runtime/boot";
 import { useSelection } from "@/runtime/selection";
 // The side effects are the registrations: these commands answer to the keyboard whether or not the pane they belong
@@ -16,33 +15,80 @@ import "@/sessions/sessionCommands";
 import { SettingsDialog } from "@/settings/SettingsDialog";
 import { chooseTheme } from "@/settings/writer";
 import { TerminalPane } from "@/terminal/TerminalPane";
-import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/ui/sheet";
 
 import { CommandPalette } from "./CommandPalette";
 import { ConnectionBanner } from "./ConnectionBanner";
 import { ContextPanel } from "./ContextPanel";
-import { APP_SHORTCUTS, installKeybindings } from "./keybindings";
 import { registerCommands } from "./commands";
-import { useShellLayout } from "./layout";
+import { APP_SHORTCUTS, installKeybindings } from "./keybindings";
+import { EDITOR_MIN_WIDTH, fitsBeside, hidesLeft, loadWidth, useShellLayout } from "./layout";
 import { PaneLayout } from "./PaneLayout";
-import { useShellView } from "./view";
+import { RightOverlay } from "./RightOverlay";
 import { SessionsPanel } from "./SessionsPanel";
 import { TopBar } from "./TopBar";
+import { useShellView } from "./view";
 
-/** The window: top bar, connection state, the panes, the palette, and the sheets a narrow window uses instead. */
+type MobilePage = "sessions" | "thread";
+
+/**
+ * The window: top bar, connection state, the desktop panes, the palette, and on mobile a two-page flow (`sessions` →
+ * `thread`) that keeps the conversation mounted underneath so drafts survive navigation.
+ *
+ * The right column (the cards or the GitHub pane) and the editor sit beside the conversation while it keeps its
+ * minimum width beside them; past that, on a phone too, they open over it instead (`RightOverlay`).
+ */
 export function Shell() {
   const narrow = useNarrow();
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [sheet, setSheet] = useState<"left" | "right" | null>(null);
   const expanded = useShellLayout((state) => state.expanded);
   const threadId = useSelection((state) => state.threadId);
   const view = useShellView((state) => state.main);
   const github = view === "github";
 
-  // The GitHub pane takes the inspector's room, so opening it has to show that column; closing the column leaves it.
+  const [mobilePage, setMobilePage] = useState<MobilePage>(() => (threadId === null ? "sessions" : "thread"));
+  const narrowRef = useRef(narrow);
   useEffect(() => {
-    if (github) useShellLayout.getState().setRightOpen(true);
+    narrowRef.current = narrow;
+  }, [narrow]);
+
+  // Whether each pane fits beside the conversation right now; a pane that does not opens over it.
+  const width = useWindowWidth();
+  const leftOpen = useShellLayout((state) => state.leftOpen);
+  const leftWidth = !narrow && leftOpen && !hidesLeft(expanded) ? loadWidth("left") : 0;
+  const rightFits = !narrow && fitsBeside(width, leftWidth, loadWidth(github ? "github" : "cards"));
+  const editorFits = !narrow && fitsBeside(width, 0, EDITOR_MIN_WIDTH);
+  const editing = expanded === "editor";
+  // Opened over the conversation only on request, so shrinking the window never drops the cards over the chat.
+  const [overlayOpen, setOverlayOpen] = useState(false);
+  // Once the column fits again it docks, and an overlay left open must not come back the next time it stops fitting.
+  const [fitsBefore, setFitsBefore] = useState(rightFits);
+  if (fitsBefore !== rightFits) {
+    setFitsBefore(rightFits);
+    if (rightFits) setOverlayOpen(false);
+  }
+  const rightFitsRef = useRef(rightFits);
+  useEffect(() => {
+    rightFitsRef.current = rightFits;
+  }, [rightFits]);
+  const toggleRight = () => {
+    if (rightFitsRef.current) useShellLayout.getState().toggleRight();
+    else setOverlayOpen((open) => !open);
+  };
+
+  // The GitHub pane takes the inspector's room, so opening it shows that column, beside the chat or over it.
+  useEffect(() => {
+    if (!github) return;
+    if (rightFitsRef.current) useShellLayout.getState().setRightOpen(true);
+    else setOverlayOpen(true);
   }, [github]);
+
+  // Selecting a different thread (e.g. "Ask agent" from GitHub or a command) lands on the thread page on mobile.
+  const prevThreadId = useRef(threadId);
+  useEffect(() => {
+    if (prevThreadId.current === threadId) return;
+    prevThreadId.current = threadId;
+    if (narrowRef.current && threadId !== null) setMobilePage("thread");
+  }, [threadId]);
 
   useEffect(() => installKeybindings(), []);
 
@@ -61,14 +107,20 @@ export function Shell() {
           title: "Toggle sessions",
           group: "View",
           shortcut: APP_SHORTCUTS.sessions,
-          run: () => useShellLayout.getState().toggleLeft(),
+          run: () => {
+            if (narrowRef.current) setMobilePage((page) => (page === "sessions" ? "thread" : "sessions"));
+            else useShellLayout.getState().toggleLeft();
+          },
         },
         {
           id: "context.toggle",
           title: "Toggle context",
           group: "View",
           shortcut: APP_SHORTCUTS.context,
-          run: () => useShellLayout.getState().toggleRight(),
+          run: () => {
+            if (rightFitsRef.current) useShellLayout.getState().toggleRight();
+            else setOverlayOpen((open) => !open);
+          },
         },
         {
           id: "editor.toggle",
@@ -96,62 +148,76 @@ export function Shell() {
           id: "connection.reconnect",
           title: "Reconnect to the host",
           group: "Host",
-          run: () => currentRuntime()?.connection.connect(),
+          run: () => currentRuntime()?.reconnectAll(),
         },
       ]),
     [],
   );
 
-  return (
-    <div className="flex h-full min-h-0 flex-col bg-background">
-      <PaneLayout
-        top={
-          <>
-            <TopBar
-              narrow={narrow}
-              onOpenLeft={() => (narrow ? setSheet("left") : useShellLayout.getState().toggleLeft())}
-              onOpenRight={() => (narrow ? setSheet("right") : useShellLayout.getState().toggleRight())}
-            />
-            <ConnectionBanner />
-          </>
-        }
-        preset={expanded === "editor" ? "editor" : "default"}
-        left={<SessionsPanel />}
-        main={threadId ? <ChatView key={threadId} threadId={threadId} /> : <Home />}
-        right={
-          // The cards stay mounted under the GitHub pane, so coming back finds them as they were rather than loading
-          // again row by row.
-          <>
-            <div className={cn("h-full", github && "hidden")}>
-              <ContextPanel />
-            </div>
-            {github ? <GithubView /> : null}
-          </>
-        }
-        rightWide={github}
-        editor={<EditorPane />}
-        bottom={<TerminalPane />}
-      />
+  const hideThread = narrow && mobilePage !== "thread";
 
-      {/* The GitHub pane takes the sheet itself: it has no room in the thin right column of a narrow window. */}
-      <Sheet
-        open={narrow && (github || sheet !== null)}
-        onOpenChange={(open) => {
-          if (open) return;
-          setSheet(null);
+  const rightContent = (
+    // The cards stay mounted under the GitHub pane, so coming back finds them as they were rather than loading again
+    // row by row.
+    <>
+      <div className={cn("h-full", github && "hidden")}>
+        <ContextPanel />
+      </div>
+      {github ? <GithubView /> : null}
+    </>
+  );
+  const overlay =
+    editing && !editorFits ? (
+      <RightOverlay size="full" onClose={() => useShellLayout.getState().closeExpanded()}>
+        <EditorPane />
+      </RightOverlay>
+    ) : !editing && !rightFits && overlayOpen ? (
+      <RightOverlay
+        size={github ? "github" : "cards"}
+        // Closing the GitHub pane's overlay closes the pane, so opening GitHub again shows it again.
+        onClose={() => {
+          setOverlayOpen(false);
           if (github) useShellView.getState().closeGithub();
         }}
       >
-        <SheetContent
-          side={github || sheet === "right" ? "right" : "left"}
-          className={cn("max-w-[85vw] gap-0 bg-sidebar p-0", github ? "w-[min(560px,92vw)]" : "w-[300px]")}
-        >
-          <SheetHeader className="sr-only">
-            <SheetTitle>{github ? "GitHub" : sheet === "right" ? "Context" : "Sessions"}</SheetTitle>
-          </SheetHeader>
-          {github ? <GithubView /> : sheet === "right" ? <ContextPanel /> : <SessionsPanel />}
-        </SheetContent>
-      </Sheet>
+        {rightContent}
+      </RightOverlay>
+    ) : null;
+
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-background">
+      {/* Kept mounted on mobile so drafts, scroll position and running terminals survive switching pages. */}
+      <div inert={hideThread} className={cn("flex min-h-0 flex-1 flex-col", hideThread && "hidden")}>
+        <PaneLayout
+          top={
+            <>
+              <TopBar
+                narrow={narrow}
+                onOpenLeft={() => (narrow ? setMobilePage("sessions") : useShellLayout.getState().toggleLeft())}
+                onOpenRight={toggleRight}
+              />
+              <ConnectionBanner />
+            </>
+          }
+          preset={expanded === "editor" ? "editor" : "default"}
+          left={<SessionsPanel />}
+          main={threadId ? <ChatView key={threadId} threadId={threadId} /> : <Home />}
+          right={rightFits ? rightContent : null}
+          rightWide={github}
+          editor={editorFits ? <EditorPane /> : null}
+          overlay={overlay}
+          bottom={<TerminalPane />}
+        />
+      </div>
+
+      {narrow && mobilePage === "sessions" ? (
+        <div className="flex h-full min-h-0 flex-1 flex-col bg-background">
+          <ConnectionBanner />
+          <div className="min-h-0 flex-1">
+            <SessionsPanel onOpenSession={() => setMobilePage("thread")} />
+          </div>
+        </div>
+      ) : null}
 
       <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
       <SettingsDialog />

@@ -32,8 +32,13 @@ interface Fetched {
 export function useGitStatus(cwd: string | null, threadStatus: ThreadStatus | null): GitStatusResult {
   const [fetched, setFetched] = useState<Fetched | null>(null);
   const [nonce, setNonce] = useState(0);
-  // A reconnect replaces the socket, so the subscription below is made again and the tree is read again.
-  const connectionStatus = useAppStore((state) => state.status);
+  // A reconnect or active-session host change replaces the socket, so the subscription and status reload cleanly.
+  const activeHostId = useAppStore((state) => state.activeSessionHostId ?? state.primaryHostId);
+  const connectionStatus = useAppStore((state) =>
+    activeHostId !== null && state.environments[activeHostId] !== undefined
+      ? state.environments[activeHostId].status
+      : state.status,
+  );
   const previousStatus = useRef<ThreadStatus | null>(threadStatus);
 
   useEffect(() => {
@@ -42,18 +47,18 @@ export function useGitStatus(cwd: string | null, threadStatus: ThreadStatus | nu
     const settle = (next: Fetched) => {
       if (!cancelled) setFetched(next);
     };
-    api.gitStatus(cwd).then(
+    api.gitStatus(cwd, activeHostId).then(
       (status) => settle({ cwd, status, error: null }),
       (cause: unknown) => settle({ cwd, status: null, error: messageOf(cause) }),
     );
     return () => {
       cancelled = true;
     };
-  }, [cwd, nonce, connectionStatus]);
+  }, [cwd, activeHostId, nonce, connectionStatus]);
 
   useEffect(() => {
     if (cwd === null) return;
-    const connection = getConnection();
+    const connection = getConnection(activeHostId);
     if (connection === null) return;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const unsubscribe = connection.onEvent((method, params) => {
@@ -73,7 +78,7 @@ export function useGitStatus(cwd: string | null, threadStatus: ThreadStatus | nu
       if (timer !== null) clearTimeout(timer);
       unsubscribe();
     };
-  }, [cwd, connectionStatus]);
+  }, [cwd, activeHostId, connectionStatus]);
 
   useEffect(() => {
     const was = previousStatus.current;

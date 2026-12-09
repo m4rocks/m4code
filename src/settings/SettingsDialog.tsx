@@ -1,31 +1,52 @@
-import { Bell, Bot, FolderOpen, Info, LayoutGrid, Pencil, Settings2, Smartphone, Trash2, type LucideIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import {
+  Bell,
+  Bot,
+  FolderOpen,
+  Info,
+  LayoutGrid,
+  MessagesSquare,
+  Pencil,
+  RefreshCw,
+  Settings2,
+  Smartphone,
+  Trash2,
+  type LucideIcon,
+} from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 
+import { DeviceIcon } from "@/components/DeviceIcon";
 import { useNarrow } from "@/hooks/useMediaQuery";
 import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 import { api } from "@/runtime/api";
 import { useAppStore } from "@/runtime/store";
 import { registerCommands } from "@/shell/commands";
+import { Badge } from "@/ui/badge";
+import { Button } from "@/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/ui/dialog";
 import { Input } from "@/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/ui/select";
 
 import { AboutSection } from "./AboutSection";
 import { DevicesSection } from "./DevicesSection";
 import { GeneralSection } from "./GeneralSection";
 import { HarnessSection } from "./HarnessSection";
 import { NotificationsSection } from "./NotificationsSection";
+import { SessionsSection } from "./SessionsSection";
 import { SkillsSection } from "./SkillsSection";
+import { SettingRow, SettingsSection } from "./rows";
 import { applyTheme, themeSetting } from "./settings.logic";
 
-type PageId = "general" | "harnesses" | "projects" | "skills" | "notifications" | "devices" | "about";
+type PageId = "general" | "sessions" | "harnesses" | "projects" | "skills" | "notifications" | "devices" | "about";
 
 interface Page {
   id: PageId;
   label: string;
   blurb: string;
   icon: LucideIcon;
+  /** Whether this page edits machine-specific settings (shows a device picker when multiple devices are connected). */
+  perDevice: boolean;
 }
 
 /**
@@ -37,50 +58,66 @@ const PAGES: Page[] = [
   {
     id: "general",
     label: "General",
-    blurb: "Theme, the shell the terminal starts, and how a session behaves on its own.",
+    blurb: "Appearance syncs across all connected devices; the terminal shell stays per-device.",
     icon: Settings2,
+    perDevice: true,
+  },
+  {
+    id: "sessions",
+    label: "Sessions",
+    blurb: "What a new session starts with, how a running one behaves, and what happens at a usage limit.",
+    icon: MessagesSquare,
+    perDevice: false,
   },
   {
     id: "harnesses",
     label: "Harnesses",
-    blurb: "Which coding agents this host runs, and what a new session starts with.",
+    blurb: "Which coding agents this device runs, their models, and what each one can do.",
     icon: Bot,
+    perDevice: true,
   },
   {
     id: "projects",
     label: "Projects",
-    blurb: "The folders sessions run in, and the name each one shows.",
+    blurb: "The folders sessions run in on this device, and the name each one shows.",
     icon: FolderOpen,
+    perDevice: true,
   },
   {
     id: "skills",
     label: "Skills",
-    blurb: "The skill packages installed for your agents, and which are on.",
+    blurb: "The skill packages installed for your agents, synced globally across every connected device.",
     icon: LayoutGrid,
+    perDevice: false,
   },
   {
     id: "notifications",
     label: "Notifications",
-    blurb: "Which notices the host sends to the desktop, and the heads-up it gives the model.",
+    blurb: "Which notices hosts send to the desktop, and the heads-up given to the model.",
     icon: Bell,
+    perDevice: false,
   },
   {
     id: "devices",
     label: "Devices",
-    blurb: "The clients paired with this host, and a code to pair another one.",
+    blurb: "Live network map of your desktops, discovered peers, and paired web or mobile clients.",
     icon: Smartphone,
+    perDevice: false,
   },
   {
     id: "about",
     label: "About",
-    blurb: "The host behind this window and the client on this device.",
+    blurb: "The selected host and the client running this window.",
     icon: Info,
+    perDevice: true,
   },
 ];
 
-/** The projects page: the folders sessions run in, with the rename and remove the sidebar's menu used to offer. */
-function ProjectsPage() {
-  const projects = useAppStore((state) => state.projects);
+/** The projects page: the folders sessions run in on the selected device. */
+function ProjectsPage({ hostId }: { hostId?: string | null }) {
+  const projects = useAppStore((state) =>
+    hostId && state.environments[hostId] ? state.environments[hostId].projects : state.projects,
+  );
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
 
   const rename = async () => {
@@ -103,69 +140,76 @@ function ProjectsPage() {
   };
 
   return (
-    <section className="mt-5 first:mt-1">
-      <h3 className="px-3.5 pb-1 text-[10.5px] font-semibold text-subtle-foreground uppercase">Projects</h3>
-      {projects.length === 0 ? (
-        <p className="px-3.5 text-[11.5px] text-subtle-foreground">
-          No projects yet. Add the folder you work in, and its sessions group under it.
-        </p>
-      ) : (
-        <div className="divide-y divide-border">
-          {projects.map((project) => (
-            <div key={project.id} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
-              {renaming?.id === project.id ? (
-                <Input
-                  autoFocus
-                  aria-label={`Rename ${project.name}`}
-                  value={renaming.name}
-                  onChange={(event) => setRenaming({ id: project.id, name: event.target.value })}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") void rename();
-                    if (event.key === "Escape") setRenaming(null);
-                  }}
-                  onBlur={() => void rename()}
-                  className="h-7 max-w-[220px] text-[13px]"
-                />
-              ) : (
-                <span className="min-w-0 truncate text-[13px]">{project.name}</span>
-              )}
-              <span className="min-w-0 flex-1 truncate text-right text-[11.5px] text-subtle-foreground">{project.path}</span>
-              <span className="flex shrink-0 items-center gap-0.5">
-                <button
-                  type="button"
-                  aria-label={`Rename ${project.name}`}
-                  title="Rename"
-                  onClick={() => setRenaming({ id: project.id, name: project.name })}
-                  className="grid size-6 place-items-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-row-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
-                >
-                  <Pencil aria-hidden className="size-3.5" />
-                </button>
-                <button
-                  type="button"
-                  aria-label={`Remove ${project.name}`}
-                  title="Remove"
-                  onClick={() => void remove(project.id, project.name)}
-                  className="grid size-6 place-items-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-row-hover hover:text-destructive focus-visible:ring-1 focus-visible:ring-ring"
-                >
-                  <Trash2 aria-hidden className="size-3.5" />
-                </button>
-              </span>
-            </div>
-          ))}
-        </div>
-      )}
-    </section>
+    <SettingsSection
+      title="Folders"
+      footnote={
+        projects.length === 0
+          ? "No projects yet. Add the folder you work in, and its sessions group under it."
+          : undefined
+      }
+    >
+      {projects.map((project) => (
+        <SettingRow
+          key={project.id}
+          label={
+            renaming?.id === project.id ? (
+              <Input
+                autoFocus
+                aria-label={`Rename ${project.name}`}
+                value={renaming.name}
+                onChange={(event) => setRenaming({ id: project.id, name: event.target.value })}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") void rename();
+                  if (event.key === "Escape") setRenaming(null);
+                }}
+                onBlur={() => void rename()}
+                className="h-7 max-w-[220px] text-[13px]"
+              />
+            ) : (
+              project.name
+            )
+          }
+          description={<span className="block truncate font-mono">{project.path}</span>}
+          className="sm:[&>div:first-child]:min-w-0 sm:[&>div:first-child]:flex-1"
+          control={
+            <>
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label={`Rename ${project.name}`}
+                title="Rename"
+                onClick={() => setRenaming({ id: project.id, name: project.name })}
+              >
+                <Pencil aria-hidden />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label={`Remove ${project.name}`}
+                title="Remove"
+                onClick={() => void remove(project.id, project.name)}
+                className="hover:text-destructive"
+              >
+                <Trash2 aria-hidden />
+              </Button>
+            </>
+          }
+        />
+      ))}
+    </SettingsSection>
   );
 }
 
-function PageContent({ page }: { page: PageId }) {
+function PageContent({ page, hostId }: { page: PageId; hostId: string | null }) {
   switch (page) {
     case "general":
-      return <GeneralSection />;
+      return <GeneralSection hostId={hostId} />;
+    case "sessions":
+      return <SessionsSection />;
     case "harnesses":
-      return <HarnessSection />;
+      return <HarnessSection hostId={hostId} />;
     case "projects":
-      return <ProjectsPage />;
+      return <ProjectsPage hostId={hostId} />;
     case "skills":
       return <SkillsSection />;
     case "notifications":
@@ -173,7 +217,7 @@ function PageContent({ page }: { page: PageId }) {
     case "devices":
       return <DevicesSection />;
     case "about":
-      return <AboutSection />;
+      return <AboutSection hostId={hostId} />;
   }
 }
 
@@ -188,7 +232,10 @@ function RailButton({ entry, active, onSelect }: { entry: Page; active: boolean;
         active ? "bg-row-active text-foreground" : "text-muted-foreground hover:bg-row-hover hover:text-foreground",
       )}
     >
-      <entry.icon aria-hidden className={cn("size-[13.5px] shrink-0", active ? "text-primary" : "text-subtle-foreground")} />
+      <entry.icon
+        aria-hidden
+        className={cn("size-[13.5px] shrink-0", active ? "text-primary" : "text-subtle-foreground")}
+      />
       {entry.label}
     </button>
   );
@@ -200,7 +247,23 @@ export function SettingsDialog() {
   const narrow = useNarrow();
   const settings = useAppStore((state) => state.settings);
   const hostVersion = useAppStore((state) => state.welcome?.host.version ?? "");
+  const environments = useAppStore((state) => state.environments);
+  const primaryHostId = useAppStore((state) => state.primaryHostId);
   const theme = themeSetting(settings);
+
+  const orderedEnvs = useMemo(
+    () =>
+      Object.values(environments).sort(
+        (a, b) => Number(b.isLocal) - Number(a.isLocal) || a.name.localeCompare(b.name),
+      ),
+    [environments],
+  );
+  const [pickedHostId, setPickedHostId] = useState<string | null>(null);
+  const selectedHostId =
+    pickedHostId !== null && environments[pickedHostId] !== undefined
+      ? pickedHostId
+      : (primaryHostId ?? orderedEnvs[0]?.id ?? null);
+  const multiDevice = orderedEnvs.length > 1;
 
   // The theme is the one setting this window applies itself; everything else the host acts on.
   useEffect(() => {
@@ -217,6 +280,15 @@ export function SettingsDialog() {
           shortcut: "mod+,",
           run: () => setOpen(true),
         },
+        {
+          id: "settings.devices",
+          title: "Connect a machine",
+          group: "Host",
+          run: () => {
+            setPage("devices");
+            setOpen(true);
+          },
+        },
       ]),
     [],
   );
@@ -227,7 +299,7 @@ export function SettingsDialog() {
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogContent className="max-w-[min(880px,calc(100vw-2rem))] gap-0 overflow-hidden rounded-[12px] border-panel-border bg-background p-0 sm:max-w-[min(880px,calc(100vw-2rem))]">
         <DialogTitle className="sr-only">Settings</DialogTitle>
-        <DialogDescription className="sr-only">Preferences for this host and this window.</DialogDescription>
+        <DialogDescription className="sr-only">Preferences for your connected hosts and this window.</DialogDescription>
 
         <div className="flex h-[min(620px,calc(100vh-6rem))] min-h-0">
           {narrow ? null : (
@@ -238,7 +310,12 @@ export function SettingsDialog() {
               <p className="px-2.5 pb-3 text-[14px] font-semibold tracking-tight text-foreground">Settings</p>
               <div className="flex flex-col gap-px">
                 {PAGES.map((entry) => (
-                  <RailButton key={entry.id} entry={entry} active={entry.id === page} onSelect={() => setPage(entry.id)} />
+                  <RailButton
+                    key={entry.id}
+                    entry={entry}
+                    active={entry.id === page}
+                    onSelect={() => setPage(entry.id)}
+                  />
                 ))}
               </div>
               <div className="mt-auto border-t border-border px-2.5 pt-2 text-[11px] font-medium text-subtle-foreground">
@@ -249,7 +326,37 @@ export function SettingsDialog() {
 
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             <header className="flex shrink-0 flex-col gap-1 px-3.5 pt-4">
-              <h2 className="text-[17px] font-medium tracking-tight text-foreground">{current.label}</h2>
+              <div className="flex flex-wrap items-center justify-between gap-2 pr-6">
+                <h2 className="text-[17px] font-medium tracking-tight text-foreground">{current.label}</h2>
+                {multiDevice ? (
+                  current.perDevice && selectedHostId !== null ? (
+                    <Select value={selectedHostId} onValueChange={setPickedHostId}>
+                      <SelectTrigger
+                        size="sm"
+                        aria-label="Settings device scope"
+                        className="h-7 min-w-[160px] max-w-[220px] bg-card text-xs"
+                      >
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent align="end">
+                        {orderedEnvs.map((env) => (
+                          <SelectItem key={env.id} value={env.id} className="text-xs">
+                            <span className="flex items-center gap-1.5">
+                              <DeviceIcon name={env.name} isLocal={env.isLocal} className="size-3 shrink-0" />
+                              <span className="truncate">{env.name}</span>
+                            </span>
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  ) : (
+                    <Badge variant="secondary" className="h-6 gap-1 px-2 text-[11px] font-normal text-muted-foreground">
+                      <RefreshCw aria-hidden className="size-2.5" />
+                      Synced across {orderedEnvs.length} devices
+                    </Badge>
+                  )
+                ) : null}
+              </div>
               <p className="text-[11.5px] text-muted-foreground">{current.blurb}</p>
               {narrow ? (
                 <div className="mt-2 flex flex-wrap gap-1">
@@ -272,8 +379,8 @@ export function SettingsDialog() {
               ) : null}
             </header>
 
-            <div className="min-h-0 flex-1 overflow-y-auto pt-1 pb-5">
-              <PageContent page={page} />
+            <div className={cn("min-h-0 flex-1 overflow-y-auto pt-1 pb-5", page === "devices" && "flex flex-col")}>
+              <PageContent page={page} hostId={selectedHostId} />
             </div>
 
             <footer className="flex shrink-0 items-center gap-3 border-t border-border px-3.5 py-2 text-[11px] text-subtle-foreground">
@@ -281,7 +388,11 @@ export function SettingsDialog() {
                 <kbd className="rounded border border-border bg-muted px-1 py-px font-mono text-[10px]">Esc</kbd>
                 close
               </span>
-              <span className="ms-auto">Changes save as you make them</span>
+              <span className="ms-auto">
+                {multiDevice
+                  ? "Shared settings sync across connected devices"
+                  : "Changes save as you make them"}
+              </span>
             </footer>
           </div>
         </div>

@@ -1,31 +1,64 @@
+import { toast } from "sonner";
+
+import { isUnpaired, pair } from "@/pairing/pairing";
 import { getPlatform, type Platform } from "@/platform";
 import type { Event } from "@/protocol/Event";
 import type { NotifyKind } from "@/protocol/NotifyKind";
+import type { PeerSummary } from "@/protocol/PeerSummary";
 
-import { api, setConnection } from "./api";
+import { api, registerConnection, rekeyConnection, unregisterConnection } from "./api";
 import { loadThread, routeEvent } from "./details";
+import { displayHostAddress, normalizeHostUrl, useHosts, type SavedHost } from "./hosts";
 import { Connection } from "./rpc";
 import { useSelection } from "./selection";
 import { useAppStore } from "./store";
 
 /**
- * Wires the transport to the store. The framework never talks to the socket directly: `startRuntime` runs once at
- * startup, and every later turn of the connection is handled here (hello, then re-fetch the open conversations).
+ * Multi-host runtime pool. Every paired desktop host (plus the local in-process host on desktop) maintains its own
+ * live WebSocket simultaneously. Sessions, projects, settings, and peer-discovery events merge into `useAppStore`
+ * while every RPC routes to the session's owning host.
  */
 
 export interface Runtime {
   connection: Connection;
   platform: Platform;
+  reconnectAll(): void;
   stop(): void;
 }
 
+type HostEventListener = (method: string, params: unknown, hostId: string) => void;
+
+interface MountedHost {
+  slotId: string;
+  realId: string;
+  isLocal: boolean;
+  name: string;
+  url: string;
+  token: string | null;
+  connection: Connection;
+  resyncing: Promise<void> | null;
+  probingAuth: boolean;
+  detach: () => void;
+}
+
+const mounted = new Map<string, MountedHost>();
+const eventListeners = new Set<HostEventListener>();
+const connectingPeers = new Set<string>();
+
 let running: Runtime | null = null;
 let starting: Promise<Runtime> | null = null;
-/** One `host.hello` for however many turns and resyncs land together. */
-let resyncing: Promise<void> | null = null;
+let runtimePlatform: Platform | null = null;
 
 export function currentRuntime(): Runtime | null {
   return running;
+}
+
+/** Subscribes to raw host notifications across EVERY connected host (terminals, file watchers, etc.). */
+export function subscribeHostEvents(listener: HostEventListener): () => void {
+  eventListeners.add(listener);
+  return () => {
+    eventListeners.delete(listener);
+  };
 }
 
 function deviceName(platform: Platform): string {
@@ -34,29 +67,277 @@ function deviceName(platform: Platform): string {
   return platform.kind === "mobile" ? `${name} phone` : `${name} ${platform.kind}`;
 }
 
+function findMounted(hostId: string): MountedHost | undefined {
+  const direct = mounted.get(hostId);
+  if (direct) return direct;
+  for (const entry of mounted.values()) {
+    if (entry.realId === hostId || entry.slotId === hostId) return entry;
+  }
+  return undefined;
+}
+
+function localEnvironmentId(): string | null {
+  for (const entry of mounted.values()) {
+    if (entry.isLocal) return entry.realId;
+  }
+  return null;
+}
+
+async function reloadHost(entry: MountedHost, platform: Platform): Promise<void> {
+  const welcome = await api.hello(
+    {
+      clientKind: platform.kind,
+      deviceName: deviceName(platform),
+    },
+    entry.realId,
+  );
+  const newId = welcome.host.environmentId || entry.realId;
+  if (newId !== entry.realId) {
+    const oldId = entry.realId;
+    mounted.delete(oldId);
+    entry.realId = newId;
+    mounted.set(newId, entry);
+    rekeyConnection(oldId, newId);
+  }
+  entry.name = welcome.host.hostName || entry.name;
+
+  // Keep saved remote host metadata (display name / id) fresh in localStorage.
+  if (!entry.isLocal && entry.token) {
+    const saved = useHosts.getState().hosts.find((h) => h.url === entry.url || h.id === entry.realId);
+    if (saved && (saved.id !== entry.realId || saved.name !== entry.name)) {
+      useHosts.getState().addHost({
+        id: entry.realId,
+        name: entry.name,
+        url: entry.url,
+        token: entry.token,
+      });
+    }
+  }
+
+  useAppStore.getState().applyEnvironmentWelcome(entry.slotId, welcome, {
+    url: entry.url,
+    isLocal: entry.isLocal,
+    address: welcome.host.address ?? displayHostAddress(entry.url),
+  });
+  entry.slotId = entry.realId;
+
+  // Re-fetch any open conversations owned by this host (subscriptions are per-socket).
+  const store = useAppStore.getState();
+  const ownedOpen = store.openThreads.filter((id) => store.threadHosts[id] === entry.realId);
+  await Promise.all(ownedOpen.map((id) => loadThread(id, { refresh: true })));
+
+  // Auto-discover and connect any reachable peers advertised by this host.
+  if (welcome.peers && welcome.peers.length > 0) {
+    void autoConnectPeers(entry.realId, welcome.peers);
+  }
+}
+
+function resyncHost(entry: MountedHost, platform: Platform): Promise<void> {
+  entry.resyncing ??= reloadHost(entry, platform).finally(() => {
+    entry.resyncing = null;
+  });
+  return entry.resyncing;
+}
+
 /**
- * `host.hello` and one fetch per open conversation. Every turn of the connection and every `resync` notification
- * runs it: the host ties subscriptions to a socket, so what this client holds is rebuilt from the socket's start.
+ * Automatically pairs and connects to reachable peers discovered through an already-connected host (e.g. when Web
+ * pairs with Desktop A and A is linked to B and C, or when Desktop A links with Desktop B and B links back).
  */
-function resync(platform: Platform): Promise<void> {
-  resyncing ??= reload(platform).finally(() => {
-    resyncing = null;
-  });
-  return resyncing;
+async function autoConnectPeers(viaHostId: string, peers: readonly PeerSummary[]): Promise<void> {
+  const localId = localEnvironmentId();
+  const dismissed = new Set(useHosts.getState().dismissedPeerIds);
+
+  for (const peer of peers) {
+    if (!peer.hostId || !peer.reachable) continue;
+    if (peer.hostId === localId) continue;
+    if (dismissed.has(peer.hostId)) continue;
+    if (findMounted(peer.hostId) || connectingPeers.has(peer.hostId)) continue;
+    if (useHosts.getState().hasHost(peer.hostId)) {
+      const saved = useHosts.getState().hosts.find((h) => h.id === peer.hostId);
+      if (saved) connectSavedHost(saved);
+      continue;
+    }
+    void connectDiscoveredPeer(peer.hostId, viaHostId, true);
+  }
 }
 
-async function reload(platform: Platform): Promise<void> {
-  const welcome = await api.hello({
-    clientKind: platform.kind,
-    deviceName: deviceName(platform),
-  });
-  useAppStore.getState().applyWelcome(welcome);
-  const open = [...useAppStore.getState().openThreads];
-  // `refresh` because the host forgot these subscriptions with the socket, and `threads.get` is the subscribe.
-  await Promise.all(open.map((id) => loadThread(id, { refresh: true })));
+/**
+ * Connects directly to a peer discovered through `viaHostId` by asking `viaHostId` for a one-time pairing invite
+ * (`peers.invite`) and redeeming it directly against the peer over Tailscale/LAN.
+ */
+export async function connectDiscoveredPeer(
+  peerHostId: string,
+  viaHostId: string,
+  silent = false,
+): Promise<boolean> {
+  if (findMounted(peerHostId)) return true;
+  if (connectingPeers.has(peerHostId)) return false;
+  connectingPeers.add(peerHostId);
+  try {
+    const platform = runtimePlatform ?? (await getPlatform());
+    const invite = await api.invitePeer(peerHostId, viaHostId);
+    const normalized = normalizeHostUrl(invite.address);
+    if (!normalized) {
+      if (!silent) toast.error(`Invalid address for ${invite.hostName}`);
+      return false;
+    }
+    const label =
+      platform.kind === "desktop"
+        ? `m4code Desktop (${useAppStore.getState().environments[localEnvironmentId() ?? ""]?.name ?? platform.platformName})`
+        : deviceName(platform);
+    const outcome = await pair(normalized.wsUrl, invite.code, label);
+    if (!outcome.ok) {
+      if (!silent) toast.error(`Could not connect to ${invite.hostName}`, { description: outcome.message });
+      return false;
+    }
+    const saved: SavedHost = {
+      id: outcome.environmentId ?? invite.hostId,
+      name: outcome.hostName ?? invite.hostName,
+      url: normalized.wsUrl,
+      token: outcome.token,
+    };
+    useHosts.getState().addHost(saved);
+    connectSavedHost(saved);
+    return true;
+  } catch (error) {
+    if (!silent) {
+      toast.error("Could not connect to peer", { description: String(error) });
+    }
+    return false;
+  } finally {
+    connectingPeers.delete(peerHostId);
+  }
 }
 
-/** Starts the runtime once; later calls (React StrictMode mounts twice) return the same instance. */
+function mountHost(
+  platform: Platform,
+  opts: { id: string; name: string; url: string; token: string | null; isLocal: boolean },
+): MountedHost {
+  const existing = findMounted(opts.id);
+  if (existing) return existing;
+
+  const connection = new Connection({ url: opts.url, token: opts.token });
+  const entry: MountedHost = {
+    slotId: opts.id,
+    realId: opts.id,
+    isLocal: opts.isLocal,
+    name: opts.name,
+    url: opts.url,
+    token: opts.token,
+    connection,
+    resyncing: null,
+    probingAuth: false,
+    detach: () => {},
+  };
+
+  mounted.set(opts.id, entry);
+  registerConnection(opts.id, connection, { url: opts.url, token: opts.token, primary: opts.isLocal });
+  useAppStore.getState().upsertEnvironment({
+    id: opts.id,
+    name: opts.name,
+    url: opts.url,
+    address: opts.url ? displayHostAddress(opts.url) : null,
+    isLocal: opts.isLocal,
+    status: connection.getStatus(),
+  });
+
+  const detachStatus = connection.onStatus((status) => {
+    useAppStore.getState().setEnvironmentStatus(entry.realId, status);
+    if (status === "open") {
+      entry.probingAuth = false;
+      resyncHost(entry, platform).catch((error: unknown) => {
+        console.error("host.hello failed", error);
+      });
+      return;
+    }
+    // Check if a remote host revoked our pairing token so we don't spin forever on a 401.
+    if (!entry.isLocal && (status === "reconnecting" || status === "offline") && !entry.probingAuth) {
+      entry.probingAuth = true;
+      void isUnpaired(entry.url, entry.token)
+        .then((refused) => {
+          if (!refused || findMounted(entry.realId) !== entry) return;
+          toast.error(`Disconnected from ${entry.name}`, {
+            description: "Pairing was revoked on that machine.",
+          });
+          disconnectHost(entry.realId, false);
+        })
+        .finally(() => {
+          entry.probingAuth = false;
+        });
+    }
+  });
+
+  const detachEvents = connection.onEvent((method, params) => {
+    for (const listener of eventListeners) {
+      listener(method, params, entry.realId);
+    }
+    if (method === "resync") {
+      resyncHost(entry, platform).catch((error: unknown) => {
+        console.error("resync failed", error);
+      });
+      return;
+    }
+    if (method !== "event") return;
+    const event = params as Event;
+    receiveForHost(platform, entry.realId, event);
+    if (event.type === "peers") {
+      void autoConnectPeers(entry.realId, event.peers);
+    }
+  });
+
+  entry.detach = () => {
+    detachStatus();
+    detachEvents();
+  };
+
+  connection.connect();
+  return entry;
+}
+
+/** Connects to a newly paired or saved remote desktop host alongside every already-connected host. */
+export function connectSavedHost(host: SavedHost): void {
+  const platform = runtimePlatform;
+  if (platform === null) return;
+  if (host.id === localEnvironmentId()) return;
+  const existing = findMounted(host.id);
+  if (existing) {
+    if (existing.url === host.url && existing.token === host.token) return;
+    unmountHost(existing);
+  }
+  mountHost(platform, {
+    id: host.id,
+    name: host.name,
+    url: host.url,
+    token: host.token,
+    isLocal: false,
+  });
+}
+
+function unmountHost(entry: MountedHost): void {
+  entry.detach();
+  entry.connection.close();
+  mounted.delete(entry.realId);
+  mounted.delete(entry.slotId);
+  unregisterConnection(entry.realId);
+  unregisterConnection(entry.slotId);
+
+  const selected = useSelection.getState().threadId;
+  if (selected !== null && useAppStore.getState().threadHosts[selected] === entry.realId) {
+    useSelection.getState().select(null);
+  }
+  useAppStore.getState().removeEnvironment(entry.realId);
+}
+
+/** Disconnects and removes a remote host without affecting the local host or other connected devices. */
+export function disconnectHost(hostId: string, dismiss = true): void {
+  const entry = findMounted(hostId);
+  if (entry && !entry.isLocal) {
+    unmountHost(entry);
+  }
+  useHosts.getState().removeHost(hostId, dismiss);
+}
+
+/** Starts the multi-host runtime once; later calls (React StrictMode mounts twice) return the same instance. */
 export async function startRuntime(): Promise<Runtime> {
   if (running) return running;
   starting ??= start();
@@ -65,50 +346,94 @@ export async function startRuntime(): Promise<Runtime> {
 
 async function start(): Promise<Runtime> {
   const platform = await getPlatform();
-  const { url, token } = await platform.connection();
-  const connection = new Connection({ url, token });
-  setConnection(connection);
+  runtimePlatform = platform;
 
-  useAppStore.getState().setStatus(connection.getStatus());
-  const detach = attachRuntime(platform, connection);
-  connection.connect();
+  let primaryConnection: Connection | null = null;
+  if (platform.kind === "desktop") {
+    const local = await platform.connection();
+    const localEntry = mountHost(platform, {
+      id: "local",
+      name: "This computer",
+      url: local.url,
+      token: local.token,
+      isLocal: true,
+    });
+    primaryConnection = localEntry.connection;
+  }
 
-  running = {
-    connection,
+  for (const saved of useHosts.getState().hosts) {
+    const entry = mountHost(platform, {
+      id: saved.id,
+      name: saved.name,
+      url: saved.url,
+      token: saved.token,
+      isLocal: false,
+    });
+    primaryConnection ??= entry.connection;
+  }
+
+  if (mounted.size === 0) {
+    useAppStore.getState().setStatus("offline");
+  }
+
+  const fallbackConnection = primaryConnection ?? new Connection({ url: "", token: null });
+  const runtime: Runtime = {
+    connection: fallbackConnection,
     platform,
+    reconnectAll: () => {
+      for (const entry of mounted.values()) {
+        entry.connection.connect();
+      }
+    },
     stop: () => {
-      detach();
-      connection.close();
-      setConnection(null);
-      running = null;
+      for (const entry of [...mounted.values()]) {
+        unmountHost(entry);
+      }
+      if (running === runtime) running = null;
+      starting = null;
     },
   };
-  return running;
+  running = runtime;
+  return runtime;
 }
 
 /**
- * Everything one connection does to the store, separated from `start` so a test can drive it with a socket of its
- * own. Returns the teardown.
+ * Single-connection attach helper kept for unit tests (`boot.test.ts`).
  */
 export function attachRuntime(platform: Platform, connection: Connection): () => void {
+  let resyncing: Promise<void> | null = null;
+  const doResync = () => {
+    resyncing ??= (async () => {
+      const welcome = await api.hello({
+        clientKind: platform.kind,
+        deviceName: deviceName(platform),
+      });
+      useAppStore.getState().applyWelcome(welcome);
+      const open = [...useAppStore.getState().openThreads];
+      await Promise.all(open.map((id) => loadThread(id, { refresh: true })));
+    })().finally(() => {
+      resyncing = null;
+    });
+    return resyncing;
+  };
+
   const detachStatus = connection.onStatus((status) => {
     useAppStore.getState().setStatus(status);
     if (status !== "open") return;
-    resync(platform).catch((error: unknown) => {
+    doResync().catch((error: unknown) => {
       console.error("host.hello failed", error);
     });
   });
 
   const detachEvents = connection.onEvent((method, params) => {
-    // The host dropped events on this socket and says so: reload the workspace rather than keep a stale one.
     if (method === "resync") {
-      resync(platform).catch((error: unknown) => {
+      doResync().catch((error: unknown) => {
         console.error("resync failed", error);
       });
       return;
     }
     if (method !== "event") return;
-    receive(platform, params as Event);
+    receiveForHost(platform, undefined, params as Event);
   });
 
   return () => {
@@ -117,8 +442,8 @@ export function attachRuntime(platform: Platform, connection: Connection): () =>
   };
 }
 
-function receive(platform: Platform, event: Event): void {
-  routeEvent(event);
+function receiveForHost(platform: Platform, hostId: string | undefined, event: Event): void {
+  routeEvent(event, hostId);
   if (event.type === "notify") notify(platform, event.title, event.body, event.kind);
   // Nothing is selected rather than a thread that no longer exists.
   if (event.type === "threadRemoved" && useSelection.getState().threadId === event.id) {

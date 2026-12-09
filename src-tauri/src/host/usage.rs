@@ -18,10 +18,10 @@ use crate::protocol::{ErrorCode, Event, Pace, RpcError, SpendDay, UsageWindow};
 use crate::store::db::now_ms;
 
 /// How old a stored reading may be before it is read again, for an adapter that names no interval of its own.
-const STALE_MS: i64 = 5 * 60 * 1000;
+const STALE_MS: i64 = 2 * 60 * 1000;
 
 /// How often the host looks for readings that are due, so the meters move without anyone pressing refresh.
-const POLL: Duration = Duration::from_secs(30);
+const POLL: Duration = Duration::from_secs(15);
 
 /// How long the harnesses get to answer before the stored readings are used instead.
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(20);
@@ -189,7 +189,7 @@ fn stale(host: &Host, now: i64) -> Vec<Harness> {
         .collect()
 }
 
-/// How long one harness's reading stays good: its adapter's own interval, or five minutes.
+/// How long one harness's reading stays good: its adapter's own interval, or two minutes.
 fn interval_ms(harness: Harness) -> i64 {
     harness
         .adapter()
@@ -199,7 +199,21 @@ fn interval_ms(harness: Harness) -> i64 {
         .map_or(STALE_MS, |every| i64::try_from(every.as_millis()).unwrap_or(STALE_MS))
 }
 
-/// Read the harnesses again and store what they say. A reading that fails or arrives too late keeps what is stored.
+/// Refreshes one harness's usage reading in the background right after a turn finishes (when its adapter asks for it).
+pub fn refresh_after_turn(host: Arc<Host>, harness: Harness) {
+    if std::env::var("M4CODE_ACP_SERVER").is_ok_and(|server| !server.is_empty()) {
+        return;
+    }
+    if !harness.adapter().usage.as_ref().is_some_and(|usage| usage.after_turn) {
+        return;
+    }
+    tokio::spawn(async move {
+        refresh(&host, vec![harness]).await;
+    });
+}
+
+/// Read the harnesses again and store what they say. Each harness runs in its own blocking task with its own timeout
+/// so one slow or stuck CLI never blocks or discards another harness's reading.
 async fn refresh(host: &Arc<Host>, harnesses: Vec<Harness>) {
     let settings = host.settings();
     let readers: Vec<(Harness, Reader, Option<PathBuf>)> = harnesses
@@ -210,22 +224,37 @@ async fn refresh(host: &Arc<Host>, harnesses: Vec<Harness>) {
             Some((harness, usage.read, executable))
         })
         .collect();
+    if readers.is_empty() {
+        return;
+    }
     let now = now_ms();
     for (harness, _, _) in &readers {
         host.db.set_setting("usage", harness.key(), &json!(now));
     }
-    // These readers run a CLI and read its files: they wait here, never on the async runtime.
-    let read = tokio::task::spawn_blocking(move || {
-        readers.into_iter().map(|(harness, read, executable)| (harness, read(executable.as_deref()))).collect::<Vec<_>>()
-    });
-    let Ok(Ok(results)) = tokio::time::timeout(REFRESH_TIMEOUT, read).await else {
-        return;
-    };
+    // Run each harness reader concurrently with its own timeout so one slow CLI cannot discard others.
+    let mut tasks = tokio::task::JoinSet::new();
+    for (harness, read, executable) in readers {
+        tasks.spawn(async move {
+            let handle = tokio::task::spawn_blocking(move || read(executable.as_deref()));
+            match tokio::time::timeout(REFRESH_TIMEOUT, handle).await {
+                Ok(Ok(result)) => (harness, result),
+                Ok(Err(join_err)) => (harness, Err(format!("usage reader panicked: {join_err}"))),
+                Err(_) => (harness, Err("usage reader timed out".into())),
+            }
+        });
+    }
     let mut any = false;
-    for (harness, read) in results {
-        if let Ok(pools) = read {
-            store(host, harness, pools);
-            any = true;
+    while let Some(joined) = tasks.join_next().await {
+        let Ok((harness, result)) = joined else { continue };
+        match result {
+            Ok(pools) => {
+                if store(host, harness, pools) {
+                    any = true;
+                }
+            }
+            Err(why) => {
+                tracing::warn!(harness = harness.key(), error = %why, "usage refresh failed");
+            }
         }
     }
     if any {
@@ -234,8 +263,10 @@ async fn refresh(host: &Arc<Host>, harnesses: Vec<Harness>) {
 }
 
 /// One harness's reading, as a row per window so a client shows the last values while the next reading runs.
-fn store(host: &Host, harness: Harness, pools: Vec<Pool>) {
+/// Returns true if at least one window had a utilization reading to store.
+fn store(host: &Host, harness: Harness, pools: Vec<Pool>) -> bool {
     let split = pools.len() > 1;
+    let mut stored = false;
     for pool in pools {
         let windows = [("five_hour", "5-hour", pool.usage.five_hour, FIVE_HOUR_MINS), ("seven_day", "7-day", pool.usage.seven_day, WEEK_MINS)];
         for (key, label, limit, duration_mins) in windows {
@@ -245,8 +276,10 @@ fn store(host: &Host, harness: Harness, pools: Vec<Pool>) {
             let (id, label) = if split { (format!("{}-{key}", slug(&pool.name)), format!("{} {label}", pool.name)) } else { (key.to_string(), label.to_string()) };
             let used_pct = (utilization * 100.0).clamp(0.0, 100.0);
             host.db.save_usage_window(harness.key(), &id, &label, Some(used_pct), limit.resets_at.map(|seconds| seconds * 1000), Some(duration_mins));
+            stored = true;
         }
     }
+    stored
 }
 
 fn parse_harness(key: &str) -> Option<Harness> {

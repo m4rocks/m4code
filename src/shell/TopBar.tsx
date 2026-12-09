@@ -1,4 +1,4 @@
-import { GalleryVerticalEnd, Minus, PanelBottom, PanelLeft, Square, X } from "lucide-react";
+import { ArrowLeft, GalleryVerticalEnd, Minus, PanelBottom, PanelLeft, Square, X } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
@@ -79,13 +79,18 @@ export function TopBar({ narrow, onOpenLeft, onOpenRight }: TopBarProps) {
 
   return (
     <header
+      // Tauri's drag region maximizes on a double click of the bar itself; a handler here would also catch double
+      // clicks that bubble up from the buttons.
       data-tauri-drag-region
-      onDoubleClick={() => {
-        void nativeWindow?.toggleMaximize();
-      }}
       className="relative flex shrink-0 select-none items-center gap-1.5"
       style={{ height: "var(--topbar-h)", paddingLeft: titleStart, paddingRight: nativeWindow ? 0 : 6 }}
     >
+
+      {narrow ? (
+        <IconButton label="Back to sessions" onClick={onOpenLeft}>
+          <ArrowLeft className="size-4" />
+        </IconButton>
+      ) : null}
 
       <div className="flex min-w-0 flex-1 items-center gap-2" data-tauri-drag-region>
         <span className="min-w-0 shrink truncate text-[13px] font-medium text-foreground">{title}</span>
@@ -97,16 +102,14 @@ export function TopBar({ narrow, onOpenLeft, onOpenRight }: TopBarProps) {
       </div>
 
       <div className="no-drag flex items-center gap-0.5">
-        <IconButton
-          label={narrow ? "Open sessions" : "Toggle sessions"}
-          active={leftOpen && !editing}
-          onClick={onOpenLeft}
-        >
-          <PanelLeft className="size-4" />
-        </IconButton>
+        {narrow ? null : (
+          <IconButton label="Toggle sessions" active={leftOpen && !editing} onClick={onOpenLeft}>
+            <PanelLeft className="size-4" />
+          </IconButton>
+        )}
         <IconButton
           label={narrow ? "Open context" : "Toggle context"}
-          active={rightOpen && !editing}
+          active={!narrow && rightOpen && !editing}
           onClick={onOpenRight}
         >
           <GalleryVerticalEnd className="size-4" />

@@ -70,7 +70,8 @@ export function PanelRow({
       title={title}
       className={cn(
         "flex h-[26px] w-full min-w-0 items-center gap-2 rounded-[6px] px-2 text-left text-[12.5px] leading-[1.35] outline-none transition-colors",
-        onClick === undefined ? "" : "cursor-pointer hover:bg-row-hover focus-visible:bg-row-hover",
+        // The same hover as a menu item, so every list of actions in the app reads alike.
+        onClick === undefined ? "" : "cursor-pointer hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent",
         active && "bg-row-active",
         disabled === true && "pointer-events-none opacity-50",
         className,

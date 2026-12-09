@@ -40,6 +40,7 @@ fn ok() -> Result<Value, RpcError> {
 const READS: &[&str] = &[
     "host.hello",
     "devices.list",
+    "peers.list",
     "settings.get",
     "files.list",
     "files.read",
@@ -59,6 +60,8 @@ const READS: &[&str] = &[
     "harness.doctor",
     "platform.editors",
     "skills.list",
+    "skills.repo",
+    "skills.catalog",
     "threads.get",
     "threads.unsubscribe",
     "usage.windows",
@@ -77,7 +80,7 @@ fn scope(method: &str) -> &'static str {
         return "terminal";
     }
     match method {
-        "devices.pair" | "devices.revoke" | "settings.set" | "projects.update" => "orchestrate",
+        "devices.pair" | "devices.revoke" | "peers.link" | "peers.unlink" | "peers.sync" | "peers.invite" | "settings.set" | "projects.update" => "orchestrate",
         _ if EXECUTES.contains(&method) => "orchestrate",
         _ if READS.contains(&method) => "read",
         _ => "write",
@@ -147,6 +150,14 @@ fn receipt_thread(method: &str, params: &Value) -> Option<String> {
 async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value) -> Result<Value, RpcError> {
     match method {
         "host.hello" => {
+            if let Some(device_id) = client.identity.device.as_deref()
+                && let Some(kind) = params
+                    .get("client")
+                    .and_then(|c| c.get("kind"))
+                    .and_then(|k| serde_json::from_value::<crate::protocol::ClientKind>(k.clone()).ok())
+            {
+                host.set_device_kind(device_id, kind);
+            }
             let welcome = Welcome {
                 host: host.descriptor(),
                 home: directories::BaseDirs::new().map(|d| d.home_dir().to_string_lossy().into_owned()).unwrap_or_default(),
@@ -155,6 +166,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                 harnesses: host.harnesses(),
                 usage: super::usage::windows(host),
                 settings: host.settings_value(),
+                peers: super::peers::list_peers(host),
                 seq: host.seq(),
             };
             Ok(serde_json::to_value(welcome)?)
@@ -169,7 +181,13 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             }
             client.subscriptions.insert(id.clone());
             let summary = host.db.thread(&id).ok_or_else(|| not_found("thread"))?;
-            let detail = ThreadDetail { entries: host.db.entries(&id), state: host.live_state(&id), summary };
+            let detail = ThreadDetail {
+                entries: host.db.entries(&id),
+                entry_timestamps: Some(host.db.entry_timestamps(&id)),
+                entry_origins: Some(host.db.entry_origins(&id)),
+                state: host.live_state(&id),
+                summary,
+            };
             Ok(serde_json::to_value(detail)?)
         }
         "threads.unsubscribe" => {
@@ -242,8 +260,8 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
         }
         "threads.triage" => {
             #[derive(Deserialize)]
-            struct P { id: String, action: String, until: Option<i64> }
-            let P { id, action, until } = parse(params)?;
+            struct P { id: String, action: String, until: Option<i64>, position: Option<i64> }
+            let P { id, action, until, position } = parse(params)?;
             if host.db.thread(&id).is_none() {
                 return Err(not_found("thread"));
             }
@@ -257,11 +275,16 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                 "unarchive" => (Stamp::Archived, None),
                 "snooze" => (Stamp::Snoozed, Some(until.ok_or_else(|| RpcError::new(ErrorCode::BadRequest, "Snooze needs `until`."))?)),
                 "unsnooze" => (Stamp::Snoozed, None),
+                "move" => (Stamp::Position, Some(position.ok_or_else(|| RpcError::new(ErrorCode::BadRequest, "Move needs `position`."))?)),
                 "read" => (Stamp::Visited, Some(now)),
                 "unread" => (Stamp::Visited, Some(0)),
                 other => return Err(RpcError::new(ErrorCode::BadRequest, format!("Unknown triage action {other}."))),
             };
             host.db.set_stamp(&id, stamp.0, stamp.1);
+            // A pin moves the session between the pinned and the rest, so a place dragged to in the other group goes.
+            if matches!(action.as_str(), "pin" | "unpin") {
+                host.db.set_stamp(&id, Stamp::Position, None);
+            }
             host.publish_row(&id);
             ok()
         }
@@ -351,7 +374,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                 return Err(RpcError::new(ErrorCode::BadRequest, "Nothing to send."));
             }
             let queued = matches!(thread.status, ThreadStatus::Working | ThreadStatus::NeedsYou | ThreadStatus::Starting) && !p.steer;
-            let message = QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text: p.text, attachments: p.attachments, created_at: now_ms() };
+            let message = QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text: p.text, attachments: p.attachments, created_at: now_ms(), origin: None };
             host.session(&p.thread_id).send(Command::Send(message, p.steer));
             Ok(json!({"queued": queued}))
         }
@@ -406,6 +429,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
             let id = host.db.add_project(&path.to_string_lossy(), &name, true).map_err(RpcError::from)?;
             host.publish(Event::Projects { seq: host.next_seq(), projects: projects(host) });
+            super::workers::sync_skills(host.clone(), None);
             let project = projects(host).into_iter().find(|p| p.id == id).ok_or_else(|| not_found("project"))?;
             Ok(serde_json::to_value(project)?)
         }
@@ -413,6 +437,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             let id = id_param(params)?;
             host.db.remove_project(&id);
             host.publish(Event::Projects { seq: host.next_seq(), projects: projects(host) });
+            super::workers::sync_skills(host.clone(), None);
             ok()
         }
         "projects.update" => {
@@ -429,6 +454,9 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             struct P { path: String, value: Value }
             let P { path, value } = parse(params)?;
             host.set_setting(&path, value).map_err(|e| RpcError::new(ErrorCode::BadRequest, e))?;
+            if super::peers::is_shared_setting(&path) {
+                super::peers::schedule_push(host.clone());
+            }
             if path.starts_with("enabled_harnesses") || path.ends_with("_path") {
                 host.refresh_harnesses();
                 host.refresh_models();
@@ -441,15 +469,13 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             Ok(serde_json::to_value(host.harnesses())?)
         }
         "devices.list" => {
-            let mut devices = host.db.devices();
-            for device in &mut devices {
-                device.current = client.identity.device.as_deref() == Some(&device.id);
-            }
-            Ok(serde_json::to_value(devices)?)
+            Ok(serde_json::to_value(host.devices_with_status(client.identity.device.as_deref()))?)
         }
         "devices.pair" => {
             let (code, expires_at) = host.auth.open_pairing();
-            let url = format!("m4code://pair?host={}&code={code}", host.environment_id);
+            let url = host
+                .pair_address()
+                .unwrap_or_else(|| format!("m4code://pair?host={}&code={code}", host.environment_id));
             Ok(serde_json::to_value(crate::protocol::Pairing { code, expires_at, url })?)
         }
         "devices.revoke" => {
@@ -457,6 +483,34 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             host.db.revoke_device(&id);
             host.publish(Event::Settings { settings: host.settings_value() });
             ok()
+        }
+        "peers.list" => Ok(serde_json::to_value(super::peers::list_peers(host))?),
+        "peers.link" => {
+            #[derive(Deserialize)]
+            struct P { address: String, code: String }
+            let P { address, code } = parse(params)?;
+            let summary = super::peers::link_peer(host, &address, &code).await?;
+            Ok(serde_json::to_value(summary)?)
+        }
+        "peers.unlink" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct P { host_id: String }
+            let P { host_id } = parse(params)?;
+            super::peers::unlink_peer(host, &host_id).await?;
+            ok()
+        }
+        "peers.sync" => {
+            super::peers::push_to_peers(host.clone(), None).await;
+            Ok(serde_json::to_value(super::peers::list_peers(host))?)
+        }
+        "peers.invite" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct P { host_id: String }
+            let P { host_id } = parse(params)?;
+            let invite = super::peers::invite_peer(host, &host_id, 0).await?;
+            Ok(serde_json::to_value(invite)?)
         }
         m if m.starts_with("files.") || m.starts_with("fs.") => super::workers::files(host, m, params).await,
         m if m.starts_with("git.") => super::workers::git(host, m, params).await,
@@ -528,7 +582,7 @@ pub async fn create_thread_in(host: &Arc<Host>, p: CreateThread, anywhere: bool)
     host.publish(Event::Thread { seq: host.next_seq(), thread: thread.clone() });
     let session = host.session(&thread.id);
     if let Some(prompt) = p.prompt.filter(|t| !t.trim().is_empty()) {
-        let message = QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text: prompt, attachments: p.attachments, created_at: now_ms() };
+        let message = QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text: prompt, attachments: p.attachments, created_at: now_ms(), origin: p.origin };
         session.send(Command::Send(message, false));
     }
     Ok(thread)
@@ -563,7 +617,7 @@ pub async fn handoff(host: &Arc<Host>, id: &str, harness: crate::harness::Harnes
     entries.push(crate::harness::thread::Entry::notice(format!("Handed off from {from} to {}.", harness.name()), false));
     let len = entries.len();
     host.db.save_entries(id, &[(len - 1, &entries[len - 1])], len);
-    host.publish_thread(Event::Entry { thread_id: id.to_string(), index: (len - 1) as u32, entry: entries[len - 1].clone() }, id);
+    host.publish_thread(Event::Entry { thread_id: id.to_string(), index: (len - 1) as u32, entry: entries[len - 1].clone(), origin: None }, id);
     host.publish_row(id);
     host.session(id);
     Ok(())

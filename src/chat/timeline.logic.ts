@@ -1,5 +1,6 @@
 import type { Checkpoint } from "@/protocol/Checkpoint";
 import type { Entry } from "@/protocol/Entry";
+import type { EntryOrigin } from "@/protocol/EntryOrigin";
 import type { NoticeEvent } from "@/protocol/NoticeEvent";
 import type { ToolCall } from "@/protocol/ToolCall";
 
@@ -95,8 +96,17 @@ export type WorkItem =
   | { kind: "thought"; index: number; text: string };
 
 export type TimelineRow =
-  | { kind: "user"; key: string; index: number; text: string; ordinal: number }
-  | { kind: "agent"; key: string; index: number; text: string }
+  | {
+      kind: "user";
+      key: string;
+      index: number;
+      text: string;
+      ordinal: number;
+      timestamp?: number | null;
+      /** How the message arrived, when not straight from the composer. */
+      origin?: EntryOrigin | null;
+    }
+  | { kind: "agent"; key: string; index: number; text: string; timestamp?: number | null }
   | {
       kind: "notice";
       key: string;
@@ -136,7 +146,11 @@ function workRow(start: number, items: WorkItem[]): TimelineRow {
   };
 }
 
-export function buildTimeline(entries: Entry[]): TimelineRow[] {
+export function buildTimeline(
+  entries: Entry[],
+  timestamps: ReadonlyArray<number | null> = [],
+  origins: ReadonlyArray<EntryOrigin | null> = [],
+): TimelineRow[] {
   const rows: TimelineRow[] = [];
 
   let pending: WorkItem[] = [];
@@ -173,10 +187,18 @@ export function buildTimeline(entries: Entry[]): TimelineRow[] {
           index,
           text: typed ?? entry.User,
           ordinal: userOrdinal(entries, index),
+          timestamp: timestamps[index] ?? null,
+          origin: origins[index] ?? null,
         });
       }
     } else if ("Agent" in entry) {
-      rows.push({ kind: "agent", key: `agent-${index}`, index, text: entry.Agent });
+      rows.push({
+        kind: "agent",
+        key: `agent-${index}`,
+        index,
+        text: entry.Agent,
+        timestamp: timestamps[index] ?? null,
+      });
     } else if ("Notice" in entry) {
       rows.push({
         kind: "notice",

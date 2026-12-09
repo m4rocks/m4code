@@ -1,5 +1,10 @@
-import { useState } from "react";
+import { DndContext, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
+import { restrictToParentElement, restrictToVerticalAxis } from "@dnd-kit/modifiers";
+import { SortableContext, arrayMove, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
+import { useState, type ReactNode } from "react";
 
+import { cn } from "@/lib/utils";
 import { useAppStore } from "@/runtime/store";
 import {
   AlertDialog,
@@ -12,12 +17,14 @@ import {
   AlertDialogTitle,
 } from "@/ui/alert-dialog";
 
-import { deleteSession } from "./sessionActions";
+import { deleteSession, moveSession } from "./sessionActions";
 import {
   buildSessionList,
+  dropPlace,
   type SessionRow as Row,
   type SessionShelf,
   type SessionThread,
+  type SessionThreadRow,
 } from "./sessionList.logic";
 import { SessionRow } from "./SessionRow";
 import { SessionShelfRow } from "./SessionShelfRow";
@@ -25,13 +32,52 @@ import { useNow } from "./useNow";
 
 type Confirmation = { id: string; title: string };
 
+/** One draggable root session together with any visible subagent rows tucked beneath it. */
+function SortableSessionGroup({
+  id,
+  disabled,
+  children,
+}: {
+  id: string;
+  disabled: boolean;
+  children: ReactNode;
+}) {
+  const { setNodeRef, listeners, transform, transition, isDragging } = useSortable({ id, disabled });
+  const style = {
+    transform: CSS.Translate.toString(transform),
+    transition,
+  };
+  return (
+    <div
+      ref={setNodeRef}
+      style={style}
+      className={cn("flex flex-col gap-0.5 rounded-md", isDragging && "relative z-10 bg-sidebar/95 opacity-90 shadow-sm")}
+      {...listeners}
+    >
+      {children}
+    </div>
+  );
+}
+
 /**
  * The session list: every session in one list that keeps its order, pinned first and then newest started, each row
  * naming its project. Done, snoozed and archived sessions sit on folded shelves at the bottom.
  */
-export function SessionList({ query = "", projectId = null }: { query?: string; projectId?: string | null }) {
+export function SessionList({
+  query = "",
+  projectId = null,
+  hostId = null,
+  onOpenSession,
+}: {
+  query?: string;
+  projectId?: string | null;
+  hostId?: string | null;
+  onOpenSession?: () => void;
+}) {
   const projects = useAppStore((state) => state.projects);
   const threads = useAppStore((state) => state.threads);
+  const threadHosts = useAppStore((state) => state.threadHosts);
+  const environments = useAppStore((state) => state.environments);
   const now = useNow();
 
   const [childrenOpen, setChildrenOpen] = useState<Record<string, boolean>>({});
@@ -42,11 +88,17 @@ export function SessionList({ query = "", projectId = null }: { query?: string; 
   });
   const [renamingThreadId, setRenamingThreadId] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
+  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
 
   const rows = buildSessionList(Object.values(threads), now, { childrenOpen, shelves });
   const projectName = (id: string | null) => projects.find((project) => project.id === id)?.name ?? "";
+  const hostNameOf = (id: string) => {
+    const owner = threadHosts[id];
+    return owner ? (environments[owner]?.name ?? "") : "";
+  };
 
   const holds = (thread: SessionThread) => {
+    if (hostId !== null && threadHosts[thread.id] !== hostId) return false;
     if (projectId !== null && thread.projectId !== projectId) return false;
     return query === "" || names(thread);
   };
@@ -54,7 +106,13 @@ export function SessionList({ query = "", projectId = null }: { query?: string; 
   const names = (thread: SessionThread) => {
     const title = thread.title.toLowerCase();
     const project = projectName(thread.projectId).toLowerCase();
-    return title.includes(query) || project.includes(query) || thread.cwd.toLowerCase().includes(query);
+    const device = hostNameOf(thread.id).toLowerCase();
+    return (
+      title.includes(query) ||
+      project.includes(query) ||
+      device.includes(query) ||
+      thread.cwd.toLowerCase().includes(query)
+    );
   };
 
   /**
@@ -82,9 +140,27 @@ export function SessionList({ query = "", projectId = null }: { query?: string; 
     else groups[groups.length - 1].rows.push(row);
   }
 
-  const visible = top.filter((row): row is Extract<Row, { kind: "thread" }> =>
+  const visible = top.filter((row): row is SessionThreadRow =>
     row.kind === "thread" ? keeps(row.thread) : false,
   );
+  // Group each top-level session with its visible descendants so dragging a parent moves its subtree together.
+  const blocks: { root: SessionThreadRow; rows: SessionThreadRow[] }[] = [];
+  for (const row of visible) {
+    if (row.depth === 0 || blocks.length === 0) blocks.push({ root: row, rows: [row] });
+    else blocks[blocks.length - 1]!.rows.push(row);
+  }
+  const handleDragEnd = ({ active, over }: DragEndEvent) => {
+    if (!over || active.id === over.id) return;
+    const oldIndex = blocks.findIndex((block) => block.root.thread.id === active.id);
+    const newIndex = blocks.findIndex((block) => block.root.thread.id === over.id);
+    if (oldIndex === -1 || newIndex === -1) return;
+    const reordered = arrayMove(blocks, oldIndex, newIndex);
+    const moved = reordered[newIndex]!.root.thread;
+    const place = dropPlace(reordered[newIndex - 1]?.root.thread, reordered[newIndex + 1]?.root.thread);
+    if (!place) return;
+    const wasPinned = moved.pinnedAt !== null;
+    moveSession(moved.id, place.position, place.pinned !== wasPinned ? place.pinned : undefined);
+  };
   // A folded shelf still shows its header and count; only a search that nothing in it holds hides it.
   const folded = groups.filter(
     (group) => query === "" || group.rows.some((row) => row.kind === "thread" && keeps(row.thread)),
@@ -125,6 +201,7 @@ export function SessionList({ query = "", projectId = null }: { query?: string; 
         onStartRename={(thread: SessionThread) => setRenamingThreadId(thread.id)}
         onEndRename={() => setRenamingThreadId(null)}
         onRequestDelete={(thread) => setConfirmation({ id: thread.id, title: thread.title })}
+        onSelect={onOpenSession}
       />
     );
   };
@@ -140,7 +217,28 @@ export function SessionList({ query = "", projectId = null }: { query?: string; 
           <p className="px-2 py-3 text-[12px] text-subtle-foreground">Nothing matches “{query}”.</p>
         ) : (
           <>
-            <div className="flex flex-col gap-0.5">{visible.map(draw)}</div>
+            <DndContext
+              sensors={sensors}
+              collisionDetection={closestCenter}
+              modifiers={[restrictToVerticalAxis, restrictToParentElement]}
+              onDragEnd={handleDragEnd}
+            >
+              <SortableContext items={blocks.map((block) => block.root.thread.id)} strategy={verticalListSortingStrategy}>
+                <div className="flex flex-col gap-0.5">
+                  {blocks.map((block) => (
+                    <SortableSessionGroup
+                      key={block.root.thread.id}
+                      id={block.root.thread.id}
+                      disabled={
+                        blocks.length < 2 || block.rows.some((row) => row.thread.id === renamingThreadId)
+                      }
+                    >
+                      {block.rows.map(draw)}
+                    </SortableSessionGroup>
+                  ))}
+                </div>
+              </SortableContext>
+            </DndContext>
             {folded.map((group) => (
               <div key={`shelf:${group.shelf.shelf}`} className="flex flex-col">
                 {draw(group.shelf)}

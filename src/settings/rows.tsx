@@ -17,18 +17,23 @@ import {
 
 export function SettingsSection({
   title,
+  action,
   footnote,
   children,
 }: {
   title: string;
-  footnote?: string;
+  action?: ReactNode;
+  footnote?: ReactNode;
   children: ReactNode;
 }) {
   return (
     <section className="mt-5 first:mt-1">
-      <h3 className="px-3.5 pb-1 text-[10.5px] font-semibold tracking-[0.08em] text-subtle-foreground uppercase">
-        {title}
-      </h3>
+      <div className="flex items-center justify-between gap-2 px-3.5 pb-1">
+        <h3 className="text-[10.5px] font-semibold tracking-[0.08em] text-subtle-foreground uppercase">
+          {title}
+        </h3>
+        {action === undefined ? null : <div className="flex shrink-0 items-center gap-1.5">{action}</div>}
+      </div>
       <div className="divide-y divide-border">{children}</div>
       {footnote === undefined ? null : (
         <p className="mt-1.5 px-3.5 text-[11.5px] text-subtle-foreground">{footnote}</p>
@@ -60,7 +65,7 @@ export function SettingRow({
       <div className="min-w-0">
         <div className="text-[13px] leading-5 text-foreground">{label}</div>
         {description === undefined ? null : (
-          <p className="mt-0.5 text-[11.5px] leading-relaxed text-subtle-foreground">{description}</p>
+          <div className="mt-0.5 text-[11.5px] leading-relaxed text-subtle-foreground">{description}</div>
         )}
         {children}
       </div>

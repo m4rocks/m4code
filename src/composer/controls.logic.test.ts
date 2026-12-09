@@ -10,6 +10,7 @@ import {
   choiceName,
   configOption,
   currentMode,
+  defaultEffort,
   defaultPermission,
   effortLabel,
   initialNewSession,
@@ -38,6 +39,7 @@ function thread(overrides: Partial<ThreadSummary> = {}): ThreadSummary {
     snoozedUntil: null,
     pinnedAt: null,
     archivedAt: null,
+    position: null,
     parentId: null,
     side: false,
     worktree: null,
@@ -202,6 +204,15 @@ describe("harness choices", () => {
       harness({ harness: "opencode", name: "OpenCode", enabled: false }),
     ];
     expect(availableHarnesses(all).map((info) => info.name)).toEqual(["Claude Code"]);
+  });
+
+  it("starts a new session at a named thinking level", () => {
+    const offered = harness({ efforts: ["low", "medium", "high"] });
+    expect(defaultEffort(offered, "high")).toBe("high");
+    expect(defaultEffort(offered, null)).toBe("medium");
+    expect(defaultEffort(offered, "max")).toBe("medium");
+    expect(defaultEffort(harness({ efforts: ["low", "high", "max"] }), null)).toBe("high");
+    expect(defaultEffort(harness({ efforts: [] }), "high")).toBeNull();
   });
 
   it("names thinking levels", () => {

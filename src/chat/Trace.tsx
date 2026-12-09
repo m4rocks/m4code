@@ -13,6 +13,7 @@ import { Button } from "@/ui/button";
 /** `trace_line`: the compact row a thought, a tool call or a run of them sits on. */
 export function TraceLine({
   children,
+  after,
   open,
   collapsible = true,
   onToggle,
@@ -20,6 +21,8 @@ export function TraceLine({
   className,
 }: {
   children: ReactNode;
+  /** Interactive siblings (like file chips) that must sit outside the toggle `<button>` to keep HTML valid. */
+  after?: ReactNode;
   open?: boolean;
   collapsible?: boolean;
   onToggle?: () => void;
@@ -33,7 +36,28 @@ export function TraceLine({
     className,
   );
   if (!collapsible) {
-    return <div className={classes}>{children}</div>;
+    return (
+      <div className={classes}>
+        {children}
+        {after}
+      </div>
+    );
+  }
+  if (after !== undefined) {
+    return (
+      <div className={cn(classes, "focus-within:bg-accent")}>
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-expanded={open ?? false}
+          aria-label={label}
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-[7px] overflow-hidden text-left outline-none"
+        >
+          {children}
+        </button>
+        {after}
+      </div>
+    );
   }
   return (
     <button

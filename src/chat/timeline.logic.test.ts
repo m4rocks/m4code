@@ -25,6 +25,15 @@ function checkpoint(ordinal: number, entryIndex: number): Checkpoint {
   return { ordinal, gitRef: `refs/${ordinal}`, entryIndex, createdAt: ordinal, prompt: `turn ${ordinal}` };
 }
 
+describe("buildTimeline origins", () => {
+  it("puts how a user message arrived on its row, and nothing on the others", () => {
+    const entries: Entry[] = [{ User: "from elsewhere" }, { Agent: "ok" }, { User: "typed" }];
+    const rows = buildTimeline(entries, [], [{ kind: "session", id: "s1", title: "Other" }, null, null]);
+    const users = rows.filter((row) => row.kind === "user");
+    expect(users.map((row) => row.origin)).toEqual([{ kind: "session", id: "s1", title: "Other" }, null]);
+  });
+});
+
 describe("toolAction", () => {
   it("maps ACP's kinds", () => {
     expect(toolAction("read")).toBe("read");
