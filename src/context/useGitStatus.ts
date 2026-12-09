@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
+import { messageOf } from "@/lib/errors";
 import type { GitStatus } from "@/protocol/GitStatus";
 import type { ThreadStatus } from "@/protocol/ThreadStatus";
 import { api, getConnection } from "@/runtime/api";
@@ -26,10 +27,6 @@ interface Fetched {
   cwd: string;
   status: GitStatus | null;
   error: string | null;
-}
-
-function messageOf(cause: unknown): string {
-  return cause instanceof Error ? cause.message : String(cause);
 }
 
 export function useGitStatus(cwd: string | null, threadStatus: ThreadStatus | null): GitStatusResult {

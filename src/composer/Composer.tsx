@@ -10,6 +10,7 @@ import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
 import { useNewSessionTarget } from "@/sessions/newSession";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/ui/tooltip";
+import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 
 import { AttachmentStrip } from "./AttachmentStrip";
@@ -41,10 +42,6 @@ const drafts = localDrafts();
 
 interface OpenMenu extends Trigger {
   index: number;
-}
-
-function describe(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 /**
@@ -201,7 +198,7 @@ export function Composer({
         }
       })
       .catch((error: unknown) => {
-        toast.error("Could not attach the files", { description: describe(error) });
+        toast.error("Could not attach the files", { description: messageOf(error) });
       })
       .finally(() => setUploading((count) => Math.max(0, count - files.length)));
   };
@@ -240,7 +237,7 @@ export function Composer({
       useSelection.getState().select(created.id);
       onCreated?.(created.id);
     } catch (error) {
-      toast.error("Could not start the session", { description: describe(error) });
+      toast.error("Could not start the session", { description: messageOf(error) });
     }
   };
 
@@ -266,7 +263,7 @@ export function Composer({
       requestAnimationFrame(() => textareaRef.current?.focus());
     } catch (error) {
       toast.error(intent === "steer" ? "Could not steer the turn" : "Could not send the message", {
-        description: describe(error),
+        description: messageOf(error),
       });
     } finally {
       sendingRef.current = false;
@@ -398,7 +395,7 @@ export function Composer({
                   void api
                     .setThreadPermission(threadId, permission)
                     .catch((error: unknown) =>
-                      toast.error("Could not change the permission mode", { description: describe(error) }),
+                      toast.error("Could not change the permission mode", { description: messageOf(error) }),
                     );
                 }}
               />
@@ -422,7 +419,11 @@ export function Composer({
                     <button
                       type="button"
                       aria-label="Stop the turn"
-                      onClick={() => void api.interruptThread(threadId).catch(() => null)}
+                      onClick={() =>
+                        void api.interruptThread(threadId).catch((cause: unknown) => {
+                          toast.error("Could not stop the turn", { description: messageOf(cause) });
+                        })
+                      }
                       className="inline-flex size-7 shrink-0 items-center justify-center rounded-full border border-destructive-subtle-border bg-destructive-solid text-destructive-solid-foreground outline-none transition-colors hover:bg-destructive-solid-hover focus-visible:ring-1 focus-visible:ring-ring"
                     >
                       <Square aria-hidden className="size-3 fill-current" />

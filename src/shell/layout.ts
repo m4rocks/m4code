@@ -8,11 +8,11 @@ import { create } from "zustand";
  */
 
 /**
- * What the window shows instead of the conversation and the inspector: the editor beside the chat, the GitHub view
- * in the inspector's room, and the side chat next. The mode decides for itself whether the left sidebar goes with
- * it (`hidesLeft`).
+ * What the window shows instead of the conversation: the editor beside the chat, and the side chat next. The mode
+ * decides for itself whether the left sidebar goes with it (`hidesLeft`). The GitHub pane is not one of these: it
+ * takes the conversation and the inspector's room through the shell's view.
  */
-export type ExpandedMode = "editor" | "github";
+export type ExpandedMode = "editor";
 
 /** Only the editor gives up the left sidebar: it needs the width, and the session list is a click away. */
 export function hidesLeft(mode: ExpandedMode | null): boolean {
@@ -69,7 +69,7 @@ function persisted(): StoredLayout {
   return {
     leftOpen: Boolean(stored.leftOpen),
     rightOpen: Boolean(stored.rightOpen),
-    expanded: stored.expanded === "editor" || stored.expanded === "github" ? stored.expanded : null,
+    expanded: stored.expanded === "editor" ? stored.expanded : null,
     terminalOpen: Boolean(stored.terminalOpen),
   };
 }

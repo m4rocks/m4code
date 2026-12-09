@@ -76,15 +76,11 @@ Turn agents on or off, choose which of each one's models the pickers offer and w
 
 m4code can serve its interface to a browser on your tailnet or local machine. Run `m4code --host`, or pair from **Settings** under **Devices**: the host shows a six-digit code, and the browser asks for it once.
 
-### Importing from the old app
-
-On first launch, Home offers to import the projects and sessions of the GPUI app. The import reads the old app's files and never changes them. Imported Claude Code sessions resume their original transcripts.
-
 ## What it touches
 
 - **Local files and settings**: m4code never calls a model provider's API directly and never deletes a transcript. Its data lives in a `v1` folder inside the old app's data folder.
 - **Git refs**: in a Git repository, each turn's snapshot is a commit under `refs/m4code-checkpoints/`. Snapshots never touch your index, branches, or stash, though `git log --all` shows them.
-- **Network**: the host listens on loopback, or on a Tailscale address when you ask it to. Outbound: GitHub (the GitHub dialog and pull requests), npm (the Claude and Codex ACP adapters), and whatever each agent's CLI contacts. No telemetry.
+- **Network**: the host listens on loopback, or on a Tailscale address when you ask it to. Outbound: GitHub (the GitHub pane, through your own `gh`), npm (the Claude and Codex ACP adapters), and whatever each agent's CLI contacts. No telemetry.
 
 ## Development
 

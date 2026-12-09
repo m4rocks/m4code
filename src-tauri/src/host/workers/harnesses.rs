@@ -20,7 +20,11 @@ use crate::store::Settings;
 
 pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value, RpcError> {
     match method {
-        "harness.config" => config(host, params),
+        // Reading the page touches disk (the discovery that says whether a CLI exists), so it waits off the runtime.
+        "harness.config" => {
+            let host = host.clone();
+            tokio::task::spawn_blocking(move || config(&host, params)).await.map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()))?
+        }
         "harness.set" => set(host, params),
         "harness.models" => models(host, params),
         "harness.setModels" => set_models(host, params),
@@ -135,18 +139,13 @@ fn features(harness: Harness) -> Vec<AdapterFeature> {
 // ---- harness.models ------------------------------------------------------------------------------------------------
 
 fn models(host: &Host, params: Value) -> Result<Value, RpcError> {
-    #[derive(Deserialize)]
-    struct P {
-        harness: Harness,
-        #[serde(default)]
-        query: Option<String>,
-    }
-    let P { harness, query } = parse(params)?;
-    Ok(serde_json::to_value(model_rows(&host.settings(), harness, query.as_deref()))?)
+    let HarnessParam { harness } = parse(params)?;
+    Ok(serde_json::to_value(model_rows(&host.settings(), harness))?)
 }
 
 /// The picker's rows: what the adapter offers, then any ticked model it no longer offers so it can be unticked.
-fn model_rows(settings: &Settings, harness: Harness, query: Option<&str>) -> Vec<HarnessModelRow> {
+/// Searching is the picker's own: it filters the rows it has, so the host has one fewer rule to keep in step.
+fn model_rows(settings: &Settings, harness: Harness) -> Vec<HarnessModelRow> {
     let catalog = catalog(settings, harness);
     let picked = settings.picked_models(harness);
     let mut rows: Vec<HarnessModelRow> = catalog
@@ -164,21 +163,12 @@ fn model_rows(settings: &Settings, harness: Harness, query: Option<&str>) -> Vec
         picked: true,
         offered: false,
     }));
-    if let Some(query) = query {
-        rows.retain(|row| matches(query, row));
-    }
     rows
 }
 
 /// Whether `id` is ticked. A harness nobody configured has every model ticked, which is stored as no list at all.
 fn is_ticked(picked: &[String], id: &str) -> bool {
     picked.is_empty() || picked.iter().any(|ticked| ticked == id)
-}
-
-/// Whether every word typed into the picker's search is in the model's name or its id, ignoring case.
-fn matches(query: &str, row: &HarnessModelRow) -> bool {
-    let haystack = format!("{} {}", row.name, row.id).to_lowercase();
-    query.to_lowercase().split_whitespace().all(|word| haystack.contains(word))
 }
 
 // ---- harness.set ---------------------------------------------------------------------------------------------------
@@ -242,6 +232,11 @@ fn apply(settings: &mut Settings, harness: Harness, path: &str, value: Value) ->
             settings.claude_picked = serde_json::from_value(value).map_err(|e| format!("claude_picked: {e}"))?;
         }
         "custom_subagents" => {
+            // The whole object writes every agent at once, so only a page that owns none of them may replace it: the
+            // old app's own page, whose harness is not an agent harness.
+            if harness.agent().is_some() {
+                return Err(format!("{}'s subagent settings belong to its own page, not this one.", harness.name()));
+            }
             settings.custom_subagents = serde_json::from_value(value).map_err(|e| format!("custom_subagents: {e}"))?;
         }
         "claude_subagents" => {
@@ -435,27 +430,15 @@ mod tests {
             ..AgentChoice::default()
         };
         let settings = Settings { custom_subagents: subagents, ..Settings::default() };
-        let rows = model_rows(&settings, Harness::Codex, None);
+        let rows = model_rows(&settings, Harness::Codex);
         let listed: Vec<(&str, bool, bool)> = rows.iter().map(|row| (row.id.as_str(), row.picked, row.offered)).collect();
         assert_eq!(listed, [("a", true, true), ("b", false, true), ("gone", true, false)]);
     }
 
     #[test]
-    fn every_word_of_the_search_must_match_the_name_or_the_id() {
-        let settings = Settings {
-            claude_models: vec![model("openai/gpt-6.1-sol", "openai/GPT-6.1 Sol")],
-            ..Settings::default()
-        };
-        assert_eq!(model_rows(&settings, Harness::Claude, Some("  GPT sol ")).len(), 1);
-        assert_eq!(model_rows(&settings, Harness::Claude, Some("openai 6.1")).len(), 1);
-        assert!(model_rows(&settings, Harness::Claude, Some("gpt luna")).is_empty());
-        assert!(model_rows(&settings, Harness::Claude, Some("anthropic")).is_empty());
-    }
-
-    #[test]
     fn a_harness_that_reported_nothing_still_offers_its_adapters_models() {
         let settings = Settings::default();
-        let rows = model_rows(&settings, Harness::Codex, None);
+        let rows = model_rows(&settings, Harness::Codex);
         assert_eq!(rows.len(), (Harness::Codex.adapter().default_models)().len());
         assert!(rows.iter().all(|row| row.picked && row.offered), "an untouched harness ticks all of them");
     }

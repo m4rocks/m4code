@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowDownToLine,
   ChevronDown,
@@ -107,6 +107,7 @@ function useTargetFolder(): { cwd: string | null; threadStatus: Parameters<typeo
 
 /** "Open in VS Code", plus the picker at its right edge for the other editor. */
 function OpenInEditor({ cwd }: { cwd: string | null }) {
+  const client = useQueryClient();
   const editors = useQuery({ queryKey: ["editors"], queryFn: () => api.editors(), staleTime: 60_000 });
   const available = (editors.data ?? []).filter((editor) => editor.available);
   const preferred = available.find((editor) => editor.preferred) ?? available[0];
@@ -137,7 +138,12 @@ function OpenInEditor({ cwd }: { cwd: string | null }) {
             {available.map((editor) => (
               <DropdownMenuItem
                 key={editor.id}
-                onSelect={() => void attempt(() => api.openEditor(cwd, editor.id), "Could not open the editor")}
+                onSelect={() => {
+                  // The host remembers the pick, and this row names it: re-read the list instead of waiting out the cache.
+                  void attempt(() => api.openEditor(cwd, editor.id), "Could not open the editor").then(() =>
+                    client.invalidateQueries({ queryKey: ["editors"] }),
+                  );
+                }}
               >
                 {editor.label}
               </DropdownMenuItem>

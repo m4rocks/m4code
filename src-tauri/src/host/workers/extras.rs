@@ -4,10 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use crate::github::cli::{self, Gh};
-use crate::github::model::{self, Kind, State};
 use crate::host::Host;
 use crate::protocol::{ErrorCode, RpcError, SkillInfo};
 use crate::skills::{self, InstalledSkill};
@@ -16,7 +14,6 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
     match method {
         "skills.list" => Ok(serde_json::to_value(skills_list(host))?),
         "skills.toggle" => skills_toggle(host, params).await,
-        "github.list" => Ok(serde_json::to_value(github_list(host, params).await?)?),
         other => Err(super::unsupported(other)),
     }
 }
@@ -66,93 +63,4 @@ async fn skills_toggle(host: &Arc<Host>, params: Value) -> Result<Value, RpcErro
         }
     }).await.map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()))?;
     Ok(Value::Null)
-}
-
-// ---- GitHub -----------------------------------------------------------------------------------------------------
-
-async fn github_list(host: &Arc<Host>, params: Value) -> Result<Vec<Value>, RpcError> {
-    #[derive(Deserialize)]
-    struct P { cwd: String, kind: String, state: Option<String> }
-    let P { cwd, kind, state } = serde_json::from_value(params).map_err(|e| RpcError::new(ErrorCode::BadRequest, format!("Bad parameters: {e}")))?;
-    let kind = match kind.as_str() {
-        "issues" => Kind::Issue,
-        "pulls" => Kind::Pull,
-        other => return Err(RpcError::new(ErrorCode::BadRequest, format!("Kind must be issues or pulls, not {other}."))),
-    };
-    let filter = match state.as_deref() {
-        None | Some("open") => "is:open",
-        Some("closed") => "is:closed",
-        Some(other) => return Err(RpcError::new(ErrorCode::BadRequest, format!("State must be open or closed, not {other}."))),
-    };
-    let cwd = PathBuf::from(&cwd);
-    if !host.allowed_path(&cwd) {
-        return Err(RpcError::new(ErrorCode::Forbidden, "That folder is outside the folders m4code may read."));
-    }
-    let listing = tokio::task::spawn_blocking(move || list_in(&cwd, kind, filter)).await
-        .map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()))?;
-    listing.map_err(|message| RpcError::new(ErrorCode::Failed, message))
-}
-
-/// The issues or pull requests of the folder's repository, newest first. Blocking: it runs `gh`.
-fn list_in(cwd: &Path, kind: Kind, filter: &str) -> Result<Vec<Value>, String> {
-    let executable = cli::locate().ok_or("GitHub needs the `gh` command, which is not installed.")?;
-    let gh = Gh::new(executable, cwd.to_path_buf());
-    let repo = gh.repo().map_err(explain)?;
-    let query = model::scoped(&repo.full(), kind, filter);
-    let data = gh.graphql(cli::LIST_QUERY, json!({ "q": query, "qa": query, "qb": query, "after": Value::Null })).map_err(explain)?;
-    Ok(model::parse_page(&data).items.into_iter().map(|item| json!({
-        "number": item.number,
-        "title": item.title,
-        "state": match item.state { State::Open => "open", State::Closed => "closed", State::Merged => "merged" },
-        "author": item.author,
-        "url": item.url,
-        "updatedAt": item.updated * 1000,
-    })).collect())
-}
-
-/// `gh`'s own wording is for a terminal; these are for the pane.
-fn explain(error: cli::Error) -> String {
-    match error.kind {
-        cli::ErrKind::NoCli => "GitHub needs the `gh` command, which is not installed.".into(),
-        cli::ErrKind::SignedOut => "Sign in to GitHub with `gh auth login` first.".into(),
-        cli::ErrKind::NotGithub => "This folder has no GitHub repository.".into(),
-        cli::ErrKind::Other => error.msg,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_listing_carries_what_the_pane_shows() {
-        let data = json!({"search": {"issueCount": 1, "pageInfo": {"hasNextPage": false}, "nodes": [{
-            "__typename": "PullRequest", "id": "1", "number": 7, "title": "Right sidebar", "state": "OPEN",
-            "url": "https://github.com/o/r/pull/7", "updatedAt": "2026-05-01T10:00:00Z", "author": {"login": "m4rocks"},
-            "createdAt": "2026-04-01T10:00:00Z", "merged": false,
-        }, {
-            "__typename": "Issue", "id": "2", "number": 9, "title": "Merged one", "state": "CLOSED",
-            "url": "https://github.com/o/r/issues/9", "updatedAt": "2026-05-01T10:00:00Z", "author": {"login": "ghost"},
-            "createdAt": "2026-04-01T10:00:00Z", "merged": false,
-        }]}});
-        let page = model::parse_page(&data);
-        let rows: Vec<(u32, String, &str, String)> = page.items.into_iter().map(|item| (
-            item.number,
-            item.title,
-            match item.state { State::Open => "open", State::Closed => "closed", State::Merged => "merged" },
-            item.url,
-        )).collect();
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0], (7, "Right sidebar".into(), "open", "https://github.com/o/r/pull/7".into()));
-        assert_eq!(rows[1].2, "closed");
-    }
-
-    #[test]
-    fn gh_failures_become_sentences() {
-        let sentence = |kind| explain(cli::Error { kind, msg: "raw gh text".into() });
-        assert!(sentence(cli::ErrKind::NoCli).contains("not installed"));
-        assert!(sentence(cli::ErrKind::SignedOut).contains("gh auth login"));
-        assert!(sentence(cli::ErrKind::NotGithub).contains("no GitHub repository"));
-        assert_eq!(sentence(cli::ErrKind::Other), "raw gh text");
-    }
 }

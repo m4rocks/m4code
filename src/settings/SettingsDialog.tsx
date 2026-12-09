@@ -45,7 +45,7 @@ const PAGES: Page[] = [
   {
     id: "projects",
     label: "Projects",
-    blurb: "The folders sessions run in, and which of them this host trusts.",
+    blurb: "The folders sessions run in, and the name each one shows.",
     icon: FolderOpen,
   },
   {
@@ -82,7 +82,7 @@ function ProjectsPage() {
       <h3 className="px-3.5 pb-1 text-[10.5px] font-semibold text-subtle-foreground uppercase">Projects</h3>
       {projects.length === 0 ? (
         <p className="px-3.5 text-[11.5px] text-subtle-foreground">
-          No projects yet. Add a folder to group sessions and switch branches.
+          No projects yet. Add the folder you work in, and its sessions group under it.
         </p>
       ) : (
         <div className="divide-y divide-border">
@@ -221,7 +221,7 @@ export function SettingsDialog() {
                 <kbd className="rounded border border-border bg-muted px-1 py-px font-mono text-[10px]">Esc</kbd>
                 close
               </span>
-              <span className="ms-auto">Preferences save when you close Settings</span>
+              <span className="ms-auto">Changes save as you make them</span>
             </footer>
           </div>
         </div>

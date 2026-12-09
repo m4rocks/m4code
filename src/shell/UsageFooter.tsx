@@ -41,10 +41,10 @@ const TONES: Partial<Record<Harness, string>> = {
   antigravity: "bg-harness-antigravity",
 };
 
+/** The five-hour and seven-day readings, by id: a harness that only reports a week leaves the five-hour column empty
+ *  rather than drawing its week there. */
 function columnsFor(windows: UsageWindow[]): [UsageWindow | undefined, UsageWindow | undefined] {
-  const five = windows.find((window) => window.id === FIVE_HOUR) ?? windows[0];
-  const seven = windows.find((window) => window.id === SEVEN_DAY) ?? windows.find((window) => window !== five);
-  return [five, seven];
+  return [windows.find((window) => window.id === FIVE_HOUR), windows.find((window) => window.id === SEVEN_DAY)];
 }
 
 /** `2h 15m`, `3d 4h`, `45m`: the countdown inside a bar, in the old app's two largest units. */

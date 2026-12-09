@@ -64,14 +64,20 @@ const READS: &[&str] = &[
     "usage.spend",
 ];
 
-/// The scope a method needs. Reads need `read`; everything else `write`, except terminals, pairing and the settings
-/// that shape every session (`orchestrate`).
+/// The methods that make the host run a program the caller pointed at, or write the setting that decides which one it
+/// runs: a device with only `write` may write files, and must not be able to turn one of them into something this
+/// machine executes at the next session start.
+const EXECUTES: &[&str] = &["harness.set", "harness.setModels", "platform.openEditor", "platform.reveal"];
+
+/// The scope a method needs. Reads need `read`; everything else `write`, except terminals, pairing, the settings that
+/// shape every session, and the ways to make the host run a program (`orchestrate`).
 fn scope(method: &str) -> &'static str {
     if method.starts_with("terminal.") {
         return "terminal";
     }
     match method {
         "devices.pair" | "devices.revoke" | "settings.set" | "projects.update" => "orchestrate",
+        _ if EXECUTES.contains(&method) => "orchestrate",
         _ if READS.contains(&method) => "read",
         _ => "write",
     }
@@ -617,8 +623,12 @@ mod tests {
         for method in ["harness.config", "harness.models", "platform.editors", "github.list", "git.status", "skills.list"] {
             assert_eq!(scope(method), "read", "{method} only reads");
         }
-        for method in ["harness.set", "harness.setModels", "git.pull", "git.commit", "platform.openEditor", "skills.toggle"] {
+        for method in ["git.pull", "git.commit", "skills.toggle"] {
             assert_ne!(scope(method), "read", "{method} changes something");
+        }
+        // A write-scope device may write files; it must not be able to make the host run one of them.
+        for method in ["harness.set", "harness.setModels", "platform.openEditor", "platform.reveal"] {
+            assert_eq!(scope(method), "orchestrate", "{method} can start a program");
         }
         assert_eq!(scope("settings.set"), "orchestrate");
         assert_eq!(scope("terminal.spawn"), "terminal");

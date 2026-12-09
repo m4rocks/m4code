@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 
+import { cn } from "@/lib/utils";
+
 import { ChatView } from "@/chat/ChatView";
 import { GithubView } from "@/github/GithubView";
 import { EditorPane } from "@/editor/EditorPane";
@@ -118,15 +120,23 @@ export function Shell() {
         bottom={<TerminalPane />}
       />
 
-      <Sheet open={narrow && sheet !== null} onOpenChange={(open) => setSheet(open ? sheet : null)}>
+      {/* The GitHub pane takes the sheet itself: it has no room in the thin right column of a narrow window. */}
+      <Sheet
+        open={narrow && (github || sheet !== null)}
+        onOpenChange={(open) => {
+          if (open) return;
+          setSheet(null);
+          if (github) useShellView.getState().closeGithub();
+        }}
+      >
         <SheetContent
-          side={sheet === "right" ? "right" : "left"}
-          className="w-[300px] max-w-[85vw] gap-0 bg-sidebar p-0"
+          side={github || sheet === "right" ? "right" : "left"}
+          className={cn("max-w-[85vw] gap-0 bg-sidebar p-0", github ? "w-[min(560px,92vw)]" : "w-[300px]")}
         >
           <SheetHeader className="sr-only">
-            <SheetTitle>{sheet === "right" ? "Context" : "Sessions"}</SheetTitle>
+            <SheetTitle>{github ? "GitHub" : sheet === "right" ? "Context" : "Sessions"}</SheetTitle>
           </SheetHeader>
-          {sheet === "right" ? <ContextPanel /> : <SessionsPanel />}
+          {github ? <GithubView /> : sheet === "right" ? <ContextPanel /> : <SessionsPanel />}
         </SheetContent>
       </Sheet>
 
