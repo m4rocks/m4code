@@ -209,45 +209,6 @@ export function isVisibleUserEntry(entry: Entry): boolean {
   return "User" in entry && !isHiddenPrompt(entry.User) && parseSubagentReport(entry.User) === null;
 }
 
-/** The old app's outline preview length, in characters. */
-const OUTLINE_PREVIEW_CHARS = 72;
-
-export interface TurnOutlineItem {
-  /** 1-based number among the reader's own prompts. */
-  turn: number;
-  /** Index of this `User` entry in the conversation, which the chat scrolls to. */
-  index: number;
-  /** The prompt's first non-empty line, one line and at most `OUTLINE_PREVIEW_CHARS` characters. */
-  preview: string;
-}
-
-/**
- * The inspector's outline: one row per prompt the reader typed, in order, as `thread/outline.rs` collected it.
- * Hidden system prompts and a subagent's report are not turns.
- */
-export function collectTurnOutline(entries: Entry[]): TurnOutlineItem[] {
-  const items: TurnOutlineItem[] = [];
-  entries.forEach((entry, index) => {
-    if (!isVisibleUserEntry(entry) || !("User" in entry)) return;
-    items.push({ turn: items.length + 1, index, preview: turnPreview(typedPart(entry.User) ?? entry.User) });
-  });
-  return items;
-}
-
-/** A prompt as one line: its first non-empty line, whitespace runs collapsed, and `…` past the limit. */
-export function turnPreview(text: string, maxChars: number = OUTLINE_PREVIEW_CHARS): string {
-  const firstLine = text
-    .split("\n")
-    .map((line) => line.trim())
-    .find((line) => line !== "");
-  const collapsed = (firstLine ?? "").split(/\s+/).filter(Boolean).join(" ");
-  if (collapsed === "") return "(empty message)";
-  if (maxChars <= 0) return "";
-  const chars = Array.from(collapsed);
-  if (chars.length <= maxChars) return collapsed;
-  return `${chars.slice(0, maxChars).join("").trimEnd()}…`;
-}
-
 /** The last user message at or before `index`, or null when the conversation has none. */
 export function lastUserIndex(entries: Entry[], index: number): number | null {
   for (let at = Math.min(index, entries.length - 1); at >= 0; at -= 1) {

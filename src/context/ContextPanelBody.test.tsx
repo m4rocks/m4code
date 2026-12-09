@@ -116,11 +116,9 @@ describe("ContextPanelBody", () => {
     // No session: the status card still stands, and says so.
     expect(screen.getByText("Status")).toBeTruthy();
     expect(screen.getByText("no session")).toBeTruthy();
-    // Without a reading of the folder there is nothing to draw about the plan.
-    expect(screen.queryByText("Outline")).toBeNull();
   });
 
-  it("shows the outline of the reader's prompts and the status for the selected session", () => {
+  it("shows the status for the selected session", () => {
     useSelection.setState({ threadId: "t1" });
     useAppStore.setState({
       threads: { t1: thread() },
@@ -136,25 +134,12 @@ describe("ContextPanelBody", () => {
       },
     });
     draw();
-    expect(screen.getByText("Outline")).toBeTruthy();
-    expect(screen.getByText("2")).toBeTruthy();
-    // The preview is the prompt's first non-empty line, as the old outline read it.
-    expect(screen.getByText("Read the contract")).toBeTruthy();
-    expect(screen.getByText("#2")).toBeTruthy();
-    expect(screen.getByText("Wire the panel")).toBeTruthy();
+    expect(screen.queryByText("Outline")).toBeNull();
     expect(screen.getByText("Status")).toBeTruthy();
     expect(screen.getByText("12.4k")).toBeTruthy();
     expect(screen.getByText("$0.42")).toBeTruthy();
     expect(screen.getByText("25%")).toBeTruthy();
     expect(screen.getByText("50k of 200k tokens")).toBeTruthy();
-  });
-
-  it("hides the outline when the session has none", () => {
-    useSelection.setState({ threadId: "t1" });
-    useAppStore.setState({ threads: { t1: thread() }, details: { t1: { entries: [], state: state() } } });
-    draw();
-    expect(screen.queryByText("Outline")).toBeNull();
-    expect(screen.getByText("Status")).toBeTruthy();
   });
 
   it("toggles the shell from its action", () => {

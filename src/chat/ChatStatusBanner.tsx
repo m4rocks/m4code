@@ -1,4 +1,4 @@
-import { CircleAlert, CircleSlash, RefreshCw } from "lucide-react";
+import { CircleAlert, RefreshCw } from "lucide-react";
 
 import type { HarnessInfo } from "@/protocol/HarnessInfo";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
@@ -18,19 +18,18 @@ import { userPromptText } from "./timeline.logic";
 
 /**
  * Why the session is not answering, and the one thing to do about it. Drawn as the old app's `notice` pill at the
- * end of the conversation — a failed or limited session offers the turn again or a different agent; a closed one
- * just says the process ended.
+ * end of the conversation: a failed or limited session offers the turn again or a different agent. A closed session
+ * gets nothing, since the next message starts its agent again.
  */
 export function ChatStatusBanner({ thread }: { thread: ThreadSummary }) {
   const harnesses = useAppStore((state) => state.harnesses);
   const entries = useAppStore((state) => state.details[thread.id]?.entries ?? null);
 
-  if (thread.status !== "failed" && thread.status !== "limited" && thread.status !== "closed") {
+  if (thread.status !== "failed" && thread.status !== "limited") {
     return null;
   }
 
   const failed = thread.status === "failed";
-  const limited = thread.status === "limited";
   const prompt = entries && entries.length > 0 ? userPromptText(entries, entries.length - 1) : null;
   const alternatives = harnesses.filter(
     (info) => info.enabled && info.harness !== thread.harness && info.problem === null,
@@ -50,26 +49,15 @@ export function ChatStatusBanner({ thread }: { thread: ThreadSummary }) {
       className={
         failed
           ? "flex w-full min-w-0 flex-wrap items-center gap-[8px] rounded-[6px] border border-destructive-subtle-border bg-destructive-subtle px-[10px] py-[6px] text-[12px] leading-[1.5] text-destructive"
-          : limited
-            ? "flex w-full min-w-0 flex-wrap items-center gap-[8px] rounded-[6px] border border-notice-border bg-notice px-[10px] py-[6px] text-[12px] leading-[1.5] text-warning"
-            : "flex w-full min-w-0 flex-wrap items-center gap-[8px] rounded-[6px] border border-panel-border bg-background px-[10px] py-[6px] text-[12px] leading-[1.5] text-muted-foreground"
+          : "flex w-full min-w-0 flex-wrap items-center gap-[8px] rounded-[6px] border border-notice-border bg-notice px-[10px] py-[6px] text-[12px] leading-[1.5] text-warning"
       }
     >
-      {failed || limited ? (
-        <CircleAlert className="size-[12.5px] shrink-0" aria-hidden />
-      ) : (
-        <CircleSlash className="size-[12.5px] shrink-0" aria-hidden />
-      )}
+      <CircleAlert className="size-[12.5px] shrink-0" aria-hidden />
       <span className="min-w-0 flex-1">
         <span className="font-medium">
-          {failed
-            ? "The turn failed"
-            : limited
-              ? "The usage limit was reached"
-              : "This session's agent has stopped"}
+          {failed ? "The turn failed" : "The usage limit was reached"}
         </span>
         {thread.statusReason ? ` — ${thread.statusReason}` : null}
-        {thread.status === "closed" ? " Send a message and m4code starts the agent again." : null}
       </span>
       <span className="flex shrink-0 items-center gap-[6px]">
         {prompt !== null ? (

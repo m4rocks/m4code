@@ -2,7 +2,6 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowDownToLine,
   ChevronDown,
-  ChevronRight,
   CornerDownRight,
   ExternalLink,
   FileCode,
@@ -15,15 +14,14 @@ import {
   Terminal,
   type LucideIcon,
 } from "lucide-react";
-import { useMemo, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import { useFind } from "@/chat/find";
-import { useChatJump } from "@/chat/jump";
-import { collectTurnOutline } from "@/chat/timeline.logic";
 import { recentProjectId } from "@/composer/controls.logic";
 import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
+import { Button } from "@/ui/button";
 import { api } from "@/runtime/api";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
@@ -127,13 +125,15 @@ function OpenInEditor({ cwd }: { cwd: string | null }) {
       {available.length > 1 ? (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <button
+            <Button
               type="button"
+              variant="ghost"
+              size="icon-xs"
               aria-label="Choose an editor"
-              className="grid size-[22px] shrink-0 cursor-pointer place-items-center rounded-[6px] text-muted-foreground outline-none hover:bg-row-hover hover:text-foreground"
+              className="size-[22px] text-muted-foreground hover:text-foreground"
             >
               <ChevronDown aria-hidden className="size-3" />
-            </button>
+            </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start">
             {available.map((editor) => (
@@ -287,43 +287,6 @@ function Actions() {
   );
 }
 
-/** The agent's own outline: turn number, then the first line of the prompt. */
-/** The old app's turn outline: one row per prompt the reader typed, a click scrolls the chat to it. */
-function Outline() {
-  const threadId = useSelection((state) => state.threadId);
-  const entries = useAppStore((state) => (threadId === null ? undefined : state.details[threadId]?.entries));
-  const [collapsed, setCollapsed] = useState(false);
-  const items = useMemo(() => (entries === undefined ? [] : collectTurnOutline(entries)), [entries]);
-  if (items.length === 0) return null;
-  const Chevron = collapsed ? ChevronRight : ChevronDown;
-  return (
-    <Panel>
-      <button
-        type="button"
-        aria-expanded={!collapsed}
-        onClick={() => setCollapsed((open) => !open)}
-        className="flex shrink-0 items-center justify-between gap-2 rounded-[6px] px-2 pt-1 text-[10.5px] font-semibold text-subtle-foreground uppercase outline-none transition-colors hover:bg-row-hover focus-visible:bg-row-hover"
-      >
-        <span className="flex min-w-0 items-center gap-1">
-          <Chevron aria-hidden className="size-3 shrink-0" />
-          <span className="min-w-0 truncate">Outline</span>
-        </span>
-        <span className="shrink-0 tabular-nums">{items.length}</span>
-      </button>
-      {collapsed ? null : (
-        <PanelRows className="scroll-thin max-h-[240px] overflow-y-auto">
-          {items.map((item) => (
-            <PanelRow key={`outline-${item.index}`} onClick={() => useChatJump.getState().jumpTo(item.index)}>
-              <span className="w-[22px] shrink-0 text-[11px] tabular-nums text-subtle-foreground">#{item.turn}</span>
-              <span className="min-w-0 flex-1 truncate text-foreground">{item.preview}</span>
-            </PanelRow>
-          ))}
-        </PanelRows>
-      )}
-    </Panel>
-  );
-}
-
 /**
  * A window's share as the old app's `meter`: a label row, a 5px track with the fill and the compaction tick standing
  * past it, then the caption and where compaction runs.
@@ -443,7 +406,6 @@ export function ContextPanelBody() {
     // The left edge has the resize gutter; the right and the foot get the same gap, so no card touches the window.
     <div className="flex h-full min-h-0 flex-col gap-[var(--panel-gap)] overflow-y-auto pr-[var(--panel-gap)] pb-[var(--panel-gap)]">
       <Actions />
-      <Outline />
       <Status />
     </div>
   );

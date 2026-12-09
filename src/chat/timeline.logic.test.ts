@@ -7,8 +7,6 @@ import type { ToolCall } from "@/protocol/ToolCall";
 import {
   buildTimeline,
   checkpointForEntry,
-  collectTurnOutline,
-  turnPreview,
   lastUserIndex,
   summarizeTools,
   toolAction,
@@ -302,34 +300,4 @@ carry on`;
     expect(userPromptText(entries, 2)).toBe("the ask");
   });
 
-  describe("the turn outline", () => {
-    it("numbers the reader's own prompts and skips what it did not type", () => {
-      const entries = [
-        { User: "first question" },
-        { Agent: "an answer" },
-        { Tool: { title: "Read", kind: "read", status: "Completed", locations: [] } },
-        { User: "second\nwith a second line" },
-      ] as unknown as Entry[];
-      expect(collectTurnOutline(entries)).toEqual([
-        { turn: 1, index: 0, preview: "first question" },
-        { turn: 2, index: 3, preview: "second" },
-      ]);
-    });
-
-    it("reads a hidden system prompt and a subagent's report as not a turn", () => {
-      const entries = [
-        { User: "mine" },
-        { User: "[m4code notice]\ncompacting now" },
-        { User: "[m4code subagent report]\nid: c1\nharness: claude\ntitle: Child\nstate: completed\n\nthe result" },
-      ] as unknown as Entry[];
-      expect(collectTurnOutline(entries).map((item) => item.preview)).toEqual(["mine"]);
-    });
-
-    it("previews one line, collapsed and cut at 72 characters with an ellipsis", () => {
-      expect(turnPreview("  spaced   out  \n\nsecond line")).toBe("spaced out");
-      const long = "x".repeat(80);
-      expect(turnPreview(long)).toBe(`${"x".repeat(72)}…`);
-      expect(turnPreview("   ")).toBe("(empty message)");
-    });
-  });
 });

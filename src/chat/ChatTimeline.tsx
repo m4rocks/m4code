@@ -10,7 +10,6 @@ import { focusComposer, interruptThread } from "./actions";
 import { ChatStatusBanner } from "./ChatStatusBanner";
 import { matchesFor } from "./find.logic";
 import { useFind } from "./find";
-import { useChatJump } from "./jump";
 import { FindBar } from "./FindBar";
 import {
   INITIAL_EXPAND,
@@ -154,7 +153,7 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
   const cwd = thread?.cwd ?? null;
   const sessionNotice =
     thread !== undefined &&
-    (thread.status === "failed" || thread.status === "limited" || thread.status === "closed");
+    (thread.status === "failed" || thread.status === "limited");
 
   const [expand, dispatch] = useReducer(expandReducer, INITIAL_EXPAND);
   const clock = useTurnClock(busy, state?.turnStartedAt ?? null);
@@ -210,19 +209,6 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
     const at = Number(found[Math.min(findCursor, found.length - 1)]);
     virtualizer.scrollToIndex(at, { align: "center" });
   }, [findOpen, findCursor, matchKey, virtualizer]);
-
-  // The inspector's outline scrolls the chat to the prompt it names; the request is a store, so one is taken once.
-  const jumpEntry = useChatJump((state) => state.entry);
-  useEffect(() => {
-    if (jumpEntry === null) return;
-    const asked = useChatJump.getState().take();
-    if (asked === null) return;
-    const at = items.findIndex((item) => item.kind === "row" && item.row.index === asked);
-    if (at === -1) return;
-    stickRef.current = false;
-    setAtEnd(false);
-    virtualizer.scrollToIndex(at, { align: "start" });
-  }, [jumpEntry, items, virtualizer]);
 
   // Follow the end after every commit while the reader is at the end, so streamed text and measured rows stay in view.
   useEffect(() => {

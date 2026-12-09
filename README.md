@@ -60,13 +60,13 @@ Turn agents on or off, choose which of each one's models the pickers offer and w
 - **Approvals and questions.** The agent's pending request is a card above the message box: numbered options, `1-9` to pick or toggle, `Enter` to submit, `Esc` to decline, and a `Submit (n)` button.
 - **Queue.** Messages sent while the agent works wait in a `{n} queued` chip above the box; open it to send one now, edit it, or remove it.
 - **Message actions.** Under a user message: copy, edit and rewind, retry with more thinking, retry this turn or with another model, and fork from here. Under an agent message: copy, quote into the composer, and fork.
-- **Notices.** A failed, limited or closed session shows its reason as a pill at the end of the conversation, with **Retry session** and a way to hand the conversation to another agent.
-- **Checkpoints.** Each turn snapshots the working tree first. View what a turn changed, or rewind the conversation to before it, from **Turns** in the right sidebar, optionally restoring the files.
+- **Notices.** A failed or limited session shows its reason as a pill at the end of the conversation, with **Retry session** and a way to hand the conversation to another agent.
+- **Checkpoints.** Each turn snapshots the working tree first. **Edit and rewind** on a message takes the conversation back to before it, optionally restoring the files.
 - **Review.** Start a reviewer agent on the session's changes from the session menu or the command palette.
 
 ### Workspace
 
-- **Right sidebar**: the agent's plan, changed files with commit, push, and pull request, the session's turns, usage windows and spend, and session settings.
+- **Right sidebar**: cards for the session's actions (open in an editor, commit and push, pull, pull request, shell, find, continue in a fresh session, GitHub) and its status (context use, tokens and cost).
 - **Editor**: the project's files in a tree, Monaco tabs for files and diffs, `Ctrl+P` to open a file, `Ctrl+S` to save. Either sidebar's button leaves the editor.
 - **Terminal**: shells on the host in the session's folder, in tabs.
 - **GitHub**: issues and pull requests for the session's repository (`Ctrl+Shift+G`).
