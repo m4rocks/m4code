@@ -79,9 +79,9 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("Home", () => {
-  it("asks what to build and shows the new-session composer", () => {
+  it("asks what we are working on and shows the new-session composer", () => {
     renderHome();
-    expect(screen.getByRole("heading", { name: "What should we build?" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "What are we working on?" })).toBeTruthy();
     expect(screen.getByLabelText("First message")).toBeTruthy();
   });
 

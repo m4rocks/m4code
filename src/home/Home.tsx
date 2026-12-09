@@ -24,18 +24,16 @@ export function Home() {
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-y-auto">
-      <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center gap-8 px-6 py-10">
-        <div className="text-center">
-          <h1 className="text-2xl font-medium tracking-tight text-foreground">What should we build?</h1>
-        </div>
+      <div className="mx-auto flex w-full max-w-[680px] flex-1 flex-col justify-center gap-5 px-7 pt-10 pb-24">
+        <h1 className="text-center text-[24px] font-medium tracking-tight text-foreground">What are we working on?</h1>
 
-        <div className="-mx-3">
+        <div className="-mx-4">
           <Composer threadId={null} />
         </div>
 
         {recent.length > 0 ? (
-          <section aria-label="Recent sessions" className="space-y-1 px-0">
-            <h2 className="px-3 text-xs font-medium text-subtle-foreground">Recent</h2>
+          <section aria-label="Recent sessions" className="mt-2 space-y-0.5 px-0">
+            <h2 className="px-3 pb-1 text-[10.5px] font-semibold tracking-[0.08em] text-subtle-foreground uppercase">Recent</h2>
             <ul>
               {recent.map((thread) => (
                 <li key={thread.id}>

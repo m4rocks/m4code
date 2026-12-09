@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 
+import { cn } from "@/lib/utils";
 import { Input } from "@/ui/input";
 import {
   Select,
@@ -8,9 +9,11 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/ui/select";
-import { cn } from "@/lib/utils";
 
-/** The controls every settings page is built from: a section, a row, and a couple of pickers. */
+/**
+ * The controls every settings page is built from, at the old app's density: a section whose label is a 10.5px
+ * uppercase heading, rows divided by hairlines, and a picker row.
+ */
 
 export function SettingsSection({
   title,
@@ -22,13 +25,13 @@ export function SettingsSection({
   children: ReactNode;
 }) {
   return (
-    <section className="mt-8 first:mt-2">
-      <h3 className="mb-1 px-1 text-xs font-medium text-muted-foreground">
+    <section className="mt-5 first:mt-1">
+      <h3 className="px-3.5 pb-1 text-[10.5px] font-semibold tracking-[0.08em] text-subtle-foreground uppercase">
         {title}
       </h3>
-      <div className="divide-y">{children}</div>
+      <div className="divide-y divide-border">{children}</div>
       {footnote === undefined ? null : (
-        <p className="mt-2 px-1 text-xs text-subtle-foreground">{footnote}</p>
+        <p className="mt-1.5 px-3.5 text-[11.5px] text-subtle-foreground">{footnote}</p>
       )}
     </section>
   );
@@ -50,14 +53,14 @@ export function SettingRow({
   return (
     <div
       className={cn(
-        "flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between",
+        "flex flex-col gap-2 px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between",
         className,
       )}
     >
       <div className="min-w-0">
-        <div className="text-sm">{label}</div>
+        <div className="text-[13px] leading-5 text-foreground">{label}</div>
         {description === undefined ? null : (
-          <p className="mt-0.5 text-xs leading-relaxed text-subtle-foreground">{description}</p>
+          <p className="mt-0.5 text-[11.5px] leading-relaxed text-subtle-foreground">{description}</p>
         )}
         {children}
       </div>
@@ -91,7 +94,7 @@ export function SettingSelect({
 }) {
   return (
     <Select value={value} onValueChange={onPick} disabled={disabled}>
-      <SelectTrigger size="sm" aria-label={label} className={cn("min-w-40", className)}>
+      <SelectTrigger size="sm" aria-label={label} className={cn("min-w-40 border-border bg-card", className)}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
@@ -118,7 +121,11 @@ export function SettingChoices<T extends string>({
   onPick: (value: T) => void;
 }) {
   return (
-    <div role="group" aria-label={label} className="flex items-center rounded-md bg-muted p-[3px]">
+    <div
+      role="group"
+      aria-label={label}
+      className="flex h-7 items-center gap-0.5 rounded-md bg-muted p-0.5"
+    >
       {options.map((option) => (
         <button
           key={option.value}
@@ -126,9 +133,9 @@ export function SettingChoices<T extends string>({
           aria-pressed={option.value === value}
           onClick={() => onPick(option.value)}
           className={cn(
-            "cursor-pointer rounded-sm px-2.5 py-1 text-xs transition-colors outline-none",
+            "grid h-6 min-w-0 flex-1 place-items-center rounded-[4px] px-2 text-[12px] outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring",
             option.value === value
-              ? "bg-background text-foreground shadow-xs"
+              ? "bg-card text-foreground shadow-sm"
               : "text-muted-foreground hover:text-foreground",
           )}
         >
@@ -139,7 +146,7 @@ export function SettingChoices<T extends string>({
   );
 }
 
-/** A text setting: it saves on blur or Enter, and shows what the host holds until it is touched. */
+/** A text field for a settings row. */
 export function SettingText({
   label,
   value,
@@ -167,7 +174,7 @@ export function SettingText({
   return (
     <Input
       aria-label={label}
-      className={cn("h-7 w-56 font-mono text-xs", className)}
+      className={cn("h-7 w-56 font-mono text-[12px]", className)}
       placeholder={placeholder}
       value={shown}
       onChange={(event) => setDraft({ base: value, text: event.target.value })}
@@ -179,7 +186,7 @@ export function SettingText({
   );
 }
 
-/** A whole number setting, clamped to what the host accepts. */
+/** A number field for a settings row, clamped to its range when it loses focus. */
 export function SettingNumber({
   label,
   value,
@@ -212,7 +219,7 @@ export function SettingNumber({
       <Input
         aria-label={label}
         inputMode="numeric"
-        className="h-7 w-16 text-center font-mono text-xs"
+        className="h-7 w-16 text-center font-mono text-[12px]"
         value={shown}
         onChange={(event) => setDraft({ base: value, text: event.target.value })}
         onBlur={commit}
@@ -220,7 +227,7 @@ export function SettingNumber({
           if (event.key === "Enter") event.currentTarget.blur();
         }}
       />
-      {suffix === undefined ? null : <span className="text-xs text-muted-foreground">{suffix}</span>}
+      {suffix === undefined ? null : <span className="text-[11.5px] text-subtle-foreground">{suffix}</span>}
     </div>
   );
 }

@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -11,8 +12,9 @@ import { TooltipProvider } from "@/ui/tooltip";
 import { ContextPanelBody } from "./ContextPanelBody";
 
 /**
- * The panel as a whole: the actions on the folder in front of you, the agent's plan, and the session's status.
- * With nothing selected the actions stand alone, aimed at the folder a new session would start in.
+ * The panel as a whole: the actions on the folder in front of you, the agent's outline, and the session's status.
+ * With nothing selected the actions are aimed at the folder a new session would start in, and the status card says
+ * there is no session.
  */
 
 function thread(overrides: Partial<ThreadSummary> = {}): ThreadSummary {
@@ -93,10 +95,14 @@ afterEach(() => {
 });
 
 function draw() {
+  // The editors row asks the host once per window; a client of its own keeps each test's cache empty.
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
-    <TooltipProvider>
-      <ContextPanelBody />
-    </TooltipProvider>,
+    <QueryClientProvider client={client}>
+      <TooltipProvider>
+        <ContextPanelBody />
+      </TooltipProvider>
+    </QueryClientProvider>,
   );
 }
 
@@ -105,17 +111,16 @@ describe("ContextPanelBody", () => {
     draw();
     expect(screen.getByText("Actions")).toBeTruthy();
     expect(screen.getByText("Editor mode")).toBeTruthy();
-    expect(screen.getByText("Show terminal")).toBeTruthy();
+    expect(screen.getByText("Show shell")).toBeTruthy();
     expect(screen.getByText("GitHub")).toBeTruthy();
-    // No session, so nothing to say about one; and without a connection the folder's tree is unknown, which
-    // leaves out the git actions instead of drawing dead buttons.
-    expect(screen.queryByText("Status")).toBeNull();
-    expect(screen.queryByText("Plan")).toBeNull();
-    expect(screen.queryByText("Commit & push")).toBeNull();
-    expect(screen.queryByText("Pull")).toBeNull();
+    // No session: the status card still stands, and says so.
+    expect(screen.getByText("Status")).toBeTruthy();
+    expect(screen.getByText("no session")).toBeTruthy();
+    // Without a reading of the folder there is nothing to draw about the plan.
+    expect(screen.queryByText("Outline")).toBeNull();
   });
 
-  it("shows the plan and the status for the selected session", () => {
+  it("shows the outline and the status for the selected session", () => {
     useSelection.setState({ threadId: "t1" });
     useAppStore.setState({
       threads: { t1: thread() },
@@ -132,28 +137,29 @@ describe("ContextPanelBody", () => {
       },
     });
     draw();
-    expect(screen.getByText("Plan")).toBeTruthy();
-    expect(screen.getByText("1/2")).toBeTruthy();
+    expect(screen.getByText("Outline")).toBeTruthy();
+    expect(screen.getByText("2")).toBeTruthy();
     expect(screen.getByText("Wire the panel")).toBeTruthy();
     expect(screen.getByText("Status")).toBeTruthy();
     expect(screen.getByText("12.4k")).toBeTruthy();
     expect(screen.getByText("$0.42")).toBeTruthy();
-    expect(screen.getByText("25% of 200k")).toBeTruthy();
+    expect(screen.getByText("25%")).toBeTruthy();
+    expect(screen.getByText("50k of 200k tokens")).toBeTruthy();
   });
 
-  it("hides the plan when the session has none", () => {
+  it("hides the outline when the session has none", () => {
     useSelection.setState({ threadId: "t1" });
     useAppStore.setState({ threads: { t1: thread() }, details: { t1: { entries: [], state: state() } } });
     draw();
-    expect(screen.queryByText("Plan")).toBeNull();
+    expect(screen.queryByText("Outline")).toBeNull();
     expect(screen.getByText("Status")).toBeTruthy();
   });
 
-  it("toggles the terminal from its action", () => {
+  it("toggles the shell from its action", () => {
     draw();
-    fireEvent.click(screen.getByText("Show terminal"));
-    expect(screen.getByText("Hide terminal")).toBeTruthy();
-    fireEvent.click(screen.getByText("Hide terminal"));
-    expect(screen.getByText("Show terminal")).toBeTruthy();
+    fireEvent.click(screen.getByText("Show shell"));
+    expect(screen.getByText("Hide shell")).toBeTruthy();
+    fireEvent.click(screen.getByText("Hide shell"));
+    expect(screen.getByText("Show shell")).toBeTruthy();
   });
 });

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowUp, Loader2, Paperclip } from "lucide-react";
+import { ArrowUp, Loader2, Paperclip, Square } from "lucide-react";
 import { toast } from "sonner";
 
 import { useComposerDraft } from "@/chat/composerDraft";
@@ -15,6 +15,7 @@ import { cn } from "@/lib/utils";
 import { AttachmentStrip } from "./AttachmentStrip";
 import { ComposerMenu } from "./ComposerMenu";
 import { ModelPicker } from "./ModelPicker";
+import { PermissionChip } from "./PermissionChip";
 import { newSessionPicker, threadPicker } from "./pickers";
 import { appendAttachments, filesFromTransfer, uploadFiles } from "./attachments.logic";
 import {
@@ -315,13 +316,13 @@ export function Composer({
         })
       : threadPicker({ threadId, summary, state, harnesses });
 
-  const placeholder = threadId === null ? "Ask anything…" : "Reply…";
+  const placeholder = "Ask anything…";
 
   return (
     // The box brings its own tooltip provider, so a pane that mounts it alone still gets working hints.
     <TooltipProvider delayDuration={200}>
-      <div className="w-full px-3 pb-3">
-        <div className="mx-auto w-full max-w-3xl">
+      <div className="w-full px-4 pb-3">
+        <div className="mx-auto w-full max-w-[760px]">
           <div
             onDragOver={(event) => {
               if (!Array.from(event.dataTransfer.types).includes("Files")) return;
@@ -335,8 +336,8 @@ export function Composer({
               addFiles(filesFromTransfer(event.dataTransfer));
             }}
             className={cn(
-              "relative rounded-xl border bg-card transition-colors",
-              "focus-within:border-ring/50",
+              "relative overflow-hidden rounded-[12px] border border-panel-border bg-card transition-colors",
+              "focus-within:border-ring",
               dragging && "border-ring bg-accent/40",
             )}
           >
@@ -379,11 +380,27 @@ export function Composer({
                 event.preventDefault();
                 addFiles(files);
               }}
-              className="block max-h-52 min-h-9 w-full resize-none bg-transparent px-3 py-2.5 text-sm leading-relaxed outline-none placeholder:text-muted-foreground"
+              className="block max-h-52 min-h-[22px] w-full resize-none bg-transparent px-3.5 pt-3 pb-2 text-[14px] leading-relaxed outline-none placeholder:text-muted-foreground"
             />
 
-            <div className="flex items-center gap-1.5 px-2 pb-2">
+            <div className="flex items-center gap-1.5 border-t border-border px-2 py-2">
               <ModelPicker picker={picker} disabled={sending} />
+
+              <PermissionChip
+                value={threadId === null ? newSession.permission : (summary?.permission ?? null)}
+                disabled={sending}
+                onPick={(permission) => {
+                  if (threadId === null) {
+                    setPicked((current) => ({ ...current, permission }));
+                    return;
+                  }
+                  void api
+                    .setThreadPermission(threadId, permission)
+                    .catch((error: unknown) =>
+                      toast.error("Could not change the permission mode", { description: describe(error) }),
+                    );
+                }}
+              />
 
               <button
                 type="button"
@@ -391,10 +408,26 @@ export function Composer({
                 title="Attach files, or paste and drop them"
                 disabled={sending}
                 onClick={() => fileInputRef.current?.click()}
-                className="ms-auto inline-flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 disabled:pointer-events-none disabled:opacity-50"
+                className="ms-auto inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-row-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
               >
-                <Paperclip className="size-4" aria-hidden="true" />
+                <Paperclip className="size-[15px]" aria-hidden="true" />
               </button>
+
+              {working && threadId !== null ? (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      aria-label="Stop the turn"
+                      onClick={() => void api.interruptThread(threadId).catch(() => null)}
+                      className="inline-flex size-7 shrink-0 items-center justify-center rounded-full border border-destructive-subtle-border bg-destructive-solid text-destructive-solid-foreground outline-none transition-colors hover:bg-destructive-solid-hover focus-visible:ring-1 focus-visible:ring-ring"
+                    >
+                      <Square aria-hidden className="size-3 fill-current" />
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent side="top">Esc in the session also stops it</TooltipContent>
+                </Tooltip>
+              ) : null}
 
               <Tooltip>
                 <TooltipTrigger asChild>
@@ -404,7 +437,7 @@ export function Composer({
                     aria-busy={sending || undefined}
                     disabled={!canSend}
                     onClick={() => void submit(working ? "queue" : "send")}
-                    className="inline-flex size-7 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground outline-none transition-colors hover:bg-primary-hover focus-visible:ring-2 focus-visible:ring-ring/60 disabled:pointer-events-none disabled:opacity-30"
+                    className="inline-flex size-7 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground outline-none transition-colors hover:bg-primary-hover focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-30"
                   >
                     {sending ? (
                       <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
