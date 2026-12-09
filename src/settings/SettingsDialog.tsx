@@ -1,11 +1,15 @@
-import { Bell, Bot, FolderOpen, Info, LayoutGrid, Settings2, Smartphone, type LucideIcon } from "lucide-react";
+import { Bell, Bot, FolderOpen, Info, LayoutGrid, Pencil, Settings2, Smartphone, Trash2, type LucideIcon } from "lucide-react";
 import { useEffect, useState } from "react";
+import { toast } from "sonner";
 
 import { useNarrow } from "@/hooks/useMediaQuery";
+import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
+import { api } from "@/runtime/api";
 import { useAppStore } from "@/runtime/store";
 import { registerCommands } from "@/shell/commands";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/ui/dialog";
+import { Input } from "@/ui/input";
 
 import { AboutSection } from "./AboutSection";
 import { DevicesSection } from "./DevicesSection";
@@ -74,9 +78,30 @@ const PAGES: Page[] = [
   },
 ];
 
-/** The projects page: the folders sessions run in. */
+/** The projects page: the folders sessions run in, with the rename and remove the sidebar's menu used to offer. */
 function ProjectsPage() {
   const projects = useAppStore((state) => state.projects);
+  const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
+
+  const rename = async () => {
+    if (renaming === null || renaming.name.trim() === "") return;
+    try {
+      await api.updateProject(renaming.id, { name: renaming.name.trim() });
+      setRenaming(null);
+    } catch (cause) {
+      toast.error("Could not rename the project", { description: messageOf(cause) });
+    }
+  };
+
+  const remove = async (id: string, name: string) => {
+    try {
+      await api.removeProject(id);
+      toast.success(`${name} removed`, { description: "Its sessions keep their transcripts." });
+    } catch (cause) {
+      toast.error("Could not remove the project", { description: messageOf(cause) });
+    }
+  };
+
   return (
     <section className="mt-5 first:mt-1">
       <h3 className="px-3.5 pb-1 text-[10.5px] font-semibold text-subtle-foreground uppercase">Projects</h3>
@@ -87,9 +112,44 @@ function ProjectsPage() {
       ) : (
         <div className="divide-y divide-border">
           {projects.map((project) => (
-            <div key={project.id} className="flex items-baseline justify-between gap-3 px-3.5 py-2.5">
-              <span className="min-w-0 truncate text-[13px]">{project.name}</span>
-              <span className="min-w-0 shrink-0 truncate text-[11.5px] text-subtle-foreground">{project.path}</span>
+            <div key={project.id} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+              {renaming?.id === project.id ? (
+                <Input
+                  autoFocus
+                  aria-label={`Rename ${project.name}`}
+                  value={renaming.name}
+                  onChange={(event) => setRenaming({ id: project.id, name: event.target.value })}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") void rename();
+                    if (event.key === "Escape") setRenaming(null);
+                  }}
+                  onBlur={() => void rename()}
+                  className="h-7 max-w-[220px] text-[13px]"
+                />
+              ) : (
+                <span className="min-w-0 truncate text-[13px]">{project.name}</span>
+              )}
+              <span className="min-w-0 flex-1 truncate text-right text-[11.5px] text-subtle-foreground">{project.path}</span>
+              <span className="flex shrink-0 items-center gap-0.5">
+                <button
+                  type="button"
+                  aria-label={`Rename ${project.name}`}
+                  title="Rename"
+                  onClick={() => setRenaming({ id: project.id, name: project.name })}
+                  className="grid size-6 place-items-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-row-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+                >
+                  <Pencil aria-hidden className="size-3.5" />
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Remove ${project.name}`}
+                  title="Remove"
+                  onClick={() => void remove(project.id, project.name)}
+                  className="grid size-6 place-items-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-row-hover hover:text-destructive focus-visible:ring-1 focus-visible:ring-ring"
+                >
+                  <Trash2 aria-hidden className="size-3.5" />
+                </button>
+              </span>
             </div>
           ))}
         </div>

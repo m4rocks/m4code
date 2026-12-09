@@ -41,6 +41,7 @@ import { Panel, PanelLabel, PanelRow, PanelRows } from "@/ui/panel";
 
 import { formatCost, formatPercent, formatTokens } from "./format.logic";
 import { contextFraction } from "./usage.logic";
+import { BranchRow, CreatePrRow } from "./GitRows";
 import { useGitStatus } from "./useGitStatus";
 
 /**
@@ -252,6 +253,8 @@ function Actions() {
               disabled={busy !== null}
               onClick={() => void run("pull", () => api.pull(cwd), "Could not pull")}
             />
+            <BranchRow cwd={cwd} branch={status?.branch ?? null} onSwitched={git.reload} />
+            <CreatePrRow cwd={cwd} threadId={threadId} />
           </>
         ) : null}
         <ActionRow
