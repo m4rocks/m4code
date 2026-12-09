@@ -241,6 +241,9 @@ impl Actor {
             off: crate::mcp::tools_off(&settings.m4code_tools_off, adapter.mcp_off),
             ..Default::default()
         };
+        // The setting is only an override: with nothing set, the harness's own discovery finds its CLI, which is how
+        // a machine with `claude` in `~/.local/bin` starts a session without configuring anything.
+        let discovered = (adapter.discover)(settings.executable_path(self.harness));
         let input = crate::harness::SessionInput {
             record: &self.id,
             cwd: &self.cwd,
@@ -248,7 +251,7 @@ impl Actor {
             name: Some(summary.title.clone()),
             child_edits: None,
             settings: &settings,
-            executable_override: settings.executable_path(self.harness),
+            executable_override: discovered.as_deref(),
             chrome: false,
         };
         // Tests and the dev runner point every harness at one fake agent, which needs none of the harness's setup.

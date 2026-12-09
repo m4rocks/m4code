@@ -219,9 +219,9 @@ export function GithubView() {
         if (selected !== null) setSelected(null);
         else closeGithub();
       }}
-      className="flex h-full min-h-0 flex-col gap-[var(--panel-gap)] bg-window p-[var(--panel-gap)] outline-none"
+      className="flex h-full min-h-0 flex-col bg-window p-[var(--panel-gap)] outline-none"
     >
-      <Panel className="shrink-0">
+      <Panel className="min-h-0 flex-1">
         <div className="flex h-8 shrink-0 items-center gap-1.5 border-b border-border px-1.5">
           <IconButton label="Back to the session" onClick={closeGithub}>
             <ArrowLeft size={14} />
@@ -271,9 +271,8 @@ export function GithubView() {
             </Button>
           </div>
         </div>
-      </Panel>
 
-      <Panel className="min-h-0 flex-1">
+        <div className="flex min-h-0 flex-1 flex-col">
         {cwd === null ? (
           <EmptyState
             lead={<FolderGit2 size={17} />}
@@ -336,6 +335,7 @@ export function GithubView() {
             )}
           </div>
         )}
+        </div>
       </Panel>
     </div>
   );

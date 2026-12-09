@@ -322,7 +322,7 @@ export function Composer({
     // The box brings its own tooltip provider, so a pane that mounts it alone still gets working hints.
     <TooltipProvider delayDuration={200}>
       <div className="w-full px-4 pb-3">
-        <div className="mx-auto w-full max-w-[760px]">
+        <div className="mx-auto w-full max-w-[840px]">
           <div
             onDragOver={(event) => {
               if (!Array.from(event.dataTransfer.types).includes("Files")) return;
@@ -336,7 +336,7 @@ export function Composer({
               addFiles(filesFromTransfer(event.dataTransfer));
             }}
             className={cn(
-              "relative overflow-hidden rounded-[12px] border border-panel-border bg-card transition-colors",
+              "relative overflow-hidden rounded-[14px] border border-panel-border bg-card transition-colors",
               "focus-within:border-ring",
               dragging && "border-ring bg-accent/40",
             )}
@@ -383,7 +383,7 @@ export function Composer({
               className="block max-h-52 min-h-[22px] w-full resize-none bg-transparent px-3.5 pt-3 pb-2 text-[14px] leading-relaxed outline-none placeholder:text-muted-foreground"
             />
 
-            <div className="flex items-center gap-1.5 border-t border-border px-2 py-2">
+            <div className="flex items-center gap-1.5 border-t border-border px-[10px] py-2">
               <ModelPicker picker={picker} disabled={sending} />
 
               <PermissionChip
