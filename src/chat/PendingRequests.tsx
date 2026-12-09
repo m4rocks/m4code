@@ -10,7 +10,7 @@ import { Textarea } from "@/ui/textarea";
 
 import { respondApproval, respondQuestion } from "./actions";
 import { collectAnswers, type Answer } from "./question.logic";
-import { Kbd } from "./Trace";
+import { Kbd } from "@/ui/kbd";
 
 /**
  * What the agent is blocked on, in the old app's question card: a semibold title, a "{n} more requests" counter,

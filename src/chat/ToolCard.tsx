@@ -9,11 +9,11 @@ import {
   Pencil,
   Search,
   Terminal,
-  X,
 } from "lucide-react";
 import { useState } from "react";
 
 import { cn } from "@/lib/utils";
+import { Dialog, DialogContent, DialogTitle } from "@/ui/dialog";
 import type { ToolCall } from "@/protocol/ToolCall";
 import type { ToolContent } from "@/protocol/ToolContent";
 
@@ -128,28 +128,12 @@ function ToolImage({ part, onOpen }: { part: { mime: string; data: string }; onO
 
 function Lightbox({ part, onClose }: { part: { mime: string; data: string }; onClose: () => void }) {
   return (
-    <div
-      role="dialog"
-      aria-label="Screenshot"
-      onClick={onClose}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/[0.82] p-10"
-    >
-      <div className="relative flex h-full w-full items-center justify-center overflow-hidden rounded-[10px] border border-panel-border bg-background p-[6px] shadow-lg">
-        <img
-          src={`data:${part.mime};base64,${part.data}`}
-          alt=""
-          className="max-h-full max-w-full object-contain"
-        />
-        <button
-          type="button"
-          aria-label="Close the screenshot"
-          onClick={onClose}
-          className="absolute top-4 right-4 flex size-8 items-center justify-center rounded-full border border-panel-border bg-card shadow-md hover:bg-accent"
-        >
-          <X className="size-4" aria-hidden />
-        </button>
-      </div>
-    </div>
+    <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
+      <DialogContent className="flex h-[calc(100vh-80px)] max-w-[calc(100vw-80px)] items-center justify-center p-[6px] sm:max-w-[calc(100vw-80px)]">
+        <DialogTitle className="sr-only">Screenshot</DialogTitle>
+        <img src={`data:${part.mime};base64,${part.data}`} alt="" className="max-h-full max-w-full object-contain" />
+      </DialogContent>
+    </Dialog>
   );
 }
 

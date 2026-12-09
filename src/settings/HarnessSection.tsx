@@ -10,6 +10,7 @@ import { cn } from "@/lib/utils";
 import { useAppStore } from "@/runtime/store";
 import { Button } from "@/ui/button";
 import { Input } from "@/ui/input";
+import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
 
 import { HarnessLogo } from "./HarnessLogo";
 import { HarnessModelsPicker } from "./HarnessModelsPicker";
@@ -273,35 +274,29 @@ function ModelsRow({
   onChanged: () => void;
 }) {
   return (
-    <div className="relative">
-      <button
-        type="button"
-        aria-expanded={open}
-        aria-label={`Choose ${name}'s models`}
-        onClick={() => (open ? onClose() : onOpen())}
-        className={cn(
-          "flex w-full cursor-pointer items-center justify-between gap-3 border border-transparent px-[14px] py-2 text-left outline-none hover:bg-accent focus-visible:border-ring",
-          open && "bg-row-active",
-        )}
-      >
-        <Labels title="Models" detail={modelsDetail(config)} />
-        <span className="flex h-[26px] shrink-0 items-center gap-1.5 text-[12.5px]">
-          <span className="max-w-[220px] overflow-hidden text-ellipsis whitespace-nowrap text-primary">
-            {modelsValue(config)}
+    <Popover open={open} onOpenChange={(next) => (next ? onOpen() : onClose())}>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          aria-label={`Choose ${name}'s models`}
+          className={cn(
+            "flex w-full cursor-pointer items-center justify-between gap-3 border border-transparent px-[14px] py-2 text-left outline-none hover:bg-accent focus-visible:border-ring",
+            open && "bg-row-active",
+          )}
+        >
+          <Labels title="Models" detail={modelsDetail(config)} />
+          <span className="flex h-[26px] shrink-0 items-center gap-1.5 text-[12.5px]">
+            <span className="max-w-[220px] overflow-hidden text-ellipsis whitespace-nowrap text-primary">
+              {modelsValue(config)}
+            </span>
+            <ChevronDown aria-hidden className="size-[10.5px] text-subtle-foreground" />
           </span>
-          <ChevronDown aria-hidden className="size-[10.5px] text-subtle-foreground" />
-        </span>
-      </button>
-      {open ? (
-        <HarnessModelsPicker
-          harness={config.harness}
-          name={name}
-          picked={config.picked}
-          onClose={onClose}
-          onChanged={onChanged}
-        />
-      ) : null}
-    </div>
+        </button>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-[348px] p-0">
+        <HarnessModelsPicker harness={config.harness} name={name} picked={config.picked} onChanged={onChanged} />
+      </PopoverContent>
+    </Popover>
   );
 }
 

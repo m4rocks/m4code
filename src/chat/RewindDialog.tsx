@@ -8,6 +8,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/ui/alert-dialog";
+import { Checkbox } from "@/ui/checkbox";
 
 /**
  * The one confirmation every rewind goes through, so no two of them promise different things. The host truncates
@@ -46,12 +47,7 @@ export function RewindDialog({
         </AlertDialogHeader>
         <div className="flex flex-col gap-2">
           <label className="flex items-center gap-2 text-xs text-foreground">
-            <input
-              type="checkbox"
-              checked={restoreFiles}
-              onChange={(event) => onRestoreFilesChange(event.currentTarget.checked)}
-              className="size-3.5 accent-primary"
-            />
+            <Checkbox checked={restoreFiles} onCheckedChange={(checked) => onRestoreFilesChange(checked === true)} />
             Also restore the files to how they were
           </label>
           {preview !== "" ? (

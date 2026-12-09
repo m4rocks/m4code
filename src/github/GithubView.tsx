@@ -361,16 +361,18 @@ function IconButton({
   children: ReactNode;
 }) {
   return (
-    <button
+    <Button
       type="button"
+      variant="ghost"
+      size="icon-xs"
       aria-label={label}
       title={label}
       onClick={onClick}
       disabled={disabled}
-      className="inline-flex size-[22px] shrink-0 items-center justify-center rounded-[5px] text-muted-foreground transition-colors hover:bg-row-hover hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
+      className="size-[22px] rounded-[5px] text-muted-foreground hover:text-foreground"
     >
       {children}
-    </button>
+    </Button>
   );
 }
 

@@ -1,6 +1,6 @@
 import { cn } from "@/lib/utils";
 
-import { Kbd } from "./Trace";
+import { Kbd } from "@/ui/kbd";
 
 /** How many lines a closed block shows before it folds. */
 export const FOLDED_LINES = 6;

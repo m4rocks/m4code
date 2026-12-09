@@ -24,18 +24,10 @@ function mockRows(list: HarnessModelRow[]) {
   vi.mocked(writeHarnessModels).mockResolvedValue(null);
 }
 
-function renderPicker(picked: string[] | null, onClose = vi.fn(), onChanged = vi.fn()) {
+function renderPicker(picked: string[] | null, onChanged = vi.fn()) {
   mockRows(rows);
-  render(
-    <HarnessModelsPicker
-      harness="claude"
-      name="Claude Code"
-      picked={picked}
-      onClose={onClose}
-      onChanged={onChanged}
-    />,
-  );
-  return { onClose, onChanged };
+  render(<HarnessModelsPicker harness="claude" name="Claude Code" picked={picked} onChanged={onChanged} />);
+  return { onChanged };
 }
 
 afterEach(() => {
@@ -46,34 +38,34 @@ afterEach(() => {
 describe("HarnessModelsPicker", () => {
   it("lists the models, marks the ones the adapter dropped, and ticks with a check", async () => {
     renderPicker(["opus", "gone"]);
-    await screen.findByRole("button", { name: /Opus/ });
+    await screen.findByRole("option", { name: /Opus/ });
     expect(screen.getByText("No longer offered")).toBeDefined();
-    expect(screen.getByRole("button", { name: /Opus/ }).getAttribute("aria-pressed")).toBe("true");
-    expect(screen.getByRole("button", { name: /Haiku/ }).getAttribute("aria-pressed")).toBe("false");
+    expect(screen.getByRole("option", { name: /Opus/ }).getAttribute("data-ticked")).toBe("true");
+    expect(screen.getByRole("option", { name: /Haiku/ }).getAttribute("data-ticked")).toBe("false");
   });
 
   it("ticks and untickes without closing, and writes the list", async () => {
     const { onChanged } = renderPicker(["opus"]);
-    fireEvent.click(await screen.findByRole("button", { name: /Haiku/ }));
+    fireEvent.click(await screen.findByRole("option", { name: /Haiku/ }));
     await waitFor(() => expect(writeHarnessModels).toHaveBeenCalledWith("claude", ["opus", "haiku"]));
-    expect(screen.getByRole("button", { name: /Haiku/ })).toBeDefined();
-    fireEvent.click(screen.getByRole("button", { name: /Opus/ }));
+    expect(screen.getByRole("option", { name: /Haiku/ })).toBeDefined();
+    fireEvent.click(screen.getByRole("option", { name: /Opus/ }));
     await waitFor(() => expect(writeHarnessModels).toHaveBeenLastCalledWith("claude", ["haiku"]));
     await waitFor(() => expect(onChanged).toHaveBeenCalled());
   });
 
   it("keeps the last ticked model ticked", async () => {
     renderPicker(["opus"]);
-    fireEvent.click(await screen.findByRole("button", { name: /Opus/ }));
+    fireEvent.click(await screen.findByRole("option", { name: /Opus/ }));
     expect(writeHarnessModels).not.toHaveBeenCalled();
   });
 
   it("filters on every word and says when nothing matches", async () => {
     renderPicker(null);
-    const search = await screen.findByRole("textbox", { name: "Filter models" });
+    const search = await screen.findByLabelText("Filter models");
     fireEvent.change(search, { target: { value: "hai" } });
-    expect(screen.queryByRole("button", { name: /Opus/ })).toBeNull();
-    expect(screen.getByRole("button", { name: /Haiku/ })).toBeDefined();
+    expect(screen.queryByRole("option", { name: /Opus/ })).toBeNull();
+    expect(screen.getByRole("option", { name: /Haiku/ })).toBeDefined();
     fireEvent.change(search, { target: { value: "luna" } });
     expect(screen.getByText("No models match.")).toBeDefined();
   });
@@ -81,15 +73,8 @@ describe("HarnessModelsPicker", () => {
   it("says a harness lists its models once it is enabled", async () => {
     mockRows([]);
     render(
-      <HarnessModelsPicker harness="claude" name="Claude Code" picked={null} onClose={vi.fn()} onChanged={vi.fn()} />,
+      <HarnessModelsPicker harness="claude" name="Claude Code" picked={null} onChanged={vi.fn()} />,
     );
     await screen.findByText("Claude Code lists its models once it is enabled.");
-  });
-
-  it("closes on Escape without closing anything else", async () => {
-    const { onClose } = renderPicker(null);
-    const search = await screen.findByRole("textbox", { name: "Filter models" });
-    fireEvent.keyDown(search, { key: "Escape" });
-    expect(onClose).toHaveBeenCalled();
   });
 });

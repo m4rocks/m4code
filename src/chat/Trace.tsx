@@ -2,6 +2,7 @@ import { ChevronDown, ChevronRight } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
+import { Button } from "@/ui/button";
 
 /**
  * The chat's own primitives, ported from the old app's `panels::ui` and `thread::elements`: one 22-high line per
@@ -131,20 +132,6 @@ export function TraceBadge({
   );
 }
 
-/** `kbd`: a shortcut keycap, 18 high, in the surface's own colours. */
-export function Kbd({ children, className }: { children: ReactNode; className?: string }) {
-  return (
-    <span
-      className={cn(
-        "inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-[4px] border border-panel-border bg-secondary px-[4px] text-[10.5px] font-medium whitespace-nowrap text-muted-foreground",
-        className,
-      )}
-    >
-      {children}
-    </span>
-  );
-}
-
 /**
  * A message's action: 20 square, 5px radius, a 12.5px icon, muted until the pointer reaches it. Other props reach
  * the button, so it can be a menu's trigger.
@@ -154,23 +141,22 @@ export function MessageActionButton({
   className,
   children,
   ...props
-}: Omit<ComponentProps<"button">, "aria-label"> & { label: string }) {
+}: Omit<ComponentProps<typeof Button>, "aria-label"> & { label: string }) {
   return (
-    <button
+    <Button
       type="button"
+      variant="ghost"
+      size="icon-xs"
       title={label}
       aria-label={label}
       className={cn(
-        "flex size-[20px] shrink-0 items-center justify-center rounded-[5px] text-subtle-foreground transition-colors outline-none",
-        "hover:bg-secondary-hover hover:text-foreground focus-visible:bg-secondary-hover focus-visible:text-foreground",
-        "data-[state=open]:bg-secondary-hover data-[state=open]:text-foreground",
-        "disabled:cursor-default disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-subtle-foreground",
+        "size-[20px] rounded-[5px] text-subtle-foreground hover:text-foreground data-[state=open]:bg-accent data-[state=open]:text-foreground [&_svg:not([class*='size-'])]:size-[12.5px]",
         className,
       )}
       {...props}
     >
       {children}
-    </button>
+    </Button>
   );
 }
 

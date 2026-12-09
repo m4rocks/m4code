@@ -20,6 +20,7 @@ import type { GithubFile } from "@/protocol/GithubFile";
 import type { GithubItem } from "@/protocol/GithubItem";
 import type { GithubRepo } from "@/protocol/GithubRepo";
 import { Button } from "@/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/ui/dropdown-menu";
 import { Textarea } from "@/ui/textarea";
 
 import {
@@ -165,85 +166,47 @@ export function GithubDetailColumn({
 }
 
 function AskAgent({ item, onAsk }: { item: GithubItem; onAsk: (action: AgentAction) => void }) {
-  const [open, setOpen] = useState(false);
   return (
-    <div className="relative">
-      <Button size="sm" onClick={() => setOpen((current) => !current)} className="h-[26px] gap-1 px-2.5 text-[12px]">
-        Ask agent
-        <ChevronDown aria-hidden size={12} />
-      </Button>
-      {open ? (
-        <>
-          {/* The menu closes on any click outside it, which is the whole pane. */}
-          <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} aria-hidden />
-          <div className="absolute top-[30px] left-0 z-50 flex w-[240px] flex-col gap-0.5 rounded-[10px] border border-panel-border bg-popover p-1.5 shadow-lg">
-            {agentActions(item).map((entry) => (
-              <button
-                key={entry.action}
-                type="button"
-                onClick={() => {
-                  setOpen(false);
-                  onAsk(entry.action);
-                }}
-                className="rounded-[6px] px-2 py-1.5 text-left text-[12.5px] text-foreground transition-colors hover:bg-secondary-hover"
-              >
-                {entry.label}
-              </button>
-            ))}
-          </div>
-        </>
-      ) : null}
-    </div>
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button size="sm" className="h-[26px] gap-1 px-2.5 text-[12px]">
+          Ask agent
+          <ChevronDown aria-hidden size={12} />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="w-[240px]">
+        {agentActions(item).map((entry) => (
+          <DropdownMenuItem key={entry.action} className="text-[12.5px]" onSelect={() => onAsk(entry.action)}>
+            {entry.label}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
 function MoreActions({ onCheckout, onOpenUrl }: { onCheckout: () => void; onOpenUrl: () => void }) {
-  const [open, setOpen] = useState(false);
   return (
-    <div className="relative">
-      <Button
-        variant="outline"
-        size="sm"
-        aria-label="More actions"
-        onClick={() => setOpen((current) => !current)}
-        className="h-[26px] w-[26px] justify-center border-panel-border p-0"
-      >
-        <Ellipsis />
-      </Button>
-      {open ? (
-        <>
-          <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} aria-hidden />
-          <div className="absolute top-[30px] left-0 z-50 flex w-[200px] flex-col gap-0.5 rounded-[10px] border border-panel-border bg-popover p-1.5 shadow-lg">
-            <MenuAction
-              label="Check out locally"
-              onClick={() => {
-                setOpen(false);
-                onCheckout();
-              }}
-            />
-            <MenuAction
-              label="Open on GitHub"
-              onClick={() => {
-                setOpen(false);
-                onOpenUrl();
-              }}
-            />
-          </div>
-        </>
-      ) : null}
-    </div>
-  );
-}
-
-function MenuAction({ label, onClick }: { label: string; onClick: () => void }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="rounded-[6px] px-2 py-1.5 text-left text-[12.5px] text-foreground transition-colors hover:bg-secondary-hover"
-    >
-      {label}
-    </button>
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          variant="outline"
+          size="sm"
+          aria-label="More actions"
+          className="h-[26px] w-[26px] justify-center border-panel-border p-0"
+        >
+          <Ellipsis />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="w-[200px]">
+        <DropdownMenuItem className="text-[12.5px]" onSelect={onCheckout}>
+          Check out locally
+        </DropdownMenuItem>
+        <DropdownMenuItem className="text-[12.5px]" onSelect={onOpenUrl}>
+          Open on GitHub
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 

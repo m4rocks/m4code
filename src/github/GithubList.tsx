@@ -17,6 +17,7 @@ import { cn } from "@/lib/utils";
 import type { GithubItem } from "@/protocol/GithubItem";
 import type { GithubPage } from "@/protocol/GithubPage";
 import { Input } from "@/ui/input";
+import { Tabs, TabsList, TabsTrigger } from "@/ui/tabs";
 import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from "@/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
 
@@ -169,35 +170,24 @@ function StateTabs({ query, page, onAction }: { query: ListQuery; page: GithubPa
     { state: "closed", label: "Closed", icon: pull ? GitMerge : CircleCheck, count: page?.closed },
   ];
   return (
-    <div role="tablist" aria-label="Open or closed" className="flex h-[30px] items-center gap-0.5 rounded-[7px] border border-border bg-inset p-0.5">
-      {tabs.map((tab) => {
-        const active = tab.state === query.state;
-        const Icon = tab.icon;
-        return (
-          <button
-            key={tab.state}
-            type="button"
-            role="tab"
-            aria-selected={active}
-            onClick={() => onAction({ type: "state", state: tab.state })}
-            className={cn(
-              "inline-flex h-[26px] items-center gap-1.5 rounded-[5px] border px-2.5 text-[12.5px] font-medium transition-colors",
-              active
-                ? "border-panel-border bg-secondary-hover text-foreground shadow-sm"
-                : "border-transparent text-muted-foreground hover:text-foreground",
-            )}
-          >
-            <Icon aria-hidden size={13} />
-            {tab.label}
-            {tab.count === undefined ? null : (
-              <span className="inline-flex h-4 min-w-[18px] items-center justify-center rounded-full bg-accent px-[5px] text-[10.5px] text-muted-foreground">
-                {tab.count}
-              </span>
-            )}
-          </button>
-        );
-      })}
-    </div>
+    <Tabs value={query.state} onValueChange={(state) => onAction({ type: "state", state: state as "open" | "closed" })}>
+      <TabsList aria-label="Open or closed" className="h-[30px]">
+        {tabs.map((tab) => {
+          const Icon = tab.icon;
+          return (
+            <TabsTrigger key={tab.state} value={tab.state} className="gap-1.5 px-2.5 text-[12.5px]">
+              <Icon aria-hidden size={13} />
+              {tab.label}
+              {tab.count === undefined ? null : (
+                <span className="inline-flex h-4 min-w-[18px] items-center justify-center rounded-full bg-accent px-[5px] text-[10.5px] text-muted-foreground">
+                  {tab.count}
+                </span>
+              )}
+            </TabsTrigger>
+          );
+        })}
+      </TabsList>
+    </Tabs>
   );
 }
 
