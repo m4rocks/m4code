@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import type { ThreadDetail } from "@/protocol/ThreadDetail";
@@ -6,6 +6,7 @@ import { useAppStore } from "@/runtime/store";
 import { TooltipProvider } from "@/ui/tooltip";
 
 import { ChatView } from "./ChatView";
+import { useFind } from "./find";
 
 /**
  * A mount test for the whole view: the header, the virtualized timeline, the composer and the queued strip have
@@ -91,6 +92,7 @@ const detail: ThreadDetail = {
 const originalRect = Element.prototype.getBoundingClientRect;
 
 afterEach(() => {
+  cleanup();
   Element.prototype.getBoundingClientRect = originalRect;
   Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
   Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
@@ -135,5 +137,77 @@ describe("ChatView", () => {
     renderChat();
     expect(screen.getAllByText("Fix the parser").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Also rename it").length).toBeGreaterThan(0);
+  });
+});
+
+describe("ChatTimeline", () => {
+  it("opens a single tool call's output when its row is clicked", () => {
+    useAppStore.getState().setDetails("t1", {
+      ...detail,
+      entries: [
+        { User: "Fix the parser" },
+        {
+          Tool: {
+            id: "a",
+            title: "Read tokenizer.rs",
+            kind: "read",
+            status: "Done",
+            content: [],
+            locations: [],
+            subagent: null,
+            details: {
+              command: null,
+              stdout: "the file's first line",
+              stderr: null,
+              output: null,
+              elapsed_ms: 40,
+              exit_code: null,
+              terminal_running: false,
+              end_line: null,
+              server: null,
+              request: null,
+              response: null,
+            },
+          },
+        },
+      ],
+      state: { ...detail.state!, pending: [], queued: [] },
+    });
+    renderChat();
+
+    expect(screen.queryByText("the file's first line")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Read tokenizer\.rs/ }));
+    expect(screen.getByText("the file's first line")).toBeTruthy();
+  });
+
+  it("finds a row's words with Ctrl+F, counts them and closes on Escape", () => {
+    useFind.setState({ open: false, query: "", cursor: 0, count: 0 });
+    useAppStore.getState().setDetails("t1", {
+      ...detail,
+      state: { ...detail.state!, pending: [], queued: [] },
+    });
+    renderChat();
+    fireEvent.keyDown(window, { key: "f", ctrlKey: true });
+    // The prompt and the answer both say "parser"; only the tool call names the file.
+    fireEvent.change(screen.getByLabelText("Find in session"), { target: { value: "parser" } });
+    expect(screen.getByText("1 of 2")).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText("Find in session"), { target: { value: "tokenizer.rs" } });
+    expect(screen.getByText("1 of 1")).toBeTruthy();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByLabelText("Find in session")).toBeNull();
+  });
+
+  it("says how long the turn has been working", () => {
+    useAppStore.getState().setDetails("t1", {
+      ...detail,
+      entries: [{ User: "Fix the parser" }],
+      state: { ...detail.state!, pending: [], queued: [], turnStartedAt: Date.now() - 42_000 },
+    });
+    renderChat();
+    expect(screen.getByText("Working…")).toBeTruthy();
+    expect(screen.getByText("42s")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Stop the running turn" })).toBeTruthy();
   });
 });

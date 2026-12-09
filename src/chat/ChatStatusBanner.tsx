@@ -17,10 +17,10 @@ import { notifyFailure, retryTurn } from "./actions";
 import { userPromptText } from "./timeline.logic";
 
 /**
- * Why the session is not answering, and the one thing to do about it. A failed or limited session offers the
- * turn again or a different agent; a closed one just says the process ended.
+ * Why the session is not answering, and the one thing to do about it. Drawn as the old app's `notice` pill at the
+ * end of the conversation — a failed or limited session offers the turn again or a different agent; a closed one
+ * just says the process ended.
  */
-
 export function ChatStatusBanner({ thread }: { thread: ThreadSummary }) {
   const harnesses = useAppStore((state) => state.harnesses);
   const entries = useAppStore((state) => state.details[thread.id]?.entries ?? null);
@@ -49,31 +49,29 @@ export function ChatStatusBanner({ thread }: { thread: ThreadSummary }) {
       role="status"
       className={
         failed
-          ? "flex shrink-0 items-start gap-2 border-b border-destructive-subtle-border bg-destructive-subtle px-3 py-2 text-xs text-destructive"
+          ? "flex w-full min-w-0 flex-wrap items-center gap-[8px] rounded-[6px] border border-destructive-subtle-border bg-destructive-subtle px-[10px] py-[6px] text-[12px] leading-[1.5] text-destructive"
           : limited
-            ? "flex shrink-0 items-start gap-2 border-b border-notice-border bg-notice px-3 py-2 text-xs text-warning"
-            : "flex shrink-0 items-start gap-2 border-b border-border/60 bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+            ? "flex w-full min-w-0 flex-wrap items-center gap-[8px] rounded-[6px] border border-notice-border bg-notice px-[10px] py-[6px] text-[12px] leading-[1.5] text-warning"
+            : "flex w-full min-w-0 flex-wrap items-center gap-[8px] rounded-[6px] border border-panel-border bg-background px-[10px] py-[6px] text-[12px] leading-[1.5] text-muted-foreground"
       }
     >
       {failed || limited ? (
-        <CircleAlert className="mt-px size-3.5 shrink-0" aria-hidden />
+        <CircleAlert className="size-[12.5px] shrink-0" aria-hidden />
       ) : (
-        <CircleSlash className="mt-px size-3.5 shrink-0" aria-hidden />
+        <CircleSlash className="size-[12.5px] shrink-0" aria-hidden />
       )}
-      <div className="min-w-0 flex-1">
-        <p className="font-medium">
+      <span className="min-w-0 flex-1">
+        <span className="font-medium">
           {failed
             ? "The turn failed"
             : limited
               ? "The usage limit was reached"
               : "This session's agent has stopped"}
-        </p>
-        {thread.statusReason ? <p className="mt-0.5 break-words">{thread.statusReason}</p> : null}
-        {thread.status === "closed" ? (
-          <p className="mt-0.5">Send a message and m4code starts the agent again.</p>
-        ) : null}
-      </div>
-      <div className="flex shrink-0 items-center gap-1.5">
+        </span>
+        {thread.statusReason ? ` — ${thread.statusReason}` : null}
+        {thread.status === "closed" ? " Send a message and m4code starts the agent again." : null}
+      </span>
+      <span className="flex shrink-0 items-center gap-[6px]">
         {prompt !== null ? (
           <Button
             type="button"
@@ -82,7 +80,7 @@ export function ChatStatusBanner({ thread }: { thread: ThreadSummary }) {
             onClick={() => void retryTurn(thread.id, prompt)}
           >
             <RefreshCw aria-hidden />
-            Retry
+            Retry session
           </Button>
         ) : null}
         {alternatives.length > 0 ? (
@@ -102,7 +100,7 @@ export function ChatStatusBanner({ thread }: { thread: ThreadSummary }) {
             </DropdownMenuContent>
           </DropdownMenu>
         ) : null}
-      </div>
+      </span>
     </div>
   );
 }

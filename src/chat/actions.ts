@@ -3,7 +3,7 @@ import { toast } from "sonner";
 import { useEditor } from "@/editor/editorStore";
 import type { Checkpoint } from "@/protocol/Checkpoint";
 import type { ConfigOption } from "@/protocol/ConfigOption";
-import { api } from "@/runtime/api";
+import { api, call } from "@/runtime/api";
 import { useSelection } from "@/runtime/selection";
 import { useShellLayout } from "@/shell/layout";
 
@@ -43,7 +43,7 @@ export function copyText(text: string): void {
  * focusing the box makes the insertion visible instead of silent. It matches on the box's label because the
  * composer owns its markup; a miss just leaves the text waiting for the reader's next click.
  */
-function focusComposer(): void {
+export function focusComposer(): void {
   document
     .querySelector<HTMLTextAreaElement>('textarea[aria-label="Message the agent"]')
     ?.focus();
@@ -58,6 +58,57 @@ export function quoteMessage(threadId: string, text: string): void {
 
 async function send(threadId: string, text: string): Promise<void> {
   await api.sendMessage({ threadId, text, attachments: [], steer: false });
+}
+
+/** Stops the running turn. The contract's `threads.interrupt`, which the composer's Stop uses too. */
+export async function interruptThread(threadId: string): Promise<void> {
+  try {
+    await call<null>("threads.interrupt", { id: threadId });
+  } catch (error) {
+    notifyFailure("Could not stop the turn", error);
+  }
+}
+
+/** Sends a queued message into the running turn now, as a steering message, and drops it from the queue. */
+export async function sendQueuedNow(
+  threadId: string,
+  id: string,
+  text: string,
+  attachments: string[],
+): Promise<void> {
+  try {
+    await api.sendMessage({ threadId, text, attachments, steer: true });
+    await api.removeQueued(threadId, id);
+  } catch (error) {
+    notifyFailure("Could not send the queued message", error);
+  }
+}
+
+/** The models this session can be retried with: the model option's other choices. */
+export function otherModels(config: ConfigOption[]): { value: string; label: string }[] {
+  const option =
+    config.find((entry) => entry.category === "model") ??
+    config.find((entry) => entry.id === "model") ??
+    null;
+  if (option === null) return [];
+  return option.choices
+    .filter(([value]) => value !== option.current && value !== "default")
+    .map(([value, label]) => ({ value, label }));
+}
+
+/** Switches the model and resends the prompt, which is what "retry with another model" does. */
+export async function retryWithModel(
+  threadId: string,
+  prompt: string,
+  category: string,
+  value: string,
+): Promise<void> {
+  try {
+    await api.setThreadOption(threadId, category, value);
+    await send(threadId, buildRetryPrompt(prompt, false));
+  } catch (error) {
+    notifyFailure("Could not retry with that model", error);
+  }
 }
 
 /** Sends the turn's prompt again, framed so the agent knows it is a second attempt. */

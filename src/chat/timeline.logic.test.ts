@@ -252,3 +252,51 @@ describe("thoughtPreview", () => {
     expect(thoughtPreview("\n\n  \n")).toBe("");
   });
 });
+
+describe("user entries the reader did not write", () => {
+  const report = [
+    "[m4code subagent report]",
+    "id: c1",
+    "harness: codex",
+    "title: Fix login",
+    "state: completed",
+    "note: Your subagent's turn ended.",
+    "",
+    "Done.",
+  ].join("\n");
+
+  it("draws a subagent report as its own card, not as the user's words", () => {
+    const rows = buildTimeline([{ User: "do it" }, { User: report }, { Agent: "ok" }]);
+    expect(rows.map((row) => row.kind)).toEqual(["user", "report", "agent"]);
+    const card = rows[1];
+    expect(card.kind === "report" && card.report.id).toBe("c1");
+    expect(card.kind === "report" && card.report.state).toBe("completed");
+  });
+
+  it("draws nothing for a hidden system prompt", () => {
+    const rows = buildTimeline([
+      { User: "hello" },
+      { User: "[m4code notice]\nusage limit reached" },
+      { Agent: "hi" },
+    ]);
+    expect(rows.map((row) => row.kind)).toEqual(["user", "agent"]);
+  });
+
+  it("shows only what the user typed in a hand-off", () => {
+    const handoff = `You are taking over work from a Claude Code session in this folder.
+<conversation>
+old steps
+</conversation>
+
+User's next message:
+carry on`;
+    const rows = buildTimeline([{ User: handoff }]);
+    expect(rows[0].kind === "user" && rows[0].text).toBe("carry on");
+  });
+
+  it("finds the prompt a turn came from without stopping at a report", () => {
+    const entries: Entry[] = [{ User: "the ask" }, { User: report }, { Agent: "done" }];
+    expect(lastUserIndex(entries, 2)).toBe(0);
+    expect(userPromptText(entries, 2)).toBe("the ask");
+  });
+});

@@ -4,8 +4,6 @@ import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
 import { cn } from "@/lib/utils";
-import { Button } from "@/ui/button";
-
 import { getPlatform } from "@/platform";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
@@ -15,7 +13,14 @@ import { highlightCode } from "./highlight";
 import { linkTarget } from "./link.logic";
 import { useThemeMode } from "./useThemeMode";
 
-/** Markdown for messages and thoughts: GFM, Shiki code blocks and a copy button on each block. */
+/**
+ * Markdown for messages and thoughts: GFM, Shiki code blocks and a copy button on each block.
+ *
+ * The spacing is the old app's `styled_markdown`: a 1.6 line height, a paragraph gap wide enough to read as a pause,
+ * lists that sit one step in from the text, a 3px muted rule for a quote, and code on the window's darker surface.
+ * Sizes come from the container (`text-[14px]` for messages, `text-[12px]` under a thought), so the same renderer
+ * serves both.
+ */
 
 function textOf(node: ReactNode): string {
   if (node === null || node === undefined || typeof node === "boolean") return "";
@@ -27,7 +32,7 @@ function textOf(node: ReactNode): string {
   return "";
 }
 
-function CodeBlock({ language, code }: { language: string; code: string }) {
+function FencedCode({ language, code }: { language: string; code: string }) {
   const theme = useThemeMode();
   const [html, setHtml] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -47,13 +52,11 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
   }, [code, language, theme]);
 
   return (
-    <div className="group/code my-2 overflow-hidden rounded-lg border border-border/70 bg-secondary">
-      <div className="flex items-center justify-between gap-2 border-b border-border/50 pr-1 pl-3">
-        <span className="truncate font-mono text-xs text-muted-foreground">{language}</span>
-        <Button
+    <div className="group/code my-4 flex flex-col overflow-hidden rounded-[6px] border border-panel-border bg-window">
+      <div className="flex items-center justify-between gap-2 border-b border-border bg-card px-[9px] py-[4px]">
+        <span className="truncate font-mono text-[11px] text-muted-foreground">{language}</span>
+        <button
           type="button"
-          variant="ghost"
-          size="icon-xs"
           aria-label={copied ? "Copied" : "Copy code"}
           title={copied ? "Copied" : "Copy code"}
           onClick={() => {
@@ -61,18 +64,24 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
             setCopied(true);
             window.setTimeout(() => setCopied(false), 1500);
           }}
-          className="text-muted-foreground opacity-0 transition-opacity group-hover/code:opacity-100 focus-visible:opacity-100"
+          className="flex size-[20px] shrink-0 items-center justify-center rounded-[5px] text-subtle-foreground opacity-0 transition-opacity group-hover/code:opacity-100 focus-visible:opacity-100 hover:text-foreground"
         >
-          {copied ? <Check /> : <Copy />}
-        </Button>
+          {copied ? (
+            <Check className="size-[12.5px]" aria-hidden />
+          ) : (
+            <Copy className="size-[12.5px]" aria-hidden />
+          )}
+        </button>
       </div>
       {html ? (
         <div
-          className="overflow-x-auto text-xs leading-relaxed [&_code]:bg-transparent! [&_pre]:m-0 [&_pre]:bg-transparent! [&_pre]:px-3 [&_pre]:py-2"
+          className="overflow-x-auto py-[6px] font-mono text-[12px] leading-[1.55] [&_code]:bg-transparent! [&_pre]:m-0 [&_pre]:bg-transparent! [&_pre]:px-[9px]"
           dangerouslySetInnerHTML={{ __html: html }}
         />
       ) : (
-        <pre className="overflow-x-auto px-3 py-2 font-mono text-xs leading-relaxed">{code}</pre>
+        <pre className="overflow-x-auto px-[9px] py-[6px] font-mono text-[12px] leading-[1.55]">
+          {code}
+        </pre>
       )}
     </div>
   );
@@ -83,10 +92,10 @@ function CodeFence({ children }: { children?: ReactNode }) {
   if (typeof child === "object" && child !== null && "props" in child) {
     const props = child.props as { className?: string; children?: ReactNode };
     const language = /language-([\w+#.-]+)/.exec(props.className ?? "")?.[1] ?? "text";
-    return <CodeBlock language={language} code={textOf(props.children).replace(/\n$/, "")} />;
+    return <FencedCode language={language} code={textOf(props.children).replace(/\n$/, "")} />;
   }
   return (
-    <pre className="my-2 overflow-x-auto rounded-lg border border-border/70 bg-secondary px-3 py-2 font-mono text-xs">
+    <pre className="my-4 overflow-x-auto rounded-[6px] border border-panel-border bg-window px-[9px] py-[6px] font-mono text-[12px]">
       {children}
     </pre>
   );
@@ -102,7 +111,7 @@ const components: Components = {
     return (
       <code
         {...props}
-        className="rounded border border-border/50 bg-muted px-1 py-px font-mono text-xs text-foreground"
+        className="rounded-[4px] border border-border bg-secondary px-[4px] py-[1px] font-mono text-[0.92em] text-foreground"
       >
         {children}
       </code>
@@ -110,7 +119,7 @@ const components: Components = {
   },
   p: ({ node, ...props }) => {
     void node;
-    return <p className="my-1.5 leading-relaxed first:mt-0 last:mb-0" {...props} />;
+    return <p className="my-4 leading-[1.6] first:mt-0 last:mb-0" {...props} />;
   },
   a: ({ node, href, children, ...props }) => {
     void node;
@@ -123,7 +132,7 @@ const components: Components = {
       <a
         {...props}
         href={href}
-        className="text-info underline underline-offset-2 hover:text-info-hover"
+        className="text-foreground underline underline-offset-2 hover:text-muted-foreground"
       >
         {children}
       </a>
@@ -131,46 +140,48 @@ const components: Components = {
   },
   ul: ({ node, ...props }) => {
     void node;
-    return <ul className="my-1.5 list-disc space-y-0.5 pl-5" {...props} />;
+    return <ul className="my-4 list-disc space-y-[1px] pl-[1.1em] marker:text-inherit" {...props} />;
   },
   ol: ({ node, ...props }) => {
     void node;
-    return <ol className="my-1.5 list-decimal space-y-0.5 pl-5" {...props} />;
+    return (
+      <ol className="my-4 list-decimal space-y-[1px] pl-[1.4em] marker:text-inherit" {...props} />
+    );
   },
   li: ({ node, ...props }) => {
     void node;
-    return <li className="leading-relaxed" {...props} />;
+    return <li className="leading-[1.6]" {...props} />;
   },
   h1: ({ node, ...props }) => {
     void node;
-    return <h1 className="mt-3 mb-1.5 text-base font-semibold" {...props} />;
+    return <h1 className="mt-4 mb-2 text-[1.3em] leading-[1.35] font-semibold" {...props} />;
   },
   h2: ({ node, ...props }) => {
     void node;
-    return <h2 className="mt-3 mb-1.5 text-sm font-semibold" {...props} />;
+    return <h2 className="mt-4 mb-2 text-[1.15em] leading-[1.4] font-semibold" {...props} />;
   },
   h3: ({ node, ...props }) => {
     void node;
-    return <h3 className="mt-2.5 mb-1 text-sm font-semibold" {...props} />;
+    return <h3 className="mt-3 mb-1.5 text-[1.05em] leading-[1.4] font-semibold" {...props} />;
   },
   blockquote: ({ node, ...props }) => {
     void node;
     return (
       <blockquote
         {...props}
-        className="my-2 border-l-2 border-border pl-3 text-muted-foreground"
+        className="my-4 border-l-[3px] border-muted-foreground pl-4 text-muted-foreground"
       />
     );
   },
   hr: ({ node, ...props }) => {
     void node;
-    return <hr {...props} className="my-3 border-border" />;
+    return <hr {...props} className="my-4 border-border" />;
   },
   table: ({ node, ...props }) => {
     void node;
     return (
-      <div className="my-2 overflow-x-auto">
-        <table {...props} className="w-full border-collapse text-xs" />
+      <div className="my-4 overflow-x-auto">
+        <table {...props} className="w-full border-collapse text-[0.92em]" />
       </div>
     );
   },
@@ -179,7 +190,7 @@ const components: Components = {
     return (
       <th
         {...props}
-        className="border border-border bg-muted px-2 py-1 text-left font-medium text-foreground"
+        className="border border-border bg-card px-2 py-1 text-left font-medium text-foreground"
       />
     );
   },
@@ -189,7 +200,7 @@ const components: Components = {
   },
   img: ({ node, ...props }) => {
     void node;
-    return <img {...props} alt={props.alt ?? ""} className="my-2 max-w-full rounded-md" />;
+    return <img {...props} alt={props.alt ?? ""} className="my-4 max-w-full rounded-[6px]" />;
   },
 };
 
@@ -230,10 +241,7 @@ export function ChatMarkdown({
 }) {
   if (inline) {
     return (
-      <span
-        onClick={handleLinkClick}
-        className={cn("min-w-0 [&>p]:inline", className)}
-      >
+      <span onClick={handleLinkClick} className={cn("min-w-0 [&>p]:inline", className)}>
         <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
           {text}
         </ReactMarkdown>
@@ -241,7 +249,10 @@ export function ChatMarkdown({
     );
   }
   return (
-    <div onClick={handleLinkClick} className={cn("min-w-0 text-sm break-words text-foreground", className)}>
+    <div
+      onClick={handleLinkClick}
+      className={cn("min-w-0 text-[14px] leading-[1.6] break-words text-foreground", className)}
+    >
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
         {text}
       </ReactMarkdown>

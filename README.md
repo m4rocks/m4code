@@ -38,7 +38,7 @@ Sign in through the CLI of each agent you plan to use. m4code uses your existing
 | **OpenCode** | `opencode` on `PATH` | Uses the providers configured in OpenCode. |
 | **Google Antigravity** | `agy` CLI, signed in | Runs the unmodified CLI through ACP. |
 
-Turn agents on or off, and pick defaults for model, effort, and permission mode, in **Settings** under **Harnesses**.
+Turn agents on or off, choose which of each one's models the pickers offer and whether harnesses may delegate to each other, and pick defaults for model, effort, and permission mode, in **Settings** under **Harnesses**.
 
 > **Antigravity terms note.** Google's [Antigravity terms (§6)](https://antigravity.google/terms) and [FAQ](https://antigravity.google/docs/faq) permit third-party ACP interfaces and headless CLI tasks around the unmodified runtime. Antigravity credentials stay with its runtime. Using it as a raw model proxy or sharing individual entitlements remains prohibited.
 
@@ -54,8 +54,13 @@ Turn agents on or off, and pick defaults for model, effort, and permission mode,
 
 - **Composer.** Enter sends. While the agent works, Enter queues the message and `Ctrl+Enter` (`Cmd+Enter` on macOS) steers the current turn. Type `/` for the agent's commands and `@` to mention a file. Paste, drop, or pick images and files.
 - **One options button** under the box holds the agent and model, thinking level, the agent's own modes, permission mode, and attachments. A new session also picks its project there, and whether it runs in a worktree or as a side chat.
-- **Timeline.** Tool calls fold into compact work groups with their diffs and output. Approvals and questions are answered inline.
-- **Message actions.** Copy, quote into the composer, retry, retry with more thinking, fork from here, and edit and rewind a message.
+- **Timeline.** Your message is a bordered card; the agent's answer is markdown beside a row of the pages it cited. Thoughts and tool calls fold into runs — `Explored: 2 file reads`, `3 tool calls` — with a `{n} steps` badge and the last step as a preview, and each opens onto its own line: a thought under a 1px rail, a tool call with its status badge, the file and line it touched, how long it took and its exit code, and the command or output folded to six lines (`Ctrl+O` opens everything).
+- **Find.** `Ctrl+F` searches the conversation's own words — a folded tool result or a thought counts — and steps match by match, lighting the rows it finds.
+- **Working line.** Under the last row: `Working… 42s` with an `Esc` keycap to stop the turn, then `Worked for 42s` until the next turn starts. Escape in the conversation stops the turn; clicking anywhere keeps your typing in the message box.
+- **Approvals and questions.** The agent's pending request is a card above the message box: numbered options, `1-9` to pick or toggle, `Enter` to submit, `Esc` to decline, and a `Submit (n)` button.
+- **Queue.** Messages sent while the agent works wait in a `{n} queued` chip above the box; open it to send one now, edit it, or remove it.
+- **Message actions.** Under a user message: copy, edit and rewind, retry with more thinking, retry this turn or with another model, and fork from here. Under an agent message: copy, quote into the composer, and fork.
+- **Notices.** A failed, limited or closed session shows its reason as a pill at the end of the conversation, with **Retry session** and a way to hand the conversation to another agent.
 - **Checkpoints.** Each turn snapshots the working tree first. View what a turn changed, or rewind the conversation to before it, from **Turns** in the right sidebar, optionally restoring the files.
 - **Review.** Start a reviewer agent on the session's changes from the session menu or the command palette.
 

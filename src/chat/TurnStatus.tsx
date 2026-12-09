@@ -1,0 +1,114 @@
+import { useEffect, useState } from "react";
+
+import { turnStatusLine, type TurnLine } from "./status.logic";
+
+/**
+ * The line under the conversation, ported from the old app's `turn_status`: `Working… 42s [Esc] to stop` while a
+ * turn runs, `Worked for 42s` after it, and nothing between turns or while a handoff notice already says what is
+ * happening. There is no spinner here and no button: the Esc keycap is the hint, and Esc itself stops the turn.
+ */
+
+interface Clock {
+  /** The turn's state at the last render that saw it change. */
+  busy: boolean;
+  /** When the running turn started; kept after the turn ends so its cost can be worked out. */
+  startedAt: number | null;
+  /** What the last finished turn took, once a tick has seen it end. */
+  lastTurnMs: number | null;
+}
+
+/** How long the running turn has taken, and what the last finished one cost. */
+export function useTurnClock(
+  busy: boolean,
+  turnStartedAt: number | null,
+): { now: number; lastTurnMs: number | null } {
+  const [now, setNow] = useState(() => Date.now());
+  const [clock, setClock] = useState<Clock>({
+    busy,
+    startedAt: busy ? turnStartedAt : null,
+    lastTurnMs: null,
+  });
+
+  // A turn starts or ends between renders. A new turn forgets the last one's duration; a finished one keeps its own
+  // start so the next tick can measure it (reading the clock during render is not something a component may do).
+  if (clock.busy !== busy || clock.startedAt !== turnStartedAt) {
+    setClock({
+      busy,
+      startedAt: turnStartedAt ?? clock.startedAt,
+      lastTurnMs: busy ? null : clock.lastTurnMs,
+    });
+  }
+
+  useEffect(() => {
+    const tick = () => {
+      const at = Date.now();
+      setNow(at);
+      setClock((current) =>
+        !current.busy && current.lastTurnMs === null && current.startedAt !== null
+          ? { ...current, lastTurnMs: at - current.startedAt }
+          : current,
+      );
+    };
+    // While a turn runs the row counts seconds; just after one ends a faster tick measures what it cost, and then
+    // the timer stops until the next turn.
+    if (!busy && clock.lastTurnMs !== null) return undefined;
+    const id = window.setInterval(tick, busy ? 1000 : 250);
+    return () => window.clearInterval(id);
+  }, [busy, clock.lastTurnMs]);
+
+  return { now, lastTurnMs: clock.lastTurnMs };
+}
+
+export function TurnStatusRow({ line, onStop }: { line: TurnLine; onStop: () => void }) {
+  if (line === null) return null;
+  if (line.kind === "done") {
+    return (
+      <div
+        data-turn="done"
+        className="px-[2px] py-[3px] text-[12px] leading-[1.4] text-subtle-foreground"
+      >
+        {line.label}
+      </div>
+    );
+  }
+  return (
+    <div
+      data-turn="working"
+      aria-live="polite"
+      className="flex items-center gap-[7px] px-[2px] py-[3px] text-[12px] leading-[1.4]"
+    >
+      <span className="text-muted-foreground">{line.label}</span>
+      {line.elapsed === null ? null : (
+        <span className="text-subtle-foreground tabular-nums">{line.elapsed}</span>
+      )}
+      <span className="ml-[4px] flex items-center gap-[4px]">
+        <button
+          type="button"
+          onClick={onStop}
+          title="Stop the turn"
+          aria-label="Stop the running turn"
+          className="flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-[4px] border border-panel-border bg-secondary px-[4px] text-[10.5px] font-medium whitespace-nowrap text-muted-foreground outline-none hover:bg-accent hover:text-foreground"
+        >
+          Esc
+        </button>
+        <span className="text-[11.5px] text-subtle-foreground">to stop</span>
+      </span>
+    </div>
+  );
+}
+
+/** The row's model, recomputed on each tick and on each change of turn. */
+export function turnLineFor(
+  busy: boolean,
+  turnStartedAt: number | null,
+  clock: { now: number; lastTurnMs: number | null },
+  noticeOwnsStatus: boolean,
+): TurnLine {
+  return turnStatusLine({
+    busy,
+    startedAt: turnStartedAt,
+    now: clock.now,
+    lastTurnMs: clock.lastTurnMs,
+    noticeOwnsStatus,
+  });
+}

@@ -3,6 +3,8 @@ import type { Entry } from "@/protocol/Entry";
 import type { NoticeEvent } from "@/protocol/NoticeEvent";
 import type { ToolCall } from "@/protocol/ToolCall";
 
+import { isHiddenPrompt, parseSubagentReport, typedPart, type SubagentReport } from "./report.logic";
+
 /**
  * Turns a conversation into timeline rows. Consecutive tool calls and thoughts fold into one work group, so a
  * long turn reads as a compact log instead of thirty lines; everything else keeps its own row. Checkpoints land
@@ -104,6 +106,7 @@ export type TimelineRow =
       event: NoticeEvent | null;
     }
   | { kind: "boundary"; key: string; index: number; text: string }
+  | { kind: "report"; key: string; index: number; report: SubagentReport }
   | {
       kind: "work";
       key: string;
@@ -157,13 +160,21 @@ export function buildTimeline(entries: Entry[]): TimelineRow[] {
 
     flush();
     if ("User" in entry) {
-      rows.push({
-        kind: "user",
-        key: `user-${index}`,
-        index,
-        text: entry.User,
-        ordinal: userOrdinal(entries, index),
-      });
+      // The three user entries that are not the user's words: a subagent's report, a hidden system prompt, and a
+      // hand-off whose transcript is already on screen.
+      const report = parseSubagentReport(entry.User);
+      if (report !== null) {
+        rows.push({ kind: "report", key: `report-${index}`, index, report });
+      } else if (!isHiddenPrompt(entry.User)) {
+        const typed = typedPart(entry.User);
+        rows.push({
+          kind: "user",
+          key: `user-${index}`,
+          index,
+          text: typed ?? entry.User,
+          ordinal: userOrdinal(entries, index),
+        });
+      }
     } else if ("Agent" in entry) {
       rows.push({ kind: "agent", key: `agent-${index}`, index, text: entry.Agent });
     } else if ("Notice" in entry) {
@@ -193,10 +204,15 @@ export function userOrdinal(entries: Entry[], index: number): number {
   return ordinal;
 }
 
+/** A user entry the reader can see: not a hidden system prompt, and not a subagent's report. */
+export function isVisibleUserEntry(entry: Entry): boolean {
+  return "User" in entry && !isHiddenPrompt(entry.User) && parseSubagentReport(entry.User) === null;
+}
+
 /** The last user message at or before `index`, or null when the conversation has none. */
 export function lastUserIndex(entries: Entry[], index: number): number | null {
   for (let at = Math.min(index, entries.length - 1); at >= 0; at -= 1) {
-    if ("User" in entries[at]) return at;
+    if (isVisibleUserEntry(entries[at])) return at;
   }
   return null;
 }
@@ -258,4 +274,114 @@ export function thoughtPreview(text: string, max = 120): string {
     .replace(/\*\*|__|`/g, "")
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1");
   return cleaned.length > max ? `${cleaned.slice(0, max).trimEnd()}…` : cleaned;
+}
+
+/** Which kind of run a stretch of steps is: pure exploration folds into "Explored: …", anything else into work. */
+export function runIsExploration(items: WorkItem[]): boolean {
+  const calls = items.flatMap((item) => (item.kind === "tool" ? [item.call] : []));
+  if (calls.length === 0 || calls.length !== items.length) return false;
+  return calls.every((call) => ["read", "search", "fetch"].includes(call.kind));
+}
+
+/** `Explored: 2 file reads, 1 search` — what a run of reads, searches and fetches looked at. */
+export function explorationLabel(items: WorkItem[]): string {
+  const counts = { read: 0, search: 0, fetch: 0 };
+  for (const item of items) {
+    if (item.kind !== "tool") continue;
+    if (item.call.kind === "read") counts.read += 1;
+    else if (item.call.kind === "search") counts.search += 1;
+    else if (item.call.kind === "fetch") counts.fetch += 1;
+  }
+  const plural = (count: number, one: string, many: string) =>
+    `${count} ${count === 1 ? one : many}`;
+  const parts: string[] = [];
+  if (counts.read > 0) parts.push(plural(counts.read, "file read", "file reads"));
+  if (counts.search > 0) parts.push(plural(counts.search, "search", "searches"));
+  if (counts.fetch > 0) parts.push(plural(counts.fetch, "fetch", "fetches"));
+  return `Explored: ${parts.join(", ")}`;
+}
+
+/** `3 tool calls`, `Thought, 1 tool call`, `Thought` — what a run of steps holds. */
+export function runLabel(items: WorkItem[]): string {
+  const thoughts = items.filter((item) => item.kind === "thought").length;
+  const calls = items.length - thoughts;
+  const callsLabel =
+    calls === 0 ? null : calls === 1 ? "1 tool call" : `${calls} tool calls`;
+  if (callsLabel === null) return "Thought";
+  return thoughts > 0 ? `Thought, ${callsLabel}` : callsLabel;
+}
+
+/** The line a run shows: exploration counts what it looked at, work counts its steps. */
+export function runSummary(items: WorkItem[]): string {
+  return runIsExploration(items) ? explorationLabel(items) : runLabel(items);
+}
+
+/** The last step's own one-liner, shown beside a closed run so it says what it is doing right now. */
+export function runPreview(items: WorkItem[], cwd: string | null = null): string {
+  const last = items[items.length - 1];
+  if (!last) return "";
+  if (last.kind === "thought") return thoughtPreview(last.text);
+  return titleInCwd(last.call, cwd);
+}
+
+/** A call's title, with the session's own folder cut off the paths in it. */
+export function titleInCwd(call: ToolCall, cwd: string | null): string {
+  const title = call.title.length > 0 ? call.title : call.kind.length > 0 ? call.kind : "Tool";
+  if (cwd === null || cwd.length === 0) return title;
+  const base = cwd.replace(/\/+$/, "").replace(/\\/g, "/");
+  if (base.length === 0) return title;
+  return title
+    .replaceAll(`file://${base}/`, "")
+    .replaceAll(`${base}/`, "");
+}
+
+/** A path relative to the session's folder, for the chips beside a tool title. */
+export function relativeToCwd(path: string, cwd: string | null): string {
+  const cleaned = path.replace(/^file:\/\//, "").replace(/\\/g, "/");
+  if (cwd === null || cwd.length === 0) return cleaned;
+  const base = cwd.replace(/\/+$/, "").replace(/\\/g, "/");
+  if (base.length === 0) return cleaned;
+  if (cleaned === base) return cleaned;
+  return cleaned.startsWith(`${base}/`) ? cleaned.slice(base.length + 1) : cleaned;
+}
+
+/** `src/a.ts:L42-L48`, `src/a.ts:L42`, `src/a.ts` — the label of a location chip. */
+export function locationLabel(
+  path: string,
+  line: number | null,
+  endLine: number | null,
+  cwd: string | null,
+): string {
+  const relative = relativeToCwd(path, cwd);
+  if (line === null) return relative;
+  if (endLine !== null && endLine > line) return `${relative}:L${line}-L${endLine}`;
+  return `${relative}:L${line}`;
+}
+
+/** The text fields of a call's details, labelled as the old app labelled them. */
+export function labeledOutput(call: ToolCall): [string, string][] {
+  const details = call.details;
+  if (!details) return [];
+  const out: [string, string][] = [];
+  if (details.stdout) out.push(["stdout", details.stdout]);
+  if (details.stderr) out.push(["stderr", details.stderr]);
+  if (details.output) out.push(["Output", details.output]);
+  if (details.request) out.push(["Request", details.request]);
+  if (details.response) out.push(["Response", details.response]);
+  return out;
+}
+
+/** Whether a call has anything to open: a diff alone is drawn where it belongs, not in the trace. */
+export function hasToolDetails(call: ToolCall): boolean {
+  return (
+    call.content.some((item) => !("Diff" in item)) ||
+    Boolean(call.details?.command) ||
+    labeledOutput(call).length > 0
+  );
+}
+
+/** The text parts worth showing: only when the call carries no structured output of its own. */
+export function toolTextContent(call: ToolCall): string[] {
+  if (labeledOutput(call).length > 0 || call.details?.command) return [];
+  return call.content.flatMap((item) => ("Text" in item && item.Text.length > 0 ? [item.Text] : []));
 }

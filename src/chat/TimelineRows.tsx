@@ -1,35 +1,88 @@
-import { CircleAlert, Info, LoaderCircle } from "lucide-react";
+import { Bot, Link as LinkIcon } from "lucide-react";
 
 import { cn } from "@/lib/utils";
+import { getPlatform } from "@/platform";
 import type { Checkpoint } from "@/protocol/Checkpoint";
 import type { ConfigOption } from "@/protocol/ConfigOption";
+import { useSelection } from "@/runtime/selection";
 
-import { AgentMessageActions, UserMessageActions } from "./MessageActions";
 import { ChatMarkdown } from "./ChatMarkdown";
+import { AgentMessageActions, UserMessageActions } from "./MessageActions";
+import { extractCitations, keepLineBreaks } from "./markdown.logic";
+import { reportLine, reportState } from "./report.logic";
 import type { TimelineRow } from "./timeline.logic";
+import {
+  TraceBadge,
+  TraceChevron,
+  TraceContent,
+  TraceLeading,
+  TraceLine,
+  TraceTitle,
+} from "./Trace";
 
-/** The plain rows of the conversation: what the user said, what the agent answered, and notices. */
+/**
+ * The rows of the conversation that are not steps: what the user said, what the agent answered, the notices in
+ * between, and a subagent's report. The old app's shapes — a full-width bordered bubble for the user, plain
+ * markdown for the agent with a citation row and a copy button, a bordered pill for a notice, a trace line for a
+ * report, and nothing at all for a worktree boundary.
+ */
 
 export function UserMessageRow({
   threadId,
   row,
   checkpoints,
+  config,
 }: {
   threadId: string;
   row: Extract<TimelineRow, { kind: "user" }>;
   checkpoints: Checkpoint[];
+  config: ConfigOption[];
 }) {
+  const text = row.text.trim();
   return (
-    <div className="group/message flex min-w-0 flex-col items-end gap-1">
-      <div className="max-w-[85%] min-w-0 rounded-2xl bg-secondary px-4 py-2.5">
-        <ChatMarkdown text={row.text} />
+    <div className="flex min-w-0 flex-col gap-[4px]">
+      {text.length === 0 ? null : (
+        <div className="flex min-w-0 flex-col gap-[6px] rounded-[12px] border border-panel-border bg-row-active px-[14px] py-[10px]">
+          <ChatMarkdown text={keepLineBreaks(row.text)} />
+        </div>
+      )}
+      <div className="flex min-w-0 items-center justify-end gap-[8px] px-[4px]">
+        <UserMessageActions
+          threadId={threadId}
+          entryIndex={row.index}
+          text={row.text}
+          checkpoints={checkpoints}
+          config={config}
+        />
       </div>
-      <UserMessageActions
-        threadId={threadId}
-        entryIndex={row.index}
-        text={row.text}
-        checkpoints={checkpoints}
-      />
+    </div>
+  );
+}
+
+/** The pages an answer links to: one chip per host, opening the address the way a link in the text would. */
+function CitationsRow({ text }: { text: string }) {
+  const citations = extractCitations(text);
+  if (citations.length === 0) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-[5px] pt-[6px]">
+      {citations.map((citation) => (
+        <button
+          key={citation.url}
+          type="button"
+          title={citation.url}
+          onClick={() =>
+            void getPlatform()
+              .then((platform) => platform.openExternal(citation.url))
+              .catch(() => undefined)
+          }
+          className="flex items-center gap-[4px] rounded-[5px] border border-panel-border bg-card px-[6px] py-[2px] text-[11px] text-muted-foreground transition-colors hover:border-ring hover:bg-accent hover:text-foreground"
+        >
+          <LinkIcon className="size-[10.5px] text-subtle-foreground" aria-hidden />
+          <span className="max-w-[220px] overflow-hidden text-ellipsis whitespace-nowrap">
+            {citation.hostname}
+          </span>
+        </button>
+      ))}
     </div>
   );
 }
@@ -46,49 +99,111 @@ export function AgentMessageRow({
   config: ConfigOption[];
 }) {
   return (
-    <div className="group/message min-w-0">
+    <div className="flex min-w-0 flex-col gap-[6px] px-[2px]">
       <ChatMarkdown text={row.text} />
-      <div className="mt-0.5 flex items-center gap-0.5">
-        <AgentMessageActions
-          threadId={threadId}
-          entryIndex={row.index}
-          text={row.text}
-          prompt={prompt}
-          config={config}
-        />
-      </div>
+      <CitationsRow text={row.text} />
+      {row.text.trim().length === 0 ? null : (
+        <div className="flex items-center justify-end px-[2px]">
+          <AgentMessageActions
+            threadId={threadId}
+            entryIndex={row.index}
+            text={row.text}
+            prompt={prompt}
+            config={config}
+          />
+        </div>
+      )}
     </div>
   );
 }
 
 export function NoticeRow({ row }: { row: Extract<TimelineRow, { kind: "notice" }> }) {
-  const busy = row.event?.active === true;
   return (
     <div
       role="note"
       className={cn(
-        "flex min-w-0 items-center gap-1.5 py-0.5 text-xs",
-        row.error ? "text-destructive" : "text-muted-foreground",
+        "flex w-full min-w-0 flex-wrap items-center gap-[8px] rounded-[6px] border px-[10px] py-[6px] text-[12px] leading-[1.5]",
+        row.error
+          ? "border-destructive-subtle-border bg-destructive-subtle text-destructive"
+          : "border-panel-border bg-background text-muted-foreground",
       )}
     >
-      {busy ? (
-        <LoaderCircle className="size-3 shrink-0 animate-spin" aria-hidden />
-      ) : row.error ? (
-        <CircleAlert className="size-3 shrink-0" aria-hidden />
-      ) : (
-        <Info className="size-3 shrink-0" aria-hidden />
-      )}
       <span className="min-w-0 flex-1">{row.text}</span>
     </div>
   );
 }
 
-export function BoundaryRow({ row }: { row: Extract<TimelineRow, { kind: "boundary" }> }) {
+/** The harness a report came from, in the colour the rest of the app gives that agent. */
+function HarnessMark({ harness }: { harness: string }) {
+  const tone =
+    harness === "claude"
+      ? "text-harness-claude"
+      : harness === "codex"
+        ? "text-harness-codex"
+        : harness === "antigravity"
+          ? "text-harness-antigravity"
+          : "text-muted-foreground";
+  return <Bot className={cn("size-3", tone)} aria-hidden />;
+}
+
+/**
+ * A subagent's report, which the host writes into the parent's conversation as a user entry. The old app read it
+ * back and drew a step: the child harness, its title, how the child's turn ended, an "Open" chip for the child
+ * session, and the report itself behind the chevron.
+ */
+export function SubagentReportRow({
+  row,
+  open,
+  onToggle,
+}: {
+  row: Extract<TimelineRow, { kind: "report" }>;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  const state = reportState(row.report.state);
   return (
-    <div className="flex min-w-0 items-center gap-2 py-1 text-xs text-subtle-foreground">
-      <span className="h-px flex-1 bg-border" aria-hidden />
-      <span className="shrink-0">{row.text}</span>
-      <span className="h-px flex-1 bg-border" aria-hidden />
+    <div className="flex min-w-0 flex-col">
+      <TraceLine open={open} onToggle={onToggle} label={`${reportLine(row.report)}, show the report`}>
+        <TraceLeading>
+          <HarnessMark harness={row.report.harness} />
+        </TraceLeading>
+        <TraceTitle
+          className={cn(
+            "overflow-hidden text-ellipsis whitespace-nowrap",
+            open ? "text-muted-foreground" : "text-subtle-foreground",
+          )}
+        >
+          {row.report.title}
+        </TraceTitle>
+        <TraceBadge tone={state.tone}>{state.label}</TraceBadge>
+        <button
+          type="button"
+          onClick={(event) => {
+            event.stopPropagation();
+            useSelection.getState().select(row.report.id);
+          }}
+          className="shrink-0 rounded-[4px] border border-panel-border bg-card px-[5px] py-[1px] text-[11px] whitespace-nowrap text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+        >
+          Open
+        </button>
+        <TraceChevron open={open} />
+      </TraceLine>
+      {open ? (
+        <TraceContent>
+          <div className="py-[2px] text-[12px] text-foreground">
+            <ChatMarkdown text={row.report.body} className="text-[12px]" />
+          </div>
+        </TraceContent>
+      ) : null}
     </div>
   );
+}
+
+/**
+ * A worktree switch. The old app drew nothing here at all: the user's next bubble already says the conversation
+ * moved, and a rule with a label in it would be one more thing between two messages.
+ */
+export function BoundaryRow({ row }: { row: Extract<TimelineRow, { kind: "boundary" }> }) {
+  void row;
+  return null;
 }
