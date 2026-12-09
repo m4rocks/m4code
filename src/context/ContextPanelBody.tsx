@@ -39,7 +39,6 @@ import { Panel, PanelLabel, PanelRow, PanelRows } from "@/ui/panel";
 
 import { formatCost, formatPercent, formatTokens } from "./format.logic";
 import { contextFraction } from "./usage.logic";
-import { CreatePrRow } from "./GitRows";
 import { useGitStatus } from "./useGitStatus";
 
 /**
@@ -110,7 +109,17 @@ function OpenInEditor({ cwd }: { cwd: string | null }) {
   const editors = useQuery({ queryKey: ["editors"], queryFn: () => api.editors(), staleTime: 60_000 });
   const available = (editors.data ?? []).filter((editor) => editor.available);
   const preferred = available.find((editor) => editor.preferred) ?? available[0];
-  if (cwd === null || preferred === undefined) return null;
+  // The row keeps its place while the list loads or no folder is chosen, so the rows under it never jump; only a
+  // machine with no editor at all goes without it.
+  if (editors.isSuccess && preferred === undefined) return null;
+  if (cwd === null || preferred === undefined) {
+    return (
+      <PanelRow disabled>
+        <Lead icon={ExternalLink} />
+        <span className="min-w-0 flex-1 truncate text-foreground">Open in editor</span>
+      </PanelRow>
+    );
+  }
   return (
     <div className="flex items-center gap-px">
       <div className="min-w-0 flex-1">
@@ -171,6 +180,9 @@ function Actions() {
   const ahead = status?.ahead ?? 0;
   const isRepo = status !== null;
   const nothing = isRepo && !dirty && ahead === 0;
+  // The git rows stand from the start and wait, disabled, for the folder's status: they leave only once the folder
+  // turns out not to be a repository, so nothing below them moves while it loads.
+  const showsGit = cwd !== null && git.error === null;
 
   const run = async (op: GitOp, work: () => Promise<string>, failure: string) => {
     setBusy(op);
@@ -227,7 +239,7 @@ function Actions() {
           disabled={cwd === null}
           onClick={() => cwd !== null && void attempt(() => api.revealFolder(cwd), "Could not open the folder")}
         />
-        {cwd !== null && isRepo ? (
+        {showsGit ? (
           <>
             <ActionRow
               icon={GitCommitHorizontal}
@@ -243,17 +255,16 @@ function Actions() {
                 )
               }
               busy={busy === "commit"}
-              disabled={busy !== null || nothing}
+              disabled={!isRepo || busy !== null || nothing}
               onClick={() => void commitAndPush(cwd)}
             />
             <ActionRow
               icon={ArrowDownToLine}
               label={busy === "pull" ? "Pulling…" : "Pull"}
               busy={busy === "pull"}
-              disabled={busy !== null}
+              disabled={!isRepo || busy !== null}
               onClick={() => void run("pull", () => api.pull(cwd), "Could not pull")}
             />
-            <CreatePrRow cwd={cwd} threadId={threadId} />
           </>
         ) : null}
         <ActionRow

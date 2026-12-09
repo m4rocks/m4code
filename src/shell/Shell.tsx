@@ -118,7 +118,16 @@ export function Shell() {
         preset={expanded === "editor" ? "editor" : "default"}
         left={<SessionsPanel />}
         main={threadId ? <ChatView key={threadId} threadId={threadId} /> : <Home />}
-        right={github ? <GithubView /> : <ContextPanel />}
+        right={
+          // The cards stay mounted under the GitHub pane, so coming back finds them as they were rather than loading
+          // again row by row.
+          <>
+            <div className={cn("h-full", github && "hidden")}>
+              <ContextPanel />
+            </div>
+            {github ? <GithubView /> : null}
+          </>
+        }
         rightWide={github}
         editor={<EditorPane />}
         bottom={<TerminalPane />}

@@ -41,28 +41,23 @@ export interface PaneLayoutProps {
 }
 
 // The separator's grab area is wider than its 1px line, so the pointer is rarely over the line itself: the library's
-// own `data-separator="hover"` lights it instead of `:hover`.
-const line =
-  "bg-border transition-colors hover:bg-resize-handle-hover data-[separator=hover]:bg-resize-handle-hover data-[separator=active]:bg-resize-handle-hover";
+// own `data-separator="hover"` lights it instead of `:hover`. Every separator carries shadcn's grip, shown only while
+// the pointer is on it or it is being dragged, so a pane reads as movable without the grips standing in the way.
+const grip =
+  "[&>div]:opacity-0 [&>div]:transition-opacity data-[separator=hover]:[&>div]:opacity-100 data-[separator=active]:[&>div]:opacity-100";
+const line = cn(
+  "bg-border transition-colors hover:bg-resize-handle-hover data-[separator=hover]:bg-resize-handle-hover data-[separator=active]:bg-resize-handle-hover",
+  grip,
+);
 
 /**
- * The right column's own edge: no hairline, because the cards already draw their own outlines on the same surface.
- * The old app put a 2x28 pill in the 6px gutter and showed it on hover; so does this.
+ * The right column's own edge: no hairline, because the cards draw their own outlines. The 6px gutter lights up
+ * faintly under the pointer, with the grip in it, so the column shows it can be moved only when asked.
  */
-function Grip() {
-  return (
-    <div
-      data-grip
-      aria-hidden
-      className="grid h-full w-full place-items-center bg-transparent outline-none"
-    >
-      <div className="h-7 w-[2px] rounded-full bg-transparent transition-colors group-hover/right-handle:bg-resize-handle group-data-[separator=hover]/right-handle:bg-resize-handle group-data-[separator=active]/right-handle:bg-resize-handle-hover" />
-    </div>
-  );
-}
-
-const rightHandle =
-  "group/right-handle w-[6px] bg-transparent transition-colors data-[separator=active]:bg-transparent";
+const rightHandle = cn(
+  "w-[6px] bg-transparent transition-colors data-[separator=hover]:bg-resize-handle-hover/40 data-[separator=active]:bg-resize-handle-hover/60",
+  grip,
+);
 
 function remember(group: string) {
   return (layout: Layout, meta: LayoutChangedMeta): void => {
@@ -99,12 +94,23 @@ export function PaneLayout({
   const showTerminal = terminalOpen && bottom != null;
   // A collapsed pane is still in the tree (see above), so it is made inert: Tab and screen readers skip what is hidden.
 
-  // The GitHub pane wants the old app's 560 and the inspector its 272, so opening one resizes the column once.
+  // The GitHub pane wants the old app's 560; leaving it gives the cards back the width they had, not a default.
   const wide = useRef(rightWide);
+  const cardsWidth = useRef(272);
   useEffect(() => {
     if (wide.current === rightWide) return;
     wide.current = rightWide;
-    rightPanel.current?.resize(rightWide ? 560 : 272);
+    const panel = rightPanel.current;
+    if (panel === null) return;
+    if (rightWide) {
+      const width = panel.getSize().inPixels;
+      if (width > 0) cardsWidth.current = width;
+    }
+    // A frame later, once the panel has taken the new limits: the cards' 440px maximum would clamp the GitHub pane,
+    // and its 380px minimum the cards.
+    const target = rightWide ? 560 : cardsWidth.current;
+    const frame = requestAnimationFrame(() => rightPanel.current?.resize(target));
+    return () => cancelAnimationFrame(frame);
   }, [rightWide]);
 
   // Before paint, so a pane that starts closed never flashes open for a frame.
@@ -137,7 +143,7 @@ export function PaneLayout({
         >
           <div inert={!showLeft} className="h-full min-h-0 overflow-hidden bg-background">{left}</div>
         </ResizablePanel>
-        <ResizableHandle className={cn(line, !showLeft && "hidden")} />
+        <ResizableHandle withHandle className={cn(line, !showLeft && "hidden")} />
 
         <ResizablePanel id="center" minSize="30" className="min-w-0">
           {/* The session list runs the window's full height; the top bar and everything under it sit beside it. */}
@@ -173,7 +179,7 @@ export function PaneLayout({
                           main
                         )}
                       </ResizablePanel>
-                      <ResizableHandle className={cn(line, !showEditor && "hidden")} />
+                      <ResizableHandle withHandle className={cn(line, !showEditor && "hidden")} />
                       <ResizablePanel
                         id="editor"
                         panelRef={editorPanel}
@@ -189,9 +195,7 @@ export function PaneLayout({
                     </ResizablePanelGroup>
                   </ResizablePanel>
 
-                  <ResizableHandle className={cn(rightHandle, !showRight && "hidden")}>
-                    <Grip />
-                  </ResizableHandle>
+                  <ResizableHandle withHandle className={cn(rightHandle, !showRight && "hidden")} />
                   <ResizablePanel
                     id="right"
                     panelRef={rightPanel}
@@ -207,7 +211,7 @@ export function PaneLayout({
                   </ResizablePanel>
                 </ResizablePanelGroup>
               </ResizablePanel>
-              <ResizableHandle className={cn(line, !showTerminal && "hidden")} />
+              <ResizableHandle withHandle className={cn(line, !showTerminal && "hidden")} />
               <ResizablePanel
                 id="terminal"
                 panelRef={terminalPanel}

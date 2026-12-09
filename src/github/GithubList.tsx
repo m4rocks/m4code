@@ -81,7 +81,7 @@ export function GithubList({
   const items = page?.items ?? [];
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-background">
+    <div className="flex h-full min-h-0 flex-col">
       <div className="flex shrink-0 flex-col gap-2 border-b border-border p-3">
         {/* Keyed on the committed query, so a filter picked elsewhere replaces anything left uncommitted in the box. */}
         <SearchBox key={formatQuery(query)} query={query} onAction={onAction} />

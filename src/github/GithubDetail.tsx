@@ -80,7 +80,7 @@ export function GithubDetailColumn({
   const pr = detail?.pr ?? null;
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-background">
+    <div className="flex h-full min-h-0 flex-col">
       {stacked ? (
         <div className="flex shrink-0 px-2.5 pt-2">
           <Button variant="ghost" size="sm" onClick={onBack} className="h-7 gap-1 px-2 text-xs text-muted-foreground">
