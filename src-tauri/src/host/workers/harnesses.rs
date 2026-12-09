@@ -198,25 +198,10 @@ fn set(host: &Host, params: Value) -> Result<Value, RpcError> {
     Ok(Value::Null)
 }
 
-/// Write what `apply` made of the settings, one changed top-level key at a time. `Host::set_setting` re-reads and
-/// validates the whole object as `Settings` and publishes it, so it stays the one writer.
+/// Write what `apply` made of the settings; `Host::save_settings` writes the changed keys and refreshes the harness
+/// list for the keys it is built from.
 fn save(host: &Host, before: &Settings, after: &Settings) -> Result<(), RpcError> {
-    let before = serde_json::to_value(before)?;
-    let after = serde_json::to_value(after)?;
-    let (Some(before), Some(after)) = (before.as_object(), after.as_object()) else {
-        return Err(RpcError::new(ErrorCode::Failed, "The settings are not an object."));
-    };
-    for (key, value) in after {
-        if before.get(key) == Some(value) {
-            continue;
-        }
-        host.set_setting(key, value.clone()).map_err(invalid)?;
-        // The harnesses a client sees, and the problem it words, follow what Settings holds.
-        if key == "enabled_harnesses" || key == "claude_path" {
-            host.refresh_harnesses();
-        }
-    }
-    Ok(())
+    host.save_settings(before, after).map_err(invalid)
 }
 
 /// Apply one write of the page to `settings`, refusing what the page refuses. `harness` is the harness whose page made
@@ -319,14 +304,14 @@ fn only_claude(harness: Harness) -> Result<(), String> {
     }
 }
 
-/// The `claude` CLI Settings pins: an existing file, or a program on the PATH, as the old page checked it.
+/// The `claude` CLI Settings pins: an existing file, or the absolute path of a program on the PATH. A bare name is
+/// resolved before it is stored, because discovery only honours a path that is a file.
 fn executable(text: &str) -> Result<PathBuf, String> {
     let path = Path::new(text.trim());
-    if path.is_file() || crate::harness::find(text.trim()).is_some() {
-        Ok(path.to_path_buf())
-    } else {
-        Err(format!("Claude path: “{text}” is not a file or a program on PATH."))
+    if path.is_file() {
+        return Ok(path.to_path_buf());
     }
+    crate::harness::find(text.trim()).ok_or_else(|| format!("Claude path: “{text}” is not a file or a program on PATH."))
 }
 
 // ---- harness.setModels ---------------------------------------------------------------------------------------------
@@ -412,10 +397,12 @@ mod tests {
 
     #[test]
     fn the_page_reads_the_settings_the_old_page_read() {
+        // A real file, so the answer does not depend on whether this machine has the CLI installed.
+        let pinned = tempfile::Builder::new().prefix("claude").suffix(".exe").tempfile().unwrap();
         let settings = Settings {
             enabled_harnesses: Some(vec![Harness::Claude, Harness::Codex]),
             chrome_default: true,
-            claude_path: Some(PathBuf::from("/usr/local/bin/claude")),
+            claude_path: Some(pinned.path().to_path_buf()),
             limits: Limits::parse("dataviz, claude-api").unwrap(),
             claude_subagents: SubagentAccess { on: false, cross_harness: false, edits: true },
             ..Settings::default()
@@ -426,8 +413,9 @@ mod tests {
         let claude = config.claude.unwrap();
         assert!(claude.chrome);
         assert_eq!(claude.hidden_skills, "dataviz, claude-api");
-        assert_eq!(claude.executable.as_deref(), Some("/usr/local/bin/claude"));
-        assert!(claude.found.is_some(), "a pinned path is checked as a program too");
+        let pinned = pinned.path().to_string_lossy().into_owned();
+        assert_eq!(claude.executable.as_deref(), Some(pinned.as_str()));
+        assert_eq!(claude.found.as_deref(), Some(pinned.as_str()), "the pinned path is the one discovery answers");
         assert!(!config.delegation.on);
         assert!(config.delegation.refusal.is_none(), "Claude Code can be a subagent");
         assert!(config_of(&settings, Harness::Codex, None).enabled);
@@ -536,16 +524,5 @@ mod tests {
         assert_eq!(settings.picked_models(Harness::Codex).to_vec(), ["gpt".to_string()]);
         store_picked(&mut settings, Harness::Claude, vec![]);
         assert!(settings.picked_models(Harness::Claude).is_empty(), "no list is every model on");
-    }
-
-    #[test]
-    fn only_the_top_level_keys_that_changed_are_written() {
-        let before = Settings::default();
-        let mut after = before.clone();
-        after.chrome_default = true;
-        let before: serde_json::Map<String, Value> = serde_json::to_value(&before).unwrap().as_object().unwrap().clone();
-        let after: serde_json::Map<String, Value> = serde_json::to_value(&after).unwrap().as_object().unwrap().clone();
-        let changed: Vec<&String> = after.iter().filter(|(key, value)| before.get(*key) != Some(value)).map(|(key, _)| key).collect();
-        assert_eq!(changed, ["chrome_default"]);
     }
 }

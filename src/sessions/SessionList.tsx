@@ -73,20 +73,51 @@ export function SessionList({ query = "", projectId = null }: { query?: string; 
   const rows = buildSessionList(Object.values(threads), now, { childrenOpen, shelves });
   const projectName = (id: string | null) => projects.find((project) => project.id === id)?.name ?? "";
 
-  const matches = (row: { thread: SessionThread }) => {
-    if (projectId !== null && row.thread.projectId !== projectId) return false;
-    if (query === "") return true;
-    const title = row.thread.title.toLowerCase();
-    const project = projectName(row.thread.projectId).toLowerCase();
-    const cwd = row.thread.cwd.toLowerCase();
-    return title.includes(query) || project.includes(query) || cwd.includes(query);
+  const holds = (thread: SessionThread) => {
+    if (projectId !== null && thread.projectId !== projectId) return false;
+    return query === "" || names(thread);
   };
 
-  const threadRows = rows.filter((row): row is Extract<Row, { kind: "thread" }> => row.kind === "thread");
-  const shelfRows = rows.filter((row): row is Extract<Row, { kind: "shelf" }> => row.kind === "shelf");
-  const visible = threadRows.filter(matches);
+  const names = (thread: SessionThread) => {
+    const title = thread.title.toLowerCase();
+    const project = projectName(thread.projectId).toLowerCase();
+    return title.includes(query) || project.includes(query) || thread.cwd.toLowerCase().includes(query);
+  };
+
+  /**
+   * A row stays while it or one of its ancestors holds: a matching child under a parent that does not match would be
+   * read as a session at the top of the list, and the tree would come apart.
+   */
+  const keeps = (thread: SessionThread): boolean => {
+    let current: SessionThread | undefined = thread;
+    const seen = new Set<string>();
+    while (current !== undefined && !seen.has(current.id)) {
+      if (holds(current)) return true;
+      if (query === "") return false;
+      seen.add(current.id);
+      current = current.parentId === null ? undefined : threads[current.parentId];
+    }
+    return false;
+  };
+
+  // The rows keep the order the logic gave them: the sessions first, then each shelf with the sessions it holds.
+  const groups: { shelf: Extract<Row, { kind: "shelf" }>; rows: Row[] }[] = [];
+  const top: Row[] = [];
+  for (const row of rows) {
+    if (row.kind === "shelf") groups.push({ shelf: row, rows: [] });
+    else if (groups.length === 0) top.push(row);
+    else groups[groups.length - 1].rows.push(row);
+  }
+
+  const visible = top.filter((row): row is Extract<Row, { kind: "thread" }> =>
+    row.kind === "thread" ? keeps(row.thread) : false,
+  );
   const selected = visible.find((row) => row.thread.id === selectedId);
   const recent = visible.filter((row) => row !== selected);
+  // A folded shelf still shows its header and count; only a search that nothing in it holds hides it.
+  const folded = groups.filter(
+    (group) => query === "" || group.rows.some((row) => row.kind === "thread" && keeps(row.thread)),
+  );
 
   const toggleChildren = (id: string) => {
     // A parent with no explicit state follows the default: open while it is still going, folded once settled.
@@ -147,7 +178,14 @@ export function SessionList({ query = "", projectId = null }: { query?: string; 
                 {recentOpen ? <div className="flex flex-col gap-0.5">{recent.map(draw)}</div> : null}
               </>
             )}
-            {query === "" ? shelfRows.map(draw) : null}
+            {folded.map((group) => (
+              <div key={`shelf:${group.shelf.shelf}`} className="flex flex-col">
+                {draw(group.shelf)}
+                {group.shelf.expanded
+                  ? group.rows.map((row) => (row.kind === "thread" && keeps(row.thread) ? draw(row) : null))
+                  : null}
+              </div>
+            ))}
           </>
         )}
       </div>

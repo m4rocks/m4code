@@ -155,6 +155,27 @@ impl Host {
         Ok(())
     }
 
+    /// Write what changed between two settings values, one top-level key at a time, through `set_setting`, which
+    /// re-reads and validates the whole object and stays the one writer. A key `probe_harnesses` reads refreshes the
+    /// harness list too, so every client's harness menu and model picker follow the write.
+    pub fn save_settings(&self, before: &crate::store::Settings, after: &crate::store::Settings) -> Result<(), String> {
+        let before = serde_json::to_value(before).map_err(|e| e.to_string())?;
+        let after = serde_json::to_value(after).map_err(|e| e.to_string())?;
+        let (Some(before), Some(after)) = (before.as_object(), after.as_object()) else {
+            return Err("The settings are not an object.".into());
+        };
+        for (key, value) in after {
+            if before.get(key) == Some(value) {
+                continue;
+            }
+            self.set_setting(key, value.clone())?;
+            if changes_harnesses(key) {
+                self.refresh_harnesses();
+            }
+        }
+        Ok(())
+    }
+
     // ---- threads ------------------------------------------------------------------------------------------------
 
     /// Persist a thread row and tell every client.
@@ -582,6 +603,12 @@ pub async fn start(options: Options) -> Result<Launch, String> {
     Ok(Launch::Started(Started { host, addr: bound.addr, server, _lock: lock }))
 }
 
+/// The settings `probe_harnesses` reads: the harnesses on offer, their executable, their model catalogs and ticks,
+/// and their permission modes. A write to one of them changes the harness list a client sees.
+fn changes_harnesses(key: &str) -> bool {
+    matches!(key, "enabled_harnesses" | "claude_path" | "claude_models" | "claude_picked" | "harness_modes" | "custom_subagents")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -590,6 +617,30 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let host = Host::open(dir.path().to_path_buf()).unwrap();
         (host, dir)
+    }
+
+    #[test]
+    fn only_the_settings_the_harness_list_is_built_from_refresh_it() {
+        for key in ["enabled_harnesses", "claude_path", "claude_models", "claude_picked", "harness_modes", "custom_subagents"] {
+            assert!(changes_harnesses(key), "{key} changes the harness list");
+        }
+        for key in ["chrome_default", "theme", "limits", "editor"] {
+            assert!(!changes_harnesses(key), "{key} leaves the harness list alone");
+        }
+    }
+
+    #[test]
+    fn a_settings_write_saves_exactly_the_keys_that_changed() {
+        let (host, _data) = host();
+        let before = host.settings();
+        let mut after = before.clone();
+        after.chrome_default = true;
+        after.claude_picked = vec!["opus".into()];
+        host.save_settings(&before, &after).unwrap();
+        let now = host.settings();
+        assert!(now.chrome_default, "the changed key is saved");
+        assert_eq!(now.claude_picked, ["opus"]);
+        assert_eq!(now.limits, before.limits, "a key that did not change is left alone");
     }
 
     #[test]

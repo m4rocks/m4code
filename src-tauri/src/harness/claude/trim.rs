@@ -66,11 +66,11 @@ pub const FLUFF: [Trim; 14] = [
     Trim::AdvisorTool,
 ];
 
-/// The settings a m4code session of Claude Code starts with (the Agent SDK's `settings` option): `FLUFF` turned off,
-/// for that session only, so Claude Code run in a terminal keeps everything.
-pub fn session_settings() -> Value {
+/// The settings a m4code session of Claude Code starts with (the Agent SDK's `settings` option): `FLUFF` and the
+/// skills the user hid turned off, for that session only, so Claude Code run in a terminal keeps everything.
+pub fn session_settings(limits: &Limits) -> Value {
     let mut settings = Map::new();
-    apply(&mut settings, &FLUFF, &Limits::default(), &[]);
+    apply(&mut settings, &FLUFF, limits, &[]);
     Value::Object(settings)
 }
 
@@ -356,7 +356,7 @@ mod tests {
 
     #[test]
     fn a_session_goes_without_the_fluff_and_keeps_what_the_model_expects() {
-        let settings = session_settings();
+        let settings = session_settings(&Limits::default());
         let deny: Vec<&str> = settings["permissions"]["deny"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
         assert!(deny.contains(&"ScheduleWakeup") && deny.contains(&"PushNotification"));
         for kept in ["AskUserQuestion", "EnterPlanMode", "NotebookEdit", "Bash"] {
@@ -365,6 +365,15 @@ mod tests {
         assert_eq!(settings["disableWorkflows"], json!(true));
         assert_eq!(settings["env"]["CLAUDE_CODE_DISABLE_ADVISOR_TOOL"], json!("1"));
         assert!(settings["env"].get("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS").is_none(), "background tasks stay");
+    }
+
+    #[test]
+    fn a_hidden_skill_is_off_for_sessions_and_leaves_the_rest_alone() {
+        let limits = Limits::parse("dataviz, claude-api").unwrap();
+        let settings = session_settings(&limits);
+        assert_eq!(settings["skillOverrides"]["dataviz"], json!("off"));
+        assert_eq!(settings["skillOverrides"]["claude-api"], json!("off"));
+        assert!(settings["disableWorkflows"] == json!(true), "the trims are still applied");
     }
 
     #[test]

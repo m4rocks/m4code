@@ -252,7 +252,7 @@ impl Actor {
             child_edits: None,
             settings: &settings,
             executable_override: discovered.as_deref(),
-            chrome: false,
+            chrome: settings.chrome_default,
         };
         // Tests and the dev runner point every harness at one fake agent, which needs none of the harness's setup.
         let override_server = std::env::var("M4CODE_ACP_SERVER").ok().filter(|s| !s.is_empty());
@@ -330,6 +330,7 @@ impl Actor {
             }
         };
         self.thread.apply_session(&result);
+        self.record_catalog();
         options.sort_by_key(|(category, _)| category != "model");
         for (category, value) in options {
             self.apply_option(&category, &value).await;
@@ -362,6 +363,27 @@ impl Actor {
         self.thread.entries = before;
         for event in deferred {
             Box::pin(self.on_event(event)).await;
+        }
+    }
+
+    /// What `session/new` answered about the harness's models and permission modes is the freshest catalog there is:
+    /// keep it in the settings, where the harness page and the model picker read it.
+    fn record_catalog(&self) {
+        let before = self.host.settings();
+        let mut after = before.clone();
+        let mut changed = false;
+        if let Some(option) = self.thread.option("model") {
+            let models: Vec<crate::harness::subagents::AgentModel> = option
+                .choices
+                .iter()
+                .filter(|(id, _)| !id.is_empty())
+                .map(|(id, name)| crate::harness::subagents::AgentModel { id: id.clone(), name: name.clone() })
+                .collect();
+            changed |= after.set_harness_models(self.harness, models);
+        }
+        changed |= after.set_harness_modes(self.harness, self.thread.modes.clone());
+        if changed && let Err(why) = self.host.save_settings(&before, &after) {
+            eprintln!("the models {} reported were not saved: {why}", self.harness.name());
         }
     }
 

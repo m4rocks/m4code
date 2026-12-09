@@ -220,7 +220,7 @@ pub fn prepare_session(
     }
     let mut allowed = crate::mcp::allowed_tools(tools_off);
     allowed.push("mcp__m4code__workspace_context".into());
-    let session_meta = claude_meta(plugin_dir.as_deref(), &allowed, &extra, Some(trim::session_settings()));
+    let session_meta = claude_meta(plugin_dir.as_deref(), &allowed, &extra, Some(trim::session_settings(&settings.limits)));
     (env, session_meta)
 }
 
