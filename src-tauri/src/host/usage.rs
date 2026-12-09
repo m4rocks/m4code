@@ -17,8 +17,11 @@ use crate::harness::Harness;
 use crate::protocol::{ErrorCode, Event, Pace, RpcError, SpendDay, UsageWindow};
 use crate::store::db::now_ms;
 
-/// How old a stored reading may be before `usage.windows` reads the harnesses again.
+/// How old a stored reading may be before it is read again, for an adapter that names no interval of its own.
 const STALE_MS: i64 = 5 * 60 * 1000;
+
+/// How often the host looks for readings that are due, so the meters move without anyone pressing refresh.
+const POLL: Duration = Duration::from_secs(30);
 
 /// How long the harnesses get to answer before the stored readings are used instead.
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(20);
@@ -56,6 +59,25 @@ fn windows_at(host: &Host, now: i64) -> Vec<UsageWindow> {
         .collect();
     windows.sort_by(|left, right| (rank(left.harness), &left.id).cmp(&(rank(right.harness), &right.id)));
     windows
+}
+
+/// Reads every harness whose reading is due, now and then every `POLL`, and publishes what changed. Without it a
+/// reading taken before the first session (Claude's comes from the sessions' own reports) would never be taken again.
+pub fn start(host: Arc<Host>) {
+    // The fake agent stands in for every harness, and their real CLIs must not run beside it.
+    if std::env::var("M4CODE_ACP_SERVER").is_ok_and(|server| !server.is_empty()) {
+        return;
+    }
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(POLL);
+        loop {
+            tick.tick().await;
+            let due = stale(&host, now_ms());
+            if !due.is_empty() {
+                refresh(&host, due).await;
+            }
+        }
+    });
 }
 
 pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value, RpcError> {
@@ -152,8 +174,8 @@ fn readers(host: &Host) -> Vec<Harness> {
         .collect()
 }
 
-/// The harnesses that are due a reading: those an adapter can read, whose stored windows are old, and whose last try
-/// is old too, so a harness that answers with nothing is not asked on every poll.
+/// The harnesses that are due a reading: those an adapter can read, whose stored windows are older than the adapter's
+/// own interval, and whose last try is too, so a harness that answers with nothing is not asked on every poll.
 fn stale(host: &Host, now: i64) -> Vec<Harness> {
     let stored = host.db.usage_windows();
     readers(host)
@@ -161,9 +183,20 @@ fn stale(host: &Host, now: i64) -> Vec<Harness> {
         .filter(|harness| {
             let checked = stored.iter().filter(|row| row.harness == harness.key()).map(|row| row.checked_at).max();
             let attempted = host.db.setting("usage", harness.key()).and_then(|value| value.as_i64());
-            [checked, attempted].into_iter().flatten().all(|at| now - at > STALE_MS)
+            let after = interval_ms(*harness);
+            [checked, attempted].into_iter().flatten().all(|at| now - at > after)
         })
         .collect()
+}
+
+/// How long one harness's reading stays good: its adapter's own interval, or five minutes.
+fn interval_ms(harness: Harness) -> i64 {
+    harness
+        .adapter()
+        .usage
+        .as_ref()
+        .and_then(|usage| usage.every)
+        .map_or(STALE_MS, |every| i64::try_from(every.as_millis()).unwrap_or(STALE_MS))
 }
 
 /// Read the harnesses again and store what they say. A reading that fails or arrives too late keeps what is stored.
@@ -300,18 +333,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_harness_is_asked_again_only_after_five_minutes() {
+    async fn a_harness_is_asked_again_only_after_its_own_interval() {
         let (host, _data) = host();
         let now = now_ms();
         // Nothing stored and nothing tried: every harness with a reader is due.
         let due = stale(&host, now);
-        assert!(due.contains(&Harness::Claude), "{due:?}");
+        assert!(due.contains(&Harness::Codex), "{due:?}");
         assert!(!due.contains(&Harness::OpenCode), "no reader of its own");
         // A fresh reading, and a fresh try, keep it out.
-        host.db.save_usage_window("claude", "five_hour", "5-hour", Some(10.0), Some(now + 60_000), Some(FIVE_HOUR_MINS));
+        host.db.save_usage_window("codex", "five_hour", "5-hour", Some(10.0), Some(now + 60_000), Some(FIVE_HOUR_MINS));
+        host.db.set_setting("usage", "codex", &json!(now));
+        assert!(!stale(&host, now + 4 * 60_000).contains(&Harness::Codex), "a reading four minutes old is good enough");
+        assert!(stale(&host, now + 6 * 60_000).contains(&Harness::Codex), "a reading six minutes old is not");
+    }
+
+    #[tokio::test]
+    async fn claude_is_read_again_within_a_couple_of_minutes() {
+        // Its reading is the sessions' own reports on disk, so a session started after the last try still shows soon.
+        let (host, _data) = host();
+        let now = now_ms();
         host.db.set_setting("usage", "claude", &json!(now));
-        assert!(!stale(&host, now + 4 * 60_000).contains(&Harness::Claude), "a reading four minutes old is good enough");
-        assert!(stale(&host, now + 6 * 60_000).contains(&Harness::Claude), "a reading six minutes old is not");
+        assert!(!stale(&host, now + 30_000).contains(&Harness::Claude));
+        assert!(stale(&host, now + 2 * 60_000).contains(&Harness::Claude));
     }
 
     #[tokio::test]

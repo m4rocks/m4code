@@ -69,7 +69,8 @@ pub const ADAPTER: Adapter = Adapter {
     },
     usage: Some(super::UsageSource {
         read: |_| Ok(vec![super::limits::Pool { name: "Claude Code".into(), usage: usage::latest_limits(&usage::snapshot_dir()) }]),
-        every: None,
+        // A read of the sessions' reports on disk, cheap enough to take every minute.
+        every: Some(std::time::Duration::from_secs(60)),
         after_turn: false,
         live: None,
     }),

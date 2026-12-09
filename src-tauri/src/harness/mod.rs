@@ -173,8 +173,7 @@ pub struct SessionReport {
 pub struct UsageSource {
     /// Reads the agent's limits, given the executable set in Settings when it needs one.
     pub read: fn(Option<&Path>) -> Result<Vec<limits::Pool>, String>,
-    /// How often m4code probes on its own. `None` reads only when the user refreshes; local reports
-    /// can still refresh the meters independently.
+    /// How long a reading stays good before the host's poller reads again; `None` means five minutes.
     pub every: Option<std::time::Duration>,
     /// Whether the end of a turn asks again.
     pub after_turn: bool,

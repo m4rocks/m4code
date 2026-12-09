@@ -659,6 +659,7 @@ pub async fn start(options: Options) -> Result<Launch, String> {
     workers::start(host.clone());
     bridge::start(host.clone());
     watch::start(host.clone());
+    usage::start(host.clone());
     host.refresh_models();
     Ok(Launch::Started(Started { host, addr: bound.addr, server, _lock: lock }))
 }

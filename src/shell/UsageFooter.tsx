@@ -4,7 +4,7 @@ import { toast } from "sonner";
 
 import { formatResetIn } from "@/context/format.logic";
 import { harnessLabel } from "@/context/session.logic";
-import { windowFraction } from "@/context/usage.logic";
+import { usagePools, windowFraction, type UsagePool } from "@/context/usage.logic";
 import { useNow } from "@/context/useNow";
 import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
@@ -23,8 +23,6 @@ import { settingChoice } from "@/settings/settings.logic";
  * dimmed, and a harness with no reading yet still gets its row, with two empty bars.
  */
 
-const FIVE_HOUR = "five_hour";
-const SEVEN_DAY = "seven_day";
 /** After this long a reading is shown dim: the reset time stays true, but the share may have moved. */
 const STALE_AFTER_MS = 15 * 60_000;
 
@@ -41,10 +39,13 @@ const TONES: Partial<Record<Harness, string>> = {
   antigravity: "bg-harness-antigravity",
 };
 
-/** The five-hour and seven-day readings, by id: a harness that only reports a week leaves the five-hour column empty
- *  rather than drawing its week there. */
-function columnsFor(windows: UsageWindow[]): [UsageWindow | undefined, UsageWindow | undefined] {
-  return [windows.find((window) => window.id === FIVE_HOUR), windows.find((window) => window.id === SEVEN_DAY)];
+/**
+ * The marks a row's label column shows: the harness's own, or, for a model group of a split reading, the providers
+ * the group runs (Antigravity's "Claude and GPT models" shows both), as the old footer drew them.
+ */
+function marksFor(harness: Harness, pool: string | null): Harness[] {
+  if (pool !== null && /claude/i.test(pool)) return /gpt/i.test(pool) ? ["claude", "codex"] : ["claude"];
+  return [harness];
 }
 
 /** `2h 15m`, `3d 4h`, `45m`: the countdown inside a bar, in the old app's two largest units. */
@@ -69,7 +70,8 @@ function Meter({
   const stale = window !== undefined && now - window.checkedAt > STALE_AFTER_MS;
   const shown = used === null ? null : left ? 1 - used : used;
   const percent = shown === null ? "—" : `${Math.round(shown * 100)}%`;
-  const reset = window === undefined ? null : countdown(window.resetsAt, now);
+  // A window that has never been used reports a reset at 0 rather than none: it has nothing to count down to.
+  const reset = window === undefined || !window.resetsAt ? null : countdown(window.resetsAt, now);
   const tone =
     used !== null && used >= 0.9
       ? "bg-destructive"
@@ -106,18 +108,23 @@ function Meter({
   );
 }
 
-function SourceRow({ harness, windows, left, now }: { harness: Harness; windows: UsageWindow[]; left: boolean; now: number }) {
-  const [five, seven] = columnsFor(windows);
+function SourceRow({ harness, pool, left, now }: { harness: Harness; pool: UsagePool; left: boolean; now: number }) {
+  const title = pool.name === null ? harnessLabel(harness) : `${harnessLabel(harness)}: ${pool.name}`;
   return (
     <div className="flex items-center gap-1.5">
-      <span className="grid w-[30px] shrink-0 place-items-center" title={harnessLabel(harness)}>
-        <HarnessLogo harness={harness} className="size-3" />
+      <span className="flex w-[30px] shrink-0 items-center justify-center gap-[3px]" title={title}>
+        {marksFor(harness, pool.name).map((mark) => (
+          <HarnessLogo key={mark} harness={mark} className="size-3" />
+        ))}
       </span>
-      <Meter harness={harness} window={five} left={left} now={now} />
-      <Meter harness={harness} window={seven} left={left} now={now} />
+      <Meter harness={harness} window={pool.five} left={left} now={now} />
+      <Meter harness={harness} window={pool.seven} left={left} now={now} />
     </div>
   );
 }
+
+/** A harness with no reading yet still gets its row, with two empty bars. */
+const EMPTY_POOL: UsagePool = { key: "", name: null, five: undefined, seven: undefined };
 
 export function UsageFooter() {
   const windows = useAppStore((state) => state.usage);
@@ -137,6 +144,11 @@ export function UsageFooter() {
       dashboard: DASHBOARDS[info.harness] ?? null,
     }))
     .filter((row) => row.bars || row.dashboard !== null);
+
+  const poolsOf = (harness: Harness): UsagePool[] => {
+    const pools = usagePools(windows.filter((window) => window.harness === harness));
+    return pools.length === 0 ? [EMPTY_POOL] : pools;
+  };
 
   const refresh = async () => {
     try {
@@ -174,12 +186,11 @@ export function UsageFooter() {
         <Fragment key={row.harness}>
           {index === 0 ? null : <div className="my-[2px] h-px w-full bg-border" />}
           {row.bars ? (
-            <SourceRow
-              harness={row.harness}
-              windows={windows.filter((window) => window.harness === row.harness)}
-              left={left}
-              now={now}
-            />
+            <div className="flex flex-col gap-[3px]">
+              {poolsOf(row.harness).map((pool) => (
+                <SourceRow key={pool.key} harness={row.harness} pool={pool} left={left} now={now} />
+              ))}
+            </div>
           ) : (
             <div className="flex items-center gap-1.5">
               <span className="grid w-[30px] shrink-0 place-items-center" title={harnessLabel(row.harness)}>
