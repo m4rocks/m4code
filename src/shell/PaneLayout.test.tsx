@@ -33,12 +33,12 @@ function Draft() {
   );
 }
 
-/** The layout as the window hands it over: editor mode is the same flag that opens the editor pane. */
+/** The layout as the window hands it over: the expanded mode is what opens the editor pane. */
 function Window() {
-  const editorOpen = useShellLayout((state) => state.editorOpen);
+  const expanded = useShellLayout((state) => state.expanded);
   return (
     <PaneLayout
-      preset={editorOpen ? "editor" : "default"}
+      preset={expanded === "editor" ? "editor" : "default"}
       left={<p>sessions</p>}
       main={<Draft />}
       right={<p>context</p>}
@@ -63,7 +63,7 @@ describe("PaneLayout", () => {
     fireEvent.change(draft, { target: { value: "half a sentence" } });
 
     act(() => useShellLayout.getState().toggleTerminal());
-    act(() => useShellLayout.getState().toggleEditor());
+    act(() => useShellLayout.getState().toggleExpanded("editor"));
     act(() => useShellLayout.getState().toggleLeft());
 
     expect(screen.getByLabelText("Draft")).toBe(draft);
@@ -73,7 +73,7 @@ describe("PaneLayout", () => {
   it("hides the terminal and the editor without unmounting them", () => {
     renderLayout();
     expect(useShellLayout.getState().terminalOpen).toBe(false);
-    expect(useShellLayout.getState().editorOpen).toBe(false);
+    expect(useShellLayout.getState().expanded).toBe(null);
 
     // Still in the tree, so their xterms, tabs and undo history survive the pane being hidden.
     expect(screen.getByText("shell")).toBeDefined();
@@ -84,12 +84,12 @@ describe("PaneLayout", () => {
   it("draws the same panels whatever is visible", () => {
     renderLayout();
     const before = panelCount();
-    expect(before).toBe(7);
+    expect(before).toBe(8);
 
     act(() => useShellLayout.getState().toggleLeft());
     act(() => useShellLayout.getState().toggleRight());
     act(() => useShellLayout.getState().toggleTerminal());
-    act(() => useShellLayout.getState().toggleEditor());
+    act(() => useShellLayout.getState().toggleExpanded("editor"));
 
     expect(panelCount()).toBe(before);
     expect(screen.getByText("sessions")).toBeDefined();

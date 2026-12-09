@@ -55,9 +55,9 @@ export function TopBar({ narrow, onOpenLeft, onOpenRight }: TopBarProps) {
   const activeThreadId = useSelection((state) => state.threadId);
   const leftOpen = useShellLayout((state) => state.leftOpen);
   const rightOpen = useShellLayout((state) => state.rightOpen);
-  const editorOpen = useShellLayout((state) => state.editorOpen);
+  const expanded = useShellLayout((state) => state.expanded);
   const terminalOpen = useShellLayout((state) => state.terminalOpen);
-  const toggleEditor = useShellLayout((state) => state.toggleEditor);
+  const toggleExpanded = useShellLayout((state) => state.toggleExpanded);
   const toggleTerminal = useShellLayout((state) => state.toggleTerminal);
 
   const thread = useAppStore((state) => (activeThreadId ? state.threads[activeThreadId] : undefined));
@@ -72,7 +72,7 @@ export function TopBar({ narrow, onOpenLeft, onOpenRight }: TopBarProps) {
       onDoubleClick={() => {
         void nativeWindow?.toggleMaximize();
       }}
-      className="flex shrink-0 items-center gap-1.5 border-b select-none"
+      className="flex shrink-0 items-center gap-1.5 select-none"
       style={{
         height: "var(--topbar-h)",
         paddingLeft: mac ? 78 : 8,
@@ -95,7 +95,7 @@ export function TopBar({ narrow, onOpenLeft, onOpenRight }: TopBarProps) {
         <ToggleButton label={narrow ? "Open context" : "Toggle context"} active={rightOpen} onClick={onOpenRight}>
           <PanelRight />
         </ToggleButton>
-        <ToggleButton label="Editor mode" active={editorOpen} onClick={toggleEditor}>
+        <ToggleButton label="Editor mode" active={expanded === "editor"} onClick={() => toggleExpanded("editor")}>
           <SquareSplitHorizontal />
         </ToggleButton>
         <ToggleButton label="Toggle terminal" active={terminalOpen} onClick={toggleTerminal}>

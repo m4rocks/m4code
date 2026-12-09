@@ -5,6 +5,7 @@ import { EditorPane } from "@/editor/EditorPane";
 import { useNarrow } from "@/hooks/useMediaQuery";
 import { Home } from "@/home/Home";
 import { currentRuntime } from "@/runtime/boot";
+import { usePlatform } from "@/platform/usePlatform";
 import { useSelection } from "@/runtime/selection";
 // The side effect is the registration: the session commands answer to the keyboard whether or not the sidebar
 // happens to be in the tree.
@@ -24,12 +25,26 @@ import { PaneLayout } from "./PaneLayout";
 import { SessionsPanel } from "./SessionsPanel";
 import { TopBar } from "./TopBar";
 
+/** The strip beside the window controls over the sidebar: a drag region, and room for macOS's traffic lights. */
+function WindowDragStrip() {
+  const platform = usePlatform();
+  const mac = platform?.platformName === "macos";
+  return (
+    <div
+      data-tauri-drag-region
+      className="h-full"
+      style={{ paddingLeft: mac ? 78 : 8 }}
+      onDoubleClick={() => void platform?.window?.toggleMaximize()}
+    />
+  );
+}
+
 /** The window: top bar, connection state, the panes, the palette, and the sheets a narrow window uses instead. */
 export function Shell() {
   const narrow = useNarrow();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [sheet, setSheet] = useState<"left" | "right" | null>(null);
-  const editorOpen = useShellLayout((state) => state.editorOpen);
+  const expanded = useShellLayout((state) => state.expanded);
   const threadId = useSelection((state) => state.threadId);
 
   useEffect(() => installKeybindings(), []);
@@ -63,7 +78,7 @@ export function Shell() {
           title: "Toggle editor",
           group: "View",
           shortcut: APP_SHORTCUTS.editor,
-          run: () => useShellLayout.getState().toggleEditor(),
+          run: () => useShellLayout.getState().toggleExpanded("editor"),
         },
         {
           id: "terminal.toggle",
@@ -92,22 +107,25 @@ export function Shell() {
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-window">
-      <TopBar
-        narrow={narrow}
-        onOpenLeft={() => (narrow ? setSheet("left") : useShellLayout.getState().toggleLeft())}
-        onOpenRight={() => (narrow ? setSheet("right") : useShellLayout.getState().toggleRight())}
+      <PaneLayout
+        preset={expanded === "editor" ? "editor" : "default"}
+        top={
+          <>
+            <TopBar
+              narrow={narrow}
+              onOpenLeft={() => (narrow ? setSheet("left") : useShellLayout.getState().toggleLeft())}
+              onOpenRight={() => (narrow ? setSheet("right") : useShellLayout.getState().toggleRight())}
+            />
+            <ConnectionBanner />
+          </>
+        }
+        sidebarTop={<WindowDragStrip />}
+        left={<SessionsPanel />}
+        main={threadId ? <ChatView key={threadId} threadId={threadId} /> : <Home />}
+        right={<ContextPanel />}
+        editor={<EditorPane />}
+        bottom={<TerminalPane />}
       />
-      <ConnectionBanner />
-      <div className="min-h-0 flex-1">
-        <PaneLayout
-          preset={editorOpen ? "editor" : "default"}
-          left={<SessionsPanel />}
-          main={threadId ? <ChatView key={threadId} threadId={threadId} /> : <Home />}
-          right={<ContextPanel />}
-          editor={<EditorPane />}
-          bottom={<TerminalPane />}
-        />
-      </div>
 
       <Sheet open={narrow && sheet !== null} onOpenChange={(open) => setSheet(open ? sheet : null)}>
         <SheetContent

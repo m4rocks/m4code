@@ -85,7 +85,7 @@ beforeAll(() => {
 beforeEach(() => {
   useSelection.setState({ threadId: null });
   useAppStore.setState({ threads: {}, details: {}, usage: [], harnesses: [], projects: [] });
-  useShellLayout.setState({ editorOpen: false, terminalOpen: false });
+  useShellLayout.setState({ expanded: null, terminalOpen: false });
 });
 
 afterEach(() => {

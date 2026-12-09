@@ -92,7 +92,7 @@ function useTargetFolder(): { cwd: string | null; threadStatus: Parameters<typeo
 function Actions() {
   const { cwd, threadStatus } = useTargetFolder();
   const git = useGitStatus(cwd, threadStatus);
-  const editorOpen = useShellLayout((state) => state.editorOpen);
+  const expanded = useShellLayout((state) => state.expanded);
   const terminalOpen = useShellLayout((state) => state.terminalOpen);
   const [busy, setBusy] = useState<GitOp | null>(null);
 
@@ -160,8 +160,8 @@ function Actions() {
       <ActionRow
         icon={FileCode}
         label="Editor mode"
-        active={editorOpen}
-        onClick={() => useShellLayout.getState().toggleEditor()}
+        active={expanded === "editor"}
+        onClick={() => useShellLayout.getState().toggleExpanded("editor")}
       />
       <ActionRow
         icon={SquareTerminal}

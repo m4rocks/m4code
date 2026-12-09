@@ -25,7 +25,7 @@ export function notifyFailure(title: string, error: unknown): void {
 export function openFile(path: string): void {
   // The editor pane can be collapsed; a location or a checkpoint is only useful with the pane showing.
   const layout = useShellLayout.getState();
-  if (!layout.editorOpen) layout.toggleEditor();
+  if (layout.expanded !== "editor") layout.toggleExpanded("editor");
   useEditor.getState().open({ kind: "file", path });
 }
 
