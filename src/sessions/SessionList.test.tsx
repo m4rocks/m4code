@@ -79,7 +79,17 @@ function listedIds(): string[] {
   );
 }
 
+const originalRect = Element.prototype.getBoundingClientRect;
+
 beforeEach(() => {
+  // An open shelf virtualizes its rows by measuring its scroller, which happy-dom reports as zero-sized.
+  Element.prototype.getBoundingClientRect = function rect() {
+    return { x: 0, y: 0, top: 0, left: 0, right: 280, bottom: 300, width: 280, height: 300, toJSON: () => ({}) } as DOMRect;
+  };
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get: () => 300 });
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 280 });
+  // Each row measures one session row tall.
+  Object.defineProperty(HTMLElement.prototype, "offsetHeight", { configurable: true, get: () => 30 });
   useSelection.setState({ threadId: null });
   useAppStore.setState({ welcome: null });
   seed([]);
@@ -87,6 +97,10 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  Element.prototype.getBoundingClientRect = originalRect;
+  Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
+  Reflect.deleteProperty(HTMLElement.prototype, "clientWidth");
+  Reflect.deleteProperty(HTMLElement.prototype, "offsetHeight");
   vi.clearAllMocks();
 });
 
@@ -139,8 +153,24 @@ describe("the session list", () => {
     expect(listedIds()).toEqual(["live"]);
     fireEvent.click(screen.getByRole("button", { name: /Snoozed/ }));
     expect(listedIds()).toEqual(["live", "later"]);
+    // One shelf open at a time: opening Archived folds Snoozed.
     fireEvent.click(screen.getByRole("button", { name: /Archived/ }));
-    expect(listedIds()).toEqual(["live", "later", "gone"]);
+    expect(listedIds()).toEqual(["live", "gone"]);
+  });
+
+  it("draws only the rows in view of a long Done shelf", () => {
+    seed(
+      Array.from({ length: 300 }, (_, index) =>
+        thread({ id: `done${index}`, title: `Done ${index}`, settledAt: NOW - index * MINUTE }),
+      ),
+    );
+    render(<SessionList />);
+
+    fireEvent.click(screen.getByRole("button", { name: /Done/ }));
+    const drawn = listedIds();
+    expect(drawn[0]).toBe("done0");
+    expect(drawn.length).toBeGreaterThan(0);
+    expect(drawn.length).toBeLessThan(50);
   });
 
   it("opens a session when its row is clicked", () => {

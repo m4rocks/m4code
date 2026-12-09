@@ -2,7 +2,8 @@ import { DndContext, PointerSensor, closestCenter, useSensor, useSensors, type D
 import { restrictToParentElement, restrictToVerticalAxis } from "@dnd-kit/modifiers";
 import { SortableContext, arrayMove, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { useState, type ReactNode } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import { useRef, useState, type ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
 import { useAppStore } from "@/runtime/store";
@@ -60,8 +61,41 @@ function SortableSessionGroup({
 }
 
 /**
+ * An open shelf's sessions. The Done shelf grows with every finished session, so it scrolls in a capped box and only
+ * draws the rows in view; the cap leaves the live list most of the sidebar, on a phone too.
+ */
+function ShelfSessions({ rows, draw }: { rows: SessionThreadRow[]; draw: (row: Row) => ReactNode }) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const virtualizer = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => 30,
+    getItemKey: (index) => rows[index]?.thread.id ?? index,
+    overscan: 8,
+  });
+  return (
+    <div ref={scrollRef} className="max-h-[min(36dvh,320px)] overflow-x-hidden overflow-y-auto overscroll-contain">
+      <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
+        {virtualizer.getVirtualItems().map((item) => (
+          <div
+            key={item.key}
+            data-index={item.index}
+            ref={virtualizer.measureElement}
+            className="absolute inset-x-0 top-0 pb-0.5"
+            style={{ transform: `translateY(${item.start}px)` }}
+          >
+            {draw(rows[item.index]!)}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/**
  * The session list: every session in one list that keeps its order, pinned first and then newest started, each row
- * naming its project. Done, snoozed and archived sessions sit on folded shelves at the bottom.
+ * naming its project. Done, snoozed and archived sessions sit on folded shelves pinned to the foot of the list, one
+ * open at a time.
  */
 export function SessionList({
   query = "",
@@ -161,10 +195,13 @@ export function SessionList({
     const wasPinned = moved.pinnedAt !== null;
     moveSession(moved.id, place.position, place.pinned !== wasPinned ? place.pinned : undefined);
   };
-  // A folded shelf still shows its header and count; only a search that nothing in it holds hides it.
-  const folded = groups.filter(
-    (group) => query === "" || group.rows.some((row) => row.kind === "thread" && keeps(row.thread)),
-  );
+  const shelved = groups.map((group) => ({
+    shelf: group.shelf,
+    rows: group.rows.filter((row): row is SessionThreadRow => row.kind === "thread" && keeps(row.thread)),
+  }));
+  // A folded shelf still shows its header and count; only a search that nothing in it holds hides it. The logic only
+  // lists an open shelf's rows, so a folded one is kept while the search is empty.
+  const folded = shelved.filter((group) => query === "" || group.rows.length > 0);
 
   const toggleChildren = (id: string) => {
     // A parent with no explicit state follows the default: open while it is still going, folded once settled.
@@ -184,7 +221,10 @@ export function SessionList({
         <SessionShelfRow
           key={`shelf:${row.shelf}`}
           row={row}
-          onToggle={(shelf) => setShelves((previous) => ({ ...previous, [shelf]: !previous[shelf] }))}
+          // One shelf open at a time, so the open one can have the room its cap allows.
+          onToggle={(shelf) =>
+            setShelves((previous) => ({ done: false, snoozed: false, archived: false, [shelf]: !previous[shelf] }))
+          }
         />
       );
     }
@@ -213,43 +253,44 @@ export function SessionList({
           <p className="px-2 py-3 text-[12px] text-subtle-foreground">
             {projects.length === 0 ? "Add a project to start a session." : "No sessions yet."}
           </p>
-        ) : visible.length === 0 && query !== "" ? (
+        ) : visible.length === 0 && folded.length === 0 && query !== "" ? (
           <p className="px-2 py-3 text-[12px] text-subtle-foreground">Nothing matches “{query}”.</p>
         ) : (
-          <>
-            <DndContext
-              sensors={sensors}
-              collisionDetection={closestCenter}
-              modifiers={[restrictToVerticalAxis, restrictToParentElement]}
-              onDragEnd={handleDragEnd}
-            >
-              <SortableContext items={blocks.map((block) => block.root.thread.id)} strategy={verticalListSortingStrategy}>
-                <div className="flex flex-col gap-0.5">
-                  {blocks.map((block) => (
-                    <SortableSessionGroup
-                      key={block.root.thread.id}
-                      id={block.root.thread.id}
-                      disabled={
-                        blocks.length < 2 || block.rows.some((row) => row.thread.id === renamingThreadId)
-                      }
-                    >
-                      {block.rows.map(draw)}
-                    </SortableSessionGroup>
-                  ))}
-                </div>
-              </SortableContext>
-            </DndContext>
-            {folded.map((group) => (
-              <div key={`shelf:${group.shelf.shelf}`} className="flex flex-col">
-                {draw(group.shelf)}
-                {group.shelf.expanded
-                  ? group.rows.map((row) => (row.kind === "thread" && keeps(row.thread) ? draw(row) : null))
-                  : null}
+          <DndContext
+            sensors={sensors}
+            collisionDetection={closestCenter}
+            modifiers={[restrictToVerticalAxis, restrictToParentElement]}
+            onDragEnd={handleDragEnd}
+          >
+            <SortableContext items={blocks.map((block) => block.root.thread.id)} strategy={verticalListSortingStrategy}>
+              <div className="flex flex-col gap-0.5">
+                {blocks.map((block) => (
+                  <SortableSessionGroup
+                    key={block.root.thread.id}
+                    id={block.root.thread.id}
+                    disabled={
+                      blocks.length < 2 || block.rows.some((row) => row.thread.id === renamingThreadId)
+                    }
+                  >
+                    {block.rows.map(draw)}
+                  </SortableSessionGroup>
+                ))}
               </div>
-            ))}
-          </>
+            </SortableContext>
+          </DndContext>
         )}
       </div>
+
+      {rows.length === 0 || folded.length === 0 ? null : (
+        <div aria-label="Shelves" className="flex shrink-0 flex-col border-t border-border px-2 py-1">
+          {folded.map((group) => (
+            <div key={`shelf:${group.shelf.shelf}`} className="flex min-h-0 flex-col">
+              {draw(group.shelf)}
+              {group.shelf.expanded && group.rows.length > 0 ? <ShelfSessions rows={group.rows} draw={draw} /> : null}
+            </div>
+          ))}
+        </div>
+      )}
 
       <AlertDialog
         open={confirmation !== null}

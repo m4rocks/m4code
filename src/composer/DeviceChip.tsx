@@ -47,7 +47,7 @@ export function DeviceChip({
       <span
         aria-label={`Running on ${chosen.name}`}
         title={`Running on ${chosen.name}`}
-        className="inline-flex h-6 max-w-44 items-center gap-1 rounded-md px-1.5 text-[11.5px] text-muted-foreground/65"
+        className="inline-flex h-6 max-w-44 items-center gap-1 rounded-md px-1.5 text-[11.5px] text-subtle-foreground"
       >
         <DeviceIcon name={chosen.name} isLocal={chosen.isLocal} className="size-3 shrink-0" />
         <span className="truncate">{chosen.name}</span>

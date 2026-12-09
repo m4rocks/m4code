@@ -323,7 +323,7 @@ export function SessionRow({
                 <span
                   className={cn(
                     "min-w-0 flex-1 truncate text-[13px] leading-5",
-                    selected || unread ? "font-medium text-foreground" : "text-foreground/80 group-hover/session:text-foreground",
+                    selected || unread ? "font-medium text-foreground" : "text-foreground",
                   )}
                 >
                   {thread.title}

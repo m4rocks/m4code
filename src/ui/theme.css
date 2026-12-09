@@ -45,10 +45,11 @@
   --popover: #1a1a1a;
   --backdrop: #000000b0;
 
-  /* Text. */
+  /* Text. Every tier, subtle included, clears WCAG AA (4.5:1) on every surface; only disabled controls fade below
+     it, through opacity. */
   --foreground: #f0f0f0;
-  --muted-foreground: #8e8e8e;
-  --subtle-foreground: #5e5e5e;
+  --muted-foreground: #b0b0b0;
+  --subtle-foreground: #8a8a8a;
 
   /* Controls. */
   --primary: #ffffff;
@@ -147,8 +148,8 @@
   --backdrop: oklch(0 0 0 / 30%);
 
   --foreground: oklch(0.145 0 0);
-  --muted-foreground: oklch(0.556 0 0);
-  --subtle-foreground: oklch(0.65 0 0);
+  --muted-foreground: oklch(0.45 0 0);
+  --subtle-foreground: oklch(0.53 0 0);
 
   --primary: oklch(0.205 0 0);
   --primary-foreground: oklch(0.985 0 0);
@@ -241,8 +242,8 @@
     --backdrop: oklch(0 0 0 / 30%);
 
     --foreground: oklch(0.145 0 0);
-    --muted-foreground: oklch(0.556 0 0);
-    --subtle-foreground: oklch(0.65 0 0);
+    --muted-foreground: oklch(0.45 0 0);
+    --subtle-foreground: oklch(0.53 0 0);
 
     --primary: oklch(0.205 0 0);
     --primary-foreground: oklch(0.985 0 0);

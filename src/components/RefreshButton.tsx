@@ -3,9 +3,10 @@ import { useState } from "react";
 
 import { cn } from "@/lib/utils";
 import { Button } from "@/ui/button";
+import { Spinner } from "@/ui/spinner";
 
 /**
- * The one refresh control: a quiet icon button whose arrows turn while the refresh runs, whether the click started it
+ * The one refresh control: a quiet icon button that shows a spinner while the refresh runs, whether the click started it
  * (`onRefresh` returns a promise) or something else did (`busy`, such as a query refetching on its own).
  */
 export function RefreshButton({
@@ -36,7 +37,7 @@ export function RefreshButton({
       }}
       className={cn("text-muted-foreground hover:text-foreground disabled:opacity-100", className)}
     >
-      <RefreshCw aria-hidden className={cn(spinning && "animate-spin")} />
+      {spinning ? <Spinner className="size-3" /> : <RefreshCw aria-hidden />}
     </Button>
   );
 }
