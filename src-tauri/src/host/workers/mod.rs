@@ -8,7 +8,10 @@ use serde_json::Value;
 mod extras;
 mod files;
 mod git;
+mod github_pane;
+mod harnesses;
 mod jobs;
+mod platform;
 
 use super::Host;
 use crate::protocol::{ErrorCode, RpcError, ThreadSummary};
@@ -27,6 +30,18 @@ pub async fn git(host: &Arc<Host>, method: &str, params: Value) -> Result<Value,
 
 pub async fn extras(host: &Arc<Host>, method: &str, params: Value) -> Result<Value, RpcError> {
     extras::call(host, method, params).await
+}
+
+pub async fn github(host: &Arc<Host>, method: &str, params: Value) -> Result<Value, RpcError> {
+    github_pane::call(host, method, params).await
+}
+
+pub async fn harnesses(host: &Arc<Host>, method: &str, params: Value) -> Result<Value, RpcError> {
+    harnesses::call(host, method, params).await
+}
+
+pub async fn platform(host: &Arc<Host>, method: &str, params: Value) -> Result<Value, RpcError> {
+    platform::call(host, method, params).await
 }
 
 pub async fn start_reviewer(host: &Arc<Host>, id: &str) -> Result<ThreadSummary, RpcError> {

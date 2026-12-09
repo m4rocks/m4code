@@ -59,12 +59,24 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `usage.spend` | `{ days }` | `SpendDay[]` |
 | `settings.get` | `{}` | the environment settings object |
 | `settings.set` | `{ path: string, value }` (dot path into the settings object) | `null` |
+| `harness.config` | `{ harness: Harness }` | `HarnessConfig`: `enabled`, `problem`, `models`, `picked` (`null` = every model on), `delegation` (`on`, `cross_harness`, the adapter's `refusal`), Claude Code's own `claude` settings (Chrome, hidden skills, the pinned `executable` and the one discovery `found`, costly settings), every declared `features` row (available or not, with the refusal) and the provider's `warning` |
+| `harness.set` | `{ harness, path: string, value }`, one of the paths that page writes: `enabled_harnesses`, `claude_path`, `chrome_default`, `limits` (the hidden-skills text), `claude_models`, `claude_subagents[.on\|.cross_harness\|.edits]`, `custom_subagents[.codex\|.opencode\|.antigravity]`, `custom_subagents.<agent>_cross_harness\|_edits\|_models\|_catalog` | `null`; refuses the last enabled harness, a path another harness owns, an executable that is neither a file nor on the PATH, and a bad skill name |
+| `harness.models` | `{ harness, query? }` (`query` filters on every word of the name or id) | `HarnessModelRow[]`: what the adapter offers, then any ticked id it no longer offers, marked `offered: false` |
+| `harness.setModels` | `{ harness, picked: string[] }` (empty means every model on, as the page stores an untouched harness) | `null` |
 | `devices.list` | `{}` | `Device[]` |
 | `devices.pair` | `{}` | `Pairing` |
 | `devices.revoke` | `{ id }` | `null` |
+| `platform.editors` | `{}` | `EditorChoice[]`: VS Code and Zed with `available`, and which one a click opens |
+| `platform.reveal` | `{ path }` | `null`; shows the folder in the machine's file manager |
+| `platform.openEditor` | `{ path, editor? }` | `null`; opens the folder in `editor` (else the remembered one) and remembers it |
 | `skills.list` | `{}` | `SkillInfo[]` |
 | `skills.toggle` | `{ name, enabled }` | `null` |
-| `github.list` | `{ cwd, kind: "issues" \| "pulls", state?: "open" \| "closed" }` | `{ number, title, state, author, url, updatedAt }[]` |
+| `github.list` | `{ cwd, kind: "issues" \| "pulls", state?: "open" \| "closed" }` (the list before the pane had a detail column; still answers) | `{ number, title, state, author, url, updatedAt }[]` |
+| `github.repo` | `{ cwd }` | `GithubRepo`: the folder's `repo` and `info`, plus the `branch` it has out. Every failure says which screen to draw: `Unsupported` = `gh` not installed, `Unauthorized` = not signed in, `NotFound` = not a GitHub repository |
+| `github.items` | `{ cwd, kind: "issues" \| "pulls", state: "open" \| "closed" \| "merged", search?, author?, label?, assignee?, milestone? }` (a qualifier is a plain value; `search` is any further GitHub search text) | `GithubPage`: `{ items: GithubItem[], total, open, closed, next }`, `open`/`closed` counted with the same search |
+| `github.detail` | `{ cwd, number }` | `GithubDetail`: the `item`, its `body`, `reactions`, `timeline: GithubEntry[]`, and for a pull request `pr` (branches, `+`/`−`, checks, reviewers, merge state) and `files` (patches split into lines) |
+| `github.comment` | `{ cwd, number, body }` | `null` |
+| `github.checkout` | `{ cwd, number }` (`gh pr checkout` in the folder) | `string`: the branch it left checked out |
 
 Opening a folder needs the `orchestrate` scope unless the host already works in it: `threads.create` and
 `projects.add` take a folder that must exist and must not be a filesystem root, the home folder itself or a system

@@ -1,0 +1,336 @@
+//! The GitHub pane's wire types: the repository a folder belongs to, a page of issues or pull requests, and one
+//! item's detail (its timeline, checks and changed files). `export_all` writes them to `src/protocol/`.
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+/// Writes this module's types to `src/protocol/` (`just protocol`).
+pub fn export_all() -> Result<(), ts_rs::ExportError> {
+    GithubKind::export_all()?;
+    GithubState::export_all()?;
+    GithubLabel::export_all()?;
+    GithubUser::export_all()?;
+    GithubMilestone::export_all()?;
+    GithubItem::export_all()?;
+    GithubPage::export_all()?;
+    GithubRepoRef::export_all()?;
+    GithubRepoInfo::export_all()?;
+    GithubRepo::export_all()?;
+    GithubReaction::export_all()?;
+    GithubComment::export_all()?;
+    GithubReviewComment::export_all()?;
+    GithubReview::export_all()?;
+    GithubEvent::export_all()?;
+    GithubCommit::export_all()?;
+    GithubEntry::export_all()?;
+    GithubCheck::export_all()?;
+    GithubReviewer::export_all()?;
+    GithubAutoMerge::export_all()?;
+    GithubPr::export_all()?;
+    GithubLineKind::export_all()?;
+    GithubLine::export_all()?;
+    GithubFile::export_all()?;
+    GithubDetail::export_all()?;
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum GithubKind {
+    Issues,
+    Pulls,
+}
+
+/// An issue is never merged; a pull request is `closed` or `merged`, never open-and-closed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum GithubState {
+    Open,
+    Closed,
+    Merged,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubLabel {
+    pub id: String,
+    pub name: String,
+    /// `#rrggbb`, ready to draw.
+    pub color: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubUser {
+    pub id: String,
+    pub login: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubMilestone {
+    pub id: String,
+    pub title: String,
+}
+
+/// One row of the list, which is also the header of a detail.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubItem {
+    pub kind: GithubKind,
+    pub id: String,
+    pub number: u32,
+    pub title: String,
+    pub state: GithubState,
+    /// Closed as "not planned" (issues only).
+    pub not_planned: bool,
+    pub draft: bool,
+    pub url: String,
+    pub author: String,
+    /// Unix seconds.
+    pub created: i64,
+    pub updated: i64,
+    pub comments: u32,
+    pub labels: Vec<GithubLabel>,
+    pub assignees: Vec<GithubUser>,
+    pub milestone: Option<GithubMilestone>,
+    /// `APPROVED` / `CHANGES_REQUESTED` / `REVIEW_REQUIRED`.
+    pub review: Option<String>,
+    /// `SUCCESS` / `FAILURE` / `PENDING` / `EXPECTED` of the last commit.
+    pub checks: Option<String>,
+    pub head: String,
+    pub base: String,
+}
+
+/// One page of a search, with the open and closed counts of the same search for the two tabs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubPage {
+    pub items: Vec<GithubItem>,
+    pub total: usize,
+    pub open: usize,
+    pub closed: usize,
+    /// Cursor for the next page; `None` on the last one.
+    pub next: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubRepoRef {
+    pub owner: String,
+    pub name: String,
+    pub url: String,
+    /// The GitHub Enterprise host; `None` for github.com.
+    pub host: Option<String>,
+}
+
+/// What the viewer may do in the repository; the pane hides what they cannot.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubRepoInfo {
+    pub id: String,
+    pub private: bool,
+    /// The signed-in login.
+    pub viewer: String,
+    /// `ADMIN` / `MAINTAIN` / `WRITE` / `TRIAGE` / `READ`.
+    pub permission: String,
+    pub issues_enabled: bool,
+    pub allow_merge: bool,
+    pub allow_squash: bool,
+    pub allow_rebase: bool,
+    pub delete_branch_on_merge: bool,
+    pub allow_auto_merge: bool,
+    pub default_branch: String,
+    /// Triage and up may label, assign and comment.
+    pub can_triage: bool,
+    /// Write and up may merge.
+    pub can_write: bool,
+}
+
+/// `github.repo`: the repository of a folder, its permissions, and the branch that folder has out.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubRepo {
+    pub repo: GithubRepoRef,
+    pub info: GithubRepoInfo,
+    pub branch: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubReaction {
+    /// GitHub's name for it: `THUMBS_UP`, `HEART`, ...
+    pub content: String,
+    pub count: u32,
+    pub mine: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubComment {
+    pub id: String,
+    pub author: String,
+    /// `OWNER` / `MEMBER` / `COLLABORATOR` / `CONTRIBUTOR` / ...
+    pub assoc: String,
+    pub body: String,
+    pub created: i64,
+    pub edited: bool,
+    pub can_edit: bool,
+    pub can_delete: bool,
+    pub reactions: Vec<GithubReaction>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubReviewComment {
+    pub author: String,
+    pub body: String,
+    pub path: String,
+    pub line: Option<u32>,
+    /// The last lines of the hunk the comment sits on.
+    pub hunk: String,
+    pub outdated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubReview {
+    pub author: String,
+    /// `APPROVED` / `CHANGES_REQUESTED` / `COMMENTED` / `DISMISSED` / `PENDING`.
+    pub state: String,
+    pub body: String,
+    pub created: i64,
+    pub comments: Vec<GithubReviewComment>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubEvent {
+    pub actor: String,
+    /// A sentence the pane shows as it is: "added", "closed this", ...
+    pub what: String,
+    pub label: Option<GithubLabel>,
+    pub created: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubCommit {
+    pub short: String,
+    pub headline: String,
+    pub author: String,
+    pub created: i64,
+}
+
+/// One row of the conversation, in the order GitHub made it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum GithubEntry {
+    Comment { comment: GithubComment },
+    Event { event: GithubEvent },
+    Review { review: GithubReview },
+    Commit { commit: GithubCommit },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubCheck {
+    pub name: String,
+    /// `SUCCESS` / `FAILURE` / `PENDING` / `NEUTRAL` / `SKIPPED` / `ERROR` / ...
+    pub result: String,
+    pub url: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubReviewer {
+    pub who: String,
+    /// `APPROVED` / `CHANGES_REQUESTED` / `COMMENTED` / `DISMISSED` / `PENDING`.
+    pub state: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubAutoMerge {
+    pub who: String,
+    /// `MERGE` / `SQUASH` / `REBASE`.
+    pub method: String,
+}
+
+/// What only a pull request has: its branches, its size, and whether it can merge.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubPr {
+    pub merged_by: Option<String>,
+    /// `MERGEABLE` / `CONFLICTING` / `UNKNOWN`.
+    pub mergeable: String,
+    /// `CLEAN` / `BLOCKED` / `BEHIND` / `DIRTY` / `UNSTABLE` / `DRAFT` / `UNKNOWN`.
+    pub merge_state: String,
+    pub head_oid: String,
+    pub head_repo: String,
+    pub cross_repo: bool,
+    pub additions: u32,
+    pub deletions: u32,
+    pub files: u32,
+    pub commits: u32,
+    /// Reviewers asked for a review who have not answered yet.
+    pub requested: Vec<String>,
+    pub reviews: Vec<GithubReviewer>,
+    pub checks: Vec<GithubCheck>,
+    pub auto_merge: Option<GithubAutoMerge>,
+    pub can_admin_merge: bool,
+    pub can_auto_merge: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum GithubLineKind {
+    Hunk,
+    Add,
+    Del,
+    Ctx,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubLine {
+    pub kind: GithubLineKind,
+    pub old: Option<u32>,
+    pub new: Option<u32>,
+    pub text: String,
+}
+
+/// One changed file of a pull request, with the patch split into drawable lines.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubFile {
+    pub path: String,
+    /// `added` / `modified` / `removed` / `renamed`, as REST spells it.
+    pub status: String,
+    pub additions: u32,
+    pub deletions: u32,
+    pub lines: Vec<GithubLine>,
+    /// GitHub leaves the patch out of binary and very large files.
+    pub no_patch: bool,
+}
+
+/// `github.detail`: the item, its conversation, and for a pull request what it would take to merge.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubDetail {
+    pub item: GithubItem,
+    pub body: String,
+    /// The author's association with the repository.
+    pub assoc: String,
+    pub edited: bool,
+    pub locked: bool,
+    /// The viewer wrote it.
+    pub mine: bool,
+    pub can_update: bool,
+    pub reactions: Vec<GithubReaction>,
+    pub timeline: Vec<GithubEntry>,
+    pub next: Option<String>,
+    pub pr: Option<GithubPr>,
+    /// Empty for an issue, and for a pull request whose files GitHub would not hand over.
+    pub files: Vec<GithubFile>,
+}

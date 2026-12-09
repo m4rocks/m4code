@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ts_rs::TS;
 
+pub mod github;
+pub mod harness_config;
+
 pub use crate::harness::Harness;
 pub use crate::harness::acp::{ElicitationField, ElicitationKind, ElicitationOption};
 pub use crate::harness::defaults::Effort;
@@ -20,7 +23,7 @@ pub const CAPABILITIES: &[&str] = &[
     "threads", "turn-steering", "turn-queue", "approvals", "questions", "plans", "attachments", "compaction",
     "thread.settle", "thread.snooze", "thread.pin", "thread.archive", "usage.windows", "usage.pace", "usage.spend",
     "git.status", "git.diff", "git.commit", "git.push", "git.checkpoints", "git.worktrees", "files.read",
-    "files.write", "files.search", "terminal", "lsp", "skills", "github", "devices.pair", "handoff", "side-chat",
+    "files.write", "files.search", "terminal", "lsp", "skills", "github", "platform", "devices.pair", "handoff", "side-chat",
     "cards",
 ];
 
@@ -436,6 +439,18 @@ pub struct Pairing {
     pub code: String,
     pub expires_at: i64,
     pub url: String,
+}
+
+/// One editor "Open in …" can launch, and whether it is on this machine.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EditorChoice {
+    /// `vscode` or `zed`.
+    pub id: String,
+    pub label: String,
+    pub available: bool,
+    /// The one a plain click uses: the remembered pick, else the first installed.
+    pub preferred: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]

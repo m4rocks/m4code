@@ -1,6 +1,7 @@
 import type { CreateThread } from "@/protocol/CreateThread";
 import type { Device } from "@/protocol/Device";
 import type { DirEntry } from "@/protocol/DirEntry";
+import type { EditorChoice } from "@/protocol/EditorChoice";
 import type { FileDiff } from "@/protocol/FileDiff";
 import type { GitStatus } from "@/protocol/GitStatus";
 import type { Harness } from "@/protocol/Harness";
@@ -34,7 +35,8 @@ export function getConnection(): Connection | null {
   return connection;
 }
 
-function call<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+/** One JSON-RPC call; a feature area adds its own methods in its own module rather than here. */
+export function call<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
   if (!connection) {
     return Promise.reject(new Error(`cannot call ${method}: the host is not connected`));
   }
@@ -96,6 +98,7 @@ export const api = {
   deleteThread: (id: string) => call<null>("threads.delete", { id }),
   setThreadOption: (id: string, category: string, value: string) =>
     call<null>("threads.setOption", { id, category, value }),
+  interruptThread: (id: string) => call<null>("threads.interrupt", { id }),
   setThreadPermission: (id: string, permission: Permission) =>
     call<null>("threads.setPermission", { id, permission }),
   setThreadHarness: (id: string, harness: Harness, model?: string | null) =>
@@ -165,6 +168,11 @@ export const api = {
   devices: () => call<Device[]>("devices.list"),
   pairDevice: () => call<Pairing>("devices.pair"),
   revokeDevice: (id: string) => call<null>("devices.revoke", { id }),
+
+  editors: () => call<EditorChoice[]>("platform.editors"),
+  revealFolder: (path: string) => call<null>("platform.reveal", { path }),
+  openEditor: (path: string, editor?: string) =>
+    call<null>("platform.openEditor", { path, ...(editor === undefined ? {} : { editor }) }),
 
   skills: () => call<SkillInfo[]>("skills.list"),
   toggleSkill: (name: string, enabled: boolean) => call<null>("skills.toggle", { name, enabled }),

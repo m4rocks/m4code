@@ -6,6 +6,8 @@ use ts_rs::TS;
 #[test]
 #[ignore = "run by `just protocol`"]
 fn export_protocol() {
+    crate::protocol::github::export_all().unwrap();
+    crate::protocol::harness_config::export_all().unwrap();
     crate::harness::permission::Permission::export_all().unwrap();
     crate::harness::thread::Entry::export_all().unwrap();
     crate::harness::thread::NoticeKind::export_all().unwrap();
@@ -50,6 +52,7 @@ fn export_protocol() {
     crate::protocol::FileDiff::export_all().unwrap();
     crate::protocol::Device::export_all().unwrap();
     crate::protocol::Pairing::export_all().unwrap();
+    crate::protocol::EditorChoice::export_all().unwrap();
     crate::protocol::SkillInfo::export_all().unwrap();
     crate::protocol::SpendDay::export_all().unwrap();
     crate::harness::defaults::Effort::export_all().unwrap();

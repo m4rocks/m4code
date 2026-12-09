@@ -452,6 +452,14 @@ impl Editor {
         }
     }
 
+    /// What the "Open in …" rows call it, where the old app used the short name.
+    pub fn short(self) -> &'static str {
+        match self {
+            Editor::VsCode => "VS Code",
+            Editor::Zed => "Zed",
+        }
+    }
+
     /// Locate the editor's CLI launcher; PATH first, then well-known install locations.
     pub fn locate(self) -> Option<PathBuf> {
         let (names, extra): (&[&str], Vec<PathBuf>) = match self {
