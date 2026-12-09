@@ -1,4 +1,5 @@
 import { ChevronDown, Paperclip } from "lucide-react";
+import { useState } from "react";
 
 import {
   DropdownMenu,
@@ -52,13 +53,14 @@ export function OptionsMenu({
   onAttach: () => void;
   disabled?: boolean;
 }) {
+  const [open, setOpen] = useState(false);
   const summary = pickers
     .filter((picker) => picker.inSummary)
     .map((picker) => picker.current)
     .join(" · ");
 
   return (
-    <DropdownMenu>
+    <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger asChild>
         <button
           type="button"
@@ -113,7 +115,15 @@ export function OptionsMenu({
           </DropdownMenuCheckboxItem>
         ))}
         <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={onAttach} className="text-xs">
+        <DropdownMenuItem
+          className="text-xs"
+          onSelect={(event) => {
+            // The picker must open inside the click itself, and before the menu unmounts, or the browser refuses it.
+            event.preventDefault();
+            onAttach();
+            setOpen(false);
+          }}
+        >
           <Paperclip aria-hidden="true" />
           Attach files
         </DropdownMenuItem>
