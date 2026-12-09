@@ -156,6 +156,14 @@ describe("the session list", () => {
     expect(listedIds()).toEqual(["live", "finished"]);
   });
 
+  it("marks a session done from its row", () => {
+    seed([thread({ id: "live", title: "Live" })]);
+    render(<SessionList />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Mark done" }));
+    expect(host.triageThread).toHaveBeenCalledWith("live", "settle");
+  });
+
   it("shows the children of a parent that is still going", () => {
     seed([
       thread({ id: "parent", title: "Parent", status: "working" }),

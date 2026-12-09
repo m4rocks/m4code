@@ -1,16 +1,17 @@
-import { Check, ChevronRight, Clock, Ellipsis, GitBranch, Loader2 } from "lucide-react";
+import { AlarmClock, Check, ChevronRight, Clock, Ellipsis, GitBranch, Loader2 } from "lucide-react";
 
 import { HarnessLogo } from "@/settings/HarnessLogo";
-import { useRef, useState } from "react";
+import { useRef, useState, type ComponentProps } from "react";
 
 import { cn } from "@/lib/utils";
 import type { Harness } from "@/protocol/Harness";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/ui/context-menu";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/ui/dropdown-menu";
+import { Button } from "@/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/ui/dropdown-menu";
 
-import { renameSession, runSessionMenuAction } from "./sessionActions";
+import { renameSession, runSessionMenuAction, setSettled, setSnoozed } from "./sessionActions";
 import { SessionMenuEntries, contextMenuPrimitives, dropdownMenuPrimitives } from "./SessionMenu";
 import { buildSessionMenu } from "./sessionMenu.logic";
 import {
@@ -19,6 +20,7 @@ import {
   relativeTime,
   sessionStatus,
   showsUnreadDot,
+  snoozePresets,
   snoozeWakeLabel,
   type SessionStatus,
   type SessionThread,
@@ -96,6 +98,59 @@ function StatusIndicator({ thread }: { thread: SessionThread }) {
         </span>
       );
   }
+}
+
+/** One of a row's hover actions: a ghost icon button, small enough for the row's second line. */
+function RowAction({
+  label,
+  pressed,
+  className,
+  ...props
+}: ComponentProps<typeof Button> & { label: string; pressed?: boolean }) {
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon-xs"
+      aria-label={label}
+      aria-pressed={pressed}
+      title={label}
+      className={cn(
+        "size-5 rounded-sm text-muted-foreground hover:text-foreground [&_svg:not([class*='size-'])]:size-3",
+        pressed && "text-foreground",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
+/** Snooze from the row: the menu's wake times, or a wake-up now for a session already asleep. */
+function SnoozeButton({ thread, now }: { thread: SessionThread; now: number }) {
+  if (isSnoozed(thread, now)) {
+    return (
+      <RowAction label="Unsnooze" pressed onClick={() => setSnoozed(thread.id, null)}>
+        <AlarmClock aria-hidden />
+      </RowAction>
+    );
+  }
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <RowAction label="Snooze">
+          <AlarmClock aria-hidden />
+        </RowAction>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-48">
+        {snoozePresets(now).map((preset) => (
+          <DropdownMenuItem key={preset.id} className="text-xs" onSelect={() => setSnoozed(thread.id, preset.until)}>
+            <span className="flex-1">{preset.label}</span>
+            <span className="text-subtle-foreground tabular-nums">{preset.when}</span>
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
 }
 
 function TitleEditor({
@@ -253,20 +308,31 @@ export function SessionRow({
                   {thread.title}
                 </span>
               )}
-              <span className="relative ml-auto flex h-4 shrink-0 items-center">
-                <span className="text-[11px] tabular-nums text-subtle-foreground group-hover/session:opacity-0 group-focus-within/session:opacity-0">
+              <span className="ml-auto flex h-4 shrink-0 items-center">
+                <span className="text-[11px] tabular-nums text-subtle-foreground group-hover/session:hidden group-focus-within/session:hidden">
                   {timeValue}
                 </span>
-                <DropdownMenuTrigger asChild>
-                  <button
-                    type="button"
-                    aria-label={`Session actions for ${thread.title}`}
-                    onClick={(event) => event.stopPropagation()}
-                    className="absolute inset-y-0 right-0 flex items-center rounded-sm px-0.5 text-muted-foreground opacity-0 group-focus-within/session:opacity-100 group-hover/session:opacity-100 hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                {/* Under the pointer the time gives way to the two triage actions a row is most often given, then the
+                    full menu. */}
+                <span
+                  className="hidden items-center gap-0.5 group-hover/session:flex group-focus-within/session:flex"
+                  onClick={(event) => event.stopPropagation()}
+                  onKeyDown={(event) => event.stopPropagation()}
+                >
+                  <SnoozeButton thread={thread} now={now} />
+                  <RowAction
+                    label={thread.settledAt === null ? "Mark done" : "Mark not done"}
+                    pressed={thread.settledAt !== null}
+                    onClick={() => setSettled(thread.id, thread.settledAt === null)}
                   >
-                    <Ellipsis aria-hidden className="size-3" />
-                  </button>
-                </DropdownMenuTrigger>
+                    <Check aria-hidden />
+                  </RowAction>
+                  <DropdownMenuTrigger asChild>
+                    <RowAction label={`Session actions for ${thread.title}`}>
+                      <Ellipsis aria-hidden />
+                    </RowAction>
+                  </DropdownMenuTrigger>
+                </span>
               </span>
             </div>
           </div>
