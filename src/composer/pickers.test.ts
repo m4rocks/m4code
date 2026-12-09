@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { HarnessInfo } from "@/protocol/HarnessInfo";
 
 import { effortLabel, type NewSessionDraft } from "./controls.logic";
-import { newSessionPicker, stepChoice } from "./pickers";
+import { newSessionPicker, stepChoice, threadPicker } from "./pickers";
 
 function harness(overrides: Partial<HarnessInfo> = {}): HarnessInfo {
   return {
@@ -100,5 +100,34 @@ describe("stepChoice", () => {
   it("stays put at either end", () => {
     expect(stepChoice({ ...row, value: "high" }, 1)).toBeNull();
     expect(stepChoice({ ...row, value: "low" }, -1)).toBeNull();
+  });
+});
+
+describe("threadPicker", () => {
+  it("never names the agent's own default entry while the asked-for model lands", () => {
+    const model = threadPicker({
+      threadId: "t1",
+      summary: { harness: "claude", model: "opus" } as Parameters<typeof threadPicker>[0]["summary"],
+      state: {
+        modes: [],
+        mode: null,
+        config: [
+          {
+            id: "model",
+            name: "Model",
+            category: "model",
+            current: "default",
+            choices: [
+              ["default", "Default (recommended)"],
+              ["opus", "Opus"],
+            ],
+          },
+        ],
+      } as unknown as Parameters<typeof threadPicker>[0]["state"],
+      harnesses: [harness()],
+    });
+
+    expect(model.modelName).toBe("Opus");
+    expect(model.models.map((choice) => choice.id)).not.toContain("default");
   });
 });

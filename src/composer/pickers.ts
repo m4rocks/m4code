@@ -76,6 +76,9 @@ function catalog(harnesses: HarnessInfo[], own?: { harness: Harness; models: Arr
   });
 }
 
+/** The model value an agent uses for "whatever the account defaults to". */
+const AGENT_DEFAULT = "default";
+
 export function threadPicker({
   threadId,
   summary,
@@ -90,11 +93,19 @@ export function threadPicker({
   const current = summary?.harness ?? null;
   const info = harnessInfo(harnesses, current);
   const modelOption = configOption(state, "model");
-  const ownModels: Array<[string, string]> =
-    modelOption?.choices ?? info?.models.map((model) => [model.id, model.name] as [string, string]) ?? [];
-  const modelValue = summary?.model ?? modelOption?.current ?? null;
+  // The agent's own `default` entry names no model: Claude Code reports it ("Default (recommended)") until the model
+  // m4code asked for lands. The harness catalog leaves it out, and so does this picker.
+  const ownModels: Array<[string, string]> = (
+    modelOption?.choices ?? info?.models.map((model) => [model.id, model.name] as [string, string]) ?? []
+  ).filter(([id]) => id !== AGENT_DEFAULT);
+  const reported = modelOption?.current ?? null;
+  const modelValue = summary?.model ?? (reported === AGENT_DEFAULT ? null : reported);
   const modelName =
-    choiceName(modelOption, modelValue) ?? ownModels.find(([id]) => id === modelValue)?.[1] ?? info?.name ?? "Model";
+    (modelValue === null ? null : choiceName(modelOption, modelValue)) ??
+    ownModels.find(([id]) => id === modelValue)?.[1] ??
+    info?.models.find((model) => model.id === modelValue)?.name ??
+    info?.name ??
+    "Model";
 
   const thought = configOption(state, "thought_level");
   const thinking: ChoiceRow | null = thought
