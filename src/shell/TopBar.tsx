@@ -55,8 +55,8 @@ function IconButton({
 
 /** The last two segments of a path, the way the old title bar showed a folder. */
 function shortPath(path: string): string {
-  const parts = path.split("/").filter(Boolean);
-  return `…/${parts.slice(-2).join("/")}`;
+  const parts = path.split(/[\\/]/).filter(Boolean);
+  return parts.length <= 2 ? path : `…/${parts.slice(-2).join("/")}`;
 }
 
 export function TopBar({ narrow, onOpenLeft, onOpenRight }: TopBarProps) {
@@ -98,7 +98,7 @@ export function TopBar({ narrow, onOpenLeft, onOpenRight }: TopBarProps) {
       <div className="flex min-w-0 flex-1 items-center gap-2" data-tauri-drag-region>
         <span className="min-w-0 shrink truncate text-[13px] font-medium text-foreground">{title}</span>
         {cwd === null ? null : (
-          <span className="min-w-0 shrink-0 truncate text-[11.5px] text-subtle-foreground" title={cwd}>
+          <span className="min-w-0 truncate text-[11.5px] text-subtle-foreground" title={cwd}>
             {shortPath(cwd)}
           </span>
         )}

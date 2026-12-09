@@ -522,6 +522,6 @@ function countsOf(
 
 function folderName(cwd: string | null): string | null {
   if (cwd === null) return null;
-  const parts = cwd.split("/").filter((part) => part !== "");
+  const parts = cwd.split(/[\\/]/).filter((part) => part !== "");
   return parts[parts.length - 1] ?? null;
 }

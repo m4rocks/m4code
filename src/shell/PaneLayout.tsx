@@ -91,6 +91,7 @@ export function PaneLayout({
   const showRight = !narrow && rightOpen && right != null && preset !== "editor";
   const showEditor = !narrow && expanded === "editor" && editor != null && preset === "editor";
   const showTerminal = terminalOpen && bottom != null;
+  // A collapsed pane is still in the tree (see above), so it is made inert: Tab and screen readers skip what is hidden.
 
   // The GitHub pane wants the old app's 560 and the inspector its 272, so opening one resizes the column once.
   const wide = useRef(rightWide);
@@ -102,9 +103,6 @@ export function PaneLayout({
 
   // Before paint, so a pane that starts closed never flashes open for a frame.
   useLayoutEffect(() => {
-    // The top bar draws the session list's divider, so it needs the width the panes just gave it.
-    const width = leftPanel.current?.getSize().inPixels;
-    if (width !== undefined && showLeft) useShellLayout.getState().setLeftWidth(width);
     syncPanel(leftPanel.current, showLeft);
     syncPanel(rightPanel.current, showRight);
     syncPanel(editorPanel.current, showEditor);
@@ -130,9 +128,15 @@ export function PaneLayout({
               defaultSize={272}
               minSize={220}
               maxSize={420}
+              groupResizeBehavior="preserve-pixel-size"
+              // The top bar draws the session list's divider, so it follows every size the panes give the list:
+              // a drag and a window resize as well as the first layout.
+              onResize={(size) => {
+                if (size.inPixels > 0) useShellLayout.getState().setLeftWidth(size.inPixels);
+              }}
               className="min-w-0"
             >
-              <div className="h-full min-h-0 overflow-hidden bg-background">{left}</div>
+              <div inert={!showLeft} className="h-full min-h-0 overflow-hidden bg-background">{left}</div>
             </ResizablePanel>
             <ResizableHandle className={cn(line, !showLeft && "hidden")} />
 
@@ -169,7 +173,7 @@ export function PaneLayout({
                       minSize="20"
                       className="min-w-0"
                     >
-                      <div className="h-full min-h-0 overflow-hidden bg-background">{editor}</div>
+                      <div inert={!showEditor} className="h-full min-h-0 overflow-hidden bg-background">{editor}</div>
                     </ResizablePanel>
                   </ResizablePanelGroup>
                 </ResizablePanel>
@@ -185,9 +189,10 @@ export function PaneLayout({
                   defaultSize={rightWide ? 560 : 272}
                   minSize={rightWide ? 380 : 240}
                   maxSize={rightWide ? 720 : 440}
+                  groupResizeBehavior="preserve-pixel-size"
                   className="min-w-0"
                 >
-                  <div className="h-full min-h-0 overflow-hidden bg-window">{right}</div>
+                  <div inert={!showRight} className="h-full min-h-0 overflow-hidden bg-window">{right}</div>
                 </ResizablePanel>
               </ResizablePanelGroup>
             </ResizablePanel>
@@ -204,7 +209,7 @@ export function PaneLayout({
           minSize="12"
           className="min-h-0"
         >
-          <div className="h-full min-h-0 overflow-hidden bg-background">{bottom}</div>
+          <div inert={!showTerminal} className="h-full min-h-0 overflow-hidden bg-background">{bottom}</div>
         </ResizablePanel>
       </ResizablePanelGroup>
     </div>

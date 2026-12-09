@@ -133,7 +133,7 @@ export function SettingChoices<T extends string>({
           aria-pressed={option.value === value}
           onClick={() => onPick(option.value)}
           className={cn(
-            "grid h-6 min-w-0 flex-1 place-items-center rounded-[4px] px-2 text-[12px] outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring",
+            "grid h-6 min-w-0 flex-1 place-items-center rounded-[4px] px-2 text-[12px] whitespace-nowrap outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring",
             option.value === value
               ? "bg-card text-foreground shadow-sm"
               : "text-muted-foreground hover:text-foreground",

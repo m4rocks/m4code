@@ -381,7 +381,9 @@ export function Composer({
               className="block max-h-52 min-h-[22px] w-full resize-none bg-transparent px-3.5 pt-3 pb-2 text-[14px] leading-relaxed outline-none placeholder:text-muted-foreground"
             />
 
-            <div className="flex items-center gap-1.5 border-t border-border px-[10px] py-2">
+            {/* Wraps rather than shrinks: a narrow column would otherwise crush the chips into each other and push
+                the send button out of the box. */}
+            <div className="flex flex-wrap items-center gap-1.5 border-t border-border px-[10px] py-2">
               <ModelPicker picker={picker} disabled={sending} />
 
               <PermissionChip
