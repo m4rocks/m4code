@@ -187,7 +187,7 @@ export function PaneLayout({
                   maxSize={rightWide ? 720 : 440}
                   className="min-w-0"
                 >
-                  <div className="h-full min-h-0 overflow-hidden bg-background">{right}</div>
+                  <div className="h-full min-h-0 overflow-hidden bg-window">{right}</div>
                 </ResizablePanel>
               </ResizablePanelGroup>
             </ResizablePanel>

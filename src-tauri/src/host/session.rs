@@ -1157,8 +1157,12 @@ mod tests {
             // The fake agent starts where this expects the harness to be missing.
             return;
         }
-        let (_dir, host) = host();
-        // No executable path in the settings, so the session fails before any agent runs.
+        let (dir, host) = host();
+        // A file that is not a program: discovery passes it on, and the launch fails before any agent runs. Pointing
+        // at nothing would fall back to discovery, which finds a real CLI on a developer's machine.
+        let broken = dir.path().join("not-a-cli");
+        std::fs::write(&broken, "not a program").unwrap();
+        host.set_setting("claude_path", serde_json::json!(broken)).unwrap();
         let summary = session_thread(&host, Harness::Claude);
         host.session(&summary.id);
         until("the failed session to stop", || host.running_session(&summary.id).is_none()).await;

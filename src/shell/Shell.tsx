@@ -100,7 +100,7 @@ export function Shell() {
   );
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-window">
+    <div className="flex h-full min-h-0 flex-col bg-background">
       <TopBar
         narrow={narrow}
         onOpenLeft={() => (narrow ? setSheet("left") : useShellLayout.getState().toggleLeft())}

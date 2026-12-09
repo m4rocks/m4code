@@ -35,7 +35,8 @@
   color-scheme: dark;
 
   /* Surfaces: window behind, panels darker, borders between. */
-  --window: #121212;
+  /* The gutter behind the right sidebar's cards; everything else is the flat `background`. */
+  --window: #181818;
   --background: #121212;
   --sidebar: #121212;
   --inset: #101010;
