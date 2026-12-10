@@ -1,32 +1,36 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 
 import { ChatView } from "@/chat/ChatView";
-import { EditorPane } from "@/editor/EditorPane";
-import { GithubView } from "@/github/GithubView";
 import { Home } from "@/home/Home";
-import { useNarrow, useWindowWidth } from "@/hooks/useMediaQuery";
+import { useNarrow, useWindowMinWidth } from "@/hooks/useMediaQuery";
 import { cn } from "@/lib/utils";
 import { currentRuntime } from "@/runtime/boot";
 import { useSelection } from "@/runtime/selection";
 // The side effects are the registrations: these commands answer to the keyboard whether or not the pane they belong
 // to happens to be in the tree.
 import "@/chat/commands";
+import "@/editor/editorCommands";
 import "@/sessions/sessionCommands";
 import { SettingsDialog } from "@/settings/SettingsDialog";
 import { chooseTheme } from "@/settings/writer";
-import { TerminalPane } from "@/terminal/TerminalPane";
+import { useTerminals } from "@/terminal/tabs.logic";
 
 import { CommandPalette } from "./CommandPalette";
 import { ConnectionBanner } from "./ConnectionBanner";
 import { ContextPanel } from "./ContextPanel";
 import { registerCommands } from "./commands";
 import { APP_SHORTCUTS, installKeybindings } from "./keybindings";
-import { EDITOR_MIN_WIDTH, fitsBeside, hidesLeft, loadWidth, useShellLayout } from "./layout";
+import { CHAT_MIN_WIDTH, EDITOR_MIN_WIDTH, hidesLeft, loadWidth, useShellLayout } from "./layout";
 import { PaneLayout } from "./PaneLayout";
 import { RightOverlay } from "./RightOverlay";
 import { SessionsPanel } from "./SessionsPanel";
 import { TopBar } from "./TopBar";
 import { useShellView } from "./view";
+
+// Heavy off-screen panes code-split out of the initial bundle and mount on first use.
+const EditorPane = lazy(() => import("@/editor/EditorPane").then((m) => ({ default: m.EditorPane })));
+const GithubView = lazy(() => import("@/github/GithubView").then((m) => ({ default: m.GithubView })));
+const TerminalPane = lazy(() => import("@/terminal/TerminalPane").then((m) => ({ default: m.TerminalPane })));
 
 type MobilePage = "sessions" | "thread";
 
@@ -52,12 +56,20 @@ export function Shell() {
   }, [narrow]);
 
   // Whether each pane fits beside the conversation right now; a pane that does not opens over it.
-  const width = useWindowWidth();
+  // Checking thresholds instead of pixel width avoids re-rendering the entire shell on every resize frame.
   const leftOpen = useShellLayout((state) => state.leftOpen);
+  const terminalOpen = useShellLayout((state) => state.terminalOpen);
+  const hasTerminalTabs = useTerminals((state) => state.tabs.length > 0);
   const leftWidth = !narrow && leftOpen && !hidesLeft(expanded) ? loadWidth("left") : 0;
-  const rightFits = !narrow && fitsBeside(width, leftWidth, loadWidth(github ? "github" : "cards"));
-  const editorFits = !narrow && fitsBeside(width, 0, EDITOR_MIN_WIDTH);
+  const rightMinWidth = leftWidth + loadWidth(github ? "github" : "cards") + CHAT_MIN_WIDTH;
+  const rightFits = useWindowMinWidth(rightMinWidth) && !narrow;
+  const editorFits = useWindowMinWidth(EDITOR_MIN_WIDTH + CHAT_MIN_WIDTH) && !narrow;
   const editing = expanded === "editor";
+  // Mount heavy panes lazily on first open and keep them alive afterward so tabs, undo history, and shells persist.
+  const [editorMounted, setEditorMounted] = useState(editing);
+  if (editing && !editorMounted) setEditorMounted(true);
+  const [terminalMounted, setTerminalMounted] = useState(terminalOpen || hasTerminalTabs);
+  if ((terminalOpen || hasTerminalTabs) && !terminalMounted) setTerminalMounted(true);
   // Opened over the conversation only on request, so shrinking the window never drops the cards over the chat.
   const [overlayOpen, setOverlayOpen] = useState(false);
   // Once the column fits again it docks, and an overlay left open must not come back the next time it stops fitting.
@@ -163,13 +175,27 @@ export function Shell() {
       <div className={cn("h-full", github && "hidden")}>
         <ContextPanel />
       </div>
-      {github ? <GithubView /> : null}
+      {github ? (
+        <Suspense fallback={null}>
+          <GithubView />
+        </Suspense>
+      ) : null}
     </>
   );
+  const editorNode = editorMounted ? (
+    <Suspense fallback={null}>
+      <EditorPane />
+    </Suspense>
+  ) : null;
+  const terminalNode = terminalMounted ? (
+    <Suspense fallback={null}>
+      <TerminalPane />
+    </Suspense>
+  ) : null;
   const overlay =
     editing && !editorFits ? (
       <RightOverlay size="full" onClose={() => useShellLayout.getState().closeExpanded()}>
-        <EditorPane />
+        {editorNode}
       </RightOverlay>
     ) : !editing && !rightFits && overlayOpen ? (
       <RightOverlay
@@ -204,9 +230,9 @@ export function Shell() {
           main={threadId ? <ChatView key={threadId} threadId={threadId} /> : <Home />}
           right={rightFits ? rightContent : null}
           rightWide={github}
-          editor={editorFits ? <EditorPane /> : null}
+          editor={editorFits ? editorNode : null}
           overlay={overlay}
-          bottom={<TerminalPane />}
+          bottom={terminalNode}
         />
       </div>
 

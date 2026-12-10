@@ -32,3 +32,25 @@ export function useWindowWidth(): number {
   }, []);
   return width;
 }
+
+/**
+ * Whether `window.innerWidth >= minWidth`, updating React state only when the threshold is crossed instead of on
+ * every pixel of a window resize.
+ */
+export function useWindowMinWidth(minWidth: number): boolean {
+  const [matches, setMatches] = useState(() => window.innerWidth >= minWidth);
+  const [seenMin, setSeenMin] = useState(minWidth);
+  if (seenMin !== minWidth) {
+    setSeenMin(minWidth);
+    setMatches(window.innerWidth >= minWidth);
+  }
+  useEffect(() => {
+    const update = () => {
+      const next = window.innerWidth >= minWidth;
+      setMatches((current) => (current === next ? current : next));
+    };
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  }, [minWidth]);
+  return matches;
+}

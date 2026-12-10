@@ -29,20 +29,29 @@ export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } 
   const [filter, setFilter] = useState("");
   const projects = useAppStore((state) => state.projects);
   const projectHosts = useAppStore((state) => state.projectHosts);
-  const environments = useAppStore((state) => state.environments);
   const primaryHostId = useAppStore((state) => state.primaryHostId);
+  // Subscribe only to device identity fields so streaming threads or usage updates don't re-render the panel chrome.
+  const envSignature = useAppStore((state) => {
+    const list = Object.values(state.environments);
+    if (list.length === 0) return "";
+    return list.map((env) => `${env.id}\u0000${env.name}\u0000${env.isLocal ? "1" : "0"}`).join("\u0001");
+  });
   const [projectId, setProjectId] = useState<string | null>(null);
   const [deviceId, setDeviceId] = useState<string | null>(null);
 
-  const orderedEnvs = useMemo(
-    () =>
-      Object.values(environments).sort(
-        (a, b) => Number(b.isLocal) - Number(a.isLocal) || a.name.localeCompare(b.name),
-      ),
-    [environments],
-  );
+  const orderedEnvs = useMemo(() => {
+    if (envSignature === "") return [];
+    return envSignature
+      .split("\u0001")
+      .map((part) => {
+        const [id = "", name = "", isLocal = "0"] = part.split("\u0000");
+        return { id, name, isLocal: isLocal === "1" };
+      })
+      .sort((a, b) => Number(b.isLocal) - Number(a.isLocal) || a.name.localeCompare(b.name));
+  }, [envSignature]);
+  const envById = useMemo(() => new Map(orderedEnvs.map((env) => [env.id, env])), [orderedEnvs]);
   const multiDevice = orderedEnvs.length > 1;
-  const activeDeviceFilter = deviceId !== null && environments[deviceId] !== undefined ? deviceId : null;
+  const activeDeviceFilter = deviceId !== null && envById.has(deviceId) ? deviceId : null;
   const visibleProjects = useMemo(
     () =>
       activeDeviceFilter === null
@@ -55,14 +64,14 @@ export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } 
     const names: Record<string, string> = {};
     for (const project of visibleProjects) {
       const hostId = projectHosts[project.id];
-      const owner = hostId ? environments[hostId] : undefined;
+      const owner = hostId ? envById.get(hostId) : undefined;
       if (owner) names[project.id] = owner.name;
     }
     return names;
-  }, [multiDevice, activeDeviceFilter, visibleProjects, projectHosts, environments]);
+  }, [multiDevice, activeDeviceFilter, visibleProjects, projectHosts, envById]);
   const chosen = visibleProjects.find((project) => project.id === projectId) ?? null;
   const projectName = chosen?.name ?? "All projects";
-  const chosenDevice = activeDeviceFilter !== null ? (environments[activeDeviceFilter] ?? null) : null;
+  const chosenDevice = activeDeviceFilter !== null ? (envById.get(activeDeviceFilter) ?? null) : null;
 
   const query = useMemo(() => filter.trim().toLowerCase(), [filter]);
 

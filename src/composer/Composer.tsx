@@ -8,7 +8,7 @@ import type { CodeSymbol } from "@/protocol/CodeSymbol";
 import type { MenuRow } from "./composer.logic";
 import { api } from "@/runtime/api";
 import { useSelection } from "@/runtime/selection";
-import { useAppStore } from "@/runtime/store";
+import { patchThreadOptimistic, useAppStore } from "@/runtime/store";
 import { useNewSessionTarget } from "@/sessions/newSession";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/ui/tooltip";
 import { messageOf } from "@/lib/errors";
@@ -65,7 +65,8 @@ export function Composer({
     threadId === null ? null : (store.details[threadId]?.state ?? null),
   );
   const allProjects = useAppStore((store) => store.projects);
-  const threads = useAppStore((store) => store.threads);
+  // Existing sessions don't need to re-render whenever unrelated sessions change in the sidebar.
+  const allThreads = useAppStore((store) => (threadId === null ? store.threads : null));
   const allHarnesses = useAppStore((store) => store.harnesses);
   const environments = useAppStore((store) => store.environments);
   const threadHosts = useAppStore((store) => store.threadHosts);
@@ -86,7 +87,7 @@ export function Composer({
   // Strictly use the target device's own projects and harnesses so unavailable harnesses/models never appear.
   const projects = targetEnv ? targetEnv.projects : allProjects;
   const harnesses = targetEnv ? targetEnv.harnesses : allHarnesses;
-  const settings = useAppStore((state) => (targetHostId !== null ? state.environments[targetHostId]?.settings : null) ?? state.settings);
+  const settings = useAppStore((s) => (targetHostId !== null ? s.environments[targetHostId]?.settings : null) ?? s.settings);
 
   useEffect(() => {
     if (threadId === null && targetHostId !== null) {
@@ -114,46 +115,106 @@ export function Composer({
   const fileInputRef = useRef<HTMLInputElement>(null);
   // A ref as well as the state: two Enter presses can land before React has re-rendered the button to disabled.
   const sendingRef = useRef(false);
+  const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const draftDirtyRef = useRef(false);
+
+  const flushDraft = () => {
+    if (draftTimerRef.current !== null) {
+      clearTimeout(draftTimerRef.current);
+      draftTimerRef.current = null;
+    }
+    if (!draftDirtyRef.current) return;
+    draftDirtyRef.current = false;
+    const box = editorRef.current;
+    if (box === null) return;
+    writeDraft(drafts, threadId, box.isEmpty() ? "" : JSON.stringify(box.json()));
+  };
+
+  useEffect(() => {
+    const box = editorRef.current;
+    return () => {
+      if (draftTimerRef.current !== null) {
+        clearTimeout(draftTimerRef.current);
+        draftTimerRef.current = null;
+      }
+      if (draftDirtyRef.current && box !== null) {
+        draftDirtyRef.current = false;
+        writeDraft(drafts, threadId, box.isEmpty() ? "" : JSON.stringify(box.json()));
+      }
+    };
+  }, [threadId]);
+
+  const scheduleDraftSave = (isEmpty: boolean) => {
+    if (isEmpty) {
+      if (draftTimerRef.current !== null) {
+        clearTimeout(draftTimerRef.current);
+        draftTimerRef.current = null;
+      }
+      draftDirtyRef.current = false;
+      writeDraft(drafts, threadId, "");
+      return;
+    }
+    draftDirtyRef.current = true;
+    if (draftTimerRef.current !== null) clearTimeout(draftTimerRef.current);
+    draftTimerRef.current = setTimeout(() => {
+      draftTimerRef.current = null;
+      if (!draftDirtyRef.current) return;
+      draftDirtyRef.current = false;
+      const box = editorRef.current;
+      if (box !== null) {
+        writeDraft(drafts, threadId, box.isEmpty() ? "" : JSON.stringify(box.json()));
+      }
+    }, 250);
+  };
 
   const working = isBusy(summary?.status);
   const commands = state?.commands ?? [];
 
-  const fallback = initialNewSession({
-    projects,
-    threads: targetEnv ? Object.values(targetEnv.threads) : Object.values(threads),
-    harnesses,
-    preferredProjectId: targetProjectId,
-  });
+  const fallback: NewSessionDraft =
+    threadId === null
+      ? initialNewSession({
+          projects,
+          threads: targetEnv ? Object.values(targetEnv.threads) : Object.values(allThreads ?? {}),
+          harnesses,
+          preferredProjectId: targetProjectId,
+        })
+      : { projectId: null, harness: null, model: null, effort: null, permission: null, worktree: false };
   // The store names the project the next session starts in, so the list and the palette can aim this box.
-  const knownTarget = projects.some((project) => project.id === targetProjectId) ? targetProjectId : null;
+  const knownTarget =
+    threadId === null && projects.some((project) => project.id === targetProjectId) ? targetProjectId : null;
   const newSession: NewSessionDraft = {
     projectId: knownTarget ?? fallback.projectId,
     harness: picked.harness ?? fallback.harness,
     model: picked.model ?? fallback.model,
     effort:
-      picked.effort ??
-      fallback.effort ??
-      defaultEffort(
-        harnesses.find((info) => info.harness === (picked.harness ?? fallback.harness)),
-        readSetting(settings, "new_session.effort"),
-      ),
+      threadId !== null
+        ? null
+        : (picked.effort ??
+          fallback.effort ??
+          defaultEffort(
+            harnesses.find((info) => info.harness === (picked.harness ?? fallback.harness)),
+            readSetting(settings, "new_session.effort"),
+          )),
     permission: picked.permission ?? fallback.permission,
     worktree: picked.worktree ?? false,
   };
 
   // Mentions are searched in the session's folder; a new session has none yet, so the chosen project stands in.
-  const project = projects.find((entry) => entry.id === newSession.projectId) ?? null;
+  const project = threadId === null ? (projects.find((entry) => entry.id === newSession.projectId) ?? null) : null;
   const cwd = summary?.cwd ?? project?.path ?? null;
 
   const mentionQuery = menu?.kind === "mention" ? menu.query : null;
-  // Other sessions the `@` menu can name: every one but this, with its project's name to tell them apart.
-  const sessions = Object.values(threads)
-    .filter((thread) => thread.id !== threadId && !thread.side)
-    .map((thread) => ({
-      id: thread.id,
-      title: thread.title,
-      project: projects.find((entry) => entry.id === thread.projectId)?.name ?? "",
-    }));
+  // Other sessions the `@` menu can name: built only while the mention menu is actually open.
+  const sessions =
+    menu?.kind === "mention"
+      ? Object.values(useAppStore.getState().threads)
+          .filter((thread) => thread.id !== threadId && !thread.side)
+          .map((thread) => ({
+            id: thread.id,
+            title: thread.title,
+            project: projects.find((entry) => entry.id === thread.projectId)?.name ?? "",
+          }))
+      : [];
   const rows: MenuRow[] =
     menu === null
       ? []
@@ -243,6 +304,11 @@ export function Composer({
   };
 
   const cleared = () => {
+    if (draftTimerRef.current !== null) {
+      clearTimeout(draftTimerRef.current);
+      draftTimerRef.current = null;
+    }
+    draftDirtyRef.current = false;
     editorRef.current?.clear();
     writeDraft(drafts, threadId, "");
     setEmpty(true);
@@ -414,10 +480,10 @@ export function Composer({
               label={threadId === null ? "First message" : "Message the agent"}
               placeholder={placeholder}
               initial={initial}
-              onChange={(isEmpty, json) => {
+              onChange={(isEmpty, attachments) => {
                 setEmpty(isEmpty);
-                setAttachmentCount(editorRef.current?.attachmentIds().length ?? 0);
-                writeDraft(drafts, threadId, isEmpty ? "" : JSON.stringify(json));
+                setAttachmentCount(attachments);
+                scheduleDraftSave(isEmpty);
               }}
               onTrigger={(trigger) =>
                 setMenu((current) =>
@@ -429,6 +495,7 @@ export function Composer({
               onKeyDown={onKeyDown}
               onFiles={addFiles}
               onFocus={drainPending}
+              onBlur={flushDraft}
             />
 
             {/* Wraps rather than shrinks: a narrow column would otherwise crush the chips into each other and push
@@ -444,26 +511,9 @@ export function Composer({
                     pick({ permission });
                     return;
                   }
-                  const store = useAppStore.getState();
-                  const prev = store.threads[threadId];
-                  const hostId = store.threadHosts[threadId] ?? store.primaryHostId;
-                  if (prev) {
-                    const next = { ...prev, permission };
-                    if (hostId !== null && store.environments[hostId] !== undefined) {
-                      store.applyEnvironmentEvent(hostId, { type: "thread", seq: 0, thread: next });
-                    } else {
-                      useAppStore.setState((s) => ({ threads: { ...s.threads, [threadId]: next } }));
-                    }
-                  }
+                  const rollback = patchThreadOptimistic(threadId, { permission });
                   void api.setThreadPermission(threadId, permission).catch((error: unknown) => {
-                    if (prev) {
-                      const cur = useAppStore.getState();
-                      if (hostId !== null && cur.environments[hostId] !== undefined) {
-                        cur.applyEnvironmentEvent(hostId, { type: "thread", seq: 0, thread: prev });
-                      } else {
-                        useAppStore.setState((s) => ({ threads: { ...s.threads, [threadId]: prev } }));
-                      }
-                    }
+                    rollback?.();
                     toast.error("Could not change the permission mode", { description: messageOf(error) });
                   });
                 }}

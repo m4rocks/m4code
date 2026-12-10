@@ -12,7 +12,7 @@ import {
   Trash2,
   type LucideIcon,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 
 import { DeviceIcon } from "@/components/DeviceIcon";
@@ -29,7 +29,6 @@ import { Input } from "@/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/ui/select";
 
 import { AboutSection } from "./AboutSection";
-import { DevicesSection } from "./DevicesSection";
 import { GeneralSection } from "./GeneralSection";
 import { HarnessSection } from "./HarnessSection";
 import { NotificationsSection } from "./NotificationsSection";
@@ -37,6 +36,9 @@ import { SessionsSection } from "./SessionsSection";
 import { SkillsSection } from "./SkillsSection";
 import { SettingRow, SettingsSection } from "./rows";
 import { applyTheme, themeSetting } from "./settings.logic";
+
+// `@xyflow/react` powers the live device network map; load it only when the Devices page opens.
+const DevicesSection = lazy(() => import("./DevicesSection").then((m) => ({ default: m.DevicesSection })));
 
 type PageId = "general" | "sessions" | "harnesses" | "projects" | "skills" | "notifications" | "devices" | "about";
 
@@ -215,7 +217,11 @@ function PageContent({ page, hostId }: { page: PageId; hostId: string | null }) 
     case "notifications":
       return <NotificationsSection />;
     case "devices":
-      return <DevicesSection />;
+      return (
+        <Suspense fallback={null}>
+          <DevicesSection />
+        </Suspense>
+      );
     case "about":
       return <AboutSection hostId={hostId} />;
   }
@@ -241,9 +247,13 @@ function RailButton({ entry, active, onSelect }: { entry: Page; active: boolean;
   );
 }
 
-export function SettingsDialog() {
-  const [open, setOpen] = useState(false);
-  const [page, setPage] = useState<PageId>("general");
+function SettingsDialogBody({
+  page,
+  onSelectPage,
+}: {
+  page: PageId;
+  onSelectPage: (page: PageId) => void;
+}) {
   const narrow = useNarrow();
   const settings = useAppStore((state) => state.settings);
   const hostVersion = useAppStore((state) => state.welcome?.host.version ?? "");
@@ -270,6 +280,111 @@ export function SettingsDialog() {
     applyTheme(theme);
   }, [theme]);
 
+  const current = PAGES.find((candidate) => candidate.id === page) ?? PAGES[0]!;
+
+  return (
+    <div className="flex h-[min(620px,calc(100vh-6rem))] min-h-0">
+      {narrow ? null : (
+        <nav
+          aria-label="Settings pages"
+          className="flex w-[200px] shrink-0 flex-col border-r border-border bg-inset px-3 pt-4 pb-2"
+        >
+          <p className="px-2.5 pb-3 text-[14px] font-semibold tracking-tight text-foreground">Settings</p>
+          <div className="flex flex-col gap-px">
+            {PAGES.map((entry) => (
+              <RailButton
+                key={entry.id}
+                entry={entry}
+                active={entry.id === page}
+                onSelect={() => onSelectPage(entry.id)}
+              />
+            ))}
+          </div>
+          <div className="mt-auto border-t border-border px-2.5 pt-2 text-[11px] font-medium text-subtle-foreground">
+            m4code {hostVersion}
+          </div>
+        </nav>
+      )}
+
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <header className="flex shrink-0 flex-col gap-1 px-3.5 pt-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 pr-6">
+            <h2 className="text-[17px] font-medium tracking-tight text-foreground">{current.label}</h2>
+            {multiDevice ? (
+              current.perDevice && selectedHostId !== null ? (
+                <Select value={selectedHostId} onValueChange={setPickedHostId}>
+                  <SelectTrigger
+                    size="sm"
+                    aria-label="Settings device scope"
+                    className="h-7 min-w-[160px] max-w-[220px] bg-card text-xs"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent align="end">
+                    {orderedEnvs.map((env) => (
+                      <SelectItem key={env.id} value={env.id} className="text-xs">
+                        <span className="flex items-center gap-1.5">
+                          <DeviceIcon name={env.name} isLocal={env.isLocal} className="size-3 shrink-0" />
+                          <span className="truncate">{env.name}</span>
+                        </span>
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              ) : (
+                <Badge variant="secondary" className="h-6 gap-1 px-2 text-[11px] font-normal text-muted-foreground">
+                  <RefreshCw aria-hidden className="size-2.5" />
+                  Synced across {orderedEnvs.length} devices
+                </Badge>
+              )
+            ) : null}
+          </div>
+          <p className="text-[11.5px] text-muted-foreground">{current.blurb}</p>
+          {narrow ? (
+            <div className="mt-2 flex flex-wrap gap-1">
+              {PAGES.map((entry) => (
+                <button
+                  key={entry.id}
+                  type="button"
+                  aria-current={entry.id === page ? "page" : undefined}
+                  onClick={() => onSelectPage(entry.id)}
+                  className={cn(
+                    "flex h-7 items-center gap-1.5 rounded-md px-2 text-[12px]",
+                    entry.id === page ? "bg-row-active text-foreground" : "text-muted-foreground",
+                  )}
+                >
+                  <entry.icon aria-hidden className="size-3" />
+                  {entry.label}
+                </button>
+              ))}
+            </div>
+          ) : null}
+        </header>
+
+        <div className={cn("min-h-0 flex-1 overflow-y-auto pt-1 pb-5", page === "devices" && "flex flex-col")}>
+          <PageContent page={page} hostId={selectedHostId} />
+        </div>
+
+        <footer className="flex shrink-0 items-center gap-3 border-t border-border px-3.5 py-2 text-[11px] text-subtle-foreground">
+          <span className="inline-flex items-center gap-1">
+            <kbd className="rounded border border-border bg-muted px-1 py-px font-mono text-[10px]">Esc</kbd>
+            close
+          </span>
+          <span className="ms-auto">
+            {multiDevice
+              ? "Shared settings sync across connected devices"
+              : "Changes save as you make them"}
+          </span>
+        </footer>
+      </div>
+    </div>
+  );
+}
+
+export function SettingsDialog() {
+  const [open, setOpen] = useState(false);
+  const [page, setPage] = useState<PageId>("general");
+
   useEffect(
     () =>
       registerCommands([
@@ -293,109 +408,12 @@ export function SettingsDialog() {
     [],
   );
 
-  const current = PAGES.find((candidate) => candidate.id === page) ?? PAGES[0];
-
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogContent className="max-w-[min(880px,calc(100vw-2rem))] gap-0 overflow-hidden rounded-[12px] border-panel-border bg-background p-0 sm:max-w-[min(880px,calc(100vw-2rem))]">
         <DialogTitle className="sr-only">Settings</DialogTitle>
         <DialogDescription className="sr-only">Preferences for your connected hosts and this window.</DialogDescription>
-
-        <div className="flex h-[min(620px,calc(100vh-6rem))] min-h-0">
-          {narrow ? null : (
-            <nav
-              aria-label="Settings pages"
-              className="flex w-[200px] shrink-0 flex-col border-r border-border bg-inset px-3 pt-4 pb-2"
-            >
-              <p className="px-2.5 pb-3 text-[14px] font-semibold tracking-tight text-foreground">Settings</p>
-              <div className="flex flex-col gap-px">
-                {PAGES.map((entry) => (
-                  <RailButton
-                    key={entry.id}
-                    entry={entry}
-                    active={entry.id === page}
-                    onSelect={() => setPage(entry.id)}
-                  />
-                ))}
-              </div>
-              <div className="mt-auto border-t border-border px-2.5 pt-2 text-[11px] font-medium text-subtle-foreground">
-                m4code {hostVersion}
-              </div>
-            </nav>
-          )}
-
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-            <header className="flex shrink-0 flex-col gap-1 px-3.5 pt-4">
-              <div className="flex flex-wrap items-center justify-between gap-2 pr-6">
-                <h2 className="text-[17px] font-medium tracking-tight text-foreground">{current.label}</h2>
-                {multiDevice ? (
-                  current.perDevice && selectedHostId !== null ? (
-                    <Select value={selectedHostId} onValueChange={setPickedHostId}>
-                      <SelectTrigger
-                        size="sm"
-                        aria-label="Settings device scope"
-                        className="h-7 min-w-[160px] max-w-[220px] bg-card text-xs"
-                      >
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent align="end">
-                        {orderedEnvs.map((env) => (
-                          <SelectItem key={env.id} value={env.id} className="text-xs">
-                            <span className="flex items-center gap-1.5">
-                              <DeviceIcon name={env.name} isLocal={env.isLocal} className="size-3 shrink-0" />
-                              <span className="truncate">{env.name}</span>
-                            </span>
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  ) : (
-                    <Badge variant="secondary" className="h-6 gap-1 px-2 text-[11px] font-normal text-muted-foreground">
-                      <RefreshCw aria-hidden className="size-2.5" />
-                      Synced across {orderedEnvs.length} devices
-                    </Badge>
-                  )
-                ) : null}
-              </div>
-              <p className="text-[11.5px] text-muted-foreground">{current.blurb}</p>
-              {narrow ? (
-                <div className="mt-2 flex flex-wrap gap-1">
-                  {PAGES.map((entry) => (
-                    <button
-                      key={entry.id}
-                      type="button"
-                      aria-current={entry.id === page ? "page" : undefined}
-                      onClick={() => setPage(entry.id)}
-                      className={cn(
-                        "flex h-7 items-center gap-1.5 rounded-md px-2 text-[12px]",
-                        entry.id === page ? "bg-row-active text-foreground" : "text-muted-foreground",
-                      )}
-                    >
-                      <entry.icon aria-hidden className="size-3" />
-                      {entry.label}
-                    </button>
-                  ))}
-                </div>
-              ) : null}
-            </header>
-
-            <div className={cn("min-h-0 flex-1 overflow-y-auto pt-1 pb-5", page === "devices" && "flex flex-col")}>
-              <PageContent page={page} hostId={selectedHostId} />
-            </div>
-
-            <footer className="flex shrink-0 items-center gap-3 border-t border-border px-3.5 py-2 text-[11px] text-subtle-foreground">
-              <span className="inline-flex items-center gap-1">
-                <kbd className="rounded border border-border bg-muted px-1 py-px font-mono text-[10px]">Esc</kbd>
-                close
-              </span>
-              <span className="ms-auto">
-                {multiDevice
-                  ? "Shared settings sync across connected devices"
-                  : "Changes save as you make them"}
-              </span>
-            </footer>
-          </div>
-        </div>
+        {open ? <SettingsDialogBody page={page} onSelectPage={setPage} /> : null}
       </DialogContent>
     </Dialog>
   );

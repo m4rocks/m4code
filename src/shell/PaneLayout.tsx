@@ -153,7 +153,7 @@ export function PaneLayout({
     syncPanel(rightPanel.current, showRight);
     syncPanel(editorPanel.current, showEditor);
     syncPanel(terminalPanel.current, showTerminal);
-  });
+  }, [showLeft, showRight, showEditor, showTerminal]);
 
   return (
     <div ref={root} className={cn("flex min-h-0 flex-1 bg-background", className)}>

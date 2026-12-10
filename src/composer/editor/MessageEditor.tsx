@@ -125,23 +125,25 @@ export function MessageEditor({
   onKeyDown,
   onFiles,
   onFocus,
+  onBlur,
 }: {
   ref: Ref<MessageEditorHandle>;
   label: string;
   placeholder: string;
   initial: JSONContent | undefined;
-  /** After every edit: whether anything is written, and the document to keep as the draft. */
-  onChange: (empty: boolean, json: JSONContent) => void;
+  /** After every edit: whether the editor is empty, and whether any attachment nodes exist. */
+  onChange: (empty: boolean, attachmentCount: number) => void;
   onTrigger: (trigger: EditorTrigger | null) => void;
   /** Gets each key first; returning true keeps it from the editor. Dropped files are the box's to catch. */
   onKeyDown: (event: KeyboardEvent, editor: Editor) => boolean;
   onFiles: (files: File[]) => void;
   onFocus: () => void;
+  onBlur?: () => void;
 }) {
   // The editor is made once; the props it calls back into change every render, so it reads them through a ref.
-  const latest = useRef({ onChange, onTrigger, onKeyDown, onFiles, onFocus });
+  const latest = useRef({ onChange, onTrigger, onKeyDown, onFiles, onFocus, onBlur });
   useEffect(() => {
-    latest.current = { onChange, onTrigger, onKeyDown, onFiles, onFocus };
+    latest.current = { onChange, onTrigger, onKeyDown, onFiles, onFocus, onBlur };
   });
 
   const editor = useEditor({
@@ -169,11 +171,18 @@ export function MessageEditor({
       },
     },
     onUpdate: ({ editor: current }) => {
-      latest.current.onChange(current.isEmpty, current.getJSON());
+      let attachments = 0;
+      if (!current.isEmpty) {
+        current.state.doc.descendants((node) => {
+          if (node.type.name === "attachmentRef") attachments += 1;
+        });
+      }
+      latest.current.onChange(current.isEmpty, attachments);
       latest.current.onTrigger(triggerAt(current));
     },
     onSelectionUpdate: ({ editor: current }) => latest.current.onTrigger(triggerAt(current)),
     onFocus: () => latest.current.onFocus(),
+    onBlur: () => latest.current.onBlur?.(),
     onCreate: ({ editor: created }) => sendTextAsTyped(created),
   });
   const editorRef = useRef<Editor | null>(null);
