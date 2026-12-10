@@ -181,6 +181,8 @@ pub struct ThreadState {
     /// When the running turn started, for the live elapsed timer.
     pub turn_started_at: Option<i64>,
     pub checkpoints: Vec<Checkpoint>,
+    /// When each turn ran, oldest first, for the "Worked for 42s" a finished turn folds under.
+    pub turns: Vec<TurnSpan>,
     /// Config values the harness refused, in words.
     pub config_errors: Vec<String>,
 }
@@ -240,6 +242,17 @@ pub enum EntryOrigin {
     Steer,
     /// Sent by another session's agent, such as the first message of a session it started.
     Session { id: String, title: String },
+}
+
+/// One turn's run: where in the conversation it started and how long it took.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnSpan {
+    /// The first entry the turn added: its message, or what the agent wrote when it took up work on its own.
+    pub entry_index: u32,
+    pub started_at: i64,
+    /// Unset while the turn runs.
+    pub ended_at: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]

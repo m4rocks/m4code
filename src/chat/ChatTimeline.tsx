@@ -5,6 +5,7 @@ import { memo, useCallback, useEffect, useMemo, useReducer, useRef, useState } f
 import type { Checkpoint } from "@/protocol/Checkpoint";
 import type { ConfigOption } from "@/protocol/ConfigOption";
 import type { Entry } from "@/protocol/Entry";
+import type { TurnSpan } from "@/protocol/TurnSpan";
 import { useAppStore } from "@/runtime/store";
 
 import { focusComposer, interruptThread } from "./actions";
@@ -25,7 +26,7 @@ import {
 } from "./expand.logic";
 import { RunRow } from "./RunRow";
 import { SelectionQuote } from "./SelectionQuote";
-import { noticeOwnsStatus, turnIsRunning } from "./status.logic";
+import { turnIsRunning } from "./status.logic";
 import {
   AgentMessageRow,
   BoundaryRow,
@@ -34,7 +35,8 @@ import {
   UserMessageRow,
 } from "./TimelineRows";
 import { buildTimeline, type TimelineRow, type WorkItem } from "./timeline.logic";
-import { LiveTurnStatusRow } from "./TurnStatus";
+import { foldTurns, type TurnHeader } from "./fold.logic";
+import { TurnHeaderRow } from "./TurnHeader";
 import { DockChip } from "./Trace";
 
 /**
@@ -42,8 +44,9 @@ import { DockChip } from "./Trace";
  *
  * The shape is the old app's `ThreadView`: a 14px-topped list in an 840px column with 22px gutters, each row 10px
  * from the next (18 for the last), an 18px fade at the bottom and a "Jump to latest" pill at the end of the composer's column once the
- * reader leaves the end. A turn reads as its bubble, its steps folded into runs, the answer, and either
- * "Working… 42s Esc to stop" or "Worked for 42s" — never a rule between turns.
+ * reader leaves the end. A turn reads as its bubble, a header under it ("Working for 42s" while the agent works,
+ * then "Worked for 42s"), and the agent's last words, with everything before them folded under the header once the
+ * turn is over (`fold.logic.ts`).
  */
 
 const COLUMN = "mx-auto w-full max-w-[840px]";
@@ -51,30 +54,12 @@ const COLUMN = "mx-auto w-full max-w-[840px]";
 const EMPTY_ENTRIES: Entry[] = [];
 const EMPTY_CHECKPOINTS: Checkpoint[] = [];
 const EMPTY_CONFIG: ConfigOption[] = [];
+const EMPTY_SPANS: TurnSpan[] = [];
 
 type TimelineItem =
   | { kind: "row"; key: string; row: TimelineRow }
-  | { kind: "banner"; key: string }
-  | { kind: "status"; key: string };
-
-function itemsFor(rows: TimelineRow[], notice: boolean): TimelineItem[] {
-  const items: TimelineItem[] = rows.map((row) => ({ kind: "row", key: row.key, row }));
-  if (notice) items.push({ kind: "banner", key: "session-status" });
-  // The old app appended one row past the entries: the turn status. It draws nothing when idle, so it is always there.
-  items.push({ kind: "status", key: "turn-status" });
-  return items;
-}
-
-/** A notice that is still running owns the status line: "Compacting…" already says what is happening. */
-function noticeIsActive(entries: Entry[]): boolean {
-  const notices: { active: boolean }[] = [];
-  for (const entry of entries) {
-    if ("Notice" in entry && entry.Notice.event) {
-      notices.push({ active: entry.Notice.event.active });
-    }
-  }
-  return noticeOwnsStatus(notices);
-}
+  | { kind: "turn"; key: string; header: TurnHeader }
+  | { kind: "banner"; key: string };
 
 function sameTimelineRow(a: TimelineRow, b: TimelineRow): boolean {
   if (a === b) return true;
@@ -227,7 +212,8 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
     (thread.status === "failed" || thread.status === "limited");
 
   const [expand, dispatch] = useReducer(expandReducer, INITIAL_EXPAND);
-  const noticeActive = useMemo(() => noticeIsActive(entries), [entries]);
+  const spans = state?.turns ?? EMPTY_SPANS;
+  const turnStartedAt = state?.turnStartedAt ?? null;
   const checkpoints = state?.checkpoints ?? EMPTY_CHECKPOINTS;
   const config = state?.config ?? EMPTY_CONFIG;
 
@@ -239,14 +225,38 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
     () => buildTimeline(entries, entryTimestamps, entryOrigins),
     [entries, entryTimestamps, entryOrigins],
   );
-  const items = useMemo(() => itemsFor(rows, sessionNotice), [rows, sessionNotice]);
-
   // Find in session: the bar's own store holds the query; the timeline counts what matches and brings the cursor's
-  // row into view. Matching rows get the old app's card highlight.
+  // row into view. Matching rows get the old app's card highlight, and every turn is shown whole while find looks.
   const findOpen = useFind((state) => state.open);
   const findQuery = useFind((state) => state.query);
   const findCursor = useFind((state) => state.cursor);
-  const matchedRows = useMemo(() => (findOpen ? matchesFor(rows, findQuery) : []), [findOpen, rows, findQuery]);
+  const finding = findOpen && findQuery.trim().length > 0;
+
+  const items = useMemo(() => {
+    const folded: TimelineItem[] = foldTurns(rows, {
+      spans,
+      timestamps: entryTimestamps,
+      running: busy,
+      turnStartedAt,
+      isOpen: (key) => isExpanded(expand, key),
+      unfoldAll: finding,
+    });
+    if (sessionNotice) folded.push({ kind: "banner", key: "session-status" });
+    return folded;
+  }, [rows, spans, entryTimestamps, busy, turnStartedAt, expand, finding, sessionNotice]);
+
+  // Matches are counted over the conversation's rows and placed by where those rows sit among the items.
+  const matchedRows = useMemo(() => {
+    if (!findOpen) return [];
+    const shown: TimelineRow[] = [];
+    const at: number[] = [];
+    items.forEach((item, index) => {
+      if (item.kind !== "row") return;
+      shown.push(item.row);
+      at.push(index);
+    });
+    return matchesFor(shown, findQuery).map((found) => at[found]!);
+  }, [findOpen, items, findQuery]);
   const matchedSet = useMemo(() => (matchedRows.length === 0 ? null : new Set(matchedRows)), [matchedRows]);
   const matchKey = matchedRows.join(",");
   const matchCount = matchedRows.length;
@@ -287,9 +297,7 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
     if (scroller && stickRef.current) scroller.scrollTop = scroller.scrollHeight;
   }, [items.length, lastEntry, busy]);
 
-  const onStop = useCallback(() => {
-    void interruptThread(threadId);
-  }, [threadId]);
+  const onToggleFold = useCallback((key: string) => dispatch({ type: "toggle", key }), []);
 
   // Ctrl+O opens every step (and every folded output); Esc stops the turn, as the old app's chat scope did.
   useEffect(() => {
@@ -362,11 +370,7 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
                     width: "100%",
                     transform: `translateY(${virtual.start}px)`,
                   }}
-                  className={
-                    item.kind === "status"
-                      ? `px-[22px] pt-[2px] pb-[18px]`
-                      : `px-[22px] ${lastEntryRow ? "pb-[18px]" : "pb-[10px]"}`
-                  }
+                  className={`px-[22px] ${lastEntryRow ? "pb-[18px]" : "pb-[10px]"}`}
                 >
                   <div
                     className={
@@ -375,13 +379,8 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
                         : COLUMN
                     }
                   >
-                    {item.kind === "status" ? (
-                      <LiveTurnStatusRow
-                        busy={busy}
-                        turnStartedAt={state?.turnStartedAt ?? null}
-                        noticeOwnsStatus={noticeActive}
-                        onStop={onStop}
-                      />
+                    {item.kind === "turn" ? (
+                      <TurnHeaderRow header={item.header} onToggle={onToggleFold} />
                     ) : item.kind === "banner" ? (
                       thread ? (
                         <ChatStatusBanner thread={thread} />

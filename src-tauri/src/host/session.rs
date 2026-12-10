@@ -199,6 +199,8 @@ struct Actor {
     /// The thread's checkpoints, kept with the turns that add them and reread after a rewind, so the state compare
     /// after every event costs no query.
     checkpoints: Vec<Checkpoint>,
+    /// When each turn ran (`TurnSpan`), reread whenever a run starts or ends.
+    spans: Vec<crate::protocol::TurnSpan>,
     config_errors: Vec<String>,
     last_state: Option<ThreadState>,
     events_tx: futures::channel::mpsc::UnboundedSender<AcpEvent>,
@@ -267,6 +269,7 @@ async fn run(
         publish_due: None,
         active: false,
         checkpoints: host.db.checkpoints(&id),
+        spans: host.db.turn_spans(&id),
         config_errors: vec![],
         last_state: None,
         events_tx,
@@ -720,6 +723,8 @@ impl Actor {
                 if let Some(turn) = self.turn.take() {
                     self.host.db.end_run(turn.run, "cancelled", None, None);
                 }
+                self.host.db.unplace_runs_from(&self.id, len);
+                self.spans = self.host.db.turn_spans(&self.id);
                 self.turn_started_at = None;
                 self.generation += 1;
                 // What the rows below the cut still owe goes out first, so the truncate lands after it.
@@ -860,7 +865,8 @@ impl Actor {
         }
         let model = self.thread.option("model").map(|o| o.current.clone());
         let effort = self.thread.option("thought_level").map(|o| o.current.clone());
-        let run = self.host.db.start_run(&self.id, self.harness.key(), model.as_deref(), self.thread.mode.as_deref(), effort.as_deref());
+        let run = self.host.db.start_run(&self.id, self.harness.key(), model.as_deref(), self.thread.mode.as_deref(), effort.as_deref(), Some(entry_index));
+        self.spans = self.host.db.turn_spans(&self.id);
         self.generation += 1;
         let generation = self.generation;
         self.turn = Some(Turn { run, ordinal, generation, from: entry_index, hold: None });
@@ -1096,9 +1102,10 @@ impl Actor {
         }
         let model = self.thread.option("model").map(|o| o.current.clone());
         let effort = self.thread.option("thought_level").map(|o| o.current.clone());
-        let run = self.host.db.start_run(&self.id, self.harness.key(), model.as_deref(), self.thread.mode.as_deref(), effort.as_deref());
-        self.generation += 1;
         let from = self.thread.entries.len();
+        let run = self.host.db.start_run(&self.id, self.harness.key(), model.as_deref(), self.thread.mode.as_deref(), effort.as_deref(), Some(from));
+        self.spans = self.host.db.turn_spans(&self.id);
+        self.generation += 1;
         let ordinal = self.checkpoints.last().map_or(0, |c| c.ordinal);
         let hold = Hold::new(json!({"stopReason": "end_turn"}), from, CONTINUED_QUIET, false);
         self.turn = Some(Turn { run, ordinal, generation: self.generation, from, hold: Some(hold) });
@@ -1128,6 +1135,7 @@ impl Actor {
                 }
                 let cancelled = value["stopReason"] == "cancelled";
                 self.host.db.end_run(turn.run, if cancelled { "cancelled" } else { "completed" }, usage.as_ref(), None);
+                self.spans = self.host.db.turn_spans(&self.id);
                 if cancelled {
                     let at = self.thread.notice("Stopped.", false);
                     self.changed(at);
@@ -1150,6 +1158,7 @@ impl Actor {
             Err(why) => {
                 let limited = crate::harness::limits::looks_like_usage_limit_error(&why);
                 self.host.db.end_run(turn.run, "failed", None, Some((if limited { "usage_limit" } else { "error" }, &why)));
+                self.spans = self.host.db.turn_spans(&self.id);
                 let at = self.thread.notice(why.clone(), true);
                 self.changed(at);
                 if limited {
@@ -1215,6 +1224,7 @@ impl Actor {
         self.finished = true;
         if let Some(turn) = self.turn.take() {
             self.host.db.end_run(turn.run, "failed", None, Some(("exited", why.as_deref().unwrap_or("the agent stopped"))));
+            self.spans = self.host.db.turn_spans(&self.id);
         }
         self.turn_started_at = None;
         self.waiting.clear();
@@ -1320,6 +1330,7 @@ impl Actor {
             queued: self.queue.iter().cloned().collect(),
             turn_started_at: self.turn_started_at,
             checkpoints: self.checkpoints.clone(),
+            turns: self.spans.clone(),
             config_errors: self.config_errors.clone(),
         }
     }
@@ -1458,6 +1469,7 @@ mod tests {
             publish_due: None,
             active: false,
             checkpoints: vec![],
+            spans: vec![],
             config_errors: vec![],
             last_state: None,
             events_tx,
@@ -1518,7 +1530,7 @@ mod tests {
         let (_dir, host) = host();
         let summary = session_thread(&host, Harness::Claude);
         let mut actor = actor(&host, &summary);
-        let run = host.db.start_run(&summary.id, "claude", None, None, None);
+        let run = host.db.start_run(&summary.id, "claude", None, None, None, Some(0));
         actor.generation = 7;
         actor.turn = Some(Turn { run, ordinal: 1, generation: 7, from: 0, hold: None });
         actor.turn_ended(6, Err("the agent stopped".into())).await;
@@ -1533,7 +1545,7 @@ mod tests {
         let (_dir, host) = host();
         let summary = session_thread(&host, Harness::Claude);
         let mut actor = actor(&host, &summary);
-        let run = host.db.start_run(&summary.id, "claude", None, None, None);
+        let run = host.db.start_run(&summary.id, "claude", None, None, None, Some(0));
         actor.generation = 3;
         actor.turn = Some(Turn { run, ordinal: 1, generation: 3, from: 0, hold: None });
         actor.turn_ended(3, Err(AGENT_GONE.into())).await;

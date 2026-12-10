@@ -195,6 +195,7 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("0003_thread_position", "ALTER TABLE threads ADD COLUMN position INTEGER;"),
     ("0004_entry_timestamps", "ALTER TABLE thread_items ADD COLUMN created_at INTEGER;"),
     ("0005_entry_origins", "ALTER TABLE thread_items ADD COLUMN origin TEXT; ALTER TABLE queued_messages ADD COLUMN origin TEXT;"),
+    ("0006_run_entry_index", "ALTER TABLE runs ADD COLUMN entry_index INTEGER;"),
 ];
 
 pub struct Db(Mutex<Connection>);
@@ -654,14 +655,35 @@ impl Db {
 
     // ---- runs, usage --------------------------------------------------------------------------------------------
 
-    pub fn start_run(&self, thread_id: &str, harness: &str, model: Option<&str>, mode: Option<&str>, effort: Option<&str>) -> i64 {
+    /// A turn starts; `entry_index` is the first entry it adds, which places it in the conversation (`turn_spans`).
+    pub fn start_run(&self, thread_id: &str, harness: &str, model: Option<&str>, mode: Option<&str>, effort: Option<&str>, entry_index: Option<usize>) -> i64 {
         let connection = self.lock();
         let ordinal: i64 = connection.query_row("SELECT COALESCE(MAX(ordinal), 0) + 1 FROM runs WHERE thread_id = ?1", [thread_id], |r| r.get(0)).unwrap_or(1);
         let _ = connection.execute(
-            "INSERT INTO runs (thread_id, ordinal, harness, model, mode, effort, status, started_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running', ?7)",
-            params![thread_id, ordinal, harness, model, mode, effort, now_ms()],
+            "INSERT INTO runs (thread_id, ordinal, harness, model, mode, effort, status, started_at, entry_index) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running', ?7, ?8)",
+            params![thread_id, ordinal, harness, model, mode, effort, now_ms(), entry_index.map(|at| at as i64)],
         );
         connection.last_insert_rowid()
+    }
+
+    /// When each turn ran, oldest first. Runs from before the column existed, or cut off by a rewind, have no place in
+    /// the conversation and are left out.
+    pub fn turn_spans(&self, thread_id: &str) -> Vec<crate::protocol::TurnSpan> {
+        let connection = self.lock();
+        let mut statement = connection
+            .prepare("SELECT entry_index, started_at, ended_at FROM runs WHERE thread_id = ?1 AND entry_index IS NOT NULL ORDER BY id")
+            .unwrap();
+        statement
+            .query_map([thread_id], |r| Ok(crate::protocol::TurnSpan { entry_index: r.get::<_, i64>(0)? as u32, started_at: r.get(1)?, ended_at: r.get(2)? }))
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect()
+    }
+
+    /// A rewind cut the conversation to `len` entries: the turns that started past the cut no longer have a place in
+    /// it. Their runs stay, for usage, without one.
+    pub fn unplace_runs_from(&self, thread_id: &str, len: usize) {
+        let _ = self.lock().execute("UPDATE runs SET entry_index = NULL WHERE thread_id = ?1 AND entry_index >= ?2", params![thread_id, len as i64]);
     }
 
     pub fn end_run(&self, run: i64, status: &str, usage: Option<&Value>, error: Option<(&str, &str)>) {
@@ -951,6 +973,22 @@ fn migrate(connection: &mut Connection) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::protocol::ThreadStatus;
+
+    #[test]
+    fn a_turn_keeps_its_place_until_a_rewind_cuts_it_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("state.sqlite")).unwrap();
+        let first = db.start_run("t", "claude", None, None, None, Some(0));
+        db.end_run(first, "completed", None, None);
+        let _old = db.start_run("t", "claude", None, None, None, None);
+        let second = db.start_run("t", "claude", None, None, None, Some(4));
+        let spans = db.turn_spans("t");
+        assert_eq!(spans.iter().map(|span| span.entry_index).collect::<Vec<_>>(), vec![0, 4], "a run with no place was listed");
+        assert!(spans[0].ended_at.is_some() && spans[1].ended_at.is_none());
+        db.unplace_runs_from("t", 4);
+        assert_eq!(db.turn_spans("t").len(), 1, "a turn past the cut kept its place");
+        db.end_run(second, "cancelled", None, None);
+    }
 
     #[test]
     fn a_reordered_ledger_refuses_to_open() {

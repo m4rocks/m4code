@@ -119,6 +119,7 @@ function state(overrides: Partial<ThreadState> = {}): ThreadState {
     queued: [],
     turnStartedAt: null,
     checkpoints: [],
+    turns: [],
     configErrors: [],
     ...overrides,
   };

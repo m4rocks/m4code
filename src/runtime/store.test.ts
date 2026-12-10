@@ -59,6 +59,7 @@ function state(): ThreadState {
     queued: [],
     turnStartedAt: null,
     checkpoints: [],
+    turns: [],
     configErrors: [],
   };
 }

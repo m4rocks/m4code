@@ -296,6 +296,7 @@ impl Host {
         self.live.lock().unwrap().get(id).cloned().unwrap_or_else(|| ThreadState {
             queued: self.db.queued(id),
             checkpoints: self.db.checkpoints(id),
+            turns: self.db.turn_spans(id),
             ..Default::default()
         })
     }

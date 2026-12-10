@@ -6,6 +6,7 @@ import type { ConfigOption } from "./ConfigOption";
 import type { PendingRequest } from "./PendingRequest";
 import type { PlanItem } from "./PlanItem";
 import type { QueuedMessage } from "./QueuedMessage";
+import type { TurnSpan } from "./TurnSpan";
 
 /**
  * The parts of a live session that change as a whole and are cheap to resend.
@@ -15,6 +16,10 @@ export type ThreadState = { plan: Array<PlanItem>, commands: Array<Command>, con
  * When the running turn started, for the live elapsed timer.
  */
 turnStartedAt: number | null, checkpoints: Array<Checkpoint>, 
+/**
+ * When each turn ran, oldest first, for the "Worked for 42s" a finished turn folds under.
+ */
+turns: Array<TurnSpan>, 
 /**
  * Config values the harness refused, in words.
  */
