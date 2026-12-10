@@ -67,6 +67,36 @@ fn tray_visible() -> bool {
     !cfg!(target_os = "linux") || std::env::var("XDG_CURRENT_DESKTOP").map_or(true, |desktop| desktop != "GNOME")
 }
 
+/// The link handler's entry carries the app's name, so a dock that matches the window by name can pick it over the
+/// real launcher, and the template has no icon. Install the icons into the user's hicolor theme and name one in the
+/// entry, so whichever entry the dock picks shows m4code's icon.
+#[cfg(target_os = "linux")]
+fn give_link_handler_an_icon(share: &std::path::Path) {
+    const ICONS: [(&str, &[u8]); 3] = [
+        ("32x32", include_bytes!("../../icons/32x32.png")),
+        ("128x128", include_bytes!("../../icons/128x128.png")),
+        ("256x256", include_bytes!("../../icons/128x128@2x.png")),
+    ];
+    let mut icon = None;
+    for (size, bytes) in ICONS {
+        let path = share.join("icons/hicolor").join(size).join("apps/m4code.png");
+        let current = std::fs::read(&path).ok().as_deref() == Some(bytes);
+        if current || (std::fs::create_dir_all(path.parent().unwrap()).is_ok() && std::fs::write(&path, bytes).is_ok()) {
+            icon = Some(path);
+        }
+    }
+    let Some(icon) = icon else { return };
+    let entry = share.join("applications/m4code-handler.desktop");
+    let Ok(text) = std::fs::read_to_string(&entry) else { return };
+    if text.lines().any(|line| line.starts_with("Icon=")) {
+        return;
+    }
+    let with_icon = text.replacen("[Desktop Entry]\n", &format!("[Desktop Entry]\nIcon={}\n", icon.display()), 1);
+    if with_icon != text {
+        let _ = std::fs::write(&entry, with_icon);
+    }
+}
+
 fn show_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
@@ -253,7 +283,7 @@ pub fn run(args: &[String]) {
         // Must come first: a second launch hands its arguments here and exits (it reattaches to this window).
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             show_window(app);
-            if let Some(url) = argv.iter().find(|a| a.starts_with("m4code://")) {
+            if let Some(url) = argv.iter().find(|a| a.starts_with("m4code://") || a.starts_with("m4code-dev://")) {
                 let _ = app.emit("deep-link", url.clone());
             }
         }))
@@ -268,10 +298,21 @@ pub fn run(args: &[String]) {
         .invoke_handler(tauri::generate_handler![host_connection, notify, pick_folder, open_external])
         .setup(move |app| {
             let handle = app.handle().clone();
-            #[cfg(any(target_os = "linux", windows))]
+            #[cfg(windows)]
             {
                 use tauri_plugin_deep_link::DeepLinkExt;
                 let _ = app.deep_link().register_all();
+            }
+            // On Linux the plugin writes `<binary>-handler.desktop`, and the dev binary has the same name as the
+            // installed one, so only an AppImage registers: a distro package's own entry already claims the scheme,
+            // and a dev build would point the installed app's links at itself.
+            #[cfg(target_os = "linux")]
+            if app.env().appimage.is_some() {
+                use tauri_plugin_deep_link::DeepLinkExt;
+                let _ = app.deep_link().register_all();
+                if let Ok(share) = app.path().data_dir() {
+                    give_link_handler_an_icon(&share);
+                }
             }
             {
                 use tauri_plugin_deep_link::DeepLinkExt;
