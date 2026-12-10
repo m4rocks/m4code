@@ -209,4 +209,26 @@ describe("workspace store", () => {
     expect(Object.keys(store.getState().threads)).toEqual(["tA"]);
     expect(store.getState().threadHosts).toEqual({ tA: "env-a" });
   });
+
+  it("preserves unrelated collection references on usage, settings, and single-thread events", () => {
+    const store = createAppStore();
+    store.getState().applyWelcome(welcome());
+    const initial = store.getState();
+
+    store.getState().applyEnvironmentEvent("env-1", { type: "usage", windows: [] });
+    expect(store.getState().threads).toBe(initial.threads);
+    expect(store.getState().projects).toBe(initial.projects);
+    expect(store.getState().threadHosts).toBe(initial.threadHosts);
+    expect(store.getState().projectHosts).toBe(initial.projectHosts);
+
+    store.getState().applyEnvironmentEvent("env-1", {
+      type: "thread",
+      seq: 5,
+      thread: thread({ title: "Updated" }),
+    });
+    expect(store.getState().projects).toBe(initial.projects);
+    expect(store.getState().projectHosts).toBe(initial.projectHosts);
+    expect(store.getState().threadHosts).toBe(initial.threadHosts);
+    expect(store.getState().threads.t1?.title).toBe("Updated");
+  });
 });

@@ -1,7 +1,7 @@
 import type { Event } from "@/protocol/Event";
 
 import { api } from "./api";
-import { placeEntry, useAppStore } from "./store";
+import { useAppStore } from "./store";
 
 /**
  * The conversations this client holds: one fetch per thread, then the thread's own events keep it live, and the
@@ -89,8 +89,7 @@ function replay(id: string): boolean {
     if (event.type === "entry") {
       const current = useAppStore.getState().details[id];
       if (current === undefined) break;
-      const placed = placeEntry(current.entries, event.index, event.entry);
-      if (placed.missed) {
+      if (event.index > current.entries.length) {
         missed = true;
         continue;
       }
@@ -128,7 +127,7 @@ export function routeEvent(event: Event, hostId?: string): void {
   }
   if (event.type === "entry") {
     const current = useAppStore.getState().details[id];
-    if (current !== undefined && placeEntry(current.entries, event.index, event.entry).missed) {
+    if (current !== undefined && event.index > current.entries.length) {
       // This thread's index names an entry we never received: the conversation is a re-fetch, not a patch.
       refetchAfterGap(id);
       return;
