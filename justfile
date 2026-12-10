@@ -10,9 +10,10 @@ setup:
     vp install --frozen-lockfile
     git config core.hooksPath .githooks
 
-# The desktop app with live reload (Vite on :1420 and the Tauri window).
+# The desktop app with live reload (Vite on :1420 and the Tauri window). It runs as "m4code Dev" with its own
+# identifier, data folder and link scheme, so it never takes over an installed m4code.
 dev:
-    vp exec tauri dev
+    vp exec tauri dev --config src-tauri/tauri.dev.conf.json
 
 # The host alone, for a browser or a paired device. Extra arguments go to the host, e.g. `just host --port 8734`.
 [working-directory: 'src-tauri']
@@ -30,6 +31,11 @@ build:
 # A release build of the desktop bundle.
 release:
     vp exec tauri build
+
+# A release AppImage, for installing m4code on this Linux machine. It lands in
+# src-tauri/target/release/bundle/appimage/.
+appimage:
+    vp exec tauri build --bundles appimage
 
 # Regenerate the TypeScript protocol types from the Rust ones.
 [working-directory: 'src-tauri']

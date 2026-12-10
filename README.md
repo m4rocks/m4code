@@ -89,7 +89,8 @@ Prerequisites: stable Rust, Node.js (version in `.node-version`), the [Vite+](ht
 
 ```sh
 just setup    # install the web dependencies and the commit-msg hook
-just dev      # the desktop app with live reload
+just dev      # the desktop app with live reload, as "m4code Dev"
+just appimage # a release AppImage of this checkout, in src-tauri/target/release/bundle/appimage/
 just host     # the host alone; `just web` serves the interface against it
 just check    # everything CI checks
 ```
@@ -100,6 +101,6 @@ just check    # everything CI checks
 | `src/` | The React interface |
 | `mod/` | The Claude Code plugin loaded by each Claude session |
 
-See [AGENTS.md](AGENTS.md) for the code layout and conventions, and `src-tauri/src/host/CONTRACT.md` for the host's API. Debug builds keep their data in a separate folder, so they can run alongside an installed release.
+See [AGENTS.md](AGENTS.md) for the code layout and conventions, and `src-tauri/src/host/CONTRACT.md` for the host's API. `just dev` runs as "m4code Dev", with its own identifier, data folder and `m4code-dev://` link scheme, so it runs alongside an installed m4code without taking over its window, sessions or links. That lets you work on m4code from an installed copy of it.
 
 To release, bump `version` in `src-tauri/Cargo.toml` and push a `vX.Y.Z` tag. CI builds a draft release with installers for all three systems.

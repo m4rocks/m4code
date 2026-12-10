@@ -1,0 +1,24 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "m4code Dev",
+  "identifier": "rocks.m4.code.dev",
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "m4code Dev",
+        "width": 1280,
+        "height": 820,
+        "minWidth": 640,
+        "minHeight": 420,
+        "decorations": false,
+        "transparent": false
+      }
+    ]
+  },
+  "plugins": {
+    "deep-link": {
+      "desktop": { "schemes": ["m4code-dev"] }
+    }
+  }
+}
