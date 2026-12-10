@@ -1,7 +1,7 @@
 import { FileText } from "lucide-react";
 
-import { runCommand } from "@/shell/commands";
-import { formatShortcut } from "@/shell/keybindings";
+import { runCommand } from "@/shell/commands/registry";
+import { formatShortcut } from "@/shell/commands/keybindings";
 import { Button } from "@/ui/button";
 
 /** The pane with nothing in it: the one thing to do is find a file. */

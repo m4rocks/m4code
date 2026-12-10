@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Attachment } from "@/protocol/Attachment";
 import type { ThreadState } from "@/protocol/ThreadState";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
-import { useComposerDraft } from "@/chat/composerDraft";
+import { useComposerDraft } from "@/composer/composerDraft";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
 

@@ -1,4 +1,4 @@
-import { registerCommands } from "@/shell/commands";
+import { registerCommands } from "@/shell/commands/registry";
 import { useShellLayout } from "@/shell/layout";
 
 import { useEditor } from "./editorStore";

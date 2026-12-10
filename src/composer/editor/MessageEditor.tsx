@@ -4,7 +4,7 @@ import StarterKit from "@tiptap/starter-kit";
 import Placeholder from "@tiptap/extension-placeholder";
 import { useEffect, useImperativeHandle, useRef, type Ref } from "react";
 
-import type { ComposerInsert } from "@/chat/composerDraft";
+import type { ComposerInsert } from "@/composer/composerDraft";
 import type { Attachment } from "@/protocol/Attachment";
 
 import { detectTrigger, type MenuInsert, type TriggerKind } from "../composer.logic";

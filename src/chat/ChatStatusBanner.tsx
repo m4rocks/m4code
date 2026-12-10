@@ -5,7 +5,7 @@ import { useAppStore } from "@/runtime/store";
 import { Button } from "@/ui/button";
 
 import { retryTurn } from "./actions";
-import { userPromptText } from "./timeline.logic";
+import { userPromptText } from "./timeline/timeline.logic";
 
 /**
  * Why the session is not answering, and the one thing to do about it. Drawn as the old app's `notice` pill at the

@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
-import { ChatMarkdown } from "@/chat/ChatMarkdown";
+import { ChatMarkdown } from "@/chat/markdown/ChatMarkdown";
 import { cn } from "@/lib/utils";
 import type { GithubDetail } from "@/protocol/GithubDetail";
 import type { GithubEntry } from "@/protocol/GithubEntry";

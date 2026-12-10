@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { PlatformProvider } from "@/platform/usePlatform";
 import { useAppStore } from "@/runtime/store";
-import { runCommand } from "@/shell/commands";
+import { runCommand } from "@/shell/commands/registry";
 
 import { SettingsDialog } from "./SettingsDialog";
 

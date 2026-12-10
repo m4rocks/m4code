@@ -21,7 +21,7 @@ import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 import { api } from "@/runtime/api";
 import { useAppStore } from "@/runtime/store";
-import { registerCommands } from "@/shell/commands";
+import { registerCommands } from "@/shell/commands/registry";
 import { Badge } from "@/ui/badge";
 import { Button } from "@/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/ui/dialog";
@@ -30,15 +30,15 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 
 import { AboutSection } from "./AboutSection";
 import { GeneralSection } from "./GeneralSection";
-import { HarnessSection } from "./HarnessSection";
+import { HarnessSection } from "./harness/HarnessSection";
 import { NotificationsSection } from "./NotificationsSection";
 import { SessionsSection } from "./SessionsSection";
-import { SkillsSection } from "./SkillsSection";
+import { SkillsSection } from "./skills/SkillsSection";
 import { SettingRow, SettingsSection } from "./rows";
 import { applyTheme, themeSetting } from "./settings.logic";
 
 // `@xyflow/react` powers the live device network map; load it only when the Devices page opens.
-const DevicesSection = lazy(() => import("./DevicesSection").then((m) => ({ default: m.DevicesSection })));
+const DevicesSection = lazy(() => import("./devices/DevicesSection").then((m) => ({ default: m.DevicesSection })));
 
 type PageId = "general" | "sessions" | "harnesses" | "projects" | "skills" | "notifications" | "devices" | "about";
 

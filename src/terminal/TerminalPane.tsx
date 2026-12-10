@@ -11,7 +11,7 @@ import { api } from "@/runtime/api";
 import { currentRuntime, subscribeHostEvents } from "@/runtime/boot";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
-import { appTakesKeyFromTerminal } from "@/shell/keybindings";
+import { appTakesKeyFromTerminal } from "@/shell/commands/keybindings";
 import { useShellLayout } from "@/shell/layout";
 import { Button } from "@/ui/button";
 import { cn } from "@/lib/utils";

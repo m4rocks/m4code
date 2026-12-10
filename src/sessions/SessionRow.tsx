@@ -33,7 +33,7 @@ import {
   type SessionStatus,
   type SessionThread,
 } from "./sessionList.logic";
-import { clockNow, useClock } from "./useNow";
+import { clockNow, useClock } from "./useClock";
 
 export interface SessionRowProps {
   thread: SessionThread;

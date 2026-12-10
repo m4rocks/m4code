@@ -1,4 +1,4 @@
-import { quoteBlock } from "@/chat/composerDraft";
+import { quoteBlock } from "@/composer/composerDraft";
 
 import { lineLabel } from "../composer.logic";
 

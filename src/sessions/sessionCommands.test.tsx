@@ -4,9 +4,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
-import { findCommand, runCommand } from "@/shell/commands";
+import { findCommand, runCommand } from "@/shell/commands/registry";
 
-import { SessionsPanel } from "@/shell/SessionsPanel";
+import { SessionsPanel } from "@/sessions/SessionsPanel";
 
 import "./sessionCommands";
 

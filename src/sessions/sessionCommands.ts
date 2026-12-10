@@ -1,6 +1,6 @@
 import { compactThread, reviewThread } from "@/chat/actions";
 import { useSelection } from "@/runtime/selection";
-import { registerCommands } from "@/shell/commands";
+import { registerCommands } from "@/shell/commands/registry";
 
 import { startNewSession } from "./newSession";
 import { orderedSessionIds, setArchived, setSnoozed } from "./sessionActions";

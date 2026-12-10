@@ -1,9 +1,9 @@
 import { Composer } from "@/composer/Composer";
 import { useAppStore } from "@/runtime/store";
 
-import { ChatTimeline } from "./ChatTimeline";
-import { PendingRequestCard } from "./PendingRequests";
-import { QueueDock } from "./QueueDock";
+import { ChatTimeline } from "./timeline/ChatTimeline";
+import { PendingRequestCard } from "./dock/PendingRequests";
+import { QueueDock } from "./dock/QueueDock";
 
 /**
  * One session's pane: the conversation, then what the message box needs to say before it can be typed in — a

@@ -8,22 +8,22 @@ import { currentRuntime } from "@/runtime/boot";
 import { useSelection } from "@/runtime/selection";
 // The side effects are the registrations: these commands answer to the keyboard whether or not the pane they belong
 // to happens to be in the tree.
-import "@/chat/commands";
+import "@/chat/find/commands";
 import "@/editor/editorCommands";
 import "@/sessions/sessionCommands";
 import { SettingsDialog } from "@/settings/SettingsDialog";
 import { chooseTheme } from "@/settings/writer";
 import { useTerminals } from "@/terminal/tabs.logic";
 
-import { CommandPalette } from "./CommandPalette";
+import { CommandPalette } from "./commands/CommandPalette";
 import { ConnectionBanner } from "./ConnectionBanner";
-import { ContextPanel } from "./ContextPanel";
-import { registerCommands } from "./commands";
-import { APP_SHORTCUTS, installKeybindings } from "./keybindings";
+import { ContextPanel } from "@/context/ContextPanel";
+import { registerCommands } from "./commands/registry";
+import { APP_SHORTCUTS, installKeybindings } from "./commands/keybindings";
 import { CHAT_MIN_WIDTH, EDITOR_MIN_WIDTH, hidesLeft, loadWidth, useShellLayout } from "./layout";
 import { PaneLayout } from "./PaneLayout";
 import { RightOverlay } from "./RightOverlay";
-import { SessionsPanel } from "./SessionsPanel";
+import { SessionsPanel } from "@/sessions/SessionsPanel";
 import { TopBar } from "./TopBar";
 import { useShellView } from "./view";
 

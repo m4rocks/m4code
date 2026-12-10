@@ -3,7 +3,7 @@ import type { Editor } from "@tiptap/react";
 import { ArrowUp, Paperclip, Square } from "lucide-react";
 import { toast } from "sonner";
 
-import { useComposerDraft } from "@/chat/composerDraft";
+import { useComposerDraft } from "@/composer/composerDraft";
 import type { CodeSymbol } from "@/protocol/CodeSymbol";
 import type { MenuRow } from "./composer.logic";
 import { api } from "@/runtime/api";
@@ -17,12 +17,12 @@ import { cn } from "@/lib/utils";
 import { Spinner } from "@/ui/spinner";
 
 import { ComposerMenu } from "./ComposerMenu";
-import { DeviceChip } from "./DeviceChip";
-import { ModelPicker } from "./ModelPicker";
-import { GitChip } from "./GitChip";
-import { PermissionChip } from "./PermissionChip";
-import { ProjectChip } from "./ProjectChip";
-import { newSessionPicker, threadPicker } from "./pickers";
+import { DeviceChip } from "./chips/DeviceChip";
+import { ModelPicker } from "./chips/ModelPicker";
+import { GitChip } from "./chips/GitChip";
+import { PermissionChip } from "./chips/PermissionChip";
+import { ProjectChip } from "./chips/ProjectChip";
+import { newSessionPicker, threadPicker } from "./chips/pickers";
 import { filesFromTransfer, isImageFile, uploadFiles } from "./attachments.logic";
 import {
   MessageEditor,

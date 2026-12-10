@@ -8,12 +8,12 @@ import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
 import { TooltipProvider } from "@/ui/tooltip";
 
-import { installKeybindings } from "@/shell/keybindings";
+import { installKeybindings } from "@/shell/commands/keybindings";
 
 import { ChatView } from "./ChatView";
 // The side effect registers the find command; the chord is the app's, installed here as the shell installs it.
-import "./commands";
-import { useFind } from "./find";
+import "./find/commands";
+import { useFind } from "./find/useFind";
 
 /**
  * A mount test for the whole view: the header, the virtualized timeline, the composer and the queued strip have

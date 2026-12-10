@@ -1,7 +1,7 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { runCommand } from "@/shell/commands";
+import { runCommand } from "@/shell/commands/registry";
 import { useShellLayout } from "@/shell/layout";
 
 import { EditorEmptyState } from "./EditorEmptyState";

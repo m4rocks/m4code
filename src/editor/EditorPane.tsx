@@ -3,7 +3,7 @@ import { lazy, Suspense } from "react";
 import { useAppStore } from "@/runtime/store";
 import { useSelection } from "@/runtime/selection";
 
-import { DiffTab } from "./DiffTab";
+import { DiffTab } from "./tabs/DiffTab";
 import { EditorEmptyState } from "./EditorEmptyState";
 import { EditorTabs } from "./EditorTabs";
 import { FileTree } from "./FileTree";
@@ -13,7 +13,7 @@ import "./editorCommands";
 import { useEditor } from "./editorStore";
 
 /** Monaco is several megabytes of editor; it loads on the first file, not with the conversation. */
-const FileTab = lazy(() => import("./FileTab").then((module) => ({ default: module.FileTab })));
+const FileTab = lazy(() => import("./tabs/FileTab").then((module) => ({ default: module.FileTab })));
 
 /**
  * The editor pane: the project's files on the left, and a strip of tabs over a Monaco file, a diff review, or the

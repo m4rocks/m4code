@@ -16,7 +16,7 @@ import {
 import { useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
-import { useFind } from "@/chat/find";
+import { useFind } from "@/chat/find/useFind";
 import { recentProjectId } from "@/composer/controls.logic";
 import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";

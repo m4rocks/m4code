@@ -8,9 +8,9 @@ import { useSelection } from "@/runtime/selection";
 import { patchThreadOptimistic, patchThreadStateOptimistic } from "@/runtime/store";
 import { useShellLayout } from "@/shell/layout";
 
-import { clipQuote, useComposerDraft } from "./composerDraft";
-import { buildRetryPrompt, nextThinkingLevel } from "./retry.logic";
-import { checkpointForEntry } from "./timeline.logic";
+import { clipQuote, useComposerDraft } from "@/composer/composerDraft";
+import { buildRetryPrompt, nextThinkingLevel } from "./message/retry.logic";
+import { checkpointForEntry } from "./timeline/timeline.logic";
 
 /** Every host call the timeline's buttons make, with the failures turned into a toast instead of a crash. */
 

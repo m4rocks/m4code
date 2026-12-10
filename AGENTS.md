@@ -31,14 +31,32 @@ alone, for a browser or a paired device. The repository is `m4rocks/m4code`, and
 
 **`src/`** is the web client.
 
-- `runtime/`: the connection, the zustand store, selection, the typed `api`, and saved hosts.
-- `shell/`: the window layout, top bar, command palette and keybindings. The right column and the editor dock beside the
-  chat while `fitsBeside` in `layout.ts` allows it; otherwise they open over the chat as a `RightOverlay`.
-- One folder per feature: `sessions/`, `chat/`, `composer/` (a TipTap editor), `home/`, `context/`, `editor/` (Monaco),
-  `terminal/`, `settings/`, `github/`, `pairing/`.
-- `ui/`: stock shadcn/ui components on `radix-ui`, plus `theme.css`, which holds every color token, and `backdrop.tsx`, the one backdrop every
-  overlay uses.
-- `components/`: components that several features share.
+- `runtime/`: the connection, the zustand store, selection, the typed `api`, pending sends, and saved hosts.
+- `shell/`: the window frame: `Shell.tsx`, the top bar, the pane layout and `RightOverlay`. The right column and the
+  editor dock beside the chat while `fitsBeside` in `layout.ts` allows it; otherwise they open over the chat as a
+  `RightOverlay`.
+  - `shell/commands/`: the command registry (`registry.ts`), the palette and the keybindings.
+- One folder per feature. A feature's top-level component sits at its root, and a feature with many files groups them
+  in subfolders:
+  - `sessions/`: the left sidebar (`SessionsPanel.tsx`), its list and rows, and the usage footer.
+  - `chat/`: the conversation (`ChatView.tsx`).
+    - `timeline/`: the virtualized timeline, its rows, and the turn fold.
+    - `message/`: a message's buttons, retry and rewind.
+    - `markdown/`: rendering an agent's markdown, code and diffs.
+    - `find/`: find in session.
+    - `dock/`: what sits above the composer (the queue and pending requests).
+    - `parts.tsx` holds small pieces that several of these share.
+  - `composer/`: the message box (`Composer.tsx`).
+    - `editor/`: the TipTap editor.
+    - `chips/`: the chips and pickers under the box.
+  - `context/`: the right sidebar (`ContextPanel.tsx`).
+  - `editor/`: the Monaco pane, with its file and diff tabs in `tabs/`.
+  - `settings/`: the dialog, the one-file sections at its root, and `harness/`, `skills/` and `devices/`.
+  - `home/`, `terminal/`, `github/`, `pairing/`.
+- `ui/`: shadcn/ui components on `radix-ui` and the AI Elements chat pieces (`message`, `bubble`, `trace`). It also
+  holds `theme.css`, with every color token, and `backdrop.tsx`, the one backdrop every overlay uses.
+- `components/`: components that several features share. `hooks/`: hooks that several features share. `lib/`: plain
+  helpers.
 - `platform/`: what differs between the desktop window and a browser tab.
 - `protocol/`: generated. Never edit it by hand.
 

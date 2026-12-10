@@ -33,7 +33,7 @@ import {
 } from "./sessionList.logic";
 import { SessionRow } from "./SessionRow";
 import { SessionShelfRow } from "./SessionShelfRow";
-import { clockNow, useClock } from "./useNow";
+import { clockNow, useClock } from "./useClock";
 
 type Confirmation = { id: string; title: string };
 
