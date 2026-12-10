@@ -1,7 +1,8 @@
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import { memo, useEffect, useState } from "react";
 
 import { cn } from "@/lib/utils";
+import { TraceIcon, TraceLine, TraceTitle } from "@/ui/trace";
 
 import type { TurnHeader } from "./fold.logic";
 import { formatDuration } from "./status.logic";
@@ -10,7 +11,7 @@ import { formatDuration } from "./status.logic";
  * The line under a message that says how its turn went, as t3code draws it: `Working for 12s` while the agent works,
  * counting up, and `Worked for 1m 3s ›` once it is done, a toggle for the steps and words the fold hides (with no
  * chevron when there is nothing to fold, and `Stopped after 12s` for a turn the user stopped). No spinner:
- * the count moving is the sign of life.
+ * the count shimmers while it moves, as a running line does in shadcn's AI Elements.
  */
 
 /** Seconds since `startedAt`, ticking once a second while the turn runs. */
@@ -41,9 +42,13 @@ export const TurnHeaderRow = memo(function TurnHeaderRow({
       <div
         data-turn="working"
         aria-live="polite"
-        className="flex h-6 items-center border-b border-border/70 pb-[6px] text-[14px] tabular-nums text-muted-foreground"
+        className="flex h-6 items-center border-b border-border/70 pb-[6px] tabular-nums"
       >
-        <WorkingLabel startedAt={header.startedAt} />
+        <TraceLine status="running">
+          <TraceTitle>
+            <WorkingLabel startedAt={header.startedAt} />
+          </TraceTitle>
+        </TraceLine>
       </div>
     );
   }
@@ -59,13 +64,14 @@ export const TurnHeaderRow = memo(function TurnHeaderRow({
     return (
       <div
         data-turn="done"
-        className="flex h-6 items-center border-b border-border/70 pb-[6px] text-[14px] tabular-nums text-muted-foreground"
+        className="flex h-6 items-center border-b border-border/70 pb-[6px] tabular-nums"
       >
-        {label}
+        <TraceLine>
+          <TraceTitle>{label}</TraceTitle>
+        </TraceLine>
       </div>
     );
   }
-  const Chevron = header.expanded ? ChevronDown : ChevronRight;
   return (
     <div data-turn="done" className="flex items-center border-b border-border/70 pb-[6px]">
       <button
@@ -73,12 +79,16 @@ export const TurnHeaderRow = memo(function TurnHeaderRow({
         aria-expanded={header.expanded}
         onClick={() => onToggle(header.foldKey)}
         className={cn(
-          "-mx-1 flex h-6 cursor-pointer items-center gap-1 rounded-md px-1 text-[14px] tabular-nums text-muted-foreground transition-colors select-none hover:text-foreground",
+          "group/turn -mx-1 flex h-6 cursor-pointer items-center rounded-md px-1 tabular-nums select-none",
           "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
         )}
       >
-        <span>{label}</span>
-        <Chevron className="size-[15px]" aria-hidden />
+        <TraceLine className="gap-1">
+          <TraceTitle>{label}</TraceTitle>
+          <TraceIcon className={cn("transition-transform", header.expanded && "rotate-90")}>
+            <ChevronRight />
+          </TraceIcon>
+        </TraceLine>
       </button>
     </div>
   );

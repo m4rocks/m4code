@@ -1,21 +1,19 @@
-import {
-  Brackets,
-  CircleDotDashed,
-  CircleX,
-  Clock,
-  FileText,
-  Link as LinkIcon,
-  Pencil,
-  Search,
-  Terminal,
-} from "lucide-react";
+import { Brackets, Clock, FileText, Globe, Pencil, Search, Terminal } from "lucide-react";
 import { useState } from "react";
 
 import { cn } from "@/lib/utils";
 import { Dialog, DialogContent, DialogTitle } from "@/ui/dialog";
 import type { ToolCall } from "@/protocol/ToolCall";
 import type { ToolContent } from "@/protocol/ToolContent";
-import { Spinner } from "@/ui/spinner";
+import {
+  TraceCollapsible,
+  TraceCollapsibleContent,
+  TraceCollapsibleTrigger,
+  TraceDescription,
+  TraceIcon,
+  TraceLine,
+  TraceTitle,
+} from "@/ui/trace";
 
 import { openFile } from "./actions";
 import { formatDuration } from "./status.logic";
@@ -28,13 +26,13 @@ import {
   titleInCwd,
   toolTextContent,
 } from "./timeline.logic";
-import { TraceBadge, TraceChevron, TraceContent, TraceLeading, TraceLine, TraceTitle } from "./Trace";
 
 /**
- * One tool call, the old app's `Tool` card: a kind icon (or spinner / failure cross), the title with the session's
- * own folder cut off, a Running/Failed/Ended badge, up to two location chips that open the file at that line, how
- * long it took, its exit code, and a chevron. What it carries — the command, stdout, stderr, a request/response, a
- * screenshot, a diff — opens under the rail, folded to six lines until Ctrl+O.
+ * One tool call, as shadcn's AI Elements draw a tool on their `trace`: the icon of its kind, the title with the
+ * session's own folder cut off, shimmering while the call runs and red once it failed, then how long it took and its
+ * exit code, and the chevron. Up to two location chips that open the file at that line sit beside the line, outside
+ * its toggle. What the call carries (the command, stdout, stderr, a request and response, a screenshot, a diff) opens
+ * under the trace's rail, folded to six lines until Ctrl+O.
  */
 
 function KindIcon({ kind, className }: { kind: string; className?: string }) {
@@ -50,37 +48,12 @@ function KindIcon({ kind, className }: { kind: string; className?: string }) {
     case "search":
       return <Search className={className} aria-hidden />;
     case "fetch":
-      return <LinkIcon className={className} aria-hidden />;
+      return <Globe className={className} aria-hidden />;
     case "think":
       return <Clock className={className} aria-hidden />;
     default:
       return <Brackets className={className} aria-hidden />;
   }
-}
-
-function Leading({ call, open }: { call: ToolCall; open: boolean }) {
-  if (call.status === "Running") {
-    return <Spinner className="size-[13px] text-muted-foreground" />;
-  }
-  if (call.status === "Failed") {
-    return <CircleX className="size-[13.5px] text-destructive" aria-hidden />;
-  }
-  if (call.status === "Pending") {
-    return <CircleDotDashed className="size-[13.5px] text-subtle-foreground" aria-hidden />;
-  }
-  return (
-    <KindIcon
-      kind={call.kind}
-      className={cn("size-[13.5px]", open ? "text-muted-foreground" : "text-subtle-foreground")}
-    />
-  );
-}
-
-function StatusBadge({ status }: { status: ToolCall["status"] }) {
-  if (status === "Running") return <TraceBadge tone="busy">Running</TraceBadge>;
-  if (status === "Failed") return <TraceBadge tone="failed">Failed</TraceBadge>;
-  if (status === "Ended") return <TraceBadge tone="ended">Ended</TraceBadge>;
-  return null;
 }
 
 /** A location chip: the path, its line range when the agent named one, and a click that opens the editor there. */
@@ -162,66 +135,63 @@ export function ToolCard({
   const outputs = labeledOutput(call);
   const showContent = open && expandable;
 
-  return (
-    <div className={cn("relative flex min-w-0 flex-col", className)}>
-      <TraceLine
-        collapsible={expandable}
-        open={open}
-        onToggle={onToggle}
-        label={`${title}${expandable ? (open ? ", hide the details" : ", show the details") : ""}`}
-        after={
-          locations.length > 0 ? (
-            <>
-              {locations.map(([path, line], index) => (
-                <LocationChip
-                  key={`${path}:${line ?? ""}:${index}`}
-                  path={path}
-                  label={locationLabel(path, line, index === 0 ? (details?.end_line ?? null) : null, cwd)}
-                  onOpen={() => openFile(path)}
-                />
-              ))}
-            </>
-          ) : undefined
-        }
-      >
-        <TraceLeading>
-          <Leading call={call} open={open} />
-        </TraceLeading>
-        <TraceTitle
-          className={cn(
-            call.status === "Failed"
-              ? "text-destructive"
-              : call.status === "Running"
-                ? "font-medium text-busy"
-                : call.status === "Ended" || (call.status === "Done" && open)
-                  ? "text-muted-foreground"
-                  : "text-subtle-foreground",
-          )}
-        >
-          {title}
-        </TraceTitle>
-        <StatusBadge status={call.status} />
-        {details?.elapsed_ms !== null && details?.elapsed_ms !== undefined ? (
-          <span className="shrink-0 whitespace-nowrap text-subtle-foreground">
-            {formatDuration(details.elapsed_ms)}
-          </span>
-        ) : null}
-        {details?.exit_code !== null && details?.exit_code !== undefined ? (
-          <span
-            className={cn(
-              "shrink-0 whitespace-nowrap",
-              details.exit_code === 0 ? "text-success" : "text-destructive",
-            )}
-          >
-            {`Exit ${details.exit_code}`}
-          </span>
-        ) : null}
-        {expandable ? <TraceChevron open={open} /> : null}
-      </TraceLine>
+  const status = call.status === "Running" ? "running" : call.status === "Failed" ? "error" : call.status === "Pending" ? "pending" : undefined;
+  const facts = [
+    details?.elapsed_ms !== null && details?.elapsed_ms !== undefined ? formatDuration(details.elapsed_ms) : null,
+    call.status === "Ended" ? "ended" : null,
+  ].filter((fact): fact is string => fact !== null);
+  const line = (
+    <TraceLine status={status}>
+      <TraceIcon>
+        <KindIcon kind={call.kind} />
+      </TraceIcon>
+      <TraceTitle>{title}</TraceTitle>
+      {facts.length > 0 ? <TraceDescription>{facts.join(" · ")}</TraceDescription> : null}
+      {details?.exit_code !== null && details?.exit_code !== undefined ? (
+        <TraceDescription className={details.exit_code === 0 ? "text-success/80" : "text-destructive"}>
+          {`Exit ${details.exit_code}`}
+        </TraceDescription>
+      ) : null}
+    </TraceLine>
+  );
+  const chips =
+    locations.length > 0 ? (
+      <span className="flex min-w-0 shrink-0 items-center gap-[4px]">
+        {locations.map(([path, lineAt], index) => (
+          <LocationChip
+            key={`${path}:${lineAt ?? ""}:${index}`}
+            path={path}
+            label={locationLabel(path, lineAt, index === 0 ? (details?.end_line ?? null) : null, cwd)}
+            onOpen={() => openFile(path)}
+          />
+        ))}
+      </span>
+    ) : null;
 
-      {showContent ? (
-        <TraceContent>
-          <div className="flex flex-col gap-[6px] py-[4px]">
+  return (
+    <TraceCollapsible
+      open={showContent}
+      onOpenChange={() => {
+        if (expandable) onToggle();
+      }}
+      className={cn("relative py-[2px]", className)}
+    >
+      <div className="flex min-w-0 items-center gap-[8px]">
+        {expandable ? (
+          <TraceCollapsibleTrigger
+            className="min-w-0"
+            aria-label={`${title}${open ? ", hide the details" : ", show the details"}`}
+          >
+            {line}
+          </TraceCollapsibleTrigger>
+        ) : (
+          <div className="flex min-w-0">{line}</div>
+        )}
+        {chips}
+      </div>
+      {expandable ? (
+        <TraceCollapsibleContent>
+          <div className="flex flex-col gap-[6px] py-[2px]">
             {details?.command ? <CodeBlock lines={outputBlock(null, details.command, full).lines} /> : null}
             {outputs.map(([label, text]) => {
               const block = outputBlock(label, text, full);
@@ -243,10 +213,10 @@ export function ToolCard({
               ) : null,
             )}
           </div>
-        </TraceContent>
+        </TraceCollapsibleContent>
       ) : null}
 
       {lightbox ? <Lightbox part={lightbox} onClose={() => setLightbox(null)} /> : null}
-    </div>
+    </TraceCollapsible>
   );
 }

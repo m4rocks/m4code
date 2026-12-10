@@ -1,16 +1,23 @@
-import { CircleCheck } from "lucide-react";
+import { Brain } from "lucide-react";
 
 import { cn } from "@/lib/utils";
-import { Spinner } from "@/ui/spinner";
+import {
+  TraceCollapsible,
+  TraceCollapsibleContent,
+  TraceCollapsibleTrigger,
+  TraceDescription,
+  TraceIcon,
+  TraceLine,
+  TraceTitle,
+} from "@/ui/trace";
 
 import { ChatMarkdown } from "./ChatMarkdown";
 import { renderedPreview } from "./markdown.logic";
-import { TraceChevron, TraceContent, TraceDescription, TraceLeading, TraceLine, TraceTitle } from "./Trace";
 
 /**
- * One thought, the old app's `Reasoning` block: a circle check (or a spinner while it streams), the word "Thought",
- * a one-line preview of the text while it is closed, and a chevron. Opened, the thinking sits under the trace rail
- * at 12px, the whole of it, markdown and all.
+ * One thought, as shadcn's AI Elements draw reasoning on their `trace`: a brain, `Thinking` shimmering while it
+ * streams and `Thought` once it is done, a one-line preview while it is closed, and the chevron. Opened, the whole of
+ * the thinking sits under the trace's rail, markdown and all. Open or closed is the timeline's to keep (`expand`).
  */
 export function ThoughtBlock({
   text,
@@ -27,50 +34,26 @@ export function ThoughtBlock({
 }) {
   const collapsible = text.trim().length > 0;
   const preview = open ? "" : renderedPreview(text);
-  const title = streaming ? "Thinking…" : "Thought";
-  return (
-    <div className={cn("flex min-w-0 flex-col", className)}>
-      <TraceLine
-        collapsible={collapsible}
-        open={open}
-        onToggle={onToggle}
-        label={open ? "Hide this thought" : "Show this thought"}
-      >
-        <TraceLeading>
-          {streaming ? (
-            <Spinner className="size-[13px] text-muted-foreground" />
-          ) : (
-            <CircleCheck
-              className={cn(
-                "size-[13.5px]",
-                open ? "text-muted-foreground" : "text-subtle-foreground",
-              )}
-              aria-hidden
-            />
-          )}
-        </TraceLeading>
-        <TraceTitle
-          withDescription={preview.length > 0}
-          className={cn(
-            streaming
-              ? "font-medium text-busy"
-              : open
-                ? "text-muted-foreground"
-                : "text-subtle-foreground",
-          )}
-        >
-          {title}
-        </TraceTitle>
-        {preview.length > 0 ? <TraceDescription>{preview}</TraceDescription> : null}
-        <TraceChevron open={open} />
-      </TraceLine>
-      {open && collapsible ? (
-        <TraceContent>
-          <div className="py-[2px] text-[13px] text-foreground">
-            <ChatMarkdown text={text} className="text-[13px]" />
-          </div>
-        </TraceContent>
+  const line = (
+    <TraceLine status={streaming ? "running" : undefined}>
+      <TraceIcon>
+        <Brain />
+      </TraceIcon>
+      <TraceTitle className="shrink-0">{streaming ? "Thinking" : "Thought"}</TraceTitle>
+      {preview.length > 0 ? (
+        <TraceDescription className="min-w-0 shrink truncate">{preview}</TraceDescription>
       ) : null}
-    </div>
+    </TraceLine>
+  );
+  if (!collapsible) return <div className={cn("flex min-w-0 py-[2px]", className)}>{line}</div>;
+  return (
+    <TraceCollapsible open={open} onOpenChange={onToggle} className={cn("py-[2px]", className)}>
+      <TraceCollapsibleTrigger aria-label={open ? "Hide this thought" : "Show this thought"}>
+        {line}
+      </TraceCollapsibleTrigger>
+      <TraceCollapsibleContent>
+        <ChatMarkdown text={text} className="text-[13px]" />
+      </TraceCollapsibleContent>
+    </TraceCollapsible>
   );
 }

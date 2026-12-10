@@ -6,6 +6,16 @@ import { getPlatform } from "@/platform";
 import type { Checkpoint } from "@/protocol/Checkpoint";
 import type { ConfigOption } from "@/protocol/ConfigOption";
 import { useSelection } from "@/runtime/selection";
+import { Bubble, BubbleContent } from "@/ui/bubble";
+import { Message, MessageContent, MessageFooter as MessageFoot, MessageHeader } from "@/ui/message";
+import {
+  TraceCollapsible,
+  TraceCollapsibleContent,
+  TraceCollapsibleTrigger,
+  TraceIcon,
+  TraceLine,
+  TraceTitle,
+} from "@/ui/trace";
 
 import { ChatMarkdown } from "./ChatMarkdown";
 import { EntryNote } from "./EntryNote";
@@ -13,20 +23,14 @@ import { AgentMessageActions, UserMessageActions } from "./MessageActions";
 import { extractCitations, keepLineBreaks } from "./markdown.logic";
 import { reportLine, reportState } from "./report.logic";
 import type { TimelineRow } from "./timeline.logic";
-import {
-  TraceBadge,
-  TraceChevron,
-  TraceContent,
-  TraceLeading,
-  TraceLine,
-  TraceTitle,
-} from "./Trace";
+import { TraceBadge } from "./Trace";
 
 /**
  * The rows of the conversation that are not steps: what the user said, what the agent answered, the notices in
- * between, and a subagent's report. The old app's shapes — a full-width bordered bubble for the user, plain
- * markdown for the agent with a citation row and a copy button, a bordered pill for a notice, a trace line for a
- * report, and nothing at all for a worktree boundary.
+ * between, and a subagent's report. Messages are shadcn's AI Elements (`Message`, `Bubble`): the user's words in a
+ * muted bubble at the right, under the note that says how they arrived when not from the composer; the agent's
+ * answer as plain markdown at the left with a citation row. Each keeps its time and actions in the footer under it,
+ * shown on hover. A notice is a bordered pill, a report a trace line, and a worktree boundary draws nothing.
  */
 
 const SAME_DAY_TIME = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
@@ -83,16 +87,16 @@ function MessageFooter({
   children: ReactNode;
 }) {
   return (
-    <div
+    <MessageFoot
       className={cn(
         // No fade: an opacity transition under a fast pointer is what WebKitGTK redrew wrongly, blanking the row.
-        "flex min-w-0 items-center gap-[8px] px-[2px] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 has-[[data-state=open]]:opacity-100",
+        "gap-[8px] px-[2px] font-normal opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 has-[[data-state=open]]:opacity-100",
         side === "end" ? "flex-row-reverse" : "flex-row",
       )}
     >
       <MessageTimestamp timestamp={timestamp} />
       {children}
-    </div>
+    </MessageFoot>
   );
 }
 
@@ -109,13 +113,20 @@ export function UserMessageRow({
 }) {
   const text = row.text.trim();
   return (
-    <div className="group flex min-w-0 flex-col gap-[4px]">
-      {row.origin ? <EntryNote origin={row.origin} /> : null}
-      {text.length === 0 ? null : (
-        <div className="flex min-w-0 flex-col gap-[6px] rounded-[12px] border border-panel-border bg-row-active px-[14px] py-[10px]">
-          <ChatMarkdown text={keepLineBreaks(row.text)} />
-        </div>
-      )}
+    <Message align="end" className="group">
+      <MessageContent className="gap-[6px]">
+        {row.origin ? (
+          <MessageHeader className="px-1 font-normal">
+            <EntryNote origin={row.origin} />
+          </MessageHeader>
+        ) : null}
+        {text.length === 0 ? null : (
+          <Bubble align="end" variant="muted">
+            <BubbleContent className="rounded-2xl px-[14px] py-[9px]">
+              <ChatMarkdown text={keepLineBreaks(row.text)} />
+            </BubbleContent>
+          </Bubble>
+        )}
       {/* A message the host has not taken yet has no place in the conversation to rewind or fork from. */}
       {row.pending ? null : <MessageFooter timestamp={row.timestamp} side="end">
         <UserMessageActions
@@ -126,7 +137,8 @@ export function UserMessageRow({
           config={config}
         />
       </MessageFooter>}
-    </div>
+      </MessageContent>
+    </Message>
   );
 }
 
@@ -170,7 +182,8 @@ export function AgentMessageRow({
   config?: ConfigOption[];
 }) {
   return (
-    <div className="group flex min-w-0 flex-col gap-[6px] px-[2px]">
+    <Message className="group">
+      <MessageContent className="gap-[6px] px-[2px]">
       <ChatMarkdown text={row.text} />
       <CitationsRow text={row.text} />
       {row.text.trim().length === 0 ? null : (
@@ -184,7 +197,8 @@ export function AgentMessageRow({
           />
         </MessageFooter>
       )}
-    </div>
+      </MessageContent>
+    </Message>
   );
 }
 
@@ -233,40 +247,29 @@ export function SubagentReportRow({
 }) {
   const state = reportState(row.report.state);
   return (
-    <div className="flex min-w-0 flex-col">
-      <TraceLine open={open} onToggle={onToggle} label={`${reportLine(row.report)}, show the report`}>
-        <TraceLeading>
-          <HarnessMark harness={row.report.harness} />
-        </TraceLeading>
-        <TraceTitle
-          className={cn(
-            "overflow-hidden text-ellipsis whitespace-nowrap",
-            open ? "text-muted-foreground" : "text-subtle-foreground",
-          )}
-        >
-          {row.report.title}
-        </TraceTitle>
+    <TraceCollapsible open={open} onOpenChange={onToggle} className="py-[2px]">
+      <div className="flex min-w-0 items-center gap-[8px]">
+        <TraceCollapsibleTrigger className="min-w-0" aria-label={`${reportLine(row.report)}, show the report`}>
+          <TraceLine status={state.tone === "failed" ? "error" : undefined}>
+            <TraceIcon>
+              <HarnessMark harness={row.report.harness} />
+            </TraceIcon>
+            <TraceTitle>{row.report.title}</TraceTitle>
+          </TraceLine>
+        </TraceCollapsibleTrigger>
         <TraceBadge tone={state.tone}>{state.label}</TraceBadge>
         <button
           type="button"
-          onClick={(event) => {
-            event.stopPropagation();
-            useSelection.getState().select(row.report.id);
-          }}
+          onClick={() => useSelection.getState().select(row.report.id)}
           className="shrink-0 rounded-[4px] border border-panel-border bg-card px-[5px] py-[1px] text-[12px] whitespace-nowrap text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
         >
           Open
         </button>
-        <TraceChevron open={open} />
-      </TraceLine>
-      {open ? (
-        <TraceContent>
-          <div className="py-[2px] text-[13px] text-foreground">
-            <ChatMarkdown text={row.report.body} className="text-[13px]" />
-          </div>
-        </TraceContent>
-      ) : null}
-    </div>
+      </div>
+      <TraceCollapsibleContent>
+        <ChatMarkdown text={row.report.body} className="text-[13px]" />
+      </TraceCollapsibleContent>
+    </TraceCollapsible>
   );
 }
 

@@ -87,7 +87,8 @@ describe("ThoughtBlock", () => {
 
   it("says it is still thinking while it streams", () => {
     render(<ThoughtBlock text="hmm" open={false} streaming onToggle={() => undefined} />);
-    expect(screen.getByText("Thinking…")).toBeTruthy();
+    // The running trace line is the one that shimmers.
+    expect(screen.getByText("Thinking").closest("[data-slot=trace-line]")?.getAttribute("data-status")).toBe("running");
   });
 });
 
@@ -99,7 +100,7 @@ describe("ToolCard", () => {
     expect(screen.getByText("2s")).toBeTruthy();
   });
 
-  it("badges a failure and its exit code", () => {
+  it("marks a failure and its exit code", () => {
     render(
       <ToolCard
         call={call({
@@ -115,7 +116,7 @@ describe("ToolCard", () => {
         onToggle={() => undefined}
       />,
     );
-    expect(screen.getByText("Failed")).toBeTruthy();
+    expect(screen.getByText("cargo test").closest("[data-slot=trace-line]")?.getAttribute("data-status")).toBe("error");
     expect(screen.getByText("Exit 101")).toBeTruthy();
   });
 

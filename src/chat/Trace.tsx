@@ -1,136 +1,13 @@
-import { ChevronDown, ChevronRight } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
 import { Button } from "@/ui/button";
 
 /**
- * The chat's own primitives, ported from the old app's `panels::ui` and `thread::elements`: one 22-high line per
- * step with a 14-wide leading slot, the rail that indents what a step opens, the small badges and keycaps those
- * lines carry, and the 20px icon button a message's actions use.
+ * The chat's own small parts, ported from the old app's `panels::ui` and `thread::elements`: the badge a report line
+ * carries, the 20px icon button a message's actions use, and the chip above the message box. The step lines
+ * themselves are shadcn's AI Elements `trace` (`@/ui/trace`).
  */
-
-/** `trace_line`: the compact row a thought, a tool call or a run of them sits on. */
-export function TraceLine({
-  children,
-  after,
-  open,
-  collapsible = true,
-  onToggle,
-  label,
-  className,
-}: {
-  children: ReactNode;
-  /** Interactive siblings (like file chips) that must sit outside the toggle `<button>` to keep HTML valid. */
-  after?: ReactNode;
-  open?: boolean;
-  collapsible?: boolean;
-  onToggle?: () => void;
-  label?: string;
-  className?: string;
-}) {
-  const classes = cn(
-    "flex w-full min-w-0 items-center gap-[7px] overflow-hidden rounded-[6px] px-[6px] py-[3px] text-left",
-    "text-[13px] leading-[1.4] outline-none",
-    collapsible ? "cursor-pointer hover:bg-accent focus-visible:bg-accent" : "cursor-default",
-    className,
-  );
-  if (!collapsible) {
-    return (
-      <div className={classes}>
-        {children}
-        {after}
-      </div>
-    );
-  }
-  if (after !== undefined) {
-    return (
-      <div className={cn(classes, "focus-within:bg-accent")}>
-        <button
-          type="button"
-          onClick={onToggle}
-          aria-expanded={open ?? false}
-          aria-label={label}
-          className="flex min-w-0 flex-1 cursor-pointer items-center gap-[7px] overflow-hidden text-left outline-none"
-        >
-          {children}
-        </button>
-        {after}
-      </div>
-    );
-  }
-  return (
-    <button
-      type="button"
-      onClick={onToggle}
-      aria-expanded={open ?? false}
-      aria-label={label}
-      className={classes}
-    >
-      {children}
-    </button>
-  );
-}
-
-/** The 14-wide slot each trace line starts with, so every icon lines up under the one above. */
-export function TraceLeading({ children }: { children: ReactNode }) {
-  return <span className="flex w-[14px] shrink-0 items-center justify-center">{children}</span>;
-}
-
-/**
- * A trace line's title: one line, cut with an ellipsis. With a description beside it the title stops at 360 so the
- * preview keeps room; without one it takes the row.
- */
-export function TraceTitle({
-  children,
-  className,
-  withDescription = false,
-}: {
-  children: ReactNode;
-  className?: string;
-  withDescription?: boolean;
-}) {
-  return (
-    <span
-      className={cn(
-        "min-w-0 overflow-hidden text-ellipsis whitespace-nowrap",
-        withDescription ? "shrink max-w-[360px]" : "flex-1",
-        className,
-      )}
-    >
-      {children}
-    </span>
-  );
-}
-
-/** The muted one-liner a collapsed row shows under its title. */
-export function TraceDescription({ children }: { children: ReactNode }) {
-  return (
-    <span className="min-w-0 flex-1 overflow-hidden text-[12.5px] text-ellipsis whitespace-nowrap text-subtle-foreground">
-      {children}
-    </span>
-  );
-}
-
-/** The chevron at the end of a collapsible trace line. */
-export function TraceChevron({ open }: { open: boolean }) {
-  return (
-    <span className="flex shrink-0 items-center text-subtle-foreground">
-      {open ? (
-        <ChevronDown className="size-[13px]" aria-hidden />
-      ) : (
-        <ChevronRight className="size-[13px]" aria-hidden />
-      )}
-    </span>
-  );
-}
-
-/** `trace_content`: what a trace line opens, indented under a 1px rail that sits below the leading icon. */
-export function TraceContent({ children, className }: { children: ReactNode; className?: string }) {
-  return (
-    <div className={cn("ml-[12px] border-l border-border pl-[12px]", className)}>{children}</div>
-  );
-}
 
 /** `trace_badge`: a 4px-radius chip inside a trace line. */
 export function TraceBadge({
