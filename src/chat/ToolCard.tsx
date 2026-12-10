@@ -60,13 +60,13 @@ function KindIcon({ kind, className }: { kind: string; className?: string }) {
 
 function Leading({ call, open }: { call: ToolCall; open: boolean }) {
   if (call.status === "Running") {
-    return <Spinner className="size-3 text-muted-foreground" />;
+    return <Spinner className="size-[13px] text-muted-foreground" />;
   }
   if (call.status === "Failed") {
-    return <CircleX className="size-[12.5px] text-destructive" aria-hidden />;
+    return <CircleX className="size-[13.5px] text-destructive" aria-hidden />;
   }
   if (call.status === "Pending") {
-    return <CircleDotDashed className="size-[12.5px] text-subtle-foreground" aria-hidden />;
+    return <CircleDotDashed className="size-[13.5px] text-subtle-foreground" aria-hidden />;
   }
   return (
     <KindIcon
@@ -101,7 +101,7 @@ function LocationChip({
         event.stopPropagation();
         onOpen();
       }}
-      className="max-w-[240px] shrink-0 overflow-hidden text-ellipsis whitespace-nowrap rounded-[4px] border border-panel-border bg-card px-[5px] py-[1px] text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+      className="max-w-[240px] shrink-0 overflow-hidden text-ellipsis whitespace-nowrap rounded-[4px] border border-panel-border bg-card px-[5px] py-[1px] text-[12px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
     >
       {label}
     </button>

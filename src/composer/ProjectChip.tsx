@@ -34,9 +34,9 @@ export function ProjectChip({
       onAdded={(project) => onPick(project.id)}
     >
       <ComposerChip tone="strip" aria-label={`Project: ${chosen?.name ?? "none"}`}>
-        <FolderOpen aria-hidden className="size-3 shrink-0" />
+        <FolderOpen aria-hidden className="size-[13px] shrink-0" />
         <span className="max-w-40 truncate">{chosen?.name ?? "Pick a project"}</span>
-        <ChevronDown aria-hidden className="size-2.5 opacity-70" />
+        <ChevronDown aria-hidden className="size-[11px] opacity-70" />
       </ComposerChip>
     </ProjectMenu>
   );

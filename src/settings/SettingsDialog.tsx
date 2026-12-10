@@ -165,7 +165,7 @@ function ProjectsPage({ hostId }: { hostId?: string | null }) {
                   if (event.key === "Escape") setRenaming(null);
                 }}
                 onBlur={() => void rename()}
-                className="h-7 max-w-[220px] text-[13px]"
+                className="h-7 max-w-[220px] text-[14px]"
               />
             ) : (
               project.name
@@ -234,7 +234,7 @@ function RailButton({ entry, active, onSelect }: { entry: Page; active: boolean;
       aria-current={active ? "page" : undefined}
       onClick={onSelect}
       className={cn(
-        "flex h-[30px] cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left text-[13px] outline-none transition-colors",
+        "flex h-[30px] cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left text-[14px] outline-none transition-colors",
         active ? "bg-row-active text-foreground" : "text-muted-foreground hover:bg-row-hover hover:text-foreground",
       )}
     >
@@ -289,7 +289,7 @@ function SettingsDialogBody({
           aria-label="Settings pages"
           className="flex w-[200px] shrink-0 flex-col border-r border-border bg-inset px-3 pt-4 pb-2"
         >
-          <p className="px-2.5 pb-3 text-[14px] font-semibold tracking-tight text-foreground">Settings</p>
+          <p className="px-2.5 pb-3 text-[15px] font-semibold tracking-tight text-foreground">Settings</p>
           <div className="flex flex-col gap-px">
             {PAGES.map((entry) => (
               <RailButton
@@ -300,7 +300,7 @@ function SettingsDialogBody({
               />
             ))}
           </div>
-          <div className="mt-auto border-t border-border px-2.5 pt-2 text-[11px] font-medium text-subtle-foreground">
+          <div className="mt-auto border-t border-border px-2.5 pt-2 text-[12px] font-medium text-subtle-foreground">
             m4code {hostVersion}
           </div>
         </nav>
@@ -309,7 +309,7 @@ function SettingsDialogBody({
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <header className="flex shrink-0 flex-col gap-1 px-3.5 pt-4">
           <div className="flex flex-wrap items-center justify-between gap-2 pr-6">
-            <h2 className="text-[17px] font-medium tracking-tight text-foreground">{current.label}</h2>
+            <h2 className="text-[18px] font-medium tracking-tight text-foreground">{current.label}</h2>
             {multiDevice ? (
               current.perDevice && selectedHostId !== null ? (
                 <Select value={selectedHostId} onValueChange={setPickedHostId}>
@@ -332,14 +332,14 @@ function SettingsDialogBody({
                   </SelectContent>
                 </Select>
               ) : (
-                <Badge variant="secondary" className="h-6 gap-1 px-2 text-[11px] font-normal text-muted-foreground">
-                  <RefreshCw aria-hidden className="size-2.5" />
+                <Badge variant="secondary" className="h-6 gap-1 px-2 text-[12px] font-normal text-muted-foreground">
+                  <RefreshCw aria-hidden className="size-[11px]" />
                   Synced across {orderedEnvs.length} devices
                 </Badge>
               )
             ) : null}
           </div>
-          <p className="text-[11.5px] text-muted-foreground">{current.blurb}</p>
+          <p className="text-[12.5px] text-muted-foreground">{current.blurb}</p>
           {narrow ? (
             <div className="mt-2 flex flex-wrap gap-1">
               {PAGES.map((entry) => (
@@ -349,7 +349,7 @@ function SettingsDialogBody({
                   aria-current={entry.id === page ? "page" : undefined}
                   onClick={() => onSelectPage(entry.id)}
                   className={cn(
-                    "flex h-7 items-center gap-1.5 rounded-md px-2 text-[12px]",
+                    "flex h-7 items-center gap-1.5 rounded-md px-2 text-[13px]",
                     entry.id === page ? "bg-row-active text-foreground" : "text-muted-foreground",
                   )}
                 >
@@ -365,9 +365,9 @@ function SettingsDialogBody({
           <PageContent page={page} hostId={selectedHostId} />
         </div>
 
-        <footer className="flex shrink-0 items-center gap-3 border-t border-border px-3.5 py-2 text-[11px] text-subtle-foreground">
+        <footer className="flex shrink-0 items-center gap-3 border-t border-border px-3.5 py-2 text-[12px] text-subtle-foreground">
           <span className="inline-flex items-center gap-1">
-            <kbd className="rounded border border-border bg-muted px-1 py-px font-mono text-[10px]">Esc</kbd>
+            <kbd className="rounded border border-border bg-muted px-1 py-px font-mono text-[11px]">Esc</kbd>
             close
           </span>
           <span className="ms-auto">

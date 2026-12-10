@@ -76,7 +76,7 @@ function StatusIndicator({ thread }: { thread: SessionThread }) {
   if (thread.settledAt !== null && (status === "idle" || status === "closed")) {
     return (
       <span className="grid size-[14px] shrink-0 place-items-center">
-        <Check aria-hidden className="size-[12px] text-muted-foreground" />
+        <Check aria-hidden className="size-[13px] text-muted-foreground" />
       </span>
     );
   }
@@ -84,7 +84,7 @@ function StatusIndicator({ thread }: { thread: SessionThread }) {
     case "working":
       return (
         <span className="grid size-[14px] shrink-0 place-items-center">
-          <Spinner className="size-[11px] text-muted-foreground" />
+          <Spinner className="size-[12px] text-muted-foreground" />
         </span>
       );
     case "needsYou":
@@ -102,7 +102,7 @@ function StatusIndicator({ thread }: { thread: SessionThread }) {
     case "limited":
       return (
         <span className="grid size-[14px] shrink-0 place-items-center">
-          <Clock aria-hidden className="size-[11px] text-warning" />
+          <Clock aria-hidden className="size-[12px] text-warning" />
         </span>
       );
     default:
@@ -316,7 +316,7 @@ export const SessionRow = memo(function SessionRow({
     >
       <div className="flex min-w-0 items-center gap-1.5 ps-1">
         <StatusIndicator thread={thread} />
-        <span className="flex min-w-0 items-center gap-1 text-[11px] text-subtle-foreground">
+        <span className="flex min-w-0 items-center gap-1 text-[12px] text-subtle-foreground">
           <HarnessLogo harness={thread.harness} className="size-2.5" />
           <span className="min-w-0 truncate">{project}</span>
         </span>
@@ -329,23 +329,23 @@ export const SessionRow = memo(function SessionRow({
               event.stopPropagation();
               onToggleChildren(thread.id);
             }}
-            className="flex shrink-0 items-center gap-0.5 rounded-sm text-[11px] text-subtle-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            className="flex shrink-0 items-center gap-0.5 rounded-sm text-[12px] text-subtle-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           >
             <ChevronRight
               aria-hidden
-              className={cn("size-3 transition-transform", childrenOpen && "rotate-90")}
+              className={cn("size-[13px] transition-transform", childrenOpen && "rotate-90")}
             />
             {childCount}
           </button>
         )}
         {worktree && (
-          <span title={thread.worktree ?? undefined} className="flex min-w-0 items-center gap-1 truncate text-[11px] text-subtle-foreground">
-            <GitBranch aria-hidden className="size-2.5 shrink-0" />
+          <span title={thread.worktree ?? undefined} className="flex min-w-0 items-center gap-1 truncate text-[12px] text-subtle-foreground">
+            <GitBranch aria-hidden className="size-[11px] shrink-0" />
             <span className="truncate">{worktree}</span>
           </span>
         )}
         {hostName && (
-          <span title={hostName} className="flex min-w-0 items-center gap-1 truncate text-[11px] text-subtle-foreground">
+          <span title={hostName} className="flex min-w-0 items-center gap-1 truncate text-[12px] text-subtle-foreground">
             <DeviceIcon name={hostName} isLocal={isLocalHost} className="size-2.5 shrink-0" />
             <span className="truncate">{hostName}</span>
           </span>
@@ -365,7 +365,7 @@ export const SessionRow = memo(function SessionRow({
         ) : (
           <span
             className={cn(
-              "min-w-0 flex-1 truncate text-[13px] leading-5",
+              "min-w-0 flex-1 truncate text-[14px] leading-5",
               selected || unread ? "font-medium text-foreground" : "text-foreground",
             )}
           >
@@ -373,7 +373,7 @@ export const SessionRow = memo(function SessionRow({
           </span>
         )}
         <span className="ml-auto flex h-4 shrink-0 items-center">
-          <span className="text-[11px] tabular-nums text-subtle-foreground group-hover/session:hidden group-focus-within/session:hidden group-has-[[data-state=open]]/session:hidden">
+          <span className="text-[12px] tabular-nums text-subtle-foreground group-hover/session:hidden group-focus-within/session:hidden group-has-[[data-state=open]]/session:hidden">
             {timeValue}
           </span>
           {/* Under the pointer the time gives way to the two triage actions a row is most often given, then the

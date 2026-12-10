@@ -162,7 +162,7 @@ function ProjectBrowser({
                 onClick={() => browse(entry.path)}
                 className="flex w-full items-center gap-1.5 rounded-sm px-1.5 py-1 text-left text-xs outline-none hover:bg-row-hover focus-visible:ring-1 focus-visible:ring-ring"
               >
-                <Folder aria-hidden className="size-3 shrink-0 text-subtle-foreground" />
+                <Folder aria-hidden className="size-[13px] shrink-0 text-subtle-foreground" />
                 <span className="min-w-0 truncate">{entry.name}</span>
               </button>
             ))

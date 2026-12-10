@@ -28,8 +28,8 @@ export function EntryNote({ origin }: { origin: EntryOrigin }) {
   const note = entryNote(origin);
   const Icon = note.icon;
   return (
-    <div className="flex min-w-0 items-center justify-end gap-[5px] px-[4px] text-[11px] text-subtle-foreground">
-      <Icon aria-hidden className="size-3 shrink-0" />
+    <div className="flex min-w-0 items-center justify-end gap-[5px] px-[4px] text-[12px] text-subtle-foreground">
+      <Icon aria-hidden className="size-[13px] shrink-0" />
       <span className="shrink-0">{note.label}</span>
       {note.session === undefined ? null : (
         <button

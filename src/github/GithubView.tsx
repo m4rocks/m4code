@@ -238,7 +238,7 @@ export function GithubView() {
           </IconButton>
           <span className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
             {repoQuery.data?.info.private ? <Lock aria-hidden size={13} /> : <FolderGit2 aria-hidden size={13} />}
-            <span className="truncate text-[12.5px] font-semibold text-foreground">
+            <span className="truncate text-[13.5px] font-semibold text-foreground">
               {repoQuery.data === undefined ? projectName : `${repoQuery.data.repo.owner}/${repoQuery.data.repo.name}`}
             </span>
           </span>
@@ -274,7 +274,7 @@ export function GithubView() {
               onClick={newItem}
               disabled={repoQuery.data === undefined}
               title={kind === "issues" ? "New issue on GitHub" : "New pull request on GitHub"}
-              className="ml-0.5 h-6 gap-1 px-2 text-[11.5px]"
+              className="ml-0.5 h-6 gap-1 px-2 text-[12.5px]"
             >
               <Plus size={12.5} />
               New
@@ -291,7 +291,7 @@ export function GithubView() {
           />
         ) : repoQuery.isPending ? (
           <EmptyState
-            lead={<Spinner className="size-4" />}
+            lead={<Spinner className="size-[17px]" />}
             title="Connecting to GitHub…"
             text={`Looking up the repository of ${projectName}.`}
           />
@@ -398,7 +398,7 @@ function KindTab({
       aria-selected={active}
       onClick={onClick}
       className={cn(
-        "inline-flex h-6 items-center gap-1 rounded-[5px] border px-2 text-[12px] font-medium transition-colors",
+        "inline-flex h-6 items-center gap-1 rounded-[5px] border px-2 text-[13px] font-medium transition-colors",
         active
           ? "border-panel-border bg-secondary-hover text-foreground shadow-sm"
           : "border-transparent text-muted-foreground hover:text-foreground",
@@ -407,7 +407,7 @@ function KindTab({
       {glyph}
       {kind === "issues" ? "Issues" : "Pull requests"}
       {count === undefined ? null : (
-        <span className="inline-flex h-4 min-w-[18px] items-center justify-center rounded-full bg-accent px-[5px] text-[10.5px] text-muted-foreground">
+        <span className="inline-flex h-4 min-w-[18px] items-center justify-center rounded-full bg-accent px-[5px] text-[11.5px] text-muted-foreground">
           {count}
         </span>
       )}
@@ -431,7 +431,7 @@ function PhaseState({
 }) {
   const phase = ghPhase(error);
   const retry = (
-    <Button variant="outline" size="sm" onClick={onRetry} className="h-[26px] px-2.5 text-[12px]">
+    <Button variant="outline" size="sm" onClick={onRetry} className="h-[26px] px-2.5 text-[13px]">
       Try again
     </Button>
   );
@@ -443,7 +443,7 @@ function PhaseState({
         text="m4code talks to GitHub through the gh command-line tool, so it never handles your credentials. Install it from cli.github.com, then try again."
         actions={
           <>
-            <Button size="sm" onClick={() => onOpenUrl("https://cli.github.com")} className="h-[26px] px-2.5 text-[12px]">
+            <Button size="sm" onClick={() => onOpenUrl("https://cli.github.com")} className="h-[26px] px-2.5 text-[13px]">
               Get GitHub CLI
             </Button>
             {retry}
@@ -460,7 +460,7 @@ function PhaseState({
         text="The GitHub CLI is installed but not signed in. Run gh auth login in a terminal tab, then come back and press Try again."
         actions={
           <>
-            <Button size="sm" onClick={onTerminal} className="h-[26px] px-2.5 text-[12px]">
+            <Button size="sm" onClick={onTerminal} className="h-[26px] px-2.5 text-[13px]">
               Open a terminal
             </Button>
             {retry}
@@ -485,7 +485,7 @@ function PhaseState({
       title="Could not load GitHub"
       text={messageOf(error)}
       actions={
-        <Button size="sm" onClick={onRetry} className="h-[26px] px-2.5 text-[12px]">
+        <Button size="sm" onClick={onRetry} className="h-[26px] px-2.5 text-[13px]">
           Try again
         </Button>
       }

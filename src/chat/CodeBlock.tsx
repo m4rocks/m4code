@@ -23,12 +23,12 @@ export function CodeBlock({
   return (
     <div
       className={cn(
-        "flex flex-col overflow-hidden rounded-[6px] border border-panel-border bg-window font-mono text-[12px]",
+        "flex flex-col overflow-hidden rounded-[6px] border border-panel-border bg-window font-mono text-[13px]",
         className,
       )}
     >
       {label ? (
-        <div className="border-b border-border bg-card px-[9px] py-[4px] text-[11px] text-muted-foreground">
+        <div className="border-b border-border bg-card px-[9px] py-[4px] text-[12px] text-muted-foreground">
           {label}
         </div>
       ) : null}
@@ -39,9 +39,9 @@ export function CodeBlock({
           </div>
         ))}
         {hidden > 0 ? (
-          <div className="flex items-center gap-[5px] pt-[2px] text-[11px] text-subtle-foreground">
+          <div className="flex items-center gap-[5px] pt-[2px] text-[12px] text-subtle-foreground">
             <span>{`… ${hidden} more lines`}</span>
-            <Kbd className="h-[15px] min-w-[15px] text-[10px]">Ctrl+O</Kbd>
+            <Kbd className="h-[15px] min-w-[15px] text-[11px]">Ctrl+O</Kbd>
           </div>
         ) : null}
       </div>

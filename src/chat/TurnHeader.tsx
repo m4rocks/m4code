@@ -40,7 +40,7 @@ export const TurnHeaderRow = memo(function TurnHeaderRow({
       <div
         data-turn="working"
         aria-live="polite"
-        className="flex h-6 items-center border-b border-border/70 pb-[6px] text-[13px] tabular-nums text-muted-foreground"
+        className="flex h-6 items-center border-b border-border/70 pb-[6px] text-[14px] tabular-nums text-muted-foreground"
       >
         <WorkingLabel startedAt={header.startedAt} />
       </div>
@@ -55,12 +55,12 @@ export const TurnHeaderRow = memo(function TurnHeaderRow({
         aria-expanded={header.expanded}
         onClick={() => onToggle(header.foldKey)}
         className={cn(
-          "-mx-1 flex h-6 cursor-pointer items-center gap-1 rounded-md px-1 text-[13px] tabular-nums text-muted-foreground transition-colors select-none hover:text-foreground",
+          "-mx-1 flex h-6 cursor-pointer items-center gap-1 rounded-md px-1 text-[14px] tabular-nums text-muted-foreground transition-colors select-none hover:text-foreground",
           "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
         )}
       >
         <span>{label}</span>
-        <Chevron className="size-3.5" aria-hidden />
+        <Chevron className="size-[15px]" aria-hidden />
       </button>
     </div>
   );

@@ -18,7 +18,7 @@ import { stepChoice, type ChoiceRow, type ModelChoice, type PickerModel } from "
  */
 
 function SectionLabel({ children }: { children: string }) {
-  return <div className="px-1 text-[11px] font-medium text-subtle-foreground">{children}</div>;
+  return <div className="px-1 text-[12px] font-medium text-subtle-foreground">{children}</div>;
 }
 
 /** The thinking levels as the steps of one slider, lowest on the left, with each step's name under it. */
@@ -31,7 +31,7 @@ function ThinkingSlider({ row }: { row: ChoiceRow }) {
     <div className="flex flex-col gap-2 px-1">
       <div className="flex items-center justify-between">
         <SectionLabel>{row.label}</SectionLabel>
-        <span className="text-[10.5px] text-subtle-foreground">←/→ or drag</span>
+        <span className="text-[11.5px] text-subtle-foreground">←/→ or drag</span>
       </div>
       <Slider
         aria-label={row.label}
@@ -45,7 +45,7 @@ function ThinkingSlider({ row }: { row: ChoiceRow }) {
           if (choice && choice.value !== row.value) row.onPick(choice.value);
         }}
       />
-      <div className="flex justify-between text-[10.5px] text-subtle-foreground">
+      <div className="flex justify-between text-[11.5px] text-subtle-foreground">
         {row.choices.map((choice, at) => (
           <span key={choice.value} className={cn(at === index && "font-medium text-foreground")}>
             {choice.label}
@@ -102,11 +102,11 @@ export function ModelPicker({ picker, disabled = false }: { picker: PickerModel;
           ) : null}
           <span className="max-w-44 truncate">{picker.modelName}</span>
           {picker.effortName ? (
-            <span className="shrink-0 rounded-sm bg-muted px-1 text-[10px] text-muted-foreground">
+            <span className="shrink-0 rounded-sm bg-muted px-1 text-[11px] text-muted-foreground">
               {picker.effortName}
             </span>
           ) : null}
-          <ChevronDown className="size-3 shrink-0 text-subtle-foreground" aria-hidden="true" />
+          <ChevronDown className="size-[13px] shrink-0 text-subtle-foreground" aria-hidden="true" />
         </ComposerChip>
       </PopoverTrigger>
       <PopoverContent
@@ -151,7 +151,7 @@ export function ModelPicker({ picker, disabled = false }: { picker: PickerModel;
                       }}
                     >
                       <span className="min-w-0 flex-1 truncate">{model.name}</span>
-                      {key === selectedKey ? <Check className="size-3.5" aria-hidden="true" /> : null}
+                      {key === selectedKey ? <Check className="size-[15px]" aria-hidden="true" /> : null}
                     </CommandItem>
                   );
                 })}

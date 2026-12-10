@@ -46,7 +46,7 @@ export function StatePill({ style }: { style: StateStyle }) {
   return (
     <span
       className={cn(
-        "inline-flex h-[22px] shrink-0 items-center gap-1 rounded-full border px-2 text-[11.5px] font-medium",
+        "inline-flex h-[22px] shrink-0 items-center gap-1 rounded-full border px-2 text-[12.5px] font-medium",
         TONE_TEXT[style.tone],
       )}
       style={{
@@ -65,7 +65,7 @@ export function LabelPill({ label, className }: { label: Pick<GithubLabel, "name
   const style = labelStyle(label.color);
   return (
     <span
-      className={cn("inline-flex h-[18px] items-center rounded-[9px] border px-[7px] text-[11px] whitespace-nowrap", className)}
+      className={cn("inline-flex h-[18px] items-center rounded-[9px] border px-[7px] text-[12px] whitespace-nowrap", className)}
       style={{ borderColor: style.border, backgroundColor: style.background, color: style.text }}
     >
       {label.name}
@@ -95,7 +95,7 @@ export function EmptyState({
           {lead}
         </div>
         <h2 className="text-sm font-semibold text-foreground">{title}</h2>
-        {text === undefined ? null : <p className="text-[12.5px] text-muted-foreground">{text}</p>}
+        {text === undefined ? null : <p className="text-[13.5px] text-muted-foreground">{text}</p>}
         {actions === undefined ? null : <div className="mt-3 flex flex-wrap items-center justify-center gap-2">{actions}</div>}
       </div>
     </div>

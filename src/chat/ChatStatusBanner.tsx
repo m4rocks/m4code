@@ -26,11 +26,11 @@ export function ChatStatusBanner({ thread }: { thread: ThreadSummary }) {
       role="status"
       className={
         failed
-          ? "flex w-full min-w-0 flex-wrap items-center gap-[8px] rounded-[6px] border border-destructive-subtle-border bg-destructive-subtle px-[10px] py-[6px] text-[12px] leading-[1.5] text-destructive"
-          : "flex w-full min-w-0 flex-wrap items-center gap-[8px] rounded-[6px] border border-notice-border bg-notice px-[10px] py-[6px] text-[12px] leading-[1.5] text-warning"
+          ? "flex w-full min-w-0 flex-wrap items-center gap-[8px] rounded-[6px] border border-destructive-subtle-border bg-destructive-subtle px-[10px] py-[6px] text-[13px] leading-[1.5] text-destructive"
+          : "flex w-full min-w-0 flex-wrap items-center gap-[8px] rounded-[6px] border border-notice-border bg-notice px-[10px] py-[6px] text-[13px] leading-[1.5] text-warning"
       }
     >
-      <CircleAlert className="size-[12.5px] shrink-0" aria-hidden />
+      <CircleAlert className="size-[13.5px] shrink-0" aria-hidden />
       <span className="min-w-0 flex-1">
         <span className="font-medium">
           {failed ? "The turn failed" : "The usage limit was reached"}

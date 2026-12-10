@@ -47,13 +47,13 @@ interface BadgeNodeData extends Record<string, unknown> {
 type DeviceBadgeFlowNode = Node<BadgeNodeData, "deviceBadge">;
 
 function NodeGlyph({ iconKind, label, isLocal }: { iconKind: "host" | ClientKind; label: string; isLocal?: boolean }) {
-  if (iconKind === "browser") return <Globe aria-hidden className="size-3.5 shrink-0" />;
-  if (iconKind === "mobile") return <Smartphone aria-hidden className="size-3.5 shrink-0" />;
+  if (iconKind === "browser") return <Globe aria-hidden className="size-[15px] shrink-0" />;
+  if (iconKind === "mobile") return <Smartphone aria-hidden className="size-[15px] shrink-0" />;
   if (iconKind === "desktop") {
     return isLocal ? (
-      <Laptop aria-hidden className="size-3.5 shrink-0" />
+      <Laptop aria-hidden className="size-[15px] shrink-0" />
     ) : (
-      <Monitor aria-hidden className="size-3.5 shrink-0" />
+      <Monitor aria-hidden className="size-[15px] shrink-0" />
     );
   }
   return <DeviceIcon name={label} isLocal={isLocal} className="size-3.5 shrink-0" />;
@@ -99,14 +99,14 @@ function DeviceBadgeNode({ data }: NodeProps<DeviceBadgeFlowNode>) {
 
       <span className="flex min-w-0 flex-col leading-tight">
         <span className="flex items-center gap-1.5">
-          <span className="max-w-[130px] truncate text-[12px] font-medium">{data.label}</span>
+          <span className="max-w-[130px] truncate text-[13px] font-medium">{data.label}</span>
           {data.badge ? (
-            <span className="rounded-full bg-muted px-1.5 py-px text-[9.5px] font-medium text-muted-foreground">
+            <span className="rounded-full bg-muted px-1.5 py-px text-[10.5px] font-medium text-muted-foreground">
               {data.badge}
             </span>
           ) : null}
         </span>
-        <span className="max-w-[150px] truncate text-[10px] text-subtle-foreground">{data.subtitle}</span>
+        <span className="max-w-[150px] truncate text-[11px] text-subtle-foreground">{data.subtitle}</span>
       </span>
     </div>
   );

@@ -94,14 +94,14 @@ function RetryModelAction({
         </MessageActionButton>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" side="top" className="w-[220px]">
-        <DropdownMenuItem className="text-[12.5px]" onSelect={() => void retryTurn(threadId, prompt)}>
+        <DropdownMenuItem className="text-[13.5px]" onSelect={() => void retryTurn(threadId, prompt)}>
           Retry this turn
         </DropdownMenuItem>
         {models.length > 0 ? <DropdownMenuSeparator /> : null}
         {models.map((model) => (
           <DropdownMenuItem
             key={model.value}
-            className="text-[12.5px]"
+            className="text-[13.5px]"
             onSelect={() => void retryWithModel(threadId, prompt, category, model.value)}
           >
             <span className="min-w-0 truncate">{model.label}</span>

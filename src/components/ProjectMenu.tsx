@@ -96,7 +96,7 @@ export function ProjectMenu({
                   }}
                 >
                   <span className="min-w-0 flex-1 truncate">{allLabel}</span>
-                  {value === null ? <Check aria-hidden className="size-3.5 shrink-0" /> : null}
+                  {value === null ? <Check aria-hidden className="size-[15px] shrink-0" /> : null}
                 </CommandItem>
               ) : null}
               {projects.map((project) => {
@@ -114,11 +114,11 @@ export function ProjectMenu({
                     <div className="flex min-w-0 flex-1 flex-col">
                       <div className="flex min-w-0 items-center gap-1.5">
                         <span className="truncate">{project.name}</span>
-                        {owner ? <span className="shrink-0 text-[10.5px] text-subtle-foreground">{owner}</span> : null}
+                        {owner ? <span className="shrink-0 text-[11.5px] text-subtle-foreground">{owner}</span> : null}
                       </div>
-                      <span className="truncate text-[11px] text-subtle-foreground">{project.path}</span>
+                      <span className="truncate text-[12px] text-subtle-foreground">{project.path}</span>
                     </div>
-                    {project.id === value ? <Check aria-hidden className="size-3.5 shrink-0" /> : null}
+                    {project.id === value ? <Check aria-hidden className="size-[15px] shrink-0" /> : null}
                   </CommandItem>
                 );
               })}
@@ -130,7 +130,7 @@ export function ProjectMenu({
               onClick={handleAdd}
               className="flex w-full cursor-pointer items-center gap-1.5 rounded-sm px-2 py-1.5 text-left text-xs text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:ring-1 focus-visible:ring-ring"
             >
-              <Plus aria-hidden className="size-3.5 shrink-0" />
+              <Plus aria-hidden className="size-[15px] shrink-0" />
               <span>Add project…</span>
             </button>
           </div>

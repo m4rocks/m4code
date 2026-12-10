@@ -62,7 +62,7 @@ function MessageTimestamp({ timestamp }: { timestamp?: number | null }) {
     <time
       dateTime={formatted.iso}
       title={formatted.full}
-      className="select-none text-[11px] tabular-nums text-subtle-foreground/80"
+      className="select-none text-[12px] tabular-nums text-subtle-foreground/80"
     >
       {formatted.label}
     </time>
@@ -144,9 +144,9 @@ function CitationsRow({ text }: { text: string }) {
               .then((platform) => platform.openExternal(citation.url))
               .catch(() => undefined)
           }
-          className="flex items-center gap-[4px] rounded-[5px] border border-panel-border bg-card px-[6px] py-[2px] text-[11px] text-muted-foreground transition-colors hover:border-ring hover:bg-accent hover:text-foreground"
+          className="flex items-center gap-[4px] rounded-[5px] border border-panel-border bg-card px-[6px] py-[2px] text-[12px] text-muted-foreground transition-colors hover:border-ring hover:bg-accent hover:text-foreground"
         >
-          <LinkIcon className="size-[10.5px] text-subtle-foreground" aria-hidden />
+          <LinkIcon className="size-[11.5px] text-subtle-foreground" aria-hidden />
           <span className="max-w-[220px] overflow-hidden text-ellipsis whitespace-nowrap">
             {citation.hostname}
           </span>
@@ -191,7 +191,7 @@ export function NoticeRow({ row }: { row: Extract<TimelineRow, { kind: "notice" 
     <div
       role="note"
       className={cn(
-        "flex w-full min-w-0 flex-wrap items-center gap-[8px] rounded-[6px] border px-[10px] py-[6px] text-[12px] leading-[1.5]",
+        "flex w-full min-w-0 flex-wrap items-center gap-[8px] rounded-[6px] border px-[10px] py-[6px] text-[13px] leading-[1.5]",
         row.error
           ? "border-destructive-subtle-border bg-destructive-subtle text-destructive"
           : "border-panel-border bg-background text-muted-foreground",
@@ -212,7 +212,7 @@ function HarnessMark({ harness }: { harness: string }) {
         : harness === "antigravity"
           ? "text-harness-antigravity"
           : "text-muted-foreground";
-  return <Bot className={cn("size-3", tone)} aria-hidden />;
+  return <Bot className={cn("size-[13px]", tone)} aria-hidden />;
 }
 
 /**
@@ -251,7 +251,7 @@ export function SubagentReportRow({
             event.stopPropagation();
             useSelection.getState().select(row.report.id);
           }}
-          className="shrink-0 rounded-[4px] border border-panel-border bg-card px-[5px] py-[1px] text-[11px] whitespace-nowrap text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          className="shrink-0 rounded-[4px] border border-panel-border bg-card px-[5px] py-[1px] text-[12px] whitespace-nowrap text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
         >
           Open
         </button>
@@ -259,8 +259,8 @@ export function SubagentReportRow({
       </TraceLine>
       {open ? (
         <TraceContent>
-          <div className="py-[2px] text-[12px] text-foreground">
-            <ChatMarkdown text={row.report.body} className="text-[12px]" />
+          <div className="py-[2px] text-[13px] text-foreground">
+            <ChatMarkdown text={row.report.body} className="text-[13px]" />
           </div>
         </TraceContent>
       ) : null}

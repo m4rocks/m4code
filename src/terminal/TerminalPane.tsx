@@ -75,7 +75,7 @@ function TerminalView({ tab, active }: { tab: TerminalTab; active: boolean }) {
     const term = new Terminal({
       theme: cssTheme(),
       fontFamily: TERMINAL_FONT_FAMILY,
-      fontSize: 12,
+      fontSize: 13,
       lineHeight: 1.25,
       letterSpacing: 0,
       cursorBlink: true,

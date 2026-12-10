@@ -373,11 +373,11 @@ export function SessionList({
         <div className="flex h-full min-h-0 flex-col">
           <div aria-label="Sessions" className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-2 pb-2">
             {rows.length === 0 ? (
-              <p className="px-2 py-3 text-[12px] text-subtle-foreground">
+              <p className="px-2 py-3 text-[13px] text-subtle-foreground">
                 {projects.length === 0 ? "Add a project to start a session." : "No sessions yet."}
               </p>
             ) : visible.length === 0 && folded.length === 0 && query !== "" ? (
-              <p className="px-2 py-3 text-[12px] text-subtle-foreground">Nothing matches “{query}”.</p>
+              <p className="px-2 py-3 text-[13px] text-subtle-foreground">Nothing matches “{query}”.</p>
             ) : (
               <DndContext
                 sensors={sensors}

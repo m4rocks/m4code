@@ -18,7 +18,7 @@ import { useEditor } from "./editorStore";
 export function FileTree({ root }: { root: string }) {
   return (
     <nav aria-label="Files" className="flex h-full min-h-0 flex-col">
-      <div className="flex h-9 shrink-0 items-center px-3 text-[11px] font-semibold text-subtle-foreground uppercase">
+      <div className="flex h-9 shrink-0 items-center px-3 text-[12px] font-semibold text-subtle-foreground uppercase">
         <span className="truncate" title={root}>
           {lastPathSegment(root)}
         </span>
@@ -60,7 +60,7 @@ function indent(depth: number) {
 }
 
 const row =
-  "flex h-[24px] w-full min-w-0 items-center gap-1.5 rounded-sm pr-2 text-left text-[12.5px] outline-none hover:bg-row-hover focus-visible:bg-row-hover";
+  "flex h-[24px] w-full min-w-0 items-center gap-1.5 rounded-sm pr-2 text-left text-[13.5px] outline-none hover:bg-row-hover focus-visible:bg-row-hover";
 
 function FolderNode({ root, entry, depth }: { root: string; entry: DirEntry; depth: number }) {
   const [open, setOpen] = useState(false);
@@ -69,12 +69,12 @@ function FolderNode({ root, entry, depth }: { root: string; entry: DirEntry; dep
       <button type="button" onClick={() => setOpen((was) => !was)} className={row} style={indent(depth)}>
         <ChevronRight
           aria-hidden
-          className={cn("size-3 shrink-0 text-subtle-foreground transition-transform", open && "rotate-90")}
+          className={cn("size-[13px] shrink-0 text-subtle-foreground transition-transform", open && "rotate-90")}
         />
         {open ? (
-          <FolderOpen aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+          <FolderOpen aria-hidden className="size-[15px] shrink-0 text-muted-foreground" />
         ) : (
-          <Folder aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+          <Folder aria-hidden className="size-[15px] shrink-0 text-muted-foreground" />
         )}
         <span className="truncate text-foreground">{entry.name}</span>
       </button>
@@ -102,7 +102,7 @@ function FileNode({ entry, depth }: { entry: DirEntry; depth: number }) {
       // The chevron's 12px plus its gap, so a file lines up with its folder's name.
       style={{ paddingLeft: 8 + depth * 12 + 18 }}
     >
-      <File aria-hidden className="size-3.5 shrink-0 text-subtle-foreground" />
+      <File aria-hidden className="size-[15px] shrink-0 text-subtle-foreground" />
       <span className="truncate text-foreground/90">{entry.name}</span>
     </button>
   );

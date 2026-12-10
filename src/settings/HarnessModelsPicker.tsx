@@ -103,15 +103,15 @@ export function HarnessModelsPicker({
                 <HarnessLogo harness={harness} size={11.5} className={on ? "text-primary" : "text-subtle-foreground"} />
                 <span className="flex min-w-0 flex-1 flex-col gap-px">
                   <span className={cn("truncate", on ? "font-medium" : "font-normal")}>{row.name}</span>
-                  {row.offered ? null : <span className="text-[11px] text-subtle-foreground">No longer offered</span>}
+                  {row.offered ? null : <span className="text-[12px] text-subtle-foreground">No longer offered</span>}
                 </span>
-                {on ? <Check aria-hidden className="size-3 text-foreground" /> : null}
+                {on ? <Check aria-hidden className="size-[13px] text-foreground" /> : null}
               </CommandItem>
             );
           })}
         </CommandGroup>
         {note === null ? null : (
-          <p className={cn("px-3 py-2 text-[11.5px]", failure === null ? "text-subtle-foreground" : "text-warning")}>{note}</p>
+          <p className={cn("px-3 py-2 text-[12.5px]", failure === null ? "text-subtle-foreground" : "text-warning")}>{note}</p>
         )}
       </CommandList>
     </Command>

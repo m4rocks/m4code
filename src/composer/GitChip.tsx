@@ -80,19 +80,19 @@ export function GitChip({
           aria-label={`Branch: ${current ?? "none"}${linked ? `, worktree ${linked}` : ""}`}
         >
           {switching ? (
-            <Spinner className="size-3 shrink-0" />
+            <Spinner className="size-[13px] shrink-0" />
           ) : (
-            <GitBranch aria-hidden className="size-3 shrink-0" />
+            <GitBranch aria-hidden className="size-[13px] shrink-0" />
           )}
           <span className="max-w-36 truncate">{current ?? (branches.isError ? "No repository" : "Branch")}</span>
           {linked ? (
             <>
               <span className="opacity-60">·</span>
-              <FolderGit2 aria-hidden className="size-2.5 shrink-0 opacity-75" />
+              <FolderGit2 aria-hidden className="size-[11px] shrink-0 opacity-75" />
               <span className="max-w-24 truncate opacity-85">{linked}</span>
             </>
           ) : null}
-          <ChevronDown aria-hidden className="size-2.5 opacity-70" />
+          <ChevronDown aria-hidden className="size-[11px] opacity-70" />
         </ComposerChip>
       </PopoverTrigger>
       <PopoverContent align="start" side="top" collisionPadding={8} className="w-[300px] p-0">
@@ -108,9 +108,9 @@ export function GitChip({
               ) : null}
               {(branches.data?.local ?? []).map((name) => (
                 <CommandItem key={name} value={name} onSelect={() => void switchTo(name)}>
-                  <GitBranch aria-hidden className="size-3.5" />
+                  <GitBranch aria-hidden className="size-[15px]" />
                   <span className="min-w-0 flex-1 truncate">{name}</span>
-                  {name === current ? <Check aria-hidden className="size-3.5" /> : null}
+                  {name === current ? <Check aria-hidden className="size-[15px]" /> : null}
                 </CommandItem>
               ))}
             </CommandGroup>
@@ -120,9 +120,9 @@ export function GitChip({
                 <CommandSeparator />
                 <CommandGroup heading="Worktree">
                   <CommandItem value="new worktree" onSelect={() => onWorktree(!worktree)}>
-                    <FolderGit2 aria-hidden className="size-3.5" />
+                    <FolderGit2 aria-hidden className="size-[15px]" />
                     <span className="min-w-0 flex-1 truncate">Start in a new worktree</span>
-                    {worktree ? <Check aria-hidden className="size-3.5" /> : null}
+                    {worktree ? <Check aria-hidden className="size-[15px]" /> : null}
                   </CommandItem>
                 </CommandGroup>
               </>
@@ -130,7 +130,7 @@ export function GitChip({
             <CommandSeparator />
             <CommandGroup>
               <CommandItem value="refresh branches" onSelect={() => void branches.refetch()}>
-                <RefreshCw aria-hidden className={cn("size-3.5", branches.isFetching && "animate-spin")} />
+                <RefreshCw aria-hidden className={cn("size-[15px]", branches.isFetching && "animate-spin")} />
                 Refresh
               </CommandItem>
             </CommandGroup>

@@ -65,15 +65,15 @@ function CopyButton({ value, label }: { value: string; label: string }) {
       }}
       className="size-6 shrink-0 text-muted-foreground hover:text-foreground"
     >
-      {copied ? <Check aria-hidden className="size-3.5 text-state-open" /> : <Copy aria-hidden className="size-3.5" />}
+      {copied ? <Check aria-hidden className="size-[15px] text-state-open" /> : <Copy aria-hidden className="size-[15px]" />}
     </Button>
   );
 }
 
 function ClientGlyph({ kind }: { kind: ScannedClient["kind"] }) {
-  if (kind === "browser") return <Globe aria-hidden className="size-4" />;
-  if (kind === "mobile") return <Smartphone aria-hidden className="size-4" />;
-  return <Monitor aria-hidden className="size-4" />;
+  if (kind === "browser") return <Globe aria-hidden className="size-[17px]" />;
+  if (kind === "mobile") return <Smartphone aria-hidden className="size-[17px]" />;
+  return <Monitor aria-hidden className="size-[17px]" />;
 }
 
 const EMPTY_SNAPSHOT: NetworkScanSnapshot = {
@@ -313,13 +313,13 @@ export function DevicesSection() {
         </div>
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="truncate text-[13px] font-medium text-foreground">{selectedHost.name}</span>
+            <span className="truncate text-[14px] font-medium text-foreground">{selectedHost.name}</span>
             {selectedHost.isLocal ? (
-              <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">
+              <Badge variant="secondary" className="h-4 px-1.5 text-[11px]">
                 this computer
               </Badge>
             ) : null}
-            <span className="text-[11px] text-subtle-foreground">
+            <span className="text-[12px] text-subtle-foreground">
               {selectedHost.discovered
                 ? selectedHost.viaHostName
                   ? `via ${selectedHost.viaHostName}`
@@ -333,10 +333,10 @@ export function DevicesSection() {
                       : "Offline"}
             </span>
           </div>
-          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11.5px] text-muted-foreground">
+          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[12.5px] text-muted-foreground">
             {selectedHost.address ? (
               <>
-                <code className="truncate font-mono text-[11px]">{selectedHost.address}</code>
+                <code className="truncate font-mono text-[12px]">{selectedHost.address}</code>
                 <CopyButton value={selectedHost.address} label="Copy address" />
               </>
             ) : null}
@@ -361,7 +361,7 @@ export function DevicesSection() {
             }}
             className="h-7 gap-1.5 px-2.5 text-xs"
           >
-            {busy === `pair:${selectedHost.id}` ? <Spinner className="size-3" /> : <KeyRound className="size-3.5" />}
+            {busy === `pair:${selectedHost.id}` ? <Spinner className="size-[13px]" /> : <KeyRound className="size-[15px]" />}
             Pair a device
           </Button>
         ) : (
@@ -373,7 +373,7 @@ export function DevicesSection() {
             onClick={() => handleConnectDiscovered(selectedHost)}
             className="h-7 gap-1.5 px-2.5 text-xs"
           >
-            {busy === `peer:${selectedHost.id}` ? <Spinner className="size-3" /> : <Plus className="size-3.5" />}
+            {busy === `peer:${selectedHost.id}` ? <Spinner className="size-[13px]" /> : <Plus className="size-[15px]" />}
             Connect
           </Button>
         )}
@@ -386,7 +386,7 @@ export function DevicesSection() {
             onClick={() => handleDisconnectHost(selectedHost)}
             className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-destructive"
           >
-            <Unplug aria-hidden className="size-3.5" />
+            <Unplug aria-hidden className="size-[15px]" />
             Disconnect
           </Button>
         ) : null}
@@ -407,8 +407,8 @@ export function DevicesSection() {
         </div>
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="truncate text-[13px] font-medium text-foreground">{selectedClient.name}</span>
-            <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">
+            <span className="truncate text-[14px] font-medium text-foreground">{selectedClient.name}</span>
+            <Badge variant="secondary" className="h-4 px-1.5 text-[11px]">
               {selectedClient.kind === "browser"
                 ? "web client"
                 : selectedClient.kind === "mobile"
@@ -416,15 +416,15 @@ export function DevicesSection() {
                   : "client"}
             </Badge>
             {selectedClient.current ? (
-              <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">
+              <Badge variant="secondary" className="h-4 px-1.5 text-[11px]">
                 this client
               </Badge>
             ) : null}
-            <span className="text-[11px] text-subtle-foreground">
+            <span className="text-[12px] text-subtle-foreground">
               {selectedClient.online ? "Online" : "Offline"}
             </span>
           </div>
-          <p className="mt-0.5 text-[11.5px] text-muted-foreground">
+          <p className="mt-0.5 text-[12.5px] text-muted-foreground">
             Paired on <span className="font-medium text-foreground">{selectedClient.hostName}</span>
             {" · "}
             Paired {momentLabel(selectedClient.pairedAt)}
@@ -444,14 +444,14 @@ export function DevicesSection() {
             className="h-7 gap-1.5 px-2.5 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive"
           >
             {busy === `revoke:${selectedClient.key}` ? (
-              <Spinner className="size-3" />
+              <Spinner className="size-[13px]" />
             ) : (
-              <ShieldOff aria-hidden className="size-3.5" />
+              <ShieldOff aria-hidden className="size-[15px]" />
             )}
             Revoke
           </Button>
         ) : (
-          <span className="text-[11px] text-subtle-foreground">
+          <span className="text-[12px] text-subtle-foreground">
             Connect to {selectedClient.hostName} to revoke
           </span>
         )}
@@ -461,7 +461,7 @@ export function DevicesSection() {
     <div className="flex flex-col gap-3">
       <div className="flex min-w-0 flex-1 items-center gap-3">
         <div className="relative grid size-8 shrink-0 place-items-center rounded-md border border-border bg-background text-foreground">
-          <Globe aria-hidden className="size-4" />
+          <Globe aria-hidden className="size-[17px]" />
           <span
             aria-hidden
             className="absolute -right-0.5 -bottom-0.5 size-2 rounded-full bg-state-open ring-2 ring-card"
@@ -469,12 +469,12 @@ export function DevicesSection() {
         </div>
         <div className="min-w-0">
           <div className="flex items-center gap-1.5">
-            <span className="truncate text-[13px] font-medium text-foreground">{selfLabel}</span>
-            <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">
+            <span className="truncate text-[14px] font-medium text-foreground">{selfLabel}</span>
+            <Badge variant="secondary" className="h-4 px-1.5 text-[11px]">
               this browser
             </Badge>
           </div>
-          <p className="mt-0.5 text-[11.5px] text-muted-foreground">
+          <p className="mt-0.5 text-[12.5px] text-muted-foreground">
             Connected to {connectedHostsCount} {connectedHostsCount === 1 ? "desktop" : "desktops"} in your mesh.
           </p>
         </div>
@@ -489,7 +489,7 @@ export function DevicesSection() {
         }}
         className="h-7 gap-1 self-end px-2.5 text-xs"
       >
-        <Plus aria-hidden className="size-3.5" />
+        <Plus aria-hidden className="size-[15px]" />
         Connect desktop
       </Button>
     </div>
@@ -499,14 +499,14 @@ export function DevicesSection() {
     <div className="mx-3.5 mt-1 flex min-h-0 flex-1 flex-col gap-2.5">
       {/* Compact top toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-muted-foreground">
-          <Badge variant="secondary" className="h-5 gap-1 px-2 text-[11px] font-normal">
-            <Laptop aria-hidden className="size-3" />
+        <div className="flex flex-wrap items-center gap-1.5 text-[12.5px] text-muted-foreground">
+          <Badge variant="secondary" className="h-5 gap-1 px-2 text-[12px] font-normal">
+            <Laptop aria-hidden className="size-[13px]" />
             {connectedHostsCount} {connectedHostsCount === 1 ? "desktop" : "desktops"}
             {discoveredHostsCount > 0 ? ` (+${discoveredHostsCount})` : ""}
           </Badge>
-          <Badge variant="secondary" className="h-5 gap-1 px-2 text-[11px] font-normal">
-            <Globe aria-hidden className="size-3" />
+          <Badge variant="secondary" className="h-5 gap-1 px-2 text-[12px] font-normal">
+            <Globe aria-hidden className="size-[13px]" />
             {visibleClientsCount} {visibleClientsCount === 1 ? "client" : "clients"}
           </Badge>
         </div>
@@ -521,7 +521,7 @@ export function DevicesSection() {
               onClick={() => startPairing(defaultPairHost.id, defaultPairHost.name)}
               className="h-7 gap-1.5 px-2.5 text-xs"
             >
-              {busy === `pair:${defaultPairHost.id}` ? <Spinner className="size-3" /> : <KeyRound className="size-3.5" />}
+              {busy === `pair:${defaultPairHost.id}` ? <Spinner className="size-[13px]" /> : <KeyRound className="size-[15px]" />}
               Pair
             </Button>
           ) : null}
@@ -532,7 +532,7 @@ export function DevicesSection() {
             onClick={() => setShowConnectForm(true)}
             className="h-7 gap-1 px-2.5 text-xs"
           >
-            <Plus aria-hidden className="size-3.5" />
+            <Plus aria-hidden className="size-[15px]" />
             Connect
           </Button>
         </div>
@@ -574,13 +574,13 @@ export function DevicesSection() {
                 className="flex-1 font-mono text-xs tracking-[0.2em]"
               />
               <Button type="submit" disabled={!canConnectRemote} className="gap-1.5">
-                {busy === "connect-remote" ? <Spinner className="size-3.5" /> : <Plus className="size-3.5" />}
+                {busy === "connect-remote" ? <Spinner className="size-[15px]" /> : <Plus className="size-[15px]" />}
                 Link
               </Button>
             </div>
             {remoteError === null ? null : (
               <p role="alert" className="flex items-start gap-1.5 text-xs text-destructive">
-                <TriangleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+                <TriangleAlert aria-hidden className="mt-0.5 size-[15px] shrink-0" />
                 <span>{remoteError}</span>
               </p>
             )}
@@ -606,7 +606,7 @@ export function DevicesSection() {
                 <CopyButton value={pairingState.pairing.code} label="Copy pairing code" />
               </div>
               <div className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
-                <code className="min-w-0 flex-1 truncate font-mono text-[11px]">{pairingState.pairing.url}</code>
+                <code className="min-w-0 flex-1 truncate font-mono text-[12px]">{pairingState.pairing.url}</code>
                 <CopyButton value={pairingState.pairing.url} label="Copy pairing address" />
               </div>
             </div>
@@ -624,7 +624,7 @@ export function DevicesSection() {
         details={details}
       />
 
-      <p className="px-0.5 text-[11.5px] text-subtle-foreground">
+      <p className="px-0.5 text-[12.5px] text-subtle-foreground">
         Click a device on the map to see its details, pair, connect or revoke access.
       </p>
     </div>

@@ -39,9 +39,9 @@ export function PermissionChip({
     <DropdownMenu>
       <DropdownMenuTrigger asChild disabled={disabled}>
         <ComposerChip aria-label="Permission mode">
-          <Icon aria-hidden className="size-3.5 text-muted-foreground" />
+          <Icon aria-hidden className="size-[15px] text-muted-foreground" />
           <span className="truncate">{value === null ? "Harness default" : permissionLabel(value)}</span>
-          <ChevronDown aria-hidden className="size-3 text-subtle-foreground" />
+          <ChevronDown aria-hidden className="size-[13px] text-subtle-foreground" />
         </ComposerChip>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-48">
@@ -57,7 +57,7 @@ export function PermissionChip({
             >
               <ModeIcon aria-hidden className="size-3.5 text-muted-foreground" />
               <span className="flex-1">{permissionLabel(permission)}</span>
-              {permission === value ? <Check aria-hidden className="size-3.5" /> : null}
+              {permission === value ? <Check aria-hidden className="size-[15px]" /> : null}
             </DropdownMenuItem>
           );
         })}

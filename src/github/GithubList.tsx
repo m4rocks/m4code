@@ -98,7 +98,7 @@ export function GithubList({
             <button
               type="button"
               onClick={() => onAction({ type: "clear" })}
-              className="inline-flex h-6 items-center gap-1 rounded-[5px] px-1.5 text-[11.5px] text-muted-foreground transition-colors hover:text-foreground"
+              className="inline-flex h-6 items-center gap-1 rounded-[5px] px-1.5 text-[12.5px] text-muted-foreground transition-colors hover:text-foreground"
             >
               <X aria-hidden size={12} />
               Clear
@@ -129,7 +129,7 @@ export function GithubList({
       </div>
 
       {error === null && items.length > 0 && page ? (
-        <div className="shrink-0 border-t border-border px-3 py-1.5 text-[11px] text-subtle-foreground">
+        <div className="shrink-0 border-t border-border px-3 py-1.5 text-[12px] text-subtle-foreground">
           {page.next === null ? `${plural(page.total, "result")}` : `Showing ${items.length} of ${page.total}`}
         </div>
       ) : null}
@@ -161,7 +161,7 @@ function SearchBox({ query, onAction }: { query: ListQuery; onAction: (action: Q
             event.currentTarget.blur();
           }
         }}
-        className="h-7 rounded-[6px] border-panel-border bg-inset pl-7 text-[12px] shadow-none placeholder:text-subtle-foreground focus-visible:ring-0"
+        className="h-7 rounded-[6px] border-panel-border bg-inset pl-7 text-[13px] shadow-none placeholder:text-subtle-foreground focus-visible:ring-0"
       />
     </div>
   );
@@ -179,11 +179,11 @@ function StateTabs({ query, page, onAction }: { query: ListQuery; page: GithubPa
         {tabs.map((tab) => {
           const Icon = tab.icon;
           return (
-            <TabsTrigger key={tab.state} value={tab.state} className="gap-1 px-2 text-[12px]">
+            <TabsTrigger key={tab.state} value={tab.state} className="gap-1 px-2 text-[13px]">
               <Icon aria-hidden size={12.5} />
               {tab.label}
               {tab.count === undefined ? null : (
-                <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-accent px-1 text-[10px] text-muted-foreground">
+                <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-accent px-1 text-[11px] text-muted-foreground">
                   {tab.count}
                 </span>
               )}
@@ -241,7 +241,7 @@ function ChipButton({ chip, query, page, onAction }: { chip: Chip; query: ListQu
         <button
           type="button"
           className={cn(
-            "inline-flex h-6 items-center gap-1 rounded-[5px] border px-2 text-[11.5px] font-medium transition-colors",
+            "inline-flex h-6 items-center gap-1 rounded-[5px] border px-2 text-[12.5px] font-medium transition-colors",
             chip.active
               ? "border-ring bg-accent text-foreground"
               : "border-panel-border bg-background text-muted-foreground hover:bg-secondary-hover hover:text-foreground",
@@ -255,7 +255,7 @@ function ChipButton({ chip, query, page, onAction }: { chip: Chip; query: ListQu
         <Command>
           <CommandInput aria-label={`Filter ${chip.id}`} placeholder="Filter" className="text-xs" />
           <CommandList className="max-h-[280px]">
-            <CommandEmpty className="py-3 text-center text-[11.5px] text-subtle-foreground">Nothing matches</CommandEmpty>
+            <CommandEmpty className="py-3 text-center text-[12.5px] text-subtle-foreground">Nothing matches</CommandEmpty>
             {chip.id === "review" || chip.id === "checks" || chip.id === "sort" ? null : (
               <MenuRow label={ANY_LABELS[chip.id]} checked={current === ""} onSelect={() => pick("")} />
             )}
@@ -277,10 +277,10 @@ function ChipButton({ chip, query, page, onAction }: { chip: Chip; query: ListQu
 
 function MenuRow({ label, checked, color, onSelect }: { label: string; checked: boolean; color?: string; onSelect: () => void }) {
   return (
-    <CommandItem value={label} onSelect={onSelect} className="text-[12.5px]">
+    <CommandItem value={label} onSelect={onSelect} className="text-[13.5px]">
       {color === undefined ? null : <span aria-hidden className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: color }} />}
       <span className="min-w-0 flex-1 truncate">{label}</span>
-      {checked ? <Check aria-hidden className="size-3.5" /> : null}
+      {checked ? <Check aria-hidden className="size-[15px]" /> : null}
     </CommandItem>
   );
 }
@@ -305,22 +305,22 @@ function ItemRow({ item, now, selected, onOpen }: { item: GithubItem; now: numbe
       </span>
       <span className="flex min-w-0 flex-1 flex-col gap-1">
         <span className="flex min-w-0 items-center gap-1.5">
-          <span className="min-w-0 flex-1 text-[13px] font-medium break-words text-foreground">{item.title}</span>
+          <span className="min-w-0 flex-1 text-[14px] font-medium break-words text-foreground">{item.title}</span>
           {item.draft ? (
-            <span className="shrink-0 rounded-full border border-panel-border px-[7px] py-px text-[11px] font-medium text-muted-foreground">
+            <span className="shrink-0 rounded-full border border-panel-border px-[7px] py-px text-[12px] font-medium text-muted-foreground">
               Draft
             </span>
           ) : null}
         </span>
         <span className="flex flex-wrap items-center gap-1.5">
-          <span className="text-[11.5px] text-subtle-foreground">{rowMeta(item, now)}</span>
+          <span className="text-[12.5px] text-subtle-foreground">{rowMeta(item, now)}</span>
           {item.labels.slice(0, 3).map((label) => (
             <LabelPill key={label.id || label.name} label={label} />
           ))}
-          {item.labels.length > 3 ? <span className="text-[11.5px] text-subtle-foreground">+{item.labels.length - 3}</span> : null}
+          {item.labels.length > 3 ? <span className="text-[12.5px] text-subtle-foreground">+{item.labels.length - 3}</span> : null}
         </span>
       </span>
-      <span className="flex shrink-0 items-center gap-2 text-[11.5px]">
+      <span className="flex shrink-0 items-center gap-2 text-[12.5px]">
         {checks === null ? null : (
           <StateGlyph icon={checks === "open" ? "circle-check" : checks === "closed" ? "circle-slash" : "circle-dot"} tone={checks} />
         )}

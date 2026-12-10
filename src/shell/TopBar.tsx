@@ -88,14 +88,14 @@ export function TopBar({ narrow, onOpenLeft, onOpenRight }: TopBarProps) {
 
       {narrow ? (
         <IconButton label="Back to sessions" onClick={onOpenLeft}>
-          <ArrowLeft className="size-4" />
+          <ArrowLeft className="size-[17px]" />
         </IconButton>
       ) : null}
 
       <div className="flex min-w-0 flex-1 items-center gap-2" data-tauri-drag-region>
-        <span className="min-w-0 shrink truncate text-[13px] font-medium text-foreground">{title}</span>
+        <span className="min-w-0 shrink truncate text-[14px] font-medium text-foreground">{title}</span>
         {cwd === null ? null : (
-          <span className="min-w-0 truncate text-[11.5px] text-subtle-foreground" title={cwd}>
+          <span className="min-w-0 truncate text-[12.5px] text-subtle-foreground" title={cwd}>
             {shortPath(cwd)}
           </span>
         )}
@@ -104,7 +104,7 @@ export function TopBar({ narrow, onOpenLeft, onOpenRight }: TopBarProps) {
       <div className="no-drag flex items-center gap-0.5">
         {narrow ? null : (
           <IconButton label="Toggle sessions" active={leftOpen && !editing} onClick={onOpenLeft}>
-            <PanelLeft className="size-4" />
+            <PanelLeft className="size-[17px]" />
           </IconButton>
         )}
         <IconButton
@@ -112,10 +112,10 @@ export function TopBar({ narrow, onOpenLeft, onOpenRight }: TopBarProps) {
           active={!narrow && rightOpen && !editing}
           onClick={onOpenRight}
         >
-          <GalleryVerticalEnd className="size-4" />
+          <GalleryVerticalEnd className="size-[17px]" />
         </IconButton>
         <IconButton label="Toggle shell" active={terminalOpen} onClick={toggleTerminal}>
-          <PanelBottom className="size-4" />
+          <PanelBottom className="size-[17px]" />
         </IconButton>
       </div>
 
@@ -128,7 +128,7 @@ export function TopBar({ narrow, onOpenLeft, onOpenRight }: TopBarProps) {
             onClick={() => void nativeWindow.minimize()}
             className="grid h-full w-11 place-items-center text-muted-foreground transition-colors hover:bg-row-hover hover:text-foreground"
           >
-            <Minus className="size-3.5" />
+            <Minus className="size-[15px]" />
           </button>
           <button
             type="button"
@@ -137,7 +137,7 @@ export function TopBar({ narrow, onOpenLeft, onOpenRight }: TopBarProps) {
             onClick={() => void nativeWindow.toggleMaximize()}
             className="grid h-full w-11 place-items-center text-muted-foreground transition-colors hover:bg-row-hover hover:text-foreground"
           >
-            <Square className="size-3" />
+            <Square className="size-[13px]" />
           </button>
           <button
             type="button"
@@ -146,7 +146,7 @@ export function TopBar({ narrow, onOpenLeft, onOpenRight }: TopBarProps) {
             onClick={() => void nativeWindow.close()}
             className="grid h-full w-11 place-items-center text-muted-foreground transition-colors hover:bg-destructive-solid hover:text-destructive-solid-foreground"
           >
-            <X className="size-3.5" />
+            <X className="size-[15px]" />
           </button>
         </div>
       )}

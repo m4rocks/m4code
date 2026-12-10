@@ -100,11 +100,11 @@ export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } 
         >
           <button
             type="button"
-            className="flex h-6 min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-md px-1.5 text-[12.5px] text-muted-foreground outline-none transition-colors hover:bg-row-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+            className="flex h-6 min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-md px-1.5 text-[13.5px] text-muted-foreground outline-none transition-colors hover:bg-row-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
           >
-            <FolderOpen aria-hidden className="size-[13px] shrink-0" />
+            <FolderOpen aria-hidden className="size-[14px] shrink-0" />
             <span className="min-w-0 truncate">{projectName}</span>
-            <ChevronDown aria-hidden className="size-3 shrink-0" />
+            <ChevronDown aria-hidden className="size-[13px] shrink-0" />
           </button>
         </ProjectMenu>
 
@@ -116,17 +116,17 @@ export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } 
                 aria-label={`Filter by device: ${chosenDevice?.name ?? "All devices"}`}
                 title={chosenDevice ? `Showing ${chosenDevice.name}` : "All connected devices"}
                 className={cn(
-                  "flex h-6 max-w-[42%] shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-[12px] outline-none transition-colors hover:bg-row-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring",
+                  "flex h-6 max-w-[42%] shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-[13px] outline-none transition-colors hover:bg-row-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring",
                   chosenDevice ? "bg-row-hover text-foreground" : "text-muted-foreground",
                 )}
               >
                 {chosenDevice ? (
                   <DeviceIcon name={chosenDevice.name} isLocal={chosenDevice.isLocal} className="size-3 shrink-0" />
                 ) : (
-                  <Monitor aria-hidden className="size-3 shrink-0" />
+                  <Monitor aria-hidden className="size-[13px] shrink-0" />
                 )}
                 <span className="min-w-0 truncate">{chosenDevice?.name ?? "All"}</span>
-                <ChevronDown aria-hidden className="size-3 shrink-0" />
+                <ChevronDown aria-hidden className="size-[13px] shrink-0" />
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-[200px]">
@@ -136,9 +136,9 @@ export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } 
                   setProjectId(null);
                 }}
               >
-                <Monitor aria-hidden className="size-3.5 text-muted-foreground" />
+                <Monitor aria-hidden className="size-[15px] text-muted-foreground" />
                 <span className="min-w-0 flex-1 truncate">All devices</span>
-                {activeDeviceFilter === null ? <Check aria-hidden className="size-3.5" /> : null}
+                {activeDeviceFilter === null ? <Check aria-hidden className="size-[15px]" /> : null}
               </DropdownMenuItem>
               {orderedEnvs.map((env) => (
                 <DropdownMenuItem
@@ -150,12 +150,12 @@ export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } 
                 >
                   <DeviceIcon name={env.name} isLocal={env.isLocal} className="size-3.5 text-muted-foreground" />
                   <span className="min-w-0 flex-1 truncate">{env.name}</span>
-                  {activeDeviceFilter === env.id ? <Check aria-hidden className="size-3.5" /> : null}
+                  {activeDeviceFilter === env.id ? <Check aria-hidden className="size-[15px]" /> : null}
                 </DropdownMenuItem>
               ))}
               <DropdownMenuSeparator />
               <DropdownMenuItem onSelect={() => runCommand("settings.devices")}>
-                <Plus aria-hidden className="size-3.5 text-muted-foreground" />
+                <Plus aria-hidden className="size-[15px] text-muted-foreground" />
                 Manage devices…
               </DropdownMenuItem>
             </DropdownMenuContent>
@@ -171,14 +171,14 @@ export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } 
           onClick={() => runCommand("settings.open")}
           className="ms-auto size-[22px] text-muted-foreground hover:text-foreground"
         >
-          <Settings2 aria-hidden className="size-[13px]" />
+          <Settings2 aria-hidden className="size-[14px]" />
         </Button>
       </div>
 
       <div className="shrink-0 px-2 pb-1.5">
         <InputGroup className="h-[26px] rounded-md border-transparent bg-inset shadow-none">
           <InputGroupAddon align="inline-start" className="ps-2">
-            <Search aria-hidden className="size-3 text-subtle-foreground" />
+            <Search aria-hidden className="size-[13px] text-subtle-foreground" />
           </InputGroupAddon>
           <InputGroupInput
             type="search"
@@ -200,7 +200,7 @@ export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } 
           }}
           className="flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground outline-none transition-colors hover:bg-row-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
         >
-          <Plus aria-hidden className="size-3.5" />
+          <Plus aria-hidden className="size-[15px]" />
           <span>New session</span>
         </button>
       </div>

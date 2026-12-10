@@ -47,7 +47,7 @@ export function DeviceChip({
       <span
         aria-label={`Running on ${chosen.name}`}
         title={`Running on ${chosen.name}`}
-        className="inline-flex h-6 max-w-44 items-center gap-1 rounded-md px-1.5 text-[11.5px] text-subtle-foreground"
+        className="inline-flex h-6 max-w-44 items-center gap-1 rounded-md px-1.5 text-[12.5px] text-subtle-foreground"
       >
         <DeviceIcon name={chosen.name} isLocal={chosen.isLocal} className="size-3 shrink-0" />
         <span className="truncate">{chosen.name}</span>
@@ -61,7 +61,7 @@ export function DeviceChip({
         <ComposerChip tone="strip" aria-label={`Device: ${chosen.name}`} title={`Run session on ${chosen.name}`}>
           <DeviceIcon name={chosen.name} isLocal={chosen.isLocal} className="size-3 shrink-0" />
           <span className="max-w-36 truncate">{chosen.name}</span>
-          <ChevronDown aria-hidden className="size-2.5 opacity-70" />
+          <ChevronDown aria-hidden className="size-[11px] opacity-70" />
         </ComposerChip>
       </PopoverTrigger>
       <PopoverContent align="start" side="top" collisionPadding={8} className="w-[280px] p-0">
@@ -96,11 +96,11 @@ export function DeviceChip({
                         <span className="truncate">{env.name}</span>
                         <span className={cn("size-1.5 shrink-0 rounded-full", statusTone)} aria-hidden />
                       </div>
-                      <span className="truncate font-mono text-[10.5px] text-subtle-foreground">
+                      <span className="truncate font-mono text-[11.5px] text-subtle-foreground">
                         {env.isLocal ? "This computer" : (env.address ?? "Remote")}
                       </span>
                     </div>
-                    {env.id === chosen.id ? <Check aria-hidden className="size-3.5 shrink-0" /> : null}
+                    {env.id === chosen.id ? <Check aria-hidden className="size-[15px] shrink-0" /> : null}
                   </CommandItem>
                 );
               })}
@@ -114,7 +114,7 @@ export function DeviceChip({
                   runCommand("settings.devices");
                 }}
               >
-                <Plus aria-hidden className="size-3.5 text-muted-foreground" />
+                <Plus aria-hidden className="size-[15px] text-muted-foreground" />
                 <span>Connect another device…</span>
               </CommandItem>
             </CommandGroup>

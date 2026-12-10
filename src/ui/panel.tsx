@@ -33,7 +33,7 @@ export function PanelLabel({ children, className }: { children: ReactNode; class
   return (
     <div
       className={cn(
-        "flex shrink-0 items-center justify-between gap-2 px-2 pt-1 text-[10.5px] font-semibold text-subtle-foreground uppercase",
+        "flex shrink-0 items-center justify-between gap-2 px-2 pt-1 text-[11.5px] font-semibold text-subtle-foreground uppercase",
         className,
       )}
     >
@@ -69,7 +69,7 @@ export function PanelRow({
       {...(onClick === undefined ? {} : { type: "button" as const, onClick, disabled })}
       title={title}
       className={cn(
-        "flex h-[26px] w-full min-w-0 items-center gap-2 rounded-[6px] px-2 text-left text-[12.5px] leading-[1.35] outline-none transition-colors",
+        "flex h-[26px] w-full min-w-0 items-center gap-2 rounded-[6px] px-2 text-left text-[13.5px] leading-[1.35] outline-none transition-colors",
         // The same hover as a menu item, so every list of actions in the app reads alike.
         onClick === undefined ? "" : "cursor-pointer hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent",
         active && "bg-row-active",

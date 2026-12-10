@@ -41,7 +41,7 @@ function chosenCount(fields: ElicitationField[], answers: Record<string, Answer>
 
 function Hints({ children }: { children: React.ReactNode }) {
   return (
-    <div className="flex flex-wrap items-center gap-[6px] text-[11.5px] text-subtle-foreground">
+    <div className="flex flex-wrap items-center gap-[6px] text-[12.5px] text-subtle-foreground">
       {children}
     </div>
   );
@@ -81,16 +81,16 @@ function OptionRow({
           )}
           aria-hidden
         >
-          {checked ? <Check className="size-[9px]" /> : null}
+          {checked ? <Check className="size-[10px]" /> : null}
         </span>
       ) : null}
       <span className="pt-[1px]">
         <Kbd>{String(index + 1)}</Kbd>
       </span>
       <span className="flex min-w-0 flex-1 flex-col gap-[2px]">
-        <span className="text-[12.5px] font-medium text-foreground">{title}</span>
+        <span className="text-[13.5px] font-medium text-foreground">{title}</span>
         {description ? (
-          <span className="text-[11.5px] text-muted-foreground">{description}</span>
+          <span className="text-[12.5px] text-muted-foreground">{description}</span>
         ) : null}
       </span>
     </button>
@@ -111,9 +111,9 @@ function SubmitButton({
       type="button"
       disabled={disabled}
       onClick={onClick}
-      className="flex h-[26px] shrink-0 items-center gap-[6px] rounded-[6px] border border-primary bg-primary px-[10px] text-[12px] font-medium text-primary-foreground outline-none hover:bg-primary-hover disabled:pointer-events-none disabled:opacity-50"
+      className="flex h-[26px] shrink-0 items-center gap-[6px] rounded-[6px] border border-primary bg-primary px-[10px] text-[13px] font-medium text-primary-foreground outline-none hover:bg-primary-hover disabled:pointer-events-none disabled:opacity-50"
     >
-      <Check className="size-3" aria-hidden />
+      <Check className="size-[13px]" aria-hidden />
       {count === 0 ? "Submit" : `Submit (${count})`}
     </button>
   );
@@ -146,7 +146,7 @@ function FieldControl({
         value={typeof value === "string" ? value : ""}
         onChange={(event) => onChange(event.currentTarget.value)}
         aria-label={field.title}
-        className="h-[28px] w-40 text-[12.5px]"
+        className="h-[28px] w-40 text-[13.5px]"
       />
     );
   }
@@ -157,7 +157,7 @@ function FieldControl({
       aria-label={field.title}
       placeholder={field.title}
       rows={2}
-      className="min-h-[34px] py-[6px] text-[12.5px]"
+      className="min-h-[34px] py-[6px] text-[13.5px]"
     />
   );
 }
@@ -298,9 +298,9 @@ export function PendingRequestCard({
   return (
     <div className="flex w-full flex-col gap-[8px] rounded-[8px] border border-panel-border bg-card px-[12px] pt-[10px] pb-[8px]">
       <div className="flex flex-col gap-[4px]">
-        <p className="text-[13px] font-semibold text-foreground">{request.title}</p>
+        <p className="text-[14px] font-semibold text-foreground">{request.title}</p>
         {requests.length > 1 ? (
-          <p className="text-[11.5px] text-muted-foreground">
+          <p className="text-[12.5px] text-muted-foreground">
             {`${requests.length - 1} more requests`}
           </p>
         ) : null}
@@ -331,7 +331,7 @@ export function PendingRequestCard({
               const value = answers[field.field];
               return (
                 <div key={field.field} className="flex flex-col gap-[6px]">
-                  <span className="text-[11.5px] text-muted-foreground">{field.title}</span>
+                  <span className="text-[12.5px] text-muted-foreground">{field.title}</span>
                   {field.options.map((option, index) => (
                     <OptionRow
                       key={option.value}
@@ -363,7 +363,7 @@ export function PendingRequestCard({
                       }
                       placeholder="Or type your own answer"
                       aria-label={`${field.title}: your own answer`}
-                      className="h-[28px] text-[12.5px]"
+                      className="h-[28px] text-[13.5px]"
                     />
                   )}
                 </div>
@@ -377,7 +377,7 @@ export function PendingRequestCard({
         <div className="flex flex-col gap-[10px]">
           {plainFields.map((field) => (
             <div key={field.field} className="flex flex-col gap-[4px]">
-              <span className="text-[11.5px] text-muted-foreground">{field.title}</span>
+              <span className="text-[12.5px] text-muted-foreground">{field.title}</span>
               <FieldControl
                 field={field}
                 value={answers[field.field]}

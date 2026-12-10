@@ -29,14 +29,14 @@ export function SettingsSection({
   return (
     <section className="mt-5 first:mt-1">
       <div className="flex items-center justify-between gap-2 px-3.5 pb-1">
-        <h3 className="text-[10.5px] font-semibold tracking-[0.08em] text-subtle-foreground uppercase">
+        <h3 className="text-[11.5px] font-semibold tracking-[0.08em] text-subtle-foreground uppercase">
           {title}
         </h3>
         {action === undefined ? null : <div className="flex shrink-0 items-center gap-1.5">{action}</div>}
       </div>
       <div className="divide-y divide-border">{children}</div>
       {footnote === undefined ? null : (
-        <p className="mt-1.5 px-3.5 text-[11.5px] text-subtle-foreground">{footnote}</p>
+        <p className="mt-1.5 px-3.5 text-[12.5px] text-subtle-foreground">{footnote}</p>
       )}
     </section>
   );
@@ -63,9 +63,9 @@ export function SettingRow({
       )}
     >
       <div className="min-w-0">
-        <div className="text-[13px] leading-5 text-foreground">{label}</div>
+        <div className="text-[14px] leading-5 text-foreground">{label}</div>
         {description === undefined ? null : (
-          <div className="mt-0.5 text-[11.5px] leading-relaxed text-subtle-foreground">{description}</div>
+          <div className="mt-0.5 text-[12.5px] leading-relaxed text-subtle-foreground">{description}</div>
         )}
         {children}
       </div>
@@ -141,7 +141,7 @@ export function SettingText({
   return (
     <Input
       aria-label={label}
-      className={cn("h-7 w-56 font-mono text-[12px]", className)}
+      className={cn("h-7 w-56 font-mono text-[13px]", className)}
       placeholder={placeholder}
       value={shown}
       onChange={(event) => setDraft({ base: value, text: event.target.value })}
@@ -186,7 +186,7 @@ export function SettingNumber({
       <Input
         aria-label={label}
         inputMode="numeric"
-        className="h-7 w-16 text-center font-mono text-[12px]"
+        className="h-7 w-16 text-center font-mono text-[13px]"
         value={shown}
         onChange={(event) => setDraft({ base: value, text: event.target.value })}
         onBlur={commit}
@@ -194,7 +194,7 @@ export function SettingNumber({
           if (event.key === "Enter") event.currentTarget.blur();
         }}
       />
-      {suffix === undefined ? null : <span className="text-[11.5px] text-subtle-foreground">{suffix}</span>}
+      {suffix === undefined ? null : <span className="text-[12.5px] text-subtle-foreground">{suffix}</span>}
     </div>
   );
 }

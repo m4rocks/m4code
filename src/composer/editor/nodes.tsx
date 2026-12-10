@@ -47,7 +47,7 @@ function Chip({ icon, label, title, selected }: { icon: ReactNode; label: string
       as="span"
       title={title}
       className={cn(
-        "mx-px inline-flex max-w-[280px] items-center gap-1 rounded-[5px] border border-border bg-muted px-1 py-px align-baseline text-[12.5px] leading-[1.35] text-foreground",
+        "mx-px inline-flex max-w-[280px] items-center gap-1 rounded-[5px] border border-border bg-muted px-1 py-px align-baseline text-[13.5px] leading-[1.35] text-foreground",
         selected && "border-ring ring-1 ring-ring/40",
       )}
     >
@@ -152,7 +152,7 @@ function AttachmentView({ node, selected, deleteNode }: NodeViewProps) {
           onClick={deleteNode}
           className="absolute top-0.5 right-0.5 hidden size-4 items-center justify-center rounded-full bg-background/90 text-foreground group-hover/image:flex"
         >
-          <X aria-hidden className="size-3" />
+          <X aria-hidden className="size-[13px]" />
         </button>
       </NodeViewWrapper>
     );
@@ -190,15 +190,15 @@ function CitationView({ node, selected, deleteNode }: NodeViewProps) {
         selected && "border-ring ring-1 ring-ring/40",
       )}
     >
-      <MessageSquareQuote aria-hidden className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
-      <span className="line-clamp-3 min-w-0 text-[12.5px] whitespace-pre-wrap text-foreground/90">{quote}</span>
+      <MessageSquareQuote aria-hidden className="mt-0.5 size-[15px] shrink-0 text-muted-foreground" />
+      <span className="line-clamp-3 min-w-0 text-[13.5px] whitespace-pre-wrap text-foreground/90">{quote}</span>
       <button
         type="button"
         aria-label="Remove the citation"
         onClick={deleteNode}
         className="absolute top-1 right-1 hidden size-4 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground group-hover/citation:flex"
       >
-        <X aria-hidden className="size-3" />
+        <X aria-hidden className="size-[13px]" />
       </button>
     </NodeViewWrapper>
   );

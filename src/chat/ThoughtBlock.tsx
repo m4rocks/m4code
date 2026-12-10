@@ -38,11 +38,11 @@ export function ThoughtBlock({
       >
         <TraceLeading>
           {streaming ? (
-            <Spinner className="size-3 text-muted-foreground" />
+            <Spinner className="size-[13px] text-muted-foreground" />
           ) : (
             <CircleCheck
               className={cn(
-                "size-[12.5px]",
+                "size-[13.5px]",
                 open ? "text-muted-foreground" : "text-subtle-foreground",
               )}
               aria-hidden
@@ -66,8 +66,8 @@ export function ThoughtBlock({
       </TraceLine>
       {open && collapsible ? (
         <TraceContent>
-          <div className="py-[2px] text-[12px] text-foreground">
-            <ChatMarkdown text={text} className="text-[12px]" />
+          <div className="py-[2px] text-[13px] text-foreground">
+            <ChatMarkdown text={text} className="text-[13px]" />
           </div>
         </TraceContent>
       ) : null}

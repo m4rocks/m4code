@@ -118,7 +118,7 @@ export function SessionMenuEntries({
           return (
             <Sub key={entry.id}>
               <SubTrigger disabled={entry.disabled} className="gap-2 text-xs">
-                <Icon className="size-3.5" />
+                <Icon className="size-[15px]" />
                 {entry.label}
               </SubTrigger>
               <SubContent>
@@ -151,7 +151,7 @@ export function SessionMenuEntries({
             onSelect={() => onAction(entry.id)}
             className="gap-2 text-xs"
           >
-            <Icon className="size-3.5" />
+            <Icon className="size-[15px]" />
             {entry.label}
             {entry.hint && (
               <span className="ml-auto shrink-0 text-subtle-foreground tabular-nums">{entry.hint}</span>

@@ -95,24 +95,24 @@ export function GithubDetailColumn({
               <ArrowLeft size={14} />
             </Button>
           ) : null}
-          <h2 className="min-w-0 flex-1 text-[15.5px] leading-snug font-semibold break-words text-foreground">
+          <h2 className="min-w-0 flex-1 text-[16.5px] leading-snug font-semibold break-words text-foreground">
             {item.title} <span className="font-normal text-subtle-foreground">#{item.number}</span>
           </h2>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
           <StatePill style={style} />
-          <span className="text-[12px] text-muted-foreground">{openedLine(item, now)}</span>
+          <span className="text-[13px] text-muted-foreground">{openedLine(item, now)}</span>
           {pr === null ? null : (
             <>
-              <span className="inline-flex h-[22px] max-w-full items-center gap-1 rounded-[6px] border border-border bg-inset px-[7px] font-mono text-[11.5px] text-muted-foreground">
+              <span className="inline-flex h-[22px] max-w-full items-center gap-1 rounded-[6px] border border-border bg-inset px-[7px] font-mono text-[12.5px] text-muted-foreground">
                 <GitBranch aria-hidden size={12} className="shrink-0" />
                 <span className="truncate">
                   {pr.crossRepo && pr.headRepo.includes("/") ? `${pr.headRepo.split("/")[0]}:` : ""}
                   {item.head} → {item.base}
                 </span>
               </span>
-              <span className="flex items-center gap-1.5 text-[12px]">
+              <span className="flex items-center gap-1.5 text-[13px]">
                 <span className="text-state-open">+{pr.additions}</span>
                 <span className="text-state-closed">−{pr.deletions}</span>
               </span>
@@ -122,15 +122,15 @@ export function GithubDetailColumn({
 
         <div className="flex flex-wrap items-center gap-1.5">
           <AskAgent item={item} onAsk={onAsk} />
-          <Button variant="outline" size="sm" onClick={() => onOpenUrl(item.url)} className="h-6 gap-1.5 border-panel-border px-2 text-[11.5px]">
+          <Button variant="outline" size="sm" onClick={() => onOpenUrl(item.url)} className="h-6 gap-1.5 border-panel-border px-2 text-[12.5px]">
             <ExternalLink />
             Open on GitHub
           </Button>
           <MoreActions onCheckout={onCheckout} onOpenUrl={() => onOpenUrl(item.url)} />
           {fetching ? (
             <span className="flex items-center gap-1.5 text-muted-foreground">
-              <Spinner className="size-3" />
-              <span className="text-[11.5px]">Refreshing…</span>
+              <Spinner className="size-[13px]" />
+              <span className="text-[12.5px]">Refreshing…</span>
             </span>
           ) : null}
         </div>
@@ -171,14 +171,14 @@ function AskAgent({ item, onAsk }: { item: GithubItem; onAsk: (action: AgentActi
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button size="sm" className="h-6 gap-1 px-2 text-[11.5px]">
+        <Button size="sm" className="h-6 gap-1 px-2 text-[12.5px]">
           Ask agent
           <ChevronDown aria-hidden size={12} />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-[240px]">
         {agentActions(item).map((entry) => (
-          <DropdownMenuItem key={entry.action} className="text-[12.5px]" onSelect={() => onAsk(entry.action)}>
+          <DropdownMenuItem key={entry.action} className="text-[13.5px]" onSelect={() => onAsk(entry.action)}>
             {entry.label}
           </DropdownMenuItem>
         ))}
@@ -201,10 +201,10 @@ function MoreActions({ onCheckout, onOpenUrl }: { onCheckout: () => void; onOpen
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-[200px]">
-        <DropdownMenuItem className="text-[12.5px]" onSelect={onCheckout}>
+        <DropdownMenuItem className="text-[13.5px]" onSelect={onCheckout}>
           Check out locally
         </DropdownMenuItem>
-        <DropdownMenuItem className="text-[12.5px]" onSelect={onOpenUrl}>
+        <DropdownMenuItem className="text-[13.5px]" onSelect={onOpenUrl}>
           Open on GitHub
         </DropdownMenuItem>
       </DropdownMenuContent>
@@ -218,13 +218,13 @@ function LineTab({ label, count, active, onClick }: { label: string; count?: num
       type="button"
       onClick={onClick}
       className={cn(
-        "-mb-px flex h-8 items-center gap-1.5 border-b-2 px-2.5 text-[12.5px] font-medium transition-colors",
+        "-mb-px flex h-8 items-center gap-1.5 border-b-2 px-2.5 text-[13.5px] font-medium transition-colors",
         active ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:text-foreground",
       )}
     >
       {label}
       {count === undefined ? null : (
-        <span className="inline-flex h-4 min-w-[18px] items-center justify-center rounded-full bg-accent px-[5px] text-[10.5px] text-muted-foreground">
+        <span className="inline-flex h-4 min-w-[18px] items-center justify-center rounded-full bg-accent px-[5px] text-[11.5px] text-muted-foreground">
           {count}
         </span>
       )}
@@ -282,7 +282,7 @@ function MetaCard({ detail }: { detail: GithubDetail }) {
             <MetaRow label="ASSIGNEES">
               <span className="flex flex-wrap items-center gap-2">
                 {detail.item.assignees.map((user) => (
-                  <span key={user.id || user.login} className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
+                  <span key={user.id || user.login} className="flex items-center gap-1.5 text-[13px] text-muted-foreground">
                     <Avatar login={user.login} size={16} />
                     {user.login}
                   </span>
@@ -292,7 +292,7 @@ function MetaCard({ detail }: { detail: GithubDetail }) {
           ) : null}
           {detail.item.milestone !== null ? (
             <MetaRow label="MILESTONE">
-              <span className="text-[12px] text-muted-foreground">{detail.item.milestone.title}</span>
+              <span className="text-[13px] text-muted-foreground">{detail.item.milestone.title}</span>
             </MetaRow>
           ) : null}
           {reviewers.length > 0 ? (
@@ -301,7 +301,7 @@ function MetaCard({ detail }: { detail: GithubDetail }) {
                 {reviewers.map((reviewer) => {
                   const style = reviewerStyle(reviewer.state);
                   return (
-                    <span key={reviewer.who} className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
+                    <span key={reviewer.who} className="flex items-center gap-1.5 text-[13px] text-muted-foreground">
                       <StateGlyph icon={style.icon} tone={style.tone} size={13} />
                       {reviewer.who}
                     </span>
@@ -319,7 +319,7 @@ function MetaCard({ detail }: { detail: GithubDetail }) {
 function MetaRow({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="flex min-h-[20px] items-start gap-2.5">
-      <span className="w-[78px] shrink-0 pt-0.5 text-[10.5px] font-semibold tracking-[0.08em] text-subtle-foreground uppercase">{label}</span>
+      <span className="w-[78px] shrink-0 pt-0.5 text-[11.5px] font-semibold tracking-[0.08em] text-subtle-foreground uppercase">{label}</span>
       <span className="min-w-0 flex-1 pt-px">{children}</span>
     </div>
   );
@@ -342,8 +342,8 @@ function Conversation({
       <Card>
         <CardHeader>
           <Avatar login={detail.item.author} size={20} />
-          <span className="text-[13px] font-semibold text-foreground">{detail.item.author}</span>
-          <span className="text-[12px] text-muted-foreground">
+          <span className="text-[14px] font-semibold text-foreground">{detail.item.author}</span>
+          <span className="text-[13px] text-muted-foreground">
             {detail.item.state === "merged" ? "merged" : "opened"} {ago(detail.item.created, now)}
             {detail.edited ? " · edited" : ""}
           </span>
@@ -353,7 +353,7 @@ function Conversation({
           {detail.body.trim() === "" ? (
             <p className="text-xs text-subtle-foreground">No description provided.</p>
           ) : (
-            <ChatMarkdown text={detail.body} className="text-[13.5px]" />
+            <ChatMarkdown text={detail.body} className="text-[14.5px]" />
           )}
           <Reactions reactions={detail.reactions} />
         </div>
@@ -396,15 +396,15 @@ function TimelineEntry({ entry, now }: { entry: GithubEntry; now: number }) {
         <Card>
           <CardHeader>
             <Avatar login={comment.author} size={20} />
-            <span className="text-[13px] font-semibold text-foreground">{comment.author}</span>
-            <span className="text-[12px] text-muted-foreground">
+            <span className="text-[14px] font-semibold text-foreground">{comment.author}</span>
+            <span className="text-[13px] text-muted-foreground">
               commented {ago(comment.created, now)}
               {comment.edited ? " · edited" : ""}
             </span>
             <AssocBadge assoc={comment.assoc} />
           </CardHeader>
           <div className="flex flex-col gap-2.5 p-3">
-            <ChatMarkdown text={comment.body} className="text-[13.5px]" />
+            <ChatMarkdown text={comment.body} className="text-[14.5px]" />
             <Reactions reactions={comment.reactions} />
           </div>
         </Card>
@@ -417,32 +417,32 @@ function TimelineEntry({ entry, now }: { entry: GithubEntry; now: number }) {
         <Card outline={`color-mix(in srgb, var(--state-${verdict.tone}) 50%, transparent)`}>
           <CardHeader>
             <Avatar login={review.author} size={20} />
-            <span className="text-[13px] font-semibold text-foreground">{review.author}</span>
-            <span className={cn("flex items-center gap-1 text-[12px]", TONE_TEXT[verdict.tone])}>
+            <span className="text-[14px] font-semibold text-foreground">{review.author}</span>
+            <span className={cn("flex items-center gap-1 text-[13px]", TONE_TEXT[verdict.tone])}>
               <StateGlyph icon={verdict.icon} tone={verdict.tone} size={13} />
               {verdict.verb}
             </span>
-            <span className="ml-auto text-[11.5px] text-subtle-foreground">{ago(review.created, now)}</span>
+            <span className="ml-auto text-[12.5px] text-subtle-foreground">{ago(review.created, now)}</span>
           </CardHeader>
           {review.body.trim() !== "" ? (
             <div className="p-3">
-              <ChatMarkdown text={review.body} className="text-[13.5px]" />
+              <ChatMarkdown text={review.body} className="text-[14.5px]" />
             </div>
           ) : null}
           {review.comments.map((comment, index) => (
             <div key={`${comment.path}-${index}`} className="flex flex-col border-t border-border">
               <div className="flex flex-wrap items-center gap-2 px-3 py-1.5">
-                <span className="font-mono text-[11.5px] text-muted-foreground">
+                <span className="font-mono text-[12.5px] text-muted-foreground">
                   {comment.path}
                   {comment.line === null ? "" : `:${comment.line}`}
                 </span>
                 {comment.outdated ? (
-                  <span className="rounded-full border border-panel-border px-1.5 py-px text-[10.5px] text-muted-foreground">Outdated</span>
+                  <span className="rounded-full border border-panel-border px-1.5 py-px text-[11.5px] text-muted-foreground">Outdated</span>
                 ) : null}
               </div>
               <Hunk hunk={comment.hunk} />
               <div className="p-3">
-                <ChatMarkdown text={`**${comment.author}**: ${comment.body}`} className="text-[13.5px]" />
+                <ChatMarkdown text={`**${comment.author}**: ${comment.body}`} className="text-[14.5px]" />
               </div>
             </div>
           ))}
@@ -452,7 +452,7 @@ function TimelineEntry({ entry, now }: { entry: GithubEntry; now: number }) {
     case "event": {
       const event = entry.event;
       return (
-        <div className="flex flex-wrap items-center gap-1.5 px-1 text-[12px]">
+        <div className="flex flex-wrap items-center gap-1.5 px-1 text-[13px]">
           <span aria-hidden className="text-subtle-foreground">
             •
           </span>
@@ -468,9 +468,9 @@ function TimelineEntry({ entry, now }: { entry: GithubEntry; now: number }) {
       return (
         <div className="flex items-center gap-2 px-1">
           <GitCommitHorizontal aria-hidden size={14} className="shrink-0 text-subtle-foreground" />
-          <span className="shrink-0 font-mono text-[11.5px] text-primary">{commit.short}</span>
-          <span className="min-w-0 flex-1 truncate text-[13px] text-foreground">{commit.headline}</span>
-          <span className="shrink-0 text-[11.5px] text-subtle-foreground">
+          <span className="shrink-0 font-mono text-[12.5px] text-primary">{commit.short}</span>
+          <span className="min-w-0 flex-1 truncate text-[14px] text-foreground">{commit.headline}</span>
+          <span className="shrink-0 text-[12.5px] text-subtle-foreground">
             {commit.author} · {ago(commit.created, now)}
           </span>
         </div>
@@ -483,7 +483,7 @@ function AssocBadge({ assoc }: { assoc: string }) {
   const badge = associationBadge(assoc);
   if (badge === null) return null;
   return (
-    <span className="rounded-full border border-panel-border px-[7px] py-px text-[11px] font-medium text-muted-foreground">{badge}</span>
+    <span className="rounded-full border border-panel-border px-[7px] py-px text-[12px] font-medium text-muted-foreground">{badge}</span>
   );
 }
 
@@ -514,7 +514,7 @@ function Hunk({ hunk }: { hunk: string }) {
   const lines = hunk.split("\n").slice(-6).filter((line) => line !== "");
   if (lines.length === 0) return null;
   return (
-    <div className="overflow-hidden border-y border-border bg-inset py-1 font-mono text-[11.5px]">
+    <div className="overflow-hidden border-y border-border bg-inset py-1 font-mono text-[12.5px]">
       {lines.map((line, index) => (
         <div
           key={index}
@@ -550,7 +550,7 @@ function CommentBox({ onComment }: { onComment: (body: string) => Promise<unknow
     <Card>
       <CardHeader>
         <MessageSquare aria-hidden size={13} className="text-muted-foreground" />
-        <span className="text-[13px] font-medium text-foreground">Add a comment</span>
+        <span className="text-[14px] font-medium text-foreground">Add a comment</span>
       </CardHeader>
       <div className="p-3">
         <Textarea
@@ -564,7 +564,7 @@ function CommentBox({ onComment }: { onComment: (body: string) => Promise<unknow
               void submit();
             }
           }}
-          className="min-h-16 text-[13.5px]"
+          className="min-h-16 text-[14.5px]"
         />
       </div>
       <div className="flex flex-wrap items-center justify-end gap-1.5 border-t border-border px-3 py-2.5">
@@ -584,9 +584,9 @@ function CommitsTab({ detail, now }: { detail: GithubDetail; now: number }) {
       {commits.map((commit, index) => (
         <div key={`${commit.short}-${index}`} className="flex items-center gap-2">
           <GitCommitHorizontal aria-hidden size={14} className="shrink-0 text-subtle-foreground" />
-          <span className="shrink-0 font-mono text-[11.5px] text-primary">{commit.short}</span>
-          <span className="min-w-0 flex-1 truncate text-[13px] text-foreground">{commit.headline}</span>
-          <span className="shrink-0 text-[11.5px] text-subtle-foreground">
+          <span className="shrink-0 font-mono text-[12.5px] text-primary">{commit.short}</span>
+          <span className="min-w-0 flex-1 truncate text-[14px] text-foreground">{commit.headline}</span>
+          <span className="shrink-0 text-[12.5px] text-subtle-foreground">
             {commit.author} · {ago(commit.created, now)}
           </span>
         </div>
@@ -613,7 +613,7 @@ function FilesTab({ files, detail, repo }: { files: GithubFile[]; detail: Github
   const deletions = files.reduce((total, file) => total + file.deletions, 0);
   return (
     <div className="flex flex-col gap-2.5">
-      <p className="text-[12px] text-muted-foreground">
+      <p className="text-[13px] text-muted-foreground">
         {plural(files.length, "file")} · <span className="text-state-open">+{additions}</span>{" "}
         <span className="text-state-closed">−{deletions}</span>
       </p>
@@ -651,12 +651,12 @@ function FileCard({ file, open, onToggle, url }: { file: GithubFile; open: boole
         ) : (
           <ChevronRight aria-hidden size={12} className="shrink-0 text-subtle-foreground" />
         )}
-        <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-foreground">{file.path}</span>
+        <span className="min-w-0 flex-1 truncate font-mono text-[13px] text-foreground">{file.path}</span>
         {file.status === "modified" || file.status === "" ? null : (
-          <span className="rounded-full border border-panel-border px-1.5 py-px text-[10.5px] text-muted-foreground">{file.status}</span>
+          <span className="rounded-full border border-panel-border px-1.5 py-px text-[11.5px] text-muted-foreground">{file.status}</span>
         )}
-        <span className="text-[11.5px] text-state-open">+{file.additions}</span>
-        <span className="text-[11.5px] text-state-closed">−{file.deletions}</span>
+        <span className="text-[12.5px] text-state-open">+{file.additions}</span>
+        <span className="text-[12.5px] text-state-closed">−{file.deletions}</span>
       </button>
       {open ? (
         file.noPatch ? (
@@ -670,7 +670,7 @@ function FileCard({ file, open, onToggle, url }: { file: GithubFile; open: boole
             .
           </p>
         ) : (
-          <div className="overflow-x-auto py-1 font-mono text-[11.5px]">
+          <div className="overflow-x-auto py-1 font-mono text-[12.5px]">
             {shown.map((line, index) => (
               <div
                 key={index}

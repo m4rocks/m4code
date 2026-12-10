@@ -42,7 +42,7 @@ let preferredStyle: "unified" | "split" = "unified";
 
 const UNSAFE_CSS = `:host {
   --diffs-font-family: ${EDITOR_FONT};
-  --diffs-font-size: 12px;
+  --diffs-font-size: 13px;
   --diffs-line-height: 19px;
 }`;
 
@@ -113,9 +113,9 @@ const DiffFile = memo(function DiffFile({
         className="flex w-full items-center gap-1.5 px-2 py-1.5 text-left text-xs transition-colors hover:bg-row-hover"
       >
         {collapsed ? (
-          <ChevronRight className="size-3 shrink-0 text-muted-foreground" aria-hidden />
+          <ChevronRight className="size-[13px] shrink-0 text-muted-foreground" aria-hidden />
         ) : (
-          <ChevronDown className="size-3 shrink-0 text-muted-foreground" aria-hidden />
+          <ChevronDown className="size-[13px] shrink-0 text-muted-foreground" aria-hidden />
         )}
         <span className={cn("shrink-0 font-mono", statusColor(entry))} aria-hidden>
           {statusLetter(entry.status)}

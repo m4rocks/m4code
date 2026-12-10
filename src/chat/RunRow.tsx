@@ -82,12 +82,12 @@ export function RunRow({
   const summary = runSummary(row.items);
   const preview = open ? "" : runPreview(row.items, cwd);
   const leading = running ? (
-    <Spinner className="size-3 text-muted-foreground" />
+    <Spinner className="size-[13px] text-muted-foreground" />
   ) : failed ? (
-    <CircleX className="size-[12.5px] text-destructive" aria-hidden />
+    <CircleX className="size-[13.5px] text-destructive" aria-hidden />
   ) : (
     <CircleCheck
-      className={cn("size-[12.5px]", open ? "text-muted-foreground" : "text-subtle-foreground")}
+      className={cn("size-[13.5px]", open ? "text-muted-foreground" : "text-subtle-foreground")}
       aria-hidden
     />
   );

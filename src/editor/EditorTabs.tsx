@@ -91,7 +91,7 @@ export function EditorTabs() {
                 onClick={() => requestClose(index)}
                 className="flex size-5 shrink-0 items-center justify-center rounded-sm text-subtle-foreground opacity-0 transition-opacity outline-none hover:bg-secondary hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
               >
-                <X aria-hidden className="size-3" />
+                <X aria-hidden className="size-[13px]" />
               </button>
             </div>
           );

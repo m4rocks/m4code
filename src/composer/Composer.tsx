@@ -557,7 +557,7 @@ export function Composer({
                 onClick={() => fileInputRef.current?.click()}
                 className="ms-auto inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-row-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
               >
-                <Paperclip className="size-[15px]" aria-hidden="true" />
+                <Paperclip className="size-[16px]" aria-hidden="true" />
               </button>
 
               {working && threadId !== null ? (
@@ -573,7 +573,7 @@ export function Composer({
                       }
                       className="inline-flex size-7 shrink-0 items-center justify-center rounded-full border border-destructive-subtle-border bg-destructive-solid text-destructive-solid-foreground outline-none transition-colors hover:bg-destructive-solid-hover focus-visible:ring-1 focus-visible:ring-ring"
                     >
-                      <Square aria-hidden className="size-3 fill-current" />
+                      <Square aria-hidden className="size-[13px] fill-current" />
                     </button>
                   </TooltipTrigger>
                   <TooltipContent side="top">Esc in the session also stops it</TooltipContent>
@@ -591,9 +591,9 @@ export function Composer({
                     className="inline-flex size-7 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground outline-none transition-colors hover:bg-primary-hover focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-30"
                   >
                     {sending ? (
-                      <Spinner className="size-3.5" />
+                      <Spinner className="size-[15px]" />
                     ) : (
-                      <ArrowUp className="size-4" aria-hidden="true" />
+                      <ArrowUp className="size-[17px]" aria-hidden="true" />
                     )}
                   </button>
                 </TooltipTrigger>

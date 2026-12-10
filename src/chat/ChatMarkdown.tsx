@@ -21,7 +21,7 @@ const REMARK_PLUGINS = [remarkGfm];
  *
  * The spacing is the old app's `styled_markdown`: a 1.6 line height, a paragraph gap wide enough to read as a pause,
  * lists that sit one step in from the text, a 3px muted rule for a quote, and code on the window's darker surface.
- * Sizes come from the container (`text-[14px]` for messages, `text-[12px]` under a thought), so the same renderer
+ * Sizes come from the container (`text-[15px]` for messages, `text-[13px]` under a thought), so the same renderer
  * serves both.
  */
 
@@ -62,7 +62,7 @@ function FencedCode({ language, code }: { language: string; code: string }) {
   return (
     <div className="group/code my-4 flex flex-col overflow-hidden rounded-[6px] border border-panel-border bg-window">
       <div className="flex items-center justify-between gap-2 border-b border-border bg-card px-[9px] py-[4px]">
-        <span className="truncate font-mono text-[11px] text-muted-foreground">{language}</span>
+        <span className="truncate font-mono text-[12px] text-muted-foreground">{language}</span>
         <button
           type="button"
           aria-label={copied ? "Copied" : "Copy code"}
@@ -75,19 +75,19 @@ function FencedCode({ language, code }: { language: string; code: string }) {
           className="flex size-[20px] shrink-0 items-center justify-center rounded-[5px] text-subtle-foreground opacity-0 transition-opacity group-hover/code:opacity-100 focus-visible:opacity-100 hover:text-foreground"
         >
           {copied ? (
-            <Check className="size-[12.5px]" aria-hidden />
+            <Check className="size-[13.5px]" aria-hidden />
           ) : (
-            <Copy className="size-[12.5px]" aria-hidden />
+            <Copy className="size-[13.5px]" aria-hidden />
           )}
         </button>
       </div>
       {html ? (
         <div
-          className="overflow-x-auto py-[6px] font-mono text-[12px] leading-[1.55] [&_code]:bg-transparent! [&_pre]:m-0 [&_pre]:bg-transparent! [&_pre]:px-[9px]"
+          className="overflow-x-auto py-[6px] font-mono text-[13px] leading-[1.55] [&_code]:bg-transparent! [&_pre]:m-0 [&_pre]:bg-transparent! [&_pre]:px-[9px]"
           dangerouslySetInnerHTML={{ __html: html }}
         />
       ) : (
-        <pre className="overflow-x-auto px-[9px] py-[6px] font-mono text-[12px] leading-[1.55]">
+        <pre className="overflow-x-auto px-[9px] py-[6px] font-mono text-[13px] leading-[1.55]">
           {code}
         </pre>
       )}
@@ -103,7 +103,7 @@ function CodeFence({ children }: { children?: ReactNode }) {
     return <FencedCode language={language} code={textOf(props.children).replace(/\n$/, "")} />;
   }
   return (
-    <pre className="my-4 overflow-x-auto rounded-[6px] border border-panel-border bg-window px-[9px] py-[6px] font-mono text-[12px]">
+    <pre className="my-4 overflow-x-auto rounded-[6px] border border-panel-border bg-window px-[9px] py-[6px] font-mono text-[13px]">
       {children}
     </pre>
   );
@@ -263,7 +263,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   return (
     <div
       onClick={handleLinkClick}
-      className={cn("min-w-0 text-[14px] leading-[1.6] break-words text-foreground", className)}
+      className={cn("min-w-0 text-[15px] leading-[1.6] break-words text-foreground", className)}
     >
       {blocks.map((block, index) => (
         <MarkdownBlock key={index} text={block} />

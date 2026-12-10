@@ -88,7 +88,7 @@ function QueueRow({
               onEdit(null);
             }
           }}
-          className="w-full resize-none bg-transparent text-[12.5px] leading-[1.5] text-foreground outline-none"
+          className="w-full resize-none bg-transparent text-[13.5px] leading-[1.5] text-foreground outline-none"
         />
         <div className="flex items-center justify-end gap-[2px]">
           <button
@@ -98,7 +98,7 @@ function QueueRow({
             onClick={() => onEdit(null)}
             className={rowAction}
           >
-            <X className="size-[12.5px]" aria-hidden />
+            <X className="size-[13.5px]" aria-hidden />
           </button>
           <button
             type="button"
@@ -108,7 +108,7 @@ function QueueRow({
             onClick={() => void save()}
             className={rowAction}
           >
-            <Check className="size-[12.5px]" aria-hidden />
+            <Check className="size-[13.5px]" aria-hidden />
           </button>
         </div>
       </div>
@@ -118,9 +118,9 @@ function QueueRow({
   return (
     <div className="group/queued flex h-[26px] items-center gap-[8px] rounded-[5px] px-[8px] hover:bg-row-hover">
       <span className="flex w-[14px] shrink-0 justify-center text-muted-foreground">
-        <Clock className="size-3" aria-hidden />
+        <Clock className="size-[13px]" aria-hidden />
       </span>
-      <span className="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-[12.5px] text-muted-foreground">
+      <span className="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-[13.5px] text-muted-foreground">
         {firstLine(message.text)}
       </span>
       <span className="flex shrink-0 items-center gap-[2px]">
@@ -132,7 +132,7 @@ function QueueRow({
           onClick={() => void sendQueuedNow(threadId, message.id, message.text, message.attachments)}
           className={rowAction}
         >
-          <Send className="size-[12.5px]" aria-hidden />
+          <Send className="size-[13.5px]" aria-hidden />
         </button>
         <button
           type="button"
@@ -142,7 +142,7 @@ function QueueRow({
           onClick={() => onEdit(message.id)}
           className={rowAction}
         >
-          <Pencil className="size-[12.5px]" aria-hidden />
+          <Pencil className="size-[13.5px]" aria-hidden />
         </button>
         <button
           type="button"
@@ -152,7 +152,7 @@ function QueueRow({
           onClick={() => void remove()}
           className={rowAction}
         >
-          <X className="size-[12.5px]" aria-hidden />
+          <X className="size-[13.5px]" aria-hidden />
         </button>
       </span>
     </div>
@@ -182,7 +182,7 @@ export function QueueDock({
     <div className="flex w-full flex-col gap-[6px]">
       <div className="flex flex-wrap items-center gap-[6px]">
         <DockChip
-          lead={<Clock className="size-3" aria-hidden />}
+          lead={<Clock className="size-[13px]" aria-hidden />}
           open={open}
           onClick={() => setTray({ count: queued.length, open: !open })}
         >
@@ -190,8 +190,8 @@ export function QueueDock({
         </DockChip>
       </div>
       {open ? (
-        <div className="flex max-h-[200px] w-full flex-col overflow-y-auto rounded-[6px] border border-panel-border bg-background p-[4px] text-[12.5px]">
-          <div className="px-[8px] pt-[3px] pb-[1px] text-[11px] text-subtle-foreground">
+        <div className="flex max-h-[200px] w-full flex-col overflow-y-auto rounded-[6px] border border-panel-border bg-background p-[4px] text-[13.5px]">
+          <div className="px-[8px] pt-[3px] pb-[1px] text-[12px] text-subtle-foreground">
             Queued for after this turn
           </div>
           {queued.map((message) => (

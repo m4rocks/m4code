@@ -205,7 +205,7 @@ export function SkillsSection() {
           />
           <TabButton active={tab === "browse"} label="Browse" onClick={() => setTab("browse")} />
         </div>
-        <span className="pb-2 text-[11.5px] text-subtle-foreground">Syncs to all harnesses</span>
+        <span className="pb-2 text-[12.5px] text-subtle-foreground">Syncs to all harnesses</span>
       </div>
 
       <SettingsSection title="Scope">
@@ -269,7 +269,7 @@ function TabButton({ active, label, onClick }: { active: boolean; label: string;
       aria-selected={active}
       onClick={onClick}
       className={cn(
-        "-mb-px flex h-8 items-center border-b-2 text-[12.5px] font-medium transition-colors",
+        "-mb-px flex h-8 items-center border-b-2 text-[13.5px] font-medium transition-colors",
         active ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:text-foreground",
       )}
     >
@@ -299,11 +299,11 @@ function UpdateButton({
       size="sm"
       disabled={anyBusy}
       onClick={() => onUpdate(names)}
-      className="h-6 gap-1.5 px-2 text-[11.5px]"
+      className="h-6 gap-1.5 px-2 text-[12.5px]"
     >
       {updating ? (
         <>
-          <Spinner className="size-3" />
+          <Spinner className="size-[13px]" />
           Updating…
         </>
       ) : (
@@ -355,7 +355,7 @@ function InstalledTab({
           <SettingRow
             label={
               <span className="inline-flex items-center gap-2 text-muted-foreground">
-                <Spinner className="size-3.5" />
+                <Spinner className="size-[15px]" />
                 Loading skills…
               </span>
             }
@@ -368,8 +368,8 @@ function InstalledTab({
       ) : installed.length === 0 ? (
         <SettingsSection title="Installed skills">
           <div className="flex flex-col items-center gap-2.5 px-3.5 py-6 text-center">
-            <p className="text-[12.5px] text-subtle-foreground">No skills installed yet.</p>
-            <Button type="button" size="sm" onClick={onBrowse} className="h-7 px-3 text-[12px]">
+            <p className="text-[13.5px] text-subtle-foreground">No skills installed yet.</p>
+            <Button type="button" size="sm" onClick={onBrowse} className="h-7 px-3 text-[13px]">
               Browse skills.sh
             </Button>
           </div>
@@ -380,21 +380,21 @@ function InstalledTab({
             <div className="relative min-w-0 flex-1">
               <Search
                 aria-hidden
-                className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
+                className="pointer-events-none absolute top-1/2 left-2.5 size-[15px] -translate-y-1/2 text-muted-foreground"
               />
               <Input
                 aria-label="Filter installed skills"
                 placeholder="Filter installed skills…"
                 value={filterText}
                 onChange={(event) => onFilterChange(event.target.value)}
-                className="h-7 pl-8 text-[12.5px]"
+                className="h-7 pl-8 text-[13.5px]"
               />
             </div>
             <UpdateButton label="Update all" names={allNames} busyKeys={busyKeys} anyBusy={anyBusy} onUpdate={onUpdate} />
           </div>
 
           {groups.length === 0 ? (
-            <div className="px-3.5 py-6 text-center text-[12.5px] text-subtle-foreground">
+            <div className="px-3.5 py-6 text-center text-[13.5px] text-subtle-foreground">
               No installed skills match your filter.
             </div>
           ) : (
@@ -447,11 +447,11 @@ function InstalledTab({
                               size="sm"
                               disabled={anyBusy}
                               onClick={() => onUninstall(skill.name)}
-                              className="h-6 px-2 text-[11.5px] text-muted-foreground hover:text-destructive"
+                              className="h-6 px-2 text-[12.5px] text-muted-foreground hover:text-destructive"
                             >
                               {removing ? (
                                 <>
-                                  <Spinner className="size-3" />
+                                  <Spinner className="size-[13px]" />
                                   Removing…
                                 </>
                               ) : (
@@ -476,7 +476,7 @@ function InstalledTab({
             <SettingRow
               label={
                 <span className="inline-flex items-center gap-2 text-muted-foreground">
-                  <Spinner className="size-3.5" />
+                  <Spinner className="size-[15px]" />
                   Looking for repository skills…
                 </span>
               }
@@ -545,21 +545,21 @@ function BrowseTab({
         <div className="relative min-w-0 flex-1">
           <Search
             aria-hidden
-            className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
+            className="pointer-events-none absolute top-1/2 left-2.5 size-[15px] -translate-y-1/2 text-muted-foreground"
           />
           <Input
             aria-label="Search skills.sh or GitHub owner/repo"
             placeholder="Search skills.sh or enter owner/repo…"
             value={searchDraft}
             onChange={(event) => onSearchDraftChange(event.target.value)}
-            className="h-7 pl-8 text-[12.5px]"
+            className="h-7 pl-8 text-[13.5px]"
           />
         </div>
-        <Button type="submit" size="sm" className="h-7 px-2.5 text-[12px]">
+        <Button type="submit" size="sm" className="h-7 px-2.5 text-[13px]">
           Search
         </Button>
         {searchQuery !== null || error !== null ? (
-          <Button type="button" variant="outline" size="sm" onClick={onResetPopular} className="h-7 px-2.5 text-[12px]">
+          <Button type="button" variant="outline" size="sm" onClick={onResetPopular} className="h-7 px-2.5 text-[13px]">
             Popular
           </Button>
         ) : null}
@@ -573,8 +573,8 @@ function BrowseTab({
               : "Loading popular skills from skills.sh"
           }
         >
-          <div className="flex items-center gap-2 px-3.5 py-4 text-[12.5px] text-muted-foreground">
-            <Spinner className="size-3.5" />
+          <div className="flex items-center gap-2 px-3.5 py-4 text-[13.5px] text-muted-foreground">
+            <Spinner className="size-[15px]" />
             Fetching catalog…
           </div>
         </SettingsSection>
@@ -593,11 +593,11 @@ function BrowseTab({
                 size="sm"
                 disabled={anyBusy}
                 onClick={() => onInstallRepo(repo)}
-                className="h-6 gap-1.5 px-2 text-[11.5px]"
+                className="h-6 gap-1.5 px-2 text-[12.5px]"
               >
                 {installingRepo ? (
                   <>
-                    <Spinner className="size-3" />
+                    <Spinner className="size-[13px]" />
                     Installing repository…
                   </>
                 ) : (
@@ -629,16 +629,16 @@ function BrowseTab({
                   description={parts.join(" · ")}
                   control={
                     busy ? (
-                      <Button type="button" variant="outline" size="sm" disabled className="h-6 gap-1.5 px-2 text-[11.5px]">
-                        <Spinner className="size-3" />
+                      <Button type="button" variant="outline" size="sm" disabled className="h-6 gap-1.5 px-2 text-[12.5px]">
+                        <Spinner className="size-[13px]" />
                         Installing…
                       </Button>
                     ) : status.kind === "installed" ? (
-                      <Button type="button" variant="outline" size="sm" disabled className="h-6 px-2 text-[11.5px]">
+                      <Button type="button" variant="outline" size="sm" disabled className="h-6 px-2 text-[12.5px]">
                         Installed
                       </Button>
                     ) : status.kind === "nameInUse" ? (
-                      <Button type="button" variant="outline" size="sm" disabled className="h-6 px-2 text-[11.5px]">
+                      <Button type="button" variant="outline" size="sm" disabled className="h-6 px-2 text-[12.5px]">
                         Name in use
                       </Button>
                     ) : (
@@ -648,7 +648,7 @@ function BrowseTab({
                         size="sm"
                         disabled={anyBusy}
                         onClick={() => onInstall(entry)}
-                        className="h-6 px-2 text-[11.5px]"
+                        className="h-6 px-2 text-[12.5px]"
                       >
                         Install
                       </Button>

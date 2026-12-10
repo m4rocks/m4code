@@ -425,7 +425,7 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
           <div className="pointer-events-none absolute inset-x-0 bottom-[10px] flex px-4">
             <div className="mx-auto flex w-full max-w-[840px] justify-end [&>*]:pointer-events-auto">
               <DockChip
-                lead={<ArrowDownToLine className="size-3" aria-hidden />}
+                lead={<ArrowDownToLine className="size-[13px]" aria-hidden />}
                 onClick={() => {
                   stickRef.current = true;
                   setAtEnd(true);

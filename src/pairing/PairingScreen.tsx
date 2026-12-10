@@ -90,7 +90,7 @@ export function PairingScreen({ url = null, savedHosts = [], onSelectSaved, onPa
     <div className="flex h-full items-center justify-center bg-window p-6">
       <form onSubmit={submit} className="flex w-full max-w-sm flex-col gap-4 p-6">
         <div className="flex items-center gap-2">
-          <KeyRound aria-hidden className="size-4 text-muted-foreground" />
+          <KeyRound aria-hidden className="size-[17px] text-muted-foreground" />
           <h1 className="text-base font-medium tracking-tight text-foreground">Connect to a desktop</h1>
         </div>
         <p className="text-sm text-muted-foreground">
@@ -146,7 +146,7 @@ export function PairingScreen({ url = null, savedHosts = [], onSelectSaved, onPa
 
         {error === null ? null : (
           <p id="pairing-error" role="alert" className="flex items-start gap-2 text-sm text-destructive">
-            <TriangleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+            <TriangleAlert aria-hidden className="mt-0.5 size-[15px] shrink-0" />
             {error}
           </p>
         )}
@@ -158,7 +158,7 @@ export function PairingScreen({ url = null, savedHosts = [], onSelectSaved, onPa
 
         {savedHosts.length > 0 && onSelectSaved ? (
           <div className="mt-2 flex flex-col gap-1.5 border-t border-border pt-3">
-            <span className="text-[11px] font-medium text-subtle-foreground uppercase">Saved desktops</span>
+            <span className="text-[12px] font-medium text-subtle-foreground uppercase">Saved desktops</span>
             {savedHosts.map((host) => (
               <Button
                 key={host.id}
@@ -168,9 +168,9 @@ export function PairingScreen({ url = null, savedHosts = [], onSelectSaved, onPa
                 onClick={() => onSelectSaved(host.id)}
                 className="justify-start gap-2 text-xs"
               >
-                <Monitor aria-hidden className="size-3.5 text-muted-foreground" />
+                <Monitor aria-hidden className="size-[15px] text-muted-foreground" />
                 <span className="truncate">{host.name}</span>
-                <span className="ml-auto truncate font-mono text-[11px] text-subtle-foreground">
+                <span className="ml-auto truncate font-mono text-[12px] text-subtle-foreground">
                   {displayHostAddress(host.url)}
                 </span>
               </Button>

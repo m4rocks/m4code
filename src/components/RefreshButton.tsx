@@ -37,7 +37,7 @@ export function RefreshButton({
       }}
       className={cn("text-muted-foreground hover:text-foreground disabled:opacity-100", className)}
     >
-      {spinning ? <Spinner className="size-3" /> : <RefreshCw aria-hidden />}
+      {spinning ? <Spinner className="size-[13px]" /> : <RefreshCw aria-hidden />}
     </Button>
   );
 }

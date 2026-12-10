@@ -31,7 +31,7 @@ export class ErrorBoundary extends Component<Props, State> {
           <h1 className="text-base font-medium tracking-tight text-foreground">Something broke</h1>
           <p className="text-sm text-muted-foreground">{error.message}</p>
           {error.stack && (
-            <pre className="max-h-48 w-full overflow-auto rounded-md bg-inset p-2 font-mono text-[11px] text-subtle-foreground">
+            <pre className="max-h-48 w-full overflow-auto rounded-md bg-inset p-2 font-mono text-[12px] text-subtle-foreground">
               {error.stack}
             </pre>
           )}

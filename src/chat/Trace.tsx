@@ -31,7 +31,7 @@ export function TraceLine({
 }) {
   const classes = cn(
     "flex w-full min-w-0 items-center gap-[7px] overflow-hidden rounded-[6px] px-[6px] py-[3px] text-left",
-    "text-[12px] leading-[1.4] outline-none",
+    "text-[13px] leading-[1.4] outline-none",
     collapsible ? "cursor-pointer hover:bg-accent focus-visible:bg-accent" : "cursor-default",
     className,
   );
@@ -106,7 +106,7 @@ export function TraceTitle({
 /** The muted one-liner a collapsed row shows under its title. */
 export function TraceDescription({ children }: { children: ReactNode }) {
   return (
-    <span className="min-w-0 flex-1 overflow-hidden text-[11.5px] text-ellipsis whitespace-nowrap text-subtle-foreground">
+    <span className="min-w-0 flex-1 overflow-hidden text-[12.5px] text-ellipsis whitespace-nowrap text-subtle-foreground">
       {children}
     </span>
   );
@@ -117,9 +117,9 @@ export function TraceChevron({ open }: { open: boolean }) {
   return (
     <span className="flex shrink-0 items-center text-subtle-foreground">
       {open ? (
-        <ChevronDown className="size-3" aria-hidden />
+        <ChevronDown className="size-[13px]" aria-hidden />
       ) : (
-        <ChevronRight className="size-3" aria-hidden />
+        <ChevronRight className="size-[13px]" aria-hidden />
       )}
     </span>
   );
@@ -143,7 +143,7 @@ export function TraceBadge({
   return (
     <span
       className={cn(
-        "shrink-0 rounded-[4px] border px-[5px] text-[10.5px] leading-[14px] whitespace-nowrap",
+        "shrink-0 rounded-[4px] border px-[5px] text-[11.5px] leading-[14px] whitespace-nowrap",
         tone === "busy" && "border-panel-border bg-card text-busy",
         tone === "failed" &&
           "border-destructive-subtle-border bg-destructive-subtle text-destructive",
@@ -202,7 +202,7 @@ export function DockChip({
       aria-expanded={open}
       onClick={onClick}
       className={cn(
-        "flex h-[22px] shrink-0 items-center gap-[5px] rounded-full border px-[8px] text-[11.5px] outline-none transition-colors",
+        "flex h-[22px] shrink-0 items-center gap-[5px] rounded-full border px-[8px] text-[12.5px] outline-none transition-colors",
         open
           ? "border-ring bg-accent text-foreground"
           : "border-panel-border bg-background text-muted-foreground hover:bg-row-hover hover:text-foreground",

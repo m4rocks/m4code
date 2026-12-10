@@ -67,7 +67,7 @@ function HarnessRow({
         label={<HarnessName harness={harness} name={name} enabled={false} />}
         description={
           <span className="inline-flex items-center gap-1.5">
-            <Spinner className="size-3" />
+            <Spinner className="size-[13px]" />
             Loading…
           </span>
         }
@@ -176,15 +176,15 @@ function FeatureRow({ feature }: { feature: HarnessConfig["features"][number] })
       label={
         <span className="flex items-center gap-2">
           {feature.available ? (
-            <Check aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+            <Check aria-hidden className="size-[15px] shrink-0 text-muted-foreground" />
           ) : (
-            <X aria-hidden className="size-3.5 shrink-0 text-subtle-foreground" />
+            <X aria-hidden className="size-[15px] shrink-0 text-subtle-foreground" />
           )}
           {feature.label}
         </span>
       }
       description={feature.reason ?? undefined}
-      control={<span className="text-[11.5px] text-subtle-foreground">{feature.status}</span>}
+      control={<span className="text-[12.5px] text-subtle-foreground">{feature.status}</span>}
     />
   );
 }
@@ -233,13 +233,13 @@ function HarnessDetail({
   return (
     <div className="mt-1">
       <header className="flex flex-col gap-1.5 px-3.5">
-        <div className="-ml-2 flex items-center gap-1 text-[12px] text-subtle-foreground">
+        <div className="-ml-2 flex items-center gap-1 text-[13px] text-subtle-foreground">
           <Button
             variant="ghost"
             size="xs"
             aria-label="Back to Harnesses"
             onClick={onBack}
-            className="gap-1 px-2 text-[11.5px] font-medium text-subtle-foreground"
+            className="gap-1 px-2 text-[12.5px] font-medium text-subtle-foreground"
           >
             <ArrowLeft aria-hidden />
             Harnesses
@@ -249,7 +249,7 @@ function HarnessDetail({
         </div>
         <div className="flex items-center gap-2">
           <HarnessLogo harness={harness} size={16} className="text-primary" />
-          <h2 className="text-[15px] font-semibold text-foreground">{name}</h2>
+          <h2 className="text-[16px] font-semibold text-foreground">{name}</h2>
         </div>
       </header>
 
@@ -465,7 +465,7 @@ export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
         ))}
       </SettingsSection>
       {failure === null ? null : (
-        <p className="mt-1.5 px-3.5 text-[11.5px] text-warning">Couldn't read the harness settings: {failure}</p>
+        <p className="mt-1.5 px-3.5 text-[12.5px] text-warning">Couldn't read the harness settings: {failure}</p>
       )}
     </div>
   );

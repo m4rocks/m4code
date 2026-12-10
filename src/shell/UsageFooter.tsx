@@ -93,14 +93,14 @@ function Meter({
       <div className="absolute inset-0 flex items-center justify-between gap-1 px-[5px] tabular-nums">
         <span
           className={cn(
-            "text-[10.5px]",
+            "text-[11.5px]",
             shown === null || stale ? "text-subtle-foreground" : "text-foreground",
           )}
         >
           {percent}
         </span>
         {reset === null ? null : (
-          <span className={cn("truncate text-[10px]", stale ? "text-subtle-foreground" : "text-muted-foreground")}>
+          <span className={cn("truncate text-[11px]", stale ? "text-subtle-foreground" : "text-muted-foreground")}>
             {reset}
           </span>
         )}
@@ -176,10 +176,10 @@ export function UsageFooter() {
           onRefresh={refresh}
           className="h-4 w-[30px] shrink-0 rounded-[3px] text-subtle-foreground [&_svg:not([class*='size-'])]:size-[11px]"
         />
-        <span className="min-w-0 flex-1 truncate text-[10.5px] font-semibold text-subtle-foreground uppercase">
+        <span className="min-w-0 flex-1 truncate text-[11.5px] font-semibold text-subtle-foreground uppercase">
           {left ? "5h left" : "5 hour"}
         </span>
-        <span className="min-w-0 flex-1 truncate text-[10.5px] font-semibold text-subtle-foreground uppercase">
+        <span className="min-w-0 flex-1 truncate text-[11.5px] font-semibold text-subtle-foreground uppercase">
           {left ? "7d left" : "7 day"}
         </span>
       </div>
@@ -201,10 +201,10 @@ export function UsageFooter() {
               <button
                 type="button"
                 onClick={() => void platform?.openExternal(row.dashboard ?? "")}
-                className="flex h-[18px] min-w-0 flex-1 items-center justify-between gap-1 rounded-[4px] border border-panel-border bg-background px-1.5 text-[10.5px] text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+                className="flex h-[18px] min-w-0 flex-1 items-center justify-between gap-1 rounded-[4px] border border-panel-border bg-background px-1.5 text-[11.5px] text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
               >
                 <span className="min-w-0 truncate">Usage dashboard</span>
-                <ExternalLink aria-hidden className="size-[10.5px] shrink-0" />
+                <ExternalLink aria-hidden className="size-[11.5px] shrink-0" />
               </button>
             </div>
           )}

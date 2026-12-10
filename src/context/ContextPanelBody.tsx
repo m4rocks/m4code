@@ -60,9 +60,9 @@ async function attempt(work: () => Promise<unknown>, failure: string): Promise<v
 
 function Lead({ icon: Icon, busy }: { icon: LucideIcon; busy?: boolean }) {
   return busy === true ? (
-    <Spinner className="size-[14px] shrink-0 text-muted-foreground" />
+    <Spinner className="size-[15px] shrink-0 text-muted-foreground" />
   ) : (
-    <Icon aria-hidden className="size-[14px] shrink-0 text-muted-foreground" />
+    <Icon aria-hidden className="size-[15px] shrink-0 text-muted-foreground" />
   );
 }
 
@@ -141,7 +141,7 @@ function OpenInEditor({ cwd }: { cwd: string | null }) {
               aria-label="Choose an editor"
               className="size-[22px] text-muted-foreground hover:text-foreground"
             >
-              <ChevronDown aria-hidden className="size-3" />
+              <ChevronDown aria-hidden className="size-[13px]" />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start">
@@ -317,9 +317,9 @@ function Meter({
   return (
     <div className="flex flex-col gap-1">
       <div className="flex items-baseline justify-between gap-2">
-        <span className="text-[10.5px] font-semibold text-subtle-foreground uppercase">{label}</span>
+        <span className="text-[11.5px] font-semibold text-subtle-foreground uppercase">{label}</span>
         <span
-          className={cn("text-[13px] tabular-nums", fraction === null ? "text-subtle-foreground" : "text-foreground")}
+          className={cn("text-[14px] tabular-nums", fraction === null ? "text-subtle-foreground" : "text-foreground")}
         >
           {fraction === null ? "—" : formatPercent(fraction)}
         </span>
@@ -342,7 +342,7 @@ function Meter({
           </div>
         )}
       </div>
-      <div className="flex items-baseline justify-between gap-2 text-[12.5px] text-subtle-foreground">
+      <div className="flex items-baseline justify-between gap-2 text-[13px] text-subtle-foreground">
         <span className="min-w-0 truncate">{caption}</span>
         {mark === null ? null : <span className="shrink-0">compacts at {Math.round(mark)}%</span>}
       </div>
@@ -393,15 +393,15 @@ function Status() {
         />
       </div>
       <PanelRows>
-        <div className="flex min-h-6 items-center justify-between gap-2.5 px-2 text-[12px]">
+        <div className="flex min-h-6 items-center justify-between gap-2.5 px-2 text-[13px]">
           <span className="shrink-0 text-muted-foreground">Auto-compact</span>
           <span className="min-w-0 truncate text-subtle-foreground">{autoCompact ? "On" : "Off"} (global)</span>
         </div>
-        <div className="flex min-h-6 items-center justify-between gap-2.5 px-2 text-[12px]">
+        <div className="flex min-h-6 items-center justify-between gap-2.5 px-2 text-[13px]">
           <span className="shrink-0 text-muted-foreground">Tokens</span>
           <span className="min-w-0 truncate tabular-nums text-subtle-foreground">{formatTokens(thread.tokens)}</span>
         </div>
-        <div className="flex min-h-6 items-center justify-between gap-2.5 px-2 text-[12px]">
+        <div className="flex min-h-6 items-center justify-between gap-2.5 px-2 text-[13px]">
           <span className="shrink-0 text-muted-foreground">Cost</span>
           <span className="min-w-0 truncate tabular-nums text-subtle-foreground">
             {formatCost(thread.costUsd) ?? "—"}
