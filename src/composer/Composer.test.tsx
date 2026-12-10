@@ -8,6 +8,7 @@ import type { Attachment } from "@/protocol/Attachment";
 import type { ThreadState } from "@/protocol/ThreadState";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import { useComposerDraft } from "@/chat/composerDraft";
+import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
 
 import { Composer } from "./Composer";
@@ -200,6 +201,22 @@ describe("Composer", () => {
     view.unmount();
     await act(async () => refuse(new Error("offline")));
     expect(readDraft(localStorage, "t1")).toContain("sent before the switch");
+  });
+
+  it("hands a message refused after a switch away and back to the composer now on screen", async () => {
+    seed();
+    let refuse: (error: Error) => void = () => undefined;
+    sendMessage.mockReturnValueOnce(new Promise((_, reject) => (refuse = reject)));
+    const view = renderComposer();
+    const box = screen.getByLabelText("Message the agent");
+    type(box, "sent before the switch");
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
+    view.unmount();
+    useSelection.setState({ threadId: "t1" });
+    await act(async () => refuse(new Error("offline")));
+    expect(useComposerDraft.getState().take("t1")).toEqual([{ kind: "text", text: "sent before the switch" }]);
+    useSelection.setState({ threadId: null });
   });
 
   it("queues on Enter and steers on Mod+Enter while the session works", async () => {

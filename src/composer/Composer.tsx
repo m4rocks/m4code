@@ -402,7 +402,11 @@ export function Composer({
       // composer the user switched away from is gone, so the message waits in its session's draft instead.
       const back = editorRef.current;
       if (back !== null) back.restore(sent);
-      else writeDraft(drafts, threadId, addToDraft(readDraft(drafts, threadId), sent.content ?? [], true));
+      else if (useSelection.getState().threadId === threadId) {
+        // The session is back on screen in a new composer, which read its draft when it mounted: hand the text over
+        // the way the timeline does, to land when the box has focus.
+        useComposerDraft.getState().insert(threadId, { kind: "text", text });
+      } else writeDraft(drafts, threadId, addToDraft(readDraft(drafts, threadId), sent.content ?? [], true));
       toast.error(intent === "steer" ? "Could not steer the turn" : "Could not send the message", {
         description: messageOf(error),
       });
