@@ -11,6 +11,7 @@ import { useComposerDraft } from "@/chat/composerDraft";
 import { useAppStore } from "@/runtime/store";
 
 import { Composer } from "./Composer";
+import { readDraft } from "./composer.logic";
 
 const sendMessage = vi.fn();
 const searchFiles = vi.fn();
@@ -170,6 +171,35 @@ describe("Composer", () => {
       steer: false,
     });
     await waitFor(() => expect(editorOf(box).isEmpty).toBe(true));
+  });
+
+  it("puts a refused message back in the box, ahead of anything typed since", async () => {
+    seed();
+    let refuse: (error: Error) => void = () => undefined;
+    sendMessage.mockReturnValueOnce(new Promise((_, reject) => (refuse = reject)));
+    renderComposer();
+    const box = screen.getByLabelText("Message the agent");
+    type(box, "first try");
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(editorOf(box).isEmpty).toBe(true));
+    type(box, "and more");
+    await act(async () => refuse(new Error("offline")));
+    expect(editorOf(box).getText({ blockSeparator: "\n" })).toBe("first try\nand more");
+  });
+
+  it("keeps a message refused after its session left the screen in that session's draft", async () => {
+    seed();
+    localStorage.clear();
+    let refuse: (error: Error) => void = () => undefined;
+    sendMessage.mockReturnValueOnce(new Promise((_, reject) => (refuse = reject)));
+    const view = renderComposer();
+    const box = screen.getByLabelText("Message the agent");
+    type(box, "sent before the switch");
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
+    view.unmount();
+    await act(async () => refuse(new Error("offline")));
+    expect(readDraft(localStorage, "t1")).toContain("sent before the switch");
   });
 
   it("queues on Enter and steers on Mod+Enter while the session works", async () => {

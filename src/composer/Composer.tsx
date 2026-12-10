@@ -23,7 +23,14 @@ import { PermissionChip } from "./PermissionChip";
 import { ProjectChip } from "./ProjectChip";
 import { newSessionPicker, threadPicker } from "./pickers";
 import { filesFromTransfer, isImageFile, uploadFiles } from "./attachments.logic";
-import { MessageEditor, draftContent, type EditorTrigger, type MessageEditorHandle } from "./editor/MessageEditor";
+import {
+  MessageEditor,
+  addToDraft,
+  attachmentNodes,
+  draftContent,
+  type EditorTrigger,
+  type MessageEditorHandle,
+} from "./editor/MessageEditor";
 import {
   clampIndex,
   hasSendableContent,
@@ -278,16 +285,25 @@ export function Composer({
 
   const addFiles = (files: File[]) => {
     if (files.length === 0) return;
+    // The upload outlives a switch to another session: what it brings back belongs to this one.
+    const startedOn = threadId;
     setUploading((count) => count + files.length);
     uploadFiles(files, (file) => api.uploadAttachment(file, targetHostId))
       .then((result) => {
-        editorRef.current?.attach(
-          result.uploaded.map(({ attachment, file }) => ({
-            attachment,
-            // The picture comes from the file on this device, so the host never sends the bytes back.
-            preview: isImageFile(file) ? URL.createObjectURL(file) : "",
-          })),
-        );
+        const box = editorRef.current;
+        if (box === null) {
+          // This composer is gone; the files wait in its session's draft, without a picture that would not outlive it.
+          const chips = attachmentNodes(result.uploaded.map(({ attachment }) => ({ attachment, preview: "" })));
+          if (chips.length > 0) writeDraft(drafts, startedOn, addToDraft(readDraft(drafts, startedOn), chips, false));
+        } else {
+          box.attach(
+            result.uploaded.map(({ attachment, file }) => ({
+              attachment,
+              // The picture comes from the file on this device, so the host never sends the bytes back.
+              preview: isImageFile(file) ? URL.createObjectURL(file) : "",
+            })),
+          );
+        }
         if (result.failed.length > 0) {
           toast.error(
             result.failed.length === 1
@@ -364,6 +380,8 @@ export function Composer({
     const text = box.markdown();
     const ids = box.attachmentIds();
     if (!hasSendableContent(text, ids.length)) return;
+    // The message as typed, chips and all, so a refusal can put it back.
+    const sent = box.json();
     if (threadId === null) {
       sendingRef.current = true;
       setSending(true);
@@ -380,8 +398,11 @@ export function Composer({
     try {
       await api.sendMessage({ threadId, text, attachments: ids, steer: intent === "steer" });
     } catch (error) {
-      // The box cleared before the host answered; a message it refused comes back so nothing typed is lost.
-      editorRef.current?.receive([{ kind: "text", text }]);
+      // The box cleared before the host answered; a message it refused comes back so nothing typed is lost. A
+      // composer the user switched away from is gone, so the message waits in its session's draft instead.
+      const back = editorRef.current;
+      if (back !== null) back.restore(sent);
+      else writeDraft(drafts, threadId, addToDraft(readDraft(drafts, threadId), sent.content ?? [], true));
       toast.error(intent === "steer" ? "Could not steer the turn" : "Could not send the message", {
         description: messageOf(error),
       });

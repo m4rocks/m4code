@@ -39,6 +39,28 @@ export interface MessageEditorHandle {
   attach: (files: { attachment: Attachment; preview: string }[]) => void;
   /** What the timeline handed over: text, or a citation block. */
   receive: (items: ComposerInsert[]) => void;
+  /** A message the host refused, back in the box as it was sent, ahead of anything typed since. */
+  restore: (doc: JSONContent) => void;
+}
+
+/** Uploaded files as the editor's attachment chips, each followed by a space. */
+export function attachmentNodes(files: { attachment: Attachment; preview: string }[]): JSONContent[] {
+  return files.flatMap(({ attachment, preview }) => [
+    {
+      type: "attachmentRef",
+      attrs: { id: attachment.id, name: attachment.name, mime: attachment.mime, preview },
+    },
+    space,
+  ]);
+}
+
+/**
+ * A saved draft with `content` added: in front of what it held when `before`, else after it. For a composer that is
+ * no longer on screen, whose thread gets back a refused message or a finished upload through its draft.
+ */
+export function addToDraft(saved: string, content: JSONContent[], before: boolean): string {
+  const held = draftContent(saved)?.content ?? [];
+  return JSON.stringify({ type: "doc", content: before ? [...content, ...held] : [...held, ...content] });
 }
 
 /** A saved draft: the editor's own document, or the plain text an older draft held. */
@@ -214,16 +236,13 @@ export function MessageEditor({
         editor
           .chain()
           .focus()
-          .insertContent(
-            files.flatMap(({ attachment, preview }) => [
-              {
-                type: "attachmentRef",
-                attrs: { id: attachment.id, name: attachment.name, mime: attachment.mime, preview },
-              },
-              space,
-            ]),
-          )
+          .insertContent(attachmentNodes(files))
           .run();
+      },
+      restore: (doc) => {
+        if (editor.isEmpty) editor.commands.setContent(doc);
+        else editor.chain().insertContentAt(0, doc.content ?? []).run();
+        editor.commands.focus("end");
       },
       receive: (items) => {
         const content = items.flatMap((item): JSONContent[] =>
