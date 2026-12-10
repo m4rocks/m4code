@@ -155,6 +155,7 @@ export function buildTimeline(
 
   let pending: WorkItem[] = [];
   let start = 0;
+  let seenUsers = 0;
   const flush = () => {
     if (pending.length > 0) rows.push(workRow(start, pending));
     pending = [];
@@ -174,6 +175,8 @@ export function buildTimeline(
 
     flush();
     if ("User" in entry) {
+      const ordinal = seenUsers;
+      seenUsers += 1;
       // The three user entries that are not the user's words: a subagent's report, a hidden system prompt, and a
       // hand-off whose transcript is already on screen.
       const report = parseSubagentReport(entry.User);
@@ -186,7 +189,7 @@ export function buildTimeline(
           key: `user-${index}`,
           index,
           text: typed ?? entry.User,
-          ordinal: userOrdinal(entries, index),
+          ordinal,
           timestamp: timestamps[index] ?? null,
           origin: origins[index] ?? null,
         });

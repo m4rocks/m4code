@@ -29,6 +29,18 @@ import {
  * report, and nothing at all for a worktree boundary.
  */
 
+const SAME_DAY_TIME = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+const OTHER_DAY_TIME = new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+});
+const FULL_DATE_TIME = new Intl.DateTimeFormat(undefined, {
+  dateStyle: "medium",
+  timeStyle: "short",
+});
+
 function formatMessageTimestamp(timestamp: number): { label: string; full: string; iso: string } {
   const date = new Date(timestamp);
   const now = new Date();
@@ -36,19 +48,11 @@ function formatMessageTimestamp(timestamp: number): { label: string; full: strin
     date.getFullYear() === now.getFullYear() &&
     date.getMonth() === now.getMonth() &&
     date.getDate() === now.getDate();
-  const label = sameDay
-    ? new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(date)
-    : new Intl.DateTimeFormat(undefined, {
-        month: "short",
-        day: "numeric",
-        hour: "numeric",
-        minute: "2-digit",
-      }).format(date);
-  const full = new Intl.DateTimeFormat(undefined, {
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(date);
-  return { label, full, iso: date.toISOString() };
+  return {
+    label: sameDay ? SAME_DAY_TIME.format(date) : OTHER_DAY_TIME.format(date),
+    full: FULL_DATE_TIME.format(date),
+    iso: date.toISOString(),
+  };
 }
 
 function MessageTimestamp({ timestamp }: { timestamp?: number | null }) {
@@ -155,13 +159,13 @@ function CitationsRow({ text }: { text: string }) {
 export function AgentMessageRow({
   threadId,
   row,
-  prompt,
-  config,
+  prompt = null,
+  config = [],
 }: {
   threadId: string;
   row: Extract<TimelineRow, { kind: "agent" }>;
-  prompt: string | null;
-  config: ConfigOption[];
+  prompt?: string | null;
+  config?: ConfigOption[];
 }) {
   return (
     <div className="group flex min-w-0 flex-col gap-[6px] px-[2px]">

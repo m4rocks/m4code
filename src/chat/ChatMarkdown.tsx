@@ -1,5 +1,5 @@
 import { Check, Copy } from "lucide-react";
-import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
+import { memo, useEffect, useState, type MouseEvent, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
@@ -9,9 +9,11 @@ import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
 
 import { copyText, openFile } from "./actions";
-import { highlightCode } from "./highlight";
+import { getCachedHighlight, highlightCode } from "./highlight";
 import { linkTarget } from "./link.logic";
 import { useThemeMode } from "./useThemeMode";
+
+const REMARK_PLUGINS = [remarkGfm];
 
 /**
  * Markdown for messages and thoughts: GFM, Shiki code blocks and a copy button on each block.
@@ -34,22 +36,27 @@ function textOf(node: ReactNode): string {
 
 function FencedCode({ language, code }: { language: string; code: string }) {
   const theme = useThemeMode();
-  const [html, setHtml] = useState<string | null>(null);
+  const cached = getCachedHighlight(code, language, theme);
+  const key = `${theme}\u0000${language}\u0000${code}`;
+  const [highlighted, setHighlighted] = useState<{ key: string; html: string } | null>(null);
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
+    if (cached !== null) return;
     let live = true;
     void highlightCode(code, language, theme)
       .then((next) => {
-        if (live) setHtml(next);
+        if (live) setHighlighted({ key, html: next });
       })
       .catch(() => {
-        if (live) setHtml(null);
+        if (live) setHighlighted(null);
       });
     return () => {
       live = false;
     };
-  }, [code, language, theme]);
+  }, [cached, code, key, language, theme]);
+
+  const html = cached ?? (highlighted?.key === key ? highlighted.html : null);
 
   return (
     <div className="group/code my-4 flex flex-col overflow-hidden rounded-[6px] border border-panel-border bg-window">
@@ -230,7 +237,7 @@ function selectedCwd(): string | null {
   return threadId === null ? null : (useAppStore.getState().threads[threadId]?.cwd ?? null);
 }
 
-export function ChatMarkdown({
+export const ChatMarkdown = memo(function ChatMarkdown({
   text,
   inline = false,
   className,
@@ -242,7 +249,7 @@ export function ChatMarkdown({
   if (inline) {
     return (
       <span onClick={handleLinkClick} className={cn("min-w-0 [&>p]:inline", className)}>
-        <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+        <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={components}>
           {text}
         </ReactMarkdown>
       </span>
@@ -253,9 +260,9 @@ export function ChatMarkdown({
       onClick={handleLinkClick}
       className={cn("min-w-0 text-[14px] leading-[1.6] break-words text-foreground", className)}
     >
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+      <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={components}>
         {text}
       </ReactMarkdown>
     </div>
   );
-}
+});

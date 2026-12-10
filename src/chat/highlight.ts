@@ -26,7 +26,7 @@ const ALIASES: Record<string, string> = {
   dockerfile: "docker",
 };
 
-const MAX_CACHED_BLOCKS = 200;
+const MAX_CACHED_BLOCKS = 400;
 const cache = new Map<string, string>();
 
 type Shiki = typeof import("shiki/bundle/full");
@@ -38,10 +38,23 @@ function shiki(): Promise<Shiki> {
   return loading;
 }
 
+function normalizeLanguage(language: string): string {
+  const lowered = language.trim().toLowerCase();
+  return ALIASES[lowered] ?? lowered;
+}
+
+function cacheKey(code: string, language: string, theme: ThemeMode): string {
+  return `${theme}\u0000${normalizeLanguage(language)}\u0000${code}`;
+}
+
+/** Synchronous cache read so remounted virtualized code blocks render highlighted on their first paint. */
+export function getCachedHighlight(code: string, language: string, theme: ThemeMode): string | null {
+  return cache.get(cacheKey(code, language, theme)) ?? null;
+}
+
 async function resolveLanguage(language: string): Promise<BundledLanguage> {
   const { bundledLanguages } = await shiki();
-  const lowered = language.trim().toLowerCase();
-  const candidate = ALIASES[lowered] ?? lowered;
+  const candidate = normalizeLanguage(language);
   return candidate in bundledLanguages ? (candidate as BundledLanguage) : ("text" as BundledLanguage);
 }
 
@@ -58,10 +71,17 @@ export async function highlightCode(
   language: string,
   theme: ThemeMode,
 ): Promise<string> {
-  const lang = await resolveLanguage(language);
-  const key = `${theme}\u0000${lang}\u0000${code}`;
+  const key = cacheKey(code, language, theme);
   const cached = cache.get(key);
   if (cached !== undefined) return cached;
+
+  const lang = await resolveLanguage(language);
+  const resolvedKey = `${theme}\u0000${lang}\u0000${code}`;
+  const resolvedCached = cache.get(resolvedKey);
+  if (resolvedCached !== undefined) {
+    remember(key, resolvedCached);
+    return resolvedCached;
+  }
 
   const [{ getSingletonHighlighter }, { createJavaScriptRegexEngine }] = await Promise.all([
     shiki(),
@@ -77,5 +97,6 @@ export async function highlightCode(
   }
   const html = highlighter.codeToHtml(code, { lang, theme: THEMES[theme] });
   remember(key, html);
+  if (resolvedKey !== key) remember(resolvedKey, html);
   return html;
 }

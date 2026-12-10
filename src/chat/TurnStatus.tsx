@@ -56,11 +56,11 @@ export function useTurnClock(
       );
     };
     // While a turn runs the row counts seconds; just after one ends a faster tick measures what it cost, and then
-    // the timer stops until the next turn.
-    if (!busy && clock.lastTurnMs !== null) return undefined;
+    // the timer stops until the next turn. An idle thread that never ran a turn needs no timer at all.
+    if (!busy && (clock.lastTurnMs !== null || clock.startedAt === null)) return undefined;
     const id = window.setInterval(tick, busy ? 1000 : 250);
     return () => window.clearInterval(id);
-  }, [busy, clock.lastTurnMs]);
+  }, [busy, clock.lastTurnMs, clock.startedAt]);
 
   return { now, lastTurnMs: clock.lastTurnMs };
 }
@@ -91,6 +91,23 @@ export function TurnStatusRow({ line, onStop }: { line: TurnLine; onStop?: () =>
       )}
     </div>
   );
+}
+
+/** Self-contained status row that owns its clock so timer ticks never re-render the rest of the timeline. */
+export function LiveTurnStatusRow({
+  busy,
+  turnStartedAt,
+  noticeOwnsStatus,
+  onStop,
+}: {
+  busy: boolean;
+  turnStartedAt: number | null;
+  noticeOwnsStatus: boolean;
+  onStop?: () => void;
+}) {
+  const clock = useTurnClock(busy, turnStartedAt);
+  const line = turnLineFor(busy, turnStartedAt, clock, noticeOwnsStatus);
+  return <TurnStatusRow line={line} onStop={onStop} />;
 }
 
 /** The row's model, recomputed on each tick and on each change of turn. */

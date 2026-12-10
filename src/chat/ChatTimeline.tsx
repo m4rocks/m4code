@@ -1,9 +1,10 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDownToLine } from "lucide-react";
-import { useEffect, useReducer, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 
+import type { Checkpoint } from "@/protocol/Checkpoint";
+import type { ConfigOption } from "@/protocol/ConfigOption";
 import type { Entry } from "@/protocol/Entry";
-import type { ThreadState } from "@/protocol/ThreadState";
 import { useAppStore } from "@/runtime/store";
 
 import { focusComposer, interruptThread } from "./actions";
@@ -32,8 +33,8 @@ import {
   SubagentReportRow,
   UserMessageRow,
 } from "./TimelineRows";
-import { buildTimeline, userPromptText, type TimelineRow, type WorkItem } from "./timeline.logic";
-import { TurnStatusRow, turnLineFor, useTurnClock } from "./TurnStatus";
+import { buildTimeline, type TimelineRow, type WorkItem } from "./timeline.logic";
+import { LiveTurnStatusRow } from "./TurnStatus";
 import { DockChip } from "./Trace";
 
 /**
@@ -48,6 +49,8 @@ import { DockChip } from "./Trace";
 const COLUMN = "mx-auto w-full max-w-[840px]";
 
 const EMPTY_ENTRIES: Entry[] = [];
+const EMPTY_CHECKPOINTS: Checkpoint[] = [];
+const EMPTY_CONFIG: ConfigOption[] = [];
 
 type TimelineItem =
   | { kind: "row"; key: string; row: TimelineRow }
@@ -64,53 +67,107 @@ function itemsFor(rows: TimelineRow[], notice: boolean): TimelineItem[] {
 
 /** A notice that is still running owns the status line: "Compacting…" already says what is happening. */
 function noticeIsActive(entries: Entry[]): boolean {
-  return noticeOwnsStatus(
-    entries.flatMap((entry) =>
-      "Notice" in entry && entry.Notice.event ? [{ active: entry.Notice.event.active }] : [],
-    ),
+  const notices: { active: boolean }[] = [];
+  for (const entry of entries) {
+    if ("Notice" in entry && entry.Notice.event) {
+      notices.push({ active: entry.Notice.event.active });
+    }
+  }
+  return noticeOwnsStatus(notices);
+}
+
+function sameTimelineRow(a: TimelineRow, b: TimelineRow): boolean {
+  if (a === b) return true;
+  if (a.kind !== b.kind || a.key !== b.key || a.index !== b.index) return false;
+  switch (a.kind) {
+    case "user":
+      return (
+        b.kind === "user" &&
+        a.text === b.text &&
+        a.ordinal === b.ordinal &&
+        a.timestamp === b.timestamp &&
+        a.origin === b.origin
+      );
+    case "agent":
+      return b.kind === "agent" && a.text === b.text && a.timestamp === b.timestamp;
+    case "notice":
+      return b.kind === "notice" && a.text === b.text && a.error === b.error && a.event === b.event;
+    case "boundary":
+      return b.kind === "boundary" && a.text === b.text;
+    case "report":
+      return (
+        b.kind === "report" &&
+        a.report.id === b.report.id &&
+        a.report.state === b.report.state &&
+        a.report.title === b.report.title &&
+        a.report.body === b.report.body
+      );
+    case "work": {
+      if (b.kind !== "work" || a.items.length !== b.items.length) return false;
+      for (let i = 0; i < a.items.length; i++) {
+        const ai = a.items[i]!;
+        const bi = b.items[i]!;
+        if (ai.kind !== bi.kind || ai.index !== bi.index) return false;
+        if (ai.kind === "tool" && bi.kind === "tool" && ai.call !== bi.call) return false;
+        if (ai.kind === "thought" && bi.kind === "thought" && ai.text !== bi.text) return false;
+      }
+      return true;
+    }
+  }
+}
+
+interface StepRowProps {
+  threadId: string;
+  row: TimelineRow;
+  checkpoints: Checkpoint[];
+  config: ConfigOption[];
+  full: boolean;
+  open: boolean;
+  expand: ExpandState | null;
+  dispatch: (action: ExpandAction) => void;
+  cwd: string | null;
+  streaming: boolean;
+}
+
+function areStepRowPropsEqual(prev: StepRowProps, next: StepRowProps): boolean {
+  return (
+    prev.threadId === next.threadId &&
+    prev.full === next.full &&
+    prev.open === next.open &&
+    prev.expand === next.expand &&
+    prev.cwd === next.cwd &&
+    prev.streaming === next.streaming &&
+    prev.dispatch === next.dispatch &&
+    prev.checkpoints === next.checkpoints &&
+    prev.config === next.config &&
+    sameTimelineRow(prev.row, next.row)
   );
 }
 
-function StepRow({
+const StepRow = memo(function StepRow({
   threadId,
   row,
-  entries,
-  state,
+  checkpoints,
+  config,
   full,
+  open,
   expand,
   dispatch,
   cwd,
   streaming,
-}: {
-  threadId: string;
-  row: TimelineRow;
-  entries: Entry[];
-  state: ThreadState | null;
-  full: boolean;
-  expand: ExpandState;
-  dispatch: (action: ExpandAction) => void;
-  cwd: string | null;
-  streaming: boolean;
-}) {
+}: StepRowProps) {
   switch (row.kind) {
     case "user":
       return (
         <UserMessageRow
           threadId={threadId}
           row={row}
-          checkpoints={state?.checkpoints ?? []}
-          config={state?.config ?? []}
+          checkpoints={checkpoints}
+          config={config}
         />
       );
     case "agent":
-      return (
-        <AgentMessageRow
-          threadId={threadId}
-          row={row}
-          prompt={userPromptText(entries, row.index)}
-          config={state?.config ?? []}
-        />
-      );
+      return <AgentMessageRow threadId={threadId} row={row} />;
     case "notice":
       return <NoticeRow row={row} />;
     case "boundary":
@@ -119,7 +176,7 @@ function StepRow({
       return (
         <SubagentReportRow
           row={row}
-          open={isExpanded(expand, reportKey(row.index))}
+          open={open}
           onToggle={() => dispatch({ type: "toggle", key: reportKey(row.index) })}
         />
       );
@@ -129,11 +186,11 @@ function StepRow({
       // A run of one step *is* that step, so it is keyed — and opens — as the step rather than as the run.
       const keyOf = (item: WorkItem) =>
         item.kind === "tool" ? toolKey(item.call.id) : thoughtKey(item.index);
-      const stepOpen = (item: WorkItem) => isExpanded(expand, keyOf(item));
+      const stepOpen = (item: WorkItem) => (expand !== null ? isExpanded(expand, keyOf(item)) : false);
       return (
         <RunRow
           row={row}
-          open={only === null ? isExpanded(expand, key) : stepOpen(only)}
+          open={open}
           full={full}
           cwd={cwd}
           streaming={streaming && (only === null || only.kind === "thought")}
@@ -144,6 +201,16 @@ function StepRow({
       );
     }
   }
+}, areStepRowPropsEqual);
+
+function rowOpen(row: TimelineRow, expand: ExpandState): boolean {
+  if (row.kind === "report") return isExpanded(expand, reportKey(row.index));
+  if (row.kind === "work") {
+    const only = row.items.length === 1 ? row.items[0] : null;
+    if (only === null) return isExpanded(expand, runKey(row.index));
+    return isExpanded(expand, only.kind === "tool" ? toolKey(only.call.id) : thoughtKey(only.index));
+  }
+  return false;
 }
 
 export function ChatTimeline({ threadId }: { threadId: string }) {
@@ -159,41 +226,41 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
     (thread.status === "failed" || thread.status === "limited");
 
   const [expand, dispatch] = useReducer(expandReducer, INITIAL_EXPAND);
-  const clock = useTurnClock(busy, state?.turnStartedAt ?? null);
-  const statusLine = turnLineFor(
-    busy,
-    state?.turnStartedAt ?? null,
-    clock,
-    noticeIsActive(entries),
-  );
+  const noticeActive = useMemo(() => noticeIsActive(entries), [entries]);
+  const checkpoints = state?.checkpoints ?? EMPTY_CHECKPOINTS;
+  const config = state?.config ?? EMPTY_CONFIG;
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
   const [atEnd, setAtEnd] = useState(true);
 
-  const rows = buildTimeline(entries, entryTimestamps, entryOrigins);
-  const items = itemsFor(rows, sessionNotice);
+  const rows = useMemo(
+    () => buildTimeline(entries, entryTimestamps, entryOrigins),
+    [entries, entryTimestamps, entryOrigins],
+  );
+  const items = useMemo(() => itemsFor(rows, sessionNotice), [rows, sessionNotice]);
 
   // Find in session: the bar's own store holds the query; the timeline counts what matches and brings the cursor's
   // row into view. Matching rows get the old app's card highlight.
   const findOpen = useFind((state) => state.open);
   const findQuery = useFind((state) => state.query);
   const findCursor = useFind((state) => state.cursor);
-  const matchedRows = findOpen ? matchesFor(rows, findQuery) : [];
+  const matchedRows = useMemo(() => (findOpen ? matchesFor(rows, findQuery) : []), [findOpen, rows, findQuery]);
+  const matchedSet = useMemo(() => (matchedRows.length === 0 ? null : new Set(matchedRows)), [matchedRows]);
   const matchKey = matchedRows.join(",");
   const matchCount = matchedRows.length;
   useEffect(() => {
     useFind.getState().setCount(matchCount);
   }, [matchCount]);
   // The last *entry* is the one that gets the wider bottom gap, whatever the status row under it draws.
-  let lastRowIndex = -1;
-  for (let at = items.length - 1; at >= 0; at -= 1) {
-    if (items[at].kind === "row") {
-      lastRowIndex = at;
-      break;
+  const lastRowIndex = useMemo(() => {
+    for (let at = items.length - 1; at >= 0; at -= 1) {
+      if (items[at]!.kind === "row") return at;
     }
-  }
+    return -1;
+  }, [items]);
   const lastRow = lastRowIndex === -1 ? undefined : items[lastRowIndex];
+  const lastEntry = entries.length > 0 ? entries[entries.length - 1] : undefined;
 
   const virtualizer = useVirtualizer({
     count: items.length,
@@ -213,11 +280,15 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
     virtualizer.scrollToIndex(at, { align: "center" });
   }, [findOpen, findCursor, matchKey, virtualizer]);
 
-  // Follow the end after every commit while the reader is at the end, so streamed text and measured rows stay in view.
+  // Follow the end when conversation content grows or streams while the reader is at the end.
   useEffect(() => {
     const scroller = scrollRef.current;
     if (scroller && stickRef.current) scroller.scrollTop = scroller.scrollHeight;
-  });
+  }, [items.length, lastEntry, busy]);
+
+  const onStop = useCallback(() => {
+    void interruptThread(threadId);
+  }, [threadId]);
 
   // Ctrl+O opens every step (and every folded output); Esc stops the turn, as the old app's chat scope did.
   useEffect(() => {
@@ -271,8 +342,13 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
         >
           <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
             {virtualizer.getVirtualItems().map((virtual) => {
-              const item = items[virtual.index];
-              const lastEntry = item.kind === "row" && virtual.index === lastRowIndex;
+              const item = items[virtual.index]!;
+              const lastEntryRow = item.kind === "row" && virtual.index === lastRowIndex;
+              const open = item.kind === "row" ? rowOpen(item.row, expand) : false;
+              const rowExpand =
+                item.kind === "row" && item.row.kind === "work" && open && item.row.items.length > 1
+                  ? expand
+                  : null;
               return (
                 <div
                   key={item.key}
@@ -288,20 +364,22 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
                   className={
                     item.kind === "status"
                       ? `px-[22px] pt-[2px] pb-[18px]`
-                      : `px-[22px] ${lastEntry ? "pb-[18px]" : "pb-[10px]"}`
+                      : `px-[22px] ${lastEntryRow ? "pb-[18px]" : "pb-[10px]"}`
                   }
                 >
                   <div
                     className={
-                      item.kind === "row" && matchedRows.includes(virtual.index)
+                      item.kind === "row" && matchedSet !== null && matchedSet.has(virtual.index)
                         ? `${COLUMN} rounded-[5px] bg-card`
                         : COLUMN
                     }
                   >
                     {item.kind === "status" ? (
-                      <TurnStatusRow
-                        line={statusLine}
-                        onStop={() => void interruptThread(threadId)}
+                      <LiveTurnStatusRow
+                        busy={busy}
+                        turnStartedAt={state?.turnStartedAt ?? null}
+                        noticeOwnsStatus={noticeActive}
+                        onStop={onStop}
                       />
                     ) : item.kind === "banner" ? (
                       thread ? (
@@ -311,12 +389,13 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
                       <StepRow
                         threadId={threadId}
                         row={item.row}
-                        entries={entries}
-                        state={state}
+                        checkpoints={item.row.kind === "user" ? checkpoints : EMPTY_CHECKPOINTS}
+                        config={item.row.kind === "user" ? config : EMPTY_CONFIG}
                         full={expand.detail}
-                        expand={expand}
+                        open={open}
+                        expand={rowExpand}
                         dispatch={dispatch}
-                        cwd={cwd}
+                        cwd={item.row.kind === "work" ? cwd : null}
                         streaming={
                           busy &&
                           lastRow?.kind === "row" &&

@@ -123,8 +123,8 @@ export function AgentMessageActions({
   entryIndex: number;
   text: string;
   /** The user message this turn came from, for retry. */
-  prompt: string | null;
-  config: ConfigOption[];
+  prompt?: string | null;
+  config?: ConfigOption[];
 }) {
   void prompt;
   void config;
@@ -199,18 +199,20 @@ export function UserMessageActions({
         <GitBranch className={iconClass} aria-hidden />
       </MessageActionButton>
 
-      <RewindDialog
-        open={rewinding}
-        title="Rewind to before this message?"
-        prompt={text}
-        restoreFiles={restoreFiles}
-        onRestoreFilesChange={setRestoreFiles}
-        onOpenChange={setRewinding}
-        onConfirm={() => {
-          setRewinding(false);
-          void rewindToMessage(threadId, entryIndex, text, checkpoints, restoreFiles);
-        }}
-      />
+      {rewinding ? (
+        <RewindDialog
+          open={rewinding}
+          title="Rewind to before this message?"
+          prompt={text}
+          restoreFiles={restoreFiles}
+          onRestoreFilesChange={setRestoreFiles}
+          onOpenChange={setRewinding}
+          onConfirm={() => {
+            setRewinding(false);
+            void rewindToMessage(threadId, entryIndex, text, checkpoints, restoreFiles);
+          }}
+        />
+      ) : null}
     </div>
   );
 }
