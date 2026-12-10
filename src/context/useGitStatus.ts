@@ -22,16 +22,31 @@ export interface GitStatusResult {
 
 /** A burst of `filesChanged` events arrives per file; wait for it to settle before asking again. */
 const SETTLE_MS = 250;
+const MAX_CACHED_REPOS = 50;
 
 interface Fetched {
+  key: string;
   cwd: string;
   status: GitStatus | null;
   error: string | null;
 }
 
+const statusCache = new Map<string, Fetched>();
+
+function cacheKey(hostId: string | null, cwd: string): string {
+  return `${hostId ?? ""}\u0000${cwd}`;
+}
+
+function rememberStatus(entry: Fetched): void {
+  statusCache.delete(entry.key);
+  if (statusCache.size >= MAX_CACHED_REPOS) {
+    const oldest = statusCache.keys().next();
+    if (!oldest.done) statusCache.delete(oldest.value);
+  }
+  statusCache.set(entry.key, entry);
+}
+
 export function useGitStatus(cwd: string | null, threadStatus: ThreadStatus | null): GitStatusResult {
-  const [fetched, setFetched] = useState<Fetched | null>(null);
-  const [nonce, setNonce] = useState(0);
   // A reconnect or active-session host change replaces the socket, so the subscription and status reload cleanly.
   const activeHostId = useAppStore((state) => state.activeSessionHostId ?? state.primaryHostId);
   const connectionStatus = useAppStore((state) =>
@@ -39,22 +54,26 @@ export function useGitStatus(cwd: string | null, threadStatus: ThreadStatus | nu
       ? state.environments[activeHostId].status
       : state.status,
   );
+  const key = cwd === null ? null : cacheKey(activeHostId, cwd);
+  const [fetched, setFetched] = useState<Fetched | null>(() => (key === null ? null : (statusCache.get(key) ?? null)));
+  const [nonce, setNonce] = useState(0);
   const previousStatus = useRef<ThreadStatus | null>(threadStatus);
 
   useEffect(() => {
-    if (cwd === null) return;
+    if (cwd === null || key === null) return;
     let cancelled = false;
     const settle = (next: Fetched) => {
+      rememberStatus(next);
       if (!cancelled) setFetched(next);
     };
     api.gitStatus(cwd, activeHostId).then(
-      (status) => settle({ cwd, status, error: null }),
-      (cause: unknown) => settle({ cwd, status: null, error: messageOf(cause) }),
+      (status) => settle({ key, cwd, status, error: null }),
+      (cause: unknown) => settle({ key, cwd, status: null, error: messageOf(cause) }),
     );
     return () => {
       cancelled = true;
     };
-  }, [cwd, activeHostId, nonce, connectionStatus]);
+  }, [cwd, key, activeHostId, nonce, connectionStatus]);
 
   useEffect(() => {
     if (cwd === null) return;
@@ -83,23 +102,32 @@ export function useGitStatus(cwd: string | null, threadStatus: ThreadStatus | nu
   useEffect(() => {
     const was = previousStatus.current;
     previousStatus.current = threadStatus;
-    if (cwd === null || threadStatus !== "idle") return;
+    if (cwd === null || key === null || threadStatus !== "idle") return;
     if (was !== "working" && was !== "starting") return;
     let cancelled = false;
-    api.gitStatus(cwd).then(
+    api.gitStatus(cwd, activeHostId).then(
       (status) => {
-        if (!cancelled) setFetched({ cwd, status, error: null });
+        const next: Fetched = { key, cwd, status, error: null };
+        rememberStatus(next);
+        if (!cancelled) setFetched(next);
       },
       (cause: unknown) => {
-        if (!cancelled) setFetched({ cwd, status: null, error: messageOf(cause) });
+        const next: Fetched = { key, cwd, status: null, error: messageOf(cause) };
+        rememberStatus(next);
+        if (!cancelled) setFetched(next);
       },
     );
     return () => {
       cancelled = true;
     };
-  }, [cwd, threadStatus]);
+  }, [cwd, key, activeHostId, threadStatus]);
 
-  const current = fetched !== null && fetched.cwd === cwd ? fetched : null;
+  const current =
+    key === null
+      ? null
+      : fetched !== null && fetched.key === key
+        ? fetched
+        : (statusCache.get(key) ?? null);
   return {
     status: current?.status ?? null,
     error: current?.error ?? null,

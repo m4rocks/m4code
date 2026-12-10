@@ -15,6 +15,18 @@ type View =
   | { kind: "problem"; problem: FileProblem; size: number }
   | { kind: "ready"; text: string };
 
+const MAX_CACHED_FILES = 40;
+const fileViewCache = new Map<string, Exclude<View, { kind: "loading" }>>();
+
+function rememberFileView(path: string, next: Exclude<View, { kind: "loading" }>): void {
+  fileViewCache.delete(path);
+  if (fileViewCache.size >= MAX_CACHED_FILES) {
+    const oldest = fileViewCache.keys().next();
+    if (!oldest.done) fileViewCache.delete(oldest.value);
+  }
+  fileViewCache.set(path, next);
+}
+
 /**
  * One file in the editor: Monaco on the host's copy of it. Mod+S writes it back; the dirty dot in the tab bar comes
  * from the store, so an unsaved edit survives a look at another tab. A file the host says is binary or enormous
@@ -25,7 +37,7 @@ export function FileTab({ path }: { path: string }) {
   const draft = useEditor((store) => store.drafts[path]);
   const setDraft = useEditor((store) => store.setDraft);
   const revision = useFileChanged(path);
-  const [view, setView] = useState<View>({ kind: "loading" });
+  const [view, setView] = useState<View>(() => fileViewCache.get(path) ?? { kind: "loading" });
   const [generation, setGeneration] = useState(0);
 
   useEffect(() => {
@@ -36,15 +48,24 @@ export function FileTab({ path }: { path: string }) {
         if (cancelled) return;
         const problem = fileProblem(file);
         if (problem !== null) {
-          setView({ kind: "problem", problem, size: file.size });
+          const next: Exclude<View, { kind: "loading" }> = { kind: "problem", problem, size: file.size };
+          rememberFileView(path, next);
+          setView(next);
           return;
         }
+        const nextText = file.text ?? "";
+        const prevCached = fileViewCache.get(path);
+        const unchanged = prevCached?.kind === "ready" && prevCached.text === nextText;
+        const next: Exclude<View, { kind: "loading" }> = { kind: "ready", text: nextText };
+        rememberFileView(path, next);
         // The disk copy always lands in the view, even with an unsaved edit in front of it: the draft is what the
         // reader sees, and the view is the baseline a save leaves behind. Skipping it here used to leave the tab
         // on "Reading file…" forever once the draft was saved away.
-        setView({ kind: "ready", text: file.text ?? "" });
-        // A draft keeps the mounted editor as it is, so a refresh under it does not throw the cursor away.
-        if (useEditor.getState().drafts[path] === undefined) setGeneration((current) => current + 1);
+        setView(next);
+        // A draft keeps the mounted editor as it is, and an unchanged SWR revalidation does not remount Monaco.
+        if (!unchanged && useEditor.getState().drafts[path] === undefined) {
+          setGeneration((current) => current + 1);
+        }
       })
       .catch((error: unknown) => {
         if (cancelled) return;
@@ -62,6 +83,7 @@ export function FileTab({ path }: { path: string }) {
       .then(() => {
         setDraft(path, null);
         // The saved text is the new baseline, whatever the view held before; a problem view stays put until reread.
+        rememberFileView(path, { kind: "ready", text });
         setView((current) => (current.kind === "problem" ? current : { kind: "ready", text }));
       })
       .catch((error: unknown) => {

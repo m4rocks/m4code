@@ -1,7 +1,7 @@
 import type { Event } from "@/protocol/Event";
 
 import { api } from "./api";
-import { useAppStore } from "./store";
+import { useAppStore, type ThreadDetails } from "./store";
 
 /**
  * The conversations this client holds: one fetch per thread, then the thread's own events keep it live, and the
@@ -10,6 +10,9 @@ import { useAppStore } from "./store";
  * A fetch in flight buffers that thread's events. `threads.get` answers from a snapshot taken when the host
  * handled it, so an `entry` published a moment later arrives first; applying it to the older snapshot and then
  * overwriting with the answer loses it. Buffering and replaying over the answer keeps both.
+ *
+ * Released threads keep a bounded LRU snapshot cache so switching back to a recent conversation renders
+ * immediately while `threads.get` re-subscribes and refreshes in the background.
  */
 
 /** Thread id for the events that belong to one conversation; `null` for workspace-wide ones. */
@@ -22,6 +25,38 @@ export function detailThreadId(event: Event): string | null {
     default:
       return null;
   }
+}
+
+const MAX_CACHED_THREADS = 24;
+/** Recently closed conversations kept for instant stale-while-revalidate display on switch-back. */
+const snapshotCache = new Map<string, ThreadDetails>();
+
+function rememberSnapshot(id: string, detail: ThreadDetails): void {
+  snapshotCache.delete(id);
+  if (snapshotCache.size >= MAX_CACHED_THREADS) {
+    const oldest = snapshotCache.keys().next();
+    if (!oldest.done) snapshotCache.delete(oldest.value);
+  }
+  snapshotCache.set(id, detail);
+}
+
+function takeCachedSnapshot(id: string): ThreadDetails | undefined {
+  const cached = snapshotCache.get(id);
+  if (cached === undefined) return undefined;
+  // Refresh LRU recency.
+  snapshotCache.delete(id);
+  snapshotCache.set(id, cached);
+  return cached;
+}
+
+/** Drops any cached snapshot for a deleted or unmounted thread. */
+export function evictCachedThread(id: string): void {
+  snapshotCache.delete(id);
+}
+
+/** Clears all cached snapshots (used by tests). */
+export function clearCachedThreads(): void {
+  snapshotCache.clear();
 }
 
 /** Events that arrived while that thread's `threads.get` was in flight. */
@@ -49,6 +84,15 @@ export function loadThread(id: string, options: { refresh?: boolean } = {}): Pro
   if (!options.refresh && store.openThreads.includes(id) && store.details[id] !== undefined) {
     return Promise.resolve();
   }
+  // Seed from LRU cache synchronously so returning to a recent session renders immediately without a blank flash.
+  if (store.details[id] === undefined) {
+    const cached = takeCachedSnapshot(id);
+    if (cached !== undefined) {
+      useAppStore.setState((state) => ({
+        details: { ...state.details, [id]: cached },
+      }));
+    }
+  }
   store.openThread(id);
   const attempt = nextAttempt;
   nextAttempt += 1;
@@ -70,6 +114,7 @@ async function fetchDetails(id: string, attempt: number): Promise<void> {
     else gaps.delete(id);
   } catch {
     if (!owns()) return;
+    snapshotCache.delete(id);
     useAppStore.getState().closeThread(id);
     useAppStore.getState().dropDetails(id);
     gaps.delete(id);
@@ -117,6 +162,7 @@ export function routeEvent(event: Event, hostId?: string): void {
     else useAppStore.getState().applyEvent(ev);
   };
   if (id === null) {
+    if (event.type === "threadRemoved") snapshotCache.delete(event.id);
     apply(event);
     return;
   }
@@ -138,6 +184,10 @@ export function routeEvent(event: Event, hostId?: string): void {
 
 /** Unsubscribes and forgets one conversation, so the next selection is the only one the socket carries. */
 export function releaseThread(id: string): void {
+  const existing = useAppStore.getState().details[id];
+  if (existing !== undefined && (existing.entries.length > 0 || existing.state !== null)) {
+    rememberSnapshot(id, existing);
+  }
   owning.delete(id);
   buffering.delete(id);
   loading.delete(id);

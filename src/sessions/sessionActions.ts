@@ -2,6 +2,7 @@ import { toast } from "sonner";
 
 import { compactThread, reviewThread } from "@/chat/actions";
 import { api } from "@/runtime/api";
+import { evictCachedThread } from "@/runtime/details";
 import { useSelection } from "@/runtime/selection";
 import { patchThreadOptimistic, useAppStore } from "@/runtime/store";
 
@@ -90,6 +91,7 @@ export function forkSession(id: string): void {
 export function deleteSession(id: string): void {
   // Close the conversation first: its events stop arriving before the row disappears.
   if (useSelection.getState().threadId === id) useSelection.getState().select(null);
+  evictCachedThread(id);
   const snapshot = useAppStore.getState();
   const prevThread = snapshot.threads[id];
   const prevOwner = snapshot.threadHosts[id];

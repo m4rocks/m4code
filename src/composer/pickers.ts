@@ -6,7 +6,7 @@ import type { HarnessInfo } from "@/protocol/HarnessInfo";
 import type { ThreadState } from "@/protocol/ThreadState";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import { api } from "@/runtime/api";
-import { useAppStore } from "@/runtime/store";
+import { patchThreadOptimistic, patchThreadStateOptimistic } from "@/runtime/store";
 
 import {
   availableHarnesses,
@@ -80,27 +80,6 @@ function catalog(harnesses: HarnessInfo[], own?: { harness: Harness; models: Arr
 /** The model value an agent uses for "whatever the account defaults to". */
 const AGENT_DEFAULT = "default";
 
-/** Optimistically patches a thread's summary in the store so composer picks reflect immediately. */
-function patchThreadOptimistically(
-  threadId: string,
-  patch: Partial<Pick<ThreadSummary, "model" | "effort" | "permission" | "harness">>,
-): (() => void) | null {
-  const state = useAppStore.getState();
-  const prev = state.threads[threadId];
-  if (!prev) return null;
-  const hostId = state.threadHosts[threadId] ?? state.primaryHostId;
-  const apply = (next: ThreadSummary) => {
-    const cur = useAppStore.getState();
-    if (hostId !== null && cur.environments[hostId] !== undefined) {
-      cur.applyEnvironmentEvent(hostId, { type: "thread", seq: 0, thread: next });
-    } else {
-      useAppStore.setState((s) => ({ threads: { ...s.threads, [threadId]: next } }));
-    }
-  };
-  apply({ ...prev, ...patch });
-  return () => apply(prev);
-}
-
 export function threadPicker({
   threadId,
   summary,
@@ -150,7 +129,7 @@ export function threadPicker({
           value: thinkingValue,
           choices: thinkingChoices,
           onPick: (value) => {
-            const rollback = patchThreadOptimistically(threadId, { effort: value });
+            const rollback = patchThreadOptimistic(threadId, { effort: value });
             void api.setThreadOption(threadId, "thought_level", value).catch((error) => {
               rollback?.();
               report("Could not change the thinking level")(error);
@@ -167,7 +146,19 @@ export function threadPicker({
           value: currentMode(state) ?? "",
           choices: modes.map(([value, label]) => ({ value, label })),
           // ACP modes travel as a config option; the host routes the category to the session.
-          onPick: (value) => api.setThreadOption(threadId, "mode", value).catch(report("Could not change the mode")),
+          onPick: (value) => {
+            const rollback = patchThreadStateOptimistic(threadId, (cur) => ({
+              ...cur,
+              mode: value,
+              config: cur.config.map((opt) =>
+                opt.category === "mode" || opt.id === "mode" ? { ...opt, current: value } : opt,
+              ),
+            }));
+            void api.setThreadOption(threadId, "mode", value).catch((error) => {
+              rollback?.();
+              report("Could not change the mode")(error);
+            });
+          },
         }
       : null;
 
@@ -184,7 +175,7 @@ export function threadPicker({
     effortName,
     onPickModel: (choice) => {
       if (choice.harness === current && choice.id === modelValue) return;
-      const rollback = patchThreadOptimistically(threadId, {
+      const rollback = patchThreadOptimistic(threadId, {
         harness: choice.harness,
         model: choice.id,
       });

@@ -1,5 +1,5 @@
 import { Check } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { cn } from "@/lib/utils";
 import type { ElicitationField } from "@/protocol/ElicitationField";
@@ -229,39 +229,63 @@ export function PendingRequestCard({
     });
   };
 
+  const latestKeyRef = useRef({
+    request,
+    threadId,
+    numbered,
+    choiceFields,
+    multi,
+    decline,
+    submit,
+    choose,
+  });
+  useEffect(() => {
+    latestKeyRef.current = {
+      request,
+      threadId,
+      numbered,
+      choiceFields,
+      multi,
+      decline,
+      submit,
+      choose,
+    };
+  });
+
   // Digits, Enter and Esc, as the old app's chat scope handled them; a focused field keeps its own keys.
   useEffect(() => {
-    if (!request) return undefined;
     const onKey = (event: KeyboardEvent) => {
+      const current = latestKeyRef.current;
+      if (!current.request) return;
       const target = event.target as HTMLElement | null;
       if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (event.key === "Escape") {
         event.preventDefault();
-        decline();
+        current.decline();
         return;
       }
       if (/^[1-9]$/.test(event.key)) {
-        const picked = numbered[Number(event.key) - 1];
+        const picked = current.numbered[Number(event.key) - 1];
         if (!picked) return;
         event.preventDefault();
         if (picked.field === null) {
-          void respondApproval(threadId, request.id, picked.value);
+          void respondApproval(current.threadId, current.request.id, picked.value);
           return;
         }
-        const field = choiceFields.find((entry) => entry.field === picked.field);
-        if (field) choose(field, picked.value);
+        const field = current.choiceFields.find((entry) => entry.field === picked.field);
+        if (field) current.choose(field, picked.value);
         return;
       }
-      if (event.key === "Enter" && request.kind === "question" && multi) {
+      if (event.key === "Enter" && current.request.kind === "question" && current.multi) {
         event.preventDefault();
-        submit();
+        current.submit();
       }
     };
     // Capture phase: the old app declined a pending question before Escape reached the turn that queued it.
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  });
+  }, []);
 
   if (!request) return null;
 

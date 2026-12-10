@@ -5,6 +5,7 @@ import type { Checkpoint } from "@/protocol/Checkpoint";
 import type { ConfigOption } from "@/protocol/ConfigOption";
 import { api, call } from "@/runtime/api";
 import { useSelection } from "@/runtime/selection";
+import { patchThreadOptimistic, patchThreadStateOptimistic } from "@/runtime/store";
 import { useShellLayout } from "@/shell/layout";
 
 import { clipQuote, useComposerDraft } from "./composerDraft";
@@ -75,10 +76,15 @@ export async function sendQueuedNow(
   text: string,
   attachments: string[],
 ): Promise<void> {
+  const rollback = patchThreadStateOptimistic(threadId, (state) => ({
+    ...state,
+    queued: state.queued.filter((item) => item.id !== id),
+  }));
   try {
     await api.sendMessage({ threadId, text, attachments, steer: true });
     await api.removeQueued(threadId, id);
   } catch (error) {
+    rollback?.();
     notifyFailure("Could not send the queued message", error);
   }
 }
@@ -199,9 +205,11 @@ export async function reviewThread(threadId: string): Promise<void> {
 }
 
 export async function renameThread(threadId: string, title: string): Promise<void> {
+  const rollback = patchThreadOptimistic(threadId, { title });
   try {
     await api.renameThread(threadId, title);
   } catch (error) {
+    rollback?.();
     notifyFailure("Could not rename the session", error);
   }
 }
@@ -211,9 +219,14 @@ export async function respondApproval(
   requestId: string,
   optionId: string | null,
 ): Promise<void> {
+  const rollback = patchThreadStateOptimistic(threadId, (state) => ({
+    ...state,
+    pending: state.pending.filter((item) => item.id !== requestId),
+  }));
   try {
     await api.respondApproval(threadId, requestId, optionId);
   } catch (error) {
+    rollback?.();
     notifyFailure("Could not answer the request", error);
   }
 }
@@ -223,9 +236,14 @@ export async function respondQuestion(
   requestId: string,
   answers: Record<string, string | string[] | boolean> | null,
 ): Promise<void> {
+  const rollback = patchThreadStateOptimistic(threadId, (state) => ({
+    ...state,
+    pending: state.pending.filter((item) => item.id !== requestId),
+  }));
   try {
     await api.respondQuestion(threadId, requestId, answers);
   } catch (error) {
+    rollback?.();
     notifyFailure("Could not answer the question", error);
   }
 }

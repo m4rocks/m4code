@@ -3,6 +3,7 @@ import { useRef, useState } from "react";
 
 import type { QueuedMessage } from "@/protocol/QueuedMessage";
 import { api } from "@/runtime/api";
+import { patchThreadStateOptimistic } from "@/runtime/store";
 
 import { notifyFailure, sendQueuedNow } from "./actions";
 import { firstLine } from "./markdown.logic";
@@ -37,11 +38,16 @@ function QueueRow({
       onEdit(null);
       return;
     }
+    const rollback = patchThreadStateOptimistic(threadId, (state) => ({
+      ...state,
+      queued: state.queued.map((item) => (item.id === message.id ? { ...item, text } : item)),
+    }));
+    onEdit(null);
     setBusy(true);
     try {
       await api.editQueued(threadId, message.id, text);
-      onEdit(null);
     } catch (error) {
+      rollback?.();
       notifyFailure("Could not edit the queued message", error);
     } finally {
       setBusy(false);
@@ -49,10 +55,15 @@ function QueueRow({
   };
 
   const remove = async () => {
+    const rollback = patchThreadStateOptimistic(threadId, (state) => ({
+      ...state,
+      queued: state.queued.filter((item) => item.id !== message.id),
+    }));
     setBusy(true);
     try {
       await api.removeQueued(threadId, message.id);
     } catch (error) {
+      rollback?.();
       notifyFailure("Could not remove the queued message", error);
       setBusy(false);
     }

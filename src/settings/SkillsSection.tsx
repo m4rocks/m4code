@@ -87,12 +87,25 @@ export function SkillsSection() {
   };
 
   const handleToggle = (skill: SkillInfo, enabled: boolean) => {
+    const queryKey = ["skills", "list", projectId ?? "global"];
+    const previous = queryClient.getQueryData<SkillInfo[]>(queryKey);
+    if (previous !== undefined) {
+      queryClient.setQueryData<SkillInfo[]>(
+        queryKey,
+        previous.map((item) =>
+          item.name === skill.name
+            ? { ...item, enabled, ...(projectId === undefined ? { globalEnabled: enabled } : {}) }
+            : item,
+        ),
+      );
+    }
     api
       .toggleSkill(skill.name, enabled, projectId)
       .then(() => void invalidateSkills())
-      .catch((error: unknown) =>
-        toast.error(`Could not turn ${skill.name} ${enabled ? "on" : "off"}`, { description: messageOf(error) }),
-      );
+      .catch((error: unknown) => {
+        if (previous !== undefined) queryClient.setQueryData(queryKey, previous);
+        toast.error(`Could not turn ${skill.name} ${enabled ? "on" : "off"}`, { description: messageOf(error) });
+      });
   };
 
   const handleInstall = (entry: SkillCatalogEntry) => {

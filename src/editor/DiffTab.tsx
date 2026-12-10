@@ -1,7 +1,7 @@
 import { FileDiff as PierreFileDiff, type FileDiffOptions } from "@pierre/diffs/react";
 import { parseDiffFromFile } from "@pierre/diffs";
 import { ChevronDown, ChevronRight, Columns2, RefreshCw, Rows2 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 
 import type { FileDiff } from "@/protocol/FileDiff";
 import { cn } from "@/lib/utils";
@@ -11,7 +11,6 @@ import { Button } from "@/ui/button";
 import type { EditorTab } from "./editorStore";
 import {
   diffFileEntries,
-  diffFileEntry,
   diffTotals,
   emptyDiffMessage,
   expandOnly,
@@ -25,6 +24,18 @@ import { useResolvedTheme } from "./useResolvedTheme";
 type DiffKind = Extract<EditorTab, { kind: "diff" } | { kind: "checkpoint" }>;
 
 type View = { kind: "loading" } | { kind: "error"; message: string } | { kind: "ready"; files: FileDiff[] };
+
+const MAX_CACHED_DIFFS = 16;
+const diffCache = new Map<string, FileDiff[]>();
+
+function rememberDiff(id: string, files: FileDiff[]): void {
+  diffCache.delete(id);
+  if (diffCache.size >= MAX_CACHED_DIFFS) {
+    const oldest = diffCache.keys().next();
+    if (!oldest.done) diffCache.delete(oldest.value);
+  }
+  diffCache.set(id, files);
+}
 
 /** Unified unless the reader asks for two columns; remembered across diff tabs for the session. */
 let preferredStyle: "unified" | "split" = "unified";
@@ -63,8 +74,9 @@ function statusColor(entry: DiffFileEntry): string {
 }
 
 /** One file of a diff: a header that folds it, and the renderer's view of the change. */
-function DiffFile({
+const DiffFile = memo(function DiffFile({
   file,
+  entry,
   style,
   mode,
   collapsed,
@@ -72,19 +84,25 @@ function DiffFile({
   onMountSection,
 }: {
   file: FileDiff;
+  entry: DiffFileEntry;
   style: "unified" | "split";
   mode: "dark" | "light";
   collapsed: boolean;
   onToggle: () => void;
   onMountSection: (node: HTMLDivElement | null) => void;
 }) {
-  const entry = diffFileEntry(file);
-  const diff = entry.binary
-    ? null
-    : parseDiffFromFile(
-        file.old === null ? null : { name: file.oldPath ?? file.path, contents: file.old },
-        file.new === null ? null : { name: file.path, contents: file.new },
-      );
+  // Parse hunks lazily only while expanded so folding a large file skips the diff parser entirely.
+  const diff = useMemo(
+    () =>
+      collapsed || entry.binary
+        ? null
+        : parseDiffFromFile(
+            file.old === null ? null : { name: file.oldPath ?? file.path, contents: file.old },
+            file.new === null ? null : { name: file.path, contents: file.new },
+          ),
+    [collapsed, entry.binary, file.new, file.old, file.oldPath, file.path],
+  );
+  const options = useMemo(() => diffOptions(mode, style), [mode, style]);
 
   return (
     <div ref={onMountSection} className="border-b border-border/60">
@@ -122,11 +140,11 @@ function DiffFile({
         (diff === null ? (
           <p className="px-3 pb-2 text-xs text-subtle-foreground">Binary file, so there is nothing to compare.</p>
         ) : (
-          <PierreFileDiff fileDiff={diff} options={diffOptions(mode, style)} />
+          <PierreFileDiff fileDiff={diff} options={options} />
         ))}
     </div>
   );
-}
+});
 
 /**
  * A diff tab: the working tree, a file, or the changes one turn made. The host answers with whole files, which the
@@ -139,10 +157,14 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
   const [revision, setRevision] = useState(0);
   const sections = useRef(new Map<string, HTMLDivElement>());
 
+  const id = tabKey(tab);
   // The answer is stamped with the request it belongs to, so a reload shows "loading" without setting state in an
   // effect and a late answer for the old request cannot paint over the new one.
-  const key = `${tabKey(tab)}:${revision}`;
-  const [answer, setAnswer] = useState<{ key: string; view: View } | null>(null);
+  const key = `${id}:${revision}`;
+  const [answer, setAnswer] = useState<{ key: string; view: View } | null>(() => {
+    const cached = diffCache.get(id);
+    return cached !== undefined ? { key, view: { kind: "ready", files: cached } } : null;
+  });
 
   useEffect(() => {
     let cancelled = false;
@@ -150,6 +172,7 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
       tab.kind === "diff" ? api.gitDiff(tab.cwd, tab.path, tab.staged) : api.checkpointDiff(tab.threadId, tab.ordinal);
     request
       .then((files) => {
+        rememberDiff(id, files);
         if (!cancelled) setAnswer({ key, view: { kind: "ready", files } });
       })
       .catch((error: unknown) => {
@@ -158,7 +181,7 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
     return () => {
       cancelled = true;
     };
-  }, [tab, key]);
+  }, [tab, id, key]);
 
   const view: View = answer !== null && answer.key === key ? answer.view : { kind: "loading" };
 
@@ -261,10 +284,11 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
             </p>
           )}
           {view.kind === "ready" &&
-            view.files.map((file) => (
+            view.files.map((file, index) => (
               <DiffFile
                 key={file.path}
                 file={file}
+                entry={entries[index]!}
                 style={style}
                 mode={mode}
                 collapsed={collapsed.includes(file.path)}

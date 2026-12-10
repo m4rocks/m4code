@@ -61,13 +61,12 @@ export function GithubView() {
   const closeGithub = useShellView((state) => state.closeGithub);
   const openedFor = useShellView((state) => state.githubCwd);
   const threadId = useSelection((state) => state.threadId);
-  const threads = useAppStore((state) => state.threads);
+  const threadCwd = useAppStore((state) => (threadId === null ? null : (state.threads[threadId]?.cwd ?? null)));
   const projects = useAppStore((state) => state.projects);
   const home = useAppStore((state) => state.welcome?.home ?? null);
   const harnesses = useAppStore((state) => state.harnesses);
   const platform = usePlatform();
 
-  const threadCwd = threadId === null ? null : (threads[threadId]?.cwd ?? null);
   // The folder the pane was opened for wins: the old app's GitHub view never followed the selection, so browsing
   // issues in one repository stays there while another session is picked behind it.
   const cwd = openedFor ?? preferredCwd({ threadCwd, projects, home });
@@ -81,8 +80,7 @@ export function GithubView() {
   const [opened, setOpened] = useState<{ item: GithubItem; cwd: string | null } | null>(null);
 
   const root = useRef<HTMLDivElement | null>(null);
-  const width = useContainerWidth(root);
-  const wide = width >= WIDE;
+  const wide = useIsWide(root, WIDE);
 
   // The pane takes the keyboard when it opens, so Escape works without a click first.
   useEffect(() => {
@@ -106,6 +104,7 @@ export function GithubView() {
     queryFn: () => githubItems({ cwd: cwd ?? "", ...params }),
     enabled: cwd !== null && repoQuery.isSuccess,
     retry: false,
+    staleTime: 30_000,
     // A filter change keeps the rows that were there on screen instead of flashing the skeleton.
     placeholderData: (previous) => previous,
   });
@@ -118,6 +117,7 @@ export function GithubView() {
     queryFn: () => githubDetail(cwd ?? "", selected?.number ?? 0),
     enabled: cwd !== null && repoQuery.isSuccess && selected !== null,
     retry: false,
+    staleTime: 30_000,
   });
 
   const page = listQueryResult.data;
@@ -176,7 +176,7 @@ export function GithubView() {
     if (cwd === null || selected === null) return;
     const target = initialNewSession({
       projects,
-      threads: Object.values(threads),
+      threads: Object.values(useAppStore.getState().threads),
       harnesses,
       preferredProjectId: project?.id ?? null,
     });
@@ -493,21 +493,25 @@ function PhaseState({
   );
 }
 
-/** The pane's own width: the layout turns at 860, so a resize has to be watched, not the window's. */
-function useContainerWidth(ref: RefObject<HTMLDivElement | null>): number {
-  const [width, setWidth] = useState(0);
+/** Only flips when the pane crosses `threshold`, avoiding per-pixel React re-renders during drag resizes. */
+function useIsWide(ref: RefObject<HTMLDivElement | null>, threshold: number): boolean {
+  const [wide, setWide] = useState(false);
   useEffect(() => {
     const node = ref.current;
     if (node === null) return;
+    const check = (width: number) => {
+      const next = width >= threshold;
+      setWide((prev) => (prev === next ? prev : next));
+    };
     const observer = new ResizeObserver((entries) => {
       const entry = entries[0];
-      if (entry !== undefined) setWidth(entry.contentRect.width);
+      if (entry !== undefined) check(entry.contentRect.width);
     });
     observer.observe(node);
-    setWidth(node.getBoundingClientRect().width);
+    check(node.getBoundingClientRect().width);
     return () => observer.disconnect();
-  }, [ref]);
-  return width;
+  }, [ref, threshold]);
+  return wide;
 }
 
 /** The open and closed counts of the pages this client already holds, per tab. */

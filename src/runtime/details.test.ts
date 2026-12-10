@@ -4,7 +4,7 @@ import type { Entry } from "@/protocol/Entry";
 import type { ThreadDetail } from "@/protocol/ThreadDetail";
 import type { ThreadState } from "@/protocol/ThreadState";
 
-import { loadThread, releaseThread, routeEvent } from "./details";
+import { clearCachedThreads, loadThread, releaseThread, routeEvent } from "./details";
 import { useAppStore } from "./store";
 
 const mocks = vi.hoisted(() => ({ getThread: vi.fn(), unsubscribeThread: vi.fn() }));
@@ -86,6 +86,7 @@ function deferred<T>() {
 }
 
 beforeEach(() => {
+  clearCachedThreads();
   mocks.getThread.mockReset();
   mocks.unsubscribeThread.mockReset().mockResolvedValue(null);
   useAppStore.setState({
@@ -182,5 +183,22 @@ describe("thread details", () => {
     await first;
 
     expect(useAppStore.getState().details.t1?.entries).toEqual([user]);
+  });
+
+  it("seeds cached details immediately when returning to a recent thread while refreshing", async () => {
+    mocks.getThread.mockResolvedValueOnce(detail([user]));
+    await loadThread("t1");
+    releaseThread("t1");
+    expect(useAppStore.getState().details.t1).toBeUndefined();
+
+    const refresh = deferred<ThreadDetail>();
+    mocks.getThread.mockReturnValueOnce(refresh.promise);
+    const loading = loadThread("t1");
+    // Cached entries appear synchronously before the host replies.
+    expect(useAppStore.getState().details.t1?.entries).toEqual([user]);
+
+    refresh.resolve(detail([user, agent]));
+    await loading;
+    expect(useAppStore.getState().details.t1?.entries).toEqual([user, agent]);
   });
 });
