@@ -59,6 +59,20 @@ describe("foldTurns", () => {
     expect(header.kind === "turn" && header.header.startedAt).toBe(1_000);
   });
 
+  it("leaves the last turn folded while the session is only starting, its message still queued", () => {
+    const spans = [{ entryIndex: 0, startedAt: 1_000, endedAt: 43_000 }];
+    const starting = foldTurns(buildTimeline(entries.slice(0, 5)), { ...closed, spans, running: true, turnStartedAt: null });
+    expect(shape(starting)).toEqual(["user", "header:done", "agent:Fixed it."]);
+  });
+
+  it("does not fold the words before a steer while the run they belong to is still going", () => {
+    const steered: Entry[] = [{ User: "fix it" }, tool("a"), { Agent: "On it." }, { User: "also the docs" }, tool("b")];
+    const spans = [{ entryIndex: 0, startedAt: 1_000, endedAt: null }];
+    const timestamps = [1_000, null, null, 5_000, null];
+    const live = foldTurns(buildTimeline(steered), { ...closed, spans, timestamps, running: true, turnStartedAt: 1_000 });
+    expect(shape(live)).toEqual(["user", "work", "agent:On it.", "user", "header:working", "work"]);
+  });
+
   it("never folds a turn that was stopped or failed", () => {
     const stopped: Entry[] = [
       { User: "go" },

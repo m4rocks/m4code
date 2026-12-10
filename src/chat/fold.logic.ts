@@ -118,7 +118,12 @@ export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
     const start = turn[0]!.index;
     const next = turns[at + 1];
     const end = next === undefined ? Number.POSITIVE_INFINITY : next[0]!.index;
-    const live = input.running && at === turns.length - 1;
+    const timing = turnTiming(start, end, input.spans, input.timestamps);
+    // A run with no end is still going, whichever turn it sits in.
+    const open = timing.startedAt !== null && timing.endedAt === null;
+    // The last turn is the live one only once the host has started it: a session that is still starting, with the
+    // message waiting in its queue, has not reopened the turn before it.
+    const live = input.running && at === turns.length - 1 && (input.turnStartedAt !== null || open);
     const pushRows = (list: TimelineRow[]) => {
       for (const row of list) out.push({ kind: "row", key: row.key, row });
     };
@@ -126,9 +131,7 @@ export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
 
     const key = foldKey(start);
     if (live) {
-      // A live turn counts up from when the host started it. A turn the agent took up on its own after this one was
-      // over counts from its own start, which the host also reports.
-      const timing = turnTiming(start, end, input.spans, input.timestamps);
+      // A live turn counts up from when the host started it, or else from its open run; never from one that ended.
       out.push({
         kind: "turn",
         key: `turn-${start}`,
@@ -136,7 +139,7 @@ export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
           key: `turn-${start}`,
           foldKey: key,
           working: true,
-          startedAt: input.turnStartedAt ?? timing.startedAt,
+          startedAt: input.turnStartedAt ?? (open ? timing.startedAt : null),
           durationMs: null,
           expanded: true,
         },
@@ -145,12 +148,12 @@ export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
       return;
     }
 
-    const hidden = body.length === 0 || endedEarly(body) ? new Set<string>() : hiddenRows(body);
+    // The words before a steer belong to a run that is still going: nothing of it folds until the run is over.
+    const hidden = body.length === 0 || open || endedEarly(body) ? new Set<string>() : hiddenRows(body);
     if (hidden.size === 0) {
       pushRows(body);
       return;
     }
-    const timing = turnTiming(start, end, input.spans, input.timestamps);
     const expanded = input.unfoldAll === true || input.isOpen(key);
     out.push({
       kind: "turn",
