@@ -19,7 +19,7 @@ export function Panel({
   return (
     <Tag
       className={cn(
-        "flex min-h-0 min-w-0 shrink-0 flex-col gap-1 overflow-hidden rounded-[var(--panel-radius)] border border-panel-border bg-card p-1 shadow-xs",
+        "flex min-h-0 min-w-0 shrink-0 flex-col gap-1.5 overflow-hidden rounded-[var(--panel-radius)] border border-panel-border bg-card p-2 shadow-xs",
         className,
       )}
     >
@@ -28,12 +28,12 @@ export function Panel({
   );
 }
 
-/** A card's heading: the old app's 10.5px semibold label, 8px in and 4px down. */
+/** A card's heading: a small semibold label, in line with the rows under it. */
 export function PanelLabel({ children, className }: { children: ReactNode; className?: string }) {
   return (
     <div
       className={cn(
-        "flex shrink-0 items-center justify-between gap-2 px-2 pt-1 text-[11.5px] font-semibold text-subtle-foreground uppercase",
+        "flex shrink-0 items-center justify-between gap-2 px-2.5 pt-1 pb-0.5 text-[11.5px] font-semibold text-subtle-foreground uppercase",
         className,
       )}
     >
@@ -42,12 +42,12 @@ export function PanelLabel({ children, className }: { children: ReactNode; class
   );
 }
 
-/** The rows inside a card, 1px apart. */
+/** The rows inside a card, a hair apart. */
 export function PanelRows({ children, className }: { children: ReactNode; className?: string }) {
-  return <div className={cn("flex flex-col gap-px", className)}>{children}</div>;
+  return <div className={cn("flex flex-col gap-0.5", className)}>{children}</div>;
 }
 
-/** A row inside a card: 26px tall, 8px in, a 14px lead and its label. */
+/** A row inside a card: as tall as a small button (`h-7`), with its lead and label. */
 export function PanelRow({
   children,
   onClick,
@@ -69,11 +69,12 @@ export function PanelRow({
       {...(onClick === undefined ? {} : { type: "button" as const, onClick, disabled })}
       title={title}
       className={cn(
-        "flex h-[26px] w-full min-w-0 items-center gap-2 rounded-[6px] px-2 text-left text-[13.5px] leading-[1.35] outline-none transition-colors",
+        "flex h-7 w-full min-w-0 items-center gap-2.5 rounded-md px-2.5 text-left text-[14px] leading-[1.35] outline-none transition-colors",
         // The same hover as a menu item, so every list of actions in the app reads alike.
         onClick === undefined ? "" : "cursor-pointer hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent",
         active && "bg-row-active",
-        disabled === true && "pointer-events-none opacity-50",
+        // One dimming, not two on top of an already subtle colour.
+        disabled === true && "pointer-events-none opacity-60",
         className,
       )}
     >

@@ -28,7 +28,7 @@ export function SettingsSection({
 }) {
   return (
     <section className="mt-5 first:mt-1">
-      <div className="flex items-center justify-between gap-2 px-3.5 pb-1">
+      <div className="flex items-center justify-between gap-2 px-6 pb-2">
         <h3 className="text-[11.5px] font-semibold tracking-[0.08em] text-subtle-foreground uppercase">
           {title}
         </h3>
@@ -36,7 +36,7 @@ export function SettingsSection({
       </div>
       <div className="divide-y divide-border">{children}</div>
       {footnote === undefined ? null : (
-        <p className="mt-1.5 px-3.5 text-[12.5px] text-subtle-foreground">{footnote}</p>
+        <p className="mt-2 px-6 text-[12.5px] text-subtle-foreground">{footnote}</p>
       )}
     </section>
   );
@@ -58,7 +58,7 @@ export function SettingRow({
   return (
     <div
       className={cn(
-        "flex flex-col gap-2 px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between",
+        "flex flex-col gap-2 px-6 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4",
         className,
       )}
     >
@@ -141,7 +141,7 @@ export function SettingText({
   return (
     <Input
       aria-label={label}
-      className={cn("h-7 w-56 font-mono text-[13px]", className)}
+      className={cn("h-8 w-56 font-mono text-[13px]", className)}
       placeholder={placeholder}
       value={shown}
       onChange={(event) => setDraft({ base: value, text: event.target.value })}
@@ -186,7 +186,7 @@ export function SettingNumber({
       <Input
         aria-label={label}
         inputMode="numeric"
-        className="h-7 w-16 text-center font-mono text-[13px]"
+        className="h-8 w-16 text-center font-mono text-[13px]"
         value={shown}
         onChange={(event) => setDraft({ base: value, text: event.target.value })}
         onBlur={commit}

@@ -48,9 +48,9 @@ export function ThoughtBlock({
       ) : null}
     </TraceLine>
   );
-  if (!collapsible) return <div className={cn("flex min-w-0 py-[2px]", className)}>{line}</div>;
+  if (!collapsible) return <div className={cn("flex min-w-0 py-1", className)}>{line}</div>;
   return (
-    <TraceCollapsible open={shown} onOpenChange={onToggle} className={cn("py-[2px]", className)}>
+    <TraceCollapsible open={shown} onOpenChange={onToggle} className={cn("py-1", className)}>
       <TraceCollapsibleTrigger aria-label={shown ? "Hide this thought" : "Show this thought"}>
         {line}
       </TraceCollapsibleTrigger>

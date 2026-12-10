@@ -85,7 +85,7 @@ export function RunRow({
   const Icon = runIsExploration(row.items) ? Telescope : ListChecks;
 
   return (
-    <TraceCollapsible open={open} onOpenChange={onToggle} className={cn("py-[2px]", className)}>
+    <TraceCollapsible open={open} onOpenChange={onToggle} className={cn("py-1", className)}>
       <TraceCollapsibleTrigger aria-label={`${summary}, ${open ? "hide" : "show"} the steps`}>
         <TraceLine status={running ? "running" : failed ? "error" : undefined}>
           <TraceIcon>
@@ -99,7 +99,7 @@ export function RunRow({
         </TraceLine>
       </TraceCollapsibleTrigger>
       <TraceCollapsibleContent className="pl-3">
-        <div className="flex flex-col gap-[2px]">
+        <div className="flex flex-col gap-1">
           {row.items.map((item, index) =>
             item.kind === "tool" ? (
               <ToolCard

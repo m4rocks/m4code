@@ -232,7 +232,7 @@ function HarnessDetail({
 
   return (
     <div className="mt-1">
-      <header className="flex flex-col gap-1.5 px-3.5">
+      <header className="flex flex-col gap-1.5 px-6">
         <div className="-ml-2 flex items-center gap-1 text-[13px] text-subtle-foreground">
           <Button
             variant="ghost"
@@ -465,7 +465,7 @@ export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
         ))}
       </SettingsSection>
       {failure === null ? null : (
-        <p className="mt-1.5 px-3.5 text-[12.5px] text-warning">Couldn't read the harness settings: {failure}</p>
+        <p className="mt-1.5 px-6 text-[12.5px] text-warning">Couldn't read the harness settings: {failure}</p>
       )}
     </div>
   );

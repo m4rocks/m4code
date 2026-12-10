@@ -20,7 +20,7 @@ export function TraceBadge({
   return (
     <span
       className={cn(
-        "shrink-0 rounded-[4px] border px-[5px] text-[11.5px] leading-[14px] whitespace-nowrap",
+        "shrink-0 rounded-md border px-1.5 py-0.5 text-[12px] leading-none whitespace-nowrap",
         tone === "busy" && "border-panel-border bg-card text-busy",
         tone === "failed" &&
           "border-destructive-subtle-border bg-destructive-subtle text-destructive",
@@ -34,7 +34,7 @@ export function TraceBadge({
 }
 
 /**
- * A message's action: 20 square, 5px radius, a 12.5px icon, muted until the pointer reaches it. Other props reach
+ * A message's action: a 27px square (`size-6` on the 4.5px spacing step), a 15px icon, muted until the pointer reaches it. Other props reach
  * the button, so it can be a menu's trigger.
  */
 export function MessageActionButton({
@@ -51,7 +51,7 @@ export function MessageActionButton({
       title={label}
       aria-label={label}
       className={cn(
-        "size-[20px] rounded-[5px] text-subtle-foreground hover:text-foreground data-[state=open]:bg-accent data-[state=open]:text-foreground [&_svg:not([class*='size-'])]:size-[12.5px]",
+        "size-6 rounded-md text-subtle-foreground hover:bg-accent hover:text-foreground data-[state=open]:bg-accent data-[state=open]:text-foreground [&_svg:not([class*='size-'])]:size-[15px]",
         className,
       )}
       {...props}
@@ -79,7 +79,7 @@ export function DockChip({
       aria-expanded={open}
       onClick={onClick}
       className={cn(
-        "flex h-[22px] shrink-0 items-center gap-[5px] rounded-full border px-[8px] text-[12.5px] outline-none transition-colors",
+        "flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-3 text-[13px] shadow-xs outline-none transition-colors",
         open
           ? "border-ring bg-accent text-foreground"
           : "border-panel-border bg-background text-muted-foreground hover:bg-row-hover hover:text-foreground",

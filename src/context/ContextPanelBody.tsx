@@ -139,7 +139,7 @@ function OpenInEditor({ cwd }: { cwd: string | null }) {
               variant="ghost"
               size="icon-xs"
               aria-label="Choose an editor"
-              className="size-[22px] text-muted-foreground hover:text-foreground"
+              className="size-7 text-muted-foreground hover:text-foreground"
             >
               <ChevronDown aria-hidden className="size-[13px]" />
             </Button>
@@ -367,7 +367,7 @@ function Status() {
     return (
       <Panel>
         <PanelLabel>Status</PanelLabel>
-        <div className="px-2 pb-1">
+        <div className="px-2.5 pb-1.5">
           <Meter label="Context" fraction={null} caption="no session" mark={null} />
         </div>
       </Panel>
@@ -378,7 +378,7 @@ function Status() {
   return (
     <Panel>
       <PanelLabel>Status</PanelLabel>
-      <div className="px-2 pb-1">
+      <div className="px-2.5 pb-1.5">
         <Meter
           label="Context"
           fraction={fraction}
@@ -393,15 +393,15 @@ function Status() {
         />
       </div>
       <PanelRows>
-        <div className="flex min-h-6 items-center justify-between gap-2.5 px-2 text-[13px]">
+        <div className="flex min-h-7 items-center justify-between gap-2.5 px-2.5 text-[13.5px]">
           <span className="shrink-0 text-muted-foreground">Auto-compact</span>
           <span className="min-w-0 truncate text-subtle-foreground">{autoCompact ? "On" : "Off"} (global)</span>
         </div>
-        <div className="flex min-h-6 items-center justify-between gap-2.5 px-2 text-[13px]">
+        <div className="flex min-h-7 items-center justify-between gap-2.5 px-2.5 text-[13.5px]">
           <span className="shrink-0 text-muted-foreground">Tokens</span>
           <span className="min-w-0 truncate tabular-nums text-subtle-foreground">{formatTokens(thread.tokens)}</span>
         </div>
-        <div className="flex min-h-6 items-center justify-between gap-2.5 px-2 text-[13px]">
+        <div className="flex min-h-7 items-center justify-between gap-2.5 px-2.5 text-[13.5px]">
           <span className="shrink-0 text-muted-foreground">Cost</span>
           <span className="min-w-0 truncate tabular-nums text-subtle-foreground">
             {formatCost(thread.costUsd) ?? "—"}

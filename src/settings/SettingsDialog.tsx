@@ -165,7 +165,7 @@ function ProjectsPage({ hostId }: { hostId?: string | null }) {
                   if (event.key === "Escape") setRenaming(null);
                 }}
                 onBlur={() => void rename()}
-                className="h-7 max-w-[220px] text-[14px]"
+                className="h-8 max-w-[220px] text-[14px]"
               />
             ) : (
               project.name
@@ -234,13 +234,13 @@ function RailButton({ entry, active, onSelect }: { entry: Page; active: boolean;
       aria-current={active ? "page" : undefined}
       onClick={onSelect}
       className={cn(
-        "flex h-[30px] cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left text-[14px] outline-none transition-colors",
+        "flex h-8 cursor-pointer items-center gap-2.5 rounded-md px-3 text-left text-[14px] outline-none transition-colors",
         active ? "bg-row-active text-foreground" : "text-muted-foreground hover:bg-row-hover hover:text-foreground",
       )}
     >
       <entry.icon
         aria-hidden
-        className={cn("size-[13.5px] shrink-0", active ? "text-primary" : "text-subtle-foreground")}
+        className={cn("size-4 shrink-0", active ? "text-primary" : "text-subtle-foreground")}
       />
       {entry.label}
     </button>
@@ -287,10 +287,10 @@ function SettingsDialogBody({
       {narrow ? null : (
         <nav
           aria-label="Settings pages"
-          className="flex w-[200px] shrink-0 flex-col border-r border-border bg-inset px-3 pt-4 pb-2"
+          className="flex w-[220px] shrink-0 flex-col border-r border-border bg-inset p-3.5"
         >
           <p className="px-2.5 pb-3 text-[15px] font-semibold tracking-tight text-foreground">Settings</p>
-          <div className="flex flex-col gap-px">
+          <div className="flex flex-col gap-1">
             {PAGES.map((entry) => (
               <RailButton
                 key={entry.id}
@@ -307,7 +307,7 @@ function SettingsDialogBody({
       )}
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <header className="flex shrink-0 flex-col gap-1 px-3.5 pt-4">
+        <header className="flex shrink-0 flex-col gap-1 px-6 pt-5 pb-1">
           <div className="flex flex-wrap items-center justify-between gap-2 pr-6">
             <h2 className="text-[18px] font-medium tracking-tight text-foreground">{current.label}</h2>
             {multiDevice ? (
@@ -316,7 +316,7 @@ function SettingsDialogBody({
                   <SelectTrigger
                     size="sm"
                     aria-label="Settings device scope"
-                    className="h-7 min-w-[160px] max-w-[220px] bg-card text-xs"
+                    className="h-8 min-w-[160px] max-w-[220px] bg-card text-[13px]"
                   >
                     <SelectValue />
                   </SelectTrigger>
@@ -349,7 +349,7 @@ function SettingsDialogBody({
                   aria-current={entry.id === page ? "page" : undefined}
                   onClick={() => onSelectPage(entry.id)}
                   className={cn(
-                    "flex h-7 items-center gap-1.5 rounded-md px-2 text-[13px]",
+                    "flex h-8 items-center gap-1.5 rounded-md px-2.5 text-[13px]",
                     entry.id === page ? "bg-row-active text-foreground" : "text-muted-foreground",
                   )}
                 >
@@ -365,7 +365,7 @@ function SettingsDialogBody({
           <PageContent page={page} hostId={selectedHostId} />
         </div>
 
-        <footer className="flex shrink-0 items-center gap-3 border-t border-border px-3.5 py-2 text-[12px] text-subtle-foreground">
+        <footer className="flex shrink-0 items-center gap-3 border-t border-border px-6 py-3 text-[12px] text-subtle-foreground">
           <span className="inline-flex items-center gap-1">
             <kbd className="rounded border border-border bg-muted px-1 py-px font-mono text-[11px]">Esc</kbd>
             close

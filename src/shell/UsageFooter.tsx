@@ -81,7 +81,7 @@ function Meter({
         : (TONES[harness] ?? "bg-foreground");
   return (
     <div
-      className="relative h-4 min-w-0 flex-1 overflow-hidden rounded-[3px] bg-row-hover"
+      className="relative h-5 min-w-0 flex-1 overflow-hidden rounded-[5px] bg-row-hover"
       title={
         window === undefined ? "No reading yet" : `${window.label}${reset === null ? "" : `, resets in ${reset}`}`
       }
@@ -93,7 +93,7 @@ function Meter({
       <div className="absolute inset-0 flex items-center justify-between gap-1 px-[5px] tabular-nums">
         <span
           className={cn(
-            "text-[11.5px]",
+            "text-[12px]",
             shown === null || stale ? "text-subtle-foreground" : "text-foreground",
           )}
         >
@@ -169,12 +169,12 @@ export function UsageFooter() {
   if (rows.length === 0) return null;
 
   return (
-    <footer className="flex shrink-0 flex-col gap-[3px] border-t border-border px-3.5 pt-2 pb-2.5">
+    <footer className="flex shrink-0 flex-col gap-1.5 border-t border-border px-3.5 py-3">
       <div className="flex items-center gap-1.5">
         <RefreshButton
           label="Refresh usage limits"
           onRefresh={refresh}
-          className="h-4 w-[30px] shrink-0 rounded-[3px] text-subtle-foreground [&_svg:not([class*='size-'])]:size-[11px]"
+          className="h-6 w-[30px] shrink-0 rounded-[5px] text-subtle-foreground [&_svg:not([class*='size-'])]:size-[13px]"
         />
         <span className="min-w-0 flex-1 truncate text-[11.5px] font-semibold text-subtle-foreground uppercase">
           {left ? "5h left" : "5 hour"}
@@ -188,7 +188,7 @@ export function UsageFooter() {
         <Fragment key={row.harness}>
           {index === 0 ? null : <div className="my-[2px] h-px w-full bg-border" />}
           {row.bars ? (
-            <div className="flex flex-col gap-[3px]">
+            <div className="flex flex-col gap-1.5">
               {poolsOf(row.harness).map((pool) => (
                 <SourceRow key={pool.key} harness={row.harness} pool={pool} left={left} now={now} />
               ))}
@@ -201,7 +201,7 @@ export function UsageFooter() {
               <button
                 type="button"
                 onClick={() => void platform?.openExternal(row.dashboard ?? "")}
-                className="flex h-[18px] min-w-0 flex-1 items-center justify-between gap-1 rounded-[4px] border border-panel-border bg-background px-1.5 text-[11.5px] text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+                className="flex h-6 min-w-0 flex-1 items-center justify-between gap-1 rounded-[5px] border border-panel-border bg-background px-2 text-[12px] text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
               >
                 <span className="min-w-0 truncate">Usage dashboard</span>
                 <ExternalLink aria-hidden className="size-[11.5px] shrink-0" />

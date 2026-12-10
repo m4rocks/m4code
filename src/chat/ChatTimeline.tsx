@@ -47,14 +47,14 @@ import { DockChip } from "./Trace";
 /**
  * The conversation, virtualized so a long session stays smooth.
  *
- * The shape is the old app's `ThreadView`: a 14px-topped list in an 840px column with 22px gutters, each row 10px
- * from the next (18 for the last), an 18px fade at the bottom and a "Jump to latest" pill at the end of the composer's column once the
- * reader leaves the end. A turn reads as its bubble, a header under it ("Working for 42s" while the agent works,
+ * The shape: a list in a 768px column (t3code's, a comfortable line at 15px) with roomy gutters, rows a step apart on
+ * the spacing scale (more under the last), an 18px fade at the bottom and a "Jump to latest" pill at the end of the
+ * composer's column once the reader leaves the end. A turn reads as its bubble, a header under it ("Working for 42s" while the agent works,
  * then "Worked for 42s"), and the agent's last words, with everything before them folded under the header once the
  * turn is over (`fold.logic.ts`).
  */
 
-const COLUMN = "mx-auto w-full max-w-[840px]";
+const COLUMN = "mx-auto w-full max-w-3xl";
 
 const EMPTY_ENTRIES: Entry[] = [];
 const EMPTY_CHECKPOINTS: Checkpoint[] = [];
@@ -390,7 +390,7 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
             if ((window.getSelection()?.toString() ?? "").length > 0) return;
             focusComposer();
           }}
-          className="scroll-thin h-full overflow-y-auto pt-[14px]"
+          className="scroll-thin h-full overflow-y-auto pt-6"
         >
           <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
             {virtualizer.getVirtualItems().map((virtual) => {
@@ -414,7 +414,7 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
                     // and redrawing those as a footer fades in under a quick pointer could leave a row blank.
                     top: virtual.start,
                   }}
-                  className={`px-[22px] ${lastEntryRow ? "pb-[18px]" : "pb-[10px]"}`}
+                  className={`px-6 ${lastEntryRow ? "pb-8" : "pb-4"}`}
                 >
                   <div
                     className={
@@ -467,7 +467,7 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
         {atEnd ? null : (
           // The composer's own column and gutter, so the pill lines up with the box's end rather than the pane's.
           <div className="pointer-events-none absolute inset-x-0 bottom-[10px] flex px-4">
-            <div className="mx-auto flex w-full max-w-[840px] justify-end [&>*]:pointer-events-auto">
+            <div className="mx-auto flex w-full max-w-3xl justify-end [&>*]:pointer-events-auto">
               <DockChip
                 lead={<ArrowDownToLine className="size-[13px]" aria-hidden />}
                 onClick={() => {

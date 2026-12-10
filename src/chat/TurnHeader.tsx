@@ -42,7 +42,7 @@ export const TurnHeaderRow = memo(function TurnHeaderRow({
       <div
         data-turn="working"
         aria-live="polite"
-        className="flex h-6 items-center border-b border-border/70 pb-[6px] tabular-nums"
+        className="flex h-8 items-center border-b border-border/50 pb-2 tabular-nums"
       >
         <TraceLine status="running">
           <TraceTitle>
@@ -64,7 +64,7 @@ export const TurnHeaderRow = memo(function TurnHeaderRow({
     return (
       <div
         data-turn="done"
-        className="flex h-6 items-center border-b border-border/70 pb-[6px] tabular-nums"
+        className="flex h-8 items-center border-b border-border/50 pb-2 tabular-nums"
       >
         <TraceLine>
           <TraceTitle>{label}</TraceTitle>
@@ -73,13 +73,13 @@ export const TurnHeaderRow = memo(function TurnHeaderRow({
     );
   }
   return (
-    <div data-turn="done" className="flex items-center border-b border-border/70 pb-[6px]">
+    <div data-turn="done" className="flex h-8 items-center border-b border-border/50 pb-2">
       <button
         type="button"
         aria-expanded={header.expanded}
         onClick={() => onToggle(header.foldKey)}
         className={cn(
-          "group/turn -mx-1 flex h-6 cursor-pointer items-center rounded-md px-1 tabular-nums select-none",
+          "group/turn -mx-1 flex h-7 cursor-pointer items-center rounded-md px-1 tabular-nums select-none",
           "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
         )}
       >

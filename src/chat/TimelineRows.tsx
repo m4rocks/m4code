@@ -114,7 +114,7 @@ export function UserMessageRow({
   const text = row.text.trim();
   return (
     <Message align="end" className="group">
-      <MessageContent className="gap-[6px]">
+      <MessageContent className="gap-2">
         {row.origin ? (
           <MessageHeader className="px-1 font-normal">
             <EntryNote origin={row.origin} />
@@ -122,7 +122,7 @@ export function UserMessageRow({
         ) : null}
         {text.length === 0 ? null : (
           <Bubble align="end" variant="muted">
-            <BubbleContent className="rounded-2xl px-[14px] py-[9px]">
+            <BubbleContent className="rounded-2xl px-4 py-2.5">
               <ChatMarkdown text={keepLineBreaks(row.text)} />
             </BubbleContent>
           </Bubble>
@@ -158,7 +158,7 @@ function CitationsRow({ text }: { text: string }) {
               .then((platform) => platform.openExternal(citation.url))
               .catch(() => undefined)
           }
-          className="flex items-center gap-[4px] rounded-[5px] border border-panel-border bg-card px-[6px] py-[2px] text-[12px] text-muted-foreground transition-colors hover:border-ring hover:bg-accent hover:text-foreground"
+          className="flex items-center gap-[4px] h-6 rounded-md border border-panel-border bg-card px-2 text-[12.5px] text-muted-foreground transition-colors hover:border-ring hover:bg-accent hover:text-foreground"
         >
           <LinkIcon className="size-[11.5px] text-subtle-foreground" aria-hidden />
           <span className="max-w-[220px] overflow-hidden text-ellipsis whitespace-nowrap">
@@ -183,7 +183,7 @@ export function AgentMessageRow({
 }) {
   return (
     <Message className="group">
-      <MessageContent className="gap-[6px] px-[2px]">
+      <MessageContent className="gap-2 px-[2px]">
       <ChatMarkdown text={row.text} />
       <CitationsRow text={row.text} />
       {row.text.trim().length === 0 ? null : (
@@ -247,7 +247,7 @@ export function SubagentReportRow({
 }) {
   const state = reportState(row.report.state);
   return (
-    <TraceCollapsible open={open} onOpenChange={onToggle} className="py-[2px]">
+    <TraceCollapsible open={open} onOpenChange={onToggle} className="py-1">
       <div className="flex min-w-0 items-center gap-[8px]">
         <TraceCollapsibleTrigger className="min-w-0" aria-label={`${reportLine(row.report)}, show the report`}>
           <TraceLine status={state.tone === "failed" ? "error" : undefined}>
@@ -261,7 +261,7 @@ export function SubagentReportRow({
         <button
           type="button"
           onClick={() => useSelection.getState().select(row.report.id)}
-          className="shrink-0 rounded-[4px] border border-panel-border bg-card px-[5px] py-[1px] text-[12px] whitespace-nowrap text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          className="h-6 shrink-0 rounded-md border border-panel-border bg-card px-2 text-[12.5px] whitespace-nowrap text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
         >
           Open
         </button>

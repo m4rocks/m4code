@@ -44,7 +44,7 @@ function IconButton({
       title={label}
       disabled={disabled}
       onClick={onClick}
-      className={cn("no-drag size-[22px] text-muted-foreground hover:text-foreground", active && "text-foreground")}
+      className={cn("no-drag size-7 text-muted-foreground hover:text-foreground", active && "text-foreground")}
     >
       {children}
     </Button>
@@ -83,7 +83,7 @@ export function TopBar({ narrow, onOpenLeft, onOpenRight }: TopBarProps) {
       // clicks that bubble up from the buttons.
       data-tauri-drag-region
       className="relative flex shrink-0 select-none items-center gap-1.5"
-      style={{ height: "var(--topbar-h)", paddingLeft: titleStart, paddingRight: nativeWindow ? 0 : 6 }}
+      style={{ height: "var(--topbar-h)", paddingLeft: titleStart, paddingRight: nativeWindow ? 0 : 10 }}
     >
 
       {narrow ? (
@@ -101,7 +101,7 @@ export function TopBar({ narrow, onOpenLeft, onOpenRight }: TopBarProps) {
         )}
       </div>
 
-      <div className="no-drag flex items-center gap-0.5">
+      <div className="no-drag flex items-center gap-1">
         {narrow ? null : (
           <IconButton label="Toggle sessions" active={leftOpen && !editing} onClick={onOpenLeft}>
             <PanelLeft className="size-[17px]" />

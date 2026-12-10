@@ -126,7 +126,7 @@ function RowAction({
       aria-pressed={pressed}
       title={label}
       className={cn(
-        "size-5 rounded-sm text-muted-foreground hover:text-foreground [&_svg:not([class*='size-'])]:size-[13px]",
+        "size-6 rounded-md text-muted-foreground hover:text-foreground [&_svg:not([class*='size-'])]:size-[15px]",
         pressed && "text-foreground",
         className,
       )}
@@ -297,9 +297,9 @@ export const SessionRow = memo(function SessionRow({
           onSelect?.();
         }
       }}
-      style={{ paddingLeft: `${6 + depth * 12}px` }}
+      style={{ paddingLeft: `${10 + depth * 14}px` }}
       className={cn(
-        "group/session relative flex min-w-0 flex-col justify-center gap-0.5 rounded-md py-1.5 pr-2 text-left outline-none select-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset",
+        "group/session relative flex min-w-0 flex-col justify-center gap-1 rounded-lg py-2 pr-2.5 text-left outline-none select-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset",
         selected ? "bg-row-active" : "hover:bg-row-hover",
       )}
     >
@@ -357,7 +357,8 @@ export const SessionRow = memo(function SessionRow({
         </span>
       </div>
 
-      <div className="flex min-w-0 items-center gap-1.5 ps-[22px]">
+      {/* Under the title of the line above: the status dot (14px), its gap and its inset. */}
+      <div className="flex min-w-0 items-center gap-1.5 ps-[calc(14px+var(--spacing)*2.5)]">
         {renaming ? (
           <TitleEditor
             title={thread.title}

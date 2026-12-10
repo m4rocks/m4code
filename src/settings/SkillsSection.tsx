@@ -196,7 +196,7 @@ export function SkillsSection() {
 
   return (
     <div className="flex flex-col">
-      <div className="flex flex-wrap items-end justify-between gap-2 border-b border-border px-3.5">
+      <div className="flex flex-wrap items-end justify-between gap-2 border-b border-border px-6">
         <div role="tablist" aria-label="Skills view" className="flex items-center gap-4">
           <TabButton
             active={tab === "installed"}
@@ -367,7 +367,7 @@ function InstalledTab({
         </SettingsSection>
       ) : installed.length === 0 ? (
         <SettingsSection title="Installed skills">
-          <div className="flex flex-col items-center gap-2.5 px-3.5 py-6 text-center">
+          <div className="flex flex-col items-center gap-2.5 px-6 py-6 text-center">
             <p className="text-[13.5px] text-subtle-foreground">No skills installed yet.</p>
             <Button type="button" size="sm" onClick={onBrowse} className="h-7 px-3 text-[13px]">
               Browse skills.sh
@@ -376,7 +376,7 @@ function InstalledTab({
         </SettingsSection>
       ) : (
         <>
-          <div className="mt-4 flex items-center gap-2 px-3.5">
+          <div className="mt-4 flex items-center gap-2 px-6">
             <div className="relative min-w-0 flex-1">
               <Search
                 aria-hidden
@@ -394,7 +394,7 @@ function InstalledTab({
           </div>
 
           {groups.length === 0 ? (
-            <div className="px-3.5 py-6 text-center text-[13.5px] text-subtle-foreground">
+            <div className="px-6 py-6 text-center text-[13.5px] text-subtle-foreground">
               No installed skills match your filter.
             </div>
           ) : (
@@ -540,7 +540,7 @@ function BrowseTab({
           event.preventDefault();
           onSearchSubmit();
         }}
-        className="mt-4 flex items-center gap-2 px-3.5"
+        className="mt-4 flex items-center gap-2 px-6"
       >
         <div className="relative min-w-0 flex-1">
           <Search
@@ -573,7 +573,7 @@ function BrowseTab({
               : "Loading popular skills from skills.sh"
           }
         >
-          <div className="flex items-center gap-2 px-3.5 py-4 text-[13.5px] text-muted-foreground">
+          <div className="flex items-center gap-2 px-6 py-4 text-[13.5px] text-muted-foreground">
             <Spinner className="size-[15px]" />
             Fetching catalog…
           </div>

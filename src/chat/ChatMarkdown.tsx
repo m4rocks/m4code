@@ -60,8 +60,8 @@ function FencedCode({ language, code }: { language: string; code: string }) {
   const html = cached ?? (highlighted?.key === key ? highlighted.html : null);
 
   return (
-    <div className="group/code my-4 flex flex-col overflow-hidden rounded-[6px] border border-panel-border bg-window">
-      <div className="flex items-center justify-between gap-2 border-b border-border bg-card px-[9px] py-[4px]">
+    <div className="group/code my-4 flex flex-col overflow-hidden rounded-lg border border-panel-border bg-window">
+      <div className="flex items-center justify-between gap-2 border-b border-border bg-card px-3.5 py-1.5">
         <span className="truncate font-mono text-[12px] text-muted-foreground">{language}</span>
         <button
           type="button"
@@ -72,7 +72,7 @@ function FencedCode({ language, code }: { language: string; code: string }) {
             setCopied(true);
             window.setTimeout(() => setCopied(false), 1500);
           }}
-          className="flex size-[20px] shrink-0 items-center justify-center rounded-[5px] text-subtle-foreground opacity-0 transition-opacity group-hover/code:opacity-100 focus-visible:opacity-100 hover:text-foreground"
+          className="flex size-7 shrink-0 items-center justify-center rounded-md text-subtle-foreground opacity-0 transition-opacity group-hover/code:opacity-100 focus-visible:opacity-100 hover:text-foreground"
         >
           {copied ? (
             <Check className="size-[13.5px]" aria-hidden />
@@ -83,11 +83,11 @@ function FencedCode({ language, code }: { language: string; code: string }) {
       </div>
       {html ? (
         <div
-          className="overflow-x-auto py-[6px] font-mono text-[13px] leading-[1.55] [&_code]:bg-transparent! [&_pre]:m-0 [&_pre]:bg-transparent! [&_pre]:px-[9px]"
+          className="overflow-x-auto py-2.5 font-mono text-[13px] leading-[1.55] [&_code]:bg-transparent! [&_pre]:m-0 [&_pre]:bg-transparent! [&_pre]:px-3.5"
           dangerouslySetInnerHTML={{ __html: html }}
         />
       ) : (
-        <pre className="overflow-x-auto px-[9px] py-[6px] font-mono text-[13px] leading-[1.55]">
+        <pre className="overflow-x-auto px-3.5 py-2.5 font-mono text-[13px] leading-[1.55]">
           {code}
         </pre>
       )}
@@ -103,7 +103,7 @@ function CodeFence({ children }: { children?: ReactNode }) {
     return <FencedCode language={language} code={textOf(props.children).replace(/\n$/, "")} />;
   }
   return (
-    <pre className="my-4 overflow-x-auto rounded-[6px] border border-panel-border bg-window px-[9px] py-[6px] font-mono text-[13px]">
+    <pre className="my-4 overflow-x-auto rounded-lg border border-panel-border bg-window px-3.5 py-2.5 font-mono text-[13px]">
       {children}
     </pre>
   );
@@ -148,12 +148,12 @@ const components: Components = {
   },
   ul: ({ node, ...props }) => {
     void node;
-    return <ul className="my-4 list-disc space-y-[1px] pl-[1.1em] marker:text-inherit" {...props} />;
+    return <ul className="my-4 list-disc space-y-1 pl-[1.1em] marker:text-inherit" {...props} />;
   },
   ol: ({ node, ...props }) => {
     void node;
     return (
-      <ol className="my-4 list-decimal space-y-[1px] pl-[1.4em] marker:text-inherit" {...props} />
+      <ol className="my-4 list-decimal space-y-1 pl-[1.4em] marker:text-inherit" {...props} />
     );
   },
   li: ({ node, ...props }) => {

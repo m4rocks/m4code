@@ -31,7 +31,7 @@ function ThinkingSlider({ row }: { row: ChoiceRow }) {
     <div className="flex flex-col gap-2 px-1">
       <div className="flex items-center justify-between">
         <SectionLabel>{row.label}</SectionLabel>
-        <span className="text-[11.5px] text-subtle-foreground">←/→ or drag</span>
+        <span className="text-[12px] text-subtle-foreground">←/→ or drag</span>
       </div>
       <Slider
         aria-label={row.label}
@@ -45,7 +45,7 @@ function ThinkingSlider({ row }: { row: ChoiceRow }) {
           if (choice && choice.value !== row.value) row.onPick(choice.value);
         }}
       />
-      <div className="flex justify-between text-[11.5px] text-subtle-foreground">
+      <div className="flex justify-between text-[12px] text-subtle-foreground">
         {row.choices.map((choice, at) => (
           <span key={choice.value} className={cn(at === index && "font-medium text-foreground")}>
             {choice.label}
@@ -113,7 +113,8 @@ export function ModelPicker({ picker, disabled = false }: { picker: PickerModel;
         align="start"
         side="top"
         collisionPadding={8}
-        className="flex max-h-[min(78vh,520px)] w-[340px] flex-col gap-3 p-0 pb-3"
+        // Never taller than the room the popover has, so the slider under the list stays on screen; the list gives way.
+        className="flex max-h-[min(78vh,520px,var(--radix-popover-content-available-height))] w-[340px] flex-col gap-3 p-0 pb-3"
       >
         <Command
           // The list is filtered on the model's name, id and harness, so "codex gpt" finds GPT under Codex.
@@ -123,7 +124,7 @@ export function ModelPicker({ picker, disabled = false }: { picker: PickerModel;
             return words.every((word) => hay.includes(word)) ? 1 : 0;
           }}
           defaultValue={selectedKey}
-          className="rounded-b-none bg-transparent"
+          className="min-h-0 flex-1 rounded-b-none bg-transparent"
           // Up and down move through the models; left and right step the thinking level, as the old picker did.
           onKeyDown={(event) => {
             const thinking = picker.thinking;
@@ -134,7 +135,7 @@ export function ModelPicker({ picker, disabled = false }: { picker: PickerModel;
           }}
         >
           <CommandInput placeholder="Search models" aria-label="Search models" />
-          <CommandList className="max-h-[260px]">
+          <CommandList className="max-h-[300px] min-h-0 flex-1">
             <CommandEmpty className="py-3 text-center text-xs text-subtle-foreground">No models match.</CommandEmpty>
             {byHarness(picker.models).map((group) => (
               <CommandGroup key={group[0].harness} heading={group[0].harnessName}>
@@ -161,7 +162,8 @@ export function ModelPicker({ picker, disabled = false }: { picker: PickerModel;
         </Command>
 
         {picker.thinking ? (
-          <div className="px-3">
+          // A rule ends the scrolling list above, so its last heading never runs into the slider.
+          <div className="border-t border-border px-3 pt-3">
             <ThinkingSlider row={picker.thinking} />
           </div>
         ) : null}

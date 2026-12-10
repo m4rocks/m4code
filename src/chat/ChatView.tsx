@@ -22,8 +22,8 @@ export function ChatView({ threadId }: { threadId: string }) {
     <div className="flex h-full min-h-0 flex-col bg-background">
       <ChatTimeline threadId={threadId} />
       {dock ? (
-        <div className="shrink-0 px-[22px]">
-          <div className="mx-auto flex w-full max-w-[840px] flex-col gap-[6px] pb-[6px]">
+        <div className="shrink-0 px-6">
+          <div className="mx-auto flex w-full max-w-3xl flex-col gap-[6px] pb-[6px]">
             {/* The old app's order: the queue's chip and tray, then the question card, then where you type. */}
             <QueueDock threadId={threadId} queued={queued} />
             {pending.length > 0 ? (

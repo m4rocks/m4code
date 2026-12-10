@@ -84,7 +84,7 @@ const SortableSessionGroup = memo(
     <div
       ref={setNodeRef}
       style={style}
-      className={cn("flex flex-col gap-0.5 rounded-md", isDragging && "relative z-10 bg-sidebar/95 opacity-90 shadow-sm")}
+      className={cn("flex flex-col gap-1 rounded-md", isDragging && "relative z-10 bg-sidebar/95 opacity-90 shadow-sm")}
       {...listeners}
     >
       {rows.map(draw)}
@@ -105,7 +105,7 @@ function ShelfSessions({ rows, draw }: { rows: SessionThreadRow[]; draw: (row: R
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scrollRef.current,
-    estimateSize: () => 30,
+    estimateSize: () => 60,
     getItemKey: (index) => rows[index]?.thread.id ?? index,
     overscan: 8,
   });
@@ -382,7 +382,7 @@ export function SessionList({
                 onDragEnd={handleDragEnd}
               >
                 <SortableContext items={sortableIds} strategy={verticalListSortingStrategy}>
-                  <div className="flex flex-col gap-0.5">
+                  <div className="flex flex-col gap-1">
                     {blocks.map((block) => (
                       <SortableSessionGroup
                         key={block.root.thread.id}

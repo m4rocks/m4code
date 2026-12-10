@@ -117,12 +117,13 @@
   --shimmer-text-fill: currentColor;
 }
 
-/* Metrics, from the old app: panels are cards in a gutter, not flush panes on one surface. */
+/* Metrics: panels are cards in a gutter, not flush panes on one surface. Sized for comfort rather than the old
+   app's density: a 44px top bar that holds 32px buttons, a 10px gutter, 12px card corners. */
 :root {
   --radius: 0.625rem;
-  --topbar-h: 34px;
-  --panel-gap: 6px;
-  --panel-radius: 8px;
+  --topbar-h: 44px;
+  --panel-gap: 10px;
+  --panel-radius: 12px;
 }
 
 /* shadcn's neutral theme (preset bIkeymG), dark first: the app's default. */
@@ -425,6 +426,11 @@
   --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "Geist Mono Variable", ui-monospace, SFMono-Regular, monospace;
 
+  /* The step every padding, gap, height and stock icon size is a multiple of: 4.5px rather than Tailwind's 4px, so
+     the whole interface breathes about an eighth more (a 36px button is 40.5px, an 8px gap 9px) while the text, set
+     on its own px scale below, keeps its size. */
+  --spacing: 0.28125rem;
+
   /* A 14px UI on the stock scale (13px before; Geist reads small beside the Inter t3code uses at 14), so stock
      components land at the right size. */
   --text-xs: 12px;
@@ -673,7 +679,7 @@
    list reads as formatted without making the box jump in height. */
 @layer components {
   .composer-editor {
-    @apply min-h-[22px] text-[15px] leading-relaxed text-foreground outline-none;
+    @apply min-h-[28px] text-[15px] leading-relaxed text-foreground outline-none;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }

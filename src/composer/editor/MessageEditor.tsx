@@ -258,5 +258,5 @@ export function MessageEditor({
     [editor],
   );
 
-  return <EditorContent editor={editor} className="scroll-thin max-h-52 overflow-y-auto px-3.5 pt-3 pb-2" />;
+  return <EditorContent editor={editor} className="scroll-thin max-h-52 overflow-y-auto px-4 pt-3.5 pb-2.5" />;
 }

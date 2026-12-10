@@ -17,7 +17,7 @@ export function SessionShelfRow({ row, onToggle }: { row: ShelfRow; onToggle: (s
       type="button"
       aria-expanded={row.expanded}
       onClick={() => onToggle(row.shelf)}
-      className="flex h-7 w-full items-center gap-2 rounded-md px-1.5 text-[12px] font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+      className="flex h-8 w-full items-center gap-2 rounded-md px-2.5 text-[12px] font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
     >
       <span className="shrink-0">{SHELF_LABEL[row.shelf]}</span>
       <span aria-hidden className="h-px min-w-2 flex-1 bg-border" />

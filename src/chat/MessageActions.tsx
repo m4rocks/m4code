@@ -34,14 +34,14 @@ import { nextThinkingLevel } from "./retry.logic";
 import { MessageActionButton } from "./Trace";
 
 /**
- * The actions on a message, ported from the old app's `user_actions`: a row of 20px icon buttons at the end of the
+ * The actions on a message, ported from the old app's `user_actions`: a row of icon buttons at the end of the
  * message, muted until hovered, each with a tooltip that says what it does — and, when it cannot be used, why.
  *
  * A user message carries copy, rewind, retry with higher thinking (when the model has a level above), retry with
  * another model (a small menu) and fork. An agent message carries copy, quote and fork.
  */
 
-const iconClass = "size-[12.5px]";
+const iconClass = "size-[15px]";
 
 /** Copy, with the 1.5 s tick the old app showed in place of the icon. */
 function CopyAction({ text, label }: { text: string; label: string }) {

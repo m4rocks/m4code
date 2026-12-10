@@ -50,8 +50,8 @@ export type SideColumn = "left" | "cards" | "github";
 
 /** Each column's width until it is dragged, and its limits. The cards and the GitHub pane share the right column. */
 export const COLUMN_WIDTHS: Record<SideColumn, { initial: number; min: number; max: number }> = {
-  left: { initial: 240, min: 200, max: 420 },
-  cards: { initial: 256, min: 220, max: 440 },
+  left: { initial: 268, min: 220, max: 420 },
+  cards: { initial: 280, min: 240, max: 440 },
   github: { initial: 520, min: 380, max: 760 },
 };
 

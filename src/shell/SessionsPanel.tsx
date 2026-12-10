@@ -100,7 +100,7 @@ export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } 
         >
           <button
             type="button"
-            className="flex h-6 min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-md px-1.5 text-[13.5px] text-muted-foreground outline-none transition-colors hover:bg-row-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+            className="flex h-7 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-2 text-[14px] text-muted-foreground outline-none transition-colors hover:bg-row-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
           >
             <FolderOpen aria-hidden className="size-[14px] shrink-0" />
             <span className="min-w-0 truncate">{projectName}</span>
@@ -116,7 +116,7 @@ export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } 
                 aria-label={`Filter by device: ${chosenDevice?.name ?? "All devices"}`}
                 title={chosenDevice ? `Showing ${chosenDevice.name}` : "All connected devices"}
                 className={cn(
-                  "flex h-6 max-w-[42%] shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-[13px] outline-none transition-colors hover:bg-row-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring",
+                  "flex h-7 max-w-[42%] shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 text-[13.5px] outline-none transition-colors hover:bg-row-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring",
                   chosenDevice ? "bg-row-hover text-foreground" : "text-muted-foreground",
                 )}
               >
@@ -169,14 +169,14 @@ export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } 
           aria-label="Settings"
           title="Settings"
           onClick={() => runCommand("settings.open")}
-          className="ms-auto size-[22px] text-muted-foreground hover:text-foreground"
+          className="ms-auto size-7 text-muted-foreground hover:text-foreground"
         >
           <Settings2 aria-hidden className="size-[14px]" />
         </Button>
       </div>
 
-      <div className="shrink-0 px-2 pb-1.5">
-        <InputGroup className="h-[26px] rounded-md border-transparent bg-inset shadow-none">
+      <div className="shrink-0 px-2.5 pb-2">
+        <InputGroup className="h-8 rounded-md border-transparent bg-inset shadow-none">
           <InputGroupAddon align="inline-start" className="ps-2">
             <Search aria-hidden className="size-[13px] text-subtle-foreground" />
           </InputGroupAddon>
@@ -186,19 +186,19 @@ export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } 
             onChange={(event) => setFilter(event.target.value)}
             placeholder="Filter sessions"
             aria-label="Filter sessions"
-            className="h-full px-1.5 text-xs placeholder:text-subtle-foreground"
+            className="h-full px-2 text-[14px] placeholder:text-subtle-foreground"
           />
         </InputGroup>
       </div>
 
-      <div className="shrink-0 px-2 pb-1.5">
+      <div className="shrink-0 px-2.5 pb-2">
         <button
           type="button"
           onClick={() => {
             startNewSession(chosen?.id ?? null, activeDeviceFilter ?? undefined);
             onOpenSession?.();
           }}
-          className="flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground outline-none transition-colors hover:bg-row-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+          className="flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2.5 text-[14px] text-muted-foreground outline-none transition-colors hover:bg-row-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
         >
           <Plus aria-hidden className="size-[15px]" />
           <span>New session</span>

@@ -488,8 +488,8 @@ export function Composer({
   return (
     // The box brings its own tooltip provider, so a pane that mounts it alone still gets working hints.
     <TooltipProvider delayDuration={200}>
-      <div className="w-full px-4 pb-3">
-        <div className="mx-auto w-full max-w-[840px]">
+      <div className="w-full px-4 pb-4">
+        <div className="mx-auto w-full max-w-3xl">
           <div
             onDragOver={(event) => {
               if (!Array.from(event.dataTransfer.types).includes("Files")) return;
@@ -544,7 +544,7 @@ export function Composer({
 
             {/* Wraps rather than shrinks: a narrow column would otherwise crush the chips into each other and push
                 the send button out of the box. */}
-            <div className="flex flex-wrap items-center gap-1.5 px-[10px] py-2">
+            <div className="flex flex-wrap items-center gap-2 px-3 py-2.5">
               <ModelPicker picker={picker} />
 
               <PermissionChip
@@ -568,9 +568,9 @@ export function Composer({
                 aria-label="Attach files"
                 title="Attach files, or paste and drop them"
                 onClick={() => fileInputRef.current?.click()}
-                className="ms-auto inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-row-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
+                className="ms-auto inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-row-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
               >
-                <Paperclip className="size-[16px]" aria-hidden="true" />
+                <Paperclip className="size-[18px]" aria-hidden="true" />
               </button>
 
               {working && threadId !== null ? (
@@ -584,9 +584,9 @@ export function Composer({
                           toast.error("Could not stop the turn", { description: messageOf(cause) });
                         })
                       }
-                      className="inline-flex size-7 shrink-0 items-center justify-center rounded-full border border-destructive-subtle-border bg-destructive-solid text-destructive-solid-foreground outline-none transition-colors hover:bg-destructive-solid-hover focus-visible:ring-1 focus-visible:ring-ring"
+                      className="inline-flex size-8 shrink-0 items-center justify-center rounded-full border border-destructive-subtle-border bg-destructive-solid text-destructive-solid-foreground outline-none transition-colors hover:bg-destructive-solid-hover focus-visible:ring-1 focus-visible:ring-ring"
                     >
-                      <Square aria-hidden className="size-[13px] fill-current" />
+                      <Square aria-hidden className="size-[14px] fill-current" />
                     </button>
                   </TooltipTrigger>
                   <TooltipContent side="top">Esc in the session also stops it</TooltipContent>
@@ -601,12 +601,12 @@ export function Composer({
                     aria-busy={sending || undefined}
                     disabled={!canSend}
                     onClick={() => void submit(working ? "queue" : "send")}
-                    className="inline-flex size-7 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground outline-none transition-colors hover:bg-primary-hover focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-30"
+                    className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground outline-none transition-colors hover:bg-primary-hover focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-30"
                   >
                     {sending ? (
                       <Spinner className="size-[15px]" />
                     ) : (
-                      <ArrowUp className="size-[17px]" aria-hidden="true" />
+                      <ArrowUp className="size-[19px]" aria-hidden="true" />
                     )}
                   </button>
                 </TooltipTrigger>
@@ -629,7 +629,7 @@ export function Composer({
             />
           </div>
 
-          <div className="mt-1.5 flex flex-wrap items-center gap-1 px-1">
+          <div className="mt-2 flex flex-wrap items-center gap-1.5 px-1">
             <DeviceChip
               environments={orderedEnvironments}
               value={targetHostId}

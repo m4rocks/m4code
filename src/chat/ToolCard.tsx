@@ -74,7 +74,7 @@ function LocationChip({
         event.stopPropagation();
         onOpen();
       }}
-      className="max-w-[240px] shrink-0 overflow-hidden text-ellipsis whitespace-nowrap rounded-[4px] border border-panel-border bg-card px-[5px] py-[1px] text-[12px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+      className="max-w-[240px] shrink-0 overflow-hidden text-ellipsis whitespace-nowrap h-6 rounded-md border border-panel-border bg-card px-2 text-[12.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
     >
       {label}
     </button>
@@ -174,7 +174,7 @@ export function ToolCard({
       onOpenChange={() => {
         if (expandable) onToggle();
       }}
-      className={cn("relative py-[2px]", className)}
+      className={cn("relative py-1", className)}
     >
       <div className="flex min-w-0 items-center gap-[8px]">
         {expandable ? (
@@ -191,7 +191,7 @@ export function ToolCard({
       </div>
       {expandable ? (
         <TraceCollapsibleContent>
-          <div className="flex flex-col gap-[6px] py-[2px]">
+          <div className="flex flex-col gap-2 py-1">
             {details?.command ? <CodeBlock lines={outputBlock(null, details.command, full).lines} /> : null}
             {outputs.map(([label, text]) => {
               const block = outputBlock(label, text, full);
