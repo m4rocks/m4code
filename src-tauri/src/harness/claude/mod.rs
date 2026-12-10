@@ -158,6 +158,13 @@ pub fn environment(claude: &Path) -> Vec<(String, String)> {
 }
 
 /// Environment for probing Claude Code's available models and permission modes.
+/// Claude's thinking, summarized, the way t3code asks for it (`--thinking-display summarized`): with adaptive thinking
+/// on, Claude Code leaves its reasoning out of the stream unless asked, so a turn shows no thoughts at all.
+/// claude-agent-acp reads the request from `CLAUDE_CODE_THINKING_DISPLAY`; a value the user set already is kept.
+fn thinking_display(user_set: bool) -> Option<(String, String)> {
+    (!user_set).then(|| ("CLAUDE_CODE_THINKING_DISPLAY".into(), "summarized".into()))
+}
+
 pub fn probe_env(claude: &Path) -> Vec<(String, String)> {
     let mut env = environment(claude);
     env.push(("CLAUDE_CODE_AUTO_CONNECT_IDE".into(), "false".into()));
@@ -205,6 +212,7 @@ pub fn prepare_session(
     settings: &crate::store::Settings,
 ) -> (Vec<(String, String)>, Value) {
     let mut env = probe_env(claude_exe);
+    env.extend(thinking_display(std::env::var_os("CLAUDE_CODE_THINKING_DISPLAY").is_some()));
     let plugin_dir = plugin::install().ok();
     if plugin_dir.is_some() {
         env.push(("M4CODE_MANAGED_COMPACTION".into(), "1".into()));
@@ -461,6 +469,12 @@ pub fn context_fraction(tokens: u64) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sessions_ask_for_claudes_thinking_unless_the_user_chose_already() {
+        assert_eq!(thinking_display(false), Some(("CLAUDE_CODE_THINKING_DISPLAY".into(), "summarized".into())));
+        assert_eq!(thinking_display(true), None);
+    }
 
     #[test]
     fn the_remote_control_refusal_stays_out_of_the_conversation() {
