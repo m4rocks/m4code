@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { formatDuration, noticeOwnsStatus, turnStatusLine } from "./status.logic";
+import { formatDuration, noticeOwnsStatus, turnIsRunning, turnStatusLine } from "./status.logic";
 
 /**
  * The status row: "Working… 42s  Esc to stop" while a turn runs, "Worked for 42s" after it, nothing otherwise. The
@@ -85,5 +85,21 @@ describe("noticeOwnsStatus", () => {
     expect(noticeOwnsStatus([{ active: true }])).toBe(true);
     expect(noticeOwnsStatus([{ active: false }, { active: false }])).toBe(false);
     expect(noticeOwnsStatus([])).toBe(false);
+  });
+});
+
+describe("turnIsRunning", () => {
+  it("counts a turn waiting on the user as still running", () => {
+    expect(turnIsRunning("needsYou", 1_000)).toBe(true);
+  });
+
+  it("follows the status while the host has not stamped the turn", () => {
+    expect(turnIsRunning("working", null)).toBe(true);
+    expect(turnIsRunning("starting", undefined)).toBe(true);
+  });
+
+  it("is over once the status is idle and the turn's stamp is cleared", () => {
+    expect(turnIsRunning("idle", null)).toBe(false);
+    expect(turnIsRunning("needsYou", null)).toBe(false);
   });
 });

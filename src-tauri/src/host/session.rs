@@ -28,6 +28,16 @@ const LIMITS_TICK: Duration = Duration::from_secs(60);
 /// that changed is published once per interval, with its whole text, instead of once per chunk.
 const PUBLISH_INTERVAL: Duration = Duration::from_millis(40);
 
+/// How long an agent that resumed after its prompt answered (`Hold`) must go quiet before its turn counts as over:
+/// agy closes a resumed step with a usage report, and three seconds of silence after it is the subagent runner's rule.
+const RESUMED_QUIET: Duration = Duration::from_secs(3);
+/// The same for work an agent started on its own after its turn ended, which has no closing mark to wait for: long
+/// enough that a model thinking before its next words does not end it.
+const CONTINUED_QUIET: Duration = Duration::from_secs(10);
+/// A hold lets go after this whatever the agent says: one that lost a command's wake would otherwise keep the session
+/// working forever. Thirty minutes still leaves a long build room, as t3code's hold for agy does.
+const HOLD_LIMIT: Duration = Duration::from_secs(30 * 60);
+
 #[derive(Debug)]
 pub enum Command {
     Send(QueuedMessage, bool),
@@ -129,6 +139,36 @@ struct Turn {
     run: i64,
     ordinal: u32,
     generation: u64,
+    /// The first entry this turn added: its message, or the first thing the agent wrote unprompted.
+    from: usize,
+    /// The prompt has answered but the agent is still working (`Hold`); the turn ends when the hold lets go.
+    hold: Option<Hold>,
+}
+
+/// A turn whose prompt answered while the agent still had work going, kept open until that work settles so the session
+/// is not shown, or announced, as finished while the agent goes on. Two cases make one: agy ends its prompt when it
+/// moves a slow command to the background and resumes on its own once the command is done, and any agent may write
+/// more after its turn (a background task's report) with no prompt asking.
+struct Hold {
+    /// The prompt's answer, applied when the hold lets go.
+    result: Value,
+    /// Tools from this entry on must have settled before the hold lets go.
+    from: usize,
+    /// When the agent last sent anything that belongs to the conversation.
+    heard: tokio::time::Instant,
+    quiet: Duration,
+    /// The agent marks the end of a resumed step with a usage report (agy); until one arrives after the last tool, the
+    /// step is still going.
+    closes_with_usage: bool,
+    closed: bool,
+    until: tokio::time::Instant,
+}
+
+impl Hold {
+    fn new(result: Value, from: usize, quiet: Duration, closes_with_usage: bool) -> Self {
+        let now = tokio::time::Instant::now();
+        Self { result, from, heard: now, quiet, closes_with_usage, closed: false, until: now + HOLD_LIMIT }
+    }
 }
 
 struct Actor {
@@ -263,6 +303,7 @@ async fn run(
     if !failed {
         loop {
             let due = actor.publish_due;
+            let hold_due = actor.hold_due();
             tokio::select! {
                 command = commands.recv() => {
                     let Some(command) = command else { break };
@@ -283,6 +324,7 @@ async fn run(
                 _ = limits.tick() => actor.nudge_near_limit().await,
                 _ = flush.tick() => actor.save(),
                 _ = tokio::time::sleep_until(due.unwrap_or_else(tokio::time::Instant::now)), if due.is_some() => actor.flush_publish(),
+                _ = tokio::time::sleep_until(hold_due.unwrap_or_else(tokio::time::Instant::now)), if hold_due.is_some() => actor.check_hold().await,
             }
             // The connection died for good: stop here, so the next send starts a fresh actor that resumes the thread
             // instead of queueing into this one forever.
@@ -558,10 +600,24 @@ impl Actor {
                 } else {
                     self.host.db.enqueue(&self.id, &message);
                     self.queue.push_back(message);
-                    self.send_next().await;
+                    // The prompt this turn sent has answered; the agent's own follow-up need not keep the user waiting.
+                    if self.holding() {
+                        self.let_go().await;
+                    } else {
+                        self.send_next().await;
+                    }
                 }
             }
-            Command::Interrupt => self.interrupt(),
+            Command::Interrupt => {
+                self.interrupt();
+                // A held turn has no prompt left for the cancel to answer, so it ends here, as stopped.
+                if self.holding()
+                    && let Some(hold) = self.turn.as_mut().and_then(|turn| turn.hold.as_mut())
+                {
+                    hold.result = json!({"stopReason": "cancelled"});
+                    self.let_go().await;
+                }
+            }
             Command::Approve { request_id, option_id } => {
                 if let Some(at) = self.waiting.iter().position(|w| w.shown.id() == request_id) {
                     let waiting = self.waiting.remove(at);
@@ -783,6 +839,11 @@ impl Actor {
         let entry_index = self.thread.entries.len();
         let compact = message.text.starts_with('/');
         self.sent(message.text.clone(), message.origin.clone(), false);
+        // Working from the moment the message is taken: the checkpoint below can take seconds in a large repository,
+        // and the session must not read as idle, or finished, with its message already on screen.
+        self.turn_started_at = Some(now_ms());
+        self.set_status(ThreadStatus::Working, None);
+        self.publish_state();
         let ordinal = self.checkpoints.last().map_or(1, |c| c.ordinal + 1);
         // A checkpoint is captured before the turn starts, never mid-turn (invariant 6).
         if !compact {
@@ -802,9 +863,7 @@ impl Actor {
         let run = self.host.db.start_run(&self.id, self.harness.key(), model.as_deref(), self.thread.mode.as_deref(), effort.as_deref());
         self.generation += 1;
         let generation = self.generation;
-        self.turn = Some(Turn { run, ordinal, generation });
-        self.turn_started_at = Some(now_ms());
-        self.set_status(ThreadStatus::Working, None);
+        self.turn = Some(Turn { run, ordinal, generation, from: entry_index, hold: None });
         let text = if self.seed_history && !compact {
             self.seed_history = false;
             let mut meta = self.host.db.thread_meta(&self.id);
@@ -861,6 +920,7 @@ impl Actor {
                     self.ended(update["error"].as_str().map(String::from));
                     return;
                 }
+                self.heard(&update);
                 let title = self.thread.title.clone();
                 let context = self.thread.context;
                 if let Some(at) = self.thread.apply(&update) {
@@ -960,6 +1020,93 @@ impl Actor {
             self.gone = true;
             return;
         }
+        // The answer and the updates before it travel on separate channels, so some of what the agent wrote can still
+        // be queued behind it. Take those in first: the turn's last words belong to the turn, not to work after it.
+        while let Ok(event) = self.events.try_recv() {
+            Box::pin(self.on_event(event)).await;
+        }
+        if self.finished || self.turn.as_ref().map(|turn| turn.generation) != Some(generation) {
+            return;
+        }
+        // agy answers its prompt when it moves a slow command to the background, then resumes on its own once the
+        // command is done: the turn is not over while that command runs.
+        if let Ok(value) = &result
+            && value["stopReason"].as_str().unwrap_or("end_turn") == "end_turn"
+            && self.resumes_after_background()
+            && let Some(from) = self.turn.as_ref().map(|turn| turn.from)
+            && self.tool_running_from(from)
+            && let Some(turn) = self.turn.as_mut()
+        {
+            turn.hold = Some(Hold::new(value.clone(), from, RESUMED_QUIET, true));
+            return;
+        }
+        self.finish_turn(result).await;
+    }
+
+    fn resumes_after_background(&self) -> bool {
+        self.harness.agent().is_some_and(|agent| agent.provider().resumes_after_background)
+    }
+
+    /// A tool call at or after `from` has not settled.
+    fn tool_running_from(&self, from: usize) -> bool {
+        self.thread.entries.iter().skip(from).any(|entry| matches!(entry, Entry::Tool(call) if matches!(call.status, ToolStatus::Pending | ToolStatus::Running)))
+    }
+
+    fn holding(&self) -> bool {
+        self.turn.as_ref().is_some_and(|turn| turn.hold.is_some())
+    }
+
+    /// When the held turn should next be looked at: once its quiet spell is up, or at its limit while a tool still
+    /// runs or the step has not closed.
+    fn hold_due(&self) -> Option<tokio::time::Instant> {
+        let hold = self.turn.as_ref()?.hold.as_ref()?;
+        if self.tool_running_from(hold.from) || (hold.closes_with_usage && !hold.closed) {
+            return Some(hold.until);
+        }
+        Some((hold.heard + hold.quiet).min(hold.until))
+    }
+
+    async fn check_hold(&mut self) {
+        let Some(hold) = self.turn.as_ref().and_then(|turn| turn.hold.as_ref()) else { return };
+        let now = tokio::time::Instant::now();
+        let settled = !self.tool_running_from(hold.from) && (!hold.closes_with_usage || hold.closed) && now >= hold.heard + hold.quiet;
+        if settled || now >= hold.until {
+            self.let_go().await;
+        }
+    }
+
+    /// End the held turn with the answer its prompt gave.
+    async fn let_go(&mut self) {
+        let Some(hold) = self.turn.as_mut().and_then(|turn| turn.hold.take()) else { return };
+        self.finish_turn(Ok(hold.result)).await;
+    }
+
+    /// The agent wrote something that belongs to the conversation: a held turn hears it, and with no turn at all it is
+    /// work the agent took up on its own (a background task's report), which runs as a turn of its own until it
+    /// settles, so the session reads as working while it does.
+    fn heard(&mut self, update: &Value) {
+        if let Some(hold) = self.turn.as_mut().and_then(|turn| turn.hold.as_mut()) {
+            hold.heard = tokio::time::Instant::now();
+            hold.closed = update["sessionUpdate"] == "usage_update";
+            return;
+        }
+        let unprompted = is_conversation_update(update) && update["sessionUpdate"] != "user_message_chunk";
+        if self.turn.is_some() || !unprompted || self.connection.is_none() || self.gone {
+            return;
+        }
+        let model = self.thread.option("model").map(|o| o.current.clone());
+        let effort = self.thread.option("thought_level").map(|o| o.current.clone());
+        let run = self.host.db.start_run(&self.id, self.harness.key(), model.as_deref(), self.thread.mode.as_deref(), effort.as_deref());
+        self.generation += 1;
+        let from = self.thread.entries.len();
+        let ordinal = self.checkpoints.last().map_or(0, |c| c.ordinal);
+        let hold = Hold::new(json!({"stopReason": "end_turn"}), from, CONTINUED_QUIET, false);
+        self.turn = Some(Turn { run, ordinal, generation: self.generation, from, hold: Some(hold) });
+        self.turn_started_at = Some(now_ms());
+        self.set_status(ThreadStatus::Working, None);
+    }
+
+    async fn finish_turn(&mut self, result: Result<Value, String>) {
         let Some(turn) = self.turn.take() else { return };
         self.turn_started_at = None;
         self.thread.turn_over();
@@ -985,12 +1132,20 @@ impl Actor {
                     let at = self.thread.notice("Stopped.", false);
                     self.changed(at);
                 }
+                super::usage::refresh_after_turn(self.host.clone(), self.harness);
+                self.save();
+                // A queued message starts before the status is touched, so the session goes from one turn straight to
+                // the next instead of reading idle, or finished, in between. (With a question still open, the queued
+                // message may be its answer.)
+                Box::pin(self.send_next()).await;
+                if self.turn.is_some() {
+                    return;
+                }
                 // A question answered by a later message is still open once the turn that asked it ends.
                 self.set_status(if self.waiting.is_empty() { ThreadStatus::Idle } else { ThreadStatus::NeedsYou }, None);
                 if !cancelled && self.queue.is_empty() && self.waiting.is_empty() {
                     self.host.notify(Some(&self.id), &thread_title, "Finished.", NotifyKind::Finished);
                 }
-                super::usage::refresh_after_turn(self.host.clone(), self.harness);
             }
             Err(why) => {
                 let limited = crate::harness::limits::looks_like_usage_limit_error(&why);
@@ -1006,11 +1161,8 @@ impl Actor {
                 }
                 self.set_status(ThreadStatus::Failed, Some(why.clone()));
                 self.host.notify(Some(&self.id), &thread_title, &why, NotifyKind::Failed);
-                return;
             }
         }
-        self.save();
-        Box::pin(self.send_next()).await;
     }
 
     /// Once per window, while a turn is running, tell the model how much of the limit is left and what to do about it.
@@ -1368,7 +1520,7 @@ mod tests {
         let mut actor = actor(&host, &summary);
         let run = host.db.start_run(&summary.id, "claude", None, None, None);
         actor.generation = 7;
-        actor.turn = Some(Turn { run, ordinal: 1, generation: 7 });
+        actor.turn = Some(Turn { run, ordinal: 1, generation: 7, from: 0, hold: None });
         actor.turn_ended(6, Err("the agent stopped".into())).await;
         assert!(actor.turn.is_some(), "a stale result ended the current turn");
         assert_ne!(host.db.thread(&summary.id).unwrap().status, ThreadStatus::Failed, "a stale result failed the thread");
@@ -1383,7 +1535,7 @@ mod tests {
         let mut actor = actor(&host, &summary);
         let run = host.db.start_run(&summary.id, "claude", None, None, None);
         actor.generation = 3;
-        actor.turn = Some(Turn { run, ordinal: 1, generation: 3 });
+        actor.turn = Some(Turn { run, ordinal: 1, generation: 3, from: 0, hold: None });
         actor.turn_ended(3, Err(AGENT_GONE.into())).await;
         assert!(actor.gone, "a dead transport went unnoticed");
         assert!(actor.turn.is_some(), "the turn closed before the exit event could say why it failed");
@@ -1502,6 +1654,130 @@ mod tests {
         // What was owed went out before the answer, so the events that follow pick up where the snapshot ends.
         assert_eq!(published_entries(&mut rx).len(), 2);
         assert!(actor.pub_dirty.is_empty() && actor.published_len == 2);
+    }
+
+    /// A live connection to nothing: requests go out and are never answered, which is all a turn needs to start.
+    fn connect(actor: &mut Actor) -> std::os::unix::net::UnixStream {
+        let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        let connection = Connection::connect(ours.try_clone().unwrap(), ours, None::<std::io::Empty>, actor.events_tx.clone());
+        actor.connection = Some(Arc::new(connection));
+        actor.session_id = Some("s".into());
+        theirs
+    }
+
+    /// The statuses the row went out with, in order.
+    fn published_statuses(rx: &mut tokio::sync::broadcast::Receiver<super::super::Published>) -> Vec<ThreadStatus> {
+        let mut out = vec![];
+        while let Ok(published) = rx.try_recv() {
+            if let Event::Thread { thread, .. } = published.event {
+                out.push(thread.status);
+            }
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn a_queued_message_follows_its_turn_without_the_session_reading_idle() {
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::Claude);
+        let mut actor = actor(&host, &summary);
+        let _agent = connect(&mut actor);
+        actor.queue.push_back(message("first"));
+        actor.send_next().await;
+        assert!(actor.turn.is_some() && actor.turn_started_at.is_some());
+        let mut rx = host.subscribe();
+        let next = message("second");
+        host.db.enqueue(&summary.id, &next);
+        actor.queue.push_back(next);
+        let generation = actor.generation;
+        actor.turn_ended(generation, Ok(json!({"stopReason": "end_turn"}))).await;
+        assert_eq!(actor.generation, generation + 1, "the queued message did not start");
+        assert!(!published_statuses(&mut rx).contains(&ThreadStatus::Idle), "the session read idle between its turns");
+        assert_eq!(host.db.thread(&summary.id).unwrap().status, ThreadStatus::Working);
+    }
+
+    #[tokio::test]
+    async fn a_session_reads_working_before_its_checkpoint_is_taken() {
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::Claude);
+        let mut actor = actor(&host, &summary);
+        let _agent = connect(&mut actor);
+        let mut rx = host.subscribe();
+        actor.queue.push_back(message("hello"));
+        actor.send_next().await;
+        // The message's entry, then the row saying Working, before anything the checkpoint does.
+        let mut order = vec![];
+        while let Ok(published) = rx.try_recv() {
+            match published.event {
+                Event::Entry { .. } => order.push("entry"),
+                Event::Thread { thread, .. } if thread.status == ThreadStatus::Working => order.push("working"),
+                Event::State { state, .. } if state.turn_started_at.is_some() => order.push("started"),
+                _ => {}
+            }
+        }
+        assert_eq!(order.first().copied(), Some("entry"));
+        assert_eq!(&order[1..3], ["working", "started"]);
+    }
+
+    #[tokio::test]
+    async fn agy_keeps_its_turn_while_a_command_it_moved_to_the_background_runs() {
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::Antigravity);
+        let mut actor = actor(&host, &summary);
+        let _agent = connect(&mut actor);
+        actor.queue.push_back(message("build it"));
+        actor.send_next().await;
+        actor.on_event(update(json!({"sessionUpdate": "tool_call", "toolCallId": "b", "title": "cargo build", "kind": "execute", "status": "in_progress"}))).await;
+        let generation = actor.generation;
+        actor.turn_ended(generation, Ok(json!({"stopReason": "end_turn"}))).await;
+        assert!(actor.holding(), "the turn ended with its command still running");
+        assert_eq!(host.db.thread(&summary.id).unwrap().status, ThreadStatus::Working);
+        actor.check_hold().await;
+        assert!(actor.holding(), "the hold let go while the command ran");
+        // The command finishes and agy resumes, closing the step with a usage report.
+        actor.on_event(update(json!({"sessionUpdate": "tool_call_update", "toolCallId": "b", "status": "completed"}))).await;
+        actor.on_event(update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "It built."}}))).await;
+        actor.check_hold().await;
+        assert!(actor.holding(), "the hold let go before the step closed");
+        actor.on_event(update(json!({"sessionUpdate": "usage_update", "used": 10, "size": 100}))).await;
+        actor.turn.as_mut().unwrap().hold.as_mut().unwrap().heard -= RESUMED_QUIET;
+        actor.check_hold().await;
+        assert!(actor.turn.is_none(), "the hold outlived the step that closed it");
+        assert_eq!(host.db.thread(&summary.id).unwrap().status, ThreadStatus::Idle);
+        assert!(matches!(actor.thread.entries.last(), Some(Entry::Agent(text)) if text == "It built."));
+    }
+
+    #[tokio::test]
+    async fn work_an_agent_takes_up_after_its_turn_reads_as_working_until_it_goes_quiet() {
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::Claude);
+        let mut actor = actor(&host, &summary);
+        let _agent = connect(&mut actor);
+        actor.on_event(update(json!({"sessionUpdate": "available_commands_update", "availableCommands": []}))).await;
+        assert!(actor.turn.is_none(), "an update about the session started a turn");
+        actor.on_event(update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "The tests finished."}}))).await;
+        assert!(actor.holding(), "the agent's own follow-up did not read as work");
+        assert!(actor.turn_started_at.is_some());
+        assert_eq!(host.db.thread(&summary.id).unwrap().status, ThreadStatus::Working);
+        actor.check_hold().await;
+        assert!(actor.holding(), "the follow-up ended before it went quiet");
+        actor.turn.as_mut().unwrap().hold.as_mut().unwrap().heard -= CONTINUED_QUIET;
+        actor.check_hold().await;
+        assert!(actor.turn.is_none());
+        assert_eq!(host.db.thread(&summary.id).unwrap().status, ThreadStatus::Idle);
+    }
+
+    #[tokio::test]
+    async fn a_stop_ends_a_held_turn_as_stopped() {
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::Claude);
+        let mut actor = actor(&host, &summary);
+        let _agent = connect(&mut actor);
+        actor.on_event(update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Still going"}}))).await;
+        assert!(actor.holding());
+        actor.on_command(Command::Interrupt).await;
+        assert!(actor.turn.is_none(), "a stop left the held turn running");
+        assert!(matches!(actor.thread.entries.last(), Some(Entry::Notice { text, .. }) if text == "Stopped."));
     }
 
     #[tokio::test]

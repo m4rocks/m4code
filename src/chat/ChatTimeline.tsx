@@ -25,7 +25,7 @@ import {
 } from "./expand.logic";
 import { RunRow } from "./RunRow";
 import { SelectionQuote } from "./SelectionQuote";
-import { noticeOwnsStatus } from "./status.logic";
+import { noticeOwnsStatus, turnIsRunning } from "./status.logic";
 import {
   AgentMessageRow,
   BoundaryRow,
@@ -219,7 +219,8 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
   const entryOrigins = useAppStore((state) => state.details[threadId]?.entryOrigins);
   const state = useAppStore((state) => state.details[threadId]?.state) ?? null;
   const thread = useAppStore((store) => store.threads[threadId]);
-  const busy = thread?.status === "working" || thread?.status === "starting";
+  // A turn waiting on the user is still running: only the host clearing its start says it is over.
+  const busy = turnIsRunning(thread?.status, state?.turnStartedAt);
   const cwd = thread?.cwd ?? null;
   const sessionNotice =
     thread !== undefined &&

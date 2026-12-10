@@ -48,6 +48,7 @@ Turn agents on or off, choose which of each one's models the pickers offer and w
 
 - **One list that keeps its order.** Sessions stay where they are, pinned first and then newest started, whatever they are doing. Mark a session done and it gets a check and folds away under **Done**, pinned to the foot of the list beside snoozed and archived sessions; an open shelf scrolls in its own short box, however many sessions it holds. Right-click a session to rename, pin, mark done, snooze, archive, fork, review, compact, or delete it.
 - **Sessions outlive the window.** Closing the window keeps m4code in the tray and the agents running. Quitting asks first and names the sessions it would stop. Where the desktop shows no tray, closing asks whether to keep running.
+- **Working means working.** A session reads as working from the moment it takes your message until its turn is really over: a queued message starts straight after the turn before it, a turn waiting on your answer still counts, an Antigravity turn stays open while a command it moved to the background runs, and work an agent takes up on its own after a turn (a background task's report) shows as working until it goes quiet. **Finished** is announced only then.
 - **Usage limits.** When an agent hits its limit, the session can pause, resume by itself when the window resets, or hand the conversation to another agent. Choose once for every session in **Settings** under **General**.
 
 ### Chat

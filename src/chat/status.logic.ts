@@ -17,6 +17,15 @@ export function formatDuration(ms: number): string {
   return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }
 
+/**
+ * Whether the session's turn is still going. The host holds `turnStartedAt` from the moment it takes a message until
+ * the turn is really over (a held turn included), so a turn waiting on the user's answer, which the row shows as
+ * "needs you", is still running rather than done.
+ */
+export function turnIsRunning(status: string | undefined, turnStartedAt: number | null | undefined): boolean {
+  return status === "working" || status === "starting" || (turnStartedAt !== null && turnStartedAt !== undefined);
+}
+
 export type TurnLine =
   | { kind: "working"; label: "Working…"; elapsed: string | null }
   | { kind: "done"; label: string }
