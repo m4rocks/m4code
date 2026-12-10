@@ -8,7 +8,7 @@ import type { PeerSummary } from "@/protocol/PeerSummary";
 
 import { api, registerConnection, rekeyConnection, unregisterConnection } from "./api";
 import { loadThread, routeEvent } from "./details";
-import { displayHostAddress, normalizeHostUrl, useHosts, type SavedHost } from "./hosts";
+import { desktopLinkName, displayHostAddress, normalizeHostUrl, useHosts, type SavedHost } from "./hosts";
 import { Connection } from "./rpc";
 import { useSelection } from "./selection";
 import { useAppStore } from "./store";
@@ -183,7 +183,7 @@ export async function connectDiscoveredPeer(
     }
     const label =
       platform.kind === "desktop"
-        ? `m4code Desktop (${useAppStore.getState().environments[localEnvironmentId() ?? ""]?.name ?? platform.platformName})`
+        ? desktopLinkName(useAppStore.getState().environments[localEnvironmentId() ?? ""]?.name ?? platform.platformName)
         : deviceName(platform);
     const outcome = await pair(normalized.wsUrl, invite.code, label);
     if (!outcome.ok) {

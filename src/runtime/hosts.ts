@@ -57,6 +57,22 @@ export function normalizeHostUrl(raw: string): { httpBaseUrl: string; wsUrl: str
   return { httpBaseUrl, wsUrl, displayHost: parsed.host };
 }
 
+/** The name a desktop's window pairs under when it connects to a linked peer's host. */
+export function desktopLinkName(hostName: string): string {
+  return `m4code Desktop (${hostName})`;
+}
+
+/**
+ * The host a device stands for when it is one desktop's link to another rather than a client of its own: the token a
+ * peer host calls back with (`Peer · <host>`, minted in `peers.rs`) or the other desktop's window
+ * (`desktopLinkName`). Null for any other device.
+ */
+export function linkedHostName(deviceName: string): string | null {
+  const name = deviceName.trim();
+  const match = /^Peer · (.+)$/.exec(name) ?? /^m4code Desktop \((.+)\)$/.exec(name);
+  return match ? match[1]!.trim() : null;
+}
+
 /** Formats a stored `ws://` / `wss://` URL as a concise `host:port` label. */
 export function displayHostAddress(wsUrl: string): string {
   try {

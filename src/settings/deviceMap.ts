@@ -2,7 +2,7 @@ import type { ClientKind } from "@/protocol/ClientKind";
 import type { Device } from "@/protocol/Device";
 import type { PeerSummary } from "@/protocol/PeerSummary";
 import { api } from "@/runtime/api";
-import { displayHostAddress } from "@/runtime/hosts";
+import { displayHostAddress, linkedHostName } from "@/runtime/hosts";
 import type { EnvironmentState } from "@/runtime/store";
 
 export type HostConnectionStatus = EnvironmentState["status"];
@@ -230,14 +230,10 @@ export function buildNetworkSnapshot(
 
   const pushClient = (hostId: string, hostName: string, device: Device, canRevoke: boolean) => {
     const kind = inferClientKind(device);
-    // Internal peer-to-peer link tokens share the remote desktop's name and are already shown as Host↔Host links.
-    if (
-      kind === "desktop" &&
-      !device.current &&
-      hostNamesLower.has(device.name.trim().toLowerCase())
-    ) {
-      return;
-    }
+    // Linking two desktops leaves each host holding the other's callback token and the other's window, and this
+    // window holds one on the peer too (`current` there). All of them are the host-to-host link the map already draws.
+    const linked = linkedHostName(device.name);
+    if (kind === "desktop" && linked !== null && hostNamesLower.has(linked.toLowerCase())) return;
     const key = `${hostId}:${device.id}`;
     if (seenClients.has(key)) return;
     seenClients.add(key);

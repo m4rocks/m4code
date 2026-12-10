@@ -96,8 +96,9 @@ describe("deviceMap", () => {
         {
           env: envAlpha,
           devices: [
-            // Internal peer-to-peer token matching Beta-Laptop should be suppressed from client badges.
-            makeDevice("tok-beta", "Beta-Laptop", { online: false, clientKind: "desktop" }),
+            // Linking leaves Beta's callback token here, and Beta's window connects here too; both are the link.
+            makeDevice("tok-beta", "Peer · Beta-Laptop", { online: false }),
+            makeDevice("win-beta", "m4code Desktop (Beta-Laptop)", { online: true, clientKind: "desktop" }),
             makeDevice("web-alpha", "Chrome on Windows", { online: true, clientKind: "browser" }),
           ],
           peers: [peerBeta, peerGamma],
@@ -105,7 +106,11 @@ describe("deviceMap", () => {
         {
           env: envBeta,
           devices: [
-            makeDevice("tok-alpha", "Alpha-Desktop", { online: false, clientKind: "desktop" }),
+            makeDevice("tok-alpha", "Peer · Alpha-Desktop", { online: false }),
+            // This window's own connection to Beta.
+            makeDevice("win-alpha", "m4code Desktop (Alpha-Desktop)", { current: true, clientKind: "desktop" }),
+            // A desktop app on a machine that is not one of the hosts is a client like any other.
+            makeDevice("win-delta", "m4code Desktop (Delta-Mini)", { online: true, clientKind: "desktop" }),
             makeDevice("web-beta", "Firefox on Linux", { online: false, clientKind: "browser" }),
           ],
           peers: [
@@ -129,6 +134,7 @@ describe("deviceMap", () => {
     // Web/mobile clients from Alpha, Beta, AND discovered Gamma should all appear; peer host tokens should not.
     expect(snapshot.clients.map((c) => `${c.hostId}:${c.name}:${c.online}:${c.canRevoke}`)).toEqual([
       "host-alpha:Chrome on Windows:true:true",
+      "host-beta:m4code Desktop (Delta-Mini):true:true",
       "host-gamma:Safari on iPhone:true:false",
       "host-beta:Firefox on Linux:false:true",
     ]);
