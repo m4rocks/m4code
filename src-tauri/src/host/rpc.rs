@@ -179,14 +179,28 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             if !host.db.set_stamp(&id, Stamp::Visited, Some(now_ms())) {
                 return Err(not_found("thread"));
             }
+            // Subscribed before the read: an event published in between reaches the client, which replays it over the
+            // answer, and whole-entry events make that harmless.
             client.subscriptions.insert(id.clone());
             let summary = host.db.thread(&id).ok_or_else(|| not_found("thread"))?;
-            let detail = ThreadDetail {
-                entries: host.db.entries(&id),
-                entry_timestamps: Some(host.db.entry_timestamps(&id)),
-                entry_origins: Some(host.db.entry_origins(&id)),
-                state: host.live_state(&id),
-                summary,
+            // A running session saves a quarter second behind what it has published, so it answers for itself.
+            let live = match host.running_session(&id) {
+                Some(session) => session.snapshot().await,
+                None => None,
+            };
+            let detail = match live {
+                Some(live) => {
+                    let mut timestamps = host.db.entry_timestamps(&id);
+                    timestamps.resize(live.entries.len(), None);
+                    ThreadDetail { entries: live.entries, entry_timestamps: Some(timestamps), entry_origins: Some(live.origins), state: live.state, summary }
+                }
+                None => ThreadDetail {
+                    entries: host.db.entries(&id),
+                    entry_timestamps: Some(host.db.entry_timestamps(&id)),
+                    entry_origins: Some(host.db.entry_origins(&id)),
+                    state: host.live_state(&id),
+                    summary,
+                },
             };
             Ok(serde_json::to_value(detail)?)
         }

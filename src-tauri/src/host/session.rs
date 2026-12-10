@@ -46,8 +46,22 @@ pub enum Command {
     Ask { shown: PendingRequest, asker: Asker },
     /// An `ask_user` question whose tool stopped waiting: it stays open and its answer goes out as the user's message.
     Defer(String),
+    /// The conversation as the actor holds it, which is newer than the store by up to one save.
+    Snapshot(oneshot::Sender<Snapshot>),
     Stop,
 }
+
+/// What a running session holds of its conversation (`Command::Snapshot`).
+#[derive(Debug)]
+pub struct Snapshot {
+    pub entries: Vec<Entry>,
+    pub origins: Vec<Option<EntryOrigin>>,
+    pub state: ThreadState,
+}
+
+/// How long `threads.get` waits for a busy actor before it reads the store instead. An actor still opening its agent,
+/// or taking a checkpoint, answers late; the store is current for those, since nothing has streamed since its save.
+const SNAPSHOT_WAIT: Duration = Duration::from_millis(250);
 
 #[derive(Clone)]
 pub struct Handle {
@@ -59,6 +73,15 @@ pub struct Handle {
 impl Handle {
     pub fn send(&self, command: Command) -> bool {
         self.tx.send(command).is_ok()
+    }
+
+    /// The conversation as the actor holds it now, or `None` when the actor is gone or too busy to answer in time.
+    pub async fn snapshot(&self) -> Option<Snapshot> {
+        let (tx, rx) = oneshot::channel();
+        if !self.send(Command::Snapshot(tx)) {
+            return None;
+        }
+        tokio::time::timeout(SNAPSHOT_WAIT, rx).await.ok()?.ok()
     }
 
     /// Stop the actor and get a receiver that fires once it has saved its work and released its thread, so a quit can
@@ -271,6 +294,10 @@ async fn run(
     }
     actor.shutdown();
     actor.drain_commands(&mut commands);
+    // A message handed over as the actor stopped, or while its agent failed to start, waits in the store's queue: show
+    // it there, beside any failure, where it can be edited or removed.
+    actor.queue = host.db.queued(&id).into();
+    actor.publish_state();
     host.forget_session(&id);
     fire_waiters(&waiters);
     // A message handed over as the agent died, or as this actor stopped, is in the store's queue: start the actor that
@@ -669,6 +696,14 @@ impl Actor {
                 if let Some(waiting) = self.waiting.iter_mut().find(|w| w.shown.id() == request_id) {
                     waiting.asker = Asker::Message;
                 }
+            }
+            Command::Snapshot(reply) => {
+                // What is owed goes out first, so the snapshot and the events after it agree on where the thread is.
+                self.publish_state();
+                self.flush_publish();
+                let origins = (0..self.thread.entries.len()).map(|at| self.origins.get(&at).cloned()).collect();
+                let state = self.last_state.clone().unwrap_or_else(|| self.state());
+                let _ = reply.send(Snapshot { entries: self.thread.entries.clone(), origins, state });
             }
             Command::Stop => {}
         }
@@ -1367,10 +1402,20 @@ mod tests {
         let row = host.db.thread(&summary.id).unwrap();
         assert_eq!(row.status, ThreadStatus::Failed, "the failure was hidden by the actor closing the thread");
         assert!(row.status_reason.is_some());
-        // The next send starts a fresh actor instead of queueing into a dead one, and the message is kept.
+        // The next send starts a fresh actor instead of queueing into a dead one, and the message is kept, and shown in
+        // the thread's queue beside the failure.
+        let mut rx = host.subscribe();
         let again = message("after the failure");
         host.session(&summary.id).send(Command::Send(again.clone(), false));
         until("the store to hold the message", || host.db.queued(&summary.id).iter().any(|m| m.id == again.id)).await;
+        until("the actor to let go", || host.running_session(&summary.id).is_none()).await;
+        let mut shown = false;
+        while let Ok(published) = rx.try_recv() {
+            if let Event::State { state, .. } = published.event {
+                shown |= state.queued.iter().any(|m| m.id == again.id);
+            }
+        }
+        assert!(shown, "the kept message never reached the thread's queue on screen");
     }
 
     fn update(update: Value) -> AcpEvent {
@@ -1423,6 +1468,26 @@ mod tests {
         let first = rx.try_recv().expect("nothing was published");
         assert!(matches!(first.event, Event::Entry { index: 0, .. }), "the status went out ahead of the entry");
         assert!(actor.publish_due.is_none() && actor.pub_dirty.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_snapshot_holds_what_the_store_has_not_saved_yet() {
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::Claude);
+        let mut actor = actor(&host, &summary);
+        actor.session_id = Some("s".into());
+        actor.sent("hello".into(), None, false);
+        actor.on_event(update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "streaming"}}))).await;
+        assert!(host.db.entries(&summary.id).is_empty(), "the test needs rows the store has not saved");
+        let mut rx = host.subscribe();
+        let (tx, answer) = oneshot::channel();
+        actor.on_command(Command::Snapshot(tx)).await;
+        let snapshot = answer.await.expect("the actor did not answer");
+        assert_eq!(snapshot.entries, vec![Entry::User("hello".into()), Entry::Agent("streaming".into())]);
+        assert_eq!(snapshot.origins, vec![None, None]);
+        // What was owed went out before the answer, so the events that follow pick up where the snapshot ends.
+        assert_eq!(published_entries(&mut rx).len(), 2);
+        assert!(actor.pub_dirty.is_empty() && actor.published_len == 2);
     }
 
     #[tokio::test]
