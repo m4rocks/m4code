@@ -8,6 +8,7 @@ import type { PeerSummary } from "@/protocol/PeerSummary";
 
 import { api, registerConnection, rekeyConnection, unregisterConnection } from "./api";
 import { loadThread, routeEvent } from "./details";
+import { createEventBatcher } from "./eventBatch";
 import { desktopLinkName, displayHostAddress, normalizeHostUrl, useHosts, type SavedHost } from "./hosts";
 import { Connection } from "./rpc";
 import { useSelection } from "./selection";
@@ -46,6 +47,16 @@ const eventListeners = new Set<HostEventListener>();
 const connectingPeers = new Set<string>();
 
 let running: Runtime | null = null;
+
+/** Every host's events, applied once a frame (`eventBatch.ts`). */
+const hostEvents = createEventBatcher((hostId, event) => {
+  if (runtimePlatform !== null) receiveForHost(runtimePlatform, hostId, event);
+});
+
+/** Apply the host events still waiting for their frame. */
+export function flushHostEvents(): void {
+  hostEvents.flush();
+}
 let starting: Promise<Runtime> | null = null;
 let runtimePlatform: Platform | null = null;
 
@@ -272,6 +283,8 @@ function mountHost(
       listener(method, params, entry.realId);
     }
     if (method === "resync") {
+      // What came before the resync lands first, so the fresh snapshot is what stays.
+      hostEvents.flush();
       resyncHost(entry, platform).catch((error: unknown) => {
         console.error("resync failed", error);
       });
@@ -279,7 +292,7 @@ function mountHost(
     }
     if (method !== "event") return;
     const event = params as Event;
-    receiveForHost(platform, entry.realId, event);
+    hostEvents.push(entry.realId, event);
     if (event.type === "peers") {
       void autoConnectPeers(entry.realId, event.peers);
     }
@@ -314,6 +327,7 @@ export function connectSavedHost(host: SavedHost): void {
 }
 
 function unmountHost(entry: MountedHost): void {
+  hostEvents.flush();
   entry.detach();
   entry.connection.close();
   mounted.delete(entry.realId);
