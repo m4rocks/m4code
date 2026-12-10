@@ -327,17 +327,13 @@ export function SessionList({
         hostName={owner?.name ?? welcomeHostName}
         isLocalHost={owner?.isLocal ?? false}
         onToggleChildren={toggleChildren}
-        onStartRename={handleStartRename}
         onEndRename={handleEndRename}
-        onRequestDelete={handleRequestDelete}
         onSelect={onOpenSession}
       />
     );
   }, [
     envMeta,
     handleEndRename,
-    handleRequestDelete,
-    handleStartRename,
     handleToggleShelf,
     onOpenSession,
     projectNames,

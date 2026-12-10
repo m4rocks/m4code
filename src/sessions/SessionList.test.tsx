@@ -208,18 +208,13 @@ describe("the session list", () => {
     expect(listedIds()).toEqual(["parent", "child"]);
   });
 
-  it("opens a row's menu from its hover button", async () => {
+  it("puts no menu button on a row: its menu is the right-click one", () => {
     seed([thread({ id: "t1", title: "Rework the chat" })]);
     render(<SessionList />);
 
-    const trigger = screen.getByRole("button", { name: "Session actions for Rework the chat" });
-    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
-    fireEvent.pointerUp(trigger, { button: 0 });
-    fireEvent.click(trigger);
-
-    expect(await screen.findByRole("menuitem", { name: "Rename" })).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "Pin" })).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "Delete" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Session actions/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Snooze" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Mark done" })).toBeTruthy();
   });
 
   it("opens the right-click menu for the row under the pointer", async () => {

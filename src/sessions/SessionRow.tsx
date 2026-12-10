@@ -1,4 +1,4 @@
-import { AlarmClock, Check, ChevronRight, Clock, Ellipsis, GitBranch } from "lucide-react";
+import { AlarmClock, Check, ChevronRight, Clock, GitBranch } from "lucide-react";
 
 import { DeviceIcon } from "@/components/DeviceIcon";
 import { HarnessLogo } from "@/components/HarnessLogo";
@@ -22,9 +22,7 @@ import { Button } from "@/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/ui/dropdown-menu";
 import { Spinner } from "@/ui/spinner";
 
-import { renameSession, runSessionMenuAction, setSettled, setSnoozed } from "./sessionActions";
-import { SessionMenuEntries, dropdownMenuPrimitives } from "./SessionMenu";
-import { buildSessionMenu } from "./sessionMenu.logic";
+import { renameSession, setSettled, setSnoozed } from "./sessionActions";
 import {
   isSnoozed,
   relativeTime,
@@ -47,9 +45,7 @@ export interface SessionRowProps {
   hostName: string | null;
   isLocalHost: boolean;
   onToggleChildren: (id: string) => void;
-  onStartRename: (thread: SessionThread) => void;
   onEndRename: () => void;
-  onRequestDelete: (thread: SessionThread) => void;
   onSelect?: () => void;
 }
 
@@ -130,7 +126,7 @@ function RowAction({
       aria-pressed={pressed}
       title={label}
       className={cn(
-        "size-5 rounded-sm text-muted-foreground hover:text-foreground [&_svg:not([class*='size-'])]:size-3",
+        "size-5 rounded-sm text-muted-foreground hover:text-foreground [&_svg:not([class*='size-'])]:size-[13px]",
         pressed && "text-foreground",
         className,
       )}
@@ -257,9 +253,7 @@ export const SessionRow = memo(function SessionRow({
   hostName,
   isLocalHost,
   onToggleChildren,
-  onStartRename,
   onEndRename,
-  onRequestDelete,
   onSelect,
 }: SessionRowProps) {
   const selected = useSelection((state) => state.threadId === thread.id);
@@ -283,13 +277,8 @@ export const SessionRow = memo(function SessionRow({
     `${thread.title}, ${STATUS_LABEL[status]}, ${HARNESS_NAME[thread.harness]}` +
     `${unread ? ", unread" : ""}, ${timeLabel}`;
 
-  const onAction = (entryId: string) => {
-    if (entryId === "rename") onStartRename(thread);
-    else if (entryId === "delete") onRequestDelete(thread);
-    else runSessionMenuAction(thread, entryId);
-  };
-
-  // The right-click menu is the list's (`SessionList`), which finds the row by its `data-session-id`.
+  // The row's menu is the list's right-click menu (`SessionList`), which finds the row by its `data-session-id`; the
+  // row itself carries only its two triage actions.
   return (
     <div
       role="button"
@@ -350,6 +339,22 @@ export const SessionRow = memo(function SessionRow({
             <span className="truncate">{hostName}</span>
           </span>
         )}
+        {/* Under the pointer the top line ends in the two triage actions a row is most often given. The box keeps
+            the line's height, so the row does not grow when they appear. */}
+        <span
+          className="ml-auto hidden h-4 shrink-0 items-center gap-0.5 group-hover/session:flex group-focus-within/session:flex has-[[data-state=open]]:flex"
+          onClick={(event) => event.stopPropagation()}
+          onKeyDown={(event) => event.stopPropagation()}
+        >
+          <SnoozeButton thread={thread} snoozed={snoozed} />
+          <RowAction
+            label={thread.settledAt === null ? "Mark done" : "Mark not done"}
+            pressed={thread.settledAt !== null}
+            onClick={() => setSettled(thread.id, thread.settledAt === null)}
+          >
+            <Check aria-hidden />
+          </RowAction>
+        </span>
       </div>
 
       <div className="flex min-w-0 items-center gap-1.5 ps-[22px]">
@@ -372,44 +377,7 @@ export const SessionRow = memo(function SessionRow({
             {thread.title}
           </span>
         )}
-        <span className="ml-auto flex h-4 shrink-0 items-center">
-          <span className="text-[12px] tabular-nums text-subtle-foreground group-hover/session:hidden group-focus-within/session:hidden group-has-[[data-state=open]]/session:hidden">
-            {timeValue}
-          </span>
-          {/* Under the pointer the time gives way to the two triage actions a row is most often given, then the
-              full menu. */}
-          <span
-            className="hidden items-center gap-0.5 group-hover/session:flex group-focus-within/session:flex has-[[data-state=open]]:flex"
-            onClick={(event) => event.stopPropagation()}
-            onKeyDown={(event) => event.stopPropagation()}
-          >
-            <SnoozeButton thread={thread} snoozed={snoozed} />
-            <RowAction
-              label={thread.settledAt === null ? "Mark done" : "Mark not done"}
-              pressed={thread.settledAt !== null}
-              onClick={() => setSettled(thread.id, thread.settledAt === null)}
-            >
-              <Check aria-hidden />
-            </RowAction>
-            <LazyDropdown
-              trigger={
-                <RowAction label={`Session actions for ${thread.title}`}>
-                  <Ellipsis aria-hidden />
-                </RowAction>
-              }
-            >
-              {() => (
-                <DropdownMenuContent className="w-52" align="end">
-                  <SessionMenuEntries
-                    entries={buildSessionMenu(thread, clockNow())}
-                    onAction={onAction}
-                    primitives={dropdownMenuPrimitives}
-                  />
-                </DropdownMenuContent>
-              )}
-            </LazyDropdown>
-          </span>
-        </span>
+        <span className="ml-auto shrink-0 text-[12px] tabular-nums text-subtle-foreground">{timeValue}</span>
       </div>
     </div>
   );
