@@ -7,6 +7,7 @@ import { useComposerDraft } from "@/chat/composerDraft";
 import type { CodeSymbol } from "@/protocol/CodeSymbol";
 import type { MenuRow } from "./composer.logic";
 import { api } from "@/runtime/api";
+import { usePendingSends } from "@/runtime/pendingSends";
 import { useSelection } from "@/runtime/selection";
 import { patchThreadOptimistic, useAppStore } from "@/runtime/store";
 import { useNewSessionTarget } from "@/sessions/newSession";
@@ -370,6 +371,8 @@ export function Composer({
         useAppStore.getState().applyEnvironmentEvent(targetHostId, { type: "thread", seq: 0, thread: created });
       }
       cleared();
+      // The first message shows at once; the host adds its own entry once the new session's agent has started.
+      usePendingSends.getState().add({ threadId: created.id, text: prompt, after: 0 });
       useSelection.getState().select(created.id);
       onCreated?.(created.id);
     } catch (error) {
@@ -401,9 +404,19 @@ export function Composer({
     }
     cleared();
     requestAnimationFrame(() => editorRef.current?.focus());
+    // Shown in the conversation now, not when the session gets to it (`pendingSends.ts`).
+    const pendingId =
+      text.trim().length > 0
+        ? usePendingSends.getState().add({
+            threadId,
+            text,
+            after: useAppStore.getState().details[threadId]?.entries.length ?? 0,
+          })
+        : null;
     try {
       await api.sendMessage({ threadId, text, attachments: ids, steer: intent === "steer" });
     } catch (error) {
+      if (pendingId !== null) usePendingSends.getState().remove(threadId, [pendingId]);
       // The box cleared before the host answered; a message it refused comes back so nothing typed is lost. A
       // composer the user switched away from is gone, so the message waits in its session's draft instead.
       const back = editorRef.current;

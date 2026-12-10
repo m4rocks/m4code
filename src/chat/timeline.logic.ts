@@ -105,6 +105,8 @@ export type TimelineRow =
       timestamp?: number | null;
       /** How the message arrived, when not straight from the composer. */
       origin?: EntryOrigin | null;
+      /** Sent, and not yet in the host's conversation (`pendingSends.ts`). */
+      pending?: boolean;
     }
   | { kind: "agent"; key: string; index: number; text: string; timestamp?: number | null }
   | {

@@ -5,7 +5,9 @@ import { memo, useCallback, useEffect, useMemo, useReducer, useRef, useState } f
 import type { Checkpoint } from "@/protocol/Checkpoint";
 import type { ConfigOption } from "@/protocol/ConfigOption";
 import type { Entry } from "@/protocol/Entry";
+import type { QueuedMessage } from "@/protocol/QueuedMessage";
 import type { TurnSpan } from "@/protocol/TurnSpan";
+import { pendingFor, settledSends, usePendingSends } from "@/runtime/pendingSends";
 import { useAppStore } from "@/runtime/store";
 
 import { focusComposer, interruptThread } from "./actions";
@@ -55,6 +57,7 @@ const EMPTY_ENTRIES: Entry[] = [];
 const EMPTY_CHECKPOINTS: Checkpoint[] = [];
 const EMPTY_CONFIG: ConfigOption[] = [];
 const EMPTY_SPANS: TurnSpan[] = [];
+const EMPTY_QUEUED: QueuedMessage[] = [];
 
 type TimelineItem =
   | { kind: "row"; key: string; row: TimelineRow }
@@ -71,7 +74,8 @@ function sameTimelineRow(a: TimelineRow, b: TimelineRow): boolean {
         a.text === b.text &&
         a.ordinal === b.ordinal &&
         a.timestamp === b.timestamp &&
-        a.origin === b.origin
+        a.origin === b.origin &&
+        a.pending === b.pending
       );
     case "agent":
       return b.kind === "agent" && a.text === b.text && a.timestamp === b.timestamp;
@@ -221,10 +225,32 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
   const stickRef = useRef(true);
   const [atEnd, setAtEnd] = useState(true);
 
-  const rows = useMemo(
-    () => buildTimeline(entries, entryTimestamps, entryOrigins),
-    [entries, entryTimestamps, entryOrigins],
-  );
+  // What the user sent that the host has not shown yet goes at the end, as their own messages.
+  const pending = usePendingSends(pendingFor(threadId));
+  const queued = state?.queued ?? EMPTY_QUEUED;
+  const settled = useMemo(() => settledSends(pending, entries, queued), [pending, entries, queued]);
+  const settledKey = [...settled].join(",");
+  useEffect(() => {
+    if (settledKey !== "") usePendingSends.getState().remove(threadId, settledKey.split(","));
+  }, [settledKey, threadId]);
+
+  const rows = useMemo(() => {
+    const built = buildTimeline(entries, entryTimestamps, entryOrigins);
+    const unsettled = pending.filter((send) => !settled.has(send.id));
+    unsettled.forEach((send, at) => {
+      built.push({
+        kind: "user",
+        key: send.id,
+        index: entries.length + at,
+        text: send.text,
+        ordinal: -1,
+        timestamp: send.at,
+        origin: null,
+        pending: true,
+      });
+    });
+    return built;
+  }, [entries, entryTimestamps, entryOrigins, pending, settled]);
   // Find in session: the bar's own store holds the query; the timeline counts what matches and brings the cursor's
   // row into view. Matching rows get the old app's card highlight, and every turn is shown whole while find looks.
   const findOpen = useFind((state) => state.open);
@@ -365,10 +391,11 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
                   ref={virtualizer.measureElement}
                   style={{
                     position: "absolute",
-                    top: 0,
                     left: 0,
                     width: "100%",
-                    transform: `translateY(${virtual.start}px)`,
+                    // Placed with `top`, not a transform: WebKitGTK gives every transformed row a layer of its own,
+                    // and redrawing those as a footer fades in under a quick pointer could leave a row blank.
+                    top: virtual.start,
                   }}
                   className={`px-[22px] ${lastEntryRow ? "pb-[18px]" : "pb-[10px]"}`}
                 >

@@ -85,7 +85,8 @@ function MessageFooter({
   return (
     <div
       className={cn(
-        "flex min-w-0 items-center gap-[8px] px-[2px] opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 has-[[data-state=open]]:opacity-100",
+        // No fade: an opacity transition under a fast pointer is what WebKitGTK redrew wrongly, blanking the row.
+        "flex min-w-0 items-center gap-[8px] px-[2px] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 has-[[data-state=open]]:opacity-100",
         side === "end" ? "flex-row-reverse" : "flex-row",
       )}
     >
@@ -115,7 +116,8 @@ export function UserMessageRow({
           <ChatMarkdown text={keepLineBreaks(row.text)} />
         </div>
       )}
-      <MessageFooter timestamp={row.timestamp} side="end">
+      {/* A message the host has not taken yet has no place in the conversation to rewind or fork from. */}
+      {row.pending ? null : <MessageFooter timestamp={row.timestamp} side="end">
         <UserMessageActions
           threadId={threadId}
           entryIndex={row.index}
@@ -123,7 +125,7 @@ export function UserMessageRow({
           checkpoints={checkpoints}
           config={config}
         />
-      </MessageFooter>
+      </MessageFooter>}
     </div>
   );
 }
