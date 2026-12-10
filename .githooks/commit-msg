@@ -1,2 +1,2 @@
 #!/bin/sh
-exec bun scripts/commit-msg.ts "$1"
+exec node scripts/commit-msg.ts "$1"

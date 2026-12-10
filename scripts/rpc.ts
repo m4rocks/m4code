@@ -1,45 +1,54 @@
 // The M1 exit demo as a script (issue §12): a scripted JSON-RPC client driving a host against the fake ACP agent.
 // Starts its own host on a throwaway data folder, so it never touches the real one.
 //
-//   bun scripts/rpc.ts            # builds nothing; expects src-tauri/target/debug/{m4code,fake-agent}
+//   node scripts/rpc.ts           # builds nothing; expects src-tauri/target/debug/{m4code,fake-agent}
 //
 // Steps: create a thread with a prompt, see the reply; answer a permission request; answer a question; kill the
 // host mid-turn, restart it, and see the thread come back without a duplicate prompt.
 
-import { spawn, type Subprocess } from "bun";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-const root = resolve(import.meta.dir, "..");
+const root = resolve(import.meta.dirname, "..");
 const bin = join(root, "src-tauri/target/debug", process.platform === "win32" ? "m4code.exe" : "m4code");
 const fake = join(root, "src-tauri/target/debug", process.platform === "win32" ? "fake-agent.exe" : "fake-agent");
 const data = mkdtempSync(join(tmpdir(), "m4code-rpc-"));
 const work = mkdtempSync(join(tmpdir(), "m4code-work-"));
 // Checkpoints are git snapshots, so the project is a repository like a real one.
-Bun.spawnSync(["git", "init", "-q", work]);
+execFileSync("git", ["init", "-q", work]);
 const fakeState = mkdtempSync(join(tmpdir(), "m4code-fake-"));
 
 type Json = any;
 
 // Every host this script starts, so a failure can stop them instead of leaving them holding the output pipe.
-const hosts: Subprocess[] = [];
+const hosts: ChildProcess[] = [];
 
-function startHost(): Promise<{ proc: Subprocess; url: string; token: string }> {
-  const proc = spawn([bin, "--host", "--data", data], {
+/** Kill a host and wait until it has gone. */
+async function stop(proc: ChildProcess, signal: NodeJS.Signals = "SIGTERM"): Promise<void> {
+  if (proc.exitCode !== null || proc.signalCode !== null) return;
+  const exited = once(proc, "exit");
+  proc.kill(signal);
+  await exited;
+}
+
+function startHost(): Promise<{ proc: ChildProcess; url: string; token: string }> {
+  const proc = spawn(bin, ["--host", "--data", data], {
     env: { ...process.env, M4CODE_ACP_SERVER: fake, FAKE_AGENT_STATE: fakeState, M4CODE_DATA_DIR: data },
-    stdout: "pipe",
-    stderr: "inherit",
+    stdio: ["ignore", "pipe", "inherit"],
   });
   hosts.push(proc);
   return (async () => {
-    const reader = proc.stdout.getReader();
     let text = "";
-    while (!/listening on http:\/\/\S+/.test(text)) {
-      const { value, done } = await reader.read();
-      if (done) throw new Error("host exited before listening: " + text);
-      text += new TextDecoder().decode(value);
+    for await (const chunk of proc.stdout!) {
+      text += String(chunk);
+      if (/listening on http:\/\/\S+/.test(text)) break;
     }
+    if (!/listening on http:\/\/\S+/.test(text)) throw new Error("host exited before listening: " + text);
+    // Keep reading what the host prints, so a full pipe never stalls it.
+    proc.stdout!.resume();
     // The host keeps its token off the console; it writes it, with its address, to host.json in its data folder.
     const { token, url } = JSON.parse(readFileSync(join(data, "host.json"), "utf8")) as { token: string; url: string };
     return { proc, url: `${url}?token=${token}`, token };
@@ -152,8 +161,7 @@ async function main() {
 
   await client.call("message.send", { threadId: thread.id, text: "slow please", attachments: [], steer: false });
   await client.until("the slow turn streaming", () => client.text(thread.id).includes("tick 2"));
-  host.proc.kill("SIGKILL");
-  await host.proc.exited;
+  await stop(host.proc, "SIGKILL");
   step("host killed mid-turn");
 
   host = await startHost();
@@ -173,8 +181,7 @@ async function main() {
   if (slow !== 1) throw new Error(`the interrupted prompt was sent ${slow} times`);
   step("resumed with no duplicate prompt");
 
-  host.proc.kill();
-  await host.proc.exited;
+  await stop(host.proc);
   console.log("M1 demo passed");
 }
 

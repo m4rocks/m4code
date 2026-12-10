@@ -1,9 +1,10 @@
 // Rejects AI attribution in commit messages (issue #170 §15). Used as the git `commit-msg` hook and by
 // `just check`, which reads the messages of commits not yet on origin/main.
 //
-//   bun scripts/commit-msg.ts <message-file>      # as a hook
-//   bun scripts/commit-msg.ts --range <rev-range>  # check existing commits
+//   node scripts/commit-msg.ts <message-file>      # as a hook
+//   node scripts/commit-msg.ts --range <rev-range>  # check existing commits
 
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
 const forbidden = [
@@ -20,9 +21,8 @@ function problems(message: string): string[] {
 function messages(): { name: string; text: string }[] {
   const args = process.argv.slice(2);
   if (args[0] === "--range") {
-    const log = Bun.spawnSync(["git", "log", "--format=%H%x00%B%x01", args[1] ?? "origin/main..HEAD"]);
-    return new TextDecoder()
-      .decode(log.stdout)
+    const log = execFileSync("git", ["log", "--format=%H%x00%B%x01", args[1] ?? "origin/main..HEAD"], { encoding: "utf8" });
+    return log
       .split("\x01")
       .map((entry) => entry.trim())
       .filter(Boolean)

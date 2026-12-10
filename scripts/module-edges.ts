@@ -1,6 +1,6 @@
 // Checks the layering rules of issue #170 §4 that one crate cannot enforce by itself. Run by `just check` and CI.
 //
-//   bun scripts/module-edges.ts
+//   node scripts/module-edges.ts
 //
 // - Nothing uses `shell` except the binary that starts it.
 // - `protocol` holds data only: no I/O, async runtime, database, host or store.
@@ -10,7 +10,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 
-const root = join(import.meta.dir, "..", "src-tauri", "src");
+const root = join(import.meta.dirname, "..", "src-tauri", "src");
 
 function files(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
