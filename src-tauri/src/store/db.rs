@@ -199,6 +199,14 @@ const MIGRATIONS: &[(&str, &str)] = &[
 
 pub struct Db(Mutex<Connection>);
 
+/// Bumped by every revoke. An open socket trusts the token it checked until this moves (`devices_epoch`).
+static DEVICES_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many revokes this process has seen: a token checked at one epoch is still good until it changes.
+pub fn devices_epoch() -> u64 {
+    DEVICES_EPOCH.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
@@ -886,6 +894,8 @@ impl Db {
 
     pub fn revoke_device(&self, id: &str) {
         let _ = self.lock().execute("DELETE FROM devices WHERE id = ?1", [id]);
+        // After the row is gone, so a check that sees the new epoch also sees the revoke.
+        DEVICES_EPOCH.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 
     // ---- usage windows ------------------------------------------------------------------------------------------

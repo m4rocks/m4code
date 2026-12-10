@@ -282,6 +282,9 @@ async fn connection(host: Arc<Host>, socket: WebSocket, identity: Identity, toke
             }
         })
     };
+    // The revoke count this socket's token was last checked at. Every frame used to ask the store, which for a paired
+    // device is a read and a write per keystroke in a terminal; now only a revoke sends it back to the store.
+    let mut checked_at: Option<u64> = None;
     let mut revalidate = tokio::time::interval(REVALIDATE);
     revalidate.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     revalidate.tick().await;
@@ -304,8 +307,12 @@ async fn connection(host: Arc<Host>, socket: WebSocket, identity: Identity, toke
             _ => continue,
         };
         // A device whose pairing was revoked loses its socket before its next call is answered.
-        if host.auth.check(&host.db, &token).is_none() {
-            break;
+        let epoch = crate::store::db::devices_epoch();
+        if checked_at != Some(epoch) {
+            if host.auth.check(&host.db, &token).is_none() {
+                break;
+            }
+            checked_at = Some(epoch);
         }
         let Ok(request) = serde_json::from_str::<Value>(&text) else {
             send(&out_tx, json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "Parse error"}}).to_string()).await;
@@ -378,12 +385,25 @@ async fn upload(State(host): State<Arc<Host>>, headers: HeaderMap, body: Bytes) 
     if body.len() > MAX_UPLOAD {
         return (StatusCode::PAYLOAD_TOO_LARGE, "Attachments are limited to 50 MB.").into_response();
     }
-    use sha2::{Digest, Sha256};
-    let sha: String = Sha256::digest(&body).iter().map(|b| format!("{b:02x}")).collect();
-    let path = host.blob_path(&sha);
-    if !path.exists() && let Err(error) = std::fs::write(&path, &body) {
-        return (StatusCode::INTERNAL_SERVER_ERROR, format!("Could not store the file: {error}")).into_response();
-    }
+    // Hashing and writing up to 50 MB is blocking work: off the async workers, so the sockets they serve keep moving.
+    let store = {
+        let host = host.clone();
+        let body = body.clone();
+        tokio::task::spawn_blocking(move || -> Result<String, String> {
+            use sha2::{Digest, Sha256};
+            let sha: String = Sha256::digest(&body).iter().map(|b| format!("{b:02x}")).collect();
+            let path = host.blob_path(&sha);
+            if !path.exists() {
+                std::fs::write(&path, &body).map_err(|error| error.to_string())?;
+            }
+            Ok(sha)
+        })
+    };
+    let sha = match store.await {
+        Ok(Ok(sha)) => sha,
+        Ok(Err(error)) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("Could not store the file: {error}")).into_response(),
+        Err(error) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("Could not store the file: {error}")).into_response(),
+    };
     let name = headers.get("x-file-name").and_then(|v| v.to_str().ok()).map(percent_decode).unwrap_or_else(|| "file".into());
     let mime = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("application/octet-stream").to_string();
     let id = uuid::Uuid::now_v7().to_string();
@@ -401,7 +421,7 @@ async fn download(State(host): State<Arc<Host>>, headers: HeaderMap, Query(query
     }
     let found = host.db.lock().query_row("SELECT sha256, mime FROM attachments WHERE id = ?1", [&id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).ok();
     let Some((sha, mime)) = found else { return (StatusCode::NOT_FOUND, "No such attachment.").into_response() };
-    match std::fs::read(host.blob_path(&sha)) {
+    match tokio::fs::read(host.blob_path(&sha)).await {
         Ok(bytes) => ([(header::CONTENT_TYPE, mime)], bytes).into_response(),
         Err(_) => (StatusCode::GONE, "That attachment expired.").into_response(),
     }
@@ -570,6 +590,15 @@ mod tests {
         assert_eq!(resync_after_gap(&out).await, Some(true), "the resync was lost to the full queue");
         let seen = reader.await.unwrap();
         assert_eq!(seen[1], resync());
+    }
+
+    #[test]
+    fn a_revoke_moves_the_epoch_an_open_socket_trusts() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = crate::host::Host::open(dir.path().to_path_buf()).unwrap();
+        let before = crate::store::db::devices_epoch();
+        host.db.revoke_device("nobody");
+        assert!(crate::store::db::devices_epoch() > before, "a revoke left open sockets trusting their tokens");
     }
 
     #[tokio::test]
