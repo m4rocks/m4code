@@ -62,7 +62,10 @@ export function pendingFor(threadId: string): (state: PendingSends) => PendingSe
 
 /**
  * Which pending messages the host has caught up with: each is matched to its own user entry at or after where it was
- * sent, in order, or to a queued message with the same words. The rest are still the host's to show.
+ * sent, in order, or to a queued message with the same words. One whose words the host stored differently (an agent
+ * that rewrote the echo of a mention, say) is matched, oldest first, to a user entry that came after it and that no
+ * pending message claimed by its words, so it never stays beside the host's copy. The rest are still the host's to
+ * show.
  */
 export function settledSends(
   pending: ReadonlyArray<PendingSend>,
@@ -91,6 +94,16 @@ export function settledSends(
     if (inQueue !== -1) {
       queuedTexts.splice(inQueue, 1);
       settled.add(send.id);
+    }
+  }
+  for (const send of pending) {
+    if (settled.has(send.id)) continue;
+    for (let at = send.after; at < entries.length; at += 1) {
+      if (!used.has(at) && "User" in entries[at]!) {
+        used.add(at);
+        settled.add(send.id);
+        break;
+      }
     }
   }
   return settled;

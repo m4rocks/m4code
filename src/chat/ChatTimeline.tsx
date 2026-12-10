@@ -234,23 +234,28 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
     if (settledKey !== "") usePendingSends.getState().remove(threadId, settledKey.split(","));
   }, [settledKey, threadId]);
 
-  const rows = useMemo(() => {
-    const built = buildTimeline(entries, entryTimestamps, entryOrigins);
-    const unsettled = pending.filter((send) => !settled.has(send.id));
-    unsettled.forEach((send, at) => {
-      built.push({
-        kind: "user",
-        key: send.id,
-        index: entries.length + at,
-        text: send.text,
-        ordinal: -1,
-        timestamp: send.at,
-        origin: null,
-        pending: true,
-      });
-    });
-    return built;
-  }, [entries, entryTimestamps, entryOrigins, pending, settled]);
+  const rows = useMemo(
+    () => buildTimeline(entries, entryTimestamps, entryOrigins),
+    [entries, entryTimestamps, entryOrigins],
+  );
+  // Drawn after the fold, not folded with the turns: a message sent while a turn runs waits for the host, and must not
+  // become the last turn and take the running one's header.
+  const pendingRows = useMemo<TimelineRow[]>(
+    () =>
+      pending
+        .filter((send) => !settled.has(send.id))
+        .map((send, at) => ({
+          kind: "user",
+          key: send.id,
+          index: entries.length + at,
+          text: send.text,
+          ordinal: -1,
+          timestamp: send.at,
+          origin: null,
+          pending: true,
+        })),
+    [pending, settled, entries.length],
+  );
   // Find in session: the bar's own store holds the query; the timeline counts what matches and brings the cursor's
   // row into view. Matching rows get the old app's card highlight, and every turn is shown whole while find looks.
   const findOpen = useFind((state) => state.open);
@@ -267,9 +272,10 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
       isOpen: (key) => isExpanded(expand, key),
       unfoldAll: finding,
     });
+    for (const row of pendingRows) folded.push({ kind: "row", key: row.key, row });
     if (sessionNotice) folded.push({ kind: "banner", key: "session-status" });
     return folded;
-  }, [rows, spans, entryTimestamps, busy, turnStartedAt, expand, finding, sessionNotice]);
+  }, [rows, pendingRows, spans, entryTimestamps, busy, turnStartedAt, expand, finding, sessionNotice]);
 
   // Matches are counted over the conversation's rows and placed by where those rows sit among the items.
   const matchedRows = useMemo(() => {

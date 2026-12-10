@@ -1,8 +1,9 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import type { ThreadDetail } from "@/protocol/ThreadDetail";
+import { usePendingSends } from "@/runtime/pendingSends";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
 import { TooltipProvider } from "@/ui/tooltip";
@@ -227,6 +228,28 @@ describe("ChatTimeline", () => {
     renderChat();
     expect(screen.getByText("Working for 42s")).toBeTruthy();
     expect(screen.getByText("Reading the grammar.")).toBeTruthy();
+  });
+
+  it("shows a sent message at once, then the host's own in its place", () => {
+    useAppStore.getState().setDetails("t1", {
+      ...detail,
+      summary: { ...detail.summary, status: "idle" },
+      entries: [{ User: "Fix the parser" }, { Agent: "Fixed." }],
+      state: { ...detail.state!, pending: [], queued: [], turnStartedAt: null },
+    });
+    usePendingSends.getState().add({ threadId: "t1", text: "Now the lexer", after: 2 });
+    renderChat();
+    expect(screen.getAllByText("Now the lexer")).toHaveLength(1);
+    act(() => {
+      useAppStore.getState().setDetails("t1", {
+        ...detail,
+        summary: { ...detail.summary, status: "working" },
+        entries: [{ User: "Fix the parser" }, { Agent: "Fixed." }, { User: "Now the lexer" }],
+        state: { ...detail.state!, pending: [], queued: [], turnStartedAt: Date.now() },
+      });
+    });
+    expect(screen.getAllByText("Now the lexer")).toHaveLength(1);
+    expect(usePendingSends.getState().byThread.t1).toBeUndefined();
   });
 
   it("folds a finished turn to its last words under how long it worked", () => {
