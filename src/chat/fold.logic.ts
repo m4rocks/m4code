@@ -9,8 +9,9 @@ import type { TimelineRow } from "./timeline.logic";
  * Ctrl+O) opens the turn again.
  *
  * What a fold never hides: notices (an error, a stop, a compaction) and a subagent's report. A turn that was
- * stopped or failed is not folded at all, since what it did before it ended is what explains it, and a turn with
- * nothing to fold (an answer alone) has no header.
+ * stopped or failed is not folded at all, since what it did before it ended is what explains it. Every finished turn
+ * still gets its header, so each answer says how long it took; one with nothing to fold (an answer alone) has no
+ * chevron.
  */
 
 export interface TurnHeader {
@@ -25,6 +26,10 @@ export interface TurnHeader {
   durationMs: number | null;
   /** The fold is open: everything the turn did is shown. */
   expanded: boolean;
+  /** The turn has something to fold, so the header opens and closes it. */
+  collapsible: boolean;
+  /** The user stopped the turn. */
+  stopped: boolean;
 }
 
 export type FoldedItem =
@@ -49,9 +54,13 @@ export interface FoldInput {
   unfoldAll?: boolean;
 }
 
+function wasStopped(rows: TimelineRow[]): boolean {
+  return rows.some((row) => row.kind === "notice" && !row.error && row.text.trim() === "Stopped.");
+}
+
 /** A turn ended early: the agent was stopped, or failed. */
 function endedEarly(rows: TimelineRow[]): boolean {
-  return rows.some((row) => row.kind === "notice" && (row.error || row.text.trim() === "Stopped."));
+  return wasStopped(rows) || rows.some((row) => row.kind === "notice" && row.error);
 }
 
 /** Steps that failed stay in view after the answer: they are what a reader would look for. */
@@ -147,6 +156,8 @@ export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
           startedAt: input.turnStartedAt ?? (open ? timing.startedAt : null),
           durationMs: null,
           expanded: true,
+          collapsible: false,
+          stopped: false,
         },
       });
       pushRows(body);
@@ -154,12 +165,13 @@ export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
     }
 
     // The words before a steer belong to a run that is still going: nothing of it folds until the run is over.
-    const hidden = body.length === 0 || open || endedEarly(body) ? new Set<string>() : hiddenRows(body);
-    if (hidden.size === 0) {
+    if (body.length === 0 || open) {
       pushRows(body);
       return;
     }
-    const expanded = input.unfoldAll === true || input.isOpen(key);
+    const hidden = endedEarly(body) ? new Set<string>() : hiddenRows(body);
+    const collapsible = hidden.size > 0;
+    const expanded = !collapsible || input.unfoldAll === true || input.isOpen(key);
     out.push({
       kind: "turn",
       key: `turn-${start}`,
@@ -170,6 +182,8 @@ export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
         startedAt: timing.startedAt,
         durationMs: timing.durationMs,
         expanded,
+        collapsible,
+        stopped: wasStopped(body),
       },
     });
     pushRows(expanded ? body : body.filter((row) => !hidden.has(row.key)));

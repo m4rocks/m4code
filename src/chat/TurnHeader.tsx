@@ -8,7 +8,8 @@ import { formatDuration } from "./status.logic";
 
 /**
  * The line under a message that says how its turn went, as t3code draws it: `Working for 12s` while the agent works,
- * counting up, and `Worked for 1m 3s ›` once it is done, a toggle for the steps and words the fold hides. No spinner:
+ * counting up, and `Worked for 1m 3s ›` once it is done, a toggle for the steps and words the fold hides (with no
+ * chevron when there is nothing to fold, and `Stopped after 12s` for a turn the user stopped). No spinner:
  * the count moving is the sign of life.
  */
 
@@ -46,7 +47,24 @@ export const TurnHeaderRow = memo(function TurnHeaderRow({
       </div>
     );
   }
-  const label = header.durationMs === null ? "Worked" : `Worked for ${formatDuration(header.durationMs)}`;
+  const label = header.stopped
+    ? header.durationMs === null
+      ? "Stopped"
+      : `Stopped after ${formatDuration(header.durationMs)}`
+    : header.durationMs === null
+      ? "Worked"
+      : `Worked for ${formatDuration(header.durationMs)}`;
+  if (!header.collapsible) {
+    // Nothing to fold: the line still says what the turn took.
+    return (
+      <div
+        data-turn="done"
+        className="flex h-6 items-center border-b border-border/70 pb-[6px] text-[14px] tabular-nums text-muted-foreground"
+      >
+        {label}
+      </div>
+    );
+  }
   const Chevron = header.expanded ? ChevronDown : ChevronRight;
   return (
     <div data-turn="done" className="flex items-center border-b border-border/70 pb-[6px]">

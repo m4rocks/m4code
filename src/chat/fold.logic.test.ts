@@ -14,7 +14,9 @@ function tool(id: string, status: ToolCall["status"] = "Done"): Entry {
 function shape(items: FoldedItem[]): string[] {
   return items.map((item) =>
     item.kind === "turn"
-      ? `header:${item.header.working ? "working" : "done"}${item.header.expanded && !item.header.working ? "+" : ""}`
+      ? `header:${item.header.working ? "working" : item.header.stopped ? "stopped" : "done"}${
+          item.header.working || !item.header.collapsible ? "" : item.header.expanded ? "+" : ""
+        }`
       : item.row.kind === "agent"
         ? `agent:${item.row.text}`
         : item.row.kind,
@@ -39,8 +41,9 @@ describe("foldTurns", () => {
       "user",
       "header:done",
       "agent:Fixed it.",
-      // An answer alone has nothing to fold, so it gets no header.
+      // An answer alone has nothing to fold, but its header still says how long it took.
       "user",
+      "header:done",
       "agent:Any time.",
     ]);
   });
@@ -63,6 +66,8 @@ describe("foldTurns", () => {
     const spans = [{ entryIndex: 0, startedAt: 1_000, endedAt: 43_000 }];
     const starting = foldTurns(buildTimeline(entries.slice(0, 5)), { ...closed, spans, running: true, turnStartedAt: null });
     expect(shape(starting)).toEqual(["user", "header:done", "agent:Fixed it."]);
+    const header = starting[1]!;
+    expect(header.kind === "turn" && header.header.durationMs).toBe(42_000);
   });
 
   it("does not fold the words before a steer while the run they belong to is still going", () => {
@@ -80,9 +85,9 @@ describe("foldTurns", () => {
       { Agent: "Halfway" },
       { Notice: { text: "Stopped.", error: false, event: null } },
     ];
-    expect(shape(foldTurns(buildTimeline(stopped), closed))).toEqual(["user", "work", "agent:Halfway", "notice"]);
+    expect(shape(foldTurns(buildTimeline(stopped), closed))).toEqual(["user", "header:stopped", "work", "agent:Halfway", "notice"]);
     const failed: Entry[] = [{ User: "go" }, tool("a"), { Notice: { text: "The agent exited", error: true, event: null } }];
-    expect(shape(foldTurns(buildTimeline(failed), closed))).toEqual(["user", "work", "notice"]);
+    expect(shape(foldTurns(buildTimeline(failed), closed))).toEqual(["user", "header:done", "work", "notice"]);
   });
 });
 
