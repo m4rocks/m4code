@@ -113,6 +113,20 @@ export interface SessionListOptions {
   flat?: boolean;
 }
 
+/**
+ * The time `buildSessionList` needs to place every session as it would at `now`: the latest snooze that has already
+ * run out, or 0. Placement only changes when a snooze runs out, so a list built at this time stays right until the
+ * next one does, and a clock tick that crosses no wake-up leaves the list as it was.
+ */
+export function placementTime(threads: readonly SessionThread[], now: number): number {
+  let latest = 0;
+  for (const thread of threads) {
+    const until = thread.snoozedUntil;
+    if (until !== null && until <= now && until > latest) latest = until;
+  }
+  return latest;
+}
+
 export function buildSessionList(
   threads: readonly SessionThread[],
   now: number,

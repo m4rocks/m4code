@@ -222,6 +222,18 @@ describe("the session list", () => {
     expect(screen.getByRole("menuitem", { name: "Delete" })).toBeTruthy();
   });
 
+  it("opens the right-click menu for the row under the pointer", async () => {
+    seed([thread({ id: "t1", title: "Rework the chat" }), thread({ id: "t2", title: "Fix the build", pinnedAt: 1 })]);
+    render(<SessionList />);
+
+    // One menu serves the list: it is built for the pinned row that was clicked, not the other one.
+    const row = screen.getByRole("button", { name: /^Fix the build,/ });
+    fireEvent.contextMenu(row, { button: 2, clientX: 10, clientY: 10 });
+
+    expect(await screen.findByRole("menuitem", { name: "Unpin" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "Pin" })).toBeNull();
+  });
+
   it("shows the host device name on each session row when connected", () => {
     useAppStore.setState({
       welcome: {

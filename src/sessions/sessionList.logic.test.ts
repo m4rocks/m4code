@@ -6,6 +6,7 @@ import {
   buildSessionList,
   byPinnedThenCreated,
   isUnread,
+  placementTime,
   relativeTime,
   sessionPlacement,
   sessionStatus,
@@ -153,6 +154,21 @@ describe("shelves", () => {
       { shelves: { done: false, snoozed: true, archived: false } },
     );
     expect(threadRowIds(rows)).toEqual(["soon", "late"]);
+  });
+
+  it("places sessions at the latest run-out snooze as it would at the real time", () => {
+    const threads = [
+      thread({ id: "woke", snoozedUntil: NOW - HOUR }),
+      thread({ id: "woke-later", snoozedUntil: NOW - MINUTE }),
+      thread({ id: "asleep", snoozedUntil: NOW + HOUR }),
+      thread({ id: "live" }),
+    ];
+    const at = placementTime(threads, NOW);
+    expect(at).toBe(NOW - MINUTE);
+    expect(buildSessionList(threads, at)).toEqual(buildSessionList(threads, NOW));
+    // A tick that wakes nobody keeps the same time, so the list is not rebuilt.
+    expect(placementTime(threads, NOW + 30 * MINUTE)).toBe(at);
+    expect(placementTime(threads, NOW + 2 * HOUR)).toBe(NOW + HOUR);
   });
 
   it("leaves out a shelf that holds nothing", () => {

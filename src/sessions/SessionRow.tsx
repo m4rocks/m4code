@@ -3,18 +3,27 @@ import { AlarmClock, Check, ChevronRight, Clock, Ellipsis, GitBranch } from "luc
 import { DeviceIcon } from "@/components/DeviceIcon";
 import { HarnessLogo } from "@/components/HarnessLogo";
 import { lastPathSegment } from "@/lib/path";
-import { memo, useRef, useState, type ComponentProps } from "react";
+import {
+  cloneElement,
+  memo,
+  useRef,
+  useState,
+  type ComponentProps,
+  type KeyboardEvent,
+  type PointerEvent,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 
 import { cn } from "@/lib/utils";
 import type { Harness } from "@/protocol/Harness";
 import { useSelection } from "@/runtime/selection";
-import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/ui/context-menu";
 import { Button } from "@/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/ui/dropdown-menu";
 import { Spinner } from "@/ui/spinner";
 
 import { renameSession, runSessionMenuAction, setSettled, setSnoozed } from "./sessionActions";
-import { SessionMenuEntries, contextMenuPrimitives, dropdownMenuPrimitives } from "./SessionMenu";
+import { SessionMenuEntries, dropdownMenuPrimitives } from "./SessionMenu";
 import { buildSessionMenu } from "./sessionMenu.logic";
 import {
   isSnoozed,
@@ -26,10 +35,10 @@ import {
   type SessionStatus,
   type SessionThread,
 } from "./sessionList.logic";
+import { clockNow, useClock } from "./useNow";
 
 export interface SessionRowProps {
   thread: SessionThread;
-  now: number;
   depth: number;
   childCount: number;
   childrenOpen: boolean;
@@ -130,10 +139,43 @@ function RowAction({
   );
 }
 
-/** Snooze from the row: the menu's wake times, or a wake-up now for a session already asleep. */
-function SnoozeButton({ thread, now }: { thread: SessionThread; now: number }) {
+/**
+ * A row's dropdown, whose Radix root mounts the first time it is opened: a sidebar of a hundred and fifty rows should
+ * not carry three hundred menu roots that nobody opened. Until then the trigger is the plain button, opening the menu
+ * the way Radix's trigger would (a primary press, or Enter, Space or the down arrow).
+ */
+function LazyDropdown({ trigger, children }: { trigger: ReactElement<ComponentProps<"button">>; children: () => ReactNode }) {
+  const [armed, setArmed] = useState(false);
   const [open, setOpen] = useState(false);
-  if (isSnoozed(thread, now)) {
+  if (!armed) {
+    const arm = () => {
+      setArmed(true);
+      setOpen(true);
+    };
+    return cloneElement(trigger, {
+      onPointerDown: (event: PointerEvent<HTMLButtonElement>) => {
+        if (event.button !== 0 || event.ctrlKey) return;
+        event.preventDefault();
+        arm();
+      },
+      onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => {
+        if (event.key !== "Enter" && event.key !== " " && event.key !== "ArrowDown") return;
+        event.preventDefault();
+        arm();
+      },
+    });
+  }
+  return (
+    <DropdownMenu open={open} onOpenChange={setOpen}>
+      <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
+      {open ? children() : null}
+    </DropdownMenu>
+  );
+}
+
+/** Snooze from the row: the menu's wake times, or a wake-up now for a session already asleep. */
+function SnoozeButton({ thread, snoozed }: { thread: SessionThread; snoozed: boolean }) {
+  if (snoozed) {
     return (
       <RowAction label="Unsnooze" pressed onClick={() => setSnoozed(thread.id, null)}>
         <AlarmClock aria-hidden />
@@ -141,23 +183,24 @@ function SnoozeButton({ thread, now }: { thread: SessionThread; now: number }) {
     );
   }
   return (
-    <DropdownMenu open={open} onOpenChange={setOpen}>
-      <DropdownMenuTrigger asChild>
+    <LazyDropdown
+      trigger={
         <RowAction label="Snooze">
           <AlarmClock aria-hidden />
         </RowAction>
-      </DropdownMenuTrigger>
-      {open ? (
+      }
+    >
+      {() => (
         <DropdownMenuContent align="end" className="w-48">
-          {snoozePresets(now).map((preset) => (
+          {snoozePresets(clockNow()).map((preset) => (
             <DropdownMenuItem key={preset.id} className="text-xs" onSelect={() => setSnoozed(thread.id, preset.until)}>
               <span className="flex-1">{preset.label}</span>
               <span className="text-subtle-foreground tabular-nums">{preset.when}</span>
             </DropdownMenuItem>
           ))}
         </DropdownMenuContent>
-      ) : null}
-    </DropdownMenu>
+      )}
+    </LazyDropdown>
   );
 }
 
@@ -206,7 +249,6 @@ function TitleEditor({
 
 export const SessionRow = memo(function SessionRow({
   thread,
-  now,
   depth,
   childCount,
   childrenOpen,
@@ -221,20 +263,21 @@ export const SessionRow = memo(function SessionRow({
   onSelect,
 }: SessionRowProps) {
   const selected = useSelection((state) => state.threadId === thread.id);
-  const [dropdownOpen, setDropdownOpen] = useState(false);
-  const [contextOpen, setContextOpen] = useState(false);
   const status = sessionStatus(thread);
   // The session on screen is being read as it changes.
-  const unread = !selected && showsUnreadDot(thread, now);
-  const snoozed = isSnoozed(thread, now);
-  const elapsed = relativeTime(thread.lastActivity, now);
+  // Each reading of the clock is a primitive, so a tick that changes none of them does not render the row.
+  const unread = useClock((now) => !selected && showsUnreadDot(thread, now));
+  const snoozed = useClock((now) => isSnoozed(thread, now));
   // A snoozed row counts down to its wake instead of up from its last activity; the clock icon says which.
-  const timeValue = snoozed ? snoozeWakeLabel(thread.snoozedUntil ?? now, now) : elapsed.value;
-  const timeLabel = snoozed ? `wakes in ${timeValue}` : elapsed.label;
+  const timeValue = useClock((now) =>
+    isSnoozed(thread, now)
+      ? snoozeWakeLabel(thread.snoozedUntil ?? now, now)
+      : relativeTime(thread.lastActivity, now).value,
+  );
+  const elapsedLabel = useClock((now) => relativeTime(thread.lastActivity, now).label);
+  const timeLabel = snoozed ? `wakes in ${timeValue}` : elapsedLabel;
   const worktree = thread.worktree === null ? null : lastPathSegment(thread.worktree);
   const project = projectName || lastPathSegment(thread.cwd);
-  // Build menu entries lazily only while one of this row's menus is actually open.
-  const menu = dropdownOpen || contextOpen ? buildSessionMenu(thread, now) : null;
 
   const describe =
     `${thread.title}, ${STATUS_LABEL[status]}, ${HARNESS_NAME[thread.harness]}` +
@@ -246,131 +289,128 @@ export const SessionRow = memo(function SessionRow({
     else runSessionMenuAction(thread, entryId);
   };
 
+  // The right-click menu is the list's (`SessionList`), which finds the row by its `data-session-id`.
   return (
-    <DropdownMenu open={dropdownOpen} onOpenChange={setDropdownOpen}>
-      <ContextMenu onOpenChange={setContextOpen}>
-        <ContextMenuTrigger asChild>
-          <div
-            role="button"
-            tabIndex={0}
-            aria-label={describe}
-            aria-current={selected ? "true" : undefined}
-            data-session-id={thread.id}
-            onClick={() => {
-              useSelection.getState().select(thread.id);
-              onSelect?.();
+    <div
+      role="button"
+      tabIndex={0}
+      aria-label={describe}
+      aria-current={selected ? "true" : undefined}
+      data-session-id={thread.id}
+      onClick={() => {
+        useSelection.getState().select(thread.id);
+        onSelect?.();
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          useSelection.getState().select(thread.id);
+          onSelect?.();
+        }
+      }}
+      style={{ paddingLeft: `${6 + depth * 12}px` }}
+      className={cn(
+        "group/session relative flex min-w-0 flex-col justify-center gap-0.5 rounded-md py-1.5 pr-2 text-left outline-none select-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset",
+        selected ? "bg-row-active" : "hover:bg-row-hover",
+      )}
+    >
+      <div className="flex min-w-0 items-center gap-1.5 ps-1">
+        <StatusIndicator thread={thread} />
+        <span className="flex min-w-0 items-center gap-1 text-[11px] text-subtle-foreground">
+          <HarnessLogo harness={thread.harness} className="size-2.5" />
+          <span className="min-w-0 truncate">{project}</span>
+        </span>
+        {childCount > 0 && (
+          <button
+            type="button"
+            aria-label={childrenOpen ? `Hide sessions under ${thread.title}` : `Show sessions under ${thread.title}`}
+            aria-expanded={childrenOpen}
+            onClick={(event) => {
+              event.stopPropagation();
+              onToggleChildren(thread.id);
             }}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" || event.key === " ") {
-                event.preventDefault();
-                useSelection.getState().select(thread.id);
-                onSelect?.();
-              }
+            className="flex shrink-0 items-center gap-0.5 rounded-sm text-[11px] text-subtle-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          >
+            <ChevronRight
+              aria-hidden
+              className={cn("size-3 transition-transform", childrenOpen && "rotate-90")}
+            />
+            {childCount}
+          </button>
+        )}
+        {worktree && (
+          <span title={thread.worktree ?? undefined} className="flex min-w-0 items-center gap-1 truncate text-[11px] text-subtle-foreground">
+            <GitBranch aria-hidden className="size-2.5 shrink-0" />
+            <span className="truncate">{worktree}</span>
+          </span>
+        )}
+        {hostName && (
+          <span title={hostName} className="flex min-w-0 items-center gap-1 truncate text-[11px] text-subtle-foreground">
+            <DeviceIcon name={hostName} isLocal={isLocalHost} className="size-2.5 shrink-0" />
+            <span className="truncate">{hostName}</span>
+          </span>
+        )}
+      </div>
+
+      <div className="flex min-w-0 items-center gap-1.5 ps-[22px]">
+        {renaming ? (
+          <TitleEditor
+            title={thread.title}
+            onCommit={(title) => {
+              renameSession(thread.id, title);
+              onEndRename();
             }}
-            style={{ paddingLeft: `${6 + depth * 12}px` }}
+            onCancel={onEndRename}
+          />
+        ) : (
+          <span
             className={cn(
-              "group/session relative flex min-w-0 flex-col justify-center gap-0.5 rounded-md py-1.5 pr-2 text-left outline-none select-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset",
-              selected ? "bg-row-active" : "hover:bg-row-hover",
+              "min-w-0 flex-1 truncate text-[13px] leading-5",
+              selected || unread ? "font-medium text-foreground" : "text-foreground",
             )}
           >
-            <div className="flex min-w-0 items-center gap-1.5 ps-1">
-              <StatusIndicator thread={thread} />
-              <span className="flex min-w-0 items-center gap-1 text-[11px] text-subtle-foreground">
-                <HarnessLogo harness={thread.harness} className="size-2.5" />
-                <span className="min-w-0 truncate">{project}</span>
-              </span>
-              {childCount > 0 && (
-                <button
-                  type="button"
-                  aria-label={childrenOpen ? `Hide sessions under ${thread.title}` : `Show sessions under ${thread.title}`}
-                  aria-expanded={childrenOpen}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onToggleChildren(thread.id);
-                  }}
-                  className="flex shrink-0 items-center gap-0.5 rounded-sm text-[11px] text-subtle-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                >
-                  <ChevronRight
-                    aria-hidden
-                    className={cn("size-3 transition-transform", childrenOpen && "rotate-90")}
+            {thread.title}
+          </span>
+        )}
+        <span className="ml-auto flex h-4 shrink-0 items-center">
+          <span className="text-[11px] tabular-nums text-subtle-foreground group-hover/session:hidden group-focus-within/session:hidden group-has-[[data-state=open]]/session:hidden">
+            {timeValue}
+          </span>
+          {/* Under the pointer the time gives way to the two triage actions a row is most often given, then the
+              full menu. */}
+          <span
+            className="hidden items-center gap-0.5 group-hover/session:flex group-focus-within/session:flex has-[[data-state=open]]:flex"
+            onClick={(event) => event.stopPropagation()}
+            onKeyDown={(event) => event.stopPropagation()}
+          >
+            <SnoozeButton thread={thread} snoozed={snoozed} />
+            <RowAction
+              label={thread.settledAt === null ? "Mark done" : "Mark not done"}
+              pressed={thread.settledAt !== null}
+              onClick={() => setSettled(thread.id, thread.settledAt === null)}
+            >
+              <Check aria-hidden />
+            </RowAction>
+            <LazyDropdown
+              trigger={
+                <RowAction label={`Session actions for ${thread.title}`}>
+                  <Ellipsis aria-hidden />
+                </RowAction>
+              }
+            >
+              {() => (
+                <DropdownMenuContent className="w-52" align="end">
+                  <SessionMenuEntries
+                    entries={buildSessionMenu(thread, clockNow())}
+                    onAction={onAction}
+                    primitives={dropdownMenuPrimitives}
                   />
-                  {childCount}
-                </button>
+                </DropdownMenuContent>
               )}
-              {worktree && (
-                <span title={thread.worktree ?? undefined} className="flex min-w-0 items-center gap-1 truncate text-[11px] text-subtle-foreground">
-                  <GitBranch aria-hidden className="size-2.5 shrink-0" />
-                  <span className="truncate">{worktree}</span>
-                </span>
-              )}
-              {hostName && (
-                <span title={hostName} className="flex min-w-0 items-center gap-1 truncate text-[11px] text-subtle-foreground">
-                  <DeviceIcon name={hostName} isLocal={isLocalHost} className="size-2.5 shrink-0" />
-                  <span className="truncate">{hostName}</span>
-                </span>
-              )}
-            </div>
-
-            <div className="flex min-w-0 items-center gap-1.5 ps-[22px]">
-              {renaming ? (
-                <TitleEditor
-                  title={thread.title}
-                  onCommit={(title) => {
-                    renameSession(thread.id, title);
-                    onEndRename();
-                  }}
-                  onCancel={onEndRename}
-                />
-              ) : (
-                <span
-                  className={cn(
-                    "min-w-0 flex-1 truncate text-[13px] leading-5",
-                    selected || unread ? "font-medium text-foreground" : "text-foreground",
-                  )}
-                >
-                  {thread.title}
-                </span>
-              )}
-              <span className="ml-auto flex h-4 shrink-0 items-center">
-                <span className="text-[11px] tabular-nums text-subtle-foreground group-hover/session:hidden group-focus-within/session:hidden group-has-[[data-state=open]]/session:hidden">
-                  {timeValue}
-                </span>
-                {/* Under the pointer the time gives way to the two triage actions a row is most often given, then the
-                    full menu. */}
-                <span
-                  className="hidden items-center gap-0.5 group-hover/session:flex group-focus-within/session:flex has-[[data-state=open]]:flex"
-                  onClick={(event) => event.stopPropagation()}
-                  onKeyDown={(event) => event.stopPropagation()}
-                >
-                  <SnoozeButton thread={thread} now={now} />
-                  <RowAction
-                    label={thread.settledAt === null ? "Mark done" : "Mark not done"}
-                    pressed={thread.settledAt !== null}
-                    onClick={() => setSettled(thread.id, thread.settledAt === null)}
-                  >
-                    <Check aria-hidden />
-                  </RowAction>
-                  <DropdownMenuTrigger asChild>
-                    <RowAction label={`Session actions for ${thread.title}`}>
-                      <Ellipsis aria-hidden />
-                    </RowAction>
-                  </DropdownMenuTrigger>
-                </span>
-              </span>
-            </div>
-          </div>
-        </ContextMenuTrigger>
-        {contextOpen && menu !== null ? (
-          <ContextMenuContent className="w-52">
-            <SessionMenuEntries entries={menu} onAction={onAction} primitives={contextMenuPrimitives} />
-          </ContextMenuContent>
-        ) : null}
-      </ContextMenu>
-      {dropdownOpen && menu !== null ? (
-        <DropdownMenuContent className="w-52" align="end">
-          <SessionMenuEntries entries={menu} onAction={onAction} primitives={dropdownMenuPrimitives} />
-        </DropdownMenuContent>
-      ) : null}
-    </DropdownMenu>
+            </LazyDropdown>
+          </span>
+        </span>
+      </div>
+    </div>
   );
 });

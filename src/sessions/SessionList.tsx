@@ -3,10 +3,11 @@ import { restrictToParentElement, restrictToVerticalAxis } from "@dnd-kit/modifi
 import { SortableContext, arrayMove, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { memo, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useDeferredValue, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
 import { useAppStore } from "@/runtime/store";
+import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/ui/context-menu";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -18,10 +19,13 @@ import {
   AlertDialogTitle,
 } from "@/ui/alert-dialog";
 
-import { deleteSession, moveSession } from "./sessionActions";
+import { deleteSession, moveSession, runSessionMenuAction } from "./sessionActions";
+import { SessionMenuEntries, contextMenuPrimitives } from "./SessionMenu";
+import { buildSessionMenu } from "./sessionMenu.logic";
 import {
   buildSessionList,
   dropPlace,
+  placementTime,
   type SessionRow as Row,
   type SessionShelf,
   type SessionThread,
@@ -29,22 +33,40 @@ import {
 } from "./sessionList.logic";
 import { SessionRow } from "./SessionRow";
 import { SessionShelfRow } from "./SessionShelfRow";
-import { useNow } from "./useNow";
+import { clockNow, useClock } from "./useNow";
 
 type Confirmation = { id: string; title: string };
 
 const DND_MODIFIERS = [restrictToVerticalAxis, restrictToParentElement];
 
+/** Two renders of a group draw the same rows: the same sessions, at the same depth, folded the same way. */
+function sameRows(a: SessionThreadRow[], b: SessionThreadRow[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  return a.every((row, index) => {
+    const other = b[index]!;
+    return (
+      row.thread === other.thread &&
+      row.depth === other.depth &&
+      row.childCount === other.childCount &&
+      row.childrenOpen === other.childrenOpen
+    );
+  });
+}
+
 /** One draggable root session together with any visible subagent rows tucked beneath it. */
-const SortableSessionGroup = memo(function SortableSessionGroup({
-  id,
-  disabled,
-  children,
-}: {
-  id: string;
-  disabled: boolean;
-  children: ReactNode;
-}) {
+const SortableSessionGroup = memo(
+  function SortableSessionGroup({
+    id,
+    disabled,
+    rows,
+    draw,
+  }: {
+    id: string;
+    disabled: boolean;
+    rows: SessionThreadRow[];
+    draw: (row: Row) => ReactNode;
+  }) {
   const { setNodeRef, listeners, transform, transition, isDragging } = useSortable({ id, disabled });
   const style =
     transform !== null || transition !== undefined
@@ -60,10 +82,14 @@ const SortableSessionGroup = memo(function SortableSessionGroup({
       className={cn("flex flex-col gap-0.5 rounded-md", isDragging && "relative z-10 bg-sidebar/95 opacity-90 shadow-sm")}
       {...listeners}
     >
-      {children}
+      {rows.map(draw)}
     </div>
   );
-});
+  },
+  // A search that keeps a group's rows, or a list rebuilt around it, leaves the group alone.
+  (prev, next) =>
+    prev.id === next.id && prev.disabled === next.disabled && prev.draw === next.draw && sameRows(prev.rows, next.rows),
+);
 
 /**
  * An open shelf's sessions. The Done shelf grows with every finished session, so it scrolls in a capped box and only
@@ -103,7 +129,7 @@ function ShelfSessions({ rows, draw }: { rows: SessionThreadRow[]; draw: (row: R
  * open at a time.
  */
 export function SessionList({
-  query = "",
+  query: typedQuery = "",
   projectId = null,
   hostId = null,
   onOpenSession,
@@ -122,7 +148,8 @@ export function SessionList({
     if (entries.length === 0) return "";
     return entries.map((e) => `${e.id}\u0000${e.name}\u0000${e.isLocal ? "1" : "0"}`).join("\u0001");
   });
-  const now = useNow();
+  // Typing in the search box stays responsive while the list filters behind it.
+  const query = useDeferredValue(typedQuery);
 
   const [childrenOpen, setChildrenOpen] = useState<Record<string, boolean>>({});
   const [shelves, setShelves] = useState<Record<SessionShelf, boolean>>({
@@ -132,6 +159,8 @@ export function SessionList({
   });
   const [renamingThreadId, setRenamingThreadId] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
+  /** The row the right-click menu is open for. One menu serves the whole list rather than one per row. */
+  const [menuFor, setMenuFor] = useState<string | null>(null);
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
 
   const projectNames = useMemo(() => {
@@ -151,12 +180,15 @@ export function SessionList({
     return map;
   }, [envSignature]);
 
+  const threadList = useMemo(() => Object.values(threads), [threads]);
+  // The list moves with the clock only when a snooze runs out; each row keeps its own time (`useClock`).
+  const placedAt = useClock((now) => placementTime(threadList, now));
   const rows = useMemo(
-    () => buildSessionList(Object.values(threads), now, { childrenOpen, shelves }),
-    [threads, now, childrenOpen, shelves],
+    () => buildSessionList(threadList, placedAt, { childrenOpen, shelves }),
+    [threadList, placedAt, childrenOpen, shelves],
   );
 
-  const { visible, blocks, folded, sortableIds } = useMemo(() => {
+  const { visible, blocks, folded, sortableKey } = useMemo(() => {
     const holds = (thread: SessionThread) => {
       if (hostId !== null && threadHosts[thread.id] !== hostId) return false;
       if (projectId !== null && thread.projectId !== projectId) return false;
@@ -212,9 +244,12 @@ export function SessionList({
       visible: nextVisible,
       blocks: nextBlocks,
       folded: nextFolded,
-      sortableIds: nextBlocks.map((block) => block.root.thread.id),
+      sortableKey: nextBlocks.map((block) => block.root.thread.id).join("\u0000"),
     };
   }, [rows, hostId, projectId, query, threadHosts, projectNames, envMeta, threads]);
+  // The same ids in the same order are the same list to the sortable context, which re-renders every group when it
+  // is handed a new array.
+  const sortableIds = useMemo(() => (sortableKey === "" ? [] : sortableKey.split("\u0000")), [sortableKey]);
 
   const handleDragEnd = ({ active, over }: DragEndEvent) => {
     if (!over || active.id === over.id) return;
@@ -247,13 +282,21 @@ export function SessionList({
     [],
   );
 
+  const menuThread = menuFor === null ? undefined : threads[menuFor];
+  const onMenuAction = (entryId: string) => {
+    if (menuThread === undefined) return;
+    if (entryId === "rename") handleStartRename(menuThread);
+    else if (entryId === "delete") handleRequestDelete(menuThread);
+    else runSessionMenuAction(menuThread, entryId);
+  };
+
   const confirm = () => {
     const pending = confirmation;
     setConfirmation(null);
     if (pending !== null) deleteSession(pending.id);
   };
 
-  const draw = (row: Row) => {
+  const draw = useCallback((row: Row) => {
     if (row.kind === "shelf") {
       return (
         <SessionShelfRow
@@ -271,7 +314,6 @@ export function SessionList({
       <SessionRow
         key={`thread:${row.thread.id}`}
         thread={row.thread}
-        now={now}
         depth={row.depth}
         childCount={row.childCount}
         childrenOpen={row.childrenOpen}
@@ -286,75 +328,115 @@ export function SessionList({
         onSelect={onOpenSession}
       />
     );
-  };
+  }, [
+    envMeta,
+    handleEndRename,
+    handleRequestDelete,
+    handleStartRename,
+    handleToggleShelf,
+    onOpenSession,
+    projectNames,
+    renamingThreadId,
+    threadHosts,
+    toggleChildren,
+    welcomeHostName,
+  ]);
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <div aria-label="Sessions" className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-2 pb-2">
-        {rows.length === 0 ? (
-          <p className="px-2 py-3 text-[12px] text-subtle-foreground">
-            {projects.length === 0 ? "Add a project to start a session." : "No sessions yet."}
-          </p>
-        ) : visible.length === 0 && folded.length === 0 && query !== "" ? (
-          <p className="px-2 py-3 text-[12px] text-subtle-foreground">Nothing matches “{query}”.</p>
-        ) : (
-          <DndContext
-            sensors={sensors}
-            collisionDetection={closestCenter}
-            modifiers={DND_MODIFIERS}
-            onDragEnd={handleDragEnd}
-          >
-            <SortableContext items={sortableIds} strategy={verticalListSortingStrategy}>
-              <div className="flex flex-col gap-0.5">
-                {blocks.map((block) => (
-                  <SortableSessionGroup
-                    key={block.root.thread.id}
-                    id={block.root.thread.id}
-                    disabled={
-                      blocks.length < 2 || block.rows.some((row) => row.thread.id === renamingThreadId)
-                    }
-                  >
-                    {block.rows.map(draw)}
-                  </SortableSessionGroup>
-                ))}
-              </div>
-            </SortableContext>
-          </DndContext>
-        )}
-      </div>
+    <ContextMenu
+      onOpenChange={(open) => {
+        if (!open) setMenuFor(null);
+      }}
+    >
+      <ContextMenuTrigger
+        asChild
+        onContextMenu={(event) => {
+          // A right-click between rows opens nothing; one on a row opens that row's menu.
+          const id = (event.target as HTMLElement).closest("[data-session-id]")?.getAttribute("data-session-id");
+          if (!id) {
+            event.preventDefault();
+            return;
+          }
+          setMenuFor(id);
+        }}
+      >
+        <div className="flex h-full min-h-0 flex-col">
+          <div aria-label="Sessions" className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-2 pb-2">
+            {rows.length === 0 ? (
+              <p className="px-2 py-3 text-[12px] text-subtle-foreground">
+                {projects.length === 0 ? "Add a project to start a session." : "No sessions yet."}
+              </p>
+            ) : visible.length === 0 && folded.length === 0 && query !== "" ? (
+              <p className="px-2 py-3 text-[12px] text-subtle-foreground">Nothing matches “{query}”.</p>
+            ) : (
+              <DndContext
+                sensors={sensors}
+                collisionDetection={closestCenter}
+                modifiers={DND_MODIFIERS}
+                onDragEnd={handleDragEnd}
+              >
+                <SortableContext items={sortableIds} strategy={verticalListSortingStrategy}>
+                  <div className="flex flex-col gap-0.5">
+                    {blocks.map((block) => (
+                      <SortableSessionGroup
+                        key={block.root.thread.id}
+                        id={block.root.thread.id}
+                        disabled={
+                          blocks.length < 2 || block.rows.some((row) => row.thread.id === renamingThreadId)
+                        }
+                        rows={block.rows}
+                        draw={draw}
+                      />
+                    ))}
+                  </div>
+                </SortableContext>
+              </DndContext>
+            )}
+          </div>
 
-      {rows.length === 0 || folded.length === 0 ? null : (
-        <div aria-label="Shelves" className="flex shrink-0 flex-col border-t border-border px-2 py-1">
-          {folded.map((group) => (
-            <div key={`shelf:${group.shelf.shelf}`} className="flex min-h-0 flex-col">
-              {draw(group.shelf)}
-              {group.shelf.expanded && group.rows.length > 0 ? <ShelfSessions rows={group.rows} draw={draw} /> : null}
+          {rows.length === 0 || folded.length === 0 ? null : (
+            <div aria-label="Shelves" className="flex shrink-0 flex-col border-t border-border px-2 py-1">
+              {folded.map((group) => (
+                <div key={`shelf:${group.shelf.shelf}`} className="flex min-h-0 flex-col">
+                  {draw(group.shelf)}
+                  {group.shelf.expanded && group.rows.length > 0 ? <ShelfSessions rows={group.rows} draw={draw} /> : null}
+                </div>
+              ))}
             </div>
-          ))}
-        </div>
-      )}
+          )}
 
-      {confirmation !== null ? (
-        <AlertDialog
-          open
-          onOpenChange={(open) => {
-            if (!open) setConfirmation(null);
-          }}
-        >
-          <AlertDialogContent>
-            <AlertDialogHeader>
-              <AlertDialogTitle>{`Delete ${confirmation.title}?`}</AlertDialogTitle>
-              <AlertDialogDescription>
-                The conversation and its history are deleted from the host. This cannot be undone.
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel>Cancel</AlertDialogCancel>
-              <AlertDialogAction onClick={confirm}>Delete</AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
+          {confirmation !== null ? (
+            <AlertDialog
+              open
+              onOpenChange={(open) => {
+                if (!open) setConfirmation(null);
+              }}
+            >
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>{`Delete ${confirmation.title}?`}</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    The conversation and its history are deleted from the host. This cannot be undone.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel>Cancel</AlertDialogCancel>
+                  <AlertDialogAction onClick={confirm}>Delete</AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
+          ) : null}
+        </div>
+      </ContextMenuTrigger>
+      {menuThread !== undefined ? (
+        <ContextMenuContent className="w-52">
+          <SessionMenuEntries
+            entries={buildSessionMenu(menuThread, clockNow())}
+            onAction={onMenuAction}
+            primitives={contextMenuPrimitives}
+          />
+        </ContextMenuContent>
       ) : null}
-    </div>
+    </ContextMenu>
   );
 }
