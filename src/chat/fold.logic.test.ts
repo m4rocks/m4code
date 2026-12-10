@@ -112,19 +112,28 @@ describe("turnTiming", () => {
   ];
 
   it("measures a turn from its run's start to its end", () => {
-    expect(turnTiming(0, 5, spans)).toEqual({ startedAt: 1_000, endedAt: 43_000 });
+    expect(turnTiming(0, 5, spans)).toEqual({ startedAt: 1_000, endedAt: 43_000, durationMs: 42_000 });
   });
 
   it("leaves a running turn without an end", () => {
-    expect(turnTiming(5, Number.POSITIVE_INFINITY, spans)).toEqual({ startedAt: 50_000, endedAt: null });
+    expect(turnTiming(5, Number.POSITIVE_INFINITY, spans)).toEqual({ startedAt: 50_000, endedAt: null, durationMs: null });
   });
 
   it("measures a steer from its own message to the end of the run it landed in", () => {
     const timestamps = [null, null, 20_000];
-    expect(turnTiming(2, 5, spans, timestamps)).toEqual({ startedAt: 20_000, endedAt: 43_000 });
+    expect(turnTiming(2, 5, spans, timestamps)).toEqual({ startedAt: 20_000, endedAt: 43_000, durationMs: 23_000 });
   });
 
   it("has nothing to say about a turn from before runs were placed", () => {
-    expect(turnTiming(0, 5, [])).toEqual({ startedAt: null, endedAt: null });
+    expect(turnTiming(0, 5, [])).toEqual({ startedAt: null, endedAt: null, durationMs: null });
+  });
+
+  it("adds up the runs of a turn, not the idle time between them", () => {
+    // A one-minute turn, then a ten-second turn the agent started on its own twenty minutes later.
+    const runs = [
+      { entryIndex: 0, startedAt: 0, endedAt: 60_000 },
+      { entryIndex: 3, startedAt: 1_260_000, endedAt: 1_270_000 },
+    ];
+    expect(turnTiming(0, 5, runs).durationMs).toBe(70_000);
   });
 });

@@ -83,24 +83,29 @@ export function hiddenRows(rows: TimelineRow[]): Set<string> {
 }
 
 /** When the turn covering entries `[start, end)` ran: its own runs, or for a steer, from the steer to the end of the
- *  run it landed in. */
+ *  run it landed in. `durationMs` adds up the runs' own times, so a turn an agent started on its own twenty minutes
+ *  after this one ended does not count the twenty minutes between them. */
 export function turnTiming(
   start: number,
   end: number,
   spans: ReadonlyArray<TurnSpan>,
   timestamps: ReadonlyArray<number | null> = [],
-): { startedAt: number | null; endedAt: number | null } {
+): { startedAt: number | null; endedAt: number | null; durationMs: number | null } {
   const own = spans.filter((span) => span.entryIndex >= start && span.entryIndex < end);
   if (own.length > 0) {
     const startedAt = Math.min(...own.map((span) => span.startedAt));
     const ended = own.every((span) => span.endedAt !== null);
     const endedAt = ended ? Math.max(...own.map((span) => span.endedAt as number)) : null;
-    return { startedAt, endedAt };
+    const durationMs = ended
+      ? own.reduce((sum, span) => sum + Math.max(0, (span.endedAt as number) - span.startedAt), 0)
+      : null;
+    return { startedAt, endedAt, durationMs };
   }
   const covering = [...spans].reverse().find((span) => span.entryIndex < start) ?? null;
   const steeredAt = timestamps[start] ?? null;
-  if (covering === null || steeredAt === null) return { startedAt: null, endedAt: null };
-  return { startedAt: steeredAt, endedAt: covering.endedAt };
+  if (covering === null || steeredAt === null) return { startedAt: null, endedAt: null, durationMs: null };
+  const endedAt = covering.endedAt;
+  return { startedAt: steeredAt, endedAt, durationMs: endedAt === null ? null : Math.max(0, endedAt - steeredAt) };
 }
 
 export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
@@ -163,8 +168,7 @@ export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
         foldKey: key,
         working: false,
         startedAt: timing.startedAt,
-        durationMs:
-          timing.startedAt !== null && timing.endedAt !== null ? Math.max(0, timing.endedAt - timing.startedAt) : null,
+        durationMs: timing.durationMs,
         expanded,
       },
     });
