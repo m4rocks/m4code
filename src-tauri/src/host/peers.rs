@@ -570,20 +570,22 @@ async fn apply_synced_skill(host: &Arc<Host>, entry: &SyncSkillEntry) -> bool {
 }
 
 /// Accepts an automatic bi-directional backlink sent inside `POST /pair` from another host.
-pub fn accept_backlink(host: &Arc<Host>, backlink: PeerBacklink) {
+/// `device_id` is the device the linking peer was just paired as: it becomes the peer's return device, so unlinking from
+/// either side revokes it.
+pub fn accept_backlink(host: &Arc<Host>, backlink: PeerBacklink, device_id: String) {
     if backlink.environment_id.is_empty() || backlink.environment_id == host.environment_id || backlink.token.is_empty() {
         return;
     }
     let Ok(address) = normalize_peer_origin(&backlink.address) else {
         return;
     };
-    let existing = host.db.peer(&backlink.environment_id);
+    replace_return_device(host, &backlink.environment_id, &device_id);
     host.db.upsert_peer(&StoredPeer {
         host_id: backlink.environment_id.clone(),
         host_name: if backlink.host_name.is_empty() { backlink.environment_id.clone() } else { backlink.host_name },
         address,
         token: backlink.token,
-        return_device_id: existing.and_then(|p| p.return_device_id),
+        return_device_id: Some(device_id),
         last_reached_at: Some(now_ms()),
         last_error: None,
     });
@@ -758,6 +760,9 @@ pub async fn link_peer(host: &Arc<Host>, address: &str, code: &str) -> Result<Pe
 
     let peer_id = reply.environment_id.unwrap_or(remote.environment_id);
     let peer_name = reply.host_name.unwrap_or(remote.host_name);
+    if let Some(dev_id) = &return_device_id {
+        replace_return_device(host, &peer_id, dev_id);
+    }
     let peer = StoredPeer {
         host_id: peer_id.clone(),
         host_name: peer_name.clone(),
@@ -788,6 +793,16 @@ pub async fn link_peer(host: &Arc<Host>, address: &str, code: &str) -> Result<Pe
             via_host_id: None,
             clients: Vec::new(),
         }))
+}
+
+/// Revokes the device a peer was linked through before, when a new link replaces it: the old token would otherwise stay
+/// valid with nothing left that could revoke it.
+fn replace_return_device(host: &Host, peer_id: &str, new_device_id: &str) {
+    if let Some(old) = host.db.peer(peer_id).and_then(|p| p.return_device_id)
+        && old != new_device_id
+    {
+        host.db.revoke_device(&old);
+    }
 }
 
 /// Removes a linked peer locally, revokes its return token, and notifies the remote peer best-effort.
@@ -1030,7 +1045,7 @@ mod tests {
         assert_eq!(invite_c.code.len(), 6);
 
         // Verify the invite code actually works on C.
-        let redeemed = c.auth.redeem(&c.db, &invite_c.code, "Web Client").unwrap();
+        let (_, redeemed) = c.auth.redeem(&c.db, &invite_c.code, "Web Client").unwrap();
         assert!(c.auth.check(&c.db, &redeemed).is_some());
 
         // Also check A's address came through properly.
@@ -1039,5 +1054,44 @@ mod tests {
         ha.abort();
         hb.abort();
         hc.abort();
+    }
+
+    /// The token each side of a link calls the other with, as `(A's for B, B's for A)`.
+    fn link_tokens(a: &Host, b: &Host) -> (String, String) {
+        (a.db.peer(&b.environment_id).unwrap().token, b.db.peer(&a.environment_id).unwrap().token)
+    }
+
+    async fn until_revoked(host: &Host, token: &str) -> bool {
+        for _ in 0..40 {
+            if host.auth.check(&host.db, token).is_none() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        false
+    }
+
+    #[tokio::test]
+    async fn unlinking_from_either_side_revokes_both_link_tokens() {
+        let (_da, a, _url_a, ha) = serve_test_host().await;
+        let (_db, b, url_b, hb) = serve_test_host().await;
+
+        // Linking again replaces the first link's tokens instead of leaving them valid.
+        link_peer(&a, &url_b, &b.auth.open_pairing().0).await.unwrap();
+        let (first_a_for_b, first_b_for_a) = link_tokens(&a, &b);
+        link_peer(&a, &url_b, &b.auth.open_pairing().0).await.unwrap();
+        let (a_for_b, b_for_a) = link_tokens(&a, &b);
+        assert!(b.auth.check(&b.db, &first_a_for_b).is_none(), "B revoked A's first token");
+        assert!(a.auth.check(&a.db, &first_b_for_a).is_none(), "A revoked B's first token");
+        assert!(b.auth.check(&b.db, &a_for_b).is_some());
+        assert!(a.auth.check(&a.db, &b_for_a).is_some());
+
+        // B accepted the link, and unlinking there revokes the device A was paired as, then tells A to do the same.
+        unlink_peer(&b, &a.environment_id).await.unwrap();
+        assert!(b.auth.check(&b.db, &a_for_b).is_none(), "B revoked A's token");
+        assert!(until_revoked(&a, &b_for_a).await, "A revoked B's token once B told it");
+
+        ha.abort();
+        hb.abort();
     }
 }

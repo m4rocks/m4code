@@ -395,9 +395,9 @@ struct PairBody {
 /// `peer` backlink, this host automatically links back to it so device-to-device pairing is bi-directional.
 async fn pair(State(host): State<Arc<Host>>, axum::Json(body): axum::Json<PairBody>) -> Response {
     match host.auth.redeem(&host.db, &body.code, &body.name) {
-        Ok(token) => {
+        Ok((device_id, token)) => {
             if let Some(backlink) = body.peer {
-                super::peers::accept_backlink(&host, backlink);
+                super::peers::accept_backlink(&host, backlink, device_id);
             }
             let cookie = format!("m4code_token={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000");
             let mut response = axum::Json(json!({
@@ -504,7 +504,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let host = Host::open(dir.path().to_path_buf()).unwrap();
         let (code, _) = host.auth.open_pairing();
-        let token = host.auth.redeem(&host.db, &code, "Hosted Web").unwrap();
+        let (_, token) = host.auth.redeem(&host.db, &code, "Hosted Web").unwrap();
 
         let mut bearer_headers = HeaderMap::new();
         bearer_headers.insert(header::ORIGIN, HeaderValue::from_static("https://app.m4code.dev"));

@@ -79,7 +79,8 @@ impl Auth {
     }
 
     /// Trade a code for a device token. One redemption closes pairing.
-    pub fn redeem(&self, db: &Db, code: &str, name: &str) -> Result<String, String> {
+    /// Trades a pairing code for a new device: its id and its bearer token.
+    pub fn redeem(&self, db: &Db, code: &str, name: &str) -> Result<(String, String), String> {
         let mut pairing = self.pairing.lock().unwrap();
         let Some(open) = pairing.as_mut() else { return Err("Pairing is not open on this host.".into()) };
         if open.expires_at <= now_ms() || open.attempts_left == 0 {
@@ -91,8 +92,7 @@ impl Auth {
             return Err(format!("Wrong code. {} attempts left.", open.attempts_left));
         }
         *pairing = None;
-        let (_, token) = self.mint_device(db, name);
-        Ok(token)
+        Ok(self.mint_device(db, name))
     }
 
     /// Issue a revocable device token directly (used when linking a remote peer host bi-directionally).
@@ -133,7 +133,7 @@ mod tests {
         assert!(auth.redeem(&db, &code, "phone").is_err(), "five misses close pairing");
 
         let (code, _) = auth.open_pairing();
-        let token = auth.redeem(&db, &code, "phone").unwrap();
+        let (_, token) = auth.redeem(&db, &code, "phone").unwrap();
         let identity = auth.check(&db, &token).unwrap();
         assert!(identity.device.is_some());
         assert!(!identity.allows("session"));
