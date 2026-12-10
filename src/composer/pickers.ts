@@ -118,7 +118,8 @@ export function threadPicker({
     ? thought.choices.filter(([value]) => value !== AGENT_DEFAULT).map(([value, label]) => ({ value, label }))
     : fallbackEfforts;
   const reportedThinking = thought?.current === AGENT_DEFAULT ? null : (thought?.current ?? null);
-  const thinkingValue = (summary?.effort ?? null) ?? reportedThinking ?? thinkingChoices[0]?.value ?? "";
+  // Unknown (the agent's own default, nothing chosen) shows no level rather than claiming the first one.
+  const thinkingValue = (summary?.effort ?? null) ?? reportedThinking ?? (thought ? "" : (thinkingChoices[0]?.value ?? ""));
   const thinking: ChoiceRow | null =
     thinkingChoices.length > 0
       ? {

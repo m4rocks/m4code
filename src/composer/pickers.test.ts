@@ -157,7 +157,8 @@ describe("threadPicker", () => {
     });
 
     expect(model.thinking?.choices.map((choice) => choice.value)).toEqual(["low", "high"]);
-    expect(model.thinking?.value).toBe("low");
+    expect(model.thinking?.value).toBe("");
+    expect(model.effortName).toBeNull();
   });
 
   it("falls back to the harness catalog's thinking levels while live session state is closed or loading", () => {
