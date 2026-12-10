@@ -1122,8 +1122,7 @@ impl Actor {
             hold.closed = closes;
             return;
         }
-        let unprompted = matches!(update["sessionUpdate"].as_str(), Some("agent_message_chunk" | "agent_thought_chunk" | "tool_call"));
-        if self.turn.is_some() || !unprompted || !self.works_unprompted() || self.connection.is_none() || self.gone {
+        if self.turn.is_some() || !is_new_work(update) || !self.works_unprompted() || self.connection.is_none() || self.gone {
             return;
         }
         let model = self.thread.option("model").map(|o| o.current.clone());
@@ -1431,6 +1430,17 @@ fn answer_message(shown: &PendingRequest, answers: &Map<String, Value>) -> Optio
         other => Some(other.to_string()),
     }).filter(|text| !text.is_empty()).collect();
     (!chosen.is_empty()).then(|| format!("My answer to your question “{title}”: {}", chosen.join("; ")))
+}
+
+/// New words, thoughts or tool calls: what starts a turn the agent takes up unprompted (`Actor::heard`). A notice that
+/// claude-agent-acp writes into the transcript for a client without its notice capability ("Task stopped by user", a
+/// model change) arrives as a message chunk set off as its own blockquote (`transcriptBlock`), and is not work.
+fn is_new_work(update: &Value) -> bool {
+    match update["sessionUpdate"].as_str() {
+        Some("agent_message_chunk") => !update["content"]["text"].as_str().is_some_and(|text| text.starts_with("\n\n> ")),
+        Some("agent_thought_chunk" | "tool_call") => true,
+        _ => false,
+    }
 }
 
 fn is_conversation_update(update: &Value) -> bool {
@@ -1853,6 +1863,13 @@ mod tests {
         let _agent = connect(&mut actor);
         actor.on_event(update(json!({"sessionUpdate": "tool_call_update", "toolCallId": "old", "status": "completed"}))).await;
         assert!(actor.turn.is_none(), "a late update to an earlier tool read as new work");
+        let (_dir, host) = self::host();
+        let summary = session_thread(&host, Harness::Claude);
+        let mut actor = self::actor(&host, &summary);
+        let _agent = connect(&mut actor);
+        let notice = "\n\n> **Task stopped by user:** npm run dev.\n\n";
+        actor.on_event(update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": notice}}))).await;
+        assert!(actor.turn.is_none(), "an adapter's notice read as new work");
     }
 
     #[tokio::test]
