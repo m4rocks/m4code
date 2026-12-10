@@ -3,7 +3,7 @@
 //! from the RPC layer, and publishes entry, state and summary events. Lifted from the legacy `ThreadView`
 //! (`legacy-gpui:src/thread/mod.rs`): `open`, `launch_session`, `on_event`, `steer` and `send_next`.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -23,6 +23,10 @@ use super::Host;
 
 /// How often a running session looks at the stored usage windows, as the old app's poll did.
 const LIMITS_TICK: Duration = Duration::from_secs(60);
+
+/// How long entry changes gather before they go out. An agent streams a reply in tens of chunks a second; each entry
+/// that changed is published once per interval, with its whole text, instead of once per chunk.
+const PUBLISH_INTERVAL: Duration = Duration::from_millis(40);
 
 #[derive(Debug)]
 pub enum Command {
@@ -121,6 +125,17 @@ struct Actor {
     turn_started_at: Option<i64>,
     /// Entries changed since the last save.
     dirty: Option<usize>,
+    /// Entries below `published_len` changed since the last publish. Rows past it go out as appends.
+    pub_dirty: BTreeSet<usize>,
+    /// How many entries subscribers have been told about.
+    published_len: usize,
+    /// When the gathered entry changes go out (`PUBLISH_INTERVAL` after the first one).
+    publish_due: Option<tokio::time::Instant>,
+    /// The conversation changed since the row's `last_activity` was written.
+    active: bool,
+    /// The thread's checkpoints, kept with the turns that add them and reread after a rewind, so the state compare
+    /// after every event costs no query.
+    checkpoints: Vec<Checkpoint>,
     config_errors: Vec<String>,
     last_state: Option<ThreadState>,
     events_tx: futures::channel::mpsc::UnboundedSender<AcpEvent>,
@@ -168,6 +183,7 @@ async fn run(
     let mut thread = Thread::default();
     thread.entries = host.db.entries(&id);
     thread.settle_notices();
+    let published_len = thread.entries.len();
     let mut actor = Actor {
         host: host.clone(),
         id: id.clone(),
@@ -183,6 +199,11 @@ async fn run(
         turn: None,
         turn_started_at: None,
         dirty: None,
+        pub_dirty: BTreeSet::new(),
+        published_len,
+        publish_due: None,
+        active: false,
+        checkpoints: host.db.checkpoints(&id),
         config_errors: vec![],
         last_state: None,
         events_tx,
@@ -218,6 +239,7 @@ async fn run(
     let mut stopping = false;
     if !failed {
         loop {
+            let due = actor.publish_due;
             tokio::select! {
                 command = commands.recv() => {
                     let Some(command) = command else { break };
@@ -237,6 +259,7 @@ async fn run(
                 }
                 _ = limits.tick() => actor.nudge_near_limit().await,
                 _ = flush.tick() => actor.save(),
+                _ = tokio::time::sleep_until(due.unwrap_or_else(tokio::time::Instant::now)), if due.is_some() => actor.flush_publish(),
             }
             // The connection died for good: stop here, so the next send starts a fresh actor that resumes the thread
             // instead of queueing into this one forever.
@@ -605,11 +628,16 @@ impl Actor {
                 }
                 self.turn_started_at = None;
                 self.generation += 1;
+                // What the rows below the cut still owe goes out first, so the truncate lands after it.
+                self.flush_publish();
                 self.thread.entries.truncate(len);
                 self.origins.retain(|&at, _| at < len);
                 self.dirty = Some(self.dirty.map_or(len, |d| d.min(len)));
                 self.save();
                 self.host.publish_thread(Event::Truncate { thread_id: self.id.clone(), len: len as u32 }, &self.id);
+                self.published_len = self.published_len.min(len);
+                // The rewind dropped the later checkpoints before it asked for this cut.
+                self.checkpoints = self.host.db.checkpoints(&self.id);
                 self.seed_history = !self.thread.entries.is_empty();
                 self.host.db.set_session_id(&self.id, None);
                 // A fresh session forgets what was cut; the next prompt carries what is left.
@@ -709,15 +737,18 @@ impl Actor {
         let entry_index = self.thread.entries.len();
         let compact = message.text.starts_with('/');
         self.sent(message.text.clone(), message.origin.clone(), false);
-        let ordinal = self.host.db.checkpoints(&self.id).last().map_or(1, |c| c.ordinal + 1);
+        let ordinal = self.checkpoints.last().map_or(1, |c| c.ordinal + 1);
         // A checkpoint is captured before the turn starts, never mid-turn (invariant 6).
         if !compact {
             let cwd = self.cwd.clone();
             let session = format!("{}-{ordinal}", self.id);
             if let Ok(Ok(git_ref)) = tokio::task::spawn_blocking(move || crate::git::snapshot::take(&cwd, &session)).await {
-                self.host.db.add_checkpoint(&self.id, &self.cwd.to_string_lossy(), &Checkpoint {
+                let checkpoint = Checkpoint {
                     ordinal, git_ref, entry_index: entry_index as u32, created_at: now_ms(), prompt: message.text.chars().take(200).collect(),
-                });
+                };
+                self.host.db.add_checkpoint(&self.id, &self.cwd.to_string_lossy(), &checkpoint);
+                self.checkpoints.retain(|c| c.ordinal != ordinal);
+                self.checkpoints.push(checkpoint);
             }
         }
         let model = self.thread.option("model").map(|o| o.current.clone());
@@ -788,6 +819,9 @@ impl Actor {
                 let context = self.thread.context;
                 if let Some(at) = self.thread.apply(&update) {
                     self.changed(at);
+                } else if self.thread.entries.len() < self.published_len {
+                    // A hand-off echo that turned out to carry nothing was taken back after it went out.
+                    self.schedule_publish();
                 }
                 // One column at a time: the row's title may have been renamed and its status is the turn's.
                 if self.thread.title != title
@@ -962,9 +996,12 @@ impl Actor {
             }
         }
         if let Some(at) = first {
-            for index in at..self.thread.entries.len() {
-                self.publish_entry(index);
+            for (index, entry) in self.thread.entries.iter().enumerate().skip(at) {
+                if matches!(entry, Entry::Tool(_)) && index < self.published_len {
+                    self.pub_dirty.insert(index);
+                }
             }
+            self.schedule_publish();
             self.dirty = Some(self.dirty.map_or(at, |d| d.min(at)));
         }
     }
@@ -1001,13 +1038,40 @@ impl Actor {
 
     // ---- publishing ---------------------------------------------------------------------------------------------
 
-    /// Entry `at` changed: publish it and everything after it (an apply can shift later rows), and mark it unsaved.
+    /// Entry `at` changed: mark it for the next publish and the next save. Nothing in `Thread` moves a row once it is
+    /// placed, so only the row that changed, and any appended after the last publish, go out again.
     fn changed(&mut self, at: usize) {
-        for index in at..self.thread.entries.len() {
+        if at < self.published_len {
+            self.pub_dirty.insert(at);
+        }
+        self.schedule_publish();
+        self.dirty = Some(self.dirty.map_or(at, |d| d.min(at)));
+        self.active = true;
+    }
+
+    fn schedule_publish(&mut self) {
+        self.publish_due.get_or_insert_with(|| tokio::time::Instant::now() + PUBLISH_INTERVAL);
+    }
+
+    /// Send what changed since the last publish: a cut if rows were taken back, each changed row once, then the rows
+    /// added since. Everything that tells subscribers about the thread itself (state, status, the row) calls this
+    /// first, so they never hear that a turn ended before they have its last words.
+    fn flush_publish(&mut self) {
+        self.publish_due = None;
+        let len = self.thread.entries.len();
+        if len < self.published_len {
+            self.host.publish_thread(Event::Truncate { thread_id: self.id.clone(), len: len as u32 }, &self.id);
+            self.published_len = len;
+        }
+        for index in std::mem::take(&mut self.pub_dirty) {
+            if index < self.published_len {
+                self.publish_entry(index);
+            }
+        }
+        for index in self.published_len..len {
             self.publish_entry(index);
         }
-        self.dirty = Some(self.dirty.map_or(at, |d| d.min(at)));
-        self.host.db.touch_activity(&self.id, now_ms());
+        self.published_len = len;
     }
 
     /// A user message joins the conversation, saying how it arrived when that was not the composer's usual send.
@@ -1030,9 +1094,17 @@ impl Actor {
     }
 
     fn save(&mut self) {
+        self.touch_activity();
         let Some(from) = self.dirty.take() else { return };
         let changed: Vec<_> = self.thread.entries.iter().enumerate().skip(from).collect();
         self.host.db.save_entries_with_origins(&self.id, &changed, self.thread.entries.len(), &self.origins);
+    }
+
+    /// The row's `last_activity`, written at most once a save rather than once a chunk.
+    fn touch_activity(&mut self) {
+        if std::mem::take(&mut self.active) {
+            self.host.db.touch_activity(&self.id, now_ms());
+        }
     }
 
     fn state(&self) -> ThreadState {
@@ -1046,7 +1118,7 @@ impl Actor {
             pending: self.waiting.iter().map(|w| w.shown.clone()).collect(),
             queued: self.queue.iter().cloned().collect(),
             turn_started_at: self.turn_started_at,
-            checkpoints: self.host.db.checkpoints(&self.id),
+            checkpoints: self.checkpoints.clone(),
             config_errors: self.config_errors.clone(),
         }
     }
@@ -1054,6 +1126,7 @@ impl Actor {
     fn publish_state(&mut self) {
         let state = self.state();
         if self.last_state.as_ref() != Some(&state) {
+            self.flush_publish();
             self.host.set_live_state(&self.id, state.clone());
             self.host.publish_thread(Event::State { thread_id: self.id.clone(), state: state.clone() }, &self.id);
             self.last_state = Some(state);
@@ -1061,10 +1134,14 @@ impl Actor {
     }
 
     fn set_status(&mut self, status: ThreadStatus, reason: Option<String>) {
+        // The entries first, so a turn is never shown as over ahead of its last words (a notification follows most
+        // status changes), and the row second, with its activity current.
+        self.flush_publish();
         let Some(summary) = self.host.db.thread(&self.id) else { return };
         if summary.status == status && summary.status_reason == reason {
             return;
         }
+        self.touch_activity();
         // Status and why only: the row's other columns belong to whoever else writes them.
         self.host.db.set_status(&self.id, status, reason.as_deref(), status == ThreadStatus::Working);
         self.host.publish_row(&self.id);
@@ -1072,6 +1149,7 @@ impl Actor {
 
     fn shutdown(&mut self) {
         self.interrupt();
+        self.flush_publish();
         self.save();
         if let Some(c) = self.connection.take() {
             c.terminate();
@@ -1174,6 +1252,11 @@ mod tests {
             turn: None,
             turn_started_at: None,
             dirty: None,
+            pub_dirty: BTreeSet::new(),
+            published_len: 0,
+            publish_due: None,
+            active: false,
+            checkpoints: vec![],
             config_errors: vec![],
             last_state: None,
             events_tx,
@@ -1288,6 +1371,58 @@ mod tests {
         let again = message("after the failure");
         host.session(&summary.id).send(Command::Send(again.clone(), false));
         until("the store to hold the message", || host.db.queued(&summary.id).iter().any(|m| m.id == again.id)).await;
+    }
+
+    fn update(update: Value) -> AcpEvent {
+        AcpEvent::Update { session_id: Some("s".into()), update }
+    }
+
+    /// The entry events waiting on the bus, as (index, entry).
+    fn published_entries(rx: &mut tokio::sync::broadcast::Receiver<super::super::Published>) -> Vec<(u32, Entry)> {
+        let mut out = vec![];
+        while let Ok(published) = rx.try_recv() {
+            if let Event::Entry { index, entry, .. } = published.event {
+                out.push((index, entry));
+            }
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn streamed_chunks_go_out_once_per_publish_and_only_for_rows_that_changed() {
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::Claude);
+        let mut actor = actor(&host, &summary);
+        actor.session_id = Some("s".into());
+        let mut rx = host.subscribe();
+        actor.on_event(update(json!({"sessionUpdate": "tool_call", "toolCallId": "t", "title": "Build", "kind": "execute", "status": "in_progress"}))).await;
+        for word in ["one ", "two ", "three"] {
+            actor.on_event(update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": word}}))).await;
+        }
+        assert!(published_entries(&mut rx).is_empty(), "a chunk went out ahead of its publish");
+        assert!(actor.publish_due.is_some(), "nothing scheduled the publish");
+        actor.flush_publish();
+        let sent = published_entries(&mut rx);
+        assert_eq!(sent.iter().map(|(at, _)| *at).collect::<Vec<_>>(), vec![0, 1]);
+        assert_eq!(sent[1].1, Entry::Agent("one two three".into()));
+        // The running tool changes under the reply: only the tool goes out again, not the reply after it.
+        actor.on_event(update(json!({"sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "completed"}))).await;
+        actor.flush_publish();
+        assert_eq!(published_entries(&mut rx).iter().map(|(at, _)| *at).collect::<Vec<_>>(), vec![0]);
+    }
+
+    #[tokio::test]
+    async fn a_status_change_goes_out_after_the_words_before_it() {
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::Claude);
+        let mut actor = actor(&host, &summary);
+        actor.session_id = Some("s".into());
+        let mut rx = host.subscribe();
+        actor.on_event(update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "last words"}}))).await;
+        actor.set_status(ThreadStatus::Idle, None);
+        let first = rx.try_recv().expect("nothing was published");
+        assert!(matches!(first.event, Event::Entry { index: 0, .. }), "the status went out ahead of the entry");
+        assert!(actor.publish_due.is_none() && actor.pub_dirty.is_empty());
     }
 
     #[tokio::test]
