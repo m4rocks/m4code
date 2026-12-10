@@ -4,7 +4,7 @@ import tailwindcss from "@tailwindcss/vite";
 
 const root = new URL(".", import.meta.url).pathname;
 
-/** The host's HTTP port, when `bun run dev` runs beside a `cargo run` host. */
+/** The host's HTTP port, when `vp run dev` runs beside a `cargo run` host. */
 function hostPort(): string {
   const proc = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process;
   return proc?.env?.M4CODE_HOST_PORT ?? "8734";

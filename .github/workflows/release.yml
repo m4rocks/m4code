@@ -25,9 +25,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
+      - uses: voidzero-dev/setup-vp@v1.22.0
         with:
-          bun-version-file: .bun-version
+          version: 1.8.0
+          node-version-file: .node-version
+          run-install: false
+          cache: true
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
@@ -37,13 +40,14 @@ jobs:
       - name: WebKitGTK and friends (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev
-      - run: bun install --frozen-lockfile
+      - run: vp install --frozen-lockfile
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # The Monaco and Shiki bundle needs more than Node's default heap.
           NODE_OPTIONS: --max-old-space-size=8192
         with:
+          tauriScript: vp exec tauri
           tagName: ${{ github.ref_name }}
           releaseName: m4code ${{ github.ref_name }}
           releaseDraft: true

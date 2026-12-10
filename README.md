@@ -84,7 +84,7 @@ m4code can serve its interface to a browser on your tailnet or local machine. Ru
 
 ## Development
 
-Prerequisites: stable Rust, [bun](https://bun.sh) (version in `.bun-version`), [just](https://just.systems), and on Linux the WebKitGTK development packages Tauri needs.
+Prerequisites: stable Rust, Node.js (version in `.node-version`), the [Vite+](https://viteplus.dev) CLI `vp` (`curl -fsSL https://vite.plus | bash`), [just](https://just.systems), and on Linux the WebKitGTK development packages Tauri needs. `vp` installs the web dependencies with the pnpm version pinned in `package.json`, and the scripts in `scripts/` run on plain `node`.
 
 ```sh
 just setup    # install the web dependencies and the commit-msg hook

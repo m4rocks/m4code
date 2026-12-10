@@ -5,14 +5,14 @@ set windows-shell := ["powershell.exe", "-NoLogo", "-Command"]
 default:
     @just --list
 
-# Install the web client's dependencies and the commit-msg hook.
+# Install the web client's dependencies and the commit-msg hook. Needs the `vp` CLI (https://viteplus.dev).
 setup:
-    bun install --frozen-lockfile
+    vp install --frozen-lockfile
     git config core.hooksPath .githooks
 
 # The desktop app with live reload (Vite on :1420 and the Tauri window).
 dev:
-    bun tauri dev
+    vp exec tauri dev
 
 # The host alone, for a browser or a paired device. Extra arguments go to the host, e.g. `just host --port 8734`.
 [working-directory: 'src-tauri']
@@ -21,15 +21,15 @@ host *args:
 
 # The web client against a host on port 8734 (`just host --port 8734` in another terminal).
 web:
-    bun run dev
+    vp run dev
 
 # A debug build of the desktop bundle.
 build:
-    bun tauri build --debug
+    vp exec tauri build --debug
 
 # A release build of the desktop bundle.
 release:
-    bun tauri build
+    vp exec tauri build
 
 # Regenerate the TypeScript protocol types from the Rust ones.
 [working-directory: 'src-tauri']
@@ -53,13 +53,13 @@ rust-gui:
 
 # Web client checks.
 web-check:
-    bun run typecheck
-    bun run lint
-    bun run test
+    vp run typecheck
+    vp run lint
+    vp run test
 
 # The scripted host demo: send, approve, answer, checkpoints, kill and restart, no duplicate prompt.
 demo: host-build
-    bun scripts/rpc.ts
+    node scripts/rpc.ts
 
 # The headless host and the fake agent, which the demo drives.
 [working-directory: 'src-tauri']
@@ -68,8 +68,8 @@ host-build:
 
 # Everything CI checks.
 check: rust web-check protocol-drift demo
-    bun scripts/module-edges.ts
-    bun scripts/commit-msg.ts --range origin/main..HEAD
+    node scripts/module-edges.ts
+    node scripts/commit-msg.ts --range origin/main..HEAD
 
 # Tests for the Claude Code plugin in mod/. Needs the `claude` CLI on PATH.
 test-mod:

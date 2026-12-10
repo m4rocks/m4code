@@ -14,9 +14,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: oven-sh/setup-bun@v2
+      - uses: voidzero-dev/setup-vp@v1.22.0
         with:
-          bun-version-file: .bun-version
+          version: 1.8.0
+          node-version-file: .node-version
+          run-install: false
+          cache: true
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -24,7 +27,7 @@ jobs:
         with:
           workspaces: src-tauri
       - uses: taiki-e/install-action@just
-      - run: bun install --frozen-lockfile
+      - run: vp install --frozen-lockfile
       - name: Rust lints and tests (no window)
         run: just rust
       - name: Web client
@@ -34,10 +37,10 @@ jobs:
       - name: Host demo
         run: just demo
       - name: Module edges
-        run: bun scripts/module-edges.ts
+        run: node scripts/module-edges.ts
       - name: No AI attribution in new commits
         if: github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000'
-        run: bun scripts/commit-msg.ts --range ${{ github.event.before }}..${{ github.sha }}
+        run: node scripts/commit-msg.ts --range ${{ github.event.before }}..${{ github.sha }}
 
   # The host builds and passes its tests on every OS it ships to.
   rust:
@@ -66,9 +69,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
+      - uses: voidzero-dev/setup-vp@v1.22.0
         with:
-          bun-version-file: .bun-version
+          version: 1.8.0
+          node-version-file: .node-version
+          run-install: false
+          cache: true
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -79,11 +85,11 @@ jobs:
       - name: WebKitGTK and friends (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev
-      - run: bun install --frozen-lockfile
+      - run: vp install --frozen-lockfile
       - name: Clippy with the window
         run: just rust-gui
       - name: Debug bundle
-        run: bun tauri build --debug --no-bundle
+        run: vp exec tauri build --debug --no-bundle
         env:
           # The Monaco and Shiki bundle needs more than Node's default heap.
           NODE_OPTIONS: --max-old-space-size=8192

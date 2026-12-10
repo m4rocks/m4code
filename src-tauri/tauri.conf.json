@@ -4,8 +4,8 @@
   "mainBinaryName": "m4code",
   "identifier": "rocks.m4.code",
   "build": {
-    "beforeDevCommand": "bun run dev",
-    "beforeBuildCommand": "bun run build",
+    "beforeDevCommand": "vp run dev",
+    "beforeBuildCommand": "vp run build",
     "devUrl": "http://localhost:1420",
     "frontendDist": "../dist"
   },

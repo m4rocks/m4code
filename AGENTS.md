@@ -79,7 +79,7 @@ alone, for a browser or a paired device. The repository is `m4rocks/m4code`, and
 - Never point a dev host at the real data folder.
 - The host writes its address and token to `host.json` in the data folder; it does not print the token.
 - A new token is issued every time the host starts.
-- To point the Vite client at it: `M4CODE_HOST_PORT=<port> bunx vite --port <other port>`.
+- To point the Vite client at it: `M4CODE_HOST_PORT=<port> vp exec vite --port <other port>`.
 
 ### Rust
 
