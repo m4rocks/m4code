@@ -102,6 +102,9 @@ async function reloadHost(entry: MountedHost, platform: Platform): Promise<void>
     },
     entry.realId,
   );
+  // What the host sent before this answer lands first, under the id it came in on, as it did before events waited
+  // for a frame; the welcome then replaces it and moves the host to its real id.
+  hostEvents.flush();
   const newId = welcome.host.environmentId || entry.realId;
   if (newId !== entry.realId) {
     const oldId = entry.realId;
