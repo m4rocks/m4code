@@ -448,7 +448,20 @@ export function Composer({
     if (intent === "menu" && rows.length === 0) {
       intent = resolveKeyIntent({ ...keyPress, menu: false });
     }
-    if (intent === "none" || intent === "newline") return false;
+    if (intent === "none") return false;
+    // Shift+Enter is the editor's own Enter: a new list item, a line in code, else a new paragraph. A hard break would
+    // keep the next line inside the paragraph, where typing `* ` or `1. ` cannot start a list.
+    if (intent === "newline") {
+      event.preventDefault();
+      editor.commands.first(({ commands }) => [
+        () => commands.newlineInCode(),
+        () => commands.splitListItem("listItem"),
+        () => commands.createParagraphNear(),
+        () => commands.liftEmptyBlock(),
+        () => commands.splitBlock(),
+      ]);
+      return true;
+    }
     // Inside a code block Enter is a new line, as in any editor; Mod+Enter still sends.
     if (intent !== "menu" && editor.isActive("codeBlock") && !keyPress.modKey) return false;
     event.preventDefault();

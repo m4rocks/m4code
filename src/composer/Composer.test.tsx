@@ -330,6 +330,27 @@ describe("Composer", () => {
     expect(sendMessage).not.toHaveBeenCalled();
   });
 
+  it("starts a new block on Shift+Enter, so a typed bullet becomes a list and the next Shift+Enter a new item", () => {
+    seed();
+    renderComposer();
+    const box = screen.getByLabelText("Message the agent");
+    const editor = editorOf(box);
+    type(box, "intro");
+    fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
+    act(() => {
+      editor.chain().insertContent("first").toggleBulletList().run();
+    });
+    fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
+    act(() => {
+      editor.chain().insertContent("second").run();
+    });
+    const [intro, list] = editor.getJSON().content ?? [];
+    expect(intro?.type).toBe("paragraph");
+    expect(list?.type).toBe("bulletList");
+    expect(list?.content).toHaveLength(2);
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
   it("opens the slash menu and inserts the picked command", async () => {
     seed();
     renderComposer();
