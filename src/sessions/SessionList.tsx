@@ -39,6 +39,11 @@ type Confirmation = { id: string; title: string };
 
 const DND_MODIFIERS = [restrictToVerticalAxis, restrictToParentElement];
 
+/** The session row an event landed on, by its `data-session-id`. */
+function rowUnder(target: EventTarget): string | null {
+  return (target as HTMLElement).closest("[data-session-id]")?.getAttribute("data-session-id") ?? null;
+}
+
 /** Two renders of a group draw the same rows: the same sessions, at the same depth, folded the same way. */
 function sameRows(a: SessionThreadRow[], b: SessionThreadRow[]): boolean {
   if (a === b) return true;
@@ -352,12 +357,17 @@ export function SessionList({
         asChild
         onContextMenu={(event) => {
           // A right-click between rows opens nothing; one on a row opens that row's menu.
-          const id = (event.target as HTMLElement).closest("[data-session-id]")?.getAttribute("data-session-id");
+          const id = rowUnder(event.target);
           if (!id) {
             event.preventDefault();
             return;
           }
           setMenuFor(id);
+        }}
+        onPointerDown={(event) => {
+          // A long press opens the menu from Radix's own timer, with no context-menu event on the way, so a touch
+          // or a pen names its row as it lands.
+          if (event.pointerType !== "mouse") setMenuFor(rowUnder(event.target));
         }}
       >
         <div className="flex h-full min-h-0 flex-col">

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Project } from "@/protocol/Project";
@@ -232,6 +232,23 @@ describe("the session list", () => {
 
     expect(await screen.findByRole("menuitem", { name: "Unpin" })).toBeTruthy();
     expect(screen.queryByRole("menuitem", { name: "Pin" })).toBeNull();
+  });
+
+  it("opens the row's menu on a long press", async () => {
+    seed([thread({ id: "t1", title: "Rework the chat" }), thread({ id: "t2", title: "Fix the build", pinnedAt: 1 })]);
+    render(<SessionList />);
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const row = screen.getByRole("button", { name: /^Fix the build,/ });
+      fireEvent.pointerDown(row, { pointerType: "touch", clientX: 10, clientY: 10 });
+      act(() => {
+        vi.advanceTimersByTime(800);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(await screen.findByRole("menuitem", { name: "Unpin" })).toBeTruthy();
   });
 
   it("shows the host device name on each session row when connected", () => {
