@@ -512,7 +512,8 @@ impl Actor {
             let models: Vec<crate::harness::subagents::AgentModel> = option
                 .choices
                 .iter()
-                .filter(|(id, _)| !id.is_empty())
+                // Claude Code's `default` ("Default (recommended)") names no model, so it is no choice in the catalog.
+                .filter(|(id, _)| !id.is_empty() && id != "default")
                 .map(|(id, name)| crate::harness::subagents::AgentModel { id: id.clone(), name: name.clone() })
                 .collect();
             changed |= after.set_harness_models(self.harness, models);

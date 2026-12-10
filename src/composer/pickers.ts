@@ -113,14 +113,12 @@ export function threadPicker({
     info && info.efforts.length > 0
       ? info.efforts.map((effort) => ({ value: effort, label: effortLabel(effort) }))
       : [];
+  // As with the model, the agent's `default` level names no level of its own, so it is no choice here.
   const thinkingChoices: Choice[] = thought
-    ? thought.choices.map(([value, label]) => ({ value, label }))
+    ? thought.choices.filter(([value]) => value !== AGENT_DEFAULT).map(([value, label]) => ({ value, label }))
     : fallbackEfforts;
-  const thinkingValue =
-    (summary?.effort ?? null) ??
-    thought?.current ??
-    thinkingChoices[0]?.value ??
-    "";
+  const reportedThinking = thought?.current === AGENT_DEFAULT ? null : (thought?.current ?? null);
+  const thinkingValue = (summary?.effort ?? null) ?? reportedThinking ?? thinkingChoices[0]?.value ?? "";
   const thinking: ChoiceRow | null =
     thinkingChoices.length > 0
       ? {

@@ -132,6 +132,34 @@ describe("threadPicker", () => {
     expect(model.models.map((choice) => choice.id)).not.toContain("default");
   });
 
+  it("leaves the agent's own default thinking level out of the levels it offers", () => {
+    const model = threadPicker({
+      threadId: "t1",
+      summary: { harness: "claude", model: "opus", effort: null } as Parameters<typeof threadPicker>[0]["summary"],
+      state: {
+        modes: [],
+        mode: null,
+        config: [
+          {
+            id: "effort",
+            name: "Thinking",
+            category: "thought_level",
+            current: "default",
+            choices: [
+              ["default", "Default"],
+              ["low", "Low"],
+              ["high", "High"],
+            ],
+          },
+        ],
+      } as unknown as Parameters<typeof threadPicker>[0]["state"],
+      harnesses: [harness()],
+    });
+
+    expect(model.thinking?.choices.map((choice) => choice.value)).toEqual(["low", "high"]);
+    expect(model.thinking?.value).toBe("low");
+  });
+
   it("falls back to the harness catalog's thinking levels while live session state is closed or loading", () => {
     const model = threadPicker({
       threadId: "t1",

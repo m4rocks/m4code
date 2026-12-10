@@ -475,7 +475,9 @@ impl Host {
             } else {
                 (adapter.server)().err().or_else(|| self.lookup_errors.lock().unwrap().get(&harness).cloned())
             };
+            // A catalog saved before `default` was left out of it may still hold that entry.
             let mut models: Vec<ModelInfo> = settings.aggregated_models_for(&[harness]).into_iter()
+                .filter(|m| m.id != "default")
                 .map(|m| ModelInfo { id: m.id, name: m.name }).collect();
             if models.is_empty() {
                 models = (adapter.default_models)().into_iter().map(|m| ModelInfo { id: m.id, name: m.name }).collect();
