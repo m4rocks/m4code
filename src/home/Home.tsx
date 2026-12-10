@@ -7,7 +7,7 @@ import { Composer } from "@/composer/Composer";
 export function Home() {
   return (
     <div className="flex h-full min-h-0 flex-col items-center justify-center gap-5 overflow-y-auto px-7 pb-24">
-      <h1 className="text-center text-[25px] font-medium tracking-tight text-foreground">What are we working on?</h1>
+      <h1 className="text-center text-4xl tracking-tight text-foreground">What are we working on?</h1>
       <div className="w-full max-w-[680px]">
         <Composer threadId={null} />
       </div>
