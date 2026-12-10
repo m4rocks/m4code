@@ -41,9 +41,8 @@ describe("foldTurns", () => {
       "user",
       "header:done",
       "agent:Fixed it.",
-      // An answer alone has nothing to fold, but its header still says how long it took.
+      // An answer alone from before runs were placed has neither a time nor anything to fold: no header.
       "user",
-      "header:done",
       "agent:Any time.",
     ]);
   });
@@ -78,6 +77,14 @@ describe("foldTurns", () => {
     expect(shape(live)).toEqual(["user", "work", "agent:On it.", "user", "header:working", "work"]);
   });
 
+  it("says how long an answer alone took, with nothing to fold", () => {
+    const answer: Entry[] = [{ User: "hi" }, { Agent: "Hello." }];
+    const timed = { ...closed, spans: [{ entryIndex: 0, startedAt: 0, endedAt: 3_000 }] };
+    const items = foldTurns(buildTimeline(answer), timed);
+    expect(shape(items)).toEqual(["user", "header:done", "agent:Hello."]);
+    expect(items[1]!.kind === "turn" && items[1]!.header.collapsible).toBe(false);
+  });
+
   it("never folds a turn that was stopped or failed", () => {
     const stopped: Entry[] = [
       { User: "go" },
@@ -85,9 +92,10 @@ describe("foldTurns", () => {
       { Agent: "Halfway" },
       { Notice: { text: "Stopped.", error: false, event: null } },
     ];
-    expect(shape(foldTurns(buildTimeline(stopped), closed))).toEqual(["user", "header:stopped", "work", "agent:Halfway", "notice"]);
+    const timed = { ...closed, spans: [{ entryIndex: 0, startedAt: 0, endedAt: 12_000 }] };
+    expect(shape(foldTurns(buildTimeline(stopped), timed))).toEqual(["user", "header:stopped", "work", "agent:Halfway", "notice"]);
     const failed: Entry[] = [{ User: "go" }, tool("a"), { Notice: { text: "The agent exited", error: true, event: null } }];
-    expect(shape(foldTurns(buildTimeline(failed), closed))).toEqual(["user", "header:done", "work", "notice"]);
+    expect(shape(foldTurns(buildTimeline(failed), timed))).toEqual(["user", "header:done", "work", "notice"]);
   });
 });
 

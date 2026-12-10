@@ -17,7 +17,8 @@ import { renderedPreview } from "./markdown.logic";
 /**
  * One thought, as shadcn's AI Elements draw reasoning on their `trace`: a brain, `Thinking` shimmering while it
  * streams and `Thought` once it is done, a one-line preview while it is closed, and the chevron. Opened, the whole of
- * the thinking sits under the trace's rail, markdown and all. Open or closed is the timeline's to keep (`expand`).
+ * the thinking sits under the trace's rail, markdown and all. It stays open while it streams; otherwise open or
+ * closed is the timeline's to keep (`expand`).
  */
 export function ThoughtBlock({
   text,
@@ -33,7 +34,9 @@ export function ThoughtBlock({
   className?: string;
 }) {
   const collapsible = text.trim().length > 0;
-  const preview = open ? "" : renderedPreview(text);
+  // As AI Elements' reasoning does: open while the thinking streams, back to the reader's choice once it is done.
+  const shown = open || streaming;
+  const preview = shown ? "" : renderedPreview(text);
   const line = (
     <TraceLine status={streaming ? "running" : undefined}>
       <TraceIcon>
@@ -47,8 +50,8 @@ export function ThoughtBlock({
   );
   if (!collapsible) return <div className={cn("flex min-w-0 py-[2px]", className)}>{line}</div>;
   return (
-    <TraceCollapsible open={open} onOpenChange={onToggle} className={cn("py-[2px]", className)}>
-      <TraceCollapsibleTrigger aria-label={open ? "Hide this thought" : "Show this thought"}>
+    <TraceCollapsible open={shown} onOpenChange={onToggle} className={cn("py-[2px]", className)}>
+      <TraceCollapsibleTrigger aria-label={shown ? "Hide this thought" : "Show this thought"}>
         {line}
       </TraceCollapsibleTrigger>
       <TraceCollapsibleContent>

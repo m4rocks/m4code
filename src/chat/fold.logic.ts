@@ -9,9 +9,9 @@ import type { TimelineRow } from "./timeline.logic";
  * Ctrl+O) opens the turn again.
  *
  * What a fold never hides: notices (an error, a stop, a compaction) and a subagent's report. A turn that was
- * stopped or failed is not folded at all, since what it did before it ended is what explains it. Every finished turn
- * still gets its header, so each answer says how long it took; one with nothing to fold (an answer alone) has no
- * chevron.
+ * stopped or failed is not folded at all, since what it did before it ended is what explains it. A finished turn with
+ * nothing to fold (an answer alone) still gets its header, without a chevron, so it says how long it took, unless it
+ * is older than the record of its runs and has no time to say.
  */
 
 export interface TurnHeader {
@@ -171,6 +171,11 @@ export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
     }
     const hidden = endedEarly(body) ? new Set<string>() : hiddenRows(body);
     const collapsible = hidden.size > 0;
+    // A turn from before runs were placed has no time to say, and with nothing to fold no header is worth drawing.
+    if (!collapsible && timing.durationMs === null) {
+      pushRows(body);
+      return;
+    }
     const expanded = !collapsible || input.unfoldAll === true || input.isOpen(key);
     out.push({
       kind: "turn",
