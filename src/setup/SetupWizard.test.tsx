@@ -1,0 +1,132 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { SystemChecks } from "@/protocol/SystemChecks";
+import { api } from "@/runtime/api";
+import { useAppStore } from "@/runtime/store";
+import { writeHarness } from "@/settings/harness/harnessApi";
+
+import { SetupWizard } from "./SetupWizard";
+
+vi.mock("@/settings/harness/harnessApi", () => ({
+  refreshHarnesses: vi.fn().mockResolvedValue(null),
+  writeHarness: vi.fn().mockResolvedValue(null),
+}));
+
+const SAMPLE_CHECKS: SystemChecks = {
+  tools: [
+    { id: "git", label: "Git", installed: true, authenticated: null, version: "git version 2.47.0", detail: null },
+    { id: "node", label: "Node.js", installed: true, authenticated: null, version: "v26.0.0", detail: null },
+    {
+      id: "gh",
+      label: "GitHub CLI (gh)",
+      installed: true,
+      authenticated: false,
+      version: "gh version 2.65.0",
+      detail: "Installed, but not signed in. Run `gh auth login`.",
+    },
+  ],
+  tailscale: {
+    installed: true,
+    connected: true,
+    dnsName: "studio-mac.tail1234.ts.net",
+    ipv4: "100.64.0.5",
+    httpsUrl: null,
+    httpsError: null,
+  },
+  editors: [
+    { id: "vscode", label: "VS Code", available: true, preferred: true },
+    { id: "zed", label: "Zed", available: false, preferred: false },
+  ],
+};
+
+function renderWizard(onComplete = vi.fn()) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={client}>
+      <SetupWizard onComplete={onComplete} />
+    </QueryClientProvider>,
+  );
+}
+
+beforeEach(() => {
+  useAppStore.setState({
+    harnesses: [
+      {
+        harness: "claude",
+        name: "Claude Code",
+        enabled: true,
+        problem: null,
+        models: [{ id: "sonnet", name: "Sonnet" }],
+        efforts: [],
+        permissions: [],
+        capabilities: [],
+        steering: "queueOnly",
+        steeringInterruptsTools: false,
+        steeringAcceptsAttachments: false,
+        commands: [],
+      },
+      {
+        harness: "codex",
+        name: "Codex",
+        enabled: false,
+        problem: "codex not found on PATH",
+        models: [],
+        efforts: [],
+        permissions: [],
+        capabilities: [],
+        steering: "queueOnly",
+        steeringInterruptsTools: false,
+        steeringAcceptsAttachments: false,
+        commands: [],
+      },
+    ],
+  });
+  vi.spyOn(api, "platformChecks").mockResolvedValue(SAMPLE_CHECKS);
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe("SetupWizard", () => {
+  it("walks through Welcome, Agents, Tools, and Tailscale steps and finishes setup", async () => {
+    const onComplete = vi.fn();
+    const enableSpy = vi.spyOn(api, "enableTailscaleHttps").mockResolvedValue({
+      ...SAMPLE_CHECKS.tailscale,
+      httpsUrl: "https://studio-mac.tail1234.ts.net:8734",
+    });
+
+    renderWizard(onComplete);
+
+    // Step 1: Welcome
+    expect(screen.getByText("Welcome to m4code")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Get started/i }));
+
+    // Step 2: Agents
+    expect(screen.getByText("Claude Code")).toBeTruthy();
+    expect(screen.getByText("Ready · 1 model")).toBeTruthy();
+    expect(screen.getByText("codex not found on PATH")).toBeTruthy();
+    fireEvent.click(screen.getByRole("switch", { name: "Enable Codex" }));
+    await waitFor(() => expect(writeHarness).toHaveBeenCalledWith("codex", "enabled_harnesses", ["claude", "codex"], null));
+    fireEvent.click(screen.getByRole("button", { name: /Continue/i }));
+
+    // Step 3: Tools
+    await waitFor(() => expect(screen.getByText("Git")).toBeTruthy());
+    expect(screen.getByText("GitHub CLI (gh)")).toBeTruthy();
+    expect(screen.getByText("Not signed in")).toBeTruthy();
+    expect(screen.getByText("VS Code")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Continue/i }));
+
+    // Step 4: Tailscale
+    expect(screen.getByText("Remote access via Tailscale")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Enable HTTPS/i }));
+    await waitFor(() => expect(enableSpy).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByText("https://studio-mac.tail1234.ts.net:8734")).toBeTruthy());
+
+    fireEvent.click(screen.getByRole("button", { name: /Finish setup/i }));
+    expect(onComplete).toHaveBeenCalledTimes(1);
+  });
+});

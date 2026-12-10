@@ -27,19 +27,34 @@ interface StoredHosts {
   dismissedPeerIds?: string[];
 }
 
-const LOOPBACK_OR_LAN_HOST =
-  /^(localhost|127\.\d+\.\d+\.\d+|100\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|\[::1\]|::1|[^/]+\.local)(:\d+)?$|^[^/]+\.ts\.net:\d+$/i;
+const LOOPBACK_HOST = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\]|::1)$/i;
+const TAILSCALE_IPV4 = /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+$/;
+const TAILSCALE_IPV6 = /^\[?fd7a:115c:a1e0:/i;
+const TAILSCALE_DNS = /^[^/\s]+\.ts\.net$/i;
+
+/** Whether a hostname (without port) is on a Tailscale network (`*.ts.net`, `100.64.0.0/10`, `fd7a:115c:a1e0::/48`). */
+export function isTailscaleHost(hostname: string): boolean {
+  const bare = hostname.trim().toLowerCase();
+  return TAILSCALE_DNS.test(bare) || TAILSCALE_IPV4.test(bare) || TAILSCALE_IPV6.test(bare);
+}
+
+/** Whether a hostname (without port) is loopback (`localhost`, `127.0.0.0/8`, `::1`). */
+export function isLoopbackHost(hostname: string): boolean {
+  return LOOPBACK_HOST.test(hostname.trim().toLowerCase());
+}
 
 /**
- * Normalizes a user-entered desktop address (`100.64.0.5:8734`, `my-mac.tailnet.ts.net`, `http://...`, `wss://...`)
- * into its HTTP base URL and WebSocket URL (`/ws`). Returns `null` when invalid.
+ * Normalizes a user-entered desktop address (`my-mac.tailnet.ts.net:8734`, `100.64.0.5:8734`, `https://...`, `wss://...`)
+ * into its HTTP base URL and WebSocket URL (`/ws`). Restricted exclusively to Tailscale networks (plus loopback for
+ * local development and tests). Returns `null` when invalid or outside Tailscale.
  */
 export function normalizeHostUrl(raw: string): { httpBaseUrl: string; wsUrl: string; displayHost: string } | null {
   const trimmed = raw.trim().replace(/^\/+/, "");
   if (!trimmed) return null;
 
   const hasScheme = /^[a-zA-Z][a-zA-Z\d+-]*:\/\//.test(trimmed);
-  const defaultScheme = LOOPBACK_OR_LAN_HOST.test(trimmed.split("/")[0] ?? "") ? "http://" : "https://";
+  const hostPart = (trimmed.split("/")[0] ?? "").replace(/:\d+$/, "");
+  const defaultScheme = TAILSCALE_DNS.test(hostPart) ? "https://" : "http://";
   let parsed: URL;
   try {
     parsed = new URL(hasScheme ? trimmed : `${defaultScheme}${trimmed}`);
@@ -48,6 +63,10 @@ export function normalizeHostUrl(raw: string): { httpBaseUrl: string; wsUrl: str
   }
 
   if (!["http:", "https:", "ws:", "wss:"].includes(parsed.protocol) || !parsed.host) {
+    return null;
+  }
+
+  if (!isTailscaleHost(parsed.hostname) && !isLoopbackHost(parsed.hostname)) {
     return null;
   }
 

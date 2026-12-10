@@ -56,6 +56,7 @@ pub struct TailscaleInfo {
 }
 
 fn tailscale_cmd() -> std::process::Command {
+    #[allow(unused_mut)]
     let mut cmd = std::process::Command::new("tailscale");
     #[cfg(windows)]
     {
@@ -733,7 +734,7 @@ mod tests {
         };
         let url = format!("http://{bound}/pair");
         let resp = tokio::task::spawn_blocking(move || {
-            ureq::request("OPTIONS", &url)
+            ureq::options(&url)
                 .header("Origin", "https://m4code.vercel.app")
                 .header("Access-Control-Request-Method", "POST")
                 .header("Access-Control-Request-Headers", "content-type")

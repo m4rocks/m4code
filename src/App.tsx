@@ -8,7 +8,9 @@ import { PlatformProvider } from "@/platform/usePlatform";
 import { connectSavedHost, startRuntime } from "@/runtime/boot";
 import { useHosts, type SavedHost } from "@/runtime/hosts";
 import { useAppStore } from "@/runtime/store";
-import { applyTheme, themeSetting } from "@/settings/settings.logic";
+import { applyTheme, settingFlag, themeSetting } from "@/settings/settings.logic";
+import { writeSetting } from "@/settings/writer";
+import { SetupWizard } from "@/setup/SetupWizard";
 import { ErrorBoundary } from "@/shell/ErrorBoundary";
 import { Shell } from "@/shell/Shell";
 import { Toaster } from "@/ui/sonner";
@@ -22,12 +24,25 @@ const queryClient = new QueryClient({
 
 export function App() {
   const [platform, setPlatform] = useState<Platform | null>(null);
+  const [setupDismissed, setSetupDismissed] = useState(false);
   const hosts = useHosts((state) => state.hosts);
   const settings = useAppStore((state) => state.settings);
+  const threadsCount = useAppStore((state) => Object.keys(state.threads).length);
 
   const isWeb = platform !== null && platform.kind !== "desktop";
   // The hosted web build is gated until at least one desktop host is paired.
   const gated = isWeb && hosts.length === 0;
+  // Query flag `?setup=1` lets developers preview the setup wizard directly in the browser or desktop window.
+  const forceSetup =
+    typeof location !== "undefined" && new URLSearchParams(location.search).get("setup") === "1";
+  const needsSetup =
+    !setupDismissed &&
+    (forceSetup ||
+      (platform !== null &&
+        platform.kind === "desktop" &&
+        settings !== null &&
+        !settingFlag(settings, "client.setupDone", false) &&
+        threadsCount === 0));
 
   // Apply synced theme immediately whenever settings arrive from any connected host.
   useEffect(() => {
@@ -71,6 +86,23 @@ export function App() {
     connectSavedHost(host);
   };
 
+  const onSetupComplete = () => {
+    setSetupDismissed(true);
+    if (settings !== null) {
+      writeSetting("client.setupDone", true);
+    }
+    if (forceSetup) {
+      try {
+        const current = new URL(location.href);
+        current.searchParams.delete("setup");
+        const search = current.searchParams.toString();
+        history.replaceState(null, "", `${current.pathname}${search ? `?${search}` : ""}${current.hash}`);
+      } catch {
+        // Ignore restricted history environments.
+      }
+    }
+  };
+
   return (
     <ErrorBoundary>
       <QueryClientProvider client={queryClient}>
@@ -78,6 +110,8 @@ export function App() {
           <TooltipProvider delayDuration={200}>
             {platform === null ? (
               <div className="h-full bg-background" />
+            ) : needsSetup ? (
+              <SetupWizard onComplete={onSetupComplete} />
             ) : gated ? (
               <PairingScreen onPaired={onPaired} />
             ) : (

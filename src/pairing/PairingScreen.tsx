@@ -3,6 +3,7 @@ import { useEffect, useState, type FormEvent } from "react";
 
 import {
   displayHostAddress,
+  isLoopbackHost,
   normalizeHostUrl,
   readHostedPairingParams,
   type SavedHost,
@@ -64,7 +65,15 @@ export function PairingScreen({ url = null, savedHosts = [], onSelectSaved, onPa
   };
 
   const normalized = normalizeHostUrl(hostInput);
-  const canSubmit = !busy && normalized !== null && isCompleteCode(code);
+  const hostTrimmed = hostInput.trim();
+  const nonTailscaleInput = hostTrimmed.length > 0 && normalized === null;
+  const mixedContentBlocked =
+    typeof location !== "undefined" &&
+    location.protocol === "https:" &&
+    normalized !== null &&
+    normalized.httpBaseUrl.startsWith("http://") &&
+    !isLoopbackHost(new URL(normalized.httpBaseUrl).hostname);
+  const canSubmit = !busy && normalized !== null && !mixedContentBlocked && isCompleteCode(code);
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -108,9 +117,20 @@ export function PairingScreen({ url = null, savedHosts = [], onSelectSaved, onPa
             autoCorrect="off"
             spellCheck={false}
             autoFocus={!hostInput}
-            placeholder="my-mac.tailnet.ts.net or 100.64.0.5:8734"
+            placeholder="my-mac.tailnet.ts.net:8734"
             className="font-mono text-xs"
           />
+          {nonTailscaleInput ? (
+            <p className="text-xs text-destructive">
+              Remote devices must be on a Tailscale network (<code className="font-mono">*.ts.net</code> or{" "}
+              <code className="font-mono">100.64.x.x</code>).
+            </p>
+          ) : mixedContentBlocked ? (
+            <p className="text-xs text-amber-500">
+              Browsers block plain <code className="font-mono">http://</code> from an HTTPS page. Use your desktop&apos;s{" "}
+              <code className="font-mono">*.ts.net:8734</code> Tailscale HTTPS address instead.
+            </p>
+          ) : null}
         </div>
 
         <div className="flex flex-col gap-2">

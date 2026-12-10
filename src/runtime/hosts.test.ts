@@ -8,27 +8,35 @@ afterEach(() => {
 });
 
 describe("hosts", () => {
-  it("normalizes Tailnet IPs, LAN IPs, MagicDNS hostnames, and full URLs", () => {
+  it("normalizes Tailscale MagicDNS hostnames, Tailnet IPs, and loopback only", () => {
     expect(normalizeHostUrl("100.64.0.5:8734")).toEqual({
       httpBaseUrl: "http://100.64.0.5:8734",
       wsUrl: "ws://100.64.0.5:8734/ws",
       displayHost: "100.64.0.5:8734",
     });
-    expect(normalizeHostUrl("192.168.1.42:8734")).toEqual({
-      httpBaseUrl: "http://192.168.1.42:8734",
-      wsUrl: "ws://192.168.1.42:8734/ws",
-      displayHost: "192.168.1.42:8734",
+    expect(normalizeHostUrl("127.0.0.1:8734")).toEqual({
+      httpBaseUrl: "http://127.0.0.1:8734",
+      wsUrl: "ws://127.0.0.1:8734/ws",
+      displayHost: "127.0.0.1:8734",
     });
     expect(normalizeHostUrl("my-mac.tailnet.ts.net")).toEqual({
       httpBaseUrl: "https://my-mac.tailnet.ts.net",
       wsUrl: "wss://my-mac.tailnet.ts.net/ws",
       displayHost: "my-mac.tailnet.ts.net",
     });
+    expect(normalizeHostUrl("my-mac.tailnet.ts.net:8734")).toEqual({
+      httpBaseUrl: "https://my-mac.tailnet.ts.net:8734",
+      wsUrl: "wss://my-mac.tailnet.ts.net:8734/ws",
+      displayHost: "my-mac.tailnet.ts.net:8734",
+    });
     expect(normalizeHostUrl("wss://mac.ts.net:8443/ws")).toEqual({
       httpBaseUrl: "https://mac.ts.net:8443",
       wsUrl: "wss://mac.ts.net:8443/ws",
       displayHost: "mac.ts.net:8443",
     });
+    // Non-Tailscale LAN and public domains are rejected.
+    expect(normalizeHostUrl("192.168.1.42:8734")).toBeNull();
+    expect(normalizeHostUrl("https://example.com")).toBeNull();
     expect(normalizeHostUrl("ftp://invalid")).toBeNull();
     expect(normalizeHostUrl("   ")).toBeNull();
   });

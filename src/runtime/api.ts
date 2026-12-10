@@ -17,6 +17,8 @@ import type { JsonValue } from "@/protocol/serde_json/JsonValue";
 import type { SkillCatalogEntry } from "@/protocol/SkillCatalogEntry";
 import type { SkillInfo } from "@/protocol/SkillInfo";
 import type { SkillsUpdateResult } from "@/protocol/SkillsUpdateResult";
+import type { SystemChecks } from "@/protocol/SystemChecks";
+import type { TailscaleCheck } from "@/protocol/TailscaleCheck";
 import type { ThreadDetail } from "@/protocol/ThreadDetail";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import type { UsageWindow } from "@/protocol/UsageWindow";
@@ -342,6 +344,9 @@ export const api = {
     call<PeerInvite>("peers.invite", { hostId: peerHostId }, hostId),
 
   editors: (hostId?: string | null) => callForSession<EditorChoice[]>("platform.editors", {}, hostId),
+  platformChecks: (hostId?: string | null) => call<SystemChecks>("platform.checks", {}, hostId),
+  enableTailscaleHttps: (hostId?: string | null) =>
+    call<TailscaleCheck>("platform.enableTailscaleHttps", {}, hostId),
   revealFolder: (path: string, hostId?: string | null) =>
     callForSession<null>("platform.reveal", { path }, hostId),
   openEditor: (path: string, editor?: string, hostId?: string | null) =>
