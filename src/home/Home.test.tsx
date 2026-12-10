@@ -47,6 +47,7 @@ beforeEach(() => {
         efforts: ["low"],
         permissions: ["read-only", "auto", "full-access"],
         capabilities: [],
+        commands: [],
       },
     ],
   });

@@ -64,6 +64,7 @@ const infos: HarnessInfo[] = [
     efforts: [],
     permissions: [],
     capabilities: [],
+    commands: [],
   },
   {
     harness: "codex",
@@ -74,6 +75,7 @@ const infos: HarnessInfo[] = [
     efforts: [],
     permissions: [],
     capabilities: [],
+    commands: [],
   },
 ];
 

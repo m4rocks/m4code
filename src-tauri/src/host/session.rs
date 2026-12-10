@@ -464,6 +464,17 @@ impl Actor {
         }
     }
 
+    /// The commands a session advertised, kept for the harness so a box with no session yet can offer them too.
+    fn record_commands(&self) {
+        let before = self.host.settings();
+        let mut after = before.clone();
+        if after.set_harness_commands(self.harness, self.thread.commands.clone())
+            && let Err(why) = self.host.save_settings(&before, &after)
+        {
+            eprintln!("the commands {} reported were not saved: {why}", self.harness.name());
+        }
+    }
+
     async fn apply_option(&mut self, category: &str, value: &str) {
         let Some(option) = self.thread.option(category).cloned() else {
             if category == "model" && !value.is_empty() {
@@ -873,6 +884,9 @@ impl Actor {
                 }
                 if update["sessionUpdate"] == "current_mode_update" || update["sessionUpdate"] == "config_option_update" {
                     self.sync_summary_options();
+                }
+                if update["sessionUpdate"] == "available_commands_update" {
+                    self.record_commands();
                 }
             }
             AcpEvent::Permission { id, params } => {

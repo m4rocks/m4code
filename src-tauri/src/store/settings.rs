@@ -138,6 +138,10 @@ pub struct Settings {
     /// Last permission modes `(id, name)` reported by each harness's ACP adapter, keyed by harness serde name.
     #[serde(default)]
     pub harness_modes: BTreeMap<String, Vec<(String, String)>>,
+    /// Last slash commands each harness's sessions advertised, keyed by harness serde name: a new session's box offers
+    /// them before its agent has started and said what it has.
+    #[serde(default)]
+    pub harness_commands: BTreeMap<String, Vec<crate::protocol::Command>>,
     /// Installed `SKILL.md` packages and their global / per-project toggles (Settings → Skills).
     #[serde(default)]
     pub skills: crate::skills::SkillsConfig,
@@ -191,6 +195,7 @@ impl Default for Settings {
             claude_models: Vec::new(),
             claude_picked: Vec::new(),
             harness_modes: BTreeMap::new(),
+            harness_commands: BTreeMap::new(),
             skills: Default::default(),
             follow_up: Default::default(),
             auto_compact: default_auto_compact(),
@@ -268,6 +273,20 @@ impl Settings {
         self.harness_modes.insert(key, modes);
         true
     }
+    /// Update the cached slash commands for `harness`; returns `true` when the list actually changed. An empty list is
+    /// what an agent sends before it has loaded its commands, so it never replaces a known one.
+    pub fn set_harness_commands(&mut self, harness: crate::harness::Harness, commands: Vec<crate::protocol::Command>) -> bool {
+        if commands.is_empty() {
+            return false;
+        }
+        let key = Self::harness_key(harness).to_string();
+        if self.harness_commands.get(&key) == Some(&commands) {
+            return false;
+        }
+        self.harness_commands.insert(key, commands);
+        true
+    }
+
     /// Cached model catalog for `harness` (empty until its adapter or a live session reports models).
     pub fn harness_models(&self, harness: crate::harness::Harness) -> &[crate::harness::subagents::AgentModel] {
         match harness.agent() {
@@ -373,6 +392,19 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::FollowUp;
+
+    #[test]
+    fn a_harness_keeps_its_last_commands_until_it_reports_others() {
+        use crate::harness::Harness;
+        use crate::protocol::Command;
+        let review = || vec![Command { name: "review".into(), description: "Review a PR".into() }];
+        let mut settings = super::Settings::default();
+        assert!(settings.set_harness_commands(Harness::Claude, review()));
+        assert!(!settings.set_harness_commands(Harness::Claude, review()), "the same list is no change");
+        assert!(!settings.set_harness_commands(Harness::Claude, vec![]), "an agent that has not loaded them yet keeps the old list");
+        assert_eq!(settings.harness_commands.get("claude"), Some(&review()));
+        assert!(!settings.harness_commands.contains_key("codex"));
+    }
 
     #[test]
     fn claude_delegation_switches_merge_in_both_directions() {

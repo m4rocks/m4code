@@ -480,6 +480,7 @@ impl Host {
                 models = (adapter.default_models)().into_iter().map(|m| ModelInfo { id: m.id, name: m.name }).collect();
             }
             let modes = settings.harness_modes.get(harness.key()).cloned().unwrap_or_default();
+            let commands = settings.harness_commands.get(harness.key()).cloned().unwrap_or_default();
             let permissions = if modes.is_empty() {
                 crate::harness::permission::Permission::ALL.into_iter().filter(|p| p.native(harness).is_some()).collect()
             } else {
@@ -505,6 +506,7 @@ impl Host {
                 efforts: crate::harness::defaults::Effort::ALL.to_vec(),
                 permissions,
                 capabilities,
+                commands,
             }
         }).collect()
     }
@@ -763,7 +765,7 @@ pub async fn start(options: Options) -> Result<Launch, String> {
 /// The settings `probe_harnesses` reads: the harnesses on offer, their executable, their model catalogs and ticks,
 /// and their permission modes. A write to one of them changes the harness list a client sees.
 fn changes_harnesses(key: &str) -> bool {
-    matches!(key, "enabled_harnesses" | "claude_path" | "claude_models" | "claude_picked" | "harness_modes" | "custom_subagents")
+    matches!(key, "enabled_harnesses" | "claude_path" | "claude_models" | "claude_picked" | "harness_modes" | "harness_commands" | "custom_subagents")
 }
 
 #[cfg(test)]
@@ -778,7 +780,7 @@ mod tests {
 
     #[test]
     fn only_the_settings_the_harness_list_is_built_from_refresh_it() {
-        for key in ["enabled_harnesses", "claude_path", "claude_models", "claude_picked", "harness_modes", "custom_subagents"] {
+        for key in ["enabled_harnesses", "claude_path", "claude_models", "claude_picked", "harness_modes", "harness_commands", "custom_subagents"] {
             assert!(changes_harnesses(key), "{key} changes the harness list");
         }
         for key in ["chrome_default", "theme", "limits", "editor"] {

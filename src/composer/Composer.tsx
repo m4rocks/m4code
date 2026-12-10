@@ -41,6 +41,7 @@ import {
   parseMention,
   readDraft,
   resolveKeyIntent,
+  commandsFor,
   slashRows,
   stepIndex,
   writeDraft,
@@ -175,7 +176,6 @@ export function Composer({
   };
 
   const working = isBusy(summary?.status);
-  const commands = state?.commands ?? [];
 
   const fallback: NewSessionDraft =
     threadId === null
@@ -205,6 +205,12 @@ export function Composer({
     permission: picked.permission ?? fallback.permission,
     worktree: picked.worktree ?? false,
   };
+
+  const commands = commandsFor(
+    state?.commands,
+    harnesses,
+    threadId === null ? newSession.harness : (summary?.harness ?? null),
+  );
 
   // Mentions are searched in the session's folder; a new session has none yet, so the chosen project stands in.
   const project = threadId === null ? (projects.find((entry) => entry.id === newSession.projectId) ?? null) : null;

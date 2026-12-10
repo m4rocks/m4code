@@ -52,7 +52,7 @@ Turn agents on or off, choose which of each one's models the pickers offer and w
 
 ### Chat
 
-- **Composer.** Enter sends. While the agent works, Enter queues the message and `Ctrl+Enter` (`Cmd+Enter` on macOS) steers the current turn. Type `/` for the agent's commands and `@` to mention a file. Paste, drop, or pick images and files.
+- **Composer.** Enter sends. While the agent works, Enter queues the message and `Ctrl+Enter` (`Cmd+Enter` on macOS) steers the current turn. Type `/` for the agent's commands (a new session offers the ones its harness last listed) and `@` to mention a file. Paste, drop, or pick images and files.
 - **Chips under the box.** The model chip holds the agent and model, a thinking-level slider (`←`/`→` step it), and the agent's own modes. Beside it sit the permission mode, the project (for a new session), and the branch: switch the folder's branch there, or start a new session in a worktree of its own.
 - **Timeline.** Your message is a bordered card; the agent's answer is markdown beside a row of the pages it cited. Thoughts and tool calls fold into runs — `Explored: 2 file reads`, `3 tool calls` — with a `{n} steps` badge and the last step as a preview, and each opens onto its own line: a thought under a 1px rail, a tool call with its status badge, the file and line it touched, how long it took and its exit code, and the command or output folded to six lines (`Ctrl+O` opens everything).
 - **Find.** `Ctrl+F` searches the conversation's own words — a folded tool result or a thought counts — and steps match by match, lighting the rows it finds.

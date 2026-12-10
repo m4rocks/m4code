@@ -3,6 +3,8 @@
  * caret sits in, how the menus read, and where drafts live. Everything here is render-free so it can be tested.
  */
 import type { Command } from "@/protocol/Command";
+import type { Harness } from "@/protocol/Harness";
+import type { HarnessInfo } from "@/protocol/HarnessInfo";
 import type { ThreadStatus } from "@/protocol/ThreadStatus";
 
 /**
@@ -114,6 +116,19 @@ function ranked<T>(items: T[], query: string, value: (item: T) => string): T[] {
 }
 
 /** The agent's slash commands for the typed query. */
+/**
+ * The slash commands a box offers: its session's own once the agent has said what it has, and until then (a new
+ * session, or one whose agent is still starting) what the harness's last session advertised.
+ */
+export function commandsFor(
+  session: Command[] | undefined,
+  harnesses: ReadonlyArray<Pick<HarnessInfo, "harness" | "commands">>,
+  harness: Harness | null,
+): Command[] {
+  if (session !== undefined && session.length > 0) return session;
+  return harnesses.find((info) => info.harness === harness)?.commands ?? session ?? [];
+}
+
 export function slashRows(commands: Command[], query: string): MenuRow[] {
   return ranked(commands, query, (command) => command.name).map((command) => ({
     key: `slash:${command.name}`,

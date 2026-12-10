@@ -266,6 +266,8 @@ pub struct HarnessInfo {
     pub efforts: Vec<Effort>,
     pub permissions: Vec<Permission>,
     pub capabilities: Vec<String>,
+    /// The slash commands this harness's last session advertised; empty until one has run.
+    pub commands: Vec<Command>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]

@@ -124,6 +124,7 @@ function seed(overrides: Partial<ThreadSummary> = {}) {
         efforts: ["low", "high"],
         permissions: ["read-only", "auto", "full-access"],
         capabilities: [],
+        commands: [],
       },
     ],
   });

@@ -21,6 +21,7 @@ function info(overrides: Partial<HarnessInfo> = {}): HarnessInfo {
     efforts: [],
     permissions: [],
     capabilities: [],
+    commands: [],
     ...overrides,
   };
 }

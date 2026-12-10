@@ -131,6 +131,7 @@ describe("model choices", () => {
       efforts: ["low", "medium"] as Effort[],
       permissions: ["auto"] as Permission[],
       capabilities: [],
+      commands: [],
     }) as HarnessInfo;
 
   it("encodes and decodes a harness's model", () => {

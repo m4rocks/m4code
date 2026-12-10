@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { Command } from "@/protocol/Command";
 
 import {
+  commandsFor,
   clampIndex,
   detectTrigger,
   draftKey,
@@ -152,6 +153,33 @@ describe("slashRows", () => {
 
   it("inserts the command with a trailing space", () => {
     expect(slashRows(COMMANDS, "clear")[0].insert).toEqual({ kind: "text", text: "/clear " });
+  });
+});
+
+describe("commandsFor", () => {
+  const review: Command = { name: "review", description: "Review a PR" };
+  const compact: Command = { name: "compact", description: "Compact" };
+  const harnesses = [
+    { harness: "claude" as const, commands: [review] },
+    { harness: "codex" as const, commands: [compact] },
+  ];
+
+  it("offers the session's own commands once its agent has sent them", () => {
+    expect(commandsFor([compact], harnesses, "claude")).toEqual([compact]);
+  });
+
+  it("offers the chosen harness's last commands to a box with no session yet", () => {
+    expect(commandsFor(undefined, harnesses, "claude")).toEqual([review]);
+    expect(commandsFor(undefined, harnesses, "codex")).toEqual([compact]);
+  });
+
+  it("falls back to the harness while the session's agent has not said what it has", () => {
+    expect(commandsFor([], harnesses, "claude")).toEqual([review]);
+  });
+
+  it("offers nothing when the harness has never run a session", () => {
+    expect(commandsFor(undefined, [], "claude")).toEqual([]);
+    expect(commandsFor(undefined, harnesses, null)).toEqual([]);
   });
 });
 
