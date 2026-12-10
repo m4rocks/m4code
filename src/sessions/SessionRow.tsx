@@ -346,7 +346,7 @@ export const SessionRow = memo(function SessionRow({
         )}
         {hostName && (
           <span title={hostName} className="flex min-w-0 items-center gap-1 truncate text-[12px] text-subtle-foreground">
-            <DeviceIcon name={hostName} isLocal={isLocalHost} className="size-2.5 shrink-0" />
+            <DeviceIcon name={hostName} isLocal={isLocalHost} className="size-[11px] shrink-0" />
             <span className="truncate">{hostName}</span>
           </span>
         )}

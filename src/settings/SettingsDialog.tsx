@@ -324,7 +324,7 @@ function SettingsDialogBody({
                     {orderedEnvs.map((env) => (
                       <SelectItem key={env.id} value={env.id} className="text-xs">
                         <span className="flex items-center gap-1.5">
-                          <DeviceIcon name={env.name} isLocal={env.isLocal} className="size-3 shrink-0" />
+                          <DeviceIcon name={env.name} isLocal={env.isLocal} className="size-[13px] shrink-0" />
                           <span className="truncate">{env.name}</span>
                         </span>
                       </SelectItem>

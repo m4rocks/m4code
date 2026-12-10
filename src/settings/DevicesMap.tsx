@@ -56,7 +56,7 @@ function NodeGlyph({ iconKind, label, isLocal }: { iconKind: "host" | ClientKind
       <Monitor aria-hidden className="size-[15px] shrink-0" />
     );
   }
-  return <DeviceIcon name={label} isLocal={isLocal} className="size-3.5 shrink-0" />;
+  return <DeviceIcon name={label} isLocal={isLocal} className="size-[15px] shrink-0" />;
 }
 
 function DeviceBadgeNode({ data }: NodeProps<DeviceBadgeFlowNode>) {

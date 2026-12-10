@@ -131,7 +131,7 @@ export function SessionMenuEntries({
                       onSelect={() => onAction(child.id)}
                       className="gap-2 text-xs"
                     >
-                      <ChildIcon className="size-3.5" />
+                      <ChildIcon className="size-[15px]" />
                       <span className="truncate">{child.label}</span>
                       {child.hint && (
                         <span className="ml-auto shrink-0 text-subtle-foreground tabular-nums">{child.hint}</span>

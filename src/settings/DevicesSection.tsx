@@ -298,7 +298,7 @@ export function DevicesSection() {
     <div className="flex flex-col gap-3">
       <div className="flex min-w-0 flex-1 items-center gap-3">
         <div className="relative grid size-8 shrink-0 place-items-center rounded-md border border-border bg-background text-foreground">
-          <DeviceIcon name={selectedHost.name} isLocal={selectedHost.isLocal} className="size-4" />
+          <DeviceIcon name={selectedHost.name} isLocal={selectedHost.isLocal} className="size-[17px]" />
           <span
             aria-hidden
             className={cn(

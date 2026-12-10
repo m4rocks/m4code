@@ -51,7 +51,7 @@ function Chip({ icon, label, title, selected }: { icon: ReactNode; label: string
         selected && "border-ring ring-1 ring-ring/40",
       )}
     >
-      <span className="shrink-0 text-muted-foreground [&_svg]:size-3">{icon}</span>
+      <span className="shrink-0 text-muted-foreground [&_svg]:size-[13px]">{icon}</span>
       <span className="truncate">{label}</span>
     </NodeViewWrapper>
   );

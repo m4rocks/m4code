@@ -49,7 +49,7 @@ export function DeviceChip({
         title={`Running on ${chosen.name}`}
         className="inline-flex h-6 max-w-44 items-center gap-1 rounded-md px-1.5 text-[12.5px] text-subtle-foreground"
       >
-        <DeviceIcon name={chosen.name} isLocal={chosen.isLocal} className="size-3 shrink-0" />
+        <DeviceIcon name={chosen.name} isLocal={chosen.isLocal} className="size-[13px] shrink-0" />
         <span className="truncate">{chosen.name}</span>
       </span>
     );
@@ -59,7 +59,7 @@ export function DeviceChip({
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild disabled={disabled}>
         <ComposerChip tone="strip" aria-label={`Device: ${chosen.name}`} title={`Run session on ${chosen.name}`}>
-          <DeviceIcon name={chosen.name} isLocal={chosen.isLocal} className="size-3 shrink-0" />
+          <DeviceIcon name={chosen.name} isLocal={chosen.isLocal} className="size-[13px] shrink-0" />
           <span className="max-w-36 truncate">{chosen.name}</span>
           <ChevronDown aria-hidden className="size-[11px] opacity-70" />
         </ComposerChip>
@@ -90,7 +90,7 @@ export function DeviceChip({
                       setOpen(false);
                     }}
                   >
-                    <DeviceIcon name={env.name} isLocal={env.isLocal} className="size-3.5 shrink-0 text-muted-foreground" />
+                    <DeviceIcon name={env.name} isLocal={env.isLocal} className="size-[15px] shrink-0 text-muted-foreground" />
                     <div className="flex min-w-0 flex-1 flex-col">
                       <div className="flex items-center gap-1.5">
                         <span className="truncate">{env.name}</span>

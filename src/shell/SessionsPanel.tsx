@@ -121,7 +121,7 @@ export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } 
                 )}
               >
                 {chosenDevice ? (
-                  <DeviceIcon name={chosenDevice.name} isLocal={chosenDevice.isLocal} className="size-3 shrink-0" />
+                  <DeviceIcon name={chosenDevice.name} isLocal={chosenDevice.isLocal} className="size-[13px] shrink-0" />
                 ) : (
                   <Monitor aria-hidden className="size-[13px] shrink-0" />
                 )}
@@ -148,7 +148,7 @@ export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } 
                     setProjectId(null);
                   }}
                 >
-                  <DeviceIcon name={env.name} isLocal={env.isLocal} className="size-3.5 text-muted-foreground" />
+                  <DeviceIcon name={env.name} isLocal={env.isLocal} className="size-[15px] text-muted-foreground" />
                   <span className="min-w-0 flex-1 truncate">{env.name}</span>
                   {activeDeviceFilter === env.id ? <Check aria-hidden className="size-[15px]" /> : null}
                 </DropdownMenuItem>

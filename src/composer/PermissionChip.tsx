@@ -55,7 +55,7 @@ export function PermissionChip({
               title={refused ? "Unavailable for this harness" : undefined}
               onSelect={() => onPick(permission)}
             >
-              <ModeIcon aria-hidden className="size-3.5 text-muted-foreground" />
+              <ModeIcon aria-hidden className="size-[15px] text-muted-foreground" />
               <span className="flex-1">{permissionLabel(permission)}</span>
               {permission === value ? <Check aria-hidden className="size-[15px]" /> : null}
             </DropdownMenuItem>

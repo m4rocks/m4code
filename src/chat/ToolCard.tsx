@@ -71,7 +71,7 @@ function Leading({ call, open }: { call: ToolCall; open: boolean }) {
   return (
     <KindIcon
       kind={call.kind}
-      className={cn("size-[12.5px]", open ? "text-muted-foreground" : "text-subtle-foreground")}
+      className={cn("size-[13.5px]", open ? "text-muted-foreground" : "text-subtle-foreground")}
     />
   );
 }
