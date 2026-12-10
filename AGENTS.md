@@ -62,6 +62,9 @@ alone, for a browser or a paired device. The repository is `m4rocks/m4code`, and
   - Web: typecheck, lint and vitest.
   - The protocol drift check, the host demo, the module-edge rules and the commit-message check.
 - `just protocol`: regenerates `src/protocol/` after any change to a type in `src-tauri/src/protocol/`.
+- The web client's tooling runs through the Vite+ CLI, which drives pnpm. `vp dev`, `vp test` and `vp build` are Vite+'s
+  own commands, so the package scripts run as `vp run dev`, `vp run test` and `vp run build`. The scripts in `scripts/`
+  run on plain `node`.
 
 ## Working here
 
