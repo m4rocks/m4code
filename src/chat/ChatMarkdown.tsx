@@ -11,6 +11,7 @@ import { useAppStore } from "@/runtime/store";
 import { copyText, openFile } from "./actions";
 import { getCachedHighlight, highlightCode } from "./highlight";
 import { linkTarget } from "./link.logic";
+import { markdownBlocks } from "./markdown.logic";
 import { useThemeMode } from "./useThemeMode";
 
 const REMARK_PLUGINS = [remarkGfm];
@@ -255,14 +256,26 @@ export const ChatMarkdown = memo(function ChatMarkdown({
       </span>
     );
   }
+  // One renderer per top-level block, each skipped while its text holds: a streaming reply re-parses only the block
+  // still growing. react-markdown renders a fragment, so the blocks' elements stay direct children of this element and
+  // its `first:` and `last:` spacing still applies.
+  const blocks = markdownBlocks(text);
   return (
     <div
       onClick={handleLinkClick}
       className={cn("min-w-0 text-[14px] leading-[1.6] break-words text-foreground", className)}
     >
-      <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={components}>
-        {text}
-      </ReactMarkdown>
+      {blocks.map((block, index) => (
+        <MarkdownBlock key={index} text={block} />
+      ))}
     </div>
+  );
+});
+
+const MarkdownBlock = memo(function MarkdownBlock({ text }: { text: string }) {
+  return (
+    <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={components}>
+      {text}
+    </ReactMarkdown>
   );
 });

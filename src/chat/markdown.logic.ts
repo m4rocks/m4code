@@ -46,6 +46,51 @@ export function keepLineBreaks(text: string): string {
   return out;
 }
 
+/** A list item's first line: a bullet or a number, then a space. */
+const LIST_ITEM = /^([-*+]|\d{1,9}[.)])(\s|$)/;
+/** A link reference definition or a footnote: either resolves across the whole document. */
+const DEFINITION = /^ {0,3}\[[^\]]+\]:/m;
+
+/**
+ * A message as its top-level blocks, so a streaming reply re-parses only the block still growing, while every block
+ * before it keeps its rendered tree. Joined back with blank lines, the blocks are the message.
+ *
+ * A block ends at a blank line outside a fence, unless what follows the blank line could still belong to it: an
+ * indented line (a list item's next paragraph, or indented code), or another list item (a loose list stays one list).
+ * A message with reference definitions or footnotes is one block, because those resolve across the whole text.
+ */
+export function markdownBlocks(text: string): string[] {
+  if (DEFINITION.test(text)) return [text];
+  const lines = text.split("\n");
+  const blocks: string[] = [];
+  let current: string[] = [];
+  let open: { marker: string; length: number } | null = null;
+  let blank = false;
+  for (const line of lines) {
+    const marker = fenceMarker(line);
+    if (open !== null) {
+      current.push(line);
+      if (marker !== null && marker.marker === open.marker && marker.length >= open.length) open = null;
+      continue;
+    }
+    if (line.trim() === "") {
+      blank = true;
+      current.push(line);
+      continue;
+    }
+    if (blank && current.some((l) => l.trim() !== "") && !/^\s/.test(line) && !LIST_ITEM.test(line)) {
+      // Leave the blank lines with the block they close, so joining the blocks gives back the text.
+      blocks.push(current.join("\n"));
+      current = [];
+    }
+    blank = false;
+    if (marker !== null) open = marker;
+    current.push(line);
+  }
+  if (current.length > 0) blocks.push(current.join("\n"));
+  return blocks;
+}
+
 /** A web page an answer links to, as the citation row shows it. */
 export interface Citation {
   url: string;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { extractCitations, firstLine, keepLineBreaks, renderedPreview } from "./markdown.logic";
+import { extractCitations, firstLine, keepLineBreaks, markdownBlocks, renderedPreview } from "./markdown.logic";
 
 /**
  * Text before markdown: the user's line breaks survive, and an answer's web citations are found outside code.
@@ -80,5 +80,42 @@ describe("firstLine and renderedPreview", () => {
 
   it("clips a long first line", () => {
     expect(renderedPreview("y".repeat(200))).toBe(`${"y".repeat(120)}…`);
+  });
+});
+
+describe("markdownBlocks", () => {
+  const joined = (text: string) => markdownBlocks(text).join("\n");
+
+  it("splits paragraphs and headings at blank lines and gives the text back", () => {
+    const text = "## Title\n\nFirst paragraph\nstill first.\n\nSecond.";
+    expect(markdownBlocks(text)).toEqual(["## Title\n", "First paragraph\nstill first.\n", "Second."]);
+    expect(joined(text)).toBe(text);
+  });
+
+  it("keeps a fence whole, blank lines and all", () => {
+    const text = "Before\n\n```ts\nconst a = 1;\n\nconst b = 2;\n```\n\nAfter";
+    expect(markdownBlocks(text)).toEqual(["Before\n", "```ts\nconst a = 1;\n\nconst b = 2;\n```\n", "After"]);
+  });
+
+  it("keeps an unclosed fence open to the end while it streams", () => {
+    const text = "Intro\n\n```\ncode\n\nmore";
+    expect(markdownBlocks(text)).toEqual(["Intro\n", "```\ncode\n\nmore"]);
+  });
+
+  it("keeps a loose list and its indented paragraphs together", () => {
+    const text = "- one\n\n- two\n\n  more about two\n\n1. first\n\n2. second\n\nAfter the list.";
+    expect(markdownBlocks(text)).toEqual(["- one\n\n- two\n\n  more about two\n\n1. first\n\n2. second\n", "After the list."]);
+  });
+
+  it("leaves a message with references or footnotes whole", () => {
+    const text = "See [the docs][d].\n\nMore.\n\n[d]: https://example.com";
+    expect(markdownBlocks(text)).toEqual([text]);
+    const notes = "A claim.[^1]\n\nMore.\n\n[^1]: The source.";
+    expect(markdownBlocks(notes)).toEqual([notes]);
+  });
+
+  it("treats a longer closing fence as closing and a shorter one as content", () => {
+    const text = "````\n```\n\n````\n\nAfter";
+    expect(markdownBlocks(text)).toEqual(["````\n```\n\n````\n", "After"]);
   });
 });
