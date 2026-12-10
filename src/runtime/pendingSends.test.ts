@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 
+import type { QueuedMessage } from "@/protocol/QueuedMessage";
+
 import { settledSends, type PendingSend } from "./pendingSends";
 
 const send = (id: string, text: string, after: number): PendingSend => ({ id, threadId: "t", text, after, at: 0 });
-const queued = (text: string) => ({ id: text, text, attachments: [], createdAt: 0, origin: null });
+const queued = (text: string): QueuedMessage => ({ id: text, text, attachments: [], createdAt: 0 });
 
 describe("settledSends", () => {
   it("keeps a message pending until the host's own entry for it arrives", () => {
