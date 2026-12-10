@@ -28,12 +28,11 @@ const LIMITS_TICK: Duration = Duration::from_secs(60);
 /// that changed is published once per interval, with its whole text, instead of once per chunk.
 const PUBLISH_INTERVAL: Duration = Duration::from_millis(40);
 
-/// How long an agent that resumed after its prompt answered (`Hold`) must go quiet before its turn counts as over:
-/// agy closes a resumed step with a usage report, and three seconds of silence after it is the subagent runner's rule.
+/// How long an agent that resumed after its prompt answered (`Hold`) must go quiet once it has closed its step before
+/// its turn counts as over: three seconds is the subagent runner's rule for agy.
 const RESUMED_QUIET: Duration = Duration::from_secs(3);
-/// The same for work an agent started on its own after its turn ended, which has no closing mark to wait for: long
-/// enough that a model thinking before its next words does not end it.
-const CONTINUED_QUIET: Duration = Duration::from_secs(10);
+/// A step that never sends its closing mark ends after this much silence with no tool running.
+const SILENCE_LIMIT: Duration = Duration::from_secs(60);
 /// A hold lets go after this whatever the agent says: one that lost a command's wake would otherwise keep the session
 /// working forever. Thirty minutes still leaves a long build room, as t3code's hold for agy does.
 const HOLD_LIMIT: Duration = Duration::from_secs(30 * 60);
@@ -147,27 +146,42 @@ struct Turn {
 
 /// A turn whose prompt answered while the agent still had work going, kept open until that work settles so the session
 /// is not shown, or announced, as finished while the agent goes on. Two cases make one: agy ends its prompt when it
-/// moves a slow command to the background and resumes on its own once the command is done, and any agent may write
-/// more after its turn (a background task's report) with no prompt asking.
+/// moves a slow command to the background and resumes on its own once the command is done, and agy and Claude Code
+/// start turns of their own after one ends (a background task's report), with no prompt asking (`works_unprompted`).
 struct Hold {
     /// The prompt's answer, applied when the hold lets go.
     result: Value,
     /// Tools from this entry on must have settled before the hold lets go.
     from: usize,
-    /// When the agent last sent anything that belongs to the conversation.
+    /// When the agent last sent anything.
     heard: tokio::time::Instant,
-    quiet: Duration,
-    /// The agent marks the end of a resumed step with a usage report (agy); until one arrives after the last tool, the
-    /// step is still going.
-    closes_with_usage: bool,
+    /// Whether the last thing the agent sent closes a step: a usage report from agy, and the usage report with the
+    /// turn's cost that claude-agent-acp sends after each result, its own turns included.
     closed: bool,
     until: tokio::time::Instant,
 }
 
 impl Hold {
-    fn new(result: Value, from: usize, quiet: Duration, closes_with_usage: bool) -> Self {
+    fn new(result: Value, from: usize) -> Self {
         let now = tokio::time::Instant::now();
-        Self { result, from, heard: now, quiet, closes_with_usage, closed: false, until: now + HOLD_LIMIT }
+        Self { result, from, heard: now, closed: false, until: now + HOLD_LIMIT }
+    }
+
+    /// The step is over: closed and quiet since, or silent for long enough with nothing running.
+    fn settled(&self, tool_running: bool, now: tokio::time::Instant) -> bool {
+        !tool_running && ((self.closed && now >= self.heard + RESUMED_QUIET) || now >= self.heard + SILENCE_LIMIT)
+    }
+
+    /// When `settled` can next turn true, if nothing more arrives.
+    fn due(&self, tool_running: bool) -> tokio::time::Instant {
+        let due = if tool_running {
+            self.until
+        } else if self.closed {
+            self.heard + RESUMED_QUIET
+        } else {
+            self.heard + SILENCE_LIMIT
+        };
+        due.min(self.until)
     }
 }
 
@@ -598,7 +612,9 @@ impl Actor {
     async fn on_command(&mut self, command: Command) {
         match command {
             Command::Send(message, steer) => {
-                if self.turn.is_some() && steer && self.can_steer() {
+                // A held turn's prompt has answered, so there is nothing to steer into: the message goes to the queue,
+                // and the hold lets go so it is sent now.
+                if self.turn.is_some() && steer && self.can_steer() && !self.holding() {
                     self.steer(message).await;
                 } else {
                     self.host.db.enqueue(&self.id, &message);
@@ -1043,7 +1059,7 @@ impl Actor {
             && self.tool_running_from(from)
             && let Some(turn) = self.turn.as_mut()
         {
-            turn.hold = Some(Hold::new(value.clone(), from, RESUMED_QUIET, true));
+            turn.hold = Some(Hold::new(value.clone(), from));
             return;
         }
         self.finish_turn(result).await;
@@ -1051,6 +1067,18 @@ impl Actor {
 
     fn resumes_after_background(&self) -> bool {
         self.harness.agent().is_some_and(|agent| agent.provider().resumes_after_background)
+    }
+
+    /// The agent may start work with no prompt asking: agy resumes once a command it moved to the background is done,
+    /// and claude-agent-acp streams the turns Claude Code starts on its own (a background task's report, a scheduled
+    /// wakeup) to a client that has not asked for its task events, with no prompt open. Codex and OpenCode do not.
+    fn works_unprompted(&self) -> bool {
+        self.harness == Harness::Claude || self.resumes_after_background()
+    }
+
+    /// Whether `update` closes the agent's step (`Hold::closed`).
+    fn closes_step(&self, update: &Value) -> bool {
+        update["sessionUpdate"] == "usage_update" && (self.harness != Harness::Claude || update.get("cost").is_some_and(|cost| !cost.is_null()))
     }
 
     /// A tool call at or after `from` has not settled.
@@ -1066,17 +1094,13 @@ impl Actor {
     /// runs or the step has not closed.
     fn hold_due(&self) -> Option<tokio::time::Instant> {
         let hold = self.turn.as_ref()?.hold.as_ref()?;
-        if self.tool_running_from(hold.from) || (hold.closes_with_usage && !hold.closed) {
-            return Some(hold.until);
-        }
-        Some((hold.heard + hold.quiet).min(hold.until))
+        Some(hold.due(self.tool_running_from(hold.from)))
     }
 
     async fn check_hold(&mut self) {
         let Some(hold) = self.turn.as_ref().and_then(|turn| turn.hold.as_ref()) else { return };
         let now = tokio::time::Instant::now();
-        let settled = !self.tool_running_from(hold.from) && (!hold.closes_with_usage || hold.closed) && now >= hold.heard + hold.quiet;
-        if settled || now >= hold.until {
+        if hold.settled(self.tool_running_from(hold.from), now) || now >= hold.until {
             self.let_go().await;
         }
     }
@@ -1087,17 +1111,19 @@ impl Actor {
         self.finish_turn(Ok(hold.result)).await;
     }
 
-    /// The agent wrote something that belongs to the conversation: a held turn hears it, and with no turn at all it is
-    /// work the agent took up on its own (a background task's report), which runs as a turn of its own until it
-    /// settles, so the session reads as working while it does.
+    /// The agent sent something: a held turn hears it, and with no turn at all, from an agent that works unprompted
+    /// (`works_unprompted`), new words, thoughts or tool calls are work it took up on its own, which runs as a turn of
+    /// its own until its step closes, so the session reads as working while it does. A late update to a tool from the
+    /// turn before is not new work.
     fn heard(&mut self, update: &Value) {
+        let closes = self.closes_step(update);
         if let Some(hold) = self.turn.as_mut().and_then(|turn| turn.hold.as_mut()) {
             hold.heard = tokio::time::Instant::now();
-            hold.closed = update["sessionUpdate"] == "usage_update";
+            hold.closed = closes;
             return;
         }
-        let unprompted = is_conversation_update(update) && update["sessionUpdate"] != "user_message_chunk";
-        if self.turn.is_some() || !unprompted || self.connection.is_none() || self.gone {
+        let unprompted = matches!(update["sessionUpdate"].as_str(), Some("agent_message_chunk" | "agent_thought_chunk" | "tool_call"));
+        if self.turn.is_some() || !unprompted || !self.works_unprompted() || self.connection.is_none() || self.gone {
             return;
         }
         let model = self.thread.option("model").map(|o| o.current.clone());
@@ -1107,7 +1133,7 @@ impl Actor {
         self.spans = self.host.db.turn_spans(&self.id);
         self.generation += 1;
         let ordinal = self.checkpoints.last().map_or(0, |c| c.ordinal);
-        let hold = Hold::new(json!({"stopReason": "end_turn"}), from, CONTINUED_QUIET, false);
+        let hold = Hold::new(json!({"stopReason": "end_turn"}), from);
         self.turn = Some(Turn { run, ordinal, generation: self.generation, from, hold: Some(hold) });
         self.turn_started_at = Some(now_ms());
         self.set_status(ThreadStatus::Working, None);
@@ -1177,7 +1203,7 @@ impl Actor {
     /// Once per window, while a turn is running, tell the model how much of the limit is left and what to do about it.
     /// The old app read the same figures from the usage poll and nudged through the same steering path.
     async fn nudge_near_limit(&mut self) {
-        if self.turn.is_none() || !self.can_steer() {
+        if self.turn.is_none() || self.holding() || !self.can_steer() {
             return;
         }
         let settings = self.host.settings();
@@ -1760,9 +1786,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn work_an_agent_takes_up_after_its_turn_reads_as_working_until_it_goes_quiet() {
+    async fn work_agy_takes_up_after_its_turn_reads_as_working_until_it_goes_quiet() {
         let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Claude);
+        let summary = session_thread(&host, Harness::Antigravity);
         let mut actor = actor(&host, &summary);
         let _agent = connect(&mut actor);
         actor.on_event(update(json!({"sessionUpdate": "available_commands_update", "availableCommands": []}))).await;
@@ -1773,16 +1799,81 @@ mod tests {
         assert_eq!(host.db.thread(&summary.id).unwrap().status, ThreadStatus::Working);
         actor.check_hold().await;
         assert!(actor.holding(), "the follow-up ended before it went quiet");
-        actor.turn.as_mut().unwrap().hold.as_mut().unwrap().heard -= CONTINUED_QUIET;
+        actor.on_event(update(json!({"sessionUpdate": "usage_update", "used": 10, "size": 100}))).await;
+        actor.turn.as_mut().unwrap().hold.as_mut().unwrap().heard -= RESUMED_QUIET;
         actor.check_hold().await;
         assert!(actor.turn.is_none());
         assert_eq!(host.db.thread(&summary.id).unwrap().status, ThreadStatus::Idle);
     }
 
     #[tokio::test]
-    async fn a_stop_ends_a_held_turn_as_stopped() {
+    async fn a_turn_claude_starts_on_its_own_lasts_until_its_result_reports_the_cost() {
         let (_dir, host) = host();
         let summary = session_thread(&host, Harness::Claude);
+        let mut actor = actor(&host, &summary);
+        let _agent = connect(&mut actor);
+        actor.on_event(update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "The build finished."}}))).await;
+        assert!(actor.holding(), "Claude's own turn did not read as work");
+        assert_eq!(host.db.thread(&summary.id).unwrap().status, ThreadStatus::Working);
+        // A usage report mid-turn carries no cost and closes nothing.
+        actor.on_event(update(json!({"sessionUpdate": "usage_update", "used": 10, "size": 100}))).await;
+        actor.turn.as_mut().unwrap().hold.as_mut().unwrap().heard -= RESUMED_QUIET;
+        actor.check_hold().await;
+        assert!(actor.holding(), "a mid-turn usage report ended Claude's turn");
+        actor.on_event(update(json!({"sessionUpdate": "usage_update", "used": 12, "size": 100, "cost": {"amount": 0.01, "currency": "USD"}}))).await;
+        actor.turn.as_mut().unwrap().hold.as_mut().unwrap().heard -= RESUMED_QUIET;
+        actor.check_hold().await;
+        assert!(actor.turn.is_none(), "the result's usage report did not end the turn");
+        assert_eq!(host.db.thread(&summary.id).unwrap().status, ThreadStatus::Idle);
+    }
+
+    #[tokio::test]
+    async fn a_step_that_never_closes_ends_after_a_long_silence() {
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::Claude);
+        let mut actor = actor(&host, &summary);
+        let _agent = connect(&mut actor);
+        actor.on_event(update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "hm"}}))).await;
+        actor.turn.as_mut().unwrap().hold.as_mut().unwrap().heard -= SILENCE_LIMIT;
+        actor.check_hold().await;
+        assert!(actor.turn.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_late_update_from_an_agent_that_does_not_resume_starts_no_turn() {
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::Codex);
+        let mut actor = actor(&host, &summary);
+        let _agent = connect(&mut actor);
+        actor.on_event(update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "late"}}))).await;
+        assert!(actor.turn.is_none(), "a late chunk from Codex read as new work");
+        let (_dir, host) = self::host();
+        let summary = session_thread(&host, Harness::Antigravity);
+        let mut actor = self::actor(&host, &summary);
+        let _agent = connect(&mut actor);
+        actor.on_event(update(json!({"sessionUpdate": "tool_call_update", "toolCallId": "old", "status": "completed"}))).await;
+        assert!(actor.turn.is_none(), "a late update to an earlier tool read as new work");
+    }
+
+    #[tokio::test]
+    async fn a_steered_message_during_a_hold_is_sent_at_once() {
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::Antigravity);
+        let mut actor = actor(&host, &summary);
+        let _agent = connect(&mut actor);
+        actor.on_event(update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "resumed"}}))).await;
+        assert!(actor.holding());
+        let generation = actor.generation;
+        actor.on_command(Command::Send(message("and then this"), true)).await;
+        assert!(!actor.holding(), "the steer waited on the hold");
+        assert_eq!(actor.generation, generation + 1, "the message did not start a turn of its own");
+        assert!(actor.queue.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_stop_ends_a_held_turn_as_stopped() {
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::Antigravity);
         let mut actor = actor(&host, &summary);
         let _agent = connect(&mut actor);
         actor.on_event(update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Still going"}}))).await;
