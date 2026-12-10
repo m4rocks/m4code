@@ -19,7 +19,7 @@ import {
   type DiffFileEntry,
 } from "./diff.logic";
 import { basename, dirname, EDITOR_FONT, tabKey } from "../editor.logic";
-import { useResolvedTheme } from "@/hooks/useResolvedTheme";
+import { useThemeMode } from "@/hooks/useThemeMode";
 
 type DiffKind = Extract<EditorTab, { kind: "diff" } | { kind: "checkpoint" }>;
 
@@ -151,7 +151,7 @@ const DiffFile = memo(function DiffFile({
  * renderer turns into hunks; several files get a list beside them and every file folds on its own header.
  */
 export function DiffTab({ tab }: { tab: DiffKind }) {
-  const mode = useResolvedTheme();
+  const mode = useThemeMode();
   const [style, setStyle] = useState(preferredStyle);
   const [collapsed, setCollapsed] = useState<string[]>([]);
   const [revision, setRevision] = useState(0);

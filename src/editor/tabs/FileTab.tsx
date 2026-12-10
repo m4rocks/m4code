@@ -8,7 +8,7 @@ import { fileProblem, fileProblemMessage, languageForPath, type FileProblem } fr
 import { useEditor } from "../editorStore";
 import { EDITOR_OPTIONS, monacoTheme } from "../monacoSetup";
 import { useFileChanged } from "../useFileChanged";
-import { useResolvedTheme } from "@/hooks/useResolvedTheme";
+import { useThemeMode } from "@/hooks/useThemeMode";
 
 type View =
   | { kind: "loading" }
@@ -33,7 +33,7 @@ function rememberFileView(path: string, next: Exclude<View, { kind: "loading" }>
  * shows a sentence instead of the editor.
  */
 export function FileTab({ path }: { path: string }) {
-  const mode = useResolvedTheme();
+  const mode = useThemeMode();
   const draft = useEditor((store) => store.drafts[path]);
   const setDraft = useEditor((store) => store.setDraft);
   const revision = useFileChanged(path);
