@@ -73,7 +73,9 @@
   --border: #242424;
   --panel-border: #282828;
   --ring: #444444;
-  --selection: #383838;
+  /* Translucent on purpose: WebKit (the Linux and macOS window) blends an opaque selection colour with white, which
+     turned this one near-black and invisible on the dark surfaces. */
+  --selection: rgb(110 155 255 / 30%);
   --resize-handle: #2b2b30;
   --resize-handle-hover: #4a4a52;
 
@@ -171,7 +173,7 @@
   --border: oklch(0.922 0 0);
   --panel-border: #e4e4e4;
   --ring: oklch(0.708 0 0);
-  --selection: oklch(0 0 0 / 12%);
+  --selection: rgb(37 99 235 / 20%);
   --resize-handle: oklch(0.922 0 0);
   --resize-handle-hover: oklch(0.708 0 0);
 
@@ -265,7 +267,7 @@
     --border: oklch(0.922 0 0);
     --panel-border: #e4e4e4;
     --ring: oklch(0.708 0 0);
-    --selection: oklch(0 0 0 / 12%);
+    --selection: rgb(37 99 235 / 20%);
     --resize-handle: oklch(0.922 0 0);
     --resize-handle-hover: oklch(0.708 0 0);
 
