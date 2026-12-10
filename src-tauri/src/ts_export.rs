@@ -57,6 +57,9 @@ fn export_protocol() {
     crate::protocol::PeerSummary::export_all().unwrap();
     crate::protocol::PeerInvite::export_all().unwrap();
     crate::protocol::EditorChoice::export_all().unwrap();
+    crate::protocol::ToolCheck::export_all().unwrap();
+    crate::protocol::TailscaleCheck::export_all().unwrap();
+    crate::protocol::SystemChecks::export_all().unwrap();
     crate::protocol::SkillInfo::export_all().unwrap();
     crate::protocol::SkillCatalogEntry::export_all().unwrap();
     crate::protocol::RepoSkillInfo::export_all().unwrap();
@@ -67,6 +70,7 @@ fn export_protocol() {
     crate::harness::acp::ElicitationOption::export_all().unwrap();
     crate::harness::acp::ElicitationField::export_all().unwrap();
     crate::harness::Harness::export_all().unwrap();
+    crate::harness::SteeringMode::export_all().unwrap();
     // ts-rs types 64-bit integers as `bigint`, but JSON.parse yields numbers and every value fits in 2^53.
     let dir = std::path::Path::new(env!("TS_RS_EXPORT_DIR"));
     fix_dir(dir);

@@ -1,0 +1,10 @@
+/Users/m4rocks/Developer/m4code/spikes/web/target/wasm32-unknown-unknown/release/build/derive_more/97ecf8a8dd0fe0b3/out/derive_more-97ecf8a8dd0fe0b3.d: /Users/m4rocks/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/derive_more-2.1.1/src/lib.rs /Users/m4rocks/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/derive_more-2.1.1/src/add.rs /Users/m4rocks/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/derive_more-2.1.1/src/ops.rs /Users/m4rocks/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/derive_more-2.1.1/src/str.rs
+
+/Users/m4rocks/Developer/m4code/spikes/web/target/wasm32-unknown-unknown/release/build/derive_more/97ecf8a8dd0fe0b3/out/libderive_more-97ecf8a8dd0fe0b3.rlib: /Users/m4rocks/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/derive_more-2.1.1/src/lib.rs /Users/m4rocks/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/derive_more-2.1.1/src/add.rs /Users/m4rocks/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/derive_more-2.1.1/src/ops.rs /Users/m4rocks/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/derive_more-2.1.1/src/str.rs
+
+/Users/m4rocks/Developer/m4code/spikes/web/target/wasm32-unknown-unknown/release/build/derive_more/97ecf8a8dd0fe0b3/out/libderive_more-97ecf8a8dd0fe0b3.rmeta: /Users/m4rocks/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/derive_more-2.1.1/src/lib.rs /Users/m4rocks/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/derive_more-2.1.1/src/add.rs /Users/m4rocks/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/derive_more-2.1.1/src/ops.rs /Users/m4rocks/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/derive_more-2.1.1/src/str.rs
+
+/Users/m4rocks/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/derive_more-2.1.1/src/lib.rs:
+/Users/m4rocks/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/derive_more-2.1.1/src/add.rs:
+/Users/m4rocks/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/derive_more-2.1.1/src/ops.rs:
+/Users/m4rocks/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/derive_more-2.1.1/src/str.rs:

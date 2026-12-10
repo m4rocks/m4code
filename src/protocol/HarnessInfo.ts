@@ -4,12 +4,29 @@ import type { Effort } from "./Effort";
 import type { Harness } from "./Harness";
 import type { ModelInfo } from "./ModelInfo";
 import type { Permission } from "./Permission";
+import type { SteeringMode } from "./SteeringMode";
 
 export type HarnessInfo = { harness: Harness, name: string, enabled: boolean, 
 /**
  * Why it cannot run, in words: a missing CLI, no sign-in, an old Node.
  */
 problem: string | null, models: Array<ModelInfo>, efforts: Array<Effort>, permissions: Array<Permission>, capabilities: Array<string>, 
+/**
+ * How this harness handles a message steered into a running turn.
+ */
+steering: SteeringMode, 
+/**
+ * Whether active steering interrupts in-flight tool calls.
+ */
+steeringInterruptsTools: boolean, 
+/**
+ * Whether active steering accepts attachments; when false, steering with attachments restarts the turn.
+ */
+steeringAcceptsAttachments: boolean, 
+/**
+ * Shown in the composer when `steering` is `queueOnly`.
+ */
+steeringReason?: string, 
 /**
  * The slash commands this harness's last session advertised; empty until one has run.
  */

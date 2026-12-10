@@ -95,6 +95,10 @@ pub const ADAPTER: Adapter = Adapter {
     probe_session_meta: Some(|| serde_json::json!({ "claudeCode": { "options": { "persistSession": false } } })),
     copies_skills: false,
     capabilities: super::capabilities::Capabilities::ALL,
+    steering: super::SteeringMode::Active,
+    steering_interrupts_tools: false,
+    steering_accepts_attachments: true,
+    steering_reason: None,
     mcp_off: &[],
     reports: Some(|| usage::read_snapshots(&usage::snapshot_dir())),
     native_sessions: Some(super::NativeSessions {

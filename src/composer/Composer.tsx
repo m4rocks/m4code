@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Editor } from "@tiptap/react";
-import { ArrowUp, Paperclip, Square } from "lucide-react";
+import { ArrowUp, Clock, CornerDownRight, Paperclip, Square } from "lucide-react";
 import { toast } from "sonner";
 
 import { useComposerDraft } from "@/composer/composerDraft";
@@ -47,7 +47,7 @@ import {
   stepIndex,
   writeDraft,
 } from "./composer.logic";
-import { readSetting } from "@/settings/settings.logic";
+import { readSetting, settingChoice } from "@/settings/settings.logic";
 
 import { defaultEffort, initialNewSession, type NewSessionDraft } from "./controls.logic";
 
@@ -107,6 +107,7 @@ export function Composer({
   // The saved draft seeds the editor once; after that the editor holds the text and this only tracks emptiness.
   const [initial] = useState(() => draftContent(readDraft(drafts, threadId)));
   const [empty, setEmpty] = useState(initial === undefined);
+  const [isSlash, setIsSlash] = useState(false);
   const [attachmentCount, setAttachmentCount] = useState(0);
   const [uploading, setUploading] = useState(0);
   const [sending, setSending] = useState(false);
@@ -177,6 +178,7 @@ export function Composer({
   };
 
   const working = isBusy(summary?.status);
+  const followUp = settingChoice(settings, "follow_up", ["queue", "steer"] as const, "queue");
 
   const fallback: NewSessionDraft =
     threadId === null
@@ -206,6 +208,13 @@ export function Composer({
     permission: picked.permission ?? fallback.permission,
     worktree: picked.worktree ?? false,
   };
+
+  const activeHarnessInfo = harnesses.find(
+    (info) => info.harness === (threadId === null ? newSession.harness : (summary?.harness ?? null)),
+  );
+  const canSteer = (activeHarnessInfo?.steering ?? "interruptRestart") !== "queueOnly";
+  const steeringReason = activeHarnessInfo?.steeringReason ?? null;
+  const primaryFollowUp: "queue" | "steer" = !canSteer || isSlash ? "queue" : followUp;
 
   const commands = commandsFor(
     state?.commands,
@@ -335,6 +344,7 @@ export function Composer({
     editorRef.current?.clear();
     writeDraft(drafts, threadId, "");
     setEmpty(true);
+    setIsSlash(false);
     setAttachmentCount(0);
     setMenu(null);
   };
@@ -440,6 +450,9 @@ export function Composer({
       shiftKey: event.shiftKey,
       modKey: event.metaKey || event.ctrlKey,
       working,
+      followUp,
+      isSlash: editor.getText().trimStart().startsWith("/"),
+      canSteer,
       composing,
       menu: menu !== null,
     };
@@ -475,7 +488,7 @@ export function Composer({
       }
       return true;
     }
-    void submit(intent === "send" && working ? "queue" : intent);
+    void submit(intent === "send" && working ? primaryFollowUp : intent);
     return true;
   };
 
@@ -492,9 +505,7 @@ export function Composer({
     threadId === null
       ? newSessionPicker({ value: newSession, harnesses, onChange: pick })
       : threadPicker({ threadId, summary, state, harnesses });
-  const permissionHarness = harnesses.find(
-    (info) => info.harness === (threadId === null ? newSession.harness : (summary?.harness ?? null)),
-  );
+  const permissionHarness = activeHarnessInfo;
 
   const placeholder = "Ask anything…";
 
@@ -540,6 +551,7 @@ export function Composer({
               onChange={(isEmpty, attachments) => {
                 setEmpty(isEmpty);
                 setAttachmentCount(attachments);
+                setIsSlash(!isEmpty && (editorRef.current?.markdown().trimStart().startsWith("/") ?? false));
                 scheduleDraftSave(isEmpty);
               }}
               onTrigger={(trigger) =>
@@ -610,21 +622,43 @@ export function Composer({
                 <TooltipTrigger asChild>
                   <button
                     type="button"
-                    aria-label={working ? "Queue message" : threadId === null ? "Start the session" : "Send message"}
+                    aria-label={
+                      working
+                        ? primaryFollowUp === "steer"
+                          ? "Steer message"
+                          : "Queue message"
+                        : threadId === null
+                          ? "Start the session"
+                          : "Send message"
+                    }
                     aria-busy={sending || undefined}
                     disabled={!canSend}
-                    onClick={() => void submit(working ? "queue" : "send")}
+                    onClick={() => void submit(working ? primaryFollowUp : "send")}
                     className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground outline-none transition-colors hover:bg-primary-hover focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-30"
                   >
                     {sending ? (
                       <Spinner className="size-[15px]" />
+                    ) : working ? (
+                      primaryFollowUp === "steer" ? (
+                        <CornerDownRight className="size-[17px]" aria-hidden="true" />
+                      ) : (
+                        <Clock className="size-[17px]" aria-hidden="true" />
+                      )
                     ) : (
                       <ArrowUp className="size-[19px]" aria-hidden="true" />
                     )}
                   </button>
                 </TooltipTrigger>
                 <TooltipContent side="top">
-                  {working ? `Enter queues · ${modLabel}Enter steers` : "Send · Enter"}
+                  {!working
+                    ? "Send · Enter"
+                    : !canSteer
+                      ? `Enter queues · ${steeringReason ?? "Steering unavailable for this harness"}`
+                      : isSlash
+                        ? "Slash commands always queue · Enter"
+                        : primaryFollowUp === "steer"
+                          ? `Enter steers · ${modLabel}Enter queues`
+                          : `Enter queues · ${modLabel}Enter steers`}
                 </TooltipContent>
               </Tooltip>
             </div>

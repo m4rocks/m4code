@@ -61,11 +61,8 @@ pub struct Provider {
     pub environment: fn(&super::runner::Request) -> Vec<(&'static str, String)>,
     /// ACP config options (`session/set_config_option`) set before the task, for agents that take them that way.
     pub config_options: fn(&super::runner::Request) -> Vec<(&'static str, String)>,
-    /// Whether messages Claude sends mid-task go through this helper even when the agent can't steer: they then follow
-    /// up in the same session. Otherwise Claude Code queues them itself.
-    pub inbox_without_steering: bool,
-    /// Whether a steer asks the agent to answer `promptRequired`, rather than start a turn of its own, when idle.
-    pub steering_prompt_required: bool,
+    /// How this agent handles messages sent mid-task (`Active`, `InterruptRestart`, or `QueueOnly`).
+    pub steering: super::SteeringMode,
     /// Whether a tool call can start with only the tool's name, its target arriving in the first update.
     pub deferred_tool_target: bool,
     /// Whether the agent can end its turn while a command runs on in the background, then carry on by itself once it

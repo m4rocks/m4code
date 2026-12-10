@@ -131,6 +131,9 @@ describe("model choices", () => {
       efforts: ["low", "medium"] as Effort[],
       permissions: ["auto"] as Permission[],
       capabilities: [],
+      steering: "active",
+      steeringInterruptsTools: false,
+      steeringAcceptsAttachments: true,
       commands: [],
     }) as HarnessInfo;
 

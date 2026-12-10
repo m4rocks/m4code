@@ -3,7 +3,7 @@ import { useRef, useState } from "react";
 
 import type { QueuedMessage } from "@/protocol/QueuedMessage";
 import { api } from "@/runtime/api";
-import { patchThreadStateOptimistic } from "@/runtime/store";
+import { useAppStore, patchThreadStateOptimistic } from "@/runtime/store";
 
 import { notifyFailure, sendQueuedNow } from "../actions";
 import { firstLine } from "../markdown/markdown.logic";
@@ -22,11 +22,15 @@ function QueueRow({
   threadId,
   message,
   editing,
+  canSteer,
+  steeringReason,
   onEdit,
 }: {
   threadId: string;
   message: QueuedMessage;
   editing: boolean;
+  canSteer: boolean;
+  steeringReason: string | null;
   onEdit: (id: string | null) => void;
 }) {
   const editor = useRef<HTMLTextAreaElement>(null);
@@ -127,8 +131,8 @@ function QueueRow({
         <button
           type="button"
           aria-label="Send the queued message now"
-          title="Send now"
-          disabled={busy}
+          title={canSteer ? "Send now" : (steeringReason ?? "Steering is unavailable for this harness")}
+          disabled={busy || !canSteer}
           onClick={() => void sendQueuedNow(threadId, message.id, message.text, message.attachments)}
           className={rowAction}
         >
@@ -168,6 +172,12 @@ export function QueueDock({
 }) {
   const [tray, setTray] = useState({ count: queued.length, open: queued.length > 0 });
   const [editing, setEditing] = useState<string | null>(null);
+  const harness = useAppStore((state) => state.threads[threadId]?.harness ?? null);
+  const harnessInfo = useAppStore((state) =>
+    harness === null ? undefined : state.harnesses.find((info) => info.harness === harness),
+  );
+  const canSteer = (harnessInfo?.steering ?? "interruptRestart") !== "queueOnly";
+  const steeringReason = harnessInfo?.steeringReason ?? null;
 
   // A message joining the queue opens the tray, so a queued send is never silent. Adjusted here rather than in an
   // effect: the count is what decides, and it is already known.
@@ -200,6 +210,8 @@ export function QueueDock({
               threadId={threadId}
               message={message}
               editing={editing === message.id}
+              canSteer={canSteer}
+              steeringReason={steeringReason}
               onEdit={setEditing}
             />
           ))}

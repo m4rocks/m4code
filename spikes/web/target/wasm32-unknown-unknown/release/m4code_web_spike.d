@@ -1,0 +1,1 @@
+/Users/m4rocks/Developer/m4code/spikes/web/target/wasm32-unknown-unknown/release/m4code_web_spike.wasm: /Users/m4rocks/Developer/m4code/spikes/web/fonts/FiraMono-Medium.ttf /Users/m4rocks/Developer/m4code/spikes/web/fonts/NotoSans-Regular.ttf /Users/m4rocks/Developer/m4code/spikes/web/src/lib.rs

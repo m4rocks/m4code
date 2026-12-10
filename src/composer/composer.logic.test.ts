@@ -58,6 +58,18 @@ describe("resolveKeyIntent", () => {
     expect(resolveKeyIntent(press({ working: true, modKey: true }))).toBe("steer");
   });
 
+  it("flips Enter and Mod+Enter when followUp defaults to steer", () => {
+    expect(resolveKeyIntent(press({ working: true, followUp: "steer" }))).toBe("steer");
+    expect(resolveKeyIntent(press({ working: true, followUp: "steer", modKey: true }))).toBe("queue");
+  });
+
+  it("always queues slash commands and queueOnly harnesses while working", () => {
+    expect(resolveKeyIntent(press({ working: true, followUp: "steer", isSlash: true }))).toBe("queue");
+    expect(resolveKeyIntent(press({ working: true, modKey: true, isSlash: true }))).toBe("queue");
+    expect(resolveKeyIntent(press({ working: true, followUp: "steer", canSteer: false }))).toBe("queue");
+    expect(resolveKeyIntent(press({ working: true, modKey: true, canSteer: false }))).toBe("queue");
+  });
+
   it("leaves enter to an input method while it composes", () => {
     expect(resolveKeyIntent(press({ composing: true }))).toBe("none");
     expect(resolveKeyIntent(press({ composing: true, menu: true }))).toBe("none");

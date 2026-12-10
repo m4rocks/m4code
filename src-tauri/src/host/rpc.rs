@@ -58,6 +58,7 @@ const READS: &[&str] = &[
     "harness.config",
     "harness.models",
     "harness.doctor",
+    "platform.checks",
     "platform.editors",
     "skills.list",
     "skills.repo",
@@ -71,7 +72,7 @@ const READS: &[&str] = &[
 /// The methods that make the host run a program the caller pointed at, or write the setting that decides which one it
 /// runs: a device with only `write` may write files, and must not be able to turn one of them into something this
 /// machine executes at the next session start.
-const EXECUTES: &[&str] = &["harness.set", "harness.setModels", "platform.openEditor", "platform.reveal"];
+const EXECUTES: &[&str] = &["harness.set", "harness.setModels", "platform.enableTailscaleHttps", "platform.openEditor", "platform.reveal"];
 
 /// The scope a method needs. Reads need `read`; everything else `write`, except terminals, pairing, the settings that
 /// shape every session, and the ways to make the host run a program (`orchestrate`).
@@ -163,7 +164,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                 home: directories::BaseDirs::new().map(|d| d.home_dir().to_string_lossy().into_owned()).unwrap_or_default(),
                 projects: projects(host),
                 threads: host.db.threads(),
-                harnesses: host.harnesses(),
+                harnesses: host.harnesses_for_hello(),
                 usage: super::usage::windows(host),
                 settings: host.settings_value(),
                 peers: super::peers::list_peers(host),
@@ -387,10 +388,26 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             if p.text.trim().is_empty() && p.attachments.is_empty() {
                 return Err(RpcError::new(ErrorCode::BadRequest, "Nothing to send."));
             }
-            let queued = matches!(thread.status, ThreadStatus::Working | ThreadStatus::NeedsYou | ThreadStatus::Starting) && !p.steer;
+            let busy = matches!(thread.status, ThreadStatus::Working | ThreadStatus::NeedsYou | ThreadStatus::Starting);
+            // A slash command is never steered into a running turn: it would replace the agent's task.
+            let steer = p.steer && !p.text.trim_start().starts_with('/');
+            let outcome = if busy && steer {
+                match super::session::decide_steer(thread.harness.adapter(), !p.attachments.is_empty()) {
+                    super::session::SteerPlan::Active => "steered",
+                    super::session::SteerPlan::InterruptRestart => "restarted",
+                    super::session::SteerPlan::Refuse(reason) => {
+                        return Err(RpcError::new(ErrorCode::Unsupported, reason));
+                    }
+                }
+            } else if busy {
+                "queued"
+            } else {
+                "sent"
+            };
+            let queued = outcome == "queued";
             let message = QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text: p.text, attachments: p.attachments, created_at: now_ms(), origin: None };
-            host.session(&p.thread_id).send(Command::Send(message, p.steer));
-            Ok(json!({"queued": queued}))
+            host.session(&p.thread_id).send(Command::Send(message, steer));
+            Ok(json!({"queued": queued, "outcome": outcome}))
         }
         "queue.remove" => {
             #[derive(Deserialize)]

@@ -51,6 +51,10 @@ pub struct Host {
     listen_addr: Mutex<Option<std::net::SocketAddr>>,
     /// The Tailnet address reachable by remote clients once bound, if Tailscale is active.
     remote_addr: Mutex<Option<std::net::SocketAddr>>,
+    /// The Tailscale Serve HTTPS origin (`https://<machine>.<tailnet>.ts.net:8734`), when active.
+    public_url: Mutex<Option<String>>,
+    /// Last error from `tailscale serve`, shown in Setup / Devices when HTTPS Serve could not be enabled.
+    tailscale_https_error: Mutex<Option<String>>,
     /// Peers learned transitively through directly linked peers.
     discovered_peers: Mutex<HashMap<String, peers::DiscoveredPeer>>,
     /// Active WebSocket connections mapped to their paired device id.
@@ -97,6 +101,8 @@ impl Host {
             lookup_errors: Default::default(),
             listen_addr: Default::default(),
             remote_addr: Default::default(),
+            public_url: Default::default(),
+            tailscale_https_error: Default::default(),
             discovered_peers: Default::default(),
             active_connections: Default::default(),
             device_kinds: Default::default(),
@@ -120,10 +126,31 @@ impl Host {
         }
     }
 
-    /// Address another machine or hosted web client can reach this host at (prefers the Tailnet listener).
+    /// Address another machine or hosted web client can reach this host at (prefers Tailscale HTTPS Serve, then the
+    /// Tailnet listener, then loopback).
     pub fn pair_address(&self) -> Option<String> {
+        if let Some(url) = self.public_url.lock().unwrap().clone() {
+            return Some(url);
+        }
         let addr = (*self.remote_addr.lock().unwrap()).or(*self.listen_addr.lock().unwrap())?;
         Some(format!("http://{addr}"))
+    }
+
+    pub fn public_url(&self) -> Option<String> {
+        self.public_url.lock().unwrap().clone()
+    }
+
+    pub fn set_public_url(&self, url: Option<String>, error: Option<String>) {
+        *self.public_url.lock().unwrap() = url;
+        *self.tailscale_https_error.lock().unwrap() = error;
+    }
+
+    pub fn tailscale_https_error(&self) -> Option<String> {
+        self.tailscale_https_error.lock().unwrap().clone()
+    }
+
+    pub fn listen_port(&self) -> Option<u16> {
+        self.listen_addr.lock().unwrap().map(|addr| addr.port())
     }
 
     pub fn discovered_peers(&self) -> Vec<peers::DiscoveredPeer> {
@@ -464,14 +491,30 @@ impl Host {
         fresh
     }
 
+    /// Non-blocking harness list for `host.hello`: returns the cached probe when ready, or builds the list without
+    /// spawning login shells to look up missing binaries and warms the real probe in the background.
+    pub fn harnesses_for_hello(self: &Arc<Self>) -> Vec<HarnessInfo> {
+        let cached = self.harnesses.lock().unwrap().clone();
+        if !cached.is_empty() {
+            return cached;
+        }
+        let host = self.clone();
+        std::thread::spawn(move || host.refresh_harnesses());
+        self.build_harnesses(false)
+    }
+
     /// What each harness can do and why one cannot run, in words (`harness.doctor`).
     pub fn probe_harnesses(&self) -> Vec<HarnessInfo> {
+        self.build_harnesses(true)
+    }
+
+    fn build_harnesses(&self, probe_servers: bool) -> Vec<HarnessInfo> {
         let settings = self.settings();
         let enabled = settings.enabled_harnesses_list();
         crate::harness::Harness::registered().map(|harness| {
             let adapter = harness.adapter();
-            let problem = if std::env::var("M4CODE_ACP_SERVER").is_ok_and(|s| !s.is_empty()) {
-                None
+            let problem = if !probe_servers || std::env::var("M4CODE_ACP_SERVER").is_ok_and(|s| !s.is_empty()) {
+                self.lookup_errors.lock().unwrap().get(&harness).cloned()
             } else {
                 (adapter.server)().err().or_else(|| self.lookup_errors.lock().unwrap().get(&harness).cloned())
             };
@@ -498,7 +541,7 @@ impl Host {
                 ("subagents", caps.spawns_subagents.allowed()),
                 ("usage", adapter.usage.is_some()),
                 ("images", true),
-                ("steering", true),
+                ("steering", adapter.steering != crate::harness::SteeringMode::QueueOnly),
             ].into_iter().filter(|(_, on)| *on).map(|(name, _)| name.to_string()).collect();
             HarnessInfo {
                 harness,
@@ -509,6 +552,10 @@ impl Host {
                 efforts: crate::harness::defaults::Effort::ALL.to_vec(),
                 permissions,
                 capabilities,
+                steering: adapter.steering,
+                steering_interrupts_tools: adapter.steering_interrupts_tools,
+                steering_accepts_attachments: adapter.steering_accepts_attachments,
+                steering_reason: adapter.steering_reason.map(String::from),
                 commands,
             }
         }).collect()
@@ -751,6 +798,29 @@ pub async fn start(options: Options) -> Result<Launch, String> {
     let (bound, server) = server::serve(host.clone(), options.bind, options.allow_any_bind).await?;
     *host.listen_addr.lock().unwrap() = Some(bound.addr);
     *host.remote_addr.lock().unwrap() = bound.remote_addr;
+    // When running a real host on loopback (skip in fake-agent demos), automatically expose it over Tailscale HTTPS
+    // Serve on port 8734 so hosted web clients (including mobile Safari and Chrome) get a trusted Let's Encrypt cert.
+    if bound.addr.ip().is_loopback() && std::env::var_os("M4CODE_ACP_SERVER").is_none() {
+        let ts_host = host.clone();
+        let local_port = bound.addr.port();
+        tokio::task::spawn_blocking(move || {
+            let info = server::tailscale_info();
+            if info.connected
+                && let Some(dns) = info.dns_name
+            {
+                match server::enable_tailscale_https(local_port, &dns) {
+                    Ok(url) => {
+                        tracing::info!(%url, "serving m4code over Tailscale HTTPS");
+                        ts_host.set_public_url(Some(url), None);
+                    }
+                    Err(err) => {
+                        tracing::debug!(%err, "could not enable Tailscale HTTPS serve");
+                        ts_host.set_public_url(None, Some(err));
+                    }
+                }
+            }
+        });
+    }
     let advert = json!({"url": format!("ws://{}/ws", bound.addr), "http": format!("http://{}", bound.addr), "token": host.auth.bootstrap(), "pid": std::process::id()});
     let path = advert_path(&options.data);
     if let Err(why) = write_advert(&path, &advert.to_string()) {
@@ -761,7 +831,15 @@ pub async fn start(options: Options) -> Result<Launch, String> {
     watch::start(host.clone());
     usage::start(host.clone());
     peers::start(host.clone());
+    let warm = host.clone();
+    std::thread::spawn(move || warm.refresh_harnesses());
     host.refresh_models();
+    // Deliver any messages that were queued before the previous host stopped, once each.
+    for thread in host.db.threads() {
+        if !host.db.queued(&thread.id).is_empty() {
+            host.session(&thread.id);
+        }
+    }
     Ok(Launch::Started(Started { host, addr: bound.addr, server, _lock: lock }))
 }
 

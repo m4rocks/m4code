@@ -1,0 +1,1 @@
+cargo:rustc-env=MIME_TYPES_GENERATED_PATH=/Users/m4rocks/Developer/m4code/spikes/web/target/wasm32-unknown-unknown/release/build/mime_guess/7acdcb556ce6c56b/out/mime_types_generated.rs

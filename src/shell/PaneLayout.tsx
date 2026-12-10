@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
 import type { Layout, LayoutChangedMeta, PanelImperativeHandle } from "react-resizable-panels";
 
 import { useNarrow } from "@/hooks/useMediaQuery";
@@ -80,6 +80,23 @@ function remember(group: string) {
 /** How long a pane takes to open, close or change width when the app moves it; a drag follows the pointer instead. */
 const PANE_MOTION_MS = 220;
 
+/** Marks only the panel group whose own pane changed, so nested groups keep instant pixel-size layout. */
+function useGroupMotion(root: RefObject<HTMLDivElement | null>, groupId: string, key: string): void {
+  const last = useRef(key);
+  useLayoutEffect(() => {
+    if (last.current === key) return;
+    last.current = key;
+    const element = root.current?.querySelector<HTMLElement>(`#${groupId}`);
+    if (element == null) return;
+    element.setAttribute("data-panes-moving", "");
+    const timer = window.setTimeout(() => element.removeAttribute("data-panes-moving"), PANE_MOTION_MS + 80);
+    return () => {
+      window.clearTimeout(timer);
+      element.removeAttribute("data-panes-moving");
+    };
+  }, [root, groupId, key]);
+}
+
 export function PaneLayout({
   preset = "default",
   left,
@@ -133,27 +150,27 @@ export function PaneLayout({
     if (showRight) saveWidth(rightColumn, rightPanel.current?.getSize().inPixels ?? 0);
   };
 
-  // A pane the app opens, closes or resizes eases there; the class is on only for the move, so a drag stays direct.
+  // Only the group whose own pane moved eases to its new width; nested groups (like the right cards when the left
+  // sidebar toggles) keep instant layout so `preserve-pixel-size` never lags behind a CSS transition.
   const root = useRef<HTMLDivElement | null>(null);
-  const shape = `${showLeft}${showRight}${showEditor}${showTerminal}${rightWide}`;
-  const lastShape = useRef(shape);
-  useLayoutEffect(() => {
-    if (lastShape.current === shape) return;
-    lastShape.current = shape;
-    const element = root.current;
-    if (element === null) return;
-    element.classList.add("panes-moving");
-    const timer = window.setTimeout(() => element.classList.remove("panes-moving"), PANE_MOTION_MS + 80);
-    return () => window.clearTimeout(timer);
-  }, [shape]);
+  useGroupMotion(root, "columns", String(showLeft));
+  useGroupMotion(root, "content-split", `${showRight}:${rightWide}`);
+  useGroupMotion(root, "chat-editor", String(showEditor));
+  useGroupMotion(root, "rows", String(showTerminal));
 
-  // Before paint, so a pane that starts closed never flashes open for a frame.
+  // Before paint, so a pane that starts closed never flashes open for a frame. Each pane syncs only on its own flag.
   useLayoutEffect(() => {
     syncPanel(leftPanel.current, showLeft);
+  }, [showLeft]);
+  useLayoutEffect(() => {
     syncPanel(rightPanel.current, showRight);
+  }, [showRight]);
+  useLayoutEffect(() => {
     syncPanel(editorPanel.current, showEditor);
+  }, [showEditor]);
+  useLayoutEffect(() => {
     syncPanel(terminalPanel.current, showTerminal);
-  }, [showLeft, showRight, showEditor, showTerminal]);
+  }, [showTerminal]);
 
   return (
     <div ref={root} className={cn("flex min-h-0 flex-1 bg-background", className)}>

@@ -24,9 +24,61 @@ function markReadOptimistically(id: string): void {
   }
 }
 
+const LAST_THREAD_KEY = "m4code.selection.threadId";
+
+let selectionRestored = false;
+let userSelected = false;
+
+function readLastThreadId(): string | null {
+  try {
+    const raw = localStorage.getItem(LAST_THREAD_KEY);
+    return raw && raw.length > 0 ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeLastThreadId(id: string | null): void {
+  try {
+    if (id === null) localStorage.removeItem(LAST_THREAD_KEY);
+    else localStorage.setItem(LAST_THREAD_KEY, id);
+  } catch {
+    // Private browsing or blocked storage: simply forget the last session.
+  }
+}
+
+/**
+ * Restores the session that was open when the app was last closed, once a host welcome brings it in. Does nothing if
+ * the user has already picked a session (or navigated to Home) since startup.
+ */
+export function tryRestoreSelection(): void {
+  if (selectionRestored || userSelected) return;
+  if (useSelection.getState().threadId !== null) {
+    selectionRestored = true;
+    return;
+  }
+  const lastId = readLastThreadId();
+  if (lastId === null) {
+    selectionRestored = true;
+    return;
+  }
+  if (useAppStore.getState().threads[lastId] !== undefined) {
+    selectionRestored = true;
+    useSelection.getState().select(lastId);
+  }
+}
+
+/** Resets the one-shot startup restore state, for unit tests. */
+export function resetSelectionRestore(): void {
+  selectionRestored = false;
+  userSelected = false;
+}
+
 export const useSelection = create<SelectionState>()((set, get) => ({
   threadId: null,
   select: (id) => {
+    userSelected = true;
+    writeLastThreadId(id);
     const previous = get().threadId;
     set({ threadId: id });
     if (previous !== null && previous !== id) {

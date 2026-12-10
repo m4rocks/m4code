@@ -130,29 +130,34 @@ fn http_agent() -> &'static ureq::Agent {
     })
 }
 
-fn is_local_or_private_host(host: &str) -> bool {
+fn is_loopback_host(host: &str) -> bool {
     let trimmed = host.trim_matches(|c| c == '[' || c == ']').to_ascii_lowercase();
-    if trimmed == "localhost" || trimmed.ends_with(".ts.net") || trimmed.ends_with(".local") {
+    if trimmed == "localhost" {
+        return true;
+    }
+    matches!(trimmed.parse::<IpAddr>(), Ok(ip) if ip.is_loopback())
+}
+
+fn is_tailscale_host(host: &str) -> bool {
+    let trimmed = host.trim_matches(|c| c == '[' || c == ']').to_ascii_lowercase();
+    if trimmed.ends_with(".ts.net") {
         return true;
     }
     match trimmed.parse::<IpAddr>() {
         Ok(IpAddr::V4(ip)) => {
             let [a, b, ..] = ip.octets();
-            ip.is_loopback()
-                || ip.is_private()
-                || (a == 100 && (64..128).contains(&b))
-                || ip.is_link_local()
+            a == 100 && (64..128).contains(&b)
         }
         Ok(IpAddr::V6(ip)) => {
-            let seg0 = ip.segments()[0];
-            ip.is_loopback() || seg0 == 0xfd7a || (seg0 & 0xfe00) == 0xfc00
+            let s = ip.segments();
+            s[0] == 0xfd7a && s[1] == 0x115c && s[2] == 0xa1e0
         }
         Err(_) => false,
     }
 }
 
-/// Normalizes a peer address into an HTTP/HTTPS origin. Plain `http://` is permitted only on loopback, Tailscale, or
-/// private LAN addresses so credentials never travel unencrypted over the public internet.
+/// Normalizes a peer address into an HTTP/HTTPS origin. Remote devices are restricted exclusively to Tailscale
+/// networks (`*.ts.net`, `100.64.0.0/10`, `fd7a:115c:a1e0::/48`), plus loopback for local development and tests.
 pub fn normalize_peer_origin(raw: &str) -> Result<String, RpcError> {
     let trimmed = raw.trim().trim_end_matches('/');
     if trimmed.is_empty() {
@@ -167,7 +172,7 @@ pub fn normalize_peer_origin(raw: &str) -> Result<String, RpcError> {
         } else {
             bare_host.split(':').next().unwrap_or(bare_host)
         };
-        let scheme = if is_local_or_private_host(host_only) { "http" } else { "https" };
+        let scheme = if host_only.to_ascii_lowercase().ends_with(".ts.net") { "https" } else { "http" };
         format!("{scheme}://{trimmed}")
     };
     let parsed = url::Url::parse(&with_scheme)
@@ -180,10 +185,10 @@ pub fn normalize_peer_origin(raw: &str) -> Result<String, RpcError> {
     let Some(host) = parsed.host_str() else {
         return Err(RpcError::new(ErrorCode::BadRequest, "That address has no host name."));
     };
-    if scheme == "http" && !is_local_or_private_host(host) {
+    if !is_tailscale_host(host) && !is_loopback_host(host) {
         return Err(RpcError::new(
             ErrorCode::BadRequest,
-            "Plain http:// is only allowed on localhost, Tailscale, or a private LAN.",
+            "Remote devices must be on a Tailscale network (*.ts.net or 100.64.x.x).",
         ));
     }
     let port = parsed.port().map(|p| format!(":{p}")).unwrap_or_default();
@@ -910,12 +915,14 @@ mod tests {
     }
 
     #[test]
-    fn peer_origin_accepts_loopback_tailnet_lan_and_https_only() {
+    fn peer_origin_accepts_tailscale_and_loopback_only() {
         assert_eq!(normalize_peer_origin("127.0.0.1:8734").unwrap(), "http://127.0.0.1:8734");
         assert_eq!(normalize_peer_origin("100.64.1.2:8734").unwrap(), "http://100.64.1.2:8734");
-        assert_eq!(normalize_peer_origin("192.168.1.42:8734").unwrap(), "http://192.168.1.42:8734");
-        assert_eq!(normalize_peer_origin("mac.tailnet.ts.net:8734").unwrap(), "http://mac.tailnet.ts.net:8734");
-        assert_eq!(normalize_peer_origin("https://example.com").unwrap(), "https://example.com");
+        assert_eq!(normalize_peer_origin("mac.tailnet.ts.net:8734").unwrap(), "https://mac.tailnet.ts.net:8734");
+        assert_eq!(normalize_peer_origin("mac.tailnet.ts.net").unwrap(), "https://mac.tailnet.ts.net");
+        assert_eq!(normalize_peer_origin("http://mac.tailnet.ts.net:8734").unwrap(), "http://mac.tailnet.ts.net:8734");
+        assert!(normalize_peer_origin("192.168.1.42:8734").is_err());
+        assert!(normalize_peer_origin("https://example.com").is_err());
         assert!(normalize_peer_origin("http://example.com").is_err());
     }
 

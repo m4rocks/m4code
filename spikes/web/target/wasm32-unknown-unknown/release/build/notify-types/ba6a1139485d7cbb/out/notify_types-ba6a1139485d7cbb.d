@@ -1,0 +1,10 @@
+/Users/m4rocks/Developer/m4code/spikes/web/target/wasm32-unknown-unknown/release/build/notify-types/ba6a1139485d7cbb/out/notify_types-ba6a1139485d7cbb.d: /Users/m4rocks/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/notify-types-2.3.1/src/lib.rs /Users/m4rocks/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/notify-types-2.3.1/src/debouncer_full.rs /Users/m4rocks/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/notify-types-2.3.1/src/debouncer_mini.rs /Users/m4rocks/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/notify-types-2.3.1/src/event.rs
+
+/Users/m4rocks/Developer/m4code/spikes/web/target/wasm32-unknown-unknown/release/build/notify-types/ba6a1139485d7cbb/out/libnotify_types-ba6a1139485d7cbb.rlib: /Users/m4rocks/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/notify-types-2.3.1/src/lib.rs /Users/m4rocks/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/notify-types-2.3.1/src/debouncer_full.rs /Users/m4rocks/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/notify-types-2.3.1/src/debouncer_mini.rs /Users/m4rocks/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/notify-types-2.3.1/src/event.rs
+
+/Users/m4rocks/Developer/m4code/spikes/web/target/wasm32-unknown-unknown/release/build/notify-types/ba6a1139485d7cbb/out/libnotify_types-ba6a1139485d7cbb.rmeta: /Users/m4rocks/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/notify-types-2.3.1/src/lib.rs /Users/m4rocks/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/notify-types-2.3.1/src/debouncer_full.rs /Users/m4rocks/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/notify-types-2.3.1/src/debouncer_mini.rs /Users/m4rocks/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/notify-types-2.3.1/src/event.rs
+
+/Users/m4rocks/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/notify-types-2.3.1/src/lib.rs:
+/Users/m4rocks/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/notify-types-2.3.1/src/debouncer_full.rs:
+/Users/m4rocks/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/notify-types-2.3.1/src/debouncer_mini.rs:
+/Users/m4rocks/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/notify-types-2.3.1/src/event.rs:

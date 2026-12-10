@@ -15,6 +15,9 @@ function harness(overrides: Partial<HarnessInfo> = {}): HarnessInfo {
     efforts: ["low", "high"],
     permissions: ["read-only", "auto", "full-access"],
     capabilities: [],
+    steering: "active",
+    steeringInterruptsTools: false,
+    steeringAcceptsAttachments: true,
     commands: [],
     ...overrides,
   };

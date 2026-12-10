@@ -11,7 +11,7 @@ import { loadThread, routeEvent } from "./details";
 import { createEventBatcher } from "./eventBatch";
 import { desktopLinkName, displayHostAddress, normalizeHostUrl, useHosts, type SavedHost } from "./hosts";
 import { Connection } from "./rpc";
-import { useSelection } from "./selection";
+import { tryRestoreSelection, useSelection } from "./selection";
 import { useAppStore } from "./store";
 
 /**
@@ -134,6 +134,7 @@ async function reloadHost(entry: MountedHost, platform: Platform): Promise<void>
     address: welcome.host.address ?? displayHostAddress(entry.url),
   });
   entry.slotId = entry.realId;
+  tryRestoreSelection();
 
   // Re-fetch any open conversations owned by this host (subscriptions are per-socket).
   const store = useAppStore.getState();
@@ -426,6 +427,7 @@ export function attachRuntime(platform: Platform, connection: Connection): () =>
         deviceName: deviceName(platform),
       });
       useAppStore.getState().applyWelcome(welcome);
+      tryRestoreSelection();
       const open = [...useAppStore.getState().openThreads];
       await Promise.all(open.map((id) => loadThread(id, { refresh: true })));
     })().finally(() => {

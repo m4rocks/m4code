@@ -95,4 +95,17 @@ describe("PaneLayout", () => {
     expect(screen.getByText("sessions")).toBeDefined();
     expect(screen.getByText("context")).toBeDefined();
   });
+
+  it("animates only the outer columns group when the left sidebar toggles, leaving the right column untouched", () => {
+    renderLayout();
+    const columns = document.getElementById("columns");
+    const contentSplit = document.getElementById("content-split");
+    expect(columns).not.toBeNull();
+    expect(contentSplit).not.toBeNull();
+
+    act(() => useShellLayout.getState().toggleLeft());
+
+    expect(columns?.hasAttribute("data-panes-moving")).toBe(true);
+    expect(contentSplit?.hasAttribute("data-panes-moving")).toBe(false);
+  });
 });

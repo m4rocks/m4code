@@ -38,7 +38,7 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(30);
 const REVALIDATE: Duration = Duration::from_secs(30);
 
 /// Default port for the automatic Tailnet listener so other machines and hosted web clients have a stable address.
-const DEFAULT_TAILNET_PORT: u16 = 8734;
+pub const DEFAULT_TAILNET_PORT: u16 = 8734;
 
 pub struct Bound {
     pub addr: SocketAddr,
@@ -46,16 +46,90 @@ pub struct Bound {
     pub remote_addr: Option<SocketAddr>,
 }
 
-/// Detects this machine's Tailscale IPv4 address (`100.64.0.0/10`) if the `tailscale` CLI is installed and connected.
-fn tailscale_ipv4() -> Option<std::net::Ipv4Addr> {
+/// Snapshot of Tailscale CLI presence, tailnet connectivity, and DNS name on this machine.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TailscaleInfo {
+    pub installed: bool,
+    pub connected: bool,
+    pub ipv4: Option<String>,
+    pub dns_name: Option<String>,
+}
+
+fn tailscale_cmd() -> std::process::Command {
     let mut cmd = std::process::Command::new("tailscale");
-    cmd.args(["ip", "-4"]);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000);
     }
-    let output = cmd.output().ok()?;
+    cmd
+}
+
+/// Inspects `tailscale status --json` so the host knows whether Tailscale is installed, connected, and has a MagicDNS
+/// hostname suitable for `tailscale serve`.
+pub fn tailscale_info() -> TailscaleInfo {
+    if which::which("tailscale").is_err() {
+        return TailscaleInfo::default();
+    }
+    let mut info = TailscaleInfo { installed: true, ..Default::default() };
+    let Ok(output) = tailscale_cmd().args(["status", "--json"]).output() else {
+        return info;
+    };
+    if !output.status.success() {
+        return info;
+    }
+    let Ok(parsed) = serde_json::from_slice::<Value>(&output.stdout) else {
+        return info;
+    };
+    parse_tailscale_status_json(&parsed, &mut info);
+    info
+}
+
+fn parse_tailscale_status_json(parsed: &Value, info: &mut TailscaleInfo) {
+    let running = parsed["BackendState"].as_str() == Some("Running");
+    let self_node = &parsed["Self"];
+    let online = self_node["Online"].as_bool().unwrap_or(running);
+    info.connected = running && online;
+    if let Some(dns) = self_node["DNSName"].as_str() {
+        let trimmed = dns.trim().trim_end_matches('.');
+        if !trimmed.is_empty() {
+            info.dns_name = Some(trimmed.to_string());
+        }
+    }
+    if let Some(ips) = self_node["TailscaleIPs"].as_array() {
+        for ip in ips.iter().filter_map(|v| v.as_str()) {
+            if let Ok(v4) = ip.trim().parse::<std::net::Ipv4Addr>()
+                && is_safe_bind(&SocketAddr::from((v4, 0)))
+            {
+                info.ipv4 = Some(v4.to_string());
+                break;
+            }
+        }
+    }
+}
+
+/// Configures `tailscale serve --bg --https=8734` in front of the host's loopback HTTP listener so hosted HTTPS web
+/// clients (including Chrome on Android and Safari on iOS) can connect over Tailscale with a trusted Let's Encrypt cert
+/// without colliding with port 443.
+pub fn enable_tailscale_https(local_port: u16, dns_name: &str) -> Result<String, String> {
+    let https_flag = format!("--https={DEFAULT_TAILNET_PORT}");
+    let target = format!("http://127.0.0.1:{local_port}");
+    let output = tailscale_cmd()
+        .args(["serve", "--bg", &https_flag, &target])
+        .output()
+        .map_err(|e| format!("Could not run tailscale serve: {e}"))?;
+    if output.status.success() {
+        return Ok(format!("https://{dns_name}:{DEFAULT_TAILNET_PORT}"));
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let detail = if !stderr.is_empty() { stderr } else if !stdout.is_empty() { stdout } else { "tailscale serve exited with an error".to_string() };
+    Err(detail)
+}
+
+/// Detects this machine's Tailscale IPv4 address (`100.64.0.0/10`) if the `tailscale` CLI is installed and connected.
+fn tailscale_ipv4() -> Option<std::net::Ipv4Addr> {
+    let output = tailscale_cmd().args(["ip", "-4"]).output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -144,7 +218,26 @@ pub fn router(host: Arc<Host>) -> Router {
                 .allow_credentials(true)
                 .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE, axum::http::HeaderName::from_static("x-file-name")]),
         )
+        // Chromium (Desktop + Android) sends a Private Network Access preflight when an HTTPS public origin (e.g.
+        // Vercel) calls a Tailnet `100.64.0.0/10` host; answer with `Access-Control-Allow-Private-Network: true`.
+        .layer(axum::middleware::from_fn(private_network_access))
         .with_state(host)
+}
+
+async fn private_network_access(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let requested = req
+        .headers()
+        .get("access-control-request-private-network")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+    let mut res = next.run(req).await;
+    if requested {
+        res.headers_mut().insert(
+            header::HeaderName::from_static("access-control-allow-private-network"),
+            HeaderValue::from_static("true"),
+        );
+    }
+    res
 }
 
 async fn descriptor(State(host): State<Arc<Host>>) -> impl IntoResponse {
@@ -606,5 +699,54 @@ mod tests {
         let (out, rx) = tokio::sync::mpsc::channel::<String>(1);
         drop(rx);
         assert_eq!(resync_after_gap(&out).await, None);
+    }
+
+    #[test]
+    fn parses_tailscale_status_json_dns_and_ipv4() {
+        let sample = json!({
+            "BackendState": "Running",
+            "Self": {
+                "Online": true,
+                "DNSName": "studio-mac.tail1234.ts.net.",
+                "TailscaleIPs": ["100.64.0.42", "fd7a:115c:a1e0::1"]
+            }
+        });
+        let mut info = TailscaleInfo { installed: true, ..Default::default() };
+        parse_tailscale_status_json(&sample, &mut info);
+        assert!(info.connected);
+        assert_eq!(info.dns_name.as_deref(), Some("studio-mac.tail1234.ts.net"));
+        assert_eq!(info.ipv4.as_deref(), Some("100.64.0.42"));
+    }
+
+    #[tokio::test]
+    async fn preflight_replies_with_private_network_access_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::open(dir.path().to_path_buf()).unwrap();
+        let app = router(host);
+        let (bound, handle) = {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let h = tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            });
+            (addr, h)
+        };
+        let url = format!("http://{bound}/pair");
+        let resp = tokio::task::spawn_blocking(move || {
+            ureq::request("OPTIONS", &url)
+                .header("Origin", "https://m4code.vercel.app")
+                .header("Access-Control-Request-Method", "POST")
+                .header("Access-Control-Request-Headers", "content-type")
+                .header("Access-Control-Request-Private-Network", "true")
+                .call()
+                .unwrap()
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            resp.headers().get("access-control-allow-private-network").and_then(|v| v.to_str().ok()),
+            Some("true")
+        );
+        handle.abort();
     }
 }

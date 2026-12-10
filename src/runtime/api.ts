@@ -250,7 +250,11 @@ export const api = {
   reviewThread: (id: string) => call<ThreadSummary>("threads.review", { id }, hostForThread(id)),
 
   sendMessage: (message: SendMessage) =>
-    call<{ queued: boolean }>("message.send", { ...message }, hostForThread(message.threadId)),
+    call<{ queued: boolean; outcome?: "sent" | "queued" | "steered" | "restarted" }>(
+      "message.send",
+      { ...message },
+      hostForThread(message.threadId),
+    ),
   removeQueued: (threadId: string, id: string) =>
     call<null>("queue.remove", { threadId, id }, hostForThread(threadId)),
   editQueued: (threadId: string, id: string, text: string) =>

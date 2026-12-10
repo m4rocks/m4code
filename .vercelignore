@@ -1,0 +1,14 @@
+src-tauri
+target
+mod
+scripts
+docs
+mobile
+spikes
+protocol
+web
+.github
+.githooks
+.pnpm-store
+.m4code
+justfile

@@ -64,6 +64,9 @@ const infos: HarnessInfo[] = [
     efforts: [],
     permissions: [],
     capabilities: [],
+    steering: "active",
+    steeringInterruptsTools: false,
+    steeringAcceptsAttachments: true,
     commands: [],
   },
   {
@@ -75,6 +78,9 @@ const infos: HarnessInfo[] = [
     efforts: [],
     permissions: [],
     capabilities: [],
+    steering: "active",
+    steeringInterruptsTools: false,
+    steeringAcceptsAttachments: true,
     commands: [],
   },
 ];

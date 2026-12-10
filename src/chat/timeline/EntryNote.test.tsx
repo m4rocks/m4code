@@ -13,6 +13,11 @@ describe("EntryNote", () => {
     expect(screen.getByText("Steered")).toBeDefined();
   });
 
+  it("distinguishes a restarted steer from an injected steer", () => {
+    render(<EntryNote origin={{ kind: "steerRestart" }} />);
+    expect(screen.getByText("Steered · restarted turn")).toBeDefined();
+  });
+
   it("names the session a message came from and opens it", () => {
     render(<EntryNote origin={{ kind: "session", id: "s1", title: "Fix the build" }} />);
     fireEvent.click(screen.getByRole("button", { name: "Fix the build" }));

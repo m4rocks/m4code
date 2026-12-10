@@ -17,7 +17,7 @@ use crate::harness::acp::{
 };
 use crate::harness::permission::Permission;
 use crate::harness::thread::{Entry, Thread, ToolStatus};
-use crate::harness::{Harness, Reopen};
+use crate::harness::{Adapter, Harness, Reopen, SteeringMode};
 use crate::protocol::{
     Checkpoint, ContextUse, EntryOrigin, Event, NotifyKind, PendingRequest, PermissionOption,
     QueuedMessage, ThreadState, ThreadStatus,
@@ -41,6 +41,36 @@ const SILENCE_LIMIT: Duration = Duration::from_secs(60);
 /// A hold lets go after this whatever the agent says: one that lost a command's wake would otherwise keep the session
 /// working forever. Thirty minutes still leaves a long build room, as t3code's hold for agy does.
 const HOLD_LIMIT: Duration = Duration::from_secs(30 * 60);
+
+/// How a steering request executes for a given adapter and message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SteerPlan {
+    /// Inject into the running turn via `_session/steering` (restarting if the agent refuses).
+    Active,
+    /// Cancel the running turn and send the message as a replacement attempt.
+    InterruptRestart,
+    /// Steering is unavailable for this adapter; refuse with the adapter's explanation.
+    Refuse(&'static str),
+}
+
+/// Decides how a steer executes purely from the adapter's declared capabilities (never by harness name).
+pub(crate) fn decide_steer(adapter: &Adapter, has_attachments: bool) -> SteerPlan {
+    match adapter.steering {
+        SteeringMode::QueueOnly => SteerPlan::Refuse(
+            adapter
+                .steering_reason
+                .unwrap_or("This harness does not support steering a running turn."),
+        ),
+        SteeringMode::InterruptRestart => SteerPlan::InterruptRestart,
+        SteeringMode::Active => {
+            if has_attachments && !adapter.steering_accepts_attachments {
+                SteerPlan::InterruptRestart
+            } else {
+                SteerPlan::Active
+            }
+        }
+    }
+}
 
 #[derive(Debug)]
 pub enum Command {
@@ -759,6 +789,8 @@ impl Actor {
     async fn on_command(&mut self, command: Command) {
         match command {
             Command::Send(message, steer) => {
+                // A slash command is never steered into a running turn: it queues behind it for every harness.
+                let steer = steer && !message.text.trim_start().starts_with('/');
                 // A held turn's prompt has answered, so there is nothing to steer into: the message goes to the queue,
                 // and the hold lets go so it is sent now.
                 if self.turn.is_some() && steer && self.can_steer() && !self.holding() {
@@ -994,37 +1026,73 @@ impl Actor {
         }
     }
 
-    /// Every adapter is asked through `_session/steering`; one that refuses gets the message queued instead.
+    /// Whether this actor has a live agent session to steer or cancel-restart.
     fn can_steer(&self) -> bool {
         self.connection.is_some() && !self.gone
     }
 
     async fn steer(&mut self, message: QueuedMessage) {
-        let (Some(connection), Some(sid)) = (self.connection.clone(), self.session_id.clone())
-        else {
-            return;
-        };
-        let reply = connection.request(
-            "_session/steering",
-            json!({
-                "sessionId": sid,
-                "prompt": [{"type": "text", "text": message.text}],
-                "_meta": {"steering": {"idleBehavior": "promptRequired"}}
-            }),
-        );
-        match deadline("steering the session", reply).await {
-            Ok(result) if result["outcome"] == "injected" => {
-                // A message from another session keeps saying so; otherwise it reads as steered in.
-                self.sent(
-                    message.text.clone(),
-                    Some(message.origin.clone().unwrap_or(EntryOrigin::Steer)),
-                    true,
-                );
-            }
-            _ => {
+        let adapter = self.harness.adapter();
+        match decide_steer(adapter, !message.attachments.is_empty()) {
+            SteerPlan::Refuse(_) => {
                 self.host.db.enqueue(&self.id, &message);
                 self.queue.push_back(message);
             }
+            SteerPlan::InterruptRestart => {
+                self.restart_steer(message).await;
+            }
+            SteerPlan::Active => {
+                let (Some(connection), Some(sid)) =
+                    (self.connection.clone(), self.session_id.clone())
+                else {
+                    return;
+                };
+                let mut prompt = vec![json!({"type": "text", "text": message.text})];
+                if adapter.steering_accepts_attachments {
+                    for attachment in &message.attachments {
+                        if let Some(block) = self.host.attachment_block(attachment, &self.id) {
+                            prompt.push(block);
+                        }
+                    }
+                }
+                let reply = connection.request(
+                    "_session/steering",
+                    json!({
+                        "sessionId": sid,
+                        "prompt": prompt,
+                        "_meta": {"steering": {"idleBehavior": "promptRequired"}}
+                    }),
+                );
+                match deadline("steering the session", reply).await {
+                    Ok(result) if result["outcome"] == "injected" => {
+                        // A message from another session keeps saying so; otherwise it reads as steered in.
+                        self.sent(
+                            message.text.clone(),
+                            Some(message.origin.clone().unwrap_or(EntryOrigin::Steer)),
+                            true,
+                        );
+                    }
+                    // A refused active steer cancels the running turn and starts a replacement attempt rather than
+                    // silently dropping back into the queue.
+                    _ => self.restart_steer(message).await,
+                }
+            }
+        }
+    }
+
+    /// Cancels the running turn and places the steering message at the front of the queue so it runs immediately
+    /// as a replacement attempt, tagged with `EntryOrigin::SteerRestart`.
+    async fn restart_steer(&mut self, mut message: QueuedMessage) {
+        message.origin = Some(message.origin.unwrap_or(EntryOrigin::SteerRestart));
+        self.host.db.enqueue(&self.id, &message);
+        self.queue.push_front(message);
+        self.publish_state();
+        self.interrupt();
+        if self.holding()
+            && let Some(hold) = self.turn.as_mut().and_then(|turn| turn.hold.as_mut())
+        {
+            hold.result = json!({"stopReason": "cancelled"});
+            self.let_go().await;
         }
     }
 
@@ -2618,5 +2686,59 @@ mod tests {
                 .expect("a waiter went unanswered")
                 .unwrap();
         }
+    }
+
+    #[test]
+    fn steering_plan_follows_each_adapters_declared_capabilities() {
+        assert_eq!(decide_steer(Harness::Claude.adapter(), false), SteerPlan::Active);
+        assert_eq!(decide_steer(Harness::Claude.adapter(), true), SteerPlan::Active);
+        assert_eq!(decide_steer(Harness::Codex.adapter(), false), SteerPlan::InterruptRestart);
+        assert_eq!(decide_steer(Harness::Codex.adapter(), true), SteerPlan::InterruptRestart);
+        assert_eq!(decide_steer(Harness::OpenCode.adapter(), false), SteerPlan::Active);
+        assert_eq!(decide_steer(Harness::OpenCode.adapter(), true), SteerPlan::InterruptRestart);
+        assert_eq!(decide_steer(Harness::Antigravity.adapter(), false), SteerPlan::InterruptRestart);
+        assert_eq!(decide_steer(Harness::Antigravity.adapter(), true), SteerPlan::InterruptRestart);
+    }
+
+    #[tokio::test]
+    async fn slash_command_always_queues_even_when_steer_is_requested() {
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::Claude);
+        let mut actor = actor(&host, &summary);
+        let _agent = connect(&mut actor);
+        actor.turn = Some(Turn { run: 1, ordinal: 1, generation: 1, from: 0, hold: None });
+
+        actor.on_command(Command::Send(message("/compact"), true)).await;
+
+        assert_eq!(actor.queue.len(), 1, "slash commands must queue while a turn runs");
+        assert_eq!(actor.queue[0].text, "/compact");
+        assert_eq!(actor.queue[0].origin, None);
+    }
+
+    #[tokio::test]
+    async fn interrupt_restart_harness_cancels_and_queues_steer_restart_at_front() {
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::Codex);
+        let mut actor = actor(&host, &summary);
+        let agent = connect(&mut actor);
+        actor.turn = Some(Turn { run: 1, ordinal: 1, generation: 1, from: 0, hold: None });
+        // An already-queued message waits behind the promoted steer.
+        let earlier = message("later");
+        host.db.enqueue(&summary.id, &earlier);
+        actor.queue.push_back(earlier);
+
+        actor.on_command(Command::Send(message("switch course"), true)).await;
+
+        assert_eq!(actor.queue.len(), 2);
+        assert_eq!(actor.queue[0].text, "switch course");
+        assert_eq!(actor.queue[0].origin, Some(EntryOrigin::SteerRestart));
+        assert_eq!(actor.queue[1].text, "later");
+        // Verify session/cancel was sent to the running turn.
+        use std::io::BufRead;
+        agent.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(agent).read_line(&mut line).unwrap();
+        let cancel: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(cancel["method"], "session/cancel");
     }
 }

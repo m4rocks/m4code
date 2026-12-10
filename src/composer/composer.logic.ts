@@ -18,13 +18,21 @@ export function isBusy(status: ThreadStatus | null | undefined): boolean {
 /** What a keypress in the composer should do. */
 export type KeyIntent = "send" | "queue" | "steer" | "newline" | "menu" | "none";
 
+export type FollowUpBehavior = "queue" | "steer";
+
 export interface KeyPress {
   key: string;
   shiftKey: boolean;
   /** Command on macOS, Control elsewhere. */
   modKey: boolean;
-  /** The thread is mid-turn: Enter queues behind the running turn and Mod+Enter steers into it. */
+  /** The thread is mid-turn: Enter uses `followUp` and Mod+Enter does the opposite. */
   working: boolean;
+  /** Default follow-up action while a turn is running (defaults to `"queue"`). */
+  followUp?: FollowUpBehavior;
+  /** Slash commands always queue while a turn runs so they never replace the agent's task. */
+  isSlash?: boolean;
+  /** False for harnesses whose adapter declares `queueOnly` steering. */
+  canSteer?: boolean;
   /** An input method is composing, so Enter belongs to the IME. */
   composing: boolean;
   /** The slash or mention menu owns Enter, Tab and the arrows while it is open. */
@@ -34,8 +42,8 @@ export interface KeyPress {
 const MENU_KEYS = ["ArrowDown", "ArrowUp", "Tab", "Escape"];
 
 /**
- * Enter sends, Shift+Enter breaks the line, and while the agent works Enter queues the text while Mod+Enter
- * steers it into the running turn.
+ * Enter sends, Shift+Enter breaks the line, and while the agent works Enter follows `followUp` while Mod+Enter
+ * does the opposite (slash commands and `queueOnly` harnesses always queue).
  */
 export function resolveKeyIntent(press: KeyPress): KeyIntent {
   if (press.composing) return "none";
@@ -44,7 +52,10 @@ export function resolveKeyIntent(press: KeyPress): KeyIntent {
   if (press.menu) return "menu";
   if (press.shiftKey) return "newline";
   if (!press.working) return "send";
-  return press.modKey ? "steer" : "queue";
+  if (press.isSlash || press.canSteer === false) return "queue";
+  const primary: FollowUpBehavior = press.followUp ?? "queue";
+  const opposite: FollowUpBehavior = primary === "steer" ? "queue" : "steer";
+  return press.modKey ? opposite : primary;
 }
 
 /** `⌘` on a Mac, `Ctrl` elsewhere; the hint under the box names the steering chord. */

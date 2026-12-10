@@ -9,7 +9,7 @@ use ts_rs::TS;
 pub mod github;
 pub mod harness_config;
 
-pub use crate::harness::Harness;
+pub use crate::harness::{Harness, SteeringMode};
 pub use crate::harness::acp::{ElicitationField, ElicitationKind, ElicitationOption};
 pub use crate::harness::defaults::Effort;
 pub use crate::harness::permission::Permission;
@@ -20,7 +20,7 @@ pub const PROTOCOL_VERSION: u32 = 1;
 
 /// What this host can do. A client hides what a host lacks rather than failing on it.
 pub const CAPABILITIES: &[&str] = &[
-    "threads", "turn-steering", "turn-queue", "approvals", "questions", "plans", "attachments", "compaction",
+    "threads", "turn-steering", "turn-steer-restart", "turn-queue", "approvals", "questions", "plans", "attachments", "compaction",
     "thread.settle", "thread.snooze", "thread.pin", "thread.archive", "usage.windows", "usage.pace", "usage.spend",
     "git.status", "git.diff", "git.commit", "git.push", "git.checkpoints", "git.worktrees", "files.read",
     "files.write", "files.search", "terminal", "lsp", "skills", "github", "platform", "devices.pair", "peers", "handoff", "side-chat",
@@ -240,6 +240,8 @@ pub struct QueuedMessage {
 pub enum EntryOrigin {
     /// Sent into the running turn instead of waiting for it to end.
     Steer,
+    /// Steered by cancelling the running turn and starting a replacement attempt.
+    SteerRestart,
     /// Sent by another session's agent, such as the first message of a session it started.
     Session { id: String, title: String },
 }
@@ -279,6 +281,19 @@ pub struct HarnessInfo {
     pub efforts: Vec<Effort>,
     pub permissions: Vec<Permission>,
     pub capabilities: Vec<String>,
+    /// How this harness handles a message steered into a running turn.
+    #[serde(default)]
+    pub steering: SteeringMode,
+    /// Whether active steering interrupts in-flight tool calls.
+    #[serde(default)]
+    pub steering_interrupts_tools: bool,
+    /// Whether active steering accepts attachments; when false, steering with attachments restarts the turn.
+    #[serde(default)]
+    pub steering_accepts_attachments: bool,
+    /// Shown in the composer when `steering` is `queueOnly`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub steering_reason: Option<String>,
     /// The slash commands this harness's last session advertised; empty until one has run.
     pub commands: Vec<Command>,
 }
@@ -552,6 +567,39 @@ pub struct EditorChoice {
     pub available: bool,
     /// The one a plain click uses: the remembered pick, else the first installed.
     pub preferred: bool,
+}
+
+/// One CLI prerequisite checked by the desktop setup wizard (`git`, `gh`, `node`).
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolCheck {
+    pub id: String,
+    pub label: String,
+    pub installed: bool,
+    pub authenticated: Option<bool>,
+    pub version: Option<String>,
+    pub detail: Option<String>,
+}
+
+/// Tailscale connectivity and HTTPS Serve status on this host.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TailscaleCheck {
+    pub installed: bool,
+    pub connected: bool,
+    pub dns_name: Option<String>,
+    pub ipv4: Option<String>,
+    pub https_url: Option<String>,
+    pub https_error: Option<String>,
+}
+
+/// Snapshot of local CLIs, editors, and Tailscale status returned by `platform.checks`.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemChecks {
+    pub tools: Vec<ToolCheck>,
+    pub tailscale: TailscaleCheck,
+    pub editors: Vec<EditorChoice>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]

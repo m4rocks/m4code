@@ -4,7 +4,7 @@ import type { Entry } from "@/protocol/Entry";
 import type { ThreadDetail } from "@/protocol/ThreadDetail";
 import type { ThreadState } from "@/protocol/ThreadState";
 
-import { useSelection } from "./selection";
+import { resetSelectionRestore, tryRestoreSelection, useSelection } from "./selection";
 import { useAppStore } from "./store";
 
 const mocks = vi.hoisted(() => ({
@@ -84,6 +84,8 @@ beforeEach(() => {
   mocks.getThread.mockReset().mockImplementation((id: string) => Promise.resolve(detail(id, [{ User: "hi" }])));
   mocks.unsubscribeThread.mockReset().mockResolvedValue(null);
   mocks.triageThread.mockReset().mockResolvedValue(null);
+  localStorage.clear();
+  resetSelectionRestore();
   useSelection.setState({ threadId: null });
   useAppStore.setState({
     status: "open",
@@ -138,5 +140,35 @@ describe("selection", () => {
     ]);
     expect(mocks.getThread).toHaveBeenCalledTimes(1);
     expect(mocks.unsubscribeThread).not.toHaveBeenCalled();
+  });
+
+  it("remembers the last opened session and restores it once loaded", async () => {
+    useSelection.getState().select("t1");
+    await settle();
+
+    // Simulate a fresh startup before the host welcome populates threads.
+    useSelection.setState({ threadId: null });
+    useAppStore.setState({ threads: {}, details: {}, openThreads: [] });
+    resetSelectionRestore();
+    tryRestoreSelection();
+    expect(useSelection.getState().threadId).toBeNull();
+
+    useAppStore.setState({ threads: { t1: detail("t1", []).summary } });
+    tryRestoreSelection();
+    await settle();
+    expect(useSelection.getState().threadId).toBe("t1");
+  });
+
+  it("does not override an explicit selection to Home before startup restore completes", async () => {
+    useSelection.getState().select("t1");
+    await settle();
+
+    useSelection.setState({ threadId: null });
+    resetSelectionRestore();
+    useSelection.getState().select(null);
+
+    useAppStore.setState({ threads: { t1: detail("t1", []).summary } });
+    tryRestoreSelection();
+    expect(useSelection.getState().threadId).toBeNull();
   });
 });

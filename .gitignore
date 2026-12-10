@@ -4,6 +4,7 @@
 /dist
 /node_modules
 /.m4code
+/.vercel
 /test-results
 /playwright-report
 /mod/tsconfig.json

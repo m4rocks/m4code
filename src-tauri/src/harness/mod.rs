@@ -75,6 +75,19 @@ impl CatalogModel {
     }
 }
 
+/// How a harness takes a message sent while a turn is running.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SteeringMode {
+    /// Injects into the running turn via `_session/steering`, falling back to cancel-and-restart if refused.
+    Active,
+    /// Cancels the running turn (`session/cancel`) and starts a replacement attempt with the steering message.
+    #[default]
+    InterruptRestart,
+    /// Steering is unavailable; messages wait in the queue.
+    QueueOnly,
+}
+
 /// How m4code drives one harness: the parts that differ between them. Each lives in its own file.
 pub struct Adapter {
     pub name: &'static str,
@@ -118,6 +131,14 @@ pub struct Adapter {
     pub copies_skills: bool,
     /// The actions the core may take with this agent (`capabilities.rs`).
     pub capabilities: capabilities::Capabilities,
+    /// How this harness handles a message steered into a running turn.
+    pub steering: SteeringMode,
+    /// Whether active steering cancels in-flight tool calls.
+    pub steering_interrupts_tools: bool,
+    /// Whether active steering accepts image/file attachments; if false, steering with attachments restarts the turn.
+    pub steering_accepts_attachments: bool,
+    /// Shown in the composer when `steering` is `QueueOnly`.
+    pub steering_reason: Option<&'static str>,
     /// Parts of m4code's MCP server its sessions and subagents never get, such as `mcp::PREFER_OWN_TOOLS`.
     pub mcp_off: &'static [&'static str],
     /// Reads the figures its sessions report outside ACP, such as the files Claude Code's mod writes.
@@ -418,6 +439,10 @@ static UNAVAILABLE_ADAPTER: Adapter = Adapter {
     probe_session_meta: None,
     copies_skills: false,
     capabilities: capabilities::Capabilities::NONE,
+    steering: SteeringMode::QueueOnly,
+    steering_interrupts_tools: false,
+    steering_accepts_attachments: false,
+    steering_reason: Some("This adapter is unavailable in this build."),
     mcp_off: &[],
     reports: None,
     native_sessions: None,
@@ -557,7 +582,7 @@ fn subagent_server(agent: Agent) -> Result<Server, String> {
 /// `name` on the PATH; a desktop launch's PATH may lack what only the login shell's startup files add.
 pub(crate) fn find(name: &str) -> Option<PathBuf> {
     crate::platform::find_executable(name).or_else(|| {
-        crate::platform::reload_path();
+        crate::platform::ensure_login_path();
         crate::platform::find_executable(name)
     })
 }

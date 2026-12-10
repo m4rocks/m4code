@@ -1,0 +1,12 @@
+/Users/m4rocks/Developer/m4code/spikes/web/target/wasm32-unknown-unknown/release/build/mime_guess/32d2adf923c647bd/out/mime_guess-32d2adf923c647bd.d: /Users/m4rocks/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/mime_guess-2.0.5/src/lib.rs /Users/m4rocks/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/mime_guess-2.0.5/src/impl_bin_search.rs /Users/m4rocks/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/mime_guess-2.0.5/src/mime_types.rs /Users/m4rocks/Developer/m4code/spikes/web/target/wasm32-unknown-unknown/release/build/mime_guess/7acdcb556ce6c56b/out/mime_types_generated.rs
+
+/Users/m4rocks/Developer/m4code/spikes/web/target/wasm32-unknown-unknown/release/build/mime_guess/32d2adf923c647bd/out/libmime_guess-32d2adf923c647bd.rlib: /Users/m4rocks/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/mime_guess-2.0.5/src/lib.rs /Users/m4rocks/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/mime_guess-2.0.5/src/impl_bin_search.rs /Users/m4rocks/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/mime_guess-2.0.5/src/mime_types.rs /Users/m4rocks/Developer/m4code/spikes/web/target/wasm32-unknown-unknown/release/build/mime_guess/7acdcb556ce6c56b/out/mime_types_generated.rs
+
+/Users/m4rocks/Developer/m4code/spikes/web/target/wasm32-unknown-unknown/release/build/mime_guess/32d2adf923c647bd/out/libmime_guess-32d2adf923c647bd.rmeta: /Users/m4rocks/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/mime_guess-2.0.5/src/lib.rs /Users/m4rocks/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/mime_guess-2.0.5/src/impl_bin_search.rs /Users/m4rocks/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/mime_guess-2.0.5/src/mime_types.rs /Users/m4rocks/Developer/m4code/spikes/web/target/wasm32-unknown-unknown/release/build/mime_guess/7acdcb556ce6c56b/out/mime_types_generated.rs
+
+/Users/m4rocks/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/mime_guess-2.0.5/src/lib.rs:
+/Users/m4rocks/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/mime_guess-2.0.5/src/impl_bin_search.rs:
+/Users/m4rocks/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/mime_guess-2.0.5/src/mime_types.rs:
+/Users/m4rocks/Developer/m4code/spikes/web/target/wasm32-unknown-unknown/release/build/mime_guess/7acdcb556ce6c56b/out/mime_types_generated.rs:
+
+# env-dep:MIME_TYPES_GENERATED_PATH=/Users/m4rocks/Developer/m4code/spikes/web/target/wasm32-unknown-unknown/release/build/mime_guess/7acdcb556ce6c56b/out/mime_types_generated.rs

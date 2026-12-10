@@ -1,0 +1,3 @@
+cargo::rustc-check-cfg=cfg(gles)
+cargo::rustc-check-cfg=cfg(gpui_leak_detection)
+cargo::rerun-if-env-changed=GPUI_LEAK_DETECTION

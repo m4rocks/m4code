@@ -126,6 +126,20 @@ fn read_login_path_once() {
     }
 }
 
+/// Populate the login shell's PATH at most once per process, so probing missing executables does not spawn a shell
+/// repeatedly. Explicit refreshes still call [`reload_path`].
+pub fn ensure_login_path() {
+    #[cfg(unix)]
+    read_login_path_once();
+    #[cfg(not(unix))]
+    {
+        static READ: std::sync::Once = std::sync::Once::new();
+        if !cfg!(test) {
+            READ.call_once(reload_path);
+        }
+    }
+}
+
 /// Start `command` with the login shell's PATH. A program may need others from the same folders, like `tsc` and `npx`
 /// needing `node` from nvm, which a desktop launch's minimal PATH lacks, even when the program itself is on the minimal
 /// PATH. Waits for the first read of that PATH, so call it off the UI thread. Windows programs inherit the PATH
