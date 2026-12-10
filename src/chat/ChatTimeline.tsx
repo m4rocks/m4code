@@ -36,6 +36,9 @@ import {
   SubagentReportRow,
   UserMessageRow,
 } from "./TimelineRows";
+import { effortLabel } from "@/composer/controls.logic";
+
+import { withHarnessOptions } from "./retry.logic";
 import { buildTimeline, type TimelineRow, type WorkItem } from "./timeline.logic";
 import { foldTurns, type TurnHeader } from "./fold.logic";
 import { TurnHeaderRow } from "./TurnHeader";
@@ -219,7 +222,15 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
   const spans = state?.turns ?? EMPTY_SPANS;
   const turnStartedAt = state?.turnStartedAt ?? null;
   const checkpoints = state?.checkpoints ?? EMPTY_CHECKPOINTS;
-  const config = state?.config ?? EMPTY_CONFIG;
+  const liveConfig = state?.config ?? EMPTY_CONFIG;
+  const harness = useAppStore((store) => store.harnesses.find((info) => info.harness === thread?.harness));
+  const threadEffort = thread?.effort ?? null;
+  const threadModel = thread?.model ?? null;
+  // A session whose agent is not running has no live config; the retry buttons fall back to the harness's own.
+  const config = useMemo(
+    () => withHarnessOptions(liveConfig, harness, { effort: threadEffort, model: threadModel }, effortLabel),
+    [liveConfig, harness, threadEffort, threadModel],
+  );
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);

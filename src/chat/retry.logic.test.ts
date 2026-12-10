@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
 
 import type { ConfigOption } from "@/protocol/ConfigOption";
+import type { Effort } from "@/protocol/Effort";
 
 import {
   buildRetryPrompt,
   nextThinkingLevel,
   stripRetryPrefix,
-  thoughtLevelOption,
-} from "./retry.logic";
+  thoughtLevelOption, withHarnessOptions } from "./retry.logic";
 
 const thoughtOption = (current: string, choices: [string, string][]): ConfigOption => ({
   id: "thought_level",
@@ -114,3 +114,23 @@ describe("buildRetryPrompt", () => {
   });
 });
 
+
+describe("withHarnessOptions", () => {
+  const harness = { efforts: ["low", "medium", "high"] as Effort[], models: [{ id: "opus", name: "Opus" }, { id: "sonnet", name: "Sonnet" }] };
+  const label = (effort: Effort) => effort.toUpperCase();
+
+  it("gives a session with no live config the harness's levels and models, at the thread's own", () => {
+    const config = withHarnessOptions([], harness, { effort: "medium", model: "opus" }, label);
+    expect(nextThinkingLevel(config)).toEqual({
+      kind: "higher",
+      level: { id: "thought_level", category: "thought_level", value: "high", label: "HIGH" },
+    });
+    expect(config.find((option) => option.category === "model")?.current).toBe("opus");
+  });
+
+  it("leaves a live session's own options alone", () => {
+    const live = [{ id: "thought_level", name: "Thinking", category: "thought_level", current: "low", choices: [["low", "Low"]] as [string, string][] }];
+    const config = withHarnessOptions(live, harness, { effort: "high", model: "opus" }, label);
+    expect(config.filter((option) => option.category === "thought_level")).toEqual(live);
+  });
+});

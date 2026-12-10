@@ -1,4 +1,6 @@
 import type { ConfigOption } from "@/protocol/ConfigOption";
+import type { Effort } from "@/protocol/Effort";
+import type { ModelInfo } from "@/protocol/ModelInfo";
 
 /**
  * Retrying a turn and raising the thinking level. The legacy app resent the prompt with a prefix and stripped
@@ -45,6 +47,43 @@ export function nextThinkingLevel(config: ConfigOption[]): NextThinking {
     kind: "higher",
     level: { id: option.id, category: option.category, value: next[0], label: next[1] },
   };
+}
+
+/**
+ * The options the retry buttons read, filled in from the harness while the session has none of its own. A session
+ * whose agent is not running (after a restart, before its next message) has no live config, which left a message
+ * without its "Retry with higher thinking" button and with no models to retry with. The thinking levels and models
+ * the composer's picker offers in that case stand in, at the thread's own effort and model; the host keeps a level or
+ * model chosen this way and applies it when the session starts.
+ */
+export function withHarnessOptions(
+  config: ConfigOption[],
+  harness: { efforts: Effort[]; models: ModelInfo[] } | undefined,
+  thread: { effort: string | null; model: string | null } | undefined,
+  labelOf: (effort: Effort) => string,
+): ConfigOption[] {
+  if (harness === undefined) return config;
+  const extra: ConfigOption[] = [];
+  if (thoughtLevelOption(config) === null && harness.efforts.length > 0) {
+    extra.push({
+      id: "thought_level",
+      name: "Thinking",
+      category: "thought_level",
+      current: thread?.effort ?? "",
+      choices: harness.efforts.map((effort) => [effort, labelOf(effort)]),
+    });
+  }
+  const hasModel = config.some((option) => option.category === "model" || option.id === "model");
+  if (!hasModel && harness.models.length > 0) {
+    extra.push({
+      id: "model",
+      name: "Model",
+      category: "model",
+      current: thread?.model ?? "",
+      choices: harness.models.map((model) => [model.id, model.name]),
+    });
+  }
+  return extra.length === 0 ? config : [...config, ...extra];
 }
 
 const RETRY_HIGHER_PREFIX = "Please retry this request with higher thinking:";
