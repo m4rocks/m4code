@@ -34,7 +34,7 @@ export function TraceBadge({
 }
 
 /**
- * A message's action: a 27px square (`size-6` on the 4.5px spacing step), a 15px icon, muted until the pointer reaches it. Other props reach
+ * A message's action: a 24px square (`size-6`), a 15px icon, muted until the pointer reaches it. Other props reach
  * the button, so it can be a menu's trigger.
  */
 export function MessageActionButton({
