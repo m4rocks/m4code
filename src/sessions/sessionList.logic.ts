@@ -302,9 +302,19 @@ export interface SnoozePreset {
 
 const HOUR_MS = 60 * 60 * 1000;
 const MONDAY = 1;
+const TIME_FORMAT = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
+const WEEKDAY_FORMAT = new Intl.DateTimeFormat(undefined, { weekday: "short" });
+
+let cachedPresetsMinute = -1;
+let cachedPresets: SnoozePreset[] = [];
 
 /** The snooze menu: an hour, this evening, tomorrow morning, next week. Soonest first. */
 export function snoozePresets(now: number): SnoozePreset[] {
+  const minute = Math.floor(now / 60_000);
+  if (minute === cachedPresetsMinute && cachedPresets.length > 0 && cachedPresets[0]!.until > now) {
+    // Only reuse when the `In 1 hour` offset aligns to the exact `now` (within the same second) or cache formatting.
+    if (Math.abs(cachedPresets[0]!.until - (now + HOUR_MS)) < 1_000) return cachedPresets;
+  }
   const options: SnoozePreset[] = [
     preset("hour", "In 1 hour", now + HOUR_MS, now),
     preset("tonight", "This evening", localWake(now, 0, 18, 0), now),
@@ -312,17 +322,20 @@ export function snoozePresets(now: number): SnoozePreset[] {
     preset("next-week", "Next week", localWake(now, daysUntilMonday(now), 9, 0), now),
   ];
   const seen = new Set<number>();
-  return options
+  const result = options
     // A time that has already passed today is not on the menu.
     .filter((option) => option.until > now)
     .sort((left, right) => left.until - right.until)
     // Two options landing on one minute are one option; the sooner label stays.
     .filter((option) => {
-      const minute = Math.floor(option.until / 60_000);
-      if (seen.has(minute)) return false;
-      seen.add(minute);
+      const m = Math.floor(option.until / 60_000);
+      if (seen.has(m)) return false;
+      seen.add(m);
       return true;
     });
+  cachedPresetsMinute = minute;
+  cachedPresets = result;
+  return result;
 }
 
 function preset(id: string, label: string, until: number, now: number): SnoozePreset {
@@ -343,7 +356,14 @@ function daysUntilMonday(now: number): number {
 
 export function wakeTimeLabel(until: number, now: number): string {
   const wake = new Date(until);
-  const time = wake.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
-  if (new Date(now).toDateString() === wake.toDateString()) return time;
-  return `${wake.toLocaleDateString(undefined, { weekday: "short" })} ${time}`;
+  const nowDate = new Date(now);
+  const time = TIME_FORMAT.format(wake);
+  if (
+    nowDate.getFullYear() === wake.getFullYear() &&
+    nowDate.getMonth() === wake.getMonth() &&
+    nowDate.getDate() === wake.getDate()
+  ) {
+    return time;
+  }
+  return `${WEEKDAY_FORMAT.format(wake)} ${time}`;
 }

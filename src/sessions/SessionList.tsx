@@ -3,7 +3,7 @@ import { restrictToParentElement, restrictToVerticalAxis } from "@dnd-kit/modifi
 import { SortableContext, arrayMove, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
 import { useAppStore } from "@/runtime/store";
@@ -33,8 +33,10 @@ import { useNow } from "./useNow";
 
 type Confirmation = { id: string; title: string };
 
+const DND_MODIFIERS = [restrictToVerticalAxis, restrictToParentElement];
+
 /** One draggable root session together with any visible subagent rows tucked beneath it. */
-function SortableSessionGroup({
+const SortableSessionGroup = memo(function SortableSessionGroup({
   id,
   disabled,
   children,
@@ -44,10 +46,13 @@ function SortableSessionGroup({
   children: ReactNode;
 }) {
   const { setNodeRef, listeners, transform, transition, isDragging } = useSortable({ id, disabled });
-  const style = {
-    transform: CSS.Translate.toString(transform),
-    transition,
-  };
+  const style =
+    transform !== null || transition !== undefined
+      ? {
+          transform: CSS.Translate.toString(transform),
+          transition,
+        }
+      : undefined;
   return (
     <div
       ref={setNodeRef}
@@ -58,7 +63,7 @@ function SortableSessionGroup({
       {children}
     </div>
   );
-}
+});
 
 /**
  * An open shelf's sessions. The Done shelf grows with every finished session, so it scrolls in a capped box and only
@@ -111,7 +116,12 @@ export function SessionList({
   const projects = useAppStore((state) => state.projects);
   const threads = useAppStore((state) => state.threads);
   const threadHosts = useAppStore((state) => state.threadHosts);
-  const environments = useAppStore((state) => state.environments);
+  const welcomeHostName = useAppStore((state) => state.welcome?.host.hostName ?? null);
+  const envSignature = useAppStore((state) => {
+    const entries = Object.values(state.environments);
+    if (entries.length === 0) return "";
+    return entries.map((e) => `${e.id}\u0000${e.name}\u0000${e.isLocal ? "1" : "0"}`).join("\u0001");
+  });
   const now = useNow();
 
   const [childrenOpen, setChildrenOpen] = useState<Record<string, boolean>>({});
@@ -124,65 +134,88 @@ export function SessionList({
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
 
-  const rows = buildSessionList(Object.values(threads), now, { childrenOpen, shelves });
-  const projectName = (id: string | null) => projects.find((project) => project.id === id)?.name ?? "";
-  const hostNameOf = (id: string) => {
-    const owner = threadHosts[id];
-    return owner ? (environments[owner]?.name ?? "") : "";
-  };
+  const projectNames = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const project of projects) map.set(project.id, project.name);
+    return map;
+  }, [projects]);
 
-  const holds = (thread: SessionThread) => {
-    if (hostId !== null && threadHosts[thread.id] !== hostId) return false;
-    if (projectId !== null && thread.projectId !== projectId) return false;
-    return query === "" || names(thread);
-  };
-
-  const names = (thread: SessionThread) => {
-    const title = thread.title.toLowerCase();
-    const project = projectName(thread.projectId).toLowerCase();
-    const device = hostNameOf(thread.id).toLowerCase();
-    return (
-      title.includes(query) ||
-      project.includes(query) ||
-      device.includes(query) ||
-      thread.cwd.toLowerCase().includes(query)
-    );
-  };
-
-  /**
-   * A row stays while it or one of its ancestors holds: a matching child under a parent that does not match would be
-   * read as a session at the top of the list, and the tree would come apart.
-   */
-  const keeps = (thread: SessionThread): boolean => {
-    let current: SessionThread | undefined = thread;
-    const seen = new Set<string>();
-    while (current !== undefined && !seen.has(current.id)) {
-      if (holds(current)) return true;
-      if (query === "") return false;
-      seen.add(current.id);
-      current = current.parentId === null ? undefined : threads[current.parentId];
+  const envMeta = useMemo(() => {
+    const map = new Map<string, { name: string; isLocal: boolean }>();
+    if (envSignature !== "") {
+      for (const part of envSignature.split("\u0001")) {
+        const [id, name, isLocal] = part.split("\u0000");
+        if (id !== undefined) map.set(id, { name: name ?? "", isLocal: isLocal === "1" });
+      }
     }
-    return false;
-  };
+    return map;
+  }, [envSignature]);
 
-  // The rows keep the order the logic gave them: the sessions first, then each shelf with the sessions it holds.
-  const groups: { shelf: Extract<Row, { kind: "shelf" }>; rows: Row[] }[] = [];
-  const top: Row[] = [];
-  for (const row of rows) {
-    if (row.kind === "shelf") groups.push({ shelf: row, rows: [] });
-    else if (groups.length === 0) top.push(row);
-    else groups[groups.length - 1].rows.push(row);
-  }
-
-  const visible = top.filter((row): row is SessionThreadRow =>
-    row.kind === "thread" ? keeps(row.thread) : false,
+  const rows = useMemo(
+    () => buildSessionList(Object.values(threads), now, { childrenOpen, shelves }),
+    [threads, now, childrenOpen, shelves],
   );
-  // Group each top-level session with its visible descendants so dragging a parent moves its subtree together.
-  const blocks: { root: SessionThreadRow; rows: SessionThreadRow[] }[] = [];
-  for (const row of visible) {
-    if (row.depth === 0 || blocks.length === 0) blocks.push({ root: row, rows: [row] });
-    else blocks[blocks.length - 1]!.rows.push(row);
-  }
+
+  const { visible, blocks, folded, sortableIds } = useMemo(() => {
+    const holds = (thread: SessionThread) => {
+      if (hostId !== null && threadHosts[thread.id] !== hostId) return false;
+      if (projectId !== null && thread.projectId !== projectId) return false;
+      if (query === "") return true;
+      const title = thread.title.toLowerCase();
+      if (title.includes(query)) return true;
+      const project = (thread.projectId === null ? "" : (projectNames.get(thread.projectId) ?? "")).toLowerCase();
+      if (project.includes(query)) return true;
+      const owner = threadHosts[thread.id];
+      const device = (owner ? (envMeta.get(owner)?.name ?? "") : "").toLowerCase();
+      if (device.includes(query)) return true;
+      return thread.cwd.toLowerCase().includes(query);
+    };
+
+    const keeps = (thread: SessionThread): boolean => {
+      let current: SessionThread | undefined = thread;
+      const seen = new Set<string>();
+      while (current !== undefined && !seen.has(current.id)) {
+        if (holds(current)) return true;
+        if (query === "") return false;
+        seen.add(current.id);
+        current = current.parentId === null ? undefined : threads[current.parentId];
+      }
+      return false;
+    };
+
+    // The rows keep the order the logic gave them: the sessions first, then each shelf with the sessions it holds.
+    const groups: { shelf: Extract<Row, { kind: "shelf" }>; rows: Row[] }[] = [];
+    const top: Row[] = [];
+    for (const row of rows) {
+      if (row.kind === "shelf") groups.push({ shelf: row, rows: [] });
+      else if (groups.length === 0) top.push(row);
+      else groups[groups.length - 1]!.rows.push(row);
+    }
+
+    const nextVisible = top.filter((row): row is SessionThreadRow =>
+      row.kind === "thread" ? keeps(row.thread) : false,
+    );
+    // Group each top-level session with its visible descendants so dragging a parent moves its subtree together.
+    const nextBlocks: { root: SessionThreadRow; rows: SessionThreadRow[] }[] = [];
+    for (const row of nextVisible) {
+      if (row.depth === 0 || nextBlocks.length === 0) nextBlocks.push({ root: row, rows: [row] });
+      else nextBlocks[nextBlocks.length - 1]!.rows.push(row);
+    }
+    const shelved = groups.map((group) => ({
+      shelf: group.shelf,
+      rows: group.rows.filter((row): row is SessionThreadRow => row.kind === "thread" && keeps(row.thread)),
+    }));
+    // A folded shelf still shows its header and count; only a search that nothing in it holds hides it. The logic only
+    // lists an open shelf's rows, so a folded one is kept while the search is empty.
+    const nextFolded = shelved.filter((group) => query === "" || group.rows.length > 0);
+    return {
+      visible: nextVisible,
+      blocks: nextBlocks,
+      folded: nextFolded,
+      sortableIds: nextBlocks.map((block) => block.root.thread.id),
+    };
+  }, [rows, hostId, projectId, query, threadHosts, projectNames, envMeta, threads]);
+
   const handleDragEnd = ({ active, over }: DragEndEvent) => {
     if (!over || active.id === over.id) return;
     const oldIndex = blocks.findIndex((block) => block.root.thread.id === active.id);
@@ -195,19 +228,24 @@ export function SessionList({
     const wasPinned = moved.pinnedAt !== null;
     moveSession(moved.id, place.position, place.pinned !== wasPinned ? place.pinned : undefined);
   };
-  const shelved = groups.map((group) => ({
-    shelf: group.shelf,
-    rows: group.rows.filter((row): row is SessionThreadRow => row.kind === "thread" && keeps(row.thread)),
-  }));
-  // A folded shelf still shows its header and count; only a search that nothing in it holds hides it. The logic only
-  // lists an open shelf's rows, so a folded one is kept while the search is empty.
-  const folded = shelved.filter((group) => query === "" || group.rows.length > 0);
 
-  const toggleChildren = (id: string) => {
+  const toggleChildren = useCallback((id: string) => {
     // A parent with no explicit state follows the default: open while it is still going, folded once settled.
-    const settled = threads[id]?.settledAt != null;
+    const settled = useAppStore.getState().threads[id]?.settledAt != null;
     setChildrenOpen((previous) => ({ ...previous, [id]: !(previous[id] ?? !settled) }));
-  };
+  }, []);
+
+  const handleStartRename = useCallback((thread: SessionThread) => setRenamingThreadId(thread.id), []);
+  const handleEndRename = useCallback(() => setRenamingThreadId(null), []);
+  const handleRequestDelete = useCallback(
+    (thread: SessionThread) => setConfirmation({ id: thread.id, title: thread.title }),
+    [],
+  );
+  const handleToggleShelf = useCallback(
+    (shelf: SessionShelf) =>
+      setShelves((previous) => ({ done: false, snoozed: false, archived: false, [shelf]: !previous[shelf] })),
+    [],
+  );
 
   const confirm = () => {
     const pending = confirmation;
@@ -222,12 +260,13 @@ export function SessionList({
           key={`shelf:${row.shelf}`}
           row={row}
           // One shelf open at a time, so the open one can have the room its cap allows.
-          onToggle={(shelf) =>
-            setShelves((previous) => ({ done: false, snoozed: false, archived: false, [shelf]: !previous[shelf] }))
-          }
+          onToggle={handleToggleShelf}
         />
       );
     }
+    const ownerId = threadHosts[row.thread.id];
+    const owner = ownerId ? envMeta.get(ownerId) : undefined;
+    const projectName = row.thread.projectId === null ? "" : (projectNames.get(row.thread.projectId) ?? "");
     return (
       <SessionRow
         key={`thread:${row.thread.id}`}
@@ -237,10 +276,13 @@ export function SessionList({
         childCount={row.childCount}
         childrenOpen={row.childrenOpen}
         renaming={renamingThreadId === row.thread.id}
+        projectName={projectName}
+        hostName={owner?.name ?? welcomeHostName}
+        isLocalHost={owner?.isLocal ?? false}
         onToggleChildren={toggleChildren}
-        onStartRename={(thread: SessionThread) => setRenamingThreadId(thread.id)}
-        onEndRename={() => setRenamingThreadId(null)}
-        onRequestDelete={(thread) => setConfirmation({ id: thread.id, title: thread.title })}
+        onStartRename={handleStartRename}
+        onEndRename={handleEndRename}
+        onRequestDelete={handleRequestDelete}
         onSelect={onOpenSession}
       />
     );
@@ -259,10 +301,10 @@ export function SessionList({
           <DndContext
             sensors={sensors}
             collisionDetection={closestCenter}
-            modifiers={[restrictToVerticalAxis, restrictToParentElement]}
+            modifiers={DND_MODIFIERS}
             onDragEnd={handleDragEnd}
           >
-            <SortableContext items={blocks.map((block) => block.root.thread.id)} strategy={verticalListSortingStrategy}>
+            <SortableContext items={sortableIds} strategy={verticalListSortingStrategy}>
               <div className="flex flex-col gap-0.5">
                 {blocks.map((block) => (
                   <SortableSessionGroup
@@ -292,25 +334,27 @@ export function SessionList({
         </div>
       )}
 
-      <AlertDialog
-        open={confirmation !== null}
-        onOpenChange={(open) => {
-          if (!open) setConfirmation(null);
-        }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{`Delete ${confirmation?.title ?? "this session"}?`}</AlertDialogTitle>
-            <AlertDialogDescription>
-              The conversation and its history are deleted from the host. This cannot be undone.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={confirm}>Delete</AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      {confirmation !== null ? (
+        <AlertDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setConfirmation(null);
+          }}
+        >
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>{`Delete ${confirmation.title}?`}</AlertDialogTitle>
+              <AlertDialogDescription>
+                The conversation and its history are deleted from the host. This cannot be undone.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Cancel</AlertDialogCancel>
+              <AlertDialogAction onClick={confirm}>Delete</AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      ) : null}
     </div>
   );
 }

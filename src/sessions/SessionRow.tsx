@@ -3,12 +3,11 @@ import { AlarmClock, Check, ChevronRight, Clock, Ellipsis, GitBranch } from "luc
 import { DeviceIcon } from "@/components/DeviceIcon";
 import { HarnessLogo } from "@/components/HarnessLogo";
 import { lastPathSegment } from "@/lib/path";
-import { useRef, useState, type ComponentProps } from "react";
+import { memo, useRef, useState, type ComponentProps } from "react";
 
 import { cn } from "@/lib/utils";
 import type { Harness } from "@/protocol/Harness";
 import { useSelection } from "@/runtime/selection";
-import { useAppStore } from "@/runtime/store";
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/ui/context-menu";
 import { Button } from "@/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/ui/dropdown-menu";
@@ -35,6 +34,9 @@ export interface SessionRowProps {
   childCount: number;
   childrenOpen: boolean;
   renaming: boolean;
+  projectName: string;
+  hostName: string | null;
+  isLocalHost: boolean;
   onToggleChildren: (id: string) => void;
   onStartRename: (thread: SessionThread) => void;
   onEndRename: () => void;
@@ -130,6 +132,7 @@ function RowAction({
 
 /** Snooze from the row: the menu's wake times, or a wake-up now for a session already asleep. */
 function SnoozeButton({ thread, now }: { thread: SessionThread; now: number }) {
+  const [open, setOpen] = useState(false);
   if (isSnoozed(thread, now)) {
     return (
       <RowAction label="Unsnooze" pressed onClick={() => setSnoozed(thread.id, null)}>
@@ -138,20 +141,22 @@ function SnoozeButton({ thread, now }: { thread: SessionThread; now: number }) {
     );
   }
   return (
-    <DropdownMenu>
+    <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger asChild>
         <RowAction label="Snooze">
           <AlarmClock aria-hidden />
         </RowAction>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-48">
-        {snoozePresets(now).map((preset) => (
-          <DropdownMenuItem key={preset.id} className="text-xs" onSelect={() => setSnoozed(thread.id, preset.until)}>
-            <span className="flex-1">{preset.label}</span>
-            <span className="text-subtle-foreground tabular-nums">{preset.when}</span>
-          </DropdownMenuItem>
-        ))}
-      </DropdownMenuContent>
+      {open ? (
+        <DropdownMenuContent align="end" className="w-48">
+          {snoozePresets(now).map((preset) => (
+            <DropdownMenuItem key={preset.id} className="text-xs" onSelect={() => setSnoozed(thread.id, preset.until)}>
+              <span className="flex-1">{preset.label}</span>
+              <span className="text-subtle-foreground tabular-nums">{preset.when}</span>
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      ) : null}
     </DropdownMenu>
   );
 }
@@ -199,13 +204,16 @@ function TitleEditor({
   );
 }
 
-export function SessionRow({
+export const SessionRow = memo(function SessionRow({
   thread,
   now,
   depth,
   childCount,
   childrenOpen,
   renaming,
+  projectName,
+  hostName,
+  isLocalHost,
   onToggleChildren,
   onStartRename,
   onEndRename,
@@ -213,6 +221,8 @@ export function SessionRow({
   onSelect,
 }: SessionRowProps) {
   const selected = useSelection((state) => state.threadId === thread.id);
+  const [dropdownOpen, setDropdownOpen] = useState(false);
+  const [contextOpen, setContextOpen] = useState(false);
   const status = sessionStatus(thread);
   // The session on screen is being read as it changes.
   const unread = !selected && showsUnreadDot(thread, now);
@@ -222,17 +232,9 @@ export function SessionRow({
   const timeValue = snoozed ? snoozeWakeLabel(thread.snoozedUntil ?? now, now) : elapsed.value;
   const timeLabel = snoozed ? `wakes in ${timeValue}` : elapsed.label;
   const worktree = thread.worktree === null ? null : lastPathSegment(thread.worktree);
-  const project = useAppStore((state) =>
-    thread.projectId === null ? null : (state.projects.find((entry) => entry.id === thread.projectId)?.name ?? null),
-  ) ?? lastPathSegment(thread.cwd);
-  const ownerEnv = useAppStore((state) => {
-    const ownerId = state.threadHosts[thread.id];
-    return ownerId ? state.environments[ownerId] : undefined;
-  });
-  const welcomeHostName = useAppStore((state) => state.welcome?.host.hostName ?? null);
-  const hostName = ownerEnv?.name ?? welcomeHostName;
-  const isLocalHost = ownerEnv?.isLocal ?? false;
-  const menu = buildSessionMenu(thread, now);
+  const project = projectName || lastPathSegment(thread.cwd);
+  // Build menu entries lazily only while one of this row's menus is actually open.
+  const menu = dropdownOpen || contextOpen ? buildSessionMenu(thread, now) : null;
 
   const describe =
     `${thread.title}, ${STATUS_LABEL[status]}, ${HARNESS_NAME[thread.harness]}` +
@@ -245,8 +247,8 @@ export function SessionRow({
   };
 
   return (
-    <DropdownMenu>
-      <ContextMenu>
+    <DropdownMenu open={dropdownOpen} onOpenChange={setDropdownOpen}>
+      <ContextMenu onOpenChange={setContextOpen}>
         <ContextMenuTrigger asChild>
           <div
             role="button"
@@ -358,13 +360,17 @@ export function SessionRow({
             </div>
           </div>
         </ContextMenuTrigger>
-        <ContextMenuContent className="w-52">
-          <SessionMenuEntries entries={menu} onAction={onAction} primitives={contextMenuPrimitives} />
-        </ContextMenuContent>
+        {contextOpen && menu !== null ? (
+          <ContextMenuContent className="w-52">
+            <SessionMenuEntries entries={menu} onAction={onAction} primitives={contextMenuPrimitives} />
+          </ContextMenuContent>
+        ) : null}
       </ContextMenu>
-      <DropdownMenuContent className="w-52" align="end">
-        <SessionMenuEntries entries={menu} onAction={onAction} primitives={dropdownMenuPrimitives} />
-      </DropdownMenuContent>
+      {dropdownOpen && menu !== null ? (
+        <DropdownMenuContent className="w-52" align="end">
+          <SessionMenuEntries entries={menu} onAction={onAction} primitives={dropdownMenuPrimitives} />
+        </DropdownMenuContent>
+      ) : null}
     </DropdownMenu>
   );
-}
+});

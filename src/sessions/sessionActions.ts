@@ -3,13 +3,13 @@ import { toast } from "sonner";
 import { compactThread, reviewThread } from "@/chat/actions";
 import { api } from "@/runtime/api";
 import { useSelection } from "@/runtime/selection";
-import { useAppStore } from "@/runtime/store";
+import { patchThreadOptimistic, useAppStore } from "@/runtime/store";
 
 import { buildSessionList, threadRowIds, type SessionThread } from "./sessionList.logic";
 
 /**
  * The writes the session list makes. Triage covers pinning, settling, snoozing, reading and archiving, so one
- * helper carries most of the menu; the rest wraps a host call and reports a failure in a toast.
+ * helper carries most of the menu; each mutation patches the store optimistically and rolls back on failure.
  */
 
 /** `threads.fork` keeps entries up to and including the index, so the largest index forks the whole session. */
@@ -19,34 +19,47 @@ function report(failure: string, error: unknown): void {
   toast.error(failure, { description: String(error) });
 }
 
-function call(work: Promise<unknown>, failure: string): void {
-  void work.catch((error: unknown) => report(failure, error));
+function call(work: Promise<unknown>, failure: string, rollback?: (() => void) | null): void {
+  void work.catch((error: unknown) => {
+    rollback?.();
+    report(failure, error);
+  });
 }
 
 export function renameSession(id: string, title: string): void {
-  call(api.renameThread(id, title), "Cannot rename the session");
+  const rollback = patchThreadOptimistic(id, { title });
+  call(api.renameThread(id, title), "Cannot rename the session", rollback);
 }
 
 export function setPinned(id: string, pinned: boolean): void {
-  call(api.triageThread(id, pinned ? "pin" : "unpin"), "Cannot pin the session");
+  const rollback = patchThreadOptimistic(id, { pinnedAt: pinned ? Date.now() : null, position: null });
+  call(api.triageThread(id, pinned ? "pin" : "unpin"), "Cannot pin the session", rollback);
 }
 
 export function setSettled(id: string, settled: boolean): void {
-  call(api.triageThread(id, settled ? "settle" : "unsettle"), "Cannot settle the session");
+  const rollback = patchThreadOptimistic(id, { settledAt: settled ? Date.now() : null });
+  call(api.triageThread(id, settled ? "settle" : "unsettle"), "Cannot settle the session", rollback);
 }
 
 export function setArchived(id: string, archived: boolean): void {
-  call(api.triageThread(id, archived ? "archive" : "unarchive"), "Cannot archive the session");
+  const rollback = patchThreadOptimistic(id, { archivedAt: archived ? Date.now() : null });
+  call(api.triageThread(id, archived ? "archive" : "unarchive"), "Cannot archive the session", rollback);
 }
 
 export function setRead(id: string, read: boolean): void {
-  call(api.triageThread(id, read ? "read" : "unread"), "Cannot mark the session read");
+  const rollback = patchThreadOptimistic(id, (current) => ({
+    ...current,
+    lastVisitedAt: read ? Math.max(Date.now(), current.lastActivity) : 0,
+  }));
+  call(api.triageThread(id, read ? "read" : "unread"), "Cannot mark the session read", rollback);
 }
 
 export function setSnoozed(id: string, until: number | null): void {
+  const rollback = patchThreadOptimistic(id, { snoozedUntil: until });
   call(
     until === null ? api.triageThread(id, "unsnooze") : api.triageThread(id, "snooze", until),
     until === null ? "Cannot unsnooze the session" : "Cannot snooze the session",
+    rollback,
   );
 }
 
@@ -55,45 +68,16 @@ export function setSnoozed(id: string, until: number | null): void {
  * the host's pin handler does not clear the new position.
  */
 export function moveSession(id: string, position: number, pinned?: boolean): void {
-  const existing = useAppStore.getState().threads[id];
-  const applyLocal = (nextThread: typeof existing) => {
-    if (nextThread === undefined) return;
-    useAppStore.setState((state) => {
-      const owner = state.threadHosts[id];
-      const ownerEnv = owner ? state.environments[owner] : undefined;
-      return {
-        threads: { ...state.threads, [id]: nextThread },
-        ...(owner && ownerEnv
-          ? {
-              environments: {
-                ...state.environments,
-                [owner]: { ...ownerEnv, threads: { ...ownerEnv.threads, [id]: nextThread } },
-              },
-            }
-          : {}),
-      };
-    });
-  };
-  if (existing !== undefined) {
-    applyLocal({
-      ...existing,
-      position,
-      ...(pinned === undefined ? {} : { pinnedAt: pinned ? Date.now() : null }),
-    });
-  }
+  const rollback = patchThreadOptimistic(id, (current) => ({
+    ...current,
+    position,
+    ...(pinned === undefined ? {} : { pinnedAt: pinned ? Date.now() : null }),
+  }));
   const work =
     pinned === undefined
       ? api.moveThread(id, position)
       : api.triageThread(id, pinned ? "pin" : "unpin").then(() => api.moveThread(id, position));
-  void work.catch((error: unknown) => {
-    if (existing !== undefined) {
-      const current = useAppStore.getState().threads[id];
-      if (current !== undefined && current.position === position) {
-        applyLocal(existing);
-      }
-    }
-    report("Cannot reorder the session", error);
-  });
+  call(work, "Cannot reorder the session", rollback);
 }
 
 export function forkSession(id: string): void {
@@ -106,7 +90,46 @@ export function forkSession(id: string): void {
 export function deleteSession(id: string): void {
   // Close the conversation first: its events stop arriving before the row disappears.
   if (useSelection.getState().threadId === id) useSelection.getState().select(null);
-  call(api.deleteThread(id), "Cannot delete the session");
+  const snapshot = useAppStore.getState();
+  const prevThread = snapshot.threads[id];
+  const prevOwner = snapshot.threadHosts[id];
+  if (prevThread !== undefined) {
+    useAppStore.setState((state) => {
+      const threads = { ...state.threads };
+      delete threads[id];
+      const ownerEnv = prevOwner ? state.environments[prevOwner] : undefined;
+      if (prevOwner && ownerEnv) {
+        const envThreads = { ...ownerEnv.threads };
+        delete envThreads[id];
+        return {
+          threads,
+          environments: {
+            ...state.environments,
+            [prevOwner]: { ...ownerEnv, threads: envThreads },
+          },
+        };
+      }
+      return { threads };
+    });
+  }
+  call(api.deleteThread(id), "Cannot delete the session", () => {
+    if (prevThread === undefined) return;
+    useAppStore.setState((state) => {
+      if (state.threads[id] !== undefined) return {};
+      const ownerEnv = prevOwner ? state.environments[prevOwner] : undefined;
+      return {
+        threads: { ...state.threads, [id]: prevThread },
+        ...(prevOwner && ownerEnv
+          ? {
+              environments: {
+                ...state.environments,
+                [prevOwner]: { ...ownerEnv, threads: { ...ownerEnv.threads, [id]: prevThread } },
+              },
+            }
+          : {}),
+      };
+    });
+  });
 }
 
 /**
