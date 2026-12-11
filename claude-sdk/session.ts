@@ -688,6 +688,11 @@ export class ClaudeSession {
           size,
           ...(costUsd !== undefined ? { cost: { amount: costUsd, currency: "USD" } } : {}),
         });
+      } else if (costUsd !== undefined) {
+        this.emitUpdate({
+          sessionUpdate: "usage_update",
+          cost: { amount: costUsd, currency: "USD" },
+        });
       }
       this.bridge.notify("_claude/context_usage", {
         sessionId: this.sessionId,
