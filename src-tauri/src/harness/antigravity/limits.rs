@@ -29,26 +29,46 @@ const OUTPUT_MAX: u64 = 1 << 20;
 /// The first agy that answers `/usage` itself. An older one sends it to the model, which spends a turn every ask.
 const FIRST_WITH_USAGE: (u32, u32, u32) = (1, 1, 11);
 
-/// Runs `agy` for its limits, once its version shows it answers `/usage` itself. An error says why there is no
-/// reading.
+/// Runs `agy` for its limits, once its version shows it answers `/usage` itself and it says it is signed in. An error
+/// says why there is no reading.
+///
+/// Print mode that finds no sign-in does not fail: it starts Google's OAuth flow and opens the sign-in page in the
+/// browser. The poll asks every few minutes, so without the sign-in check it opened that page again and again.
 pub fn read(agy: &Path, cwd: &Path) -> Result<Vec<Pool>, String> {
     let cached = VERSION_OK.lock().unwrap_or_else(|e| e.into_inner()).get(agy).cloned();
     match cached {
         Some(Ok(())) => {}
         Some(Err(err)) => return Err(err),
         None => {
-            let version = output(agy, &["--version"], cwd)?;
-            let check = if version_has_usage(&version) {
-                Ok(())
-            } else {
-                Err(format!("agy {} is older than {}.{}.{}, which first answers /usage without the model", version.trim(), FIRST_WITH_USAGE.0, FIRST_WITH_USAGE.1, FIRST_WITH_USAGE.2))
-            };
+            let check = supports_usage(agy, cwd);
             VERSION_OK.lock().unwrap_or_else(|e| e.into_inner()).insert(agy.to_path_buf(), check.clone());
             check?;
         }
     }
+    if !run(agy, &["login", "--status"], cwd, Stream::Stdout)?.0 {
+        return Err("Antigravity isn't signed in".into());
+    }
     let out = output(agy, &["-p", "/usage", "--output-format", "json"], cwd)?;
     parse(&out, time::OffsetDateTime::now_utc().unix_timestamp()).ok_or_else(|| "agy's /usage gave no limits".into())
+}
+
+/// Whether this `agy` answers `/usage` itself and can say whether it is signed in without signing in. An `agy` whose
+/// `login` lacks `--status` might take the flag as a plain `login` and open the browser, so it is never asked.
+fn supports_usage(agy: &Path, cwd: &Path) -> Result<(), String> {
+    let version = output(agy, &["--version"], cwd)?;
+    if !version_has_usage(&version) {
+        return Err(format!("agy {} is older than {}.{}.{}, which first answers /usage without the model", version.trim(), FIRST_WITH_USAGE.0, FIRST_WITH_USAGE.1, FIRST_WITH_USAGE.2));
+    }
+    // agy prints its help on stderr.
+    if !login_has_status(&run(agy, &["help", "login"], cwd, Stream::Stderr)?.1) {
+        return Err(format!("agy {} can't report its sign-in without starting one", version.trim()));
+    }
+    Ok(())
+}
+
+/// Whether `agy help login` lists `--status`, which checks the sign-in and exits instead of starting one.
+fn login_has_status(help: &str) -> bool {
+    help.lines().any(|line| line.trim_start().starts_with("--status"))
 }
 
 /// Whether `agy --version` (`1.5.12`) names a version that answers `/usage` itself. Anything unreadable doesn't.
@@ -62,28 +82,46 @@ fn version_has_usage(version: &str) -> bool {
 
 /// What `agy args` prints, given `TIMEOUT` to finish.
 fn output(agy: &Path, args: &[&str], cwd: &Path) -> Result<String, String> {
+    run(agy, args, cwd, Stream::Stdout).map(|(_, out)| out)
+}
+
+/// The output stream `run` reads; the other is discarded.
+#[derive(Clone, Copy, PartialEq)]
+enum Stream {
+    Stdout,
+    Stderr,
+}
+
+/// Whether `agy args` exited successfully, and what it printed on `stream`, given `TIMEOUT` to finish.
+fn run(agy: &Path, args: &[&str], cwd: &Path, stream: Stream) -> Result<(bool, String), String> {
     let mut command = Command::new(agy);
     command
         .args(args)
         .current_dir(cwd)
         // An update mid-read would leave the sidebar waiting; agy updates itself on its next interactive start.
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stdin(Stdio::null());
+    if stream == Stream::Stdout {
+        command.stdout(Stdio::piped()).stderr(Stdio::null());
+    } else {
+        command.stdout(Stdio::null()).stderr(Stdio::piped());
+    }
     crate::platform::no_window(&mut command);
     crate::platform::with_login_path(&mut command);
     let mut child = command.spawn().map_err(|e| format!("agy could not start ({e})"))?;
-    let stdout = child.stdout.take().ok_or("agy could not start (no pipe)")?;
+    let pipe: Box<dyn Read + Send> = match stream {
+        Stream::Stdout => Box::new(child.stdout.take().ok_or("agy could not start (no pipe)")?),
+        Stream::Stderr => Box::new(child.stderr.take().ok_or("agy could not start (no pipe)")?),
+    };
     let reader = std::thread::spawn(move || {
         let mut out = String::new();
-        let _ = stdout.take(OUTPUT_MAX).read_to_string(&mut out);
+        let _ = pipe.take(OUTPUT_MAX).read_to_string(&mut out);
         out
     });
     let started = Instant::now();
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(status)) => break status,
             Ok(None) if started.elapsed() < TIMEOUT => std::thread::sleep(Duration::from_millis(100)),
             _ => {
                 let _ = child.kill();
@@ -91,8 +129,8 @@ fn output(agy: &Path, args: &[&str], cwd: &Path) -> Result<String, String> {
                 return Err(format!("agy didn't answer within {} seconds", TIMEOUT.as_secs()));
             }
         }
-    }
-    Ok(reader.join().unwrap_or_default())
+    };
+    Ok((status.success(), reader.join().unwrap_or_default()))
 }
 
 /// The pools in agy's `/usage` JSON, each with the windows it reported, seen at `seen_at`. None when the answer isn't
@@ -201,6 +239,16 @@ mod tests {
         assert!(!version_has_usage("1.0.99"));
         assert!(!version_has_usage("agy version unknown"));
         assert!(!version_has_usage(""));
+    }
+
+    #[test]
+    fn only_an_agy_whose_login_reports_status_is_asked() {
+        // What agy 1.5.29 prints for `agy help login`.
+        let help = "Usage: agy.exe login [flags]\n\nSign in to your account\n\nFlags:\n  -h            Show help\n  --help        Show help\n  --no-browser  Print the sign-in URL and paste the authorization code instead of opening a browser\n  --status      Check current authentication status and exit (0 if signed in, 1 otherwise)\n";
+        assert!(login_has_status(help));
+        assert!(!login_has_status(&help.replace("  --status", "  --other")), "a login without --status would start a sign-in");
+        assert!(!login_has_status("Check the --status of things"), "only a flag line counts");
+        assert!(!login_has_status(""));
     }
 
     #[test]
