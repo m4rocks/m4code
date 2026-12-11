@@ -107,6 +107,9 @@ pub struct Adapter {
     pub launch_args: fn(Option<&str>) -> Vec<String>,
     pub modes: [Option<&'static str>; 3],
     pub mode_aliases: &'static [(&'static str, Permission)],
+    /// Full Access has no mode of its own here, so it runs in the adapter's ordinary prompting mode and the host
+    /// approves the agent's tool prompts while the user has picked it.
+    pub host_approves_full_access: bool,
     pub native_compaction_managed: bool,
     /// Finds the agent's executable, given the path set in Settings for an adapter with `custom_path`.
     pub discover: fn(Option<&Path>) -> Option<PathBuf>,
@@ -415,6 +418,7 @@ static UNAVAILABLE_ADAPTER: Adapter = Adapter {
     launch_args: no_launch_args,
     modes: [None; 3],
     mode_aliases: &[],
+    host_approves_full_access: false,
     native_compaction_managed: false,
     discover: |_| None,
     custom_path: false,

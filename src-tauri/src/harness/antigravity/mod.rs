@@ -37,9 +37,10 @@ pub const ADAPTER: Adapter = Adapter {
     configure_mcp: super::stdio_mcp,
     launch_args: super::no_launch_args,
     // agy has no mode that skips its prompts (it rejects `yolo`), so Full Access runs in `default` and the host
-    // answers every prompt yes, as T3 Code does; a switch then takes effect at once, without relaunching agy.
+    // approves its tool prompts, as T3 Code does; a switch then takes effect at once, without relaunching agy.
     modes: [Some("plan"), Some("auto"), Some("default")],
     mode_aliases: &[("accept-edits", super::Permission::Auto)],
+    host_approves_full_access: true,
     native_compaction_managed: false,
     discover: |_| super::runner::locate(Agent::Antigravity),
     custom_path: false,

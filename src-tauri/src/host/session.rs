@@ -768,10 +768,14 @@ impl Actor {
         }
     }
 
-    /// The permission the agent's live mode stands for.
+    /// The permission the agent's live mode stands for. Where the host grants Full Access, its mode is the adapter's
+    /// ordinary prompting one, so only the user's pick makes it Full Access; otherwise it is left unsaid, and the row
+    /// keeps what the user chose rather than taking Full Access from the mode.
     fn permission(&self) -> Option<Permission> {
         let mode = self.thread.mode.as_deref()?;
-        Permission::ALL.into_iter().find(|p| p.native(self.harness) == Some(mode))
+        let permission = Permission::ALL.into_iter().find(|p| p.native(self.harness) == Some(mode))?;
+        let granted_by_host = permission == Permission::FullAccess && self.harness.adapter().host_approves_full_access;
+        (!granted_by_host || self.chosen_permission == Some(Permission::FullAccess)).then_some(permission)
     }
 
     /// Mirror the live model, effort and permission onto the thread's row.
@@ -1341,10 +1345,12 @@ impl Actor {
                     .pointer("/toolCall/kind")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-                // Full Access approves everything, which an adapter without a mode for it (Antigravity) leaves to the
-                // host; m4code's own tools act only on what the user asked for, so their prompts are answered yes too.
-                let full_access = self.chosen_permission == Some(Permission::FullAccess)
-                    && self.permission() == Some(Permission::FullAccess);
+                // Full Access on an adapter without a mode for it (Antigravity) is the host's to grant; m4code's own
+                // tools act only on what the user asked for, so their prompts are answered yes too.
+                // A mode switch (a plan's "ready to code?") is the user's to answer even under Full Access.
+                let full_access = self.harness.adapter().host_approves_full_access
+                    && self.permission() == Some(Permission::FullAccess)
+                    && kind != "switch_mode";
                 if full_access
                     || (!matches!(kind, "execute" | "edit" | "delete" | "move")
                         && crate::mcp::is_own_tool(title))

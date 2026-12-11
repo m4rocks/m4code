@@ -198,6 +198,7 @@ pub const ADAPTER: Adapter = Adapter {
     launch_args: |model| model.map_or_else(Vec::new, |model| vec!["-c".into(), format!("model={model:?}")]),
     modes: [Some("read-only"), Some("agent"), Some("agent-full-access")],
     mode_aliases: &[("workspace-write", super::Permission::Auto)],
+    host_approves_full_access: false,
     native_compaction_managed: false,
     discover: |_| crate::platform::find_executable("codex-acp").or_else(|| {
         let codex = crate::platform::find_executable("codex")?;

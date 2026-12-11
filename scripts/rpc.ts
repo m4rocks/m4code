@@ -159,15 +159,26 @@ async function main() {
   // Both run in the session before the next prompt, so once that turn is over the row says what stuck.
   await client.call("threads.setOption", { id: thread.id, category: "thought_level", value: "high" });
   await client.call("threads.setOption", { id: thread.id, category: "model", value: "fake-fast" });
-  await client.call("threads.setPermission", { id: thread.id, permission: "full-access" });
-  await client.call("message.send", { threadId: thread.id, text: "please approve this again", attachments: [], steer: false });
-  await client.until("the edit approved without asking", () => client.text(thread.id).split("wrote it").length > 2);
+  await client.call("message.send", { threadId: thread.id, text: "after the switch", attachments: [], steer: false });
+  await client.until("the reply after the switch", () => client.text(thread.id).includes("ok: after the switch"));
   await client.until("idle", () => client.threads[thread.id]?.status === "idle");
-  if ((client.states[thread.id]?.pending ?? []).length > 0) throw new Error("Full Access still asked");
-  step("Full Access approved without asking");
   const row = client.threads[thread.id];
   if (row.model !== "fake-fast" || row.effort !== "high") throw new Error(`a model switch lost the effort: ${row.model} at ${row.effort}`);
   step("effort kept over a model switch");
+
+  // Antigravity's Full Access is its ordinary prompting mode with the host approving: only the user's pick may turn it on.
+  const agy = await client.call("threads.create", { cwd: work, harness: "antigravity", attachments: [], side: false, worktree: false });
+  await client.call("threads.get", { id: agy.id });
+  await client.call("message.send", { threadId: agy.id, text: "please approve this", attachments: [], steer: false });
+  await client.until("Antigravity asking without Full Access", () => (client.states[agy.id]?.pending ?? []).some((p: Json) => p.kind === "permission"));
+  if (client.threads[agy.id]?.permission === "full-access") throw new Error("the prompting mode was saved as Full Access");
+  await client.call("approval.respond", { threadId: agy.id, requestId: client.states[agy.id].pending[0].id, optionId: "allow" });
+  await client.until("idle", () => client.text(agy.id).includes("wrote it") && client.threads[agy.id]?.status === "idle");
+  await client.call("threads.setPermission", { id: agy.id, permission: "full-access" });
+  await client.call("message.send", { threadId: agy.id, text: "please approve this again", attachments: [], steer: false });
+  await client.until("the edit approved without asking", () => client.text(agy.id).split("wrote it").length > 2);
+  if ((client.states[agy.id]?.pending ?? []).length > 0) throw new Error("Full Access still asked");
+  step("Antigravity asks until Full Access is picked, then approves itself");
 
   await client.until("checkpoints", () => (client.states[thread.id]?.checkpoints ?? []).length >= 3);
   step(`checkpoints: ${client.states[thread.id].checkpoints.length}`);
