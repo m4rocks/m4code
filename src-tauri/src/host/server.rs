@@ -57,9 +57,35 @@ pub struct TailscaleInfo {
     pub dns_name: Option<String>,
 }
 
-fn tailscale_cmd() -> std::process::Command {
+/// Locates the `tailscale` CLI: on PATH, in standard install paths (a GUI-launched macOS app has a minimal PATH and
+/// `Tailscale.app` bundles its own CLI), or (when `allow_login_shell` is true) in the user's login shell PATH.
+fn locate_tailscale(allow_login_shell: bool) -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "macos")]
+    const FALLBACKS: &[&str] = &[
+        "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+        "/opt/homebrew/bin/tailscale",
+        "/usr/local/bin/tailscale",
+    ];
+    #[cfg(windows)]
+    const FALLBACKS: &[&str] = &[r"C:\Program Files\Tailscale\tailscale.exe"];
+    #[cfg(not(any(target_os = "macos", windows)))]
+    const FALLBACKS: &[&str] = &[];
+
+    locate_tailscale_in(which::which("tailscale").ok(), FALLBACKS)
+        .or_else(|| allow_login_shell.then(|| crate::platform::find_executable("tailscale")).flatten())
+}
+
+fn locate_tailscale_in(from_path: Option<std::path::PathBuf>, fallbacks: &[&str]) -> Option<std::path::PathBuf> {
+    from_path.or_else(|| fallbacks.iter().map(std::path::PathBuf::from).find(|p| p.is_file()))
+}
+
+fn tailscale_cmd(exe: &std::path::Path) -> std::process::Command {
     #[allow(unused_mut)]
-    let mut cmd = std::process::Command::new("tailscale");
+    let mut cmd = std::process::Command::new(exe);
+    // Without a TTY (e.g. launched from Finder/Dock), `Tailscale.app/Contents/MacOS/Tailscale` tries to start the GUI
+    // app instead of running as the CLI unless `TAILSCALE_BE_CLI=1` is set.
+    #[cfg(target_os = "macos")]
+    cmd.env("TAILSCALE_BE_CLI", "1");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -71,11 +97,11 @@ fn tailscale_cmd() -> std::process::Command {
 /// Inspects `tailscale status --json` so the host knows whether Tailscale is installed, connected, and has a MagicDNS
 /// hostname suitable for `tailscale serve`.
 pub fn tailscale_info() -> TailscaleInfo {
-    if which::which("tailscale").is_err() {
+    let Some(exe) = locate_tailscale(true) else {
         return TailscaleInfo::default();
-    }
+    };
     let mut info = TailscaleInfo { installed: true, ..Default::default() };
-    let Ok(output) = tailscale_cmd().args(["status", "--json"]).output() else {
+    let Ok(output) = tailscale_cmd(&exe).args(["status", "--json"]).output() else {
         return info;
     };
     if !output.status.success() {
@@ -115,9 +141,10 @@ fn parse_tailscale_status_json(parsed: &Value, info: &mut TailscaleInfo) {
 /// clients (including Chrome on Android and Safari on iOS) can connect over Tailscale with a trusted Let's Encrypt cert
 /// without colliding with port 443.
 pub fn enable_tailscale_https(local_port: u16, dns_name: &str) -> Result<String, String> {
+    let exe = locate_tailscale(true).ok_or_else(|| "Could not find the tailscale CLI.".to_string())?;
     let https_flag = format!("--https={DEFAULT_TAILNET_PORT}");
     let target = format!("http://127.0.0.1:{local_port}");
-    let output = tailscale_cmd()
+    let output = tailscale_cmd(&exe)
         .args(["serve", "--bg", &https_flag, &target])
         .output()
         .map_err(|e| format!("Could not run tailscale serve: {e}"))?;
@@ -132,7 +159,8 @@ pub fn enable_tailscale_https(local_port: u16, dns_name: &str) -> Result<String,
 
 /// Detects this machine's Tailscale IPv4 address (`100.64.0.0/10`) if the `tailscale` CLI is installed and connected.
 fn tailscale_ipv4() -> Option<std::net::Ipv4Addr> {
-    let output = tailscale_cmd().args(["ip", "-4"]).output().ok()?;
+    let exe = locate_tailscale(false)?;
+    let output = tailscale_cmd(&exe).args(["ip", "-4"]).output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -708,6 +736,28 @@ mod tests {
         let (out, rx) = tokio::sync::mpsc::channel::<String>(1);
         drop(rx);
         assert_eq!(resync_after_gap(&out).await, None);
+    }
+
+    #[test]
+    fn locate_tailscale_falls_back_when_not_on_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing");
+        let bundled = dir.path().join("Tailscale");
+        std::fs::write(&bundled, b"").unwrap();
+        let found = locate_tailscale_in(None, &[missing.to_str().unwrap(), bundled.to_str().unwrap()]);
+        assert_eq!(found, Some(bundled.clone()));
+
+        let on_path = dir.path().join("on-path");
+        assert_eq!(locate_tailscale_in(Some(on_path.clone()), &[bundled.to_str().unwrap()]), Some(on_path));
+
+        #[cfg(target_os = "macos")]
+        {
+            let cmd = tailscale_cmd(&bundled);
+            assert!(
+                cmd.get_envs().any(|(k, v)| k == "TAILSCALE_BE_CLI" && v == Some(std::ffi::OsStr::new("1"))),
+                "macOS Tailscale.app needs TAILSCALE_BE_CLI=1 when launched without a TTY"
+            );
+        }
     }
 
     #[test]
