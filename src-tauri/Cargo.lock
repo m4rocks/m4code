@@ -2662,7 +2662,7 @@ dependencies = [
 
 [[package]]
 name = "m4code"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
