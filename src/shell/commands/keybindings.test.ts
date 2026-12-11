@@ -85,13 +85,13 @@ describe("the keys a focused shell keeps", () => {
   it("lets the palette and the two toggles through", () => {
     onPlatform(LINUX);
     expect(appTakesKeyFromTerminal(key({ key: "p", code: "KeyP", ctrlKey: true, shiftKey: true }))).toBe(true);
-    expect(appTakesKeyFromTerminal(key({ key: "j", code: "KeyJ", ctrlKey: true, shiftKey: true }))).toBe(true);
+    expect(appTakesKeyFromTerminal(key({ key: "j", code: "KeyJ", ctrlKey: true }))).toBe(true);
     expect(appTakesKeyFromTerminal(key({ key: "b", code: "KeyB", ctrlKey: true, altKey: true }))).toBe(true);
   });
 
   it("hands every readline key to bash", () => {
     onPlatform(LINUX);
-    const readline = ["p", "e", "k", "b", "w", "j", "a", "u"];
+    const readline = ["p", "e", "k", "b", "w", "a", "u"];
     for (const letter of readline) {
       const event = key({ key: letter, code: `Key${letter.toUpperCase()}`, ctrlKey: true });
       expect(appTakesKeyFromTerminal(event), `Ctrl+${letter.toUpperCase()}`).toBe(false);
@@ -101,8 +101,8 @@ describe("the keys a focused shell keeps", () => {
   it("hands a Mac's Control chords to the terminal", () => {
     onPlatform(MAC);
     // Command chords are the app's; Control chords are still the shell's.
-    expect(appTakesKeyFromTerminal(key({ key: "j", code: "KeyJ", ctrlKey: true, shiftKey: true }))).toBe(false);
-    expect(appTakesKeyFromTerminal(key({ key: "j", code: "KeyJ", metaKey: true, shiftKey: true }))).toBe(true);
+    expect(appTakesKeyFromTerminal(key({ key: "j", code: "KeyJ", ctrlKey: true }))).toBe(false);
+    expect(appTakesKeyFromTerminal(key({ key: "j", code: "KeyJ", metaKey: true }))).toBe(true);
   });
 });
 

@@ -11,7 +11,7 @@ import { api } from "@/runtime/api";
 import { subscribeHostEvents } from "@/runtime/boot";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
-import { appTakesKeyFromTerminal } from "@/shell/commands/keybindings";
+import { appTakesKeyFromTerminal, isMac, keyOfCode } from "@/shell/commands/keybindings";
 import { useShellLayout } from "@/shell/layout";
 import { Button } from "@/ui/button";
 import { cn } from "@/lib/utils";
@@ -51,6 +51,19 @@ function fitQuietly(addon: FitAddon, element: HTMLElement | null): void {
   } catch {
     // The next ResizeObserver tick fits it once the pane has been measured.
   }
+}
+
+/**
+ * Whether a keystroke is the clipboard's rather than the shell's, outside macOS where Command already copies and
+ * pastes. Handing it back to the browser lets its own copy or paste event reach xterm, which copies the selection
+ * or types the clipboard in. Ctrl+C copies only while something is selected; otherwise it interrupts, as in VS Code.
+ */
+function clipboardKey(event: KeyboardEvent, hasSelection: boolean): "copy" | "paste" | null {
+  if (isMac() || !event.ctrlKey || event.altKey || event.metaKey) return null;
+  const key = keyOfCode(event.code) ?? event.key.toLowerCase();
+  if (key === "v") return "paste";
+  if (key === "c" && !event.shiftKey && hasSelection) return "copy";
+  return null;
 }
 
 /** Re-themes on a `data-theme` change or a system appearance change; returns the uninstaller. */
@@ -109,8 +122,16 @@ function TerminalView({ tab, active }: { tab: TerminalTab; active: boolean }) {
         if (hostId !== null) void api.resizeTerminal(hostId, cols, rows).catch(ignoreHostFailure);
       }, 100);
     });
-    // Only the app's own chords leave the terminal: every other Ctrl key is one bash and readline use.
-    term.attachCustomKeyEventHandler((event) => !appTakesKeyFromTerminal(event));
+    // Only the app's own chords and the clipboard's leave the terminal: every other Ctrl key is one bash and readline
+    // use.
+    term.attachCustomKeyEventHandler((event) => {
+      if (appTakesKeyFromTerminal(event)) return false;
+      const clipboard = clipboardKey(event, term.hasSelection());
+      // The copy event that follows reads the selection, so it is cleared only after it, ready for the next Ctrl+C
+      // to interrupt again.
+      if (clipboard === "copy" && event.type === "keydown") window.setTimeout(() => term.clearSelection());
+      return clipboard === null;
+    });
 
     const sizes = new ResizeObserver(() => fitQuietly(addon, element));
     sizes.observe(element);
@@ -301,7 +322,8 @@ export function TerminalPane() {
           </div>
         ) : (
           tabs.map((tab) => (
-            <TerminalView key={tab.key} tab={tab} active={tab.key === activeKey} />
+            // Showing the pane counts as activating its tab, so toggling the pane open puts the caret in the shell.
+            <TerminalView key={tab.key} tab={tab} active={paneOpen && tab.key === activeKey} />
           ))
         )}
       </div>
