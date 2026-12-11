@@ -10,6 +10,7 @@ import {
 import { PERMISSIONS, permissionLabel } from "@/settings/settings.logic";
 
 import { ComposerChip } from "@/components/ComposerChip";
+import { cn } from "@/lib/utils";
 
 /**
  * The permission chip, as the old composer had it: a lock, the mode, and the menu that changes it. A read-only
@@ -20,6 +21,13 @@ const ICONS: Record<Permission, typeof Lock> = {
   "read-only": Lock,
   auto: ShieldCheck,
   "full-access": LockOpen,
+};
+
+/** How far each mode lets the agent go, from safe to unguarded. */
+const TONES: Record<Permission, string> = {
+  "read-only": "text-info",
+  auto: "text-success",
+  "full-access": "text-warning",
 };
 
 export function PermissionChip({
@@ -39,7 +47,7 @@ export function PermissionChip({
     <DropdownMenu>
       <DropdownMenuTrigger asChild disabled={disabled}>
         <ComposerChip aria-label="Permission mode">
-          <Icon aria-hidden className="size-[15px] text-muted-foreground" />
+          <Icon aria-hidden className={cn("size-[15px]", value === null ? "text-muted-foreground" : TONES[value])} />
           <span className="truncate">{value === null ? "Harness default" : permissionLabel(value)}</span>
           <ChevronDown aria-hidden className="size-[13px] text-subtle-foreground" />
         </ComposerChip>
@@ -55,7 +63,7 @@ export function PermissionChip({
               title={refused ? "Unavailable for this harness" : undefined}
               onSelect={() => onPick(permission)}
             >
-              <ModeIcon aria-hidden className="size-[15px] text-muted-foreground" />
+              <ModeIcon aria-hidden className={cn("size-[15px]", refused ? "text-muted-foreground" : TONES[permission])} />
               <span className="flex-1">{permissionLabel(permission)}</span>
               {permission === value ? <Check aria-hidden className="size-[15px]" /> : null}
             </DropdownMenuItem>

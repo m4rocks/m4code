@@ -300,7 +300,7 @@ export function PendingRequestCard({
   const repeatsTitle = (label: string) => label.trim() === request.title.trim();
 
   return (
-    <div className="flex w-full flex-col gap-[8px] rounded-[8px] border border-panel-border bg-card px-[12px] pt-[10px] pb-[8px]">
+    <div className="flex w-full flex-col gap-[8px] rounded-[8px] border border-info/40 bg-card bg-linear-to-b from-info/8 to-transparent px-[12px] pt-[10px] pb-[8px]">
       <div className="flex flex-col gap-[4px]">
         <p className="text-[14px] font-semibold text-foreground">{request.title}</p>
         {requests.length > 1 ? (

@@ -100,7 +100,7 @@ export function HarnessModelsPicker({
             const on = ticked.length === 0 || ticked.includes(row.id);
             return (
               <CommandItem key={row.id} value={row.id} data-ticked={on} onSelect={() => toggle(row.id)}>
-                <HarnessLogo harness={harness} size={11.5} className={on ? "text-primary" : "text-subtle-foreground"} />
+                <HarnessLogo harness={harness} size={11.5} mono={!on} className={on ? "text-primary" : "text-subtle-foreground"} />
                 <span className="flex min-w-0 flex-1 flex-col gap-px">
                   <span className={cn("truncate", on ? "font-medium" : "font-normal")}>{row.name}</span>
                   {row.offered ? null : <span className="text-[12px] text-subtle-foreground">No longer offered</span>}

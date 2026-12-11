@@ -38,7 +38,7 @@ const TONE: Record<RowTone, string> = {
 function HarnessName({ harness, name, enabled }: { harness: Harness; name: string; enabled: boolean }) {
   return (
     <span className="flex items-center gap-2">
-      <HarnessLogo harness={harness} size={14} className={enabled ? "text-primary" : "text-subtle-foreground"} />
+      <HarnessLogo harness={harness} size={14} mono={!enabled} className={enabled ? "text-primary" : "text-subtle-foreground"} />
       <span className={enabled ? "text-foreground" : "text-muted-foreground"}>{name}</span>
     </span>
   );
