@@ -28,18 +28,34 @@ jobs:
             exit 1
           fi
 
-  bundle:
+  # One draft that every bundle job uploads into, made before any of them builds so a token that cannot create
+  # releases fails here in seconds rather than after the builds.
+  draft:
     needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "m4code $GITHUB_REF_NAME"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  bundle:
+    needs: draft
     strategy:
       fail-fast: false
       matrix:
+        # macOS builds each architecture on its own: a universal build fuses only the app's binary, and bundling then
+        # fails on the crate's other binary (fake-agent). The updater feed lists the two architectures separately.
         include:
           - os: ubuntu-22.04
-            args: "--config src-tauri/tauri.release.conf.json"
+            target: ""
           - os: windows-latest
-            args: "--config src-tauri/tauri.release.conf.json"
+            target: ""
           - os: macos-latest
-            args: "--config src-tauri/tauri.release.conf.json --target universal-apple-darwin"
+            target: aarch64-apple-darwin
+          - os: macos-latest
+            target: x86_64-apple-darwin
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -51,10 +67,11 @@ jobs:
           cache: true
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          key: ${{ matrix.target }}
       - name: WebKitGTK and friends (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev
@@ -70,11 +87,11 @@ jobs:
           tauriScript: vp exec tauri
           tagName: ${{ github.ref_name }}
           releaseName: m4code ${{ github.ref_name }}
-          # Each job uploads into the same draft; `publish` makes it public once all three have finished.
+          # Each job uploads into the draft `draft` made; `publish` makes it public once all of them have finished.
           releaseDraft: true
           prerelease: false
           includeUpdaterJson: true
-          args: ${{ matrix.args }}
+          args: --config src-tauri/tauri.release.conf.json ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
 
   publish:
     needs: bundle
