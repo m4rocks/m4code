@@ -116,6 +116,12 @@ const NODE_TYPES: NodeTypes = {
   deviceBadge: DeviceBadgeNode,
 };
 
+/**
+ * The link to a device that is offline or out of reach: still drawn, dashed and gray, so the map keeps its shape.
+ * The border colour nearly vanished against the background, and the link looked gone.
+ */
+const OFFLINE_STROKE = "var(--subtle-foreground)";
+
 function hostDotTone(host: ScannedHost): BadgeNodeData["dotTone"] {
   if (host.discovered) return "discovered";
   if (host.status === "open") return "online";
@@ -238,9 +244,10 @@ function buildGraph(
         type: "default",
         animated: reconnecting,
         style: {
-          stroke: active ? "var(--state-open)" : reconnecting ? "var(--warning)" : "var(--border)",
+          stroke: active ? "var(--state-open)" : reconnecting ? "var(--warning)" : OFFLINE_STROKE,
           strokeWidth: active ? 1.75 : 1.25,
           strokeDasharray: host.discovered || !active ? "4 4" : undefined,
+          opacity: active || reconnecting ? 1 : 0.7,
         },
       });
     }
@@ -263,7 +270,7 @@ function buildGraph(
       targetHandle: "top",
       type: "default",
       style: {
-        stroke: link.linked && link.reachable ? "var(--muted-foreground)" : "var(--border)",
+        stroke: link.linked && link.reachable ? "var(--muted-foreground)" : OFFLINE_STROKE,
         strokeWidth: 1.25,
         strokeDasharray: "4 3",
         opacity: 0.75,
@@ -307,7 +314,7 @@ function buildGraph(
           target: nodeId,
           type: "default",
           style: {
-            stroke: client.online ? "var(--state-open)" : "var(--border)",
+            stroke: client.online ? "var(--state-open)" : OFFLINE_STROKE,
             strokeWidth: client.online ? 1.5 : 1.15,
             strokeDasharray: client.online ? undefined : "3 3",
             opacity: client.online ? 0.85 : 0.7,
