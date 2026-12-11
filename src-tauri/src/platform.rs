@@ -161,6 +161,7 @@ pub fn with_login_path(command: &mut Command) {
 pub fn reload_path() {
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
         let system = registry_path(HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment");
         let user = registry_path(HKEY_CURRENT_USER, "Environment");
@@ -170,8 +171,14 @@ pub fn reload_path() {
         }
         let registry: Vec<PathBuf> = [system, user].into_iter().flatten().flat_map(|text| std::env::split_paths(&text).collect::<Vec<_>>()).collect();
         let current = std::env::var_os("PATH").unwrap_or_default();
+        let path = rebuilt_path(&registry, &current);
+        // `set_var` panics on a NUL, and a panic here would poison the `Once` that every PATH lookup waits on.
+        if path.encode_wide().any(|unit| unit == 0) {
+            tracing::warn!("the registry PATH holds a NUL; keeping the current PATH");
+            return;
+        }
         // SAFETY: on Windows `set_var` is safe to call from any thread (std's documentation says so).
-        unsafe { std::env::set_var("PATH", rebuilt_path(&registry, &current)) };
+        unsafe { std::env::set_var("PATH", path) };
     }
     #[cfg(unix)]
     {
@@ -282,8 +289,11 @@ fn registry_path(root: windows_sys::Win32::System::Registry::HKEY, subkey: &str)
         if RegGetValueW(root, subkey.as_ptr(), name.as_ptr(), kinds, std::ptr::null_mut(), text.as_mut_ptr().cast(), &mut bytes) != 0 {
             return None;
         }
-        // The reported size includes the closing NUL.
-        text.truncate((bytes as usize / 2).saturating_sub(1));
+        // End at the first NUL, not at the reported size: for a `REG_EXPAND_SZ` value that size can be the
+        // unexpanded one, longer than the expanded text, and a NUL left in the PATH makes `set_var` panic.
+        text.truncate((bytes as usize / 2).min(text.len()));
+        let end = text.iter().position(|&unit| unit == 0).unwrap_or(text.len());
+        text.truncate(end);
         Some(String::from_utf16_lossy(&text))
     }
 }
@@ -663,6 +673,7 @@ bye
         use windows_sys::Win32::System::Registry::HKEY_LOCAL_MACHINE;
         let system = registry_path(HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment").expect("the system Path value exists");
         assert!(!system.contains('%'), "variables are expanded: {system}");
+        assert!(!system.contains('\0'), "the expanded text ends at its NUL, not at the unexpanded size: {system:?}");
         assert!(system.to_lowercase().contains("system32"), "{system}");
     }
 

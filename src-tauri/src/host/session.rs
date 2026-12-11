@@ -2400,8 +2400,11 @@ mod tests {
     }
 
     /// A live connection to nothing: requests go out and are never answered, which is all a turn needs to start.
-    fn connect(actor: &mut Actor) -> std::os::unix::net::UnixStream {
-        let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+    /// A loopback TCP pair rather than a Unix socket pair, so these tests build on Windows too.
+    fn connect(actor: &mut Actor) -> std::net::TcpStream {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let theirs = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (ours, _) = listener.accept().unwrap();
         let connection = Connection::connect(
             ours.try_clone().unwrap(),
             ours,
