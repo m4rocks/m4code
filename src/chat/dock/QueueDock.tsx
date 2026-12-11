@@ -1,18 +1,19 @@
-import { Check, Clock, Pencil, Send, X } from "lucide-react";
-import { useRef, useState } from "react";
+import { Clock, Pencil, Send, X } from "lucide-react";
+import { useState } from "react";
 
 import type { QueuedMessage } from "@/protocol/QueuedMessage";
 import { api } from "@/runtime/api";
 import { useAppStore, patchThreadStateOptimistic } from "@/runtime/store";
 
-import { notifyFailure, sendQueuedNow } from "../actions";
+import { editQueuedInComposer, notifyFailure, sendQueuedNow } from "../actions";
 import { firstLine } from "../markdown/markdown.logic";
 import { DockChip } from "../parts";
 
 /**
  * Messages waiting for the running turn, ported from the old app's queue dock: one "2 queued" chip above the
- * message box, and a tray of rows with Send now / Edit / Remove. The tray opens itself when a message joins the
- * queue so a send that was queued is never silent, and closes on the chip.
+ * message box, and a tray of rows with Send now / Edit / Remove. Edit moves the message, files and all, back into the
+ * message box. The tray opens itself when a message joins the queue so a send that was queued is never silent, and
+ * closes on the chip.
  */
 
 const rowAction =
@@ -21,41 +22,20 @@ const rowAction =
 function QueueRow({
   threadId,
   message,
-  editing,
   canSteer,
   steeringReason,
-  onEdit,
 }: {
   threadId: string;
   message: QueuedMessage;
-  editing: boolean;
   canSteer: boolean;
   steeringReason: string | null;
-  onEdit: (id: string | null) => void;
 }) {
-  const editor = useRef<HTMLTextAreaElement>(null);
   const [busy, setBusy] = useState(false);
 
-  const save = async () => {
-    const text = (editor.current?.value ?? message.text).trim();
-    if (text.length === 0 || text === message.text) {
-      onEdit(null);
-      return;
-    }
-    const rollback = patchThreadStateOptimistic(threadId, (state) => ({
-      ...state,
-      queued: state.queued.map((item) => (item.id === message.id ? { ...item, text } : item)),
-    }));
-    onEdit(null);
+  const edit = async () => {
     setBusy(true);
-    try {
-      await api.editQueued(threadId, message.id, text);
-    } catch (error) {
-      rollback?.();
-      notifyFailure("Could not edit the queued message", error);
-    } finally {
-      setBusy(false);
-    }
+    await editQueuedInComposer(threadId, message);
+    setBusy(false);
   };
 
   const remove = async () => {
@@ -72,52 +52,6 @@ function QueueRow({
       setBusy(false);
     }
   };
-
-  if (editing) {
-    return (
-      <div className="flex flex-col gap-[4px] rounded-[5px] bg-accent px-[8px] py-[4px]">
-        <textarea
-          ref={editor}
-          defaultValue={message.text}
-          rows={2}
-          autoFocus
-          aria-label="Edit the queued message"
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey) {
-              event.preventDefault();
-              void save();
-            }
-            if (event.key === "Escape") {
-              event.preventDefault();
-              onEdit(null);
-            }
-          }}
-          className="w-full resize-none bg-transparent text-[13.5px] leading-[1.5] text-foreground outline-none"
-        />
-        <div className="flex items-center justify-end gap-[2px]">
-          <button
-            type="button"
-            aria-label="Discard the edit"
-            title="Discard the edit"
-            onClick={() => onEdit(null)}
-            className={rowAction}
-          >
-            <X className="size-[13.5px]" aria-hidden />
-          </button>
-          <button
-            type="button"
-            aria-label="Save the queued message"
-            title="Save"
-            disabled={busy}
-            onClick={() => void save()}
-            className={rowAction}
-          >
-            <Check className="size-[13.5px]" aria-hidden />
-          </button>
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div className="group/queued flex h-[26px] items-center gap-[8px] rounded-[5px] px-[8px] hover:bg-row-hover">
@@ -141,9 +75,9 @@ function QueueRow({
         <button
           type="button"
           aria-label="Edit the queued message"
-          title="Edit"
+          title="Edit in the message box"
           disabled={busy}
-          onClick={() => onEdit(message.id)}
+          onClick={() => void edit()}
           className={rowAction}
         >
           <Pencil className="size-[13.5px]" aria-hidden />
@@ -171,7 +105,6 @@ export function QueueDock({
   queued: QueuedMessage[];
 }) {
   const [tray, setTray] = useState({ count: queued.length, open: queued.length > 0 });
-  const [editing, setEditing] = useState<string | null>(null);
   const harness = useAppStore((state) => state.threads[threadId]?.harness ?? null);
   const harnessInfo = useAppStore((state) =>
     harness === null ? undefined : state.harnesses.find((info) => info.harness === harness),
@@ -209,10 +142,8 @@ export function QueueDock({
               key={message.id}
               threadId={threadId}
               message={message}
-              editing={editing === message.id}
               canSteer={canSteer}
               steeringReason={steeringReason}
-              onEdit={setEditing}
             />
           ))}
         </div>

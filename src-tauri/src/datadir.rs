@@ -2,6 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
+/// A debug build (`just dev`, `cargo run`) is its own app beside an installed m4code: its own data folder, tailnet port
+/// and device name, so running it never takes over what the installed one has (#84 was two apps on one folder).
+pub const DEV: bool = cfg!(debug_assertions);
+
 pub fn data_dir() -> PathBuf {
     crate::store::Store::default_path().parent().map(Path::to_path_buf).unwrap_or_default()
 }

@@ -295,6 +295,10 @@ export function PendingRequestCard({
     return typeof value === "boolean" ? true : typeof value === "string" && value.trim() !== "";
   }).length;
 
+  // A one-question form often names its field with the question itself (m4code's own ask tools always do); the card's
+  // title already says it.
+  const repeatsTitle = (label: string) => label.trim() === request.title.trim();
+
   return (
     <div className="flex w-full flex-col gap-[8px] rounded-[8px] border border-panel-border bg-card px-[12px] pt-[10px] pb-[8px]">
       <div className="flex flex-col gap-[4px]">
@@ -331,7 +335,9 @@ export function PendingRequestCard({
               const value = answers[field.field];
               return (
                 <div key={field.field} className="flex flex-col gap-[6px]">
-                  <span className="text-[12.5px] text-muted-foreground">{field.title}</span>
+                  {repeatsTitle(field.title) ? null : (
+                    <span className="text-[12.5px] text-muted-foreground">{field.title}</span>
+                  )}
                   {field.options.map((option, index) => (
                     <OptionRow
                       key={option.value}
@@ -377,7 +383,9 @@ export function PendingRequestCard({
         <div className="flex flex-col gap-[10px]">
           {plainFields.map((field) => (
             <div key={field.field} className="flex flex-col gap-[4px]">
-              <span className="text-[12.5px] text-muted-foreground">{field.title}</span>
+              {repeatsTitle(field.title) ? null : (
+                <span className="text-[12.5px] text-muted-foreground">{field.title}</span>
+              )}
               <FieldControl
                 field={field}
                 value={answers[field.field]}

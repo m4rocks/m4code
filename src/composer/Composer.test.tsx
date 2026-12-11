@@ -18,6 +18,7 @@ const sendMessage = vi.fn();
 const searchFiles = vi.fn();
 const createThread = vi.fn();
 const uploadAttachment = vi.fn();
+const setThreadHarness = vi.fn();
 
 vi.mock("@/runtime/api", () => ({
   api: {
@@ -27,7 +28,7 @@ vi.mock("@/runtime/api", () => ({
     uploadAttachment: (...args: unknown[]) => uploadAttachment(...args),
     setThreadOption: () => Promise.resolve(null),
     setThreadPermission: () => Promise.resolve(null),
-    setThreadHarness: () => Promise.resolve(null),
+    setThreadHarness: (...args: unknown[]) => setThreadHarness(...args),
     branches: () => Promise.resolve({ current: "main", local: ["main"] }),
   },
 }));
@@ -139,6 +140,8 @@ beforeEach(() => {
   searchFiles.mockReset().mockResolvedValue([]);
   createThread.mockReset();
   uploadAttachment.mockReset();
+  setThreadHarness.mockReset().mockResolvedValue(null);
+  useComposerDraft.setState({ pending: {}, handoff: {} });
   useAppStore.setState({ threads: {}, details: {}, projects: [], harnesses: [] });
 });
 
@@ -301,8 +304,14 @@ describe("Composer", () => {
     renderComposer();
     const box = screen.getByLabelText("Message the agent");
 
-    expect(screen.getByLabelText("Queue message")).toBeTruthy();
+    expect(screen.getByLabelText("Stop the turn")).toBeTruthy();
     type(box, "go ahead");
+    expect(screen.getByLabelText("Queue message")).toBeTruthy();
+    // Holding the command key shows what Mod+Enter would do.
+    fireEvent.keyDown(window, { key: "Meta", metaKey: true });
+    expect(screen.getByLabelText("Steer message")).toBeTruthy();
+    fireEvent.keyUp(window, { key: "Meta", metaKey: false });
+    expect(screen.getByLabelText("Queue message")).toBeTruthy();
     fireEvent.keyDown(box, { key: "Enter" });
     await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
     expect(sendMessage.mock.calls[0][0]).toMatchObject({ steer: false });
@@ -443,5 +452,66 @@ describe("Composer", () => {
     fireEvent.keyDown(box, { key: "Enter" });
     await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
     expect(sendMessage.mock.calls[0][0].text).toBe("make it **bold**");
+  });
+
+  it("holds a cross-harness switch until a message is sent, and restores it if sending fails", async () => {
+    seed();
+    useAppStore.setState((current) => ({
+      harnesses: [
+        ...current.harnesses,
+        {
+          harness: "codex",
+          name: "Codex",
+          enabled: true,
+          problem: null,
+          models: [{ id: "gpt", name: "GPT" }],
+          efforts: ["medium", "high"],
+          permissions: ["read-only", "auto"],
+          capabilities: [],
+          steering: "interruptRestart",
+          steeringInterruptsTools: false,
+          steeringAcceptsAttachments: true,
+          commands: [],
+        },
+      ],
+    }));
+    renderComposer();
+
+    // Open the model picker and pick a model from Codex: staged locally, no host handoff yet.
+    fireEvent.click(screen.getByRole("button", { name: /^Model:/ }));
+    fireEvent.click(await screen.findByRole("option", { name: "GPT" }));
+    expect(setThreadHarness).not.toHaveBeenCalled();
+    expect(screen.getByText(/Next message hands off to/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Model: GPT" })).toBeTruthy();
+
+    // Sending carries the staged handoff on `message.send` and clears the banner.
+    let refuse: (error: Error) => void = () => undefined;
+    sendMessage.mockReturnValueOnce(new Promise((_, reject) => (refuse = reject)));
+
+    const box = screen.getByLabelText("Message the agent");
+    type(box, "take over");
+    fireEvent.keyDown(box, { key: "Enter" });
+
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
+    expect(sendMessage).toHaveBeenCalledWith({
+      threadId: "t1",
+      text: "take over",
+      attachments: [],
+      steer: false,
+      handoff: { harness: "codex", model: "gpt", effort: null },
+    });
+    expect(setThreadHarness).not.toHaveBeenCalled();
+    expect(screen.queryByText(/Next message hands off to/)).toBeNull();
+
+    // If the host refuses the send, both the text and the staged handoff come back.
+    await act(async () => refuse(new Error("offline")));
+    expect(screen.getByText(/Next message hands off to/)).toBeTruthy();
+    expect(editorOf(box).getText({ blockSeparator: "\n" })).toBe("take over");
+
+    // Cancelling dismisses the staged handoff with no host call.
+    fireEvent.click(screen.getByRole("button", { name: "Cancel handoff" }));
+    expect(screen.queryByText(/Next message hands off to/)).toBeNull();
+    expect(screen.getByRole("button", { name: /^Model: Opus/ })).toBeTruthy();
+    expect(setThreadHarness).not.toHaveBeenCalled();
   });
 });

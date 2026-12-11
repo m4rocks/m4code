@@ -45,6 +45,7 @@ fn export_protocol() {
     crate::protocol::ErrorCode::export_all().unwrap();
     crate::protocol::RpcError::export_all().unwrap();
     crate::protocol::CreateThread::export_all().unwrap();
+    crate::protocol::HandoffTarget::export_all().unwrap();
     crate::protocol::SendMessage::export_all().unwrap();
     crate::protocol::Attachment::export_all().unwrap();
     crate::protocol::DirEntry::export_all().unwrap();

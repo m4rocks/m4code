@@ -40,7 +40,7 @@ pub fn apply_limit_policy(host: &Arc<Host>, id: &str) {
             let host = host.clone();
             let id = id.to_string();
             tokio::spawn(async move {
-                if let Err(why) = rpc::handoff(&host, &id, harness, model).await {
+                if let Err(why) = rpc::handoff(&host, &id, harness, model, None).await {
                     tracing::warn!(thread = %id, "handoff after a limit failed: {}", why.message);
                     return;
                 }

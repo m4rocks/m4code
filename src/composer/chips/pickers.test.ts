@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { HarnessInfo } from "@/protocol/HarnessInfo";
+import { api } from "@/runtime/api";
 
 import { effortLabel, type NewSessionDraft } from "../controls.logic";
 import { newSessionPicker, stepChoice, threadPicker } from "./pickers";
@@ -175,5 +176,47 @@ describe("threadPicker", () => {
     expect(model.thinking?.choices.map((choice) => choice.value)).toEqual(["low", "high"]);
     expect(model.thinking?.value).toBe("high");
     expect(model.effortName).toBe(effortLabel("high"));
+  });
+
+  it("stages cross-harness picks locally and leaves the current session untouched until send", () => {
+    const setHarness = vi.spyOn(api, "setThreadHarness").mockResolvedValue(null);
+    const setOption = vi.spyOn(api, "setThreadOption").mockResolvedValue(null);
+    const onStageHandoff = vi.fn();
+    const summary = { harness: "claude", model: "opus", effort: "high" } as Parameters<typeof threadPicker>[0]["summary"];
+    const harnesses = [harness(), codex];
+
+    const initial = threadPicker({ threadId: "t1", summary, state: null, harnesses, staged: null, onStageHandoff });
+    const gpt = initial.models.find((choice) => choice.harness === "codex" && choice.id === "gpt")!;
+    initial.onPickModel(gpt);
+
+    expect(onStageHandoff).toHaveBeenCalledWith({ harness: "codex", model: "gpt", effort: null });
+    expect(setHarness).not.toHaveBeenCalled();
+
+    // While staged, the chip shows the target harness and thinking adjustments stay local.
+    const stagedPicker = threadPicker({
+      threadId: "t1",
+      summary,
+      state: { modes: [["plan", "Plan"]], mode: "plan", config: [] } as unknown as Parameters<typeof threadPicker>[0]["state"],
+      harnesses,
+      staged: { harness: "codex", model: "gpt", effort: null },
+      onStageHandoff,
+    });
+    expect(stagedPicker.selected).toEqual({ harness: "codex", model: "gpt" });
+    expect(stagedPicker.modelName).toBe("GPT");
+    expect(stagedPicker.effortName).toBeNull();
+    expect(stagedPicker.mode).toBeNull();
+    stagedPicker.thinking!.onPick("medium");
+    expect(onStageHandoff).toHaveBeenLastCalledWith({ harness: "codex", model: "gpt", effort: "medium" });
+    expect(setOption).not.toHaveBeenCalled();
+
+    // Switching back to the current harness's active model cancels the staged handoff with no RPC.
+    const opus = stagedPicker.models.find((choice) => choice.harness === "claude" && choice.id === "opus")!;
+    stagedPicker.onPickModel(opus);
+    expect(onStageHandoff).toHaveBeenLastCalledWith(null);
+    expect(setHarness).not.toHaveBeenCalled();
+    expect(setOption).not.toHaveBeenCalled();
+
+    setHarness.mockRestore();
+    setOption.mockRestore();
   });
 });

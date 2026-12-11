@@ -1,11 +1,11 @@
-import { CornerDownRight, MessagesSquare, RotateCw, type LucideIcon } from "lucide-react";
+import { CornerDownRight, MessageCircleQuestion, MessagesSquare, RotateCw, type LucideIcon } from "lucide-react";
 
 import type { EntryOrigin } from "@/protocol/EntryOrigin";
 import { useSelection } from "@/runtime/selection";
 
 /**
  * The quiet line above a user message that did not come from the composer the usual way: steered into a running
- * turn, or sent by another session. Each kind of origin is one entry in `NOTES`, so a new one is a line there.
+ * turn, sent by another session, or answering a question the agent asked without waiting. Each kind of origin is one entry in `NOTES`, so a new one is a line there.
  */
 
 interface Note {
@@ -19,6 +19,7 @@ const NOTES: { [K in EntryOrigin["kind"]]: (origin: Extract<EntryOrigin, { kind:
   steer: () => ({ icon: CornerDownRight, label: "Steered" }),
   steerRestart: () => ({ icon: RotateCw, label: "Steered · restarted turn" }),
   session: (origin) => ({ icon: MessagesSquare, label: "From", session: { id: origin.id, title: origin.title } }),
+  answer: () => ({ icon: MessageCircleQuestion, label: "Answer to the agent's question" }),
 };
 
 function entryNote(origin: EntryOrigin): Note {

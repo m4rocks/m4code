@@ -8,7 +8,7 @@ import { useEffect, useRef } from "react";
 import type { Event } from "@/protocol/Event";
 import { usePlatform } from "@/platform/usePlatform";
 import { api } from "@/runtime/api";
-import { currentRuntime, subscribeHostEvents } from "@/runtime/boot";
+import { subscribeHostEvents } from "@/runtime/boot";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
 import { appTakesKeyFromTerminal } from "@/shell/commands/keybindings";
@@ -40,8 +40,12 @@ function cssTheme() {
   return xtermTheme((name) => style.getPropertyValue(name));
 }
 
-/** Fit is a no-op until the pane has a size; a container the layout has not measured yet has none. */
-function fitQuietly(addon: FitAddon): void {
+/**
+ * Fits the terminal to its container, unless the container has no size: a collapsed pane would fit to a couple of
+ * columns and make the shell reflow everything it has drawn into them.
+ */
+function fitQuietly(addon: FitAddon, element: HTMLElement | null): void {
+  if (element === null || element.clientWidth === 0 || element.clientHeight === 0) return;
   try {
     addon.fit();
   } catch {
@@ -85,7 +89,7 @@ function TerminalView({ tab, active }: { tab: TerminalTab; active: boolean }) {
     const addon = new FitAddon();
     term.loadAddon(addon);
     term.open(element);
-    fitQuietly(addon);
+    fitQuietly(addon, element);
     terminal.current = term;
     fit.current = addon;
 
@@ -96,20 +100,28 @@ function TerminalView({ tab, active }: { tab: TerminalTab; active: boolean }) {
     const typed = term.onData((chunk) => {
       if (hostId !== null) void api.terminalInput(hostId, chunk).catch(ignoreHostFailure);
     });
+    // Dragging the pane's edge fits it on every frame; the shell redraws its prompt on each resize it is told about,
+    // so it hears only the size the drag settles on.
+    let resizeTimer: number | undefined;
     const resized = term.onResize(({ cols, rows }) => {
-      if (hostId !== null) void api.resizeTerminal(hostId, cols, rows).catch(ignoreHostFailure);
+      window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(() => {
+        if (hostId !== null) void api.resizeTerminal(hostId, cols, rows).catch(ignoreHostFailure);
+      }, 100);
     });
     // Only the app's own chords leave the terminal: every other Ctrl key is one bash and readline use.
     term.attachCustomKeyEventHandler((event) => !appTakesKeyFromTerminal(event));
 
-    const sizes = new ResizeObserver(() => fitQuietly(addon));
+    const sizes = new ResizeObserver(() => fitQuietly(addon, element));
     sizes.observe(element);
     const theme = observeTheme(() => {
       term.options.theme = cssTheme();
     });
 
+    const openedCols = term.cols;
+    const openedRows = term.rows;
     api
-      .openTerminal(cwd, term.cols, term.rows)
+      .openTerminal(cwd, openedCols, openedRows)
       .then((opened) => {
         if (closed) {
           // The pane went away while the host was starting the shell: it must not be left running.
@@ -117,6 +129,10 @@ function TerminalView({ tab, active }: { tab: TerminalTab; active: boolean }) {
           return;
         }
         hostId = opened.id;
+        // The pane may have been fitted while the host was starting the shell, at a size the shell never heard.
+        if (openedCols !== term.cols || openedRows !== term.rows) {
+          void api.resizeTerminal(opened.id, term.cols, term.rows).catch(ignoreHostFailure);
+        }
         // From here on the host may stream this shell; anything already sent waits for the sink below.
         noteOpen(opened.id);
         useTerminals.getState().attach(key, opened.id);
@@ -128,6 +144,7 @@ function TerminalView({ tab, active }: { tab: TerminalTab; active: boolean }) {
 
     return () => {
       closed = true;
+      window.clearTimeout(resizeTimer);
       sizes.disconnect();
       theme();
       typed.dispose();
@@ -145,7 +162,7 @@ function TerminalView({ tab, active }: { tab: TerminalTab; active: boolean }) {
 
   useEffect(() => {
     if (!active) return;
-    if (fit.current !== null) fitQuietly(fit.current);
+    if (fit.current !== null) fitQuietly(fit.current, container.current);
     terminal.current?.focus();
   }, [active]);
 
@@ -227,13 +244,9 @@ export function TerminalPane() {
         useTerminals.getState().exit(event.id, event.code);
       }
     };
-    const unsubscribePool = subscribeHostEvents(handle);
-    const connection = currentRuntime()?.connection;
-    const unsubscribeDirect = connection ? connection.onEvent(handle) : null;
-    return () => {
-      unsubscribePool();
-      unsubscribeDirect?.();
-    };
+    // The pool carries every mounted host, the local one included; listening to a connection directly as well
+    // would write each chunk of output twice.
+    return subscribeHostEvents(handle);
   }, [platform]);
 
   // The host closes a socket's shells when the socket goes, so a dropped connection ends every shell this pane shows.

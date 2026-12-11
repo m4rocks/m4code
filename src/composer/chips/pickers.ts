@@ -8,6 +8,7 @@ import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import { api } from "@/runtime/api";
 import { patchThreadOptimistic, patchThreadStateOptimistic } from "@/runtime/store";
 
+import type { StagedHandoff } from "../composerDraft";
 import {
   availableHarnesses,
   choiceName,
@@ -85,30 +86,40 @@ export function threadPicker({
   summary,
   state,
   harnesses,
+  staged = null,
+  onStageHandoff,
 }: {
   threadId: string;
   summary: ThreadSummary | undefined;
   state: ThreadState | null;
   harnesses: HarnessInfo[];
+  staged?: StagedHandoff | null;
+  onStageHandoff?: (next: StagedHandoff | null) => void;
 }): PickerModel {
   const current = summary?.harness ?? null;
-  const info = harnessInfo(harnesses, current);
+  const activeStaged = staged !== null && staged.harness !== current ? staged : null;
+  const currentInfo = harnessInfo(harnesses, current);
   const modelOption = configOption(state, "model");
   // The agent's own `default` entry names no model: Claude Code reports it ("Default (recommended)") until the model
   // m4code asked for lands. The harness catalog leaves it out, and so does this picker.
   const ownModels: Array<[string, string]> = (
-    modelOption?.choices ?? info?.models.map((model) => [model.id, model.name] as [string, string]) ?? []
+    modelOption?.choices ?? currentInfo?.models.map((model) => [model.id, model.name] as [string, string]) ?? []
   ).filter(([id]) => id !== AGENT_DEFAULT);
   const reported = modelOption?.current ?? null;
-  const modelValue = summary?.model ?? (reported === AGENT_DEFAULT ? null : reported);
-  const modelName =
-    (modelValue === null ? null : choiceName(modelOption, modelValue)) ??
-    ownModels.find(([id]) => id === modelValue)?.[1] ??
-    info?.models.find((model) => model.id === modelValue)?.name ??
-    info?.name ??
-    "Model";
+  const currentModelValue = summary?.model ?? (reported === AGENT_DEFAULT ? null : reported);
 
-  const thought = configOption(state, "thought_level");
+  const displayHarness = activeStaged?.harness ?? current;
+  const info = harnessInfo(harnesses, displayHarness);
+  const modelValue = activeStaged ? activeStaged.model : currentModelValue;
+  const modelName = activeStaged
+    ? (info?.models.find((model) => model.id === activeStaged.model)?.name ?? info?.name ?? activeStaged.model)
+    : ((currentModelValue === null ? null : choiceName(modelOption, currentModelValue)) ??
+        ownModels.find(([id]) => id === currentModelValue)?.[1] ??
+        currentInfo?.models.find((model) => model.id === currentModelValue)?.name ??
+        currentInfo?.name ??
+        "Model");
+
+  const thought = activeStaged ? null : configOption(state, "thought_level");
   const fallbackEfforts: Choice[] =
     info && info.efforts.length > 0
       ? info.efforts.map((effort) => ({ value: effort, label: effortLabel(effort) }))
@@ -119,7 +130,9 @@ export function threadPicker({
     : fallbackEfforts;
   const reportedThinking = thought?.current === AGENT_DEFAULT ? null : (thought?.current ?? null);
   // Unknown (the agent's own default, nothing chosen) shows no level rather than claiming the first one.
-  const thinkingValue = (summary?.effort ?? null) ?? reportedThinking ?? (thought ? "" : (thinkingChoices[0]?.value ?? ""));
+  const thinkingValue = activeStaged
+    ? (activeStaged.effort ?? "")
+    : ((summary?.effort ?? null) ?? reportedThinking ?? (thought ? "" : (thinkingChoices[0]?.value ?? "")));
   const thinking: ChoiceRow | null =
     thinkingChoices.length > 0
       ? {
@@ -128,6 +141,10 @@ export function threadPicker({
           value: thinkingValue,
           choices: thinkingChoices,
           onPick: (value) => {
+            if (activeStaged && onStageHandoff) {
+              onStageHandoff({ ...activeStaged, effort: value as Effort });
+              return;
+            }
             const rollback = patchThreadOptimistic(threadId, { effort: value });
             void api.setThreadOption(threadId, "thought_level", value).catch((error) => {
               rollback?.();
@@ -136,7 +153,7 @@ export function threadPicker({
           },
         }
       : null;
-  const modes = modeChoices(state);
+  const modes = activeStaged ? [] : modeChoices(state);
   const mode: ChoiceRow | null =
     modes.length > 0
       ? {
@@ -169,11 +186,25 @@ export function threadPicker({
 
   return {
     models: catalog(harnesses, current ? { harness: current, models: ownModels } : undefined),
-    selected: { harness: current, model: modelValue },
+    selected: { harness: displayHarness, model: modelValue },
     modelName,
     effortName,
     onPickModel: (choice) => {
-      if (choice.harness === current && choice.id === modelValue) return;
+      // Picking a model on another harness stages the handoff until the next message is sent, leaving the current
+      // session untouched if the user changes their mind or is still reading/typing.
+      if (choice.harness !== current && onStageHandoff) {
+        if (activeStaged && activeStaged.harness === choice.harness && activeStaged.model === choice.id) return;
+        onStageHandoff({
+          harness: choice.harness,
+          model: choice.id,
+          effort: activeStaged && activeStaged.harness === choice.harness ? activeStaged.effort : null,
+        });
+        return;
+      }
+      if (activeStaged && onStageHandoff) {
+        onStageHandoff(null);
+      }
+      if (choice.harness === current && choice.id === currentModelValue) return;
       const rollback = patchThreadOptimistic(threadId, {
         harness: choice.harness,
         model: choice.id,

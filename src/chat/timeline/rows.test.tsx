@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PendingRequest } from "@/protocol/PendingRequest";
 import type { QueuedMessage } from "@/protocol/QueuedMessage";
 import type { ToolCall } from "@/protocol/ToolCall";
+import { useComposerDraft } from "@/composer/composerDraft";
 
 import { PendingRequestCard } from "../dock/PendingRequests";
 import { QueueDock } from "../dock/QueueDock";
@@ -17,7 +18,12 @@ import { ThoughtBlock } from "./ThoughtBlock";
 
 const host = vi.hoisted(() => ({
   removeQueued: vi.fn(() => Promise.resolve(null)),
-  editQueued: vi.fn(() => Promise.resolve(null)),
+  downloadAttachment: vi.fn((_threadId: string, id: string) =>
+    Promise.resolve({
+      attachment: { id, name: "shot.png", mime: "image/png", bytes: 3 },
+      blob: new Blob(["png"], { type: "image/png" }),
+    }),
+  ),
   sendMessage: vi.fn(() => Promise.resolve({ queued: false })),
   respondApproval: vi.fn(() => Promise.resolve(null)),
   respondQuestion: vi.fn(() => Promise.resolve(null)),
@@ -30,7 +36,7 @@ vi.mock("@/runtime/api", async (importOriginal) => {
     api: {
       ...actual.api,
       removeQueued: host.removeQueued,
-      editQueued: host.editQueued,
+      downloadAttachment: host.downloadAttachment,
       sendMessage: host.sendMessage,
       respondApproval: host.respondApproval,
       respondQuestion: host.respondQuestion,
@@ -182,6 +188,21 @@ describe("QueueDock", () => {
     render(<QueueDock threadId="t1" queued={queued} />);
     fireEvent.click(screen.getAllByRole("button", { name: "Remove the queued message" })[1]);
     await waitFor(() => expect(host.removeQueued).toHaveBeenCalledWith("t1", "q2"));
+  });
+
+  it("moves a waiting message and its image into the composer to edit", async () => {
+    URL.createObjectURL = vi.fn(() => "blob:shot");
+    render(<QueueDock threadId="t1" queued={[{ id: "q3", text: "Look at this", attachments: ["a1"], createdAt: 3 }]} />);
+    fireEvent.click(screen.getByRole("button", { name: "Edit the queued message" }));
+    await waitFor(() => expect(host.removeQueued).toHaveBeenCalledWith("t1", "q3"));
+    expect(host.downloadAttachment).toHaveBeenCalledWith("t1", "a1");
+    expect(useComposerDraft.getState().take("t1")).toEqual([
+      { kind: "text", text: "Look at this" },
+      {
+        kind: "files",
+        files: [{ attachment: { id: "a1", name: "shot.png", mime: "image/png", bytes: 3 }, preview: "blob:shot" }],
+      },
+    ]);
   });
 
   it("has nothing to show for an empty queue", () => {

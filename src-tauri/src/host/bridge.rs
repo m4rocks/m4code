@@ -7,25 +7,21 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
-use tokio::time::Instant;
 
 use super::Host;
+use super::rpc::{HANDOFF_PATIENCE, HANDOFF_POLL, turn_ends};
 use super::session::{Asker, Command};
 use crate::harness::thread::Entry;
 use crate::harness::Harness;
 use crate::mcp::bridge::{self, Request};
 use crate::harness::acp::{ElicitationField, ElicitationKind, ElicitationOption};
-use crate::protocol::{CreateThread, PendingRequest, ThreadStatus};
+use crate::protocol::{CreateThread, PendingRequest};
 use crate::store::db::now_ms;
 
 /// How often the request folder is read. The helper waits up to `bridge::PATIENCE` for the answer.
 const TICK: Duration = Duration::from_millis(200);
 /// Longest first message a session may hand over: it travels on the harness's command line.
 const MAX_PROMPT: usize = 2000;
-/// How often a handoff to another harness looks at whether the turn that asked for it has ended.
-const HANDOFF_POLL: Duration = Duration::from_millis(500);
-/// How long such a handoff waits: a turn that never ends must not hand over tomorrow, hours after it was asked for.
-const HANDOFF_PATIENCE: Duration = Duration::from_secs(30 * 60);
 
 pub fn start(host: Arc<Host>) {
     tokio::spawn(async move {
@@ -238,29 +234,9 @@ async fn set_model(host: &Arc<Host>, asking: &str, args: &Value) -> Result<Strin
         if !turn_ends(HANDOFF_PATIENCE, HANDOFF_POLL, status).await {
             return;
         }
-        // A session that went away leaves nobody to tell, and no effort to set.
-        if super::rpc::handoff(&host, &asking, harness, Some(id)).await.is_ok()
-            && let Some(effort) = effort
-        {
-            let _ = set_effort(&host, &asking, &effort).await;
-        }
+        let _ = super::rpc::handoff(&host, &asking, harness, Some(id), effort).await;
     });
     Ok(format!("m4code hands this conversation to {} ({}) as soon as this turn ends, so end your turn now: reply in one line and make no more tool calls.", model.name, model.harness.name()))
-}
-
-/// Whether the session stopped answering within `patience`, looking every `poll`: a handoff waits here instead of
-/// stopping the agent mid-turn. A session that is gone counts as finished.
-async fn turn_ends(patience: Duration, poll: Duration, status: impl Fn() -> Option<ThreadStatus>) -> bool {
-    let deadline = Instant::now() + patience;
-    loop {
-        if !matches!(status(), Some(ThreadStatus::Working | ThreadStatus::Starting)) {
-            return true;
-        }
-        if Instant::now() >= deadline {
-            return false;
-        }
-        tokio::time::sleep(poll).await;
-    }
 }
 
 fn check_effort(effort: &str) -> Result<(), String> {
@@ -415,6 +391,7 @@ fn question(args: &Value) -> Result<PendingRequest, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::ThreadStatus;
     use serde_json::json;
 
     fn host() -> (tempfile::TempDir, Arc<Host>) {

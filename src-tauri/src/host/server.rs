@@ -38,7 +38,9 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(30);
 const REVALIDATE: Duration = Duration::from_secs(30);
 
 /// Default port for the automatic Tailnet listener so other machines and hosted web clients have a stable address.
-pub const DEFAULT_TAILNET_PORT: u16 = 8734;
+/// The port the host takes on the tailnet, and serves HTTPS on through `tailscale serve`. A dev build has its own: the
+/// serve setting is the machine's, so sharing the port would point the installed app's address at the dev host.
+pub const DEFAULT_TAILNET_PORT: u16 = if crate::datadir::DEV { 8735 } else { 8734 };
 
 pub struct Bound {
     pub addr: SocketAddr,
@@ -109,7 +111,7 @@ fn parse_tailscale_status_json(parsed: &Value, info: &mut TailscaleInfo) {
     }
 }
 
-/// Configures `tailscale serve --bg --https=8734` in front of the host's loopback HTTP listener so hosted HTTPS web
+/// Configures `tailscale serve --bg --https=8734` (8735 for a dev build) in front of the host's loopback HTTP listener so hosted HTTPS web
 /// clients (including Chrome on Android and Safari on iOS) can connect over Tailscale with a trusted Let's Encrypt cert
 /// without colliding with port 443.
 pub fn enable_tailscale_https(local_port: u16, dns_name: &str) -> Result<String, String> {
@@ -217,7 +219,8 @@ pub fn router(host: Arc<Host>) -> Router {
                 .allow_origin(tower_http::cors::AllowOrigin::mirror_request())
                 .allow_methods([axum::http::Method::GET, axum::http::Method::POST, axum::http::Method::OPTIONS])
                 .allow_credentials(true)
-                .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE, axum::http::HeaderName::from_static("x-file-name")]),
+                .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE, FILE_NAME])
+                .expose_headers([FILE_NAME]),
         )
         // Chromium (Desktop + Android) sends a Private Network Access preflight when an HTTPS public origin (e.g.
         // Vercel) calls a Tailnet `100.64.0.0/10` host; answer with `Access-Control-Allow-Private-Network: true`.
@@ -498,12 +501,15 @@ async fn upload(State(host): State<Arc<Host>>, headers: HeaderMap, body: Bytes) 
         Ok(Err(error)) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("Could not store the file: {error}")).into_response(),
         Err(error) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("Could not store the file: {error}")).into_response(),
     };
-    let name = headers.get("x-file-name").and_then(|v| v.to_str().ok()).map(percent_decode).unwrap_or_else(|| "file".into());
+    let name = headers.get(FILE_NAME).and_then(|v| v.to_str().ok()).map(percent_decode).unwrap_or_else(|| "file".into());
     let mime = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("application/octet-stream").to_string();
     let id = uuid::Uuid::now_v7().to_string();
     host.db.add_attachment(&id, &sha, &name, &mime, body.len() as u64);
     axum::Json(crate::protocol::Attachment { id, name, mime, bytes: body.len() as u64 }).into_response()
 }
+
+/// An attachment's file name, on an upload and on its download.
+const FILE_NAME: axum::http::HeaderName = axum::http::HeaderName::from_static("x-file-name");
 
 fn percent_decode(text: &str) -> String {
     url::form_urlencoded::parse(format!("n={text}").as_bytes()).next().map(|(_, v)| v.into_owned()).unwrap_or_else(|| text.into())
@@ -513,10 +519,12 @@ async fn download(State(host): State<Arc<Host>>, headers: HeaderMap, Query(query
     if let Err((status, why)) = identify(&host, &headers, query.token.as_deref()) {
         return (status, why).into_response();
     }
-    let found = host.db.lock().query_row("SELECT sha256, mime FROM attachments WHERE id = ?1", [&id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).ok();
-    let Some((sha, mime)) = found else { return (StatusCode::NOT_FOUND, "No such attachment.").into_response() };
+    let found = host.db.lock().query_row("SELECT sha256, mime, name FROM attachments WHERE id = ?1", [&id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))).ok();
+    let Some((sha, mime, name)) = found else { return (StatusCode::NOT_FOUND, "No such attachment.").into_response() };
+    // The name goes back the way it came in, form-encoded, so a queued message can be put back in the composer whole.
+    let name: String = url::form_urlencoded::byte_serialize(name.as_bytes()).collect();
     match tokio::fs::read(host.blob_path(&sha)).await {
-        Ok(bytes) => ([(header::CONTENT_TYPE, mime)], bytes).into_response(),
+        Ok(bytes) => ([(header::CONTENT_TYPE, mime), (FILE_NAME, name)], bytes).into_response(),
         Err(_) => (StatusCode::GONE, "That attachment expired.").into_response(),
     }
 }

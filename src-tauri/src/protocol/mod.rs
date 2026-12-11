@@ -244,6 +244,8 @@ pub enum EntryOrigin {
     SteerRestart,
     /// Sent by another session's agent, such as the first message of a session it started.
     Session { id: String, title: String },
+    /// The user's answer to a question the agent asked without waiting for it; the message quotes the question.
+    Answer,
 }
 
 /// One turn's run: where in the conversation it started and how long it took.
@@ -437,6 +439,17 @@ pub struct CreateThread {
     pub origin: Option<EntryOrigin>,
 }
 
+/// Target harness (and optional model/effort) for a cross-harness handoff staged in the composer until send.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct HandoffTarget {
+    pub harness: Harness,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+}
+
 /// `message.send`. `steer` delivers it into the running turn where the harness can take that; otherwise it queues.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -445,6 +458,10 @@ pub struct SendMessage {
     pub text: String,
     pub attachments: Vec<String>,
     pub steer: bool,
+    /// When set, move the thread to this harness before delivering the message (waiting for the running turn if queued).
+    #[serde(default)]
+    #[ts(optional)]
+    pub handoff: Option<HandoffTarget>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]

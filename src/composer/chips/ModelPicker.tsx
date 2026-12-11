@@ -14,7 +14,7 @@ import { stepChoice, type ChoiceRow, type ModelChoice, type PickerModel } from "
 /**
  * The model chip: the model and its thinking level, opening a searchable list of every harness's models (up and down
  * move, Enter picks), the thinking level as a slider (left and right step it), and the agent's mode when it has any.
- * Picking a model of another harness moves the session to it.
+ * Picking a model of another harness stages a handoff until the next message is sent.
  */
 
 function SectionLabel({ children }: { children: string }) {

@@ -11,6 +11,22 @@ export function httpBase(wsUrl: string): string {
 }
 
 /**
+ * `GET /attachments/<id>`: an attachment already on the host, with its name, type and bytes, to put it back in a
+ * composer.
+ */
+export async function downloadAttachment(id: string, hostId?: string | null): Promise<{ attachment: Attachment; blob: Blob }> {
+  const endpoint = getConnectionEndpoint(hostId) ?? (await (await getPlatform()).connection());
+  const headers: Record<string, string> = {};
+  if (endpoint.token) headers.Authorization = `Bearer ${endpoint.token}`;
+  const response = await fetch(`${httpBase(endpoint.url)}/attachments/${encodeURIComponent(id)}`, { headers });
+  if (!response.ok) throw new Error(`the host could not send attachment ${id} (${response.status})`);
+  const blob = await response.blob();
+  // Form-encoded by the host, where a space is a `+`.
+  const name = new URLSearchParams(`n=${response.headers.get("X-File-Name") ?? ""}`).get("n") || "file";
+  return { attachment: { id, name, mime: blob.type || "application/octet-stream", bytes: blob.size }, blob };
+}
+
+/**
  * `POST /attachments` (CONTRACT.md, "HTTP besides /ws"). Uploads go to the target host — the owning host of the
  * selected session or the device chosen in the new-session composer — with its bearer token.
  */

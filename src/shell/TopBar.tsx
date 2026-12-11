@@ -10,8 +10,8 @@ import { useAppStore } from "@/runtime/store";
 import { hidesLeft, useShellLayout } from "./layout";
 
 /**
- * The strip above the panels: the open session's title and folder on the left, the toggles for the sessions list, the
- * cards column and the shell on the right, and — where the app draws its own chrome — the window buttons.
+ * The strip above the panels: the sessions toggle and the open session's title and folder on the left, the toggles for
+ * the cards column and the shell on the right, and — where the app draws its own chrome — the window buttons.
  * It is the window's own background, with no line under it; the panels below are cards in the gutter.
  */
 
@@ -68,11 +68,12 @@ export function TopBar({ narrow, onOpenLeft, onOpenRight }: TopBarProps) {
   const editing = hidesLeft(expanded);
 
   const thread = useAppStore((state) => (activeThreadId ? state.threads[activeThreadId] : undefined));
-  const nativeWindow = platform?.window ?? null;
   const mac = platform?.platformName === "macos";
+  // macOS keeps its own traffic lights over the content, so only the other desktops draw window buttons.
+  const nativeWindow = mac ? null : (platform?.window ?? null);
   // The bar starts right of the session list, which keeps macOS's window buttons; with the list gone, the bar does.
   const sidebarShown = !narrow && leftOpen && !editing;
-  const titleStart = mac && !sidebarShown ? 80 : 12;
+  const barStart = mac && !sidebarShown ? 84 : 8;
 
   const title = thread?.title ?? "m4code";
   const cwd = thread?.cwd ?? null;
@@ -82,15 +83,22 @@ export function TopBar({ narrow, onOpenLeft, onOpenRight }: TopBarProps) {
       // Tauri's drag region maximizes on a double click of the bar itself; a handler here would also catch double
       // clicks that bubble up from the buttons.
       data-tauri-drag-region
-      className="relative flex shrink-0 select-none items-center gap-1.5"
-      style={{ height: "var(--topbar-h)", paddingLeft: titleStart, paddingRight: nativeWindow ? 0 : 10 }}
+      // The padding eases on the session list's own curve (`[data-panes-moving]` in theme.css): switched at once, the
+      // bar would run under macOS's window buttons until the list had grown in.
+      className="relative flex shrink-0 select-none items-center gap-1.5 transition-[padding-left] duration-[220ms] ease-[cubic-bezier(0.32,0.72,0,1)]"
+      style={{ height: "var(--topbar-h)", paddingLeft: barStart, paddingRight: nativeWindow ? 0 : 10 }}
     >
 
+      {/* First in the bar, so it is in reach whether the session list is shown or hidden. */}
       {narrow ? (
         <IconButton label="Back to sessions" onClick={onOpenLeft}>
           <ArrowLeft className="size-[17px]" />
         </IconButton>
-      ) : null}
+      ) : (
+        <IconButton label="Toggle sessions" active={leftOpen && !editing} onClick={onOpenLeft}>
+          <PanelLeft className="size-[17px]" />
+        </IconButton>
+      )}
 
       <div className="flex min-w-0 flex-1 items-center gap-2" data-tauri-drag-region>
         <span className="min-w-0 shrink truncate text-[14px] font-medium text-foreground">{title}</span>
@@ -102,11 +110,6 @@ export function TopBar({ narrow, onOpenLeft, onOpenRight }: TopBarProps) {
       </div>
 
       <div className="no-drag flex items-center gap-1">
-        {narrow ? null : (
-          <IconButton label="Toggle sessions" active={leftOpen && !editing} onClick={onOpenLeft}>
-            <PanelLeft className="size-[17px]" />
-          </IconButton>
-        )}
         <IconButton
           label={narrow ? "Open context" : "Toggle context"}
           active={!narrow && rightOpen && !editing}

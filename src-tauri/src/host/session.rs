@@ -857,7 +857,7 @@ impl Actor {
                                     text,
                                     attachments: vec![],
                                     created_at: now_ms(),
-                                    origin: None,
+                                    origin: Some(EntryOrigin::Answer),
                                 };
                                 Box::pin(self.on_command(Command::Send(message, true))).await;
                             }
@@ -1200,10 +1200,19 @@ impl Actor {
         let text = if self.seed_history && !compact {
             self.seed_history = false;
             let mut meta = self.host.db.thread_meta(&self.id);
+            let from = meta["seedFrom"].as_str().unwrap_or("previous").to_string();
             meta["seedHistory"] = json!(false);
+            if let Some(obj) = meta.as_object_mut() {
+                obj.remove("seedFrom");
+            }
             self.host.db.set_thread_meta(&self.id, &meta);
-            let history = self.thread.transcript_after(0, 400);
-            crate::harness::thread::handoff_prompt("an earlier session", &history, &message.text)
+            // Exclude the just-appended user message at `entry_index` so it is not repeated at the end of the transcript.
+            let history = crate::harness::thread::transcript_of(&self.thread.entries[..entry_index], 0, 400);
+            if history.trim().is_empty() {
+                message.text.clone()
+            } else {
+                crate::harness::thread::handoff_prompt(&from, &history, &message.text)
+            }
         } else {
             message.text.clone()
         };
@@ -1954,8 +1963,8 @@ impl Actor {
 /// this way says the transport died, not that the turn did.
 const AGENT_GONE: &str = "the agent stopped";
 
-/// The user's answer to a question nobody waits on, as the message that carries it to the agent; `None` when nothing
-/// was chosen.
+/// The user's answer to a question nobody waits on, as the message that carries it to the agent: the question quoted, as
+/// a citation is, then the answer. `None` when nothing was chosen.
 fn answer_message(shown: &PendingRequest, answers: &Map<String, Value>) -> Option<String> {
     let PendingRequest::Question { title, fields, .. } = shown else {
         return None;
@@ -1976,10 +1985,12 @@ fn answer_message(shown: &PendingRequest, answers: &Map<String, Value>) -> Optio
         .filter(|text| !text.is_empty())
         .collect();
     (!chosen.is_empty()).then(|| {
-        format!(
-            "My answer to your question “{title}”: {}",
-            chosen.join("; ")
-        )
+        let quoted: Vec<String> = title
+            .trim()
+            .lines()
+            .map(|line| if line.trim().is_empty() { ">".to_string() } else { format!("> {line}") })
+            .collect();
+        format!("{}\n\n{}", quoted.join("\n"), chosen.join("; "))
     })
 }
 
@@ -2024,6 +2035,28 @@ async fn deadline<T>(
 mod tests {
     use super::*;
     use crate::harness::Harness;
+
+    #[test]
+    fn an_answer_quotes_the_question_it_answers() {
+        let field = |field: &str| ElicitationField {
+            title: "Which?".into(),
+            field: field.into(),
+            kind: ElicitationKind::MultiChoice,
+            options: vec![],
+            note: None,
+        };
+        let shown = PendingRequest::Question {
+            id: "q".into(),
+            title: "Pick a button.\n\nOne or two?".into(),
+            fields: vec![field("a"), field("b")],
+        };
+        let answers = json!({ "a": ["Stop", "Send"], "b": "Both" }).as_object().unwrap().clone();
+        assert_eq!(
+            answer_message(&shown, &answers).as_deref(),
+            Some("> Pick a button.\n>\n> One or two?\n\nStop, Send; Both")
+        );
+        assert_eq!(answer_message(&shown, &Map::new()), None);
+    }
 
     fn host() -> (tempfile::TempDir, Arc<Host>) {
         let dir = tempfile::tempdir().unwrap();

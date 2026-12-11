@@ -1,7 +1,9 @@
 import { ChevronRight } from "lucide-react";
 import { memo, useEffect, useState } from "react";
 
+import { HarnessLogo } from "@/components/HarnessLogo";
 import { cn } from "@/lib/utils";
+import type { Harness } from "@/protocol/Harness";
 import { TraceIcon, TraceLine, TraceTitle } from "@/ui/trace";
 
 import type { TurnHeader } from "./fold.logic";
@@ -28,6 +30,21 @@ function useElapsed(startedAt: number | null, live: boolean): number | null {
 function WorkingLabel({ startedAt }: { startedAt: number | null }) {
   const elapsed = useElapsed(startedAt, true);
   return <>{elapsed === null ? "Working…" : `Working for ${formatDuration(elapsed)}`}</>;
+}
+
+/**
+ * Stands where the turn's header will be, from the moment a message is sent until the host starts its turn: the
+ * agent's CLI can take seconds to load, and the screen must not sit still meanwhile.
+ */
+export function StartingRow({ harness, name, starting }: { harness: Harness; name: string; starting: boolean }) {
+  return (
+    <div data-turn="starting" aria-live="polite" className="flex h-8 items-center border-b border-border/50 pb-2">
+      <TraceLine status="running" className="gap-1.5">
+        <HarnessLogo harness={harness} size={13} className="shrink-0 text-muted-foreground" />
+        <TraceTitle>{starting ? `Starting ${name}…` : "Working…"}</TraceTitle>
+      </TraceLine>
+    </div>
+  );
 }
 
 export const TurnHeaderRow = memo(function TurnHeaderRow({

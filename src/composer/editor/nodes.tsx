@@ -1,20 +1,17 @@
 import { Node, NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from "@tiptap/react";
-import { Braces, FileCode, ImageIcon, MessageSquare, MessageSquareQuote, Paperclip, X } from "lucide-react";
-import type { ReactNode } from "react";
 
-import { cn } from "@/lib/utils";
-
-import { lineLabel } from "../composer.logic";
+import { QuoteCard, ReferenceBadge } from "@/components/InlineBadge";
 import {
   attachmentMarker,
   citationBlock,
   fileReference,
   sessionReference,
   symbolReference,
+  type InlineReference,
 } from "./references.logic";
 
 /**
- * The message box's own nodes: references drawn as chips inside the text (a file at a line or range, a code
+ * The message box's own nodes: references drawn as badges inside the text (a file at a line or range, a code
  * symbol, another session, an attached file or image) and a citation block. Each is an atom the caret steps over and
  * Backspace removes whole, and each says what it sends through `renderMarkdown`.
  */
@@ -40,39 +37,18 @@ function number(name: string) {
   };
 }
 
-/** An inline chip: an icon, a label, and the full reference as its tooltip. */
-function Chip({ icon, label, title, selected }: { icon: ReactNode; label: string; title: string; selected: boolean }) {
+/** A reference node's badge, the same one the sent message draws (`components/InlineBadge.tsx`). */
+function Badge({ reference, selected, preview = "" }: { reference: InlineReference; selected: boolean; preview?: string }) {
   return (
-    <NodeViewWrapper
-      as="span"
-      title={title}
-      className={cn(
-        "mx-px inline-flex max-w-[280px] items-center gap-1 rounded-[5px] border border-border bg-muted px-1 py-px align-baseline text-[13.5px] leading-[1.35] text-foreground",
-        selected && "border-ring ring-1 ring-ring/40",
-      )}
-    >
-      <span className="shrink-0 text-muted-foreground [&_svg]:size-[13px]">{icon}</span>
-      <span className="truncate">{label}</span>
+    <NodeViewWrapper as="span">
+      <ReferenceBadge reference={reference} selected={selected} picture={{ preview }} />
     </NodeViewWrapper>
   );
 }
 
-function fileName(path: string): string {
-  const cut = path.lastIndexOf("/");
-  return cut === -1 ? path : path.slice(cut + 1);
-}
-
 function FileView({ node, selected }: NodeViewProps) {
   const { path, line, endLine } = node.attrs as { path: string; line: number | null; endLine: number | null };
-  const at = lineLabel(line, endLine);
-  return (
-    <Chip
-      icon={<FileCode aria-hidden />}
-      label={at === "" ? fileName(path) : `${fileName(path)}:${at}`}
-      title={fileReference(path, line, endLine)}
-      selected={selected}
-    />
-  );
+  return <Badge reference={{ kind: "file", path, line, endLine }} selected={selected} />;
 }
 
 export const FileRef = Node.create({
@@ -91,7 +67,7 @@ export const FileRef = Node.create({
 
 function SymbolView({ node, selected }: NodeViewProps) {
   const { path, line, name } = node.attrs as { path: string; line: number; name: string };
-  return <Chip icon={<Braces aria-hidden />} label={name} title={symbolReference(path, line, name)} selected={selected} />;
+  return <Badge reference={{ kind: "symbol", path, line, name }} selected={selected} />;
 }
 
 export const SymbolRef = Node.create({
@@ -110,9 +86,7 @@ export const SymbolRef = Node.create({
 
 function SessionView({ node, selected }: NodeViewProps) {
   const { id, title } = node.attrs as { id: string; title: string };
-  return (
-    <Chip icon={<MessageSquare aria-hidden />} label={title} title={sessionReference(id, title)} selected={selected} />
-  );
+  return <Badge reference={{ kind: "session", id, title }} selected={selected} />;
 }
 
 export const SessionRef = Node.create({
@@ -129,42 +103,12 @@ export const SessionRef = Node.create({
 });
 
 /**
- * An attached file where it was pasted or dropped. An image shows its picture while the page holds it (`preview` is
- * a blob URL, gone after a reload, when the chip falls back to its name).
+ * An attached file where it was pasted or dropped, as a badge. An image shows its picture in the badge while the page
+ * holds it (`preview` is a blob URL, gone after a reload), and opens it on a click.
  */
-function AttachmentView({ node, selected, deleteNode }: NodeViewProps) {
-  const { name, mime, preview } = node.attrs as { name: string; mime: string; preview: string };
-  const image = mime.startsWith("image/");
-  if (image && preview !== "") {
-    return (
-      <NodeViewWrapper
-        as="span"
-        title={name}
-        className={cn(
-          "group/image relative mx-px inline-block h-12 overflow-hidden rounded-[6px] border border-border align-bottom",
-          selected && "border-ring ring-1 ring-ring/40",
-        )}
-      >
-        <img src={preview} alt={name} className="h-full w-auto max-w-[160px] object-cover" draggable={false} />
-        <button
-          type="button"
-          aria-label={`Remove ${name}`}
-          onClick={deleteNode}
-          className="absolute top-0.5 right-0.5 hidden size-4 items-center justify-center rounded-full bg-background/90 text-foreground group-hover/image:flex"
-        >
-          <X aria-hidden className="size-[13px]" />
-        </button>
-      </NodeViewWrapper>
-    );
-  }
-  return (
-    <Chip
-      icon={image ? <ImageIcon aria-hidden /> : <Paperclip aria-hidden />}
-      label={name}
-      title={name}
-      selected={selected}
-    />
-  );
+function AttachmentView({ node, selected }: NodeViewProps) {
+  const { name, mime, preview, index } = node.attrs as { name: string; mime: string; preview: string; index: number | null };
+  return <Badge reference={{ kind: "attachment", name, mime, index }} selected={selected} preview={preview} />;
 }
 
 export const AttachmentRef = Node.create({
@@ -173,33 +117,28 @@ export const AttachmentRef = Node.create({
   inline: true,
   atom: true,
   selectable: true,
-  addAttributes: () => ({ id: text("id"), name: text("name"), mime: text("mime"), preview: text("preview") }),
+  addAttributes: () => ({
+    id: text("id"),
+    name: text("name"),
+    mime: text("mime"),
+    preview: text("preview"),
+    index: number("index"),
+  }),
   parseHTML: () => [{ tag: "span[data-attachment-ref]" }],
   renderHTML: ({ HTMLAttributes }) => ["span", { ...HTMLAttributes, "data-attachment-ref": "" }],
   addNodeView: () => ReactNodeViewRenderer(AttachmentView),
-  renderMarkdown: (node) => attachmentMarker(String(node.attrs?.name ?? ""), String(node.attrs?.mime ?? "")),
+  renderMarkdown: (node) =>
+    attachmentMarker(String(node.attrs?.name ?? ""), String(node.attrs?.mime ?? ""), node.attrs?.index ?? null),
 });
 
-/** A cited message: the quote, clipped to a few lines. */
+/** A cited message, in the card the sent message draws its quotes in. */
 function CitationView({ node, selected, deleteNode }: NodeViewProps) {
   const { text: quote } = node.attrs as { text: string };
   return (
-    <NodeViewWrapper
-      className={cn(
-        "group/citation relative my-1 flex gap-2 rounded-[6px] border border-border border-l-2 border-l-muted-foreground/50 bg-muted/50 py-1.5 pr-6 pl-2",
-        selected && "border-ring ring-1 ring-ring/40",
-      )}
-    >
-      <MessageSquareQuote aria-hidden className="mt-0.5 size-[15px] shrink-0 text-muted-foreground" />
-      <span className="line-clamp-3 min-w-0 text-[13.5px] whitespace-pre-wrap text-foreground/90">{quote}</span>
-      <button
-        type="button"
-        aria-label="Remove the citation"
-        onClick={deleteNode}
-        className="absolute top-1 right-1 hidden size-4 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground group-hover/citation:flex"
-      >
-        <X aria-hidden className="size-[13px]" />
-      </button>
+    <NodeViewWrapper>
+      <QuoteCard selected={selected} onRemove={deleteNode}>
+        {quote}
+      </QuoteCard>
     </NodeViewWrapper>
   );
 }

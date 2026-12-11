@@ -114,8 +114,8 @@ impl Store {
         // On Windows the Velopack install root is `%LOCALAPPDATA%\m4code`, and running Setup.exe over it wipes
         // everything inside, so the data lives under an organization folder beside it instead.
         let org = if cfg!(windows) { "m4rocks" } else { "" };
-        // A debug build (`cargo run`) keeps its own folder: two apps on one folder take each other's request files (#84).
-        let app = if cfg!(debug_assertions) { "m4code Dev" } else { "m4code" };
+        // A debug build keeps its own folder: two apps on one folder take each other's request files (#84).
+        let app = if crate::datadir::DEV { "m4code Dev" } else { "m4code" };
         let Some(dirs) = directories::ProjectDirs::from("", org, app) else { return PathBuf::from("m4code-state.json") };
         let dir = dirs.data_local_dir().to_path_buf();
         // The 1.0 host keeps everything in `v1/`, so it never shares request files or a lock with the legacy app.

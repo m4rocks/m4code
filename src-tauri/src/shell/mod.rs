@@ -97,6 +97,23 @@ fn give_link_handler_an_icon(share: &std::path::Path) {
     }
 }
 
+/// Builds the window from its config entry, which has `create: false`. Elsewhere the app draws its own window buttons;
+/// macOS keeps its traffic lights over the content, centred on the 40px top bar: tao keeps each button where it sat in
+/// AppKit's own title bar, about 7px above its foot, and makes that bar the button's height plus `y` tall. `hiddenTitle` only exists on the
+/// builder, and the per-platform config files cannot carry it because `--config` replaces the whole window list.
+fn build_main_window(app: &AppHandle) -> tauri::Result<()> {
+    let config = app.config().app.windows.iter().find(|w| w.label == "main").expect("a main window in the config");
+    let builder = tauri::WebviewWindowBuilder::from_config(app, config)?;
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .decorations(true)
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true)
+        .traffic_light_position(tauri::LogicalPosition::new(16.0, 20.0));
+    builder.build()?;
+    Ok(())
+}
+
 fn show_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
@@ -298,6 +315,7 @@ pub fn run(args: &[String]) {
         .invoke_handler(tauri::generate_handler![host_connection, notify, pick_folder, open_external])
         .setup(move |app| {
             let handle = app.handle().clone();
+            build_main_window(&handle)?;
             #[cfg(windows)]
             {
                 use tauri_plugin_deep_link::DeepLinkExt;

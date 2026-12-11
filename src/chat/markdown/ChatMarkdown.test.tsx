@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -81,5 +82,25 @@ describe("ChatMarkdown links", () => {
     render(<ChatMarkdown text={"Call [support](tel:+1234)."} />);
     expect(screen.queryByRole("link")).toBeNull();
     expect(screen.getByText("support")).toBeTruthy();
+  });
+});
+
+describe("a message the user sent", () => {
+  it("draws its references as the composer's badges and its quote as the citation card", () => {
+    const text = "> Which button?\n\nSee @src/app.ts:12 and [image: shot.png]";
+    const { container } = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ChatMarkdown text={text} sentIn="t1" />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByTitle("@src/app.ts:12").textContent).toBe("app.ts:12");
+    expect(screen.getByTitle("shot.png").textContent).toBe("shot.png");
+    expect(screen.getByTitle("Which button?").textContent).toContain("Which button?");
+    expect(container.querySelector("blockquote")).toBeNull();
+  });
+
+  it("leaves an agent's text as it is", () => {
+    render(<ChatMarkdown text="See @src/app.ts:12" />);
+    expect(screen.getByText("See @src/app.ts:12")).toBeTruthy();
   });
 });

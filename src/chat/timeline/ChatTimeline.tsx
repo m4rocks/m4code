@@ -1,6 +1,6 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDownToLine } from "lucide-react";
-import { memo, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 
 import type { Checkpoint } from "@/protocol/Checkpoint";
 import type { ConfigOption } from "@/protocol/ConfigOption";
@@ -41,7 +41,7 @@ import { effortLabel } from "@/composer/controls.logic";
 import { withHarnessOptions } from "../message/retry.logic";
 import { buildTimeline, type TimelineRow, type WorkItem } from "./timeline.logic";
 import { foldTurns, type TurnHeader } from "./fold.logic";
-import { TurnHeaderRow } from "./TurnHeader";
+import { StartingRow, TurnHeaderRow } from "./TurnHeader";
 import { DockChip } from "../parts";
 
 /**
@@ -65,7 +65,8 @@ const EMPTY_QUEUED: QueuedMessage[] = [];
 type TimelineItem =
   | { kind: "row"; key: string; row: TimelineRow }
   | { kind: "turn"; key: string; header: TurnHeader }
-  | { kind: "banner"; key: string };
+  | { kind: "banner"; key: string }
+  | { kind: "starting"; key: string };
 
 function sameTimelineRow(a: TimelineRow, b: TimelineRow): boolean {
   if (a === b) return true;
@@ -257,7 +258,9 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
         .filter((send) => !settled.has(send.id))
         .map((send, at) => ({
           kind: "user",
-          key: send.id,
+          // Keyed as the host's own row for it will be (`timeline.logic`), so the virtualizer keeps the height it
+          // measured when that row takes this one's place.
+          key: `user-${entries.length + at}`,
           index: entries.length + at,
           text: send.text,
           ordinal: -1,
@@ -284,6 +287,11 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
       unfoldAll: finding,
     });
     for (const row of pendingRows) folded.push({ kind: "row", key: row.key, row });
+    // Until the host starts the turn (which can take seconds while the agent's CLI loads), say that something is
+    // happening; the turn's own "Working for" header takes over once it starts.
+    // Keyed as the turn header that replaces it (`fold.logic`), for the same reason as the pending rows.
+    const lastPending = pendingRows[pendingRows.length - 1];
+    if (lastPending !== undefined && turnStartedAt === null) folded.push({ kind: "starting", key: `turn-${lastPending.index}` });
     if (sessionNotice) folded.push({ kind: "banner", key: "session-status" });
     return folded;
   }, [rows, pendingRows, spans, entryTimestamps, busy, turnStartedAt, expand, finding, sessionNotice]);
@@ -314,7 +322,6 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
     return -1;
   }, [items]);
   const lastRow = lastRowIndex === -1 ? undefined : items[lastRowIndex];
-  const lastEntry = entries.length > 0 ? entries[entries.length - 1] : undefined;
 
   const virtualizer = useVirtualizer({
     count: items.length,
@@ -334,11 +341,32 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
     virtualizer.scrollToIndex(at, { align: "center" });
   }, [findOpen, findCursor, matchKey, virtualizer]);
 
-  // Follow the end when conversation content grows or streams while the reader is at the end.
+  // Follow the end while the reader is there. A new step is drawn at the estimated height and measured a frame later,
+  // and a running step grows as it streams, so this answers the content's own height changing, not the render that
+  // added it: following on the render alone left the view behind until the next item and then jumped.
+  const contentRef = useRef<HTMLDivElement>(null);
+  /** When the reader last did something that scrolls: a wheel, a touch, a key, or a drag on the scrollbar. */
+  const readerScrolledAt = useRef(Number.NEGATIVE_INFINITY);
+  const markReaderScroll = useCallback(() => {
+    readerScrolledAt.current = performance.now();
+  }, []);
   useEffect(() => {
     const scroller = scrollRef.current;
-    if (scroller && stickRef.current) scroller.scrollTop = scroller.scrollHeight;
-  }, [items.length, lastEntry, busy]);
+    const content = contentRef.current;
+    if (scroller === null || content === null) return;
+    const follow = () => {
+      if (stickRef.current) scroller.scrollTop = scroller.scrollHeight;
+    };
+    follow();
+    const sizes = new ResizeObserver(follow);
+    sizes.observe(content);
+    return () => sizes.disconnect();
+  }, []);
+  // And before the browser paints a render that added or grew a row, so the estimate is never drawn off the end.
+  useLayoutEffect(() => {
+    const scroller = scrollRef.current;
+    if (scroller !== null && stickRef.current) scroller.scrollTop = scroller.scrollHeight;
+  });
 
   const onToggleFold = useCallback((key: string) => dispatch({ type: "toggle", key }), []);
 
@@ -377,10 +405,19 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
           onScroll={(event) => {
             const scroller = event.currentTarget;
             const distance = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
-            const nextAtEnd = distance <= 1;
-            stickRef.current = nextAtEnd;
-            setAtEnd(nextAtEnd);
+            // Only the reader leaves the end. The virtualizer moves the view itself as it measures a row it had only
+            // estimated, which reads as a scroll away from the end for a frame; taken as the reader's, it stopped the
+            // view following the work and left it to jump later. A scroll the app made puts the view back instead.
+            const byReader = performance.now() - readerScrolledAt.current < 300;
+            if (distance <= 1) stickRef.current = true;
+            else if (byReader) stickRef.current = false;
+            else if (stickRef.current) scroller.scrollTop = scroller.scrollHeight;
+            setAtEnd(stickRef.current);
           }}
+          onWheel={markReaderScroll}
+          onTouchMove={markReaderScroll}
+          onPointerDown={markReaderScroll}
+          onKeyDown={markReaderScroll}
           aria-label="Conversation"
           // A click anywhere in the conversation puts the caret back in the message box, unless it was a click on a
           // control or the end of a text selection — the old app did the same before a typed word.
@@ -390,9 +427,11 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
             if ((window.getSelection()?.toString() ?? "").length > 0) return;
             focusComposer();
           }}
-          className="scroll-thin h-full overflow-y-auto pt-6"
+          // The virtualizer places the rows and keeps the view still when one above it changes size; the browser's own
+          // scroll anchoring would correct the same change a second time.
+          className="scroll-thin h-full overflow-y-auto pt-6 [overflow-anchor:none]"
         >
-          <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
+          <div ref={contentRef} className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
             {virtualizer.getVirtualItems().map((virtual) => {
               const item = items[virtual.index]!;
               const lastEntryRow = item.kind === "row" && virtual.index === lastRowIndex;
@@ -425,6 +464,14 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
                   >
                     {item.kind === "turn" ? (
                       <TurnHeaderRow header={item.header} onToggle={onToggleFold} />
+                    ) : item.kind === "starting" ? (
+                      thread ? (
+                        <StartingRow
+                          harness={thread.harness}
+                          name={harness?.name ?? thread.harness}
+                          starting={thread.status === "closed" || thread.status === "starting"}
+                        />
+                      ) : null
                     ) : item.kind === "banner" ? (
                       thread ? (
                         <ChatStatusBanner thread={thread} />

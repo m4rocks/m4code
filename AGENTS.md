@@ -90,6 +90,9 @@ alone, for a browser or a paired device. The repository is `m4rocks/m4code`, and
 
 - If the user has `just dev` running, build in a separate target with `CARGO_TARGET_DIR=<temp dir>`. Building into
   `src-tauri/target` fights the running app over its binary.
+- A debug build is its own app beside an installed m4code (`datadir::DEV`): its own name, identifier, link scheme and
+  data folder, tailnet port 8735 instead of 8734 (for its listener and `tailscale serve`), and " (dev)" after its
+  device name. Keep anything else machine-wide apart the same way.
 - The headless build and the GUI build share `src-tauri/target/debug/m4code`. Whichever was built last is the one that runs.
 - `scripts/rpc.ts` expects its binaries in `src-tauri/target/debug`.
 

@@ -43,12 +43,33 @@ export interface MessageEditorHandle {
   restore: (doc: JSONContent) => void;
 }
 
-/** Uploaded files as the editor's attachment chips, each followed by a space. */
-export function attachmentNodes(files: { attachment: Attachment; preview: string }[]): JSONContent[] {
+/**
+ * The number the next attached image takes in `doc`: one past the highest so far. Numbers are kept, not recounted, so
+ * "image 2" in what the user typed still means the same picture after image 1 is removed.
+ */
+export function nextImageNumber(doc: JSONContent | undefined): number {
+  let highest = 0;
+  const walk = (node: JSONContent) => {
+    if (node.type === "attachmentRef" && typeof node.attrs?.index === "number") highest = Math.max(highest, node.attrs.index);
+    node.content?.forEach(walk);
+  };
+  if (doc !== undefined) walk(doc);
+  return highest + 1;
+}
+
+/** Uploaded files as the editor's attachment badges, each followed by a space; images numbered from `firstImage`. */
+export function attachmentNodes(files: { attachment: Attachment; preview: string }[], firstImage: number): JSONContent[] {
+  let next = firstImage;
   return files.flatMap(({ attachment, preview }) => [
     {
       type: "attachmentRef",
-      attrs: { id: attachment.id, name: attachment.name, mime: attachment.mime, preview },
+      attrs: {
+        id: attachment.id,
+        name: attachment.name,
+        mime: attachment.mime,
+        preview,
+        index: attachment.mime.startsWith("image/") ? next++ : null,
+      },
     },
     space,
   ]);
@@ -236,7 +257,7 @@ export function MessageEditor({
         editor
           .chain()
           .focus()
-          .insertContent(attachmentNodes(files))
+          .insertContent(attachmentNodes(files, nextImageNumber(editor.getJSON())))
           .run();
       },
       restore: (doc) => {
@@ -248,7 +269,11 @@ export function MessageEditor({
         const content = items.flatMap((item): JSONContent[] =>
           item.kind === "citation"
             ? [{ type: "citation", attrs: { text: item.text } }]
-            : markdownBlocks(editor, item.text),
+            : item.kind === "files"
+              ? [{ type: "paragraph", content: attachmentNodes(item.files, nextImageNumber(editor.getJSON())) }]
+              : item.kind === "file"
+                ? insertContent({ kind: "file", path: item.path, line: null, endLine: null })
+                : markdownBlocks(editor, item.text),
         );
         if (editor.isEmpty) editor.commands.setContent({ type: "doc", content: [...content, { type: "paragraph" }] });
         else editor.chain().focus("end").insertContent(content).run();

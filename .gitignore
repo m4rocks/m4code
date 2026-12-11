@@ -9,3 +9,5 @@
 /playwright-report
 /mod/tsconfig.json
 /mod/.claude-plugin/types/
+.DS_Store
+/.pnpm-store

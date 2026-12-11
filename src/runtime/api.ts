@@ -26,7 +26,7 @@ import type { Welcome } from "@/protocol/Welcome";
 
 import type { Connection } from "./rpc";
 import { useAppStore } from "./store";
-import { uploadAttachment } from "./upload";
+import { downloadAttachment, uploadAttachment } from "./upload";
 
 /**
  * Every host method, typed, with automatic session-level host routing.
@@ -233,10 +233,15 @@ export const api = {
   interruptThread: (id: string) => call<null>("threads.interrupt", { id }, hostForThread(id)),
   setThreadPermission: (id: string, permission: Permission) =>
     call<null>("threads.setPermission", { id, permission }, hostForThread(id)),
-  setThreadHarness: (id: string, harness: Harness, model?: string | null) =>
+  setThreadHarness: (id: string, harness: Harness, model?: string | null, effort?: string | null) =>
     call<null>(
       "threads.setHarness",
-      { id, harness, ...(model === undefined ? {} : { model }) },
+      {
+        id,
+        harness,
+        ...(model === undefined ? {} : { model }),
+        ...(effort === undefined ? {} : { effort }),
+      },
       hostForThread(id),
     ),
   triageThread: (id: string, action: TriageAction, until?: number) =>
@@ -259,8 +264,6 @@ export const api = {
     ),
   removeQueued: (threadId: string, id: string) =>
     call<null>("queue.remove", { threadId, id }, hostForThread(threadId)),
-  editQueued: (threadId: string, id: string, text: string) =>
-    call<null>("queue.edit", { threadId, id, text }, hostForThread(threadId)),
   respondApproval: (threadId: string, requestId: string, optionId: string | null) =>
     call<null>("approval.respond", { threadId, requestId, optionId }, hostForThread(threadId)),
   respondQuestion: (threadId: string, requestId: string, answers: QuestionAnswers | null) =>
@@ -281,6 +284,13 @@ export const api = {
   readFile: (path: string, hostId?: string | null) => callForSession<FileText>("files.read", { path }, hostId),
   writeFile: (path: string, text: string, hostId?: string | null) =>
     callForSession<null>("files.write", { path, text }, hostId),
+  createFile: (path: string, dir: boolean, hostId?: string | null) =>
+    callForSession<null>("files.create", { path, dir }, hostId),
+  renameFile: (from: string, to: string, hostId?: string | null) =>
+    callForSession<null>("files.rename", { from, to }, hostId),
+  copyFile: (from: string, into: string, hostId?: string | null) =>
+    callForSession<string>("files.copy", { from, into }, hostId),
+  deleteFile: (path: string, hostId?: string | null) => callForSession<null>("files.delete", { path }, hostId),
   searchFiles: (root: string, query: string, limit?: number, hostId?: string | null) =>
     callForSession<string[]>("files.search", { root, query, ...(limit === undefined ? {} : { limit }) }, hostId),
 
@@ -386,4 +396,6 @@ export const api = {
 
   /** `POST /attachments`: the bytes go over HTTP, not JSON-RPC. Auth is the same cookie or token. */
   uploadAttachment,
+  /** An attachment of one of `threadId`'s messages, fetched from the host that owns the session. */
+  downloadAttachment: (threadId: string, id: string) => downloadAttachment(id, hostForThread(threadId)),
 };

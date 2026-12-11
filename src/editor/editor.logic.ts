@@ -171,6 +171,13 @@ export function resolvePath(root: string, path: string): string {
 }
 
 /** Two paths naming the same file. The host may report either separator. */
+/** `path` as it reads from `root`, the way the composer's references name files; a path outside `root` stays whole. */
+export function relativePath(root: string, path: string): string {
+  const base = normalizePath(root);
+  const full = path.replace(/\\/g, "/");
+  return full.startsWith(`${base}/`) ? full.slice(base.length + 1) : path;
+}
+
 export function isSamePath(left: string, right: string): boolean {
   return normalizePath(left) === normalizePath(right);
 }

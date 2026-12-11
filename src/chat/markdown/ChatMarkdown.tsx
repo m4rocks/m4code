@@ -1,8 +1,11 @@
 import { Check, Copy } from "lucide-react";
-import { memo, useEffect, useState, type MouseEvent, type ReactNode } from "react";
-import ReactMarkdown, { type Components } from "react-markdown";
+import { Children, createContext, memo, useContext, useEffect, useState, type MouseEvent, type ReactNode } from "react";
+import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
+import { QuoteCard, ReferenceBadge } from "@/components/InlineBadge";
+import { referenceFromHref, referenceLinks, type InlineReference } from "@/composer/editor/references.logic";
+import { sentImage } from "@/composer/sentImages";
 import { cn } from "@/lib/utils";
 import { getPlatform } from "@/platform";
 import { useSelection } from "@/runtime/selection";
@@ -109,6 +112,24 @@ function CodeFence({ children }: { children?: ReactNode }) {
   );
 }
 
+const Anchor: NonNullable<Components["a"]> = ({ node, href, children, ...props }) => {
+  void node;
+  // A link with nowhere to go — another scheme, or a path with no conversation to resolve it against — reads as
+  // plain text instead of a link that swallows the click.
+  if (linkTarget(href ?? "", selectedCwd()).kind === "none") {
+    return <span className="text-foreground">{children}</span>;
+  }
+  return (
+    <a
+      {...props}
+      href={href}
+      className="text-foreground underline underline-offset-2 hover:text-muted-foreground"
+    >
+      {children}
+    </a>
+  );
+};
+
 const components: Components = {
   pre: ({ node, children }) => {
     void node;
@@ -129,23 +150,7 @@ const components: Components = {
     void node;
     return <p className="my-4 leading-[1.6] first:mt-0 last:mb-0" {...props} />;
   },
-  a: ({ node, href, children, ...props }) => {
-    void node;
-    // A link with nowhere to go — another scheme, or a path with no conversation to resolve it against — reads as
-    // plain text instead of a link that swallows the click.
-    if (linkTarget(href ?? "", selectedCwd()).kind === "none") {
-      return <span className="text-foreground">{children}</span>;
-    }
-    return (
-      <a
-        {...props}
-        href={href}
-        className="text-foreground underline underline-offset-2 hover:text-muted-foreground"
-      >
-        {children}
-      </a>
-    );
-  },
+  a: Anchor,
   ul: ({ node, ...props }) => {
     void node;
     return <ul className="my-4 list-disc space-y-1 pl-[1.1em] marker:text-inherit" {...props} />;
@@ -213,6 +218,47 @@ const components: Components = {
 };
 
 /**
+ * A message the user sent: the references the composer drew as badges come back as badges (`referenceLinks` carries
+ * them as links), and a quote is the card a citation is in the composer.
+ */
+/** The session a sent message belongs to, which its images are looked up in (`composer/sentImages.ts`). */
+const SentIn = createContext<string | null>(null);
+
+function SentBadge({ reference }: { reference: InlineReference }) {
+  const threadId = useContext(SentIn);
+  const image =
+    threadId !== null && reference.kind === "attachment" && reference.index !== null
+      ? sentImage(threadId, reference.index, reference.name)
+      : null;
+  return (
+    <ReferenceBadge
+      reference={reference}
+      picture={image === null || threadId === null ? undefined : { preview: image.preview, attachment: { threadId, id: image.id } }}
+    />
+  );
+}
+
+const sentComponents: Components = {
+  ...components,
+  a: (props) => {
+    const reference = referenceFromHref(props.href ?? "");
+    return reference === null ? <Anchor {...props} /> : <SentBadge reference={reference} />;
+  },
+  blockquote: ({ node, children }) => {
+    void node;
+    // The newlines markdown leaves between a quote's paragraphs would be lines of their own in the card, which keeps
+    // the composer's plain-text quote's line breaks.
+    const blocks = Children.toArray(children).filter((child) => typeof child !== "string" || child.trim() !== "");
+    return <QuoteCard title={textOf(children).trim()}>{blocks}</QuoteCard>;
+  },
+};
+
+/** The reference links of a sent message survive; every other address is checked as react-markdown always does. */
+function sentUrlTransform(url: string): string {
+  return referenceFromHref(url) === null ? defaultUrlTransform(url) : url;
+}
+
+/**
  * Links leave the app through the platform seam for a URL, and become an editor tab for a path the agent wrote:
  * the desktop window refuses anything that is not http(s), so `src/foo.ts:42` would otherwise do nothing at all.
  */
@@ -239,17 +285,22 @@ function selectedCwd(): string | null {
 }
 
 export const ChatMarkdown = memo(function ChatMarkdown({
-  text,
+  text: source,
   inline = false,
+  sentIn = null,
   className,
 }: {
   text: string;
   inline?: boolean;
+  /** For the user's own message, the session it was sent in: its references and quotes are drawn as the composer drew them. */
+  sentIn?: string | null;
   className?: string;
 }) {
+  const sent = sentIn !== null;
+  const text = sent ? referenceLinks(source) : source;
   if (inline) {
     return (
-      <span onClick={handleLinkClick} className={cn("min-w-0 [&>p]:inline", className)}>
+      <span onClick={handleLinkClick} className={cn("min-w-0 select-text [&>p]:inline", className)}>
         <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={components}>
           {text}
         </ReactMarkdown>
@@ -261,20 +312,26 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   // its `first:` and `last:` spacing still applies.
   const blocks = markdownBlocks(text);
   return (
-    <div
-      onClick={handleLinkClick}
-      className={cn("min-w-0 text-[15px] leading-[1.6] break-words text-foreground", className)}
-    >
-      {blocks.map((block, index) => (
-        <MarkdownBlock key={index} text={block} />
-      ))}
-    </div>
+    <SentIn.Provider value={sentIn}>
+      <div
+        onClick={handleLinkClick}
+        className={cn("min-w-0 text-[15px] leading-[1.6] break-words text-foreground select-text", className)}
+      >
+        {blocks.map((block, index) => (
+          <MarkdownBlock key={index} text={block} sent={sent} />
+        ))}
+      </div>
+    </SentIn.Provider>
   );
 });
 
-const MarkdownBlock = memo(function MarkdownBlock({ text }: { text: string }) {
+const MarkdownBlock = memo(function MarkdownBlock({ text, sent }: { text: string; sent: boolean }) {
   return (
-    <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={components}>
+    <ReactMarkdown
+      remarkPlugins={REMARK_PLUGINS}
+      components={sent ? sentComponents : components}
+      urlTransform={sent ? sentUrlTransform : defaultUrlTransform}
+    >
       {text}
     </ReactMarkdown>
   );

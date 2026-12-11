@@ -79,10 +79,11 @@ impl Host {
                 id
             }
         };
-        let host_name = std::env::var("M4CODE_HOST_NAME")
-            .ok()
-            .filter(|name| !name.trim().is_empty())
-            .unwrap_or_else(crate::platform::host_name);
+        // A dev build says so in its name, so the devices list and linked desktops tell it from the installed app.
+        let host_name = std::env::var("M4CODE_HOST_NAME").ok().filter(|name| !name.trim().is_empty()).unwrap_or_else(|| {
+            let name = crate::platform::host_name();
+            if crate::datadir::DEV && !cfg!(test) { format!("{name} (dev)") } else { name }
+        });
         let (events, _) = broadcast::channel(4096);
         let host = Arc::new(Self {
             db,
@@ -799,7 +800,8 @@ pub async fn start(options: Options) -> Result<Launch, String> {
     *host.listen_addr.lock().unwrap() = Some(bound.addr);
     *host.remote_addr.lock().unwrap() = bound.remote_addr;
     // When running a real host on loopback (skip in fake-agent demos), automatically expose it over Tailscale HTTPS
-    // Serve on port 8734 so hosted web clients (including mobile Safari and Chrome) get a trusted Let's Encrypt cert.
+    // Serve on port 8734 (8735 for a dev build) so hosted web clients (including mobile Safari and Chrome) get a trusted
+    // Let's Encrypt cert.
     if bound.addr.ip().is_loopback() && std::env::var_os("M4CODE_ACP_SERVER").is_none() {
         let ts_host = host.clone();
         let local_port = bound.addr.port();

@@ -510,9 +510,39 @@ fn expand_env(s: &str) -> String {
 pub fn host_name() -> String {
     std::env::var("HOSTNAME").ok().filter(|h| !h.is_empty())
         .or_else(|| std::env::var("COMPUTERNAME").ok())
+        .or_else(mac_computer_name)
         .or_else(|| std::fs::read_to_string("/etc/hostname").ok().map(|h| h.trim().to_string()))
+        .or_else(system_host_name)
         .filter(|h| !h.is_empty())
         .unwrap_or_else(|| "this computer".into())
+}
+
+/// The name set in System Settings ("Ana's MacBook Pro"), which is what a Mac's owner knows it by. A Mac has no
+/// `/etc/hostname`, and an app started from Finder has no `$HOSTNAME`.
+fn mac_computer_name() -> Option<String> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let output = std::process::Command::new("/usr/sbin/scutil").args(["--get", "ComputerName"]).output().ok()?;
+    let name = String::from_utf8(output.stdout).ok()?.trim().to_string();
+    (output.status.success() && !name.is_empty()).then_some(name)
+}
+
+#[cfg(unix)]
+fn system_host_name() -> Option<String> {
+    let mut buf = [0u8; 256];
+    // SAFETY: the buffer outlives the call and its length is passed with it.
+    if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } != 0 {
+        return None;
+    }
+    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    let name = String::from_utf8_lossy(&buf[..end]);
+    Some(name.trim_end_matches(".local").to_string())
+}
+
+#[cfg(not(unix))]
+fn system_host_name() -> Option<String> {
+    None
 }
 
 /// The checked-out branch of the repository at `path`, read without running git.

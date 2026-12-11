@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { useEditor } from "@/editor/editorStore";
 import type { Checkpoint } from "@/protocol/Checkpoint";
 import type { ConfigOption } from "@/protocol/ConfigOption";
+import type { QueuedMessage } from "@/protocol/QueuedMessage";
 import { api, call } from "@/runtime/api";
 import { useSelection } from "@/runtime/selection";
 import { patchThreadOptimistic, patchThreadStateOptimistic } from "@/runtime/store";
@@ -46,6 +47,38 @@ export function copyText(text: string): void {
  */
 export function focusComposer(): void {
   document.querySelector<HTMLElement>('[aria-label="Message the agent"]')?.focus();
+}
+
+/**
+ * Takes a queued message out of the queue and puts it, with its files, back in the composer to be edited and sent
+ * again. The files are fetched first, so a host that cannot send them leaves the message queued as it was.
+ */
+export async function editQueuedInComposer(threadId: string, message: QueuedMessage): Promise<void> {
+  try {
+    const files = await Promise.all(message.attachments.map((id) => api.downloadAttachment(threadId, id)));
+    const rollback = patchThreadStateOptimistic(threadId, (state) => ({
+      ...state,
+      queued: state.queued.filter((item) => item.id !== message.id),
+    }));
+    try {
+      await api.removeQueued(threadId, message.id);
+    } catch (error) {
+      rollback?.();
+      throw error;
+    }
+    const draft = useComposerDraft.getState();
+    draft.insert(threadId, { kind: "text", text: message.text });
+    draft.insert(threadId, {
+      kind: "files",
+      files: files.map(({ attachment, blob }) => ({
+        attachment,
+        preview: attachment.mime.startsWith("image/") ? URL.createObjectURL(blob) : "",
+      })),
+    });
+    focusComposer();
+  } catch (error) {
+    notifyFailure("Could not edit the queued message", error);
+  }
 }
 
 /** Cites a message, or the part of one that is selected, in the composer as a citation block. */

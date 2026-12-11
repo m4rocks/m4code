@@ -27,6 +27,10 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
         "files.list" => list(host, params).await,
         "files.read" => read(host, params).await,
         "files.write" => write(host, params).await,
+        "files.create" => create(host, params).await,
+        "files.rename" => rename(host, params).await,
+        "files.copy" => copy(host, params).await,
+        "files.delete" => delete(host, params).await,
         "files.search" => search(host, params).await,
         "files.symbols" => symbols(host, params).await,
         _ => Err(super::unsupported(method)),
@@ -244,6 +248,158 @@ async fn write(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
     Ok(Value::Null)
 }
 
+/// An entry the client names to move, copy or delete: its folder resolved and checked, its own name kept, so a link is
+/// the link and not what it points at (deleting a link must not delete its target).
+fn guarded_entry(host: &Host, raw: &str) -> Result<PathBuf, RpcError> {
+    let asked = std::path::absolute(raw).map_err(|_| RpcError::new(ErrorCode::BadRequest, format!("{raw} is not a path.")))?;
+    let (Some(folder), Some(name)) = (asked.parent(), asked.file_name()) else {
+        return Err(RpcError::new(ErrorCode::BadRequest, format!("{raw} is not a path.")));
+    };
+    let folder = dunce::canonicalize(folder).map_err(|_| RpcError::new(ErrorCode::NotFound, "That folder does not exist."))?;
+    let path = folder.join(name);
+    if !allowed(host, &path) {
+        return Err(outside());
+    }
+    Ok(path)
+}
+
+fn existing(path: &Path) -> Result<std::fs::Metadata, RpcError> {
+    std::fs::symlink_metadata(path).map_err(|_| RpcError::new(ErrorCode::NotFound, format!("{} does not exist.", path.display())))
+}
+
+fn taken(path: &Path) -> RpcError {
+    RpcError::new(ErrorCode::Conflict, format!("{} already exists.", path.display()))
+}
+
+fn io_failed(what: &str, error: std::io::Error) -> RpcError {
+    RpcError::new(ErrorCode::Failed, format!("Could not {what}: {error}"))
+}
+
+/// `files.create`: an empty file, or a folder when `dir`. Never over something already there.
+async fn create(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
+    #[derive(Deserialize)]
+    struct Params {
+        path: String,
+        #[serde(default)]
+        dir: bool,
+    }
+    let params: Params = parse(params)?;
+    let path = guarded_entry(host, &params.path)?;
+    run(move || {
+        if params.dir {
+            std::fs::create_dir(&path).map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { taken(&path) } else { io_failed("create the folder", e) })
+        } else {
+            std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map(drop).map_err(|e| {
+                if e.kind() == std::io::ErrorKind::AlreadyExists { taken(&path) } else { io_failed("create the file", e) }
+            })
+        }
+    })
+    .await?;
+    Ok(Value::Null)
+}
+
+/// `files.rename`: move a file or folder to a name that is free, which is also how a cut is pasted.
+async fn rename(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
+    #[derive(Deserialize)]
+    struct Params {
+        from: String,
+        to: String,
+    }
+    let params: Params = parse(params)?;
+    let (from, to) = (guarded_entry(host, &params.from)?, guarded_entry(host, &params.to)?);
+    run(move || {
+        existing(&from)?;
+        if std::fs::symlink_metadata(&to).is_ok() {
+            return Err(taken(&to));
+        }
+        if crate::platform::is_same_or_under(&to, &from) {
+            return Err(RpcError::new(ErrorCode::BadRequest, "A folder cannot move into itself."));
+        }
+        std::fs::rename(&from, &to).map_err(|e| io_failed("move it", e))
+    })
+    .await?;
+    Ok(Value::Null)
+}
+
+/// The first of `name`, `name copy`, `name copy 2`… that is free in `folder`, the extension kept at the end.
+fn free_name(folder: &Path, name: &str) -> PathBuf {
+    let candidate = folder.join(name);
+    if std::fs::symlink_metadata(&candidate).is_err() {
+        return candidate;
+    }
+    let (stem, extension) = match name.rfind('.') {
+        Some(dot) if dot > 0 => (&name[..dot], &name[dot..]),
+        _ => (name, ""),
+    };
+    (1..)
+        .map(|n| folder.join(if n == 1 { format!("{stem} copy{extension}") } else { format!("{stem} copy {n}{extension}") }))
+        .find(|path| std::fs::symlink_metadata(path).is_err())
+        .expect("some name is free")
+}
+
+fn copy_entry(from: &Path, to: &Path) -> std::io::Result<()> {
+    let meta = std::fs::symlink_metadata(from)?;
+    if meta.is_dir() {
+        std::fs::create_dir(to)?;
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            copy_entry(&entry.path(), &to.join(entry.file_name()))?;
+        }
+        Ok(())
+    } else {
+        std::fs::copy(from, to).map(drop)
+    }
+}
+
+/// `files.copy`: copy a file or folder into `into`, under a free name; answers the copy's path.
+async fn copy(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
+    #[derive(Deserialize)]
+    struct Params {
+        from: String,
+        into: String,
+    }
+    let params: Params = parse(params)?;
+    let from = guarded_entry(host, &params.from)?;
+    let into = guarded(host, &params.into)?;
+    let made = run(move || {
+        existing(&from)?;
+        if crate::platform::is_same_or_under(&into, &from) {
+            return Err(RpcError::new(ErrorCode::BadRequest, "A folder cannot be copied into itself."));
+        }
+        let name = from.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let to = free_name(&into, &name);
+        copy_entry(&from, &to).map_err(|e| io_failed("copy it", e))?;
+        Ok(to)
+    })
+    .await?;
+    Ok(json!(made.to_string_lossy()))
+}
+
+/// `files.delete`: remove a file, or a folder and everything in it. A root the host guards by (home, the data folder, a
+/// project) is never one of them.
+async fn delete(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
+    #[derive(Deserialize)]
+    struct Params {
+        path: String,
+    }
+    let params: Params = parse(params)?;
+    let path = guarded_entry(host, &params.path)?;
+    let roots: Vec<PathBuf> = std::iter::once(host.data.clone())
+        .chain(directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf()))
+        .chain(host.db.projects().into_iter().map(|project| PathBuf::from(project.path)))
+        .flat_map(|root| [dunce::canonicalize(&root).unwrap_or_else(|_| root.clone()), root])
+        .collect();
+    if roots.iter().any(|root| crate::platform::is_same_or_under(root, &path)) {
+        return Err(RpcError::new(ErrorCode::Forbidden, "That folder holds a project or m4code's own data, so it is not deleted."));
+    }
+    run(move || {
+        let meta = existing(&path)?;
+        if meta.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) }.map_err(|e| io_failed("delete it", e))
+    })
+    .await?;
+    Ok(Value::Null)
+}
+
 fn write_failed(name: &str, error: std::io::Error) -> RpcError {
     RpcError::new(ErrorCode::Failed, format!("Could not write {name}: {error}"))
 }
@@ -407,6 +563,55 @@ mod tests {
         assert_eq!(names, ["parse", "Parser", "parse_args", "Unparsed"]);
         assert_eq!((found[0].path.as_str(), found[0].line, found[0].kind.as_str()), ("a.rs", 1, "fn"));
         assert!(find_symbols(dir.path(), "  ", 10).is_empty());
+    }
+
+    async fn ask(host: &Arc<Host>, method: &str, params: Value) -> Result<Value, RpcError> {
+        call(host, method, params).await
+    }
+
+    #[tokio::test]
+    async fn the_tree_creates_moves_copies_and_deletes_without_overwriting() {
+        let (host, data) = host();
+        std::fs::create_dir(data.path().join("work")).unwrap();
+        // Answers name the folder as resolved (`/private/var` for `/var` on macOS).
+        let work = dunce::canonicalize(data.path().join("work")).unwrap();
+        let at = |name: &str| work.join(name).to_string_lossy().into_owned();
+
+        ask(&host, "files.create", json!({ "path": at("a.txt") })).await.unwrap();
+        ask(&host, "files.create", json!({ "path": at("dir"), "dir": true })).await.unwrap();
+        assert_eq!(ask(&host, "files.create", json!({ "path": at("a.txt") })).await.unwrap_err().code, ErrorCode::Conflict);
+        std::fs::write(work.join("a.txt"), "kept").unwrap();
+
+        let copied = ask(&host, "files.copy", json!({ "from": at("a.txt"), "into": at("") })).await.unwrap();
+        assert_eq!(copied, json!(at("a copy.txt")));
+        let again = ask(&host, "files.copy", json!({ "from": at("a.txt"), "into": at("") })).await.unwrap();
+        assert_eq!(again, json!(at("a copy 2.txt")));
+        assert_eq!(std::fs::read_to_string(work.join("a copy.txt")).unwrap(), "kept");
+
+        assert_eq!(
+            ask(&host, "files.rename", json!({ "from": at("a copy.txt"), "to": at("a.txt") })).await.unwrap_err().code,
+            ErrorCode::Conflict,
+            "a rename never replaces a file"
+        );
+        ask(&host, "files.rename", json!({ "from": at("a copy.txt"), "to": at("dir/b.txt") })).await.unwrap();
+        assert!(work.join("dir/b.txt").is_file() && !work.join("a copy.txt").exists());
+        assert_eq!(ask(&host, "files.rename", json!({ "from": at("dir"), "to": at("dir/inner") })).await.unwrap_err().code, ErrorCode::BadRequest);
+
+        ask(&host, "files.delete", json!({ "path": at("dir") })).await.unwrap();
+        assert!(!work.join("dir").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn deleting_a_link_leaves_its_target_and_a_root_is_never_deleted() {
+        let (host, data) = host();
+        let work = data.path().join("work");
+        std::fs::create_dir(&work).unwrap();
+        std::fs::write(work.join("target.txt"), "x").unwrap();
+        std::os::unix::fs::symlink(work.join("target.txt"), work.join("link")).unwrap();
+        ask(&host, "files.delete", json!({ "path": work.join("link").to_string_lossy() })).await.unwrap();
+        assert!(work.join("target.txt").is_file());
+        assert_eq!(ask(&host, "files.delete", json!({ "path": data.path().to_string_lossy() })).await.unwrap_err().code, ErrorCode::Forbidden);
     }
 
     fn names(entries: &[DirEntry]) -> Vec<&str> {

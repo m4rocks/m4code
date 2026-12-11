@@ -3,14 +3,22 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
+use tokio::time::Instant;
 
+use crate::harness::capabilities::{self, Initiator};
 use crate::harness::permission::Permission;
 use crate::protocol::{CreateThread, ErrorCode, Event, Project, QueuedMessage, RpcError, SendMessage, ThreadDetail, ThreadStatus, Welcome};
 use crate::store::db::{Stamp, now_ms};
+
+/// How often a deferred handoff checks whether the running turn has ended.
+pub(super) const HANDOFF_POLL: Duration = Duration::from_millis(500);
+/// How long a deferred handoff waits: a turn that never ends must not hand over hours later.
+pub(super) const HANDOFF_PATIENCE: Duration = Duration::from_secs(30 * 60);
 
 use super::auth::Identity;
 use super::session::Command;
@@ -268,9 +276,15 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
         }
         "threads.setHarness" => {
             #[derive(Deserialize)]
-            struct P { id: String, harness: crate::harness::Harness, model: Option<String> }
-            let P { id, harness, model } = parse(params)?;
-            handoff(host, &id, harness, model).await?;
+            struct P {
+                id: String,
+                harness: crate::harness::Harness,
+                model: Option<String>,
+                #[serde(default)]
+                effort: Option<String>,
+            }
+            let P { id, harness, model, effort } = parse(params)?;
+            handoff(host, &id, harness, model, effort).await?;
             ok()
         }
         "threads.triage" => {
@@ -389,8 +403,49 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                 return Err(RpcError::new(ErrorCode::BadRequest, "Nothing to send."));
             }
             let busy = matches!(thread.status, ThreadStatus::Working | ThreadStatus::NeedsYou | ThreadStatus::Starting);
-            // A slash command is never steered into a running turn: it would replace the agent's task.
+            // A slash command is never steered into a running turn: it queues behind it for every harness.
             let steer = p.steer && !p.text.trim_start().starts_with('/');
+            if let Some(target) = p.handoff {
+                if target.harness != thread.harness {
+                    if let Some(reason) = capabilities::handoff(thread.harness, target.harness, Initiator::User).refusal() {
+                        return Err(RpcError::new(ErrorCode::Unsupported, reason));
+                    }
+                    let message = QueuedMessage {
+                        id: uuid::Uuid::now_v7().to_string(),
+                        text: p.text,
+                        attachments: p.attachments,
+                        created_at: now_ms(),
+                        origin: None,
+                    };
+                    if busy && !steer {
+                        // Queued handoff: let the running turn finish before stopping the old harness and moving over.
+                        let host = host.clone();
+                        let thread_id = p.thread_id.clone();
+                        tokio::spawn(async move {
+                            let status = || host.db.thread(&thread_id).map(|thread| thread.status);
+                            if !turn_ends(HANDOFF_PATIENCE, HANDOFF_POLL, status).await {
+                                return;
+                            }
+                            if host.db.thread(&thread_id).is_none() {
+                                return;
+                            }
+                            match handoff(&host, &thread_id, target.harness, target.model, target.effort).await {
+                                Ok(()) => {
+                                    host.session(&thread_id).send(Command::Send(message, false));
+                                }
+                                Err(why) => {
+                                    tracing::warn!(thread = %thread_id, "deferred handoff failed: {}", why.message);
+                                }
+                            }
+                        });
+                        return Ok(json!({"queued": true, "outcome": "queued"}));
+                    }
+                    handoff(host, &p.thread_id, target.harness, target.model, target.effort).await?;
+                    host.session(&p.thread_id).send(Command::Send(message, false));
+                    return Ok(json!({"queued": false, "outcome": if busy { "restarted" } else { "sent" }}));
+                }
+                apply_same_harness_options(host, &p.thread_id, target.model, target.effort);
+            }
             let outcome = if busy && steer {
                 match super::session::decide_steer(thread.harness.adapter(), !p.attachments.is_empty()) {
                     super::session::SteerPlan::Active => "steered",
@@ -619,18 +674,52 @@ pub async fn create_thread_in(host: &Arc<Host>, p: CreateThread, anywhere: bool)
     Ok(thread)
 }
 
+fn apply_same_harness_options(host: &Arc<Host>, id: &str, model: Option<String>, effort: Option<String>) {
+    if model.is_none() && effort.is_none() {
+        return;
+    }
+    host.db.set_options(id, model.as_deref(), effort.as_deref(), None);
+    host.publish_row(id);
+    if let Some(session) = host.running_session(id) {
+        if let Some(model) = model {
+            session.send(Command::SetOption { category: "model".into(), value: model });
+        }
+        if let Some(effort) = effort {
+            session.send(Command::SetOption { category: "thought_level".into(), value: effort });
+        }
+    }
+}
+
+/// Whether the session stopped answering within `patience`, looking every `poll`: a deferred handoff waits here
+/// instead of stopping the agent mid-turn. A session that is gone counts as finished.
+pub(super) async fn turn_ends(patience: Duration, poll: Duration, status: impl Fn() -> Option<ThreadStatus>) -> bool {
+    let deadline = Instant::now() + patience;
+    loop {
+        if !matches!(status(), Some(ThreadStatus::Working | ThreadStatus::Starting | ThreadStatus::NeedsYou)) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(poll).await;
+    }
+}
+
 /// Move a conversation to another harness: the old session ends, and the new one is seeded with the transcript.
-pub async fn handoff(host: &Arc<Host>, id: &str, harness: crate::harness::Harness, model: Option<String>) -> Result<(), RpcError> {
+pub async fn handoff(
+    host: &Arc<Host>,
+    id: &str,
+    harness: crate::harness::Harness,
+    model: Option<String>,
+    effort: Option<String>,
+) -> Result<(), RpcError> {
     let thread = host.db.thread(id).ok_or_else(|| not_found("thread"))?;
     if thread.harness == harness {
-        if let Some(model) = model {
-            host.db.set_options(id, Some(&model), None, None);
-            host.publish_row(id);
-            if let Some(session) = host.running_session(id) {
-                session.send(Command::SetOption { category: "model".into(), value: model });
-            }
-        }
+        apply_same_harness_options(host, id, model, effort);
         return Ok(());
+    }
+    if let Some(reason) = capabilities::handoff(thread.harness, harness, Initiator::User).refusal() {
+        return Err(RpcError::new(ErrorCode::Unsupported, reason));
     }
     // The old actor must be gone before the row changes: while it lives it keeps saving its own status and turns, and
     // `host.session` would hand back its handle instead of a new one. An actor that will not stop is an error, not a
@@ -639,12 +728,13 @@ pub async fn handoff(host: &Arc<Host>, id: &str, harness: crate::harness::Harnes
         return Err(RpcError::new(ErrorCode::Conflict, "The running session did not stop. Try again in a moment."));
     }
     let from = thread.harness.name().to_string();
-    host.db.set_harness(id, harness, model.as_deref(), None);
+    host.db.set_harness(id, harness, model.as_deref(), effort.as_deref());
     host.db.set_session_id(id, None);
-    let mut meta = host.db.thread_meta(id);
-    meta["seedHistory"] = json!(true);
-    host.db.set_thread_meta(id, &meta);
     let mut entries = host.db.entries(id);
+    let mut meta = host.db.thread_meta(id);
+    meta["seedHistory"] = json!(!entries.is_empty());
+    meta["seedFrom"] = json!(from);
+    host.db.set_thread_meta(id, &meta);
     entries.push(crate::harness::thread::Entry::notice(format!("Handed off from {from} to {}.", harness.name()), false));
     let len = entries.len();
     host.db.save_entries(id, &[(len - 1, &entries[len - 1])], len);
@@ -845,5 +935,111 @@ mod tests {
         let create = json!({"cwd": "/no/such/folder", "attachments": [], "side": false, "worktree": false});
         let error = dispatch(&host, &mut client, "threads.create", create).await.unwrap_err();
         assert_eq!(error.code, ErrorCode::NotFound);
+    }
+
+    #[tokio::test]
+    async fn a_send_with_handoff_moves_an_idle_thread_and_preserves_effort() {
+        let (host, _data) = host();
+        thread(&host, "t", None);
+        let prior = [
+            crate::harness::thread::Entry::User("plan it".into()),
+            crate::harness::thread::Entry::Agent("step 1".into()),
+        ];
+        host.db.save_entries("t", &prior.iter().enumerate().collect::<Vec<_>>(), prior.len());
+        let mut client = client(&["read", "write"]);
+        let res = dispatch(
+            &host,
+            &mut client,
+            "message.send",
+            json!({
+                "threadId": "t",
+                "text": "now implement step 2",
+                "attachments": [],
+                "steer": false,
+                "handoff": { "harness": "codex", "model": "gpt-5", "effort": "high" }
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(res["outcome"], "sent");
+        assert_eq!(res["queued"], false);
+        let row = host.db.thread("t").unwrap();
+        assert_eq!(row.harness, crate::harness::Harness::Codex);
+        assert_eq!(row.model.as_deref(), Some("gpt-5"));
+        assert_eq!(row.effort.as_deref(), Some("high"));
+        let meta = host.db.thread_meta("t");
+        assert_eq!(meta["seedHistory"], json!(true));
+        assert_eq!(meta["seedFrom"], json!("Claude Code"));
+        let entries = host.db.entries("t");
+        assert!(
+            matches!(entries.get(2), Some(crate::harness::thread::Entry::Notice { text, .. }) if text == "Handed off from Claude Code to Codex."),
+            "expected handoff notice after prior conversation, got {entries:?}"
+        );
+        host.stop_session("t", Duration::from_secs(1)).await;
+    }
+
+    #[tokio::test]
+    async fn a_queued_send_with_handoff_waits_until_the_running_turn_ends() {
+        let (host, _data) = host();
+        thread(&host, "t", None);
+        host.db.set_status("t", ThreadStatus::Working, None, false);
+        let mut client = client(&["read", "write"]);
+        let res = dispatch(
+            &host,
+            &mut client,
+            "message.send",
+            json!({
+                "threadId": "t",
+                "text": "review after this",
+                "attachments": [],
+                "steer": false,
+                "handoff": { "harness": "codex", "model": "gpt-5", "effort": null }
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(res["outcome"], "queued");
+        assert_eq!(res["queued"], true);
+        assert_eq!(
+            host.db.thread("t").unwrap().harness,
+            crate::harness::Harness::Claude,
+            "the running turn must stay on Claude until it finishes"
+        );
+        // Once the turn finishes, the deferred handoff fires.
+        host.db.set_status("t", ThreadStatus::Idle, None, false);
+        for _ in 0..40 {
+            if host.db.thread("t").unwrap().harness == crate::harness::Harness::Codex {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(host.db.thread("t").unwrap().harness, crate::harness::Harness::Codex);
+        host.stop_session("t", Duration::from_secs(1)).await;
+    }
+
+    #[tokio::test]
+    async fn a_steered_send_with_handoff_moves_immediately_while_working() {
+        let (host, _data) = host();
+        thread(&host, "t", None);
+        host.db.set_status("t", ThreadStatus::Working, None, false);
+        let mut client = client(&["read", "write"]);
+        let res = dispatch(
+            &host,
+            &mut client,
+            "message.send",
+            json!({
+                "threadId": "t",
+                "text": "switch now",
+                "attachments": [],
+                "steer": true,
+                "handoff": { "harness": "codex", "model": "gpt-5", "effort": null }
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(res["outcome"], "restarted");
+        assert_eq!(res["queued"], false);
+        assert_eq!(host.db.thread("t").unwrap().harness, crate::harness::Harness::Codex);
+        host.stop_session("t", Duration::from_secs(1)).await;
     }
 }

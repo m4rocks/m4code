@@ -20,7 +20,7 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `threads.delete` | `{ id }` | `null` |
 | `threads.setOption` | `{ id, category, value }` (category from `ConfigOption.category`: `model`, `thought_level`, …) | `null` |
 | `threads.setPermission` | `{ id, permission: Permission }` | `null` |
-| `threads.setHarness` | `{ id, harness, model? }` hands the conversation to another harness | `null` |
+| `threads.setHarness` | `{ id, harness, model?, effort? }` hands the conversation to another harness | `null` |
 | `threads.triage` | `{ id, action: "settle"\|"unsettle"\|"pin"\|"unpin"\|"archive"\|"unarchive"\|"snooze"\|"unsnooze"\|"read"\|"unread"\|"move", until?: number, position?: number }`; `move` sets where the session sorts in the list, on the ms scale of `createdAt` | `null` |
 | `threads.interrupt` | `{ id }` stops the running turn | `null` |
 | `threads.stop` | `{ id }` ends the agent process | `null` |
@@ -28,7 +28,7 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `threads.rewind` | `{ id, ordinal, files: boolean }` cuts the conversation back to before turn `ordinal`, and restores files when `files` | `null` |
 | `threads.fork` | `{ id, entryIndex }` | `ThreadSummary` |
 | `threads.review` | `{ id }` starts a reviewer agent on the thread's diff | `ThreadSummary` (the reviewer, a child) |
-| `message.send` | `SendMessage` | `{ queued: boolean }` |
+| `message.send` | `SendMessage` (with optional `handoff` to move to another harness on send) | `{ queued: boolean }` |
 | `queue.remove` | `{ threadId, id }` | `null` |
 | `queue.edit` | `{ threadId, id, text }` | `null` |
 | `approval.respond` | `{ threadId, requestId, optionId: string \| null }` (null rejects) | `null` |
@@ -40,6 +40,10 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `files.list` | `{ root, path? }` | `DirEntry[]` |
 | `files.read` | `{ path }` | `{ text: string \| null, binary: boolean, size: number }` |
 | `files.write` | `{ path, text }` | `null` |
+| `files.create` | `{ path, dir?: boolean }` | `null`: an empty file, or a folder; `Conflict` when the name is taken |
+| `files.rename` | `{ from, to }` | `null`: moves a file or folder (also how a cut is pasted); `Conflict` when `to` exists |
+| `files.copy` | `{ from, into }` | `string`: the copy's path, under the first free `name`, `name copy`, `name copy 2`… in `into` |
+| `files.delete` | `{ path }` | `null`: a file, or a folder and its contents; a link goes, not its target; `Forbidden` for home, the data folder or a project |
 | `files.search` | `{ root, query, limit? }` | `string[]` (paths relative to root) |
 | `files.symbols` | `{ root, query, limit? }` | `CodeSymbol[]`: definitions (`fn`, `class`, `struct`, `interface`, `def`, …) whose name holds `query`, exact and prefix matches first |
 | `git.status` | `{ cwd }` | `GitStatus` |
@@ -105,4 +109,4 @@ HTTP besides `/ws`:
 - `POST /peer-invite` (orchestrate bearer auth) with `{ "hostId", "hops" }` → `PeerInvite`. Transitive peer invite relay (up to 3 hops).
 - `POST /peer-unlink` (orchestrate bearer auth) with `{ "environmentId" }` → `{ "ok": true }`. Removes a peer link when the other side unlinks.
 - `POST /attachments` with the file as the raw body, headers `Content-Type` and `X-File-Name` → `Attachment` JSON. Auth as above.
-- `GET /attachments/<id>` → the bytes.
+- `GET /attachments/<id>` → the bytes, with the file name form-encoded in `X-File-Name`.

@@ -8,6 +8,7 @@ import {
   formatBytes,
   isAbsolutePath,
   isSamePath,
+  relativePath,
   joinPath,
   languageForPath,
   rgbaToHex,
@@ -26,6 +27,13 @@ describe("paths", () => {
     expect(basename("file")).toBe("file");
     expect(dirname("/a/b/c.ts")).toBe("/a/b");
     expect(dirname("c.ts")).toBe(null);
+  });
+
+  it("names a path from its project's root, and leaves one outside it whole", () => {
+    expect(relativePath("/repo", "/repo/src/app.ts")).toBe("src/app.ts");
+    expect(relativePath("/repo/", "/repo/src")).toBe("src");
+    expect(relativePath("C:\\repo", "C:\\repo\\src\\app.ts")).toBe("src/app.ts");
+    expect(relativePath("/repo", "/repository/app.ts")).toBe("/repository/app.ts");
   });
 
   it("joins a host-relative path without doubling the separator", () => {

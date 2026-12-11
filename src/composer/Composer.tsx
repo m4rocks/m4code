@@ -1,9 +1,12 @@
-import { useEffect, useRef, useState } from "react";
-import type { Editor } from "@tiptap/react";
-import { ArrowUp, Clock, CornerDownRight, Paperclip, Square } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { Editor, JSONContent } from "@tiptap/react";
+import { ArrowUp, Clock, CornerDownRight, Paperclip, Square, X } from "lucide-react";
 import { toast } from "sonner";
 
-import { useComposerDraft } from "@/composer/composerDraft";
+import { HarnessLogo } from "@/components/HarnessLogo";
+import { NEW_SESSION_DRAFT, useComposerDraft } from "@/composer/composerDraft";
+import { useModifierHeld } from "@/hooks/useModifierHeld";
+import { rememberSentImages } from "@/composer/sentImages";
 import type { CodeSymbol } from "@/protocol/CodeSymbol";
 import type { MenuRow } from "./composer.logic";
 import { api } from "@/runtime/api";
@@ -28,6 +31,7 @@ import {
   MessageEditor,
   addToDraft,
   attachmentNodes,
+  nextImageNumber,
   draftContent,
   type EditorTrigger,
   type MessageEditorHandle,
@@ -178,6 +182,9 @@ export function Composer({
   };
 
   const working = isBusy(summary?.status);
+  // From the press until the host reports the turn, the sent message is still pending: the button turns into Stop
+  // straight away rather than when the agent has loaded.
+  const sentPending = usePendingSends((state) => threadId !== null && (state.byThread[threadId]?.length ?? 0) > 0);
   const followUp = settingChoice(settings, "follow_up", ["queue", "steer"] as const, "queue");
 
   const fallback: NewSessionDraft =
@@ -209,17 +216,23 @@ export function Composer({
     worktree: picked.worktree ?? false,
   };
 
-  const activeHarnessInfo = harnesses.find(
-    (info) => info.harness === (threadId === null ? newSession.harness : (summary?.harness ?? null)),
-  );
-  const canSteer = (activeHarnessInfo?.steering ?? "interruptRestart") !== "queueOnly";
-  const steeringReason = activeHarnessInfo?.steeringReason ?? null;
+  const rawStaged = useComposerDraft((store) => (threadId === null ? null : (store.handoff[threadId] ?? null)));
+  const staged = rawStaged !== null && summary !== undefined && rawStaged.harness !== summary.harness ? rawStaged : null;
+  const effectiveHarness = threadId === null ? newSession.harness : (staged?.harness ?? summary?.harness ?? null);
+  const activeHarnessInfo = harnesses.find((info) => info.harness === effectiveHarness);
+  // Steering a staged cross-harness handoff stops the running turn and hands off directly, whatever the harness.
+  const canSteer = staged !== null || (activeHarnessInfo?.steering ?? "interruptRestart") !== "queueOnly";
+  const steeringReason = staged !== null ? null : (activeHarnessInfo?.steeringReason ?? null);
   const primaryFollowUp: "queue" | "steer" = !canSteer || isSlash ? "queue" : followUp;
+  // While the command key is held the button shows, and does, what Mod+Enter would: the other of queue and steer.
+  const modHeld = useModifierHeld();
+  const buttonFollowUp: "queue" | "steer" =
+    modHeld && canSteer && !isSlash ? (primaryFollowUp === "steer" ? "queue" : "steer") : primaryFollowUp;
 
   const commands = commandsFor(
-    state?.commands,
+    staged !== null ? undefined : state?.commands,
     harnesses,
-    threadId === null ? newSession.harness : (summary?.harness ?? null),
+    effectiveHarness,
   );
 
   // Mentions are searched in the session's folder; a new session has none yet, so the chosen project stands in.
@@ -251,6 +264,8 @@ export function Composer({
           });
   const highlighted = clampIndex(menu?.index ?? 0, rows.length);
   const canStart = threadId !== null || (newSession.projectId !== null && newSession.harness !== null);
+  // One button: Stop while the turn runs and there is nothing to send, and Queue or Steer once there is.
+  const stoppable = threadId !== null && (working || sentPending) && empty && attachmentCount === 0 && uploading === 0;
   const canSend = (!empty || attachmentCount > 0) && uploading === 0 && (threadId !== null || !sending) && canStart;
   const modLabel = modifierLabel(typeof navigator === "undefined" ? "" : navigator.userAgent);
 
@@ -292,12 +307,20 @@ export function Composer({
     setMenu(null);
   };
 
-  /** A citation or an edit-and-rewind from the timeline waits in the draft store until the box has focus. */
-  const drainPending = () => {
-    if (threadId === null) return;
-    const pending = useComposerDraft.getState().take(threadId);
-    if (pending.length > 0) editorRef.current?.receive(pending);
-  };
+  /**
+   * A citation, an edit-and-rewind or a file from the editor's tree waits in the draft store for this box, which takes
+   * it as soon as it is there: when it arrives, or when the box shows up. The box for a new session has a key of its own.
+   */
+  const draftKey = threadId ?? NEW_SESSION_DRAFT;
+  const drainPending = useCallback(() => {
+    const box = editorRef.current;
+    if (box === null || (useComposerDraft.getState().pending[draftKey]?.length ?? 0) === 0) return;
+    box.receive(useComposerDraft.getState().take(draftKey));
+  }, [draftKey]);
+  useEffect(() => {
+    drainPending();
+    return useComposerDraft.subscribe(drainPending);
+  }, [drainPending]);
 
   const addFiles = (files: File[]) => {
     if (files.length === 0) return;
@@ -309,7 +332,10 @@ export function Composer({
         const box = editorRef.current;
         if (box === null) {
           // This composer is gone; the files wait in its session's draft, without a picture that would not outlive it.
-          const chips = attachmentNodes(result.uploaded.map(({ attachment }) => ({ attachment, preview: "" })));
+          const chips = attachmentNodes(
+            result.uploaded.map(({ attachment }) => ({ attachment, preview: "" })),
+            nextImageNumber(draftContent(readDraft(drafts, startedOn))),
+          );
           if (chips.length > 0) writeDraft(drafts, startedOn, addToDraft(readDraft(drafts, startedOn), chips, false));
         } else {
           box.attach(
@@ -349,7 +375,7 @@ export function Composer({
     setMenu(null);
   };
 
-  const createSession = async (prompt: string, attachmentIds: string[]) => {
+  const createSession = async (prompt: string, attachmentIds: string[], doc: JSONContent) => {
     if (!project) {
       toast.error("Pick a project first", { description: "A session runs inside a project folder." });
       return;
@@ -377,6 +403,7 @@ export function Composer({
         worktree: newSession.worktree,
       };
       const created = targetHostId ? await api.createThread(payload, targetHostId) : await api.createThread(payload);
+      rememberSentImages(created.id, doc);
       if (targetHostId !== null) {
         useAppStore.getState().applyEnvironmentEvent(targetHostId, { type: "thread", seq: 0, thread: created });
       }
@@ -405,13 +432,28 @@ export function Composer({
       sendingRef.current = true;
       setSending(true);
       try {
-        await createSession(text, ids);
+        await createSession(text, ids, sent);
       } finally {
         sendingRef.current = false;
         setSending(false);
       }
       return;
     }
+    const handoff = staged;
+    // Immediate handoffs (idle, or steering to replace a running turn) switch the chip right away; a queued handoff
+    // keeps the current harness visible until the running turn finishes and the host publishes the move.
+    const rollbackHandoff =
+      handoff !== null && (!working || intent === "steer")
+        ? patchThreadOptimistic(threadId, {
+            harness: handoff.harness,
+            model: handoff.model,
+            effort: handoff.effort,
+          })
+        : null;
+    if (handoff !== null) {
+      useComposerDraft.getState().setHandoff(threadId, null);
+    }
+    rememberSentImages(threadId, sent);
     cleared();
     requestAnimationFrame(() => editorRef.current?.focus());
     // Shown in the conversation now, not when the session gets to it (`pendingSends.ts`).
@@ -424,8 +466,18 @@ export function Composer({
           })
         : null;
     try {
-      await api.sendMessage({ threadId, text, attachments: ids, steer: intent === "steer" });
+      await api.sendMessage({
+        threadId,
+        text,
+        attachments: ids,
+        steer: intent === "steer",
+        ...(handoff !== null
+          ? { handoff: { harness: handoff.harness, model: handoff.model, effort: handoff.effort } }
+          : {}),
+      });
     } catch (error) {
+      rollbackHandoff?.();
+      if (handoff !== null) useComposerDraft.getState().setHandoff(threadId, handoff);
       if (pendingId !== null) usePendingSends.getState().remove(threadId, [pendingId]);
       // The box cleared before the host answered; a message it refused comes back so nothing typed is lost. A
       // composer the user switched away from is gone, so the message waits in its session's draft instead.
@@ -504,7 +556,14 @@ export function Composer({
   const picker =
     threadId === null
       ? newSessionPicker({ value: newSession, harnesses, onChange: pick })
-      : threadPicker({ threadId, summary, state, harnesses });
+      : threadPicker({
+          threadId,
+          summary,
+          state,
+          harnesses,
+          staged,
+          onStageHandoff: (next) => useComposerDraft.getState().setHandoff(threadId, next),
+        });
   const permissionHarness = activeHarnessInfo;
 
   const placeholder = "Ask anything…";
@@ -541,6 +600,27 @@ export function Composer({
                 onPick={accept}
                 onHighlight={(index) => setMenu((current) => (current ? { ...current, index } : current))}
               />
+            ) : null}
+
+            {staged && threadId !== null ? (
+              <div className="flex items-center gap-2 border-b border-border/60 px-3.5 py-1.5 text-[12.5px] text-muted-foreground">
+                <HarnessLogo harness={staged.harness} className="size-3 shrink-0" />
+                <span className="min-w-0 flex-1 truncate">
+                  Next message hands off to <span className="font-medium text-foreground">{picker.modelName}</span>
+                </span>
+                <button
+                  type="button"
+                  aria-label="Cancel handoff"
+                  title="Cancel handoff"
+                  onClick={() => {
+                    useComposerDraft.getState().setHandoff(threadId, null);
+                    editorRef.current?.focus();
+                  }}
+                  className="flex size-5 shrink-0 items-center justify-center rounded-md text-subtle-foreground transition-colors hover:bg-row-hover hover:text-foreground"
+                >
+                  <X className="size-3.5" aria-hidden />
+                </button>
+              </div>
             ) : null}
 
             <MessageEditor
@@ -598,7 +678,7 @@ export function Composer({
                 <Paperclip className="size-[18px]" aria-hidden="true" />
               </button>
 
-              {working && threadId !== null ? (
+              {stoppable ? (
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <button
@@ -614,53 +694,53 @@ export function Composer({
                       <Square aria-hidden className="size-[14px] fill-current" />
                     </button>
                   </TooltipTrigger>
-                  <TooltipContent side="top">Esc in the session also stops it</TooltipContent>
+                  <TooltipContent side="top">Stop · Esc in the session</TooltipContent>
                 </Tooltip>
-              ) : null}
-
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <button
-                    type="button"
-                    aria-label={
-                      working
-                        ? primaryFollowUp === "steer"
-                          ? "Steer message"
-                          : "Queue message"
-                        : threadId === null
-                          ? "Start the session"
-                          : "Send message"
-                    }
-                    aria-busy={sending || undefined}
-                    disabled={!canSend}
-                    onClick={() => void submit(working ? primaryFollowUp : "send")}
-                    className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground outline-none transition-colors hover:bg-primary-hover focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-30"
-                  >
-                    {sending ? (
-                      <Spinner className="size-[15px]" />
-                    ) : working ? (
-                      primaryFollowUp === "steer" ? (
-                        <CornerDownRight className="size-[17px]" aria-hidden="true" />
+              ) : (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      aria-label={
+                        working
+                          ? buttonFollowUp === "steer"
+                            ? "Steer message"
+                            : "Queue message"
+                          : threadId === null
+                            ? "Start the session"
+                            : "Send message"
+                      }
+                      aria-busy={sending || undefined}
+                      disabled={!canSend}
+                      onClick={() => void submit(working ? buttonFollowUp : "send")}
+                      className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground outline-none transition-colors hover:bg-primary-hover focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-30"
+                    >
+                      {sending ? (
+                        <Spinner className="size-[15px]" />
+                      ) : working ? (
+                        buttonFollowUp === "steer" ? (
+                          <CornerDownRight className="size-[17px]" aria-hidden="true" />
+                        ) : (
+                          <Clock className="size-[17px]" aria-hidden="true" />
+                        )
                       ) : (
-                        <Clock className="size-[17px]" aria-hidden="true" />
-                      )
-                    ) : (
-                      <ArrowUp className="size-[19px]" aria-hidden="true" />
-                    )}
-                  </button>
-                </TooltipTrigger>
-                <TooltipContent side="top">
-                  {!working
-                    ? "Send · Enter"
-                    : !canSteer
-                      ? `Enter queues · ${steeringReason ?? "Steering unavailable for this harness"}`
-                      : isSlash
-                        ? "Slash commands always queue · Enter"
-                        : primaryFollowUp === "steer"
-                          ? `Enter steers · ${modLabel}Enter queues`
-                          : `Enter queues · ${modLabel}Enter steers`}
-                </TooltipContent>
-              </Tooltip>
+                        <ArrowUp className="size-[19px]" aria-hidden="true" />
+                      )}
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent side="top">
+                    {!working
+                      ? "Send · Enter"
+                      : !canSteer
+                        ? `Enter queues · ${steeringReason ?? "Steering unavailable for this harness"}`
+                        : isSlash
+                          ? "Slash commands always queue · Enter"
+                          : primaryFollowUp === "steer"
+                            ? `Enter steers · ${modLabel}Enter queues`
+                            : `Enter queues · ${modLabel}Enter steers`}
+                  </TooltipContent>
+                </Tooltip>
+              )}
             </div>
 
             <input

@@ -562,6 +562,17 @@
     font-weight: 400;
     overflow: hidden;
     -webkit-font-smoothing: antialiased;
+    /* An app, not a page: nothing selects by default. What is typed in selects, and so do messages, which opt back in
+       with `select-text` (ChatMarkdown); Monaco and the terminal keep their own selection. */
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  input,
+  textarea,
+  [contenteditable="true"] {
+    user-select: text;
+    -webkit-user-select: text;
   }
 
   ::selection {
@@ -723,4 +734,16 @@
    so toggling the left sidebar never transitions the right column's flex-grow behind its pixel-size recalculation). */
 [data-panes-moving] > [data-panel] {
   transition: flex-grow 220ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+/* Monaco's right-click menu lives in a shadow root under `.shadow-root-host`, outside the `.monaco-editor` its colour
+   variables are defined on, so without these it has no background. Custom properties inherit into the shadow root. */
+.shadow-root-host,
+.context-view {
+  --vscode-menu-background: var(--popover);
+  --vscode-menu-foreground: var(--foreground);
+  --vscode-menu-border: var(--border);
+  --vscode-menu-selectionBackground: var(--row-active);
+  --vscode-menu-selectionForeground: var(--foreground);
+  --vscode-menu-separatorBackground: var(--border);
+  --vscode-widget-shadow: rgb(0 0 0 / 0.35);
 }
