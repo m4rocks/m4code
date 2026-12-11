@@ -13,6 +13,7 @@ pub mod terminals;
 pub mod usage;
 pub mod workers;
 pub mod watch;
+pub mod worktrees;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};

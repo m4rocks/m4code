@@ -114,6 +114,8 @@ fn prompt_text(prompt: &Value) -> String {
 #[derive(Default)]
 struct SessionState {
     cwd: PathBuf,
+    /// The MCP servers the client gave at `session/new`, `load` or `resume`, which an `mcp` prompt calls.
+    mcp_servers: Vec<Value>,
     mode: String,
     configs: HashMap<String, String>,
     history: Vec<(String, String)>,
@@ -126,6 +128,7 @@ impl SessionState {
         configs.insert("effort".to_string(), "medium".to_string());
         Self {
             cwd,
+            mcp_servers: Vec::new(),
             mode: "default".to_string(),
             configs,
             history: Vec::new(),
@@ -359,6 +362,7 @@ impl Agent {
         if !cwd.is_empty() {
             state.cwd = PathBuf::from(cwd);
         }
+        state.mcp_servers = mcp_servers(params);
         self.send_update(
             &session_id,
             json!({
@@ -381,6 +385,7 @@ impl Agent {
         if !cwd.is_empty() {
             state.cwd = PathBuf::from(cwd);
         }
+        state.mcp_servers = mcp_servers(params);
         if state.history.is_empty() {
             state.history = history.clone();
         }
@@ -402,6 +407,7 @@ impl Agent {
         if !cwd.is_empty() {
             state.cwd = PathBuf::from(cwd);
         }
+        state.mcp_servers = mcp_servers(params);
         if state.history.is_empty() {
             state.history = history;
         }
@@ -443,6 +449,46 @@ impl Agent {
         self.result(id, json!({"configOptions": configs}));
     }
 
+    /// `mcp <tool> <json arguments>`: call one of the client's MCP tools the way a model would, show the call as a tool
+    /// call, and say what it answered.
+    fn turn_mcp(&mut self, session_id: &str, call: &str) -> Turn {
+        let (tool, args) = call.split_once(' ').map_or((call, "{}"), |(tool, args)| (tool, args.trim()));
+        let args: Value = serde_json::from_str(args).unwrap_or_else(|_| json!({}));
+        let servers = self.sessions.get(session_id).map(|state| state.mcp_servers.clone()).unwrap_or_default();
+        self.send_update(
+            session_id,
+            json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "mcp1",
+                "title": format!("m4code: {tool}"),
+                "kind": "other",
+                "status": "in_progress",
+                "rawInput": args
+            }),
+        );
+        let answer = servers
+            .iter()
+            .find(|server| server["name"] == "m4code")
+            .ok_or_else(|| "no m4code MCP server was given".to_string())
+            .and_then(|server| call_mcp(server, tool, &args));
+        let (status, text) = match answer {
+            Ok(text) => ("completed", text),
+            Err(why) => ("failed", why),
+        };
+        self.send_update(
+            session_id,
+            json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "mcp1",
+                "status": status,
+                "content": [{"type": "content", "content": {"type": "text", "text": text}}]
+            }),
+        );
+        let reply = if status == "completed" { format!("Called {tool}.") } else { format!("{tool} failed: {text}") };
+        self.send_chunk(session_id, "agent", &reply);
+        Turn::Done(reply)
+    }
+
     fn session_steering(&mut self, id: Value, params: &Value) {
         let session_id = str_field(params, "sessionId");
         let text = prompt_text(&params.get("prompt").cloned().unwrap_or(Value::Null));
@@ -463,7 +509,9 @@ impl Agent {
             .map(|state| state.cwd.clone())
             .unwrap_or_else(|| PathBuf::from("."));
 
-        let turn = if text.contains("approve") {
+        let turn = if let Some(call) = text.strip_prefix("mcp ") {
+            self.turn_mcp(&session_id, call.trim())
+        } else if text.contains("approve") {
             self.turn_approve(&session_id, &cwd)
         } else if text.contains("question") {
             self.turn_question(&session_id)
@@ -740,4 +788,48 @@ impl Agent {
             self.dispatch(msg);
         }
     }
+}
+
+fn mcp_servers(params: &Value) -> Vec<Value> {
+    params.get("mcpServers").and_then(Value::as_array).cloned().unwrap_or_default()
+}
+
+/// Start a stdio MCP server as an ACP client described it, call one tool, and return the text it answered.
+fn call_mcp(server: &Value, tool: &str, args: &Value) -> Result<String, String> {
+    use std::process::{Command, Stdio};
+    let command = server["command"].as_str().ok_or("the MCP server has no command")?;
+    let mut process = Command::new(command);
+    process.args(server["args"].as_array().into_iter().flatten().filter_map(Value::as_str));
+    for pair in server["env"].as_array().into_iter().flatten() {
+        if let (Some(name), Some(value)) = (pair["name"].as_str(), pair["value"].as_str()) {
+            process.env(name, value);
+        }
+    }
+    let mut child = process.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| format!("could not start the MCP server: {e}"))?;
+    let mut stdin = child.stdin.take().ok_or("no stdin")?;
+    let stdout = child.stdout.take().ok_or("no stdout")?;
+    let lines = [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "fake-agent", "version": "1"}}}),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool, "arguments": args}}),
+    ];
+    for line in lines {
+        writeln!(stdin, "{line}").map_err(|e| e.to_string())?;
+    }
+    stdin.flush().map_err(|e| e.to_string())?;
+    let mut answer = Err("the MCP server closed without answering".to_string());
+    for line in std::io::BufReader::new(stdout).lines() {
+        let Ok(line) = line else { break };
+        let Ok(value) = serde_json::from_str::<Value>(&line) else { continue };
+        if value["id"] != 2 {
+            continue;
+        }
+        let text = value["result"]["content"][0]["text"].as_str().map(str::to_string).unwrap_or_else(|| value.to_string());
+        answer = if value["result"]["isError"] == true || value.get("error").is_some() { Err(text) } else { Ok(text) };
+        break;
+    }
+    drop(stdin);
+    let _ = child.kill();
+    let _ = child.wait();
+    answer
 }

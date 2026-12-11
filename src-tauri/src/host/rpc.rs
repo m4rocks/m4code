@@ -59,6 +59,9 @@ const READS: &[&str] = &[
     "git.diff",
     "git.branches",
     "git.checkpointDiff",
+    "worktrees.list",
+    "worktrees.inspect",
+    "worktrees.stored",
     "github.list",
     "github.items",
     "github.detail",
@@ -660,6 +663,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
         }
         m if m.starts_with("files.") || m.starts_with("fs.") => super::workers::files(host, m, params).await,
         m if m.starts_with("git.") => super::workers::git(host, m, params).await,
+        m if m.starts_with("worktrees.") => super::worktrees::call(host, m, params).await,
         m if m.starts_with("terminal.") => super::terminals::call(host, m, params).await,
         m if m.starts_with("usage.") => super::usage::call(host, m, params).await,
         m if m.starts_with("skills.") => super::workers::extras(host, m, params).await,
@@ -696,12 +700,27 @@ pub async fn create_thread_in(host: &Arc<Host>, p: CreateThread, anywhere: bool)
     let settings = host.settings();
     let harness = p.harness.unwrap_or(settings.harness);
     let mut cwd = path.to_string_lossy().into_owned();
-    let project_id = host
-        .db
-        .projects()
-        .into_iter()
-        .find(|project| host.resolve_path(std::path::Path::new(&project.path)).is_some_and(|root| crate::platform::is_same_or_under(&path, &root)))
-        .map(|project| project.id);
+    let in_project = |folder: &std::path::Path| {
+        host.db
+            .projects()
+            .into_iter()
+            .find(|project| host.resolve_path(std::path::Path::new(&project.path)).is_some_and(|root| crate::platform::is_same_or_under(folder, &root)))
+            .map(|project| project.id)
+    };
+    // A linked worktree lives outside its repository (m4code keeps its own in the data folder): it belongs to the
+    // project of its main checkout, and the session is in a worktree from the start.
+    let linked = match in_project(&path) {
+        Some(_) => None,
+        None => {
+            let folder = path.clone();
+            tokio::task::spawn_blocking(move || crate::git::detect(&folder).filter(|git| !git.is_main(&git.root)).map(|git| git.main_checkout().to_path_buf()))
+                .await
+                .ok()
+                .flatten()
+        }
+    };
+    let project_id = in_project(&path).or_else(|| linked.as_deref().and_then(in_project));
+    let in_linked_worktree = linked.is_some() && project_id.is_some();
     let project_id = match project_id {
         Some(id) => Some(id),
         None if p.parent_id.is_none() => {
@@ -713,7 +732,19 @@ pub async fn create_thread_in(host: &Arc<Host>, p: CreateThread, anywhere: bool)
         None => None,
     };
     let mut thread = new_thread(&cwd, project_id, harness);
-    if p.worktree {
+    if in_linked_worktree {
+        thread.worktree = Some(cwd.clone());
+    }
+    if let Some(name) = p.worktree_name.as_deref().map(str::trim).filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case("main")) {
+        let (main, name, base) = (path.clone(), name.to_string(), super::worktrees::base_of(p.worktree_base.unwrap_or_default()));
+        let folder = tokio::task::spawn_blocking(move || super::worktrees::start_in(&main, &name, base))
+            .await
+            .map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()))?
+            .map_err(|e| RpcError::new(ErrorCode::Failed, e))?;
+        cwd = folder.to_string_lossy().into_owned();
+        thread.cwd = cwd.clone();
+        thread.worktree = Some(cwd.clone());
+    } else if p.worktree {
         let created = super::workers::create_worktree(&path, &thread.id).await.map_err(|e| RpcError::new(ErrorCode::Failed, e))?;
         cwd = created.to_string_lossy().into_owned();
         thread.cwd = cwd.clone();

@@ -83,6 +83,7 @@ const SortableSessionGroup = memo(
   return (
     <div
       ref={setNodeRef}
+      data-session-group
       style={style}
       className={cn("flex flex-col gap-1 rounded-md", isDragging && "relative z-10 bg-sidebar/95 opacity-90 shadow-sm")}
       {...listeners}

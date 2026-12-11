@@ -31,6 +31,8 @@ const draft: NewSessionDraft = {
   effort: "high",
   permission: "full-access",
   worktree: false,
+  worktreeName: null,
+  worktreeBase: "main",
 };
 
 const codex = harness({

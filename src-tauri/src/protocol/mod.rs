@@ -22,7 +22,7 @@ pub const PROTOCOL_VERSION: u32 = 1;
 pub const CAPABILITIES: &[&str] = &[
     "threads", "turn-steering", "turn-steer-restart", "turn-queue", "approvals", "questions", "plans", "attachments", "compaction",
     "thread.settle", "thread.snooze", "thread.pin", "thread.archive", "usage.windows", "usage.pace", "usage.spend",
-    "git.status", "git.diff", "git.commit", "git.push", "git.checkpoints", "git.worktrees", "files.read",
+    "git.status", "git.diff", "git.commit", "git.push", "git.checkpoints", "git.worktrees", "worktrees.switch", "files.read",
     "files.write", "files.search", "terminal", "lsp", "skills", "github", "platform", "devices.pair", "peers", "handoff", "side-chat",
     "cards",
 ];
@@ -439,6 +439,14 @@ pub struct CreateThread {
     pub parent_id: Option<String>,
     pub side: bool,
     pub worktree: bool,
+    /// An existing worktree of the project to start in (its folder name, or `main`), or the name for a new one, which
+    /// starts from `worktree_base`. Overrides `worktree`.
+    #[serde(default)]
+    #[ts(optional)]
+    pub worktree_name: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub worktree_base: Option<WorktreeBase>,
     /// Set by the host for a session another session's agent started; never read from the wire.
     #[serde(skip)]
     #[ts(skip)]
@@ -518,6 +526,90 @@ pub struct GitFile {
     pub status: String,
     pub added: u32,
     pub removed: u32,
+}
+
+/// What a new worktree's branch starts from: origin's default branch (fetched first), or the commit the main checkout
+/// is on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum WorktreeBase {
+    #[default]
+    Main,
+    Current,
+}
+
+/// A session working in a worktree, as the worktree list names it.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeSession {
+    pub id: String,
+    pub title: String,
+    pub status: ThreadStatus,
+}
+
+/// One working tree of a repository.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeInfo {
+    pub folder: String,
+    /// "main checkout" for the main one, else the folder's name.
+    pub label: String,
+    pub branch: Option<String>,
+    pub main: bool,
+    /// The folder the list was asked about is in this tree.
+    pub current: bool,
+    /// Git lists it, but the folder is gone.
+    pub missing: bool,
+    /// m4code made it, so removing it may delete its merged branch too.
+    pub created_by_m4code: bool,
+    /// The sessions (not archived) whose folder is this tree.
+    pub sessions: Vec<WorktreeSession>,
+}
+
+/// `worktrees.list`: the working trees of the repository that holds `cwd`, the main checkout first.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeList {
+    pub main_checkout: String,
+    pub worktrees: Vec<WorktreeInfo>,
+    /// Why no new worktree can be made here (no commits yet), or null.
+    pub cannot_create: Option<String>,
+    /// A free two-word name for a new worktree, such as `bright-fox`.
+    pub suggested_name: String,
+}
+
+/// `worktrees.inspect`: what removing a worktree would throw away, and who still works in it.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeLeftovers {
+    pub folder: String,
+    /// Changed or new files, deleted with the worktree.
+    pub files: u32,
+    /// Commits no remote branch has; they stay on the worktree's branch.
+    pub unpushed: u32,
+    pub created_by_m4code: bool,
+    /// A running session in the folder, which has to leave before the worktree can go.
+    pub running: Option<WorktreeSession>,
+}
+
+/// A worktree folder in m4code's data folder, for Settings.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredWorktree {
+    pub folder: String,
+    pub name: String,
+    /// The repository's main checkout; null when it is gone or git no longer lists the folder.
+    pub main_checkout: Option<String>,
+    pub branch: Option<String>,
+    pub sessions: Vec<WorktreeSession>,
+}
+
+/// `worktrees.switch`: the session moved, or it would leave uncommitted files behind and the client asks first.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum WorktreeSwitch {
+    Switched { folder: String, label: String },
+    Uncommitted { files: u32, from: String },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]

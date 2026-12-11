@@ -23,6 +23,11 @@ import type { ThreadDetail } from "@/protocol/ThreadDetail";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import type { UsageWindow } from "@/protocol/UsageWindow";
 import type { Welcome } from "@/protocol/Welcome";
+import type { StoredWorktree } from "@/protocol/StoredWorktree";
+import type { WorktreeBase } from "@/protocol/WorktreeBase";
+import type { WorktreeLeftovers } from "@/protocol/WorktreeLeftovers";
+import type { WorktreeList } from "@/protocol/WorktreeList";
+import type { WorktreeSwitch } from "@/protocol/WorktreeSwitch";
 
 import type { Connection } from "./rpc";
 import { useAppStore } from "./store";
@@ -342,6 +347,20 @@ export const api = {
   branches: (cwd: string, hostId?: string | null) => callForSession<Branches>("git.branches", { cwd }, hostId),
   switchBranch: (cwd: string, branch: string, create: boolean, hostId?: string | null) =>
     callForSession<string>("git.switch", { cwd, branch, create }, hostId),
+  worktrees: (cwd: string, hostId?: string | null) => callForSession<WorktreeList>("worktrees.list", { cwd }, hostId),
+  /**
+   * Moves a session into another working tree: a folder the list gave, `main`, a new name, or "" for a new one with a
+   * made-up name. Without `force` a session that would leave uncommitted files behind moves nowhere and says so.
+   */
+  switchWorktree: (threadId: string, worktree: string, base: WorktreeBase, force: boolean) =>
+    call<WorktreeSwitch>("worktrees.switch", { threadId, worktree, base, force }, hostForThread(threadId)),
+  inspectWorktree: (folder: string, mainCheckout: string | null, hostId?: string | null) =>
+    callForSession<WorktreeLeftovers>("worktrees.inspect", { folder, mainCheckout }, hostId),
+  removeWorktree: (folder: string, mainCheckout: string | null, discard: boolean, hostId?: string | null) =>
+    callForSession<string>("worktrees.remove", { folder, mainCheckout, discard }, hostId),
+  storedWorktrees: (hostId?: string | null) => callForSession<StoredWorktree[]>("worktrees.stored", {}, hostId),
+  deleteUnlistedWorktree: (folder: string, hostId?: string | null) =>
+    callForSession<string>("worktrees.deleteUnlisted", { folder }, hostId),
 
   openTerminal: async (cwd: string, cols: number, rows: number, hostId?: string | null) => {
     const resolved = hostId ?? activeSessionHostId();

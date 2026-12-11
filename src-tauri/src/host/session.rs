@@ -109,6 +109,12 @@ pub enum Command {
     Stop,
 }
 
+/// Claude Code's own worktree tools, which move its process into another folder (`EnterWorktree`, `ExitWorktree`).
+pub(crate) fn is_native_worktree_tool(title: &str) -> bool {
+    let name = title.trim();
+    ["EnterWorktree", "ExitWorktree"].iter().any(|tool| name == *tool || name.strip_prefix(tool).is_some_and(|rest| rest.starts_with(' ')))
+}
+
 /// What a running session holds of its conversation (`Command::Snapshot`).
 #[derive(Debug)]
 pub struct Snapshot {
@@ -1622,6 +1628,43 @@ impl Actor {
         self.set_status(ThreadStatus::Working, None);
     }
 
+    /// Claude Code moves itself into a worktree with its own `EnterWorktree`, and back with `ExitWorktree`. After a turn
+    /// that did, the session's folder follows it without restarting the agent, as the GPUI app did; a boundary keeps the
+    /// earlier entries' relative paths on the folder they were written in.
+    async fn follow_native_worktree(&mut self, from: usize) {
+        let Some(followed) = self.harness.adapter().worktree.followed else { return };
+        let moved = self.thread.entries.iter().skip(from).any(|entry| {
+            matches!(entry, Entry::Tool(call) if is_native_worktree_tool(&call.title) && call.status == ToolStatus::Done)
+        });
+        let Some(session_id) = self.session_id.clone().filter(|_| moved) else { return };
+        let cwd = self.cwd.clone();
+        let found = tokio::task::spawn_blocking(move || {
+            let main = crate::git::detect(&cwd)?.main_checkout().to_path_buf();
+            followed(&session_id, &main).map(|folder| (folder, main))
+        })
+        .await
+        .ok()
+        .flatten();
+        let Some((folder, main)) = found else { return };
+        let key = crate::platform::path_key;
+        if key(&folder) == key(&self.cwd) {
+            return;
+        }
+        let old = std::mem::replace(&mut self.cwd, folder.clone());
+        let is_main = key(&folder) == key(&main);
+        let text = folder.to_string_lossy().into_owned();
+        self.host.db.set_folder(&self.id, &text, (!is_main).then_some(text.as_str()));
+        self.thread.entries.push(Entry::WorkspaceBoundary(old));
+        let name = folder.file_name().map_or_else(|| text.clone(), |n| n.to_string_lossy().into_owned());
+        let at = self.thread.notice(
+            if is_main { "Followed the agent back to the main checkout.".to_string() } else { format!("Followed the agent into worktree {name}.") },
+            false,
+        );
+        self.changed(at - 1);
+        self.changed(at);
+        self.host.publish_row(&self.id);
+    }
+
     async fn finish_turn(&mut self, result: Result<Value, String>) {
         let Some(turn) = self.turn.take() else { return };
         self.turn_started_at = None;
@@ -1682,6 +1725,7 @@ impl Actor {
                     let at = self.thread.notice("Stopped.", false);
                     self.changed(at);
                 }
+                self.follow_native_worktree(turn.from).await;
                 super::usage::refresh_after_turn(self.host.clone(), self.harness);
                 self.save();
                 // A queued message starts before the status is touched, so the session goes from one turn straight to

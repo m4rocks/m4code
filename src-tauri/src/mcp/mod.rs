@@ -106,7 +106,7 @@ const MODEL_TOOLS: [&str; 2] = ["list_models", "set_model"];
 /// Tools that reach other sessions (`mcp/bridge.rs`).
 pub(crate) const SUBAGENT_TOOLS: [&str; 5] = ["spawn_subagent", "list_subagents", "send_subagent_message", "wait_subagent", "stop_subagent"];
 
-const BRIDGE_TOOLS: [&str; 6] = ["list_code_sessions", "read_code_session", "search_sessions", "search_projects", "start_code_session", "switch_worktree"];
+const BRIDGE_TOOLS: [&str; 7] = ["list_code_sessions", "read_code_session", "search_sessions", "search_projects", "start_code_session", "list_worktrees", "switch_worktree"];
 
 /// Interactive UI tools served by m4code across every harness (including ones whose native question tool isn't bridged over ACP).
 const INTERACTIVE_TOOLS: [&str; 2] = ["ask_user", "ask_user_async"];
@@ -133,8 +133,9 @@ m4code has tools that reach the user's sessions: list_code_sessions, read_code_s
 Use the read tools when the user asks you to inspect existing sessions or projects; search_sessions may also be used unasked to find a session to link. \
 start_code_session creates a conversation for the user, not a worker for the model. It takes a project, a model and an effort; \
 name a model or effort only when the user did. Never ask the user to confirm a session they already requested. \
-switch_worktree moves this session into another git worktree of its project; call it only when the user asks for a worktree, and \
-end your turn after it.";
+list_worktrees shows the git worktrees of this session's project and which one this session is in. \
+switch_worktree moves this session into one of them, back to main, or into a new worktree; call it only when the user asks to work in a worktree \
+or to switch, and end your turn after it.";
 
 const SUBAGENT_INSTRUCTIONS: &str = " Subagents are model-owned workers for delegated work within the current session. \
 Use subagents when you need another agent to help with your task; their reports return here. Sessions are for the user, subagents are for the model. \
@@ -558,6 +559,11 @@ fn bridge_tools() -> Vec<Value> {
         ),
         tool("start_code_session", "Create a user-owned conversation in a project. Only create a session when the user wants a new session. Use a subagent for the model's delegated work. Optionally accepts a first prompt, model (its harness follows) and effort. Uses the user's default permission mode for new sessions.".into(), target),
         tool(
+            "list_worktrees",
+            "List the git worktrees of this session's project: the main checkout and every linked worktree, with its branch, whether this session is in it, and how many other sessions work there. Read-only.".to_string(),
+            json!({}),
+        ),
+        tool(
             "switch_worktree",
             "Move this session into another git worktree of its project: `main` for the main checkout, the name of a worktree the project has, or a new name to make one. m4code restarts this session in that folder once your turn ends and the conversation continues there, so end your turn after the call without more tool calls.".to_string(),
             json!({
@@ -780,7 +786,7 @@ mod tests {
         let names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
         assert_eq!(
             names,
-            ["attach_github", "detach_github", "link_session", "unlink_session", "list_models", "set_model", "ask_user", "ask_user_async", "list_code_sessions", "read_code_session", "search_sessions", "search_projects", "start_code_session", "switch_worktree", "spawn_subagent", "list_subagents", "send_subagent_message", "wait_subagent", "stop_subagent"]
+            ["attach_github", "detach_github", "link_session", "unlink_session", "list_models", "set_model", "ask_user", "ask_user_async", "list_code_sessions", "read_code_session", "search_sessions", "search_projects", "start_code_session", "list_worktrees", "switch_worktree", "spawn_subagent", "list_subagents", "send_subagent_message", "wait_subagent", "stop_subagent"]
         );
         let upfront: Vec<_> = tools.iter().filter(|t| t["_meta"]["anthropic/alwaysLoad"] == true).map(|t| t["name"].as_str().unwrap()).collect();
         assert_eq!(upfront, ["attach_github", "detach_github", "link_session", "unlink_session", "ask_user", "ask_user_async"], "the session-reaching tools stay deferred");
@@ -984,7 +990,7 @@ mod tests {
     #[test]
     fn with_nothing_off_the_server_offers_every_tool_and_all_the_text() {
         let (names, text) = offer(&[]);
-        assert_eq!(names.len(), 19);
+        assert_eq!(names.len(), 20);
         for part in [INTRO, GITHUB_INSTRUCTIONS, LINK_INSTRUCTIONS, VISUAL_INSTRUCTIONS, BRIDGE_INSTRUCTIONS] {
             assert!(text.contains(part));
         }
@@ -994,22 +1000,22 @@ mod tests {
     #[test]
     fn each_feature_takes_its_tools_and_its_text_away() {
         let (names, text) = offer(&["visual"]);
-        assert_eq!(names.len(), 19);
+        assert_eq!(names.len(), 20);
         assert!(!text.contains("Visual:") && !text.contains("```ui"));
 
         let (names, text) = offer(&["github"]);
-        assert!(!names.iter().any(|n| n.ends_with("_github")) && names.len() == 17);
+        assert!(!names.iter().any(|n| n.ends_with("_github")) && names.len() == 18);
         assert!(!text.contains("attach_github"));
 
         let (names, text) = offer(&["sessions"]);
-        for gone in ["link_session", "unlink_session", "list_code_sessions", "read_code_session", "search_sessions", "search_projects", "start_code_session", "switch_worktree", "spawn_subagent", "list_subagents", "send_subagent_message", "wait_subagent", "stop_subagent"] {
+        for gone in ["link_session", "unlink_session", "list_code_sessions", "read_code_session", "search_sessions", "search_projects", "start_code_session", "list_worktrees", "switch_worktree", "spawn_subagent", "list_subagents", "send_subagent_message", "wait_subagent", "stop_subagent"] {
             assert!(!names.contains(&gone.to_string()), "{gone}");
         }
         assert_eq!(names.len(), 6);
         assert!(!text.contains("link_session") && !text.contains("start_code_session"));
 
         let (names, text) = offer(&["model"]);
-        assert!(!names.contains(&"set_model".to_string()) && !names.contains(&"list_models".to_string()) && names.len() == 17);
+        assert!(!names.contains(&"set_model".to_string()) && !names.contains(&"list_models".to_string()) && names.len() == 18);
         assert!(!text.contains("set_model") && !text.contains("list_models") && !text.contains("Never switch models"));
     }
 

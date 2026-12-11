@@ -6,6 +6,7 @@ import { evictCachedThread } from "@/runtime/details";
 import { useSelection } from "@/runtime/selection";
 import { patchThreadOptimistic, useAppStore } from "@/runtime/store";
 
+import { sendOff } from "./sendOff";
 import { buildSessionList, threadRowIds, type SessionThread } from "./sessionList.logic";
 
 /**
@@ -40,8 +41,13 @@ export function setPinned(id: string, pinned: boolean): void {
 export function setSettled(id: string, settled: boolean): void {
   // A session marked done is finished with, so its pane gives way to Home at once.
   if (settled && useSelection.getState().threadId === id) useSelection.getState().select(null);
-  const rollback = patchThreadOptimistic(id, { settledAt: settled ? Date.now() : null });
-  call(api.triageThread(id, settled ? "settle" : "unsettle"), "Cannot settle the session", rollback);
+  const write = () => {
+    const rollback = patchThreadOptimistic(id, { settledAt: settled ? Date.now() : null });
+    call(api.triageThread(id, settled ? "settle" : "unsettle"), "Cannot settle the session", rollback);
+  };
+  // A session leaving the live list drops into the Done shelf before the list closes over it.
+  if (settled) sendOff(id, "done", write);
+  else write();
 }
 
 export function setArchived(id: string, archived: boolean): void {
@@ -58,12 +64,16 @@ export function setRead(id: string, read: boolean): void {
 }
 
 export function setSnoozed(id: string, until: number | null): void {
-  const rollback = patchThreadOptimistic(id, { snoozedUntil: until });
-  call(
-    until === null ? api.triageThread(id, "unsnooze") : api.triageThread(id, "snooze", until),
-    until === null ? "Cannot unsnooze the session" : "Cannot snooze the session",
-    rollback,
-  );
+  const write = () => {
+    const rollback = patchThreadOptimistic(id, { snoozedUntil: until });
+    call(
+      until === null ? api.triageThread(id, "unsnooze") : api.triageThread(id, "snooze", until),
+      until === null ? "Cannot unsnooze the session" : "Cannot snooze the session",
+      rollback,
+    );
+  };
+  if (until !== null && until > Date.now()) sendOff(id, "snoozed", write);
+  else write();
 }
 
 /**

@@ -63,6 +63,13 @@ async fn handle(host: &Arc<Host>, request: &Request) -> Result<String, String> {
         "set_model" => set_model(host, asking, args).await,
         "start_code_session" => start_session(host, asking, args).await,
         "set_tab_title" => set_title(host, asking, args),
+        "list_worktrees" => super::worktrees::describe(host, asking).await,
+        "switch_worktree" => {
+            let wanted = args["worktree"].as_str().map(str::trim).filter(|w| !w.is_empty())
+                .ok_or("Name the worktree: `main`, one list_worktrees prints, or a new name.")?;
+            let base = if args["base"].as_str() == Some("current") { crate::protocol::WorktreeBase::Current } else { crate::protocol::WorktreeBase::Main };
+            super::worktrees::switch_after_turn(host, asking, wanted, base).await
+        }
         "ask_user" => ask_user(host, asking, args, request.deadline).await,
         "ask_user_async" => ask_later(host, asking, args),
         // `ask_user` already turns its question into one answered by a message when it stops waiting.

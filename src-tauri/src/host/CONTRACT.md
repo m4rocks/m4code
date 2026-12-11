@@ -15,7 +15,7 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `host.hello` | `{ clientKind: ClientKind, deviceName: string }` | `Welcome` |
 | `threads.get` | `{ id }` | `ThreadDetail`; also subscribes this socket to the thread's `entry`/`truncate`/`state` events |
 | `threads.unsubscribe` | `{ id }` | `null` |
-| `threads.create` | `CreateThread` | `ThreadSummary` |
+| `threads.create` | `CreateThread` | `ThreadSummary`. `worktreeName` starts it in an existing worktree of the project, or makes a new one from `worktreeBase` |
 | `threads.rename` | `{ id, title }` | `null` |
 | `threads.delete` | `{ id }` | `null` |
 | `threads.setOption` | `{ id, category, value }` (category from `ConfigOption.category`: `model`, `thought_level`, …) | `null` |
@@ -57,6 +57,12 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `git.createPr` | `{ cwd, title, body, threadId? }` | `string` (URL) |
 | `git.branches` | `{ cwd }` | `{ current: string \| null, local: string[] }` |
 | `git.switch` | `{ cwd, branch, create: boolean }` | `string` |
+| `worktrees.list` | `{ cwd }` | `WorktreeList`: the repository's working trees, the main checkout first, with the sessions in each |
+| `worktrees.switch` | `{ threadId, worktree: string, base: WorktreeBase, force: boolean }` | `WorktreeSwitch`. `worktree` is a listed folder, `main`, a worktree's name, a new name, or `""` for a new one with a made-up name. The session restarts there and resumes its conversation. Without `force`, uncommitted files in the old folder answer `uncommitted` and nothing moves |
+| `worktrees.inspect` | `{ folder, mainCheckout?: string }` | `WorktreeLeftovers`: what removing it throws away, and a running session still in it |
+| `worktrees.remove` | `{ folder, mainCheckout?: string, discard: boolean }` | `string`. Refused while a running session is in it; sessions that were there move to the main checkout |
+| `worktrees.stored` | `{}` | `StoredWorktree[]`: the worktree folders in m4code's data folder |
+| `worktrees.deleteUnlisted` | `{ folder }` | `string`: deletes a folder in m4code's worktree store that git no longer lists |
 | `terminal.open` | `{ cwd, cols, rows }` | `{ id }`; output arrives as `terminal` events (`data` is UTF-8 text), delivered only to the socket that opened the terminal |
 | `terminal.input` | `{ id, data }` | `null` |
 | `terminal.resize` | `{ id, cols, rows }` | `null` |
