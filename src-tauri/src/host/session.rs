@@ -189,6 +189,8 @@ struct Turn {
     from: usize,
     /// The prompt has answered but the agent is still working (`Hold`); the turn ends when the hold lets go.
     hold: Option<Hold>,
+    /// Cancelled to make room for a steered replacement turn, rather than stopped by the user.
+    steered_restart: bool,
 }
 
 /// A turn whose prompt answered while the agent still had work going, kept open until that work settles so the session
@@ -287,6 +289,9 @@ struct Actor {
     finished: bool,
     /// Seed the next prompt with the transcript, because the agent's own memory of it was lost (a rewind or a handoff).
     seed_history: bool,
+    /// The permission the user last picked. An agent's mode alone can't say Full Access where the mode it maps to
+    /// is the adapter's ordinary prompting one (Antigravity's `default`), so prompts are approved only on this.
+    chosen_permission: Option<Permission>,
     /// The usage windows this session has watched, so the model is nudged once per window as it nears the limit.
     runway: crate::harness::limits::RunwayTracker,
 }
@@ -358,6 +363,7 @@ async fn run(
         gone: false,
         finished: false,
         seed_history: false,
+        chosen_permission: None,
         runway: Default::default(),
     };
     let seeded = host.db.thread_meta(&id)["seedHistory"].as_bool() == Some(true);
@@ -478,14 +484,12 @@ impl Actor {
         }
         options.extend(plan.options.iter().map(|(k, v)| (k.to_string(), v.clone())));
         let permission = plan.permission.or(summary.permission);
-        let full_access =
-            adapter.full_access_relaunch && permission == Some(Permission::FullAccess);
         let model = options
             .iter()
             .find(|(k, _)| k == "model")
             .map(|(_, v)| v.as_str());
         let mut args = plan.args.clone();
-        args.extend((adapter.launch_args)(model, full_access));
+        args.extend((adapter.launch_args)(model));
         let (program, mut server_args) = match override_server {
             Some(server) => {
                 let mut parts = server.split_whitespace().map(String::from);
@@ -726,6 +730,7 @@ impl Actor {
     }
 
     async fn apply_permission(&mut self, permission: Permission) {
+        self.chosen_permission = Some(permission);
         let Some(mode) = permission.listed(self.harness, &self.thread.modes) else {
             self.config_errors.push(format!(
                 "{} has no {} mode.",
@@ -763,6 +768,12 @@ impl Actor {
         }
     }
 
+    /// The permission the agent's live mode stands for.
+    fn permission(&self) -> Option<Permission> {
+        let mode = self.thread.mode.as_deref()?;
+        Permission::ALL.into_iter().find(|p| p.native(self.harness) == Some(mode))
+    }
+
     /// Mirror the live model, effort and permission onto the thread's row.
     fn sync_summary_options(&mut self) {
         let model = self
@@ -773,11 +784,7 @@ impl Actor {
             .thread
             .option("thought_level")
             .map(|option| option.current.clone());
-        let permission = self.thread.mode.as_deref().and_then(|mode| {
-            Permission::ALL
-                .into_iter()
-                .find(|p| p.native(self.harness) == Some(mode))
-        });
+        let permission = self.permission();
         self.host
             .db
             .set_options(&self.id, model.as_deref(), effort.as_deref(), permission);
@@ -807,6 +814,9 @@ impl Actor {
                 }
             }
             Command::Interrupt => {
+                if let Some(turn) = self.turn.as_mut() {
+                    turn.steered_restart = false;
+                }
                 self.interrupt();
                 // A held turn has no prompt left for the cancel to answer, so it ends here, as stopped.
                 if self.holding()
@@ -917,7 +927,20 @@ impl Actor {
             }
             Command::SetOption { category, value } => {
                 if self.connection.is_some() {
+                    // A harness can reset the thinking level to the new model's own default; the user's level stays
+                    // wherever the new model offers it, as it does when a session starts (model first, then effort).
+                    let effort = (category == "model")
+                        .then(|| self.thread.option("thought_level").map(|o| o.current.clone()))
+                        .flatten();
                     self.apply_option(&category, &value).await;
+                    if let Some(effort) = effort
+                        && self
+                            .thread
+                            .option("thought_level")
+                            .is_some_and(|o| o.choices.iter().any(|(v, _)| *v == effort))
+                    {
+                        self.apply_option("thought_level", &effort).await;
+                    }
                 }
             }
             Command::SetPermission(permission) => {
@@ -1081,9 +1104,12 @@ impl Actor {
     }
 
     /// Cancels the running turn and places the steering message at the front of the queue so it runs immediately
-    /// as a replacement attempt, tagged with `EntryOrigin::SteerRestart`.
+    /// as a replacement attempt, tagged with `EntryOrigin::Steer`.
     async fn restart_steer(&mut self, mut message: QueuedMessage) {
-        message.origin = Some(message.origin.unwrap_or(EntryOrigin::SteerRestart));
+        if let Some(turn) = self.turn.as_mut() {
+            turn.steered_restart = true;
+        }
+        message.origin = Some(message.origin.unwrap_or(EntryOrigin::Steer));
         self.host.db.enqueue(&self.id, &message);
         self.queue.push_front(message);
         self.publish_state();
@@ -1196,6 +1222,7 @@ impl Actor {
             generation,
             from: entry_index,
             hold: None,
+            steered_restart: false,
         });
         let text = if self.seed_history && !compact {
             self.seed_history = false;
@@ -1314,9 +1341,13 @@ impl Actor {
                     .pointer("/toolCall/kind")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-                // m4code's own tools act only on what the user asked for, so their prompts are answered yes.
-                if !matches!(kind, "execute" | "edit" | "delete" | "move")
-                    && crate::mcp::is_own_tool(title)
+                // Full Access approves everything, which an adapter without a mode for it (Antigravity) leaves to the
+                // host; m4code's own tools act only on what the user asked for, so their prompts are answered yes too.
+                let full_access = self.chosen_permission == Some(Permission::FullAccess)
+                    && self.permission() == Some(Permission::FullAccess);
+                if full_access
+                    || (!matches!(kind, "execute" | "edit" | "delete" | "move")
+                        && crate::mcp::is_own_tool(title))
                 {
                     if let Some(c) = &self.connection {
                         c.respond(id, json!({"outcome": crate::harness::runner::permission(&params["options"], true)}));
@@ -1558,6 +1589,7 @@ impl Actor {
             generation: self.generation,
             from,
             hold: Some(hold),
+            steered_restart: false,
         });
         self.turn_started_at = Some(now_ms());
         self.set_status(ThreadStatus::Working, None);
@@ -1612,7 +1644,7 @@ impl Actor {
                     None,
                 );
                 self.spans = self.host.db.turn_spans(&self.id);
-                if cancelled {
+                if cancelled && !turn.steered_restart {
                     let at = self.thread.notice("Stopped.", false);
                     self.changed(at);
                 }
@@ -2118,6 +2150,7 @@ mod tests {
             gone: false,
             finished: false,
             seed_history: false,
+            chosen_permission: None,
             runway: Default::default(),
         }
     }
@@ -2190,6 +2223,7 @@ mod tests {
             generation: 7,
             from: 0,
             hold: None,
+            steered_restart: false,
         });
         actor.turn_ended(6, Err("the agent stopped".into())).await;
         assert!(
@@ -2225,6 +2259,7 @@ mod tests {
             generation: 3,
             from: 0,
             hold: None,
+            steered_restart: false,
         });
         actor.turn_ended(3, Err(AGENT_GONE.into())).await;
         assert!(actor.gone, "a dead transport went unnoticed");
@@ -2742,7 +2777,7 @@ mod tests {
         let summary = session_thread(&host, Harness::Claude);
         let mut actor = actor(&host, &summary);
         let _agent = connect(&mut actor);
-        actor.turn = Some(Turn { run: 1, ordinal: 1, generation: 1, from: 0, hold: None });
+        actor.turn = Some(Turn { run: 1, ordinal: 1, generation: 1, from: 0, hold: None, steered_restart: false });
 
         actor.on_command(Command::Send(message("/compact"), true)).await;
 
@@ -2752,12 +2787,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn interrupt_restart_harness_cancels_and_queues_steer_restart_at_front() {
+    async fn interrupt_restart_harness_cancels_and_queues_steer_at_front_without_stopped_notice() {
         let (_dir, host) = host();
         let summary = session_thread(&host, Harness::Codex);
         let mut actor = actor(&host, &summary);
         let agent = connect(&mut actor);
-        actor.turn = Some(Turn { run: 1, ordinal: 1, generation: 1, from: 0, hold: None });
+        let run = host.db.start_run(&summary.id, "codex", None, None, None, Some(0));
+        actor.generation = 1;
+        actor.turn = Some(Turn { run, ordinal: 1, generation: 1, from: 0, hold: None, steered_restart: false });
         // An already-queued message waits behind the promoted steer.
         let earlier = message("later");
         host.db.enqueue(&summary.id, &earlier);
@@ -2767,7 +2804,7 @@ mod tests {
 
         assert_eq!(actor.queue.len(), 2);
         assert_eq!(actor.queue[0].text, "switch course");
-        assert_eq!(actor.queue[0].origin, Some(EntryOrigin::SteerRestart));
+        assert_eq!(actor.queue[0].origin, Some(EntryOrigin::Steer));
         assert_eq!(actor.queue[1].text, "later");
         // Verify session/cancel was sent to the running turn.
         use std::io::BufRead;
@@ -2776,5 +2813,23 @@ mod tests {
         std::io::BufReader::new(agent).read_line(&mut line).unwrap();
         let cancel: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(cancel["method"], "session/cancel");
+
+        // When the cancelled turn finishes, it must not emit a "Stopped." notice before the steered message.
+        actor.turn_ended(1, Ok(json!({"stopReason": "cancelled"}))).await;
+        assert!(
+            !actor
+                .thread
+                .entries
+                .iter()
+                .any(|e| matches!(e, Entry::Notice { text, .. } if text == "Stopped.")),
+            "a forced steer emitted a Stopped. notice"
+        );
+        assert_eq!(actor.origins.get(&0), Some(&EntryOrigin::Steer));
+    }
+
+    #[test]
+    fn legacy_steer_restart_origin_deserializes_as_steer() {
+        let origin: EntryOrigin = serde_json::from_str(r#"{"kind":"steerRestart"}"#).unwrap();
+        assert_eq!(origin, EntryOrigin::Steer);
     }
 }

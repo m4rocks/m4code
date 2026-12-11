@@ -20,6 +20,7 @@ import {
   choiceName,
   configOption,
   currentMode,
+  defaultEffort,
   defaultPermission,
   effortLabel,
   harnessInfo,
@@ -159,10 +160,14 @@ export function threadPicker({
       // session untouched if the user changes their mind or is still reading/typing.
       if (choice.harness !== current && onStageHandoff) {
         if (activeStaged && activeStaged.harness === choice.harness && activeStaged.model === choice.id) return;
+        // The level travels with the conversation wherever the other harness offers it; the handoff clears it
+        // otherwise, so the new harness starts at its own.
+        const level = activeStaged ? activeStaged.effort : (summary?.effort ?? null);
+        const offered = harnessInfo(harnesses, choice.harness)?.efforts ?? [];
         onStageHandoff({
           harness: choice.harness,
           model: choice.id,
-          effort: activeStaged && activeStaged.harness === choice.harness ? activeStaged.effort : null,
+          effort: offered.find((effort) => effort === level) ?? null,
         });
         return;
       }
@@ -193,13 +198,16 @@ export function newSessionPicker({
   value,
   onChange,
   harnesses,
+  defaults,
 }: {
   value: NewSessionDraft;
   onChange: (patch: Partial<NewSessionDraft>) => void;
   harnesses: HarnessInfo[];
+  /** The Settings defaults (`new_session.effort`, `new_session.permission_mode`) a harness switch falls back to. */
+  defaults: { effort: unknown; permission: unknown };
 }): PickerModel {
   const info = harnessInfo(harnesses, value.harness);
-  const permission = value.permission ?? defaultPermission(info);
+  const permission = value.permission ?? defaultPermission(info, defaults.permission);
 
   return {
     models: modelCatalog(harnesses),
@@ -210,12 +218,14 @@ export function newSessionPicker({
       const next = harnessInfo(harnesses, choice.harness);
       if (!next) return;
       // A harness only offers its own levels and modes, so a switch keeps what the new one can run.
-      const effort = value.effort && next.efforts.includes(value.effort) ? value.effort : (next.efforts[0] ?? null);
+      // What it can't run falls back to the Settings default, as a new session's first harness does.
+      const effort =
+        value.effort && next.efforts.includes(value.effort) ? value.effort : defaultEffort(next, defaults.effort);
       onChange({
         harness: choice.harness,
         model: choice.id,
         effort,
-        permission: next.permissions.includes(permission) ? permission : defaultPermission(next),
+        permission: next.permissions.includes(permission) ? permission : defaultPermission(next, defaults.permission),
       });
     },
     thinking:

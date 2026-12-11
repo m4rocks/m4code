@@ -24,6 +24,7 @@ import type { GithubPage } from "@/protocol/GithubPage";
 import { api } from "@/runtime/api";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
+import { readSetting } from "@/settings/settings.logic";
 import { useShellView } from "@/shell/view";
 import { openTerminalIn, preferredCwd } from "@/terminal/tabs.logic";
 import { Button } from "@/ui/button";
@@ -178,6 +179,7 @@ export function GithubView() {
       threads: Object.values(useAppStore.getState().threads),
       harnesses,
       preferredProjectId: project?.id ?? null,
+      permission: readSetting(useAppStore.getState().settings, "new_session.permission_mode"),
     });
     if (target.harness === null) {
       toast.error("No harness can run", { description: "Enable one in Settings, or sign it in." });

@@ -139,9 +139,16 @@ describe("permissions", () => {
   });
 
   it("defaults a new session to Auto when the harness offers it", () => {
-    expect(defaultPermission(harness())).toBe("auto");
-    expect(defaultPermission(harness({ permissions: ["read-only"] }))).toBe("read-only");
-    expect(defaultPermission(null)).toBe("auto");
+    expect(defaultPermission(harness(), null)).toBe("auto");
+    expect(defaultPermission(harness({ permissions: ["read-only"] }), null)).toBe("read-only");
+    expect(defaultPermission(null, null)).toBe("auto");
+  });
+
+  it("defaults a new session to the Settings mode where the harness offers it", () => {
+    expect(defaultPermission(harness({ permissions: ["read-only", "auto", "full-access"] }), "full-access")).toBe(
+      "full-access",
+    );
+    expect(defaultPermission(harness({ permissions: ["read-only", "auto"] }), "full-access")).toBe("auto");
   });
 });
 
@@ -255,6 +262,7 @@ describe("initialNewSession", () => {
       projects,
       threads: [thread({ projectId: "p2", lastActivity: 50 })],
       harnesses,
+      permission: null,
     });
     expect(draft).toEqual({
       projectId: "p2",
@@ -272,6 +280,7 @@ describe("initialNewSession", () => {
       threads: [],
       harnesses,
       preferredProjectId: "p1",
+      permission: null,
     });
     expect(preferred.projectId).toBe("p1");
     const missing = initialNewSession({
@@ -279,6 +288,7 @@ describe("initialNewSession", () => {
       threads: [],
       harnesses,
       preferredProjectId: "gone",
+      permission: null,
     });
     expect(missing.projectId).toBe("p2");
   });
@@ -288,6 +298,7 @@ describe("initialNewSession", () => {
       projects,
       threads: [],
       harnesses: [harness({ problem: "Not signed in" })],
+      permission: null,
     });
     expect(draft.harness).toBeNull();
     expect(draft.model).toBeNull();

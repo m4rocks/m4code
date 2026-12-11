@@ -239,9 +239,8 @@ pub struct QueuedMessage {
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "kind")]
 pub enum EntryOrigin {
     /// Sent into the running turn instead of waiting for it to end.
+    #[serde(alias = "steerRestart")]
     Steer,
-    /// Steered by cancelling the running turn and starting a replacement attempt.
-    SteerRestart,
     /// Sent by another session's agent, such as the first message of a session it started.
     Session { id: String, title: String },
     /// The user's answer to a question the agent asked without waiting for it; the message quotes the question.

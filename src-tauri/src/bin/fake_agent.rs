@@ -432,6 +432,10 @@ impl Agent {
             Some(other) => other.to_string(),
         };
         let state = self.session(&session_id);
+        // Like the real harnesses, a new model starts at its own thinking level.
+        if config_id == "model" {
+            state.configs.remove("effort");
+        }
         if !config_id.is_empty() {
             state.configs.insert(config_id, value);
         }

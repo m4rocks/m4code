@@ -91,7 +91,8 @@ mod tests {
         assert_eq!(offered(Harness::Claude, &without_auto), [Permission::ReadOnly, Permission::FullAccess]);
         assert_eq!(offered(Harness::OpenCode, &modes(&["build", "plan"])), [Permission::ReadOnly, Permission::FullAccess]);
         assert_eq!(offered(Harness::Antigravity, &modes(&["default", "accept-edits", "auto", "plan"])), Permission::ALL);
-        assert_eq!(Permission::of(Harness::Antigravity, "default"), Some(Permission::Auto));
+        assert_eq!(Permission::of(Harness::Antigravity, "default"), Some(Permission::FullAccess));
+        assert_eq!(Permission::of(Harness::Antigravity, "accept-edits"), Some(Permission::Auto));
         assert_eq!(Permission::of(Harness::Codex, "workspace-write"), Some(Permission::Auto));
     }
 

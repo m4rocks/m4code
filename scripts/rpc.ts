@@ -156,6 +156,19 @@ async function main() {
   await client.until("the answer", () => client.text(thread.id).includes("you chose blue"));
   step("question answered");
 
+  // Both run in the session before the next prompt, so once that turn is over the row says what stuck.
+  await client.call("threads.setOption", { id: thread.id, category: "thought_level", value: "high" });
+  await client.call("threads.setOption", { id: thread.id, category: "model", value: "fake-fast" });
+  await client.call("threads.setPermission", { id: thread.id, permission: "full-access" });
+  await client.call("message.send", { threadId: thread.id, text: "please approve this again", attachments: [], steer: false });
+  await client.until("the edit approved without asking", () => client.text(thread.id).split("wrote it").length > 2);
+  await client.until("idle", () => client.threads[thread.id]?.status === "idle");
+  if ((client.states[thread.id]?.pending ?? []).length > 0) throw new Error("Full Access still asked");
+  step("Full Access approved without asking");
+  const row = client.threads[thread.id];
+  if (row.model !== "fake-fast" || row.effort !== "high") throw new Error(`a model switch lost the effort: ${row.model} at ${row.effort}`);
+  step("effort kept over a model switch");
+
   await client.until("checkpoints", () => (client.states[thread.id]?.checkpoints ?? []).length >= 3);
   step(`checkpoints: ${client.states[thread.id].checkpoints.length}`);
 

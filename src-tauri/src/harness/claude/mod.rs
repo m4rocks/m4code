@@ -40,7 +40,6 @@ pub const ADAPTER: Adapter = Adapter {
         ("acceptEdits", super::Permission::Auto),
         ("dontAsk", super::Permission::Auto),
     ],
-    full_access_relaunch: false,
     native_compaction_managed: false,
     discover,
     custom_path: true,
