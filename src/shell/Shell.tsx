@@ -211,9 +211,12 @@ export function Shell() {
     ) : null;
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-background">
-      {/* Kept mounted on mobile so drafts, scroll position and running terminals survive switching pages. */}
-      <div inert={hideThread} className={cn("flex min-h-0 flex-1 flex-col", hideThread && "hidden")}>
+    <div className="relative flex h-full min-h-0 flex-col bg-background">
+      {/* Kept mounted on mobile so drafts, scroll position and running terminals survive switching pages. It keeps its
+          size under the sessions page rather than `display: none`: a panel group measured at zero defers its layout and
+          later lays out from its default sizes, dropping the collapses made meanwhile, so the desktop sidebar came
+          back beside the conversation. */}
+      <div inert={hideThread} className={cn("flex min-h-0 flex-1 flex-col", hideThread && "invisible")}>
         <PaneLayout
           top={
             <>
@@ -237,7 +240,7 @@ export function Shell() {
       </div>
 
       {narrow && mobilePage === "sessions" ? (
-        <div className="flex h-full min-h-0 flex-1 flex-col bg-background">
+        <div className="absolute inset-0 z-10 flex min-h-0 flex-col bg-background">
           <ConnectionBanner />
           <div className="min-h-0 flex-1">
             <SessionsPanel onOpenSession={() => setMobilePage("thread")} />
