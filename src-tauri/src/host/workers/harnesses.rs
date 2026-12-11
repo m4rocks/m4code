@@ -7,7 +7,7 @@ use std::sync::Arc;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::harness::capabilities::{Capability, Initiator};
+use crate::harness::capabilities::Group;
 use crate::harness::claude::trim::Limits;
 use crate::harness::subagents::{Agent, AgentModel};
 use crate::harness::{Harness, SubagentAccess};
@@ -81,7 +81,7 @@ fn config_of(settings: &Settings, harness: Harness, problem: Option<String>) -> 
         delegation: HarnessDelegation {
             on: access.on,
             cross_harness: access.cross_harness,
-            refusal: harness.adapter().capabilities.subagent.refusal().map(str::to_string),
+            refusal: harness.adapter().capabilities.subagent().refusal().map(str::to_string),
         },
         claude: (harness == Harness::Claude).then(|| ClaudeHarnessConfig {
             chrome: settings.chrome_default,
@@ -91,7 +91,12 @@ fn config_of(settings: &Settings, harness: Harness, problem: Option<String>) -> 
             costly: costly(),
         }),
         features: features(harness),
-        warning: harness.agent().and_then(|agent| agent.provider().warning).map(str::to_string),
+        warning: harness
+            .adapter()
+            .capabilities
+            .terms_warning()
+            .or_else(|| harness.agent().and_then(|agent| agent.provider().warning))
+            .map(str::to_string),
     }
 }
 
@@ -112,41 +117,23 @@ fn costly() -> Vec<CostlySetting> {
         .collect()
 }
 
-/// The adapter checklist: every declaration in the old app's order, available or not, each refusal in words.
+/// The adapter checklist: one row per capability group, derived from the adapter's capability table.
 fn features(harness: Harness) -> Vec<AdapterFeature> {
-    let adapter = harness.adapter();
-    let caps = adapter.capabilities;
-    let usage = if adapter.usage.is_some() || adapter.reports.is_some() {
-        Capability::Allowed
-    } else {
-        Capability::Refused("This adapter does not provide usage readings.")
-    };
-    let compaction = if adapter.native_compaction_managed {
-        Capability::Allowed
-    } else {
-        Capability::Refused("Native compaction is not controlled through this adapter.")
-    };
-    let declared = [
-        ("Rewind messages", caps.rewind),
-        ("Fork conversations", caps.fork),
-        ("Continue in a fresh session", caps.continue_fresh),
-        ("Client compaction fallback", caps.compaction_fallback),
-        ("Background text generation", caps.text_generation),
-        ("Receive a handoff", caps.handoff_in.allows(Initiator::User)),
-        ("Hand off to another harness", caps.handoff_out.allows(Initiator::User)),
-        ("Automatic incoming handoff", caps.handoff_in.allows(Initiator::Automatic)),
-        ("Automatic outgoing handoff", caps.handoff_out.allows(Initiator::Automatic)),
-        ("Run as a subagent", caps.subagent),
-        ("Start subagents", caps.spawns_subagents),
-        ("Usage readings", usage),
-        ("Client control of native compaction", compaction),
-    ];
-    declared.into_iter().map(|(label, capability)| AdapterFeature {
-        label: label.to_string(),
-        available: capability.allowed(),
-        status: if capability.allowed() { "Supported" } else { "Unavailable" }.to_string(),
-        reason: capability.refusal().map(str::to_string),
-    }).collect()
+    let caps = &harness.adapter().capabilities;
+    Group::ALL
+        .into_iter()
+        .map(|group| {
+            let fact = caps.fact(group);
+            let declared = fact.declared();
+            AdapterFeature {
+                label: group.label().to_string(),
+                available: declared.allowed(),
+                status: fact.status().to_string(),
+                reason: declared.refusal().map(str::to_string),
+                terms_url: fact.terms_url().map(str::to_string),
+            }
+        })
+        .collect()
 }
 
 // ---- harness.models ------------------------------------------------------------------------------------------------
@@ -364,15 +351,14 @@ mod tests {
     fn every_declared_feature_is_listed_available_or_not() {
         for harness in Harness::registered() {
             let features = features(harness);
-            assert_eq!(features.len(), 13, "{} declares every row the old page drew", harness.name());
+            assert_eq!(features.len(), Group::ALL.len(), "{} declares every capability group", harness.name());
             let caps = harness.adapter().capabilities;
             let rewind = features.iter().find(|feature| feature.label == "Rewind messages").unwrap();
-            assert_eq!(rewind.available, caps.rewind.allowed());
+            assert_eq!(rewind.available, caps.rewind().allowed());
             let text = features.iter().find(|feature| feature.label == "Background text generation").unwrap();
-            assert_eq!(text.available, caps.text_generation.allowed());
+            assert_eq!(text.available, caps.text_generation().allowed());
             for feature in &features {
                 assert_eq!(feature.available, feature.reason.is_none(), "an available row has no refusal");
-                assert_eq!(feature.status, if feature.available { "Supported" } else { "Unavailable" });
             }
         }
     }
@@ -380,16 +366,14 @@ mod tests {
     #[test]
     fn an_adapter_that_refuses_says_why_in_the_pages_words() {
         let opencode = features(Harness::OpenCode);
-        let usage = opencode.iter().find(|feature| feature.label == "Usage readings").unwrap();
+        let usage = opencode.iter().find(|feature| feature.label == "Usage limits").unwrap();
         assert!(!usage.available, "OpenCode reports no usage");
-        assert_eq!(usage.reason.as_deref(), Some("This adapter does not provide usage readings."));
-        let claude = features(Harness::Claude);
-        let compaction = claude.iter().find(|feature| feature.label == "Client control of native compaction").unwrap();
-        assert!(!compaction.available);
-        assert_eq!(compaction.reason.as_deref(), Some("Native compaction is not controlled through this adapter."));
-        let opencode_compaction = opencode.iter().find(|feature| feature.label == "Client control of native compaction").unwrap();
-        assert!(opencode_compaction.available, "OpenCode takes compaction through m4code");
-        assert_eq!(opencode_compaction.status, "Supported");
+        assert_eq!(usage.reason.as_deref(), Some("OpenCode does not report subscription usage limits."));
+        assert_eq!(usage.status, "Unavailable");
+        let antigravity = features(Harness::Antigravity);
+        let effort = antigravity.iter().find(|feature| feature.label == "Thinking effort").unwrap();
+        assert!(!effort.available, "Antigravity has no per-turn thinking effort control");
+        assert_eq!(effort.reason.as_deref(), Some("Antigravity does not expose a per-turn thinking effort control."));
     }
 
     #[test]

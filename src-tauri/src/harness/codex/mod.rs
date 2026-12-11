@@ -173,6 +173,34 @@ fn text_generation_launch(launch: &mut super::acp::Launch, _: &std::path::Path) 
 }
 
 
+const CODEX_TERMS: super::capabilities::Terms = super::capabilities::Terms::Allowed {
+    url: "https://github.com/openai/codex/blob/main/LICENSE",
+    sentence: "OpenAI Codex CLI is licensed under Apache-2.0 and runs with the user's own account under OpenAI's Terms of Use.",
+};
+
+const CODEX_CAPABILITIES: super::capabilities::Capabilities = {
+    use super::capabilities::{Capabilities, Fact};
+    Capabilities {
+        facts: [
+            Fact::supported(CODEX_TERMS, "codex::models_catalog"),
+            Fact::supported(CODEX_TERMS, "permission::only_native_auto_modes_enable_auto"),
+            Fact::supported(CODEX_TERMS, "session::effort_options"),
+            Fact::supported(CODEX_TERMS, "codex::configure_mcp"),
+            Fact::supported(CODEX_TERMS, "session::image_attachments"),
+            Fact::supported(CODEX_TERMS, "session::decide_steer"),
+            Fact::supported(CODEX_TERMS, "session::compact"),
+            Fact::supported(CODEX_TERMS, "codex::limits::reads_rollout_usage"),
+            Fact::supported(CODEX_TERMS, "session::context_usage"),
+            Fact::supported(CODEX_TERMS, "rpc::rewind"),
+            Fact::supported(CODEX_TERMS, "rpc::fork"),
+            Fact::supported(CODEX_TERMS, "capabilities::a_cross_harness_subagent_needs_the_toggle_on_both_sides"),
+            Fact::supported(CODEX_TERMS, "text_generation::codex_launch"),
+            Fact::supported(CODEX_TERMS, "thread::plan_updates"),
+        ],
+        warning: None,
+    }
+};
+
 pub const ADAPTER: Adapter = Adapter {
     name: "Codex",
     server_name: "codex-acp",
@@ -243,7 +271,7 @@ pub const ADAPTER: Adapter = Adapter {
     text_generation_launch,
     probe_session_meta: None,
     copies_skills: false,
-    capabilities: super::capabilities::Capabilities::ALL,
+    capabilities: CODEX_CAPABILITIES,
     steering: super::SteeringMode::InterruptRestart,
     steering_interrupts_tools: true,
     steering_accepts_attachments: false,

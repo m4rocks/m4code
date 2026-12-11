@@ -692,7 +692,7 @@ fn no_model_picker_is_an_error() {
     let mut sent = Vec::new();
     assert_eq!(
         list_models_for(crate::harness::Harness::Claude, script.as_bytes(), &mut sent, Path::new("/work")),
-        Err("claude-agent-acp listed no models".into())
+        Err("claude-agent-sdk listed no models".into())
     );
 }
 

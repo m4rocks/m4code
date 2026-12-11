@@ -5,10 +5,14 @@
  */
 export type AdapterFeature = { label: string, available: boolean, 
 /**
- * The trailing word the page prints: `Supported` or `Unavailable`.
+ * The trailing word the page prints: `Supported`, `Restricted by terms`, `Unverified terms`, or `Unavailable`.
  */
 status: string, 
 /**
  * The adapter's refusal, in a whole sentence.
  */
-reason: string | null, };
+reason: string | null, 
+/**
+ * Link to the vendor terms page when the capability is refused or unverified on terms grounds.
+ */
+termsUrl: string | null, };

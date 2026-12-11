@@ -104,6 +104,8 @@ pub enum Command {
     Defer(String),
     /// The conversation as the actor holds it, which is newer than the store by up to one save.
     Snapshot(oneshot::Sender<Snapshot>),
+    /// Rename the live session in its harness when supported (e.g. Claude Code's `renameSession`).
+    Rename(String),
     Stop,
 }
 
@@ -965,6 +967,17 @@ impl Actor {
                 self.queue.push_front(message);
                 self.send_next().await;
             }
+            Command::Rename(title) => {
+                if self.harness == Harness::Claude
+                    && let (Some(connection), Some(sid)) = (self.connection.clone(), self.session_id.clone())
+                {
+                    let _ = deadline(
+                        "renaming the session",
+                        connection.request("_claude/rename_session", json!({"sessionId": sid, "title": title})),
+                    )
+                    .await;
+                }
+            }
             Command::RemoveQueued(id) => {
                 self.queue.retain(|m| m.id != id);
                 self.host.db.set_queued(&id, "cancelled", None);
@@ -1284,6 +1297,13 @@ impl Actor {
         }
         match event {
             AcpEvent::Extension { method, params } => {
+                if method == "_claude/rate_limit"
+                    && let Some(kind) = params["kind"].as_str()
+                    && let Some(utilization) = params["utilization"].as_f64()
+                {
+                    let resets_at = params["resetsAt"].as_i64();
+                    super::usage::record_rate_limit(&self.host, self.harness, kind, utilization as f32, resets_at);
+                }
                 // An adapter that speaks through its own notifications turns them into ordinary updates.
                 for update in (self.harness.adapter().protocol.extension)(&method, &params) {
                     Box::pin(self.on_event(AcpEvent::Update {
@@ -1483,11 +1503,11 @@ impl Actor {
         if self.finished || self.turn.as_ref().map(|turn| turn.generation) != Some(generation) {
             return;
         }
-        // agy answers its prompt when it moves a slow command to the background, then resumes on its own once the
-        // command is done: the turn is not over while that command runs.
+        // agy and Claude Code can answer a prompt while a background command or subagent is still running, then resume
+        // on their own once it finishes: keep the turn held (and the session Working) until that work settles.
         if let Ok(value) = &result
             && value["stopReason"].as_str().unwrap_or("end_turn") == "end_turn"
-            && self.resumes_after_background()
+            && self.works_unprompted()
             && let Some(from) = self.turn.as_ref().map(|turn| turn.from)
             && self.tool_running_from(from)
             && let Some(turn) = self.turn.as_mut()
@@ -2746,6 +2766,72 @@ mod tests {
             actor.turn.is_none(),
             "the result's usage report did not end the turn"
         );
+        assert_eq!(
+            host.db.thread(&summary.id).unwrap().status,
+            ThreadStatus::Idle
+        );
+    }
+
+    #[tokio::test]
+    async fn claude_turn_stays_working_while_background_task_runs_after_result() {
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::Claude);
+        let mut actor = actor(&host, &summary);
+        let _agent = connect(&mut actor);
+        actor.turn = Some(Turn {
+            run: host.db.start_run(&summary.id, "claude", None, None, None, Some(0)),
+            ordinal: 1,
+            generation: 1,
+            from: 0,
+            hold: None,
+            steered_restart: false,
+        });
+        actor.turn_started_at = Some(now_ms());
+        actor.set_status(ThreadStatus::Working, None);
+        actor
+            .on_event(update(json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "bg1",
+                "title": "cargo test",
+                "kind": "execute",
+                "status": "in_progress",
+                "_meta": {"m4code": {"background": true}}
+            })))
+            .await;
+        // Prompt ends while the background task is still in_progress.
+        actor.turn_ended(1, Ok(json!({"stopReason": "end_turn"}))).await;
+        assert!(actor.holding(), "Claude turn did not hold while background task ran");
+        assert_eq!(
+            host.db.thread(&summary.id).unwrap().status,
+            ThreadStatus::Working
+        );
+        actor.check_hold().await;
+        assert!(actor.holding(), "the hold let go while the background task still ran");
+        // Background task finishes and Claude reports the result with its cost.
+        actor
+            .on_event(update(json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "bg1",
+                "status": "completed"
+            })))
+            .await;
+        actor
+            .on_event(update(json!({
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "Tests passed."}
+            })))
+            .await;
+        actor
+            .on_event(update(json!({
+                "sessionUpdate": "usage_update",
+                "used": 15,
+                "size": 100,
+                "cost": {"amount": 0.02, "currency": "USD"}
+            })))
+            .await;
+        actor.turn.as_mut().unwrap().hold.as_mut().unwrap().heard -= RESUMED_QUIET;
+        actor.check_hold().await;
+        assert!(actor.turn.is_none(), "the hold did not end after the background task settled");
         assert_eq!(
             host.db.thread(&summary.id).unwrap().status,
             ThreadStatus::Idle

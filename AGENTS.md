@@ -62,7 +62,7 @@ alone, for a browser or a paired device. The repository is `m4rocks/m4code`, and
 
 **Other folders:**
 
-- `mod/`: the Claude Code plugin that m4code installs (hooks and their tests).
+- `claude-sdk/`: the Node helper built on `@anthropic-ai/claude-agent-sdk` (bundled into `src-tauri/src/harness/claude/helper.mjs` with `just claude-sdk`).
 - `scripts/`:
   - `rpc.ts`: the host demo.
   - `module-edges.ts`: the Rust layering rules.

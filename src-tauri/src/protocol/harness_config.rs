@@ -73,10 +73,12 @@ pub struct CostlySetting {
 pub struct AdapterFeature {
     pub label: String,
     pub available: bool,
-    /// The trailing word the page prints: `Supported` or `Unavailable`.
+    /// The trailing word the page prints: `Supported`, `Restricted by terms`, `Unverified terms`, or `Unavailable`.
     pub status: String,
     /// The adapter's refusal, in a whole sentence.
     pub reason: Option<String>,
+    /// Link to the vendor terms page when the capability is refused or unverified on terms grounds.
+    pub terms_url: Option<String>,
 }
 
 /// One row of the models picker (`harness.models`).

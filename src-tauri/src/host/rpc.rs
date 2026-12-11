@@ -229,10 +229,14 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             #[derive(Deserialize)]
             struct P { id: String, title: String }
             let P { id, title } = parse(params)?;
-            if !host.db.set_title(&id, title.trim()) {
+            let trimmed = title.trim();
+            if !host.db.set_title(&id, trimmed) {
                 return Err(not_found("thread"));
             }
             host.publish_row(&id);
+            if let Some(session) = host.running_session(&id) {
+                session.send(Command::Rename(trimmed.to_string()));
+            }
             ok()
         }
         "threads.delete" => {
@@ -380,6 +384,9 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             struct P { id: String, ordinal: u32, files: bool }
             let P { id, ordinal, files } = parse(params)?;
             let thread = host.db.thread(&id).ok_or_else(|| not_found("thread"))?;
+            if let Some(reason) = thread.harness.adapter().capabilities.rewind().refusal() {
+                return Err(RpcError::new(ErrorCode::Failed, reason));
+            }
             let checkpoint = host.db.checkpoints(&id).into_iter().find(|c| c.ordinal == ordinal).ok_or_else(|| not_found("checkpoint"))?;
             if files {
                 let cwd = std::path::PathBuf::from(&thread.cwd);
@@ -411,6 +418,9 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             struct P { id: String, entry_index: usize }
             let P { id, entry_index } = parse(params)?;
             let source = host.db.thread(&id).ok_or_else(|| not_found("thread"))?;
+            if let Some(reason) = source.harness.adapter().capabilities.fork().refusal() {
+                return Err(RpcError::new(ErrorCode::Failed, reason));
+            }
             let entries = host.db.entries(&id);
             let mut thread = new_thread(&source.cwd, source.project_id.clone(), source.harness);
             thread.title = format!("{} (fork)", source.title);
@@ -427,6 +437,10 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
         }
         "threads.continueFresh" => {
             let id = id_param(params)?;
+            let source = host.db.thread(&id).ok_or_else(|| not_found("thread"))?;
+            if let Some(reason) = source.harness.adapter().capabilities.continue_fresh().refusal() {
+                return Err(RpcError::new(ErrorCode::Failed, reason));
+            }
             let thread = super::fresh::continue_fresh(host, &id).await?;
             Ok(serde_json::to_value(thread)?)
         }

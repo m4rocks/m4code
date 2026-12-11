@@ -28,12 +28,13 @@ const claude: HarnessConfig = {
   delegation: { on: true, crossHarness: true, refusal: null },
   claude: { chrome: true, hiddenSkills: "dataviz", executable: null, found: "/usr/local/bin/claude", costly: [] },
   features: [
-    { label: "Rewind messages", available: true, status: "Supported", reason: null },
+    { label: "Rewind messages", available: true, status: "Supported", reason: null, termsUrl: null },
     {
       label: "Usage readings",
       available: false,
-      status: "Unavailable",
-      reason: "This adapter does not provide usage readings.",
+      status: "Restricted by terms",
+      reason: "Forbidden by terms.",
+      termsUrl: "https://example.com/terms",
     },
   ],
   warning: null,
@@ -50,7 +51,7 @@ const codex: HarnessConfig = {
   picked: ["gpt"],
   delegation: { on: false, crossHarness: false, refusal: "Codex cannot run as a subagent here." },
   claude: null,
-  features: [{ label: "Rewind messages", available: true, status: "Supported", reason: null }],
+  features: [{ label: "Rewind messages", available: true, status: "Supported", reason: null, termsUrl: null }],
   warning: null,
 };
 
@@ -126,7 +127,8 @@ describe("HarnessSection", () => {
     expect(screen.getByRole("switch", { name: "Claude in Chrome" }).getAttribute("aria-checked")).toBe("true");
     expect(screen.getByLabelText("Hidden skills")).toHaveProperty("value", "dataviz");
     expect(screen.getByText("2 of 2 on")).toBeDefined();
-    expect(screen.getByText("This adapter does not provide usage readings.")).toBeDefined();
+    expect(screen.getByText("Forbidden by terms.")).toBeDefined();
+    expect(screen.getByRole("link", { name: "Terms of service" }).getAttribute("href")).toBe("https://example.com/terms");
     expect(screen.getByText("Usage readings")).toBeDefined();
   });
 

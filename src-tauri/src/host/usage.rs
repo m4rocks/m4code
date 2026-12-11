@@ -262,6 +262,25 @@ async fn refresh(host: &Arc<Host>, harnesses: Vec<Harness>) {
     }
 }
 
+/// Record a single rate-limit window pushed live by an adapter (such as Claude's `rate_limit_event`) and notify clients.
+pub fn record_rate_limit(host: &Host, harness: Harness, kind: &str, utilization: f32, resets_at_secs: Option<i64>) {
+    let (label, duration_mins) = match kind {
+        "five_hour" => ("5-hour", FIVE_HOUR_MINS),
+        "seven_day" => ("7-day", WEEK_MINS),
+        _ => return,
+    };
+    let used_pct = (utilization * 100.0).clamp(0.0, 100.0);
+    host.db.save_usage_window(
+        harness.key(),
+        kind,
+        label,
+        Some(used_pct),
+        resets_at_secs.map(|seconds| seconds * 1000),
+        Some(duration_mins),
+    );
+    host.publish(Event::Usage { windows: windows(host) });
+}
+
 /// One harness's reading, as a row per window so a client shows the last values while the next reading runs.
 /// Returns true if at least one window had a utilization reading to store.
 fn store(host: &Host, harness: Harness, pools: Vec<Pool>) -> bool {
