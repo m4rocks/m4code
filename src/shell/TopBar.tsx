@@ -6,6 +6,7 @@ import { Button } from "@/ui/button";
 import { usePlatform } from "@/platform/usePlatform";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
+import { toggleTerminal, useTerminalOpen } from "@/terminal/tabs.logic";
 
 import { hidesLeft, useShellLayout } from "./layout";
 
@@ -62,9 +63,8 @@ export function TopBar({ narrow, onOpenLeft, onOpenRight }: TopBarProps) {
   const activeThreadId = useSelection((state) => state.threadId);
   const leftOpen = useShellLayout((state) => state.leftOpen);
   const rightOpen = useShellLayout((state) => state.rightOpen);
-  const terminalOpen = useShellLayout((state) => state.terminalOpen);
+  const terminalOpen = useTerminalOpen();
   const expanded = useShellLayout((state) => state.expanded);
-  const toggleTerminal = useShellLayout((state) => state.toggleTerminal);
   const editing = hidesLeft(expanded);
 
   const thread = useAppStore((state) => (activeThreadId ? state.threads[activeThreadId] : undefined));

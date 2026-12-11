@@ -69,7 +69,7 @@ Turn agents on or off, choose which of each one's models the pickers offer and w
 
 - **Right sidebar**: cards for the session's actions, in three groups (the folder: open in an editor, editor mode, open folder; git: commit and push, pull, GitHub; the session: find, continue in a fresh session) and its context use. When the window is too narrow to keep the conversation readable beside it, the sidebar, the GitHub pane and the editor open over the conversation instead.
 - **Editor**: the project's files in a tree (right-click a file or folder to create, rename, delete, cut, copy and paste files, open it, add it to your message, open a terminal there, copy its path, or show it in the file manager), Monaco tabs for files and diffs, `Ctrl+P` to open a file, `Ctrl+S` to save. Either sidebar's button leaves the editor.
-- **Terminal**: shells on the host in the session's folder, in tabs. Ctrl+J (Cmd+J on macOS) opens and closes it, and Ctrl+C with a selection and Ctrl+V copy and paste.
+- **Terminal**: shells on the host in the session's folder, in tabs. Each session keeps its own shells and remembers whether its terminal is open, and a session that moves into a worktree takes its shells with it. Ctrl+J (Cmd+J on macOS) opens and closes it, and Ctrl+C with a selection and Ctrl+V copy and paste.
 - **GitHub**: issues and pull requests for the session's repository (`Ctrl+Shift+G`).
 - **Command palette** (`Ctrl+Shift+P`, `Cmd+Shift+P` on macOS) lists every command and its shortcut.
 

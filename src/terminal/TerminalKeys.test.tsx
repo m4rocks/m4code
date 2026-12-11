@@ -7,7 +7,7 @@ import { useAppStore } from "@/runtime/store";
 import { DEFAULT_LAYOUT, useShellLayout } from "@/shell/layout";
 
 import { TerminalPane } from "./TerminalPane";
-import { useTerminals } from "./tabs.logic";
+import { HOME_SCOPE, useTerminals } from "./tabs.logic";
 
 /**
  * What a focused shell does with a keystroke. xterm asks `attachCustomKeyEventHandler` whether it should handle a
@@ -72,7 +72,8 @@ beforeEach(() => {
     welcome: null,
   });
   useSelection.setState({ threadId: null });
-  useShellLayout.setState({ ...DEFAULT_LAYOUT, terminalOpen: true });
+  useShellLayout.setState(DEFAULT_LAYOUT);
+  useTerminals.getState().setOpen(HOME_SCOPE, true);
 });
 
 afterEach(() => {

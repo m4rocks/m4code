@@ -3,6 +3,8 @@ import { act, useState } from "react";
 import { afterEach, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { DEFAULT_LAYOUT, useShellLayout } from "./layout";
+import { toggleTerminal, useTerminals } from "@/terminal/tabs.logic";
+
 import { PaneLayout } from "./PaneLayout";
 
 /**
@@ -18,6 +20,7 @@ beforeAll(() => {
 afterEach(() => {
   cleanup();
   useShellLayout.setState(DEFAULT_LAYOUT);
+  useTerminals.getState().reset();
 });
 
 function Draft() {
@@ -62,7 +65,7 @@ describe("PaneLayout", () => {
     const draft = screen.getByLabelText<HTMLTextAreaElement>("Draft");
     fireEvent.change(draft, { target: { value: "half a sentence" } });
 
-    act(() => useShellLayout.getState().toggleTerminal());
+    act(() => toggleTerminal());
     act(() => useShellLayout.getState().toggleExpanded("editor"));
     act(() => useShellLayout.getState().toggleLeft());
 
@@ -72,7 +75,7 @@ describe("PaneLayout", () => {
 
   it("hides the terminal and the editor without unmounting them", () => {
     renderLayout();
-    expect(useShellLayout.getState().terminalOpen).toBe(false);
+    expect(useTerminals.getState().open).toEqual({});
     expect(useShellLayout.getState().expanded).toBe(null);
 
     // Still in the tree, so their xterms, tabs and undo history survive the pane being hidden.
@@ -88,7 +91,7 @@ describe("PaneLayout", () => {
 
     act(() => useShellLayout.getState().toggleLeft());
     act(() => useShellLayout.getState().toggleRight());
-    act(() => useShellLayout.getState().toggleTerminal());
+    act(() => toggleTerminal());
     act(() => useShellLayout.getState().toggleExpanded("editor"));
 
     expect(panelCount()).toBe(before);
