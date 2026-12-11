@@ -1,0 +1,125 @@
+import { CircleAlert, Gauge, RefreshCw, X } from "lucide-react";
+import type { ReactNode } from "react";
+
+import { retryTurn } from "@/chat/actions";
+import { userPromptText } from "@/chat/timeline/timeline.logic";
+import { cn } from "@/lib/utils";
+import type { LimitPolicy } from "@/protocol/LimitPolicy";
+import type { ThreadSummary } from "@/protocol/ThreadSummary";
+import { useAppStore } from "@/runtime/store";
+import { readSetting } from "@/settings/settings.logic";
+
+import { statusNotice } from "./notices.logic";
+
+const TONE_ICON = {
+  muted: "text-subtle-foreground",
+  warning: "text-warning",
+  error: "text-destructive",
+} as const;
+
+/**
+ * One line along the top of the message box, about what the next message will meet: a staged handoff, a spent usage
+ * window, a failed turn, files still uploading. Every such line uses this, so they stack the same way.
+ */
+export function ComposerNotice({
+  icon,
+  tone = "muted",
+  children,
+  action,
+  onDismiss,
+  dismissLabel,
+  title,
+}: {
+  icon: ReactNode;
+  tone?: keyof typeof TONE_ICON;
+  children: ReactNode;
+  action?: ReactNode;
+  onDismiss?: () => void;
+  dismissLabel?: string;
+  /** The whole line, for when it does not fit. */
+  title?: string;
+}) {
+  return (
+    <div
+      role="status"
+      className="flex items-center gap-2 border-b border-border/60 px-3.5 py-1.5 text-[12.5px] text-muted-foreground"
+    >
+      <span aria-hidden className={cn("flex shrink-0 items-center [&_svg]:size-3.5", TONE_ICON[tone])}>
+        {icon}
+      </span>
+      <span className="min-w-0 flex-1 truncate" title={title}>
+        {children}
+      </span>
+      {action}
+      {onDismiss ? (
+        <button
+          type="button"
+          aria-label={dismissLabel}
+          title={dismissLabel}
+          onClick={onDismiss}
+          className="flex size-5 shrink-0 items-center justify-center rounded-md text-subtle-foreground transition-colors hover:bg-row-hover hover:text-foreground"
+        >
+          <X className="size-3.5" aria-hidden />
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+/** A small text button for a notice's one action. */
+function NoticeAction({ onClick, children }: { onClick: () => void; children: ReactNode }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="flex h-5 shrink-0 items-center gap-1 rounded-md px-1.5 text-[12px] text-foreground transition-colors hover:bg-row-hover [&_svg]:size-3"
+    >
+      {children}
+    </button>
+  );
+}
+
+/**
+ * Why a failed or limited session is not answering and, for a limit, what m4code does about it under the Usage
+ * limits setting. The conversation keeps the provider's message as a notice; this says what happens next.
+ */
+export function SessionStatusNotice({ thread }: { thread: ThreadSummary | undefined }) {
+  const entries = useAppStore((store) => (thread ? store.details[thread.id]?.entries : undefined));
+  const settings = useAppStore((store) => store.settings);
+  const harnesses = useAppStore((store) => store.harnesses);
+  const policy = (readSetting(settings, "limit_policy") as LimitPolicy | null) ?? { kind: "pause" };
+  const notice = statusNotice(
+    thread,
+    policy,
+    (harness) => harnesses.find((info) => info.harness === harness)?.name ?? harness,
+  );
+  if (notice === null || thread === undefined) return null;
+
+  const prompt = entries && entries.length > 0 ? userPromptText(entries, entries.length - 1) : null;
+  const retry =
+    prompt !== null ? (
+      <NoticeAction onClick={() => void retryTurn(thread.id, prompt)}>
+        <RefreshCw aria-hidden />
+        Retry
+      </NoticeAction>
+    ) : undefined;
+
+  if (notice.kind === "limited") {
+    return (
+      <ComposerNotice
+        icon={<Gauge />}
+        tone="warning"
+        action={retry}
+        title={`${notice.reason} · ${notice.behavior}`}
+      >
+        <span className="font-medium text-foreground">{notice.reason}</span>
+        <span className="text-subtle-foreground"> · {notice.behavior}</span>
+      </ComposerNotice>
+    );
+  }
+  return (
+    <ComposerNotice icon={<CircleAlert />} tone="error" action={retry} title={notice.reason}>
+      <span className="text-foreground">{notice.reason}</span>
+    </ComposerNotice>
+  );
+}

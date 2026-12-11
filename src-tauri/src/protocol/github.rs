@@ -31,6 +31,7 @@ pub fn export_all() -> Result<(), ts_rs::ExportError> {
     GithubLine::export_all()?;
     GithubFile::export_all()?;
     GithubDetail::export_all()?;
+    AttachedGithub::export_all()?;
     Ok(())
 }
 
@@ -48,6 +49,36 @@ pub enum GithubState {
     Open,
     Closed,
     Merged,
+}
+
+/// A GitHub issue or pull request attached to a session (via `attach_github` or the host).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachedGithub {
+    /// `owner/name` of another repository; `None` means the session's own repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub repo: Option<String>,
+    pub pull: bool,
+    pub number: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub state: Option<GithubState>,
+}
+
+impl AttachedGithub {
+    /// Whether this entry names the same item. GitHub repository slugs ignore case.
+    pub fn matches(&self, repo: Option<&str>, pull: bool, number: u32) -> bool {
+        let same_repo = match (self.repo.as_deref(), repo) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+            _ => false,
+        };
+        same_repo && self.pull == pull && self.number == number
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]

@@ -25,6 +25,8 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `threads.interrupt` | `{ id }` stops the running turn | `null` |
 | `threads.stop` | `{ id }` ends the agent process | `null` |
 | `threads.compact` | `{ id }` | `null` |
+| `threads.attachGithub` | `{ id, repo?, pull: boolean, number: number, title?, state? }` attaches a GitHub issue or pull request to the session | `null` |
+| `threads.detachGithub` | `{ id, repo?, pull: boolean, number: number }` removes an attached GitHub issue or pull request | `null` |
 | `threads.rewind` | `{ id, ordinal, files: boolean }` cuts the conversation back to before turn `ordinal`, and restores files when `files` | `null` |
 | `threads.fork` | `{ id, entryIndex }` | `ThreadSummary` |
 | `message.send` | `SendMessage` (with optional `handoff` to move to another harness on send) | `{ queued: boolean }` |

@@ -34,6 +34,7 @@ export function RunRow({
   open,
   full,
   cwd,
+  threadId,
   streaming,
   stepOpen,
   onToggle,
@@ -45,6 +46,7 @@ export function RunRow({
   /** Ctrl+O: every output line, unfolded. */
   full: boolean;
   cwd: string | null;
+  threadId?: string;
   /** The run ends the conversation while the turn still runs: its last thought is still being written. */
   streaming: boolean;
   stepOpen: (item: WorkItem) => boolean;
@@ -60,6 +62,7 @@ export function RunRow({
         open={open}
         full={full}
         cwd={cwd}
+        threadId={threadId}
         onToggle={onToggle}
         className={className}
       />
@@ -108,6 +111,7 @@ export function RunRow({
                 open={stepOpen(item)}
                 full={full}
                 cwd={cwd}
+                threadId={threadId}
                 onToggle={() => onToggleStep(item)}
               />
             ) : (

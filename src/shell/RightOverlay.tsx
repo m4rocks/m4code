@@ -4,7 +4,7 @@ import { cn } from "@/lib/utils";
 import { Backdrop } from "@/ui/backdrop";
 
 /**
- * The right column when the window is too narrow to keep it beside the conversation: it opens over the conversation,
+ * A side pane when the window is too narrow to keep it beside the conversation: it opens over the conversation,
  * which shows through a translucent, blurred backdrop. A click on the backdrop or Escape closes it.
  */
 export function RightOverlay({
@@ -12,8 +12,8 @@ export function RightOverlay({
   onClose,
   children,
 }: {
-  /** How much of the conversation it takes: the cards, the GitHub pane, or all of it (the editor). */
-  size: "cards" | "github" | "full";
+  /** How much of the conversation it takes: the context cards, or the universal split pane. */
+  size: "cards" | "full";
   onClose: () => void;
   children: ReactNode;
 }) {
@@ -21,7 +21,7 @@ export function RightOverlay({
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      // Escape inside the panel belongs to it first (the GitHub pane steps back with it).
+      // Escape inside the panel belongs to it first (e.g. the GitHub pane steps back with it).
       if (event.key !== "Escape" || event.defaultPrevented) return;
       if (event.target instanceof Node && panel.current?.contains(event.target)) return;
       onClose();
@@ -37,9 +37,7 @@ export function RightOverlay({
         ref={panel}
         className={cn(
           "relative h-full w-full animate-in fade-in-0 slide-in-from-right-6 duration-200",
-          size === "full" ? "bg-background" : "pl-[var(--panel-gap)]",
-          size === "cards" && "max-w-[300px]",
-          size === "github" && "max-w-[560px]",
+          size === "full" ? "bg-background" : "max-w-[300px] pl-[var(--panel-gap)]",
         )}
       >
         {children}

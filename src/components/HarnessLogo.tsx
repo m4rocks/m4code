@@ -4,17 +4,10 @@ import type { Harness } from "@/protocol/Harness";
 import { cn } from "@/lib/utils";
 
 /**
- * The provider marks, from Lobe Icons (MIT, `@lobehub/icons-static-svg`): one path each, filled with the brand's
- * colours from Lobe's colour set. OpenCode has no brand colour, so it takes the colour of the text around it.
+ * The provider marks, verbatim from Lobe Icons (MIT, `@lobehub/icons-static-svg`): Antigravity uses its original
+ * masked multi-colour mesh, Claude is flat `#D97757`, Codex uses its vertical blue gradient, and OpenCode takes the
+ * colour of the text around it.
  */
-
-/** Gradient stops top-left to bottom-right; one stop is a flat fill. */
-const COLORS: Record<Harness, string[] | null> = {
-  claude: ["#D97757"],
-  codex: ["#B1A7FF", "#7A9DFF", "#3941FF"],
-  antigravity: ["#FFE432", "#FC413D", "#00B95C", "#3186FF"],
-  opencode: null,
-};
 
 const MARKS: Record<Harness, { name: string; path: string }> = {
   antigravity: {
@@ -35,6 +28,20 @@ const MARKS: Record<Harness, { name: string; path: string }> = {
   },
 };
 
+const ANTIGRAVITY_BLOBS = [
+  { d: "M-1.018-3.992c-.408 3.591 2.686 6.89 6.91 7.37 4.225.48 7.98-2.043 8.387-5.633.408-3.59-2.686-6.89-6.91-7.37-4.225-.479-7.98 2.043-8.387 5.633z", fill: "#FFE432", x: -3.288, y: -11.917, w: 19.838, h: 17.587, blur: 1.117 },
+  { d: "M15.269 7.747c1.058 4.557 5.691 7.374 10.348 6.293 4.657-1.082 7.575-5.653 6.516-10.21-1.058-4.556-5.691-7.374-10.348-6.292-4.657 1.082-7.575 5.653-6.516 10.21z", fill: "#FC413D", x: 4.251, y: -13.493, w: 38.9, h: 38.565, blur: 5.4 },
+  { d: "M-12.443 10.804c1.338 4.703 7.36 7.11 13.453 5.378 6.092-1.733 9.947-6.95 8.61-11.652C8.282-.173 2.26-2.58-3.833-.848-9.925.884-13.78 6.1-12.443 10.804z", fill: "#00B95C", x: -21.889, y: -10.592, w: 40.955, h: 36.517, blur: 4.591 },
+  { d: "M-12.443 10.804c1.338 4.703 7.36 7.11 13.453 5.378 6.092-1.733 9.947-6.95 8.61-11.652C8.282-.173 2.26-2.58-3.833-.848-9.925.884-13.78 6.1-12.443 10.804z", fill: "#00B95C", x: -21.889, y: -10.592, w: 40.955, h: 36.517, blur: 4.591 },
+  { d: "M-7.608 14.703c3.352 3.424 9.126 3.208 12.896-.483 3.77-3.69 4.108-9.459.756-12.883C2.69-2.087-3.083-1.871-6.853 1.82c-3.77 3.69-4.108 9.458-.755 12.883z", fill: "#00B95C", x: -19.099, y: -10.278, w: 36.632, h: 36.595, blur: 4.591 },
+  { d: "M9.932 27.617c1.04 4.482 5.384 7.303 9.7 6.3 4.316-1.002 6.971-5.448 5.93-9.93-1.04-4.483-5.384-7.304-9.7-6.301-4.316 1.002-6.971 5.448-5.93 9.93z", fill: "#3186FF", x: 0.981, y: 8.758, w: 33.533, h: 34.087, blur: 4.363 },
+  { d: "M2.572-8.185C.392-3.329 2.778 2.472 7.9 4.771c5.122 2.3 11.042.227 13.222-4.63 2.18-4.855-.205-10.656-5.327-12.955-5.122-2.3-11.042-.227-13.222 4.63z", fill: "#FBBC04", x: -6.143, y: -21.659, w: 35.978, h: 35.276, blur: 3.954 },
+  { d: "M-3.267 38.686c-5.277-2.072 3.742-19.117 5.984-24.83 2.243-5.712 8.34-8.664 13.616-6.592 5.278 2.071 11.533 13.482 9.29 19.195-2.242 5.713-23.613 14.298-28.89 12.227z", fill: "#3186FF", x: -11.96, y: -0.46, w: 45.114, h: 46.523, blur: 3.531 },
+  { d: "M28.71 17.471c-1.413 1.649-5.1.808-8.236-1.878-3.135-2.687-4.531-6.201-3.118-7.85 1.412-1.649 5.1-.808 8.235 1.878s4.532 6.2 3.119 7.85z", fill: "#749BFF", x: 10.485, y: 0.58, w: 25.094, h: 24.054, blur: 3.159 },
+  { d: "M18.163 9.077c5.81 3.93 12.502 4.19 14.946.577 2.443-3.612-.287-9.727-6.098-13.658-5.81-3.931-12.502-4.19-14.946-.577-2.443 3.612.287 9.727 6.098 13.658z", fill: "#FC413D", x: 5.833, y: -12.467, w: 33.508, h: 30.007, blur: 2.669 },
+  { d: "M-.915 2.684c-1.44 3.473-.97 6.967 1.05 7.804 2.02.837 4.824-1.3 6.264-4.772 1.44-3.473.97-6.967-1.05-7.804-2.02-.837-4.824 1.3-6.264 4.772z", fill: "#FFEE48", x: -8.355, y: -8.876, w: 22.194, h: 26.151, blur: 3.303 },
+] as const;
+
 /**
  * One harness's mark in its brand colours, at the size the old page drew it: 15 in the list, 17 in a detail header,
  * 11.5 in the models picker. `mono` draws it in the colour of the text beside it, for a harness that is turned off.
@@ -51,9 +58,59 @@ export function HarnessLogo({
   className?: string;
 }) {
   const mark = MARKS[harness];
-  const gradient = useId();
-  const colors = mono ? null : COLORS[harness];
-  const fill = colors === null ? "currentColor" : colors.length === 1 ? colors[0] : `url(#${gradient})`;
+  const uid = useId();
+
+  if (harness === "antigravity" && !mono) {
+    const maskId = `${uid}-m`;
+    return (
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 24 24"
+        role="img"
+        aria-label={mark.name}
+        className={cn("shrink-0", className)}
+      >
+        <mask id={maskId} maskUnits="userSpaceOnUse" x="0" y="1" width="24" height="23">
+          <path d={mark.path} fill="#fff" />
+        </mask>
+        <g mask={`url(#${maskId})`}>
+          {ANTIGRAVITY_BLOBS.map((blob, index) => (
+            <g key={index} filter={`url(#${uid}-f${index})`}>
+              <path d={blob.d} fill={blob.fill} />
+            </g>
+          ))}
+        </g>
+        <defs>
+          {ANTIGRAVITY_BLOBS.map((blob, index) => (
+            <filter
+              key={index}
+              id={`${uid}-f${index}`}
+              x={blob.x}
+              y={blob.y}
+              width={blob.w}
+              height={blob.h}
+              filterUnits="userSpaceOnUse"
+              colorInterpolationFilters="sRGB"
+            >
+              <feFlood floodOpacity="0" result="bg" />
+              <feBlend in="SourceGraphic" in2="bg" result="shape" />
+              <feGaussianBlur stdDeviation={blob.blur} />
+            </filter>
+          ))}
+        </defs>
+      </svg>
+    );
+  }
+
+  const fill = mono
+    ? "currentColor"
+    : harness === "claude"
+      ? "#D97757"
+      : harness === "codex"
+        ? `url(#${uid})`
+        : "currentColor";
+
   return (
     <svg
       width={size}
@@ -66,12 +123,12 @@ export function HarnessLogo({
       clipRule="evenodd"
       className={cn("shrink-0", className)}
     >
-      {colors !== null && colors.length > 1 ? (
+      {!mono && harness === "codex" ? (
         <defs>
-          <linearGradient id={gradient} x1="0" y1="0" x2="1" y2="1">
-            {colors.map((color, index) => (
-              <stop key={color} offset={index / (colors.length - 1)} stopColor={color} />
-            ))}
+          <linearGradient id={uid} gradientUnits="userSpaceOnUse" x1="12" y1="3" x2="12" y2="21">
+            <stop stopColor="#B1A7FF" />
+            <stop offset="0.5" stopColor="#7A9DFF" />
+            <stop offset="1" stopColor="#3941FF" />
           </linearGradient>
         </defs>
       ) : null}

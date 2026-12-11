@@ -124,6 +124,7 @@ function state(overrides: Partial<ThreadState> = {}): ThreadState {
     checkpoints: [],
     turns: [],
     configErrors: [],
+    attachedGithub: [],
     ...overrides,
   };
 }

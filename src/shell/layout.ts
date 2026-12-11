@@ -8,26 +8,76 @@ import { create } from "zustand";
  */
 
 /**
- * What the window shows instead of the conversation: the editor beside the chat, and the side chat next. The mode
- * decides for itself whether the left sidebar goes with it (`hidesLeft`). The GitHub pane is not one of these: it
- * takes the conversation and the inspector's room through the shell's view.
+ * What opens in the universal splitscreen pane beside the conversation: the editor, GitHub, a subagent, and
+ * future panes such as side chats. Each kind declares its own minimum width, default split share, whether it
+ * yields the left sidebar, and whether it persists across reloads (`SPLIT_PANE_CONFIG`).
  */
-export type ExpandedMode = "editor";
+export type SplitPane =
+  | { kind: "editor" }
+  | { kind: "github"; cwd: string | null; item?: { pull: boolean; number: number } | null }
+  | { kind: "subagent"; threadId: string; toolCallId?: string | null };
 
-/** Only the editor gives up the left sidebar: it needs the width, and the session list is a click away. */
-export function hidesLeft(mode: ExpandedMode | null): boolean {
-  return mode === "editor";
+export type SplitPaneKind = SplitPane["kind"];
+
+export interface SplitPaneConfig {
+  /** Narrowest width (px) the pane is worth docking beside the conversation; below this it opens as an overlay. */
+  minWidth: number;
+  /** Initial share (%) of the chat + split row; chat takes the larger share (`100 - defaultPercent`). */
+  defaultPercent: number;
+  /** Whether opening this pane collapses the left session list for extra horizontal room. */
+  hidesLeft: boolean;
+  /** Whether reopening the app restores this pane. Ephemeral targets (GitHub, subagent) start closed. */
+  persisted: boolean;
+}
+
+export const SPLIT_PANE_CONFIG: Record<SplitPaneKind, SplitPaneConfig> = {
+  editor: { minWidth: 460, defaultPercent: 44, hidesLeft: true, persisted: true },
+  github: { minWidth: 420, defaultPercent: 42, hidesLeft: false, persisted: false },
+  subagent: { minWidth: 380, defaultPercent: 40, hidesLeft: false, persisted: false },
+};
+
+/** Whether the active split pane borrows the left sidebar's width. */
+export function hidesLeft(pane: SplitPane | null): boolean {
+  return pane !== null && SPLIT_PANE_CONFIG[pane.kind].hidesLeft;
+}
+
+/** Minimum pixel width needed to dock `pane` beside the conversation. */
+export function splitMinWidth(pane: SplitPane | null): number {
+  return pane === null ? 0 : SPLIT_PANE_CONFIG[pane.kind].minWidth;
+}
+
+/** Whether two split pane descriptors point at the same view, used by `toggleSplit` to decide close vs switch. */
+export function sameSplitPane(a: SplitPane | null, b: SplitPane): boolean {
+  if (a === null || a.kind !== b.kind) return false;
+  switch (a.kind) {
+    case "editor":
+      return true;
+    case "github":
+      return (
+        b.kind === "github" &&
+        a.cwd === b.cwd &&
+        (a.item?.number ?? null) === (b.item?.number ?? null) &&
+        (a.item?.pull ?? null) === (b.item?.pull ?? null)
+      );
+    case "subagent":
+      return (
+        b.kind === "subagent" &&
+        a.threadId === b.threadId &&
+        (a.toolCallId ?? null) === (b.toolCallId ?? null)
+      );
+  }
 }
 
 export interface ShellLayoutState {
   leftOpen: boolean;
   rightOpen: boolean;
-  expanded: ExpandedMode | null;
+  split: SplitPane | null;
 
   toggleLeft: () => void;
   toggleRight: () => void;
-  toggleExpanded: (mode: ExpandedMode) => void;
-  closeExpanded: () => void;
+  openSplit: (pane: SplitPane) => void;
+  toggleSplit: (pane: SplitPane) => void;
+  closeSplit: () => void;
   setLeftOpen: (open: boolean) => void;
   setRightOpen: (open: boolean) => void;
 }
@@ -35,7 +85,9 @@ export interface ShellLayoutState {
 interface StoredLayout {
   leftOpen: boolean;
   rightOpen: boolean;
-  expanded: ExpandedMode | null;
+  split: SplitPane | null;
+  /** Legacy key written before `split` replaced `expanded`. */
+  expanded?: string | null;
 }
 
 const SHELL_KEY = "m4code.shell.layout";
@@ -43,20 +95,16 @@ const SIZES_KEY = "m4code.shell.sizes";
 const WIDTHS_KEY = "m4code.shell.widths";
 
 /** The side columns, whose widths are kept in pixels so a bigger or smaller window does not stretch them. */
-export type SideColumn = "left" | "cards" | "github";
+export type SideColumn = "left" | "cards";
 
-/** Each column's width until it is dragged, and its limits. The cards and the GitHub pane share the right column. */
+/** Each column's width until it is dragged, and its limits. */
 export const COLUMN_WIDTHS: Record<SideColumn, { initial: number; min: number; max: number }> = {
   left: { initial: 268, min: 220, max: 420 },
   cards: { initial: 280, min: 240, max: 440 },
-  github: { initial: 520, min: 380, max: 760 },
 };
 
 /** The narrowest the conversation may get before a pane beside it opens over it instead. */
 export const CHAT_MIN_WIDTH = 440;
-
-/** The narrowest the editor is worth opening beside the conversation. */
-export const EDITOR_MIN_WIDTH = 520;
 
 /**
  * Whether a pane `side` pixels wide fits beside the conversation in a window `window` wide, with the session list
@@ -91,7 +139,7 @@ export function saveWidth(column: SideColumn, width: number): void {
 export const DEFAULT_LAYOUT: StoredLayout = {
   leftOpen: true,
   rightOpen: true,
-  expanded: null,
+  split: null,
 };
 
 function readJson<T>(key: string, fallback: T): T {
@@ -104,12 +152,18 @@ function readJson<T>(key: string, fallback: T): T {
   }
 }
 
+function restoreSplit(stored: StoredLayout): SplitPane | null {
+  if (stored.split?.kind === "editor") return { kind: "editor" };
+  if (stored.expanded === "editor") return { kind: "editor" };
+  return null;
+}
+
 function persisted(): StoredLayout {
   const stored = readJson<StoredLayout>(SHELL_KEY, DEFAULT_LAYOUT);
   return {
     leftOpen: Boolean(stored.leftOpen),
     rightOpen: Boolean(stored.rightOpen),
-    expanded: stored.expanded === "editor" ? stored.expanded : null,
+    split: restoreSplit(stored),
   };
 }
 
@@ -117,7 +171,7 @@ function saveLayout(state: ShellLayoutState): void {
   const stored: StoredLayout = {
     leftOpen: state.leftOpen,
     rightOpen: state.rightOpen,
-    expanded: state.expanded,
+    split: state.split !== null && SPLIT_PANE_CONFIG[state.split.kind].persisted ? state.split : null,
   };
   try {
     localStorage.setItem(SHELL_KEY, JSON.stringify(stored));
@@ -134,14 +188,17 @@ export const useShellLayout = create<ShellLayoutState>()((set, get) => {
   };
   return {
     ...initial,
-    // The editor takes both sidebars' room, so asking for either one is asking to leave the editor: it closes and the
-    // sidebar shows, rather than the toggle flipping a sidebar nobody can see.
+    // A split pane that borrows the left sidebar yields it when the user asks for sessions; other split panes leave
+    // the left sidebar toggleable in place.
     toggleLeft: () =>
-      patch(get().expanded === "editor" ? { expanded: null, leftOpen: true } : { leftOpen: !get().leftOpen }),
+      patch(hidesLeft(get().split) ? { split: null, leftOpen: true } : { leftOpen: !get().leftOpen }),
+    // Every split pane takes the right column's room, so asking for the context cards closes the split pane and shows
+    // the cards.
     toggleRight: () =>
-      patch(get().expanded === "editor" ? { expanded: null, rightOpen: true } : { rightOpen: !get().rightOpen }),
-    toggleExpanded: (mode) => patch({ expanded: get().expanded === mode ? null : mode }),
-    closeExpanded: () => patch({ expanded: null }),
+      patch(get().split !== null ? { split: null, rightOpen: true } : { rightOpen: !get().rightOpen }),
+    openSplit: (pane) => patch({ split: pane }),
+    toggleSplit: (pane) => patch({ split: sameSplitPane(get().split, pane) ? null : pane }),
+    closeSplit: () => patch({ split: null }),
     setLeftOpen: (open) => patch({ leftOpen: open }),
     setRightOpen: (open) => patch({ rightOpen: open }),
   };

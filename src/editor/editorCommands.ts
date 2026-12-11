@@ -23,7 +23,7 @@ export function closeFocusedTab(): void {
 
 /** Mod+P: the file finder, opening the editor beside the conversation if it is closed. */
 export function openFileFinder(): void {
-  if (useShellLayout.getState().expanded !== "editor") useShellLayout.getState().toggleExpanded("editor");
+  if (useShellLayout.getState().split?.kind !== "editor") useShellLayout.getState().openSplit({ kind: "editor" });
   useEditor.getState().setQuickOpen(true);
 }
 

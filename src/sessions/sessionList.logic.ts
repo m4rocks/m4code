@@ -132,56 +132,28 @@ export function buildSessionList(
   now: number,
   options: SessionListOptions = {},
 ): SessionRow[] {
-  const childrenOpen = options.childrenOpen ?? {};
   const shelves = options.shelves ?? { done: false, snoozed: false, archived: false };
-  const flat = options.flat === true;
 
-  const known = new Set(threads.map((thread) => thread.id));
-  const inbox = new Map<string, SessionThread>();
+  const inbox: SessionThread[] = [];
   const done: SessionThread[] = [];
   const snoozed: SessionThread[] = [];
   const archived: SessionThread[] = [];
 
   for (const thread of threads) {
+    // Subagents live in the right sidebar under their parent, not in the left session list.
+    if (thread.parentId !== null) continue;
     const placement = sessionPlacement(thread, now);
     if (placement === "hidden") continue;
     if (placement === "archived") archived.push(thread);
     else if (placement === "snoozed") snoozed.push(thread);
-    // A subagent finishes long before its parent: it stays under the parent rather than leaving for the shelf.
-    else if (placement === "done" && (flat || thread.parentId === null || !known.has(thread.parentId))) done.push(thread);
-    else inbox.set(thread.id, thread);
-  }
-
-  // Children hang under their parent while it is in the list. A child of an archived or snoozed parent goes
-  // with it; a child whose parent is gone stands on its own, so a session is never lost.
-  const childrenOf = new Map<string, SessionThread[]>();
-  const roots: SessionThread[] = [];
-  for (const thread of inbox.values()) {
-    const parentId = thread.parentId;
-    if (flat || parentId === null) {
-      roots.push(thread);
-    } else if (inbox.has(parentId)) {
-      const bucket = childrenOf.get(parentId);
-      if (bucket) bucket.push(thread);
-      else childrenOf.set(parentId, [thread]);
-    } else if (!known.has(parentId)) {
-      roots.push(thread);
-    }
+    else if (placement === "done") done.push(thread);
+    else inbox.push(thread);
   }
 
   const rows: SessionRow[] = [];
-  const push = (thread: SessionThread, depth: number, branch: Set<string>): void => {
-    if (branch.has(thread.id)) return;
-    branch.add(thread.id);
-    const kids = [...(childrenOf.get(thread.id) ?? [])].sort(byCreatedAt);
-    // A subtree's own open state applies to its own children only, so each level is read here.
-    const open = childrenOpen[thread.id] ?? thread.settledAt === null;
-    rows.push({ kind: "thread", thread, depth, childCount: kids.length, childrenOpen: open && kids.length > 0 });
-    if (!open) return;
-    for (const child of kids) push(child, depth + 1, branch);
-  };
-  const seen = new Set<string>();
-  for (const root of [...roots].sort(byPinnedThenCreated)) push(root, 0, seen);
+  for (const root of inbox.sort(byPinnedThenCreated)) {
+    rows.push({ kind: "thread", thread: root, depth: 0, childCount: 0, childrenOpen: false });
+  }
 
   snoozed.sort(
     (left, right) => (left.snoozedUntil ?? 0) - (right.snoozedUntil ?? 0) || byActivityDesc(left, right),
@@ -251,11 +223,6 @@ export function dropPlace(
   }
   if (above !== undefined) return { position: sortKey(above) - STEP, pinned };
   return { position: sortKey(below!) + STEP, pinned };
-}
-
-/** Subagents read in the order they started. */
-function byCreatedAt(left: SessionThread, right: SessionThread): number {
-  return left.createdAt - right.createdAt || left.id.localeCompare(right.id);
 }
 
 /** Session ids in row order, for stepping the keyboard highlight and `threads.next`. */

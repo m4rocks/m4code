@@ -254,19 +254,43 @@ fn format_token_count(n: u64) -> String {
     }
 }
 
-/// Whether a provider error message (or short standalone provider error reply) indicates the usage/rate limit was hit.
-pub fn looks_like_usage_limit_error(text: &str) -> bool {
-    let trimmed = text.trim();
-    if trimmed.is_empty() || trimmed.len() > 320 {
-        return false;
+/// The provider's own words, when an error or a short standalone reply says the usage or rate limit was hit, with the
+/// wrapper the agent put around them taken off ("Internal error: ", a warning sign). Claude Code reports the same
+/// limit as "You've hit your usage limit", "You've hit your 5-hour limit" or "Claude AI usage limit reached", and
+/// Antigravity as "Individual quota reached", sometimes as an error and sometimes as the turn's only answer.
+pub fn usage_limit_message(text: &str) -> Option<String> {
+    let mut message = text.trim();
+    loop {
+        let before = message;
+        message = message.trim_start_matches(|c: char| !c.is_alphanumeric()).trim_start();
+        for prefix in ["internal error:", "api error:", "error:"] {
+            if message.len() >= prefix.len()
+                && message.is_char_boundary(prefix.len())
+                && message[..prefix.len()].eq_ignore_ascii_case(prefix)
+            {
+                message = &message[prefix.len()..];
+            }
+        }
+        if message == before {
+            break;
+        }
     }
-    let lower = trimmed.to_ascii_lowercase();
-    lower.starts_with("you've hit your usage limit")
-        || lower.starts_with("you\u{2019}ve hit your usage limit")
+    if message.is_empty() || message.len() > 320 {
+        return None;
+    }
+    let lower = message.to_lowercase().replace('\u{2019}', "'");
+    let limited = (lower.starts_with("you've hit your") && lower.contains("limit"))
+        || (lower.starts_with("you've reached your") && lower.contains("limit"))
         || lower.starts_with("usage limit reached")
+        || lower.starts_with("claude ai usage limit reached")
+        || lower.starts_with("individual quota reached")
+        || lower.starts_with("quota reached")
+        || lower.starts_with("quota exceeded")
         || lower.starts_with("rate limit exceeded")
         || lower.starts_with("rate_limit_error")
-        || lower.contains("429 too many requests")
+        || lower.starts_with("429 too many requests")
+        || lower.starts_with("http 429");
+    limited.then(|| message.to_string())
 }
 
 #[cfg(test)]
@@ -346,10 +370,25 @@ mod tests {
 
     #[test]
     fn detects_common_usage_limit_error_messages() {
-        assert!(looks_like_usage_limit_error("You’ve hit your usage limit. Upgrade to Pro."));
-        assert!(looks_like_usage_limit_error("You've hit your usage limit."));
-        assert!(looks_like_usage_limit_error("rate_limit_error: 429"));
-        assert!(!looks_like_usage_limit_error("Build succeeded."));
-        assert!(!looks_like_usage_limit_error("To handle HTTP errors, retry when the API returns `rate limit exceeded` with backoff."));
+        let limit = |text: &str| usage_limit_message(text);
+        assert_eq!(limit("You’ve hit your usage limit. Upgrade to Pro.").as_deref(), Some("You’ve hit your usage limit. Upgrade to Pro."));
+        assert!(limit("You've hit your usage limit.").is_some());
+        assert!(limit("rate_limit_error: 429").is_some());
+        // What Claude Code and Antigravity actually sent, wrapper and all.
+        assert_eq!(
+            limit("Internal error: You've hit your 5-hour limit · resets 7:10pm (Europe/Bucharest)").as_deref(),
+            Some("You've hit your 5-hour limit · resets 7:10pm (Europe/Bucharest)"),
+        );
+        assert!(limit("You've hit your 5-hour limit · resets 7:10pm (Europe/Bucharest)").is_some());
+        assert_eq!(
+            limit("⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 56m9s.").as_deref(),
+            Some("Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 56m9s."),
+        );
+        assert!(limit("Claude AI usage limit reached|1794999616").is_some());
+        assert!(limit("Build succeeded.").is_none());
+        assert!(limit("Internal error: connection reset").is_none());
+        assert!(limit("Fixed the quota exceeded check and tests pass.").is_none());
+        assert!(limit("All tests pass, including the usage limit reached case.").is_none());
+        assert!(limit("To handle HTTP errors, retry when the API returns `rate limit exceeded` with backoff.").is_none());
     }
 }

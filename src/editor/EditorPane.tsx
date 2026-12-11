@@ -1,7 +1,10 @@
+import { X } from "lucide-react";
 import { lazy, Suspense } from "react";
 
 import { useAppStore } from "@/runtime/store";
 import { useSelection } from "@/runtime/selection";
+import { useShellLayout } from "@/shell/layout";
+import { Button } from "@/ui/button";
 
 import { DiffTab } from "./tabs/DiffTab";
 import { EditorEmptyState } from "./EditorEmptyState";
@@ -39,7 +42,22 @@ export function EditorPane() {
         </div>
       )}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        <EditorTabs />
+        <div className="flex h-9 shrink-0 items-stretch border-b border-panel-border bg-background">
+          <EditorTabs />
+          <div className="flex shrink-0 items-center px-1.5">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Close editor pane"
+              title="Close editor pane"
+              onClick={() => useShellLayout.getState().closeSplit()}
+              className="size-6 rounded-[5px] text-muted-foreground hover:text-foreground"
+            >
+              <X aria-hidden className="size-[14px]" />
+            </Button>
+          </div>
+        </div>
         <div className="min-h-0 flex-1 overflow-hidden">
           {tab === undefined ? (
             <EditorEmptyState />

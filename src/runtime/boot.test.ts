@@ -118,6 +118,7 @@ function threadState(): ThreadState {
     checkpoints: [],
     turns: [],
     configErrors: [],
+    attachedGithub: [],
   };
 }
 

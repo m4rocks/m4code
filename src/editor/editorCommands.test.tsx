@@ -11,7 +11,7 @@ import { QuickOpen } from "./QuickOpen";
 
 beforeEach(() => {
   useEditor.setState({ tabs: [], active: 0, drafts: {}, closing: null, quickOpen: false });
-  useShellLayout.setState({ expanded: null });
+  useShellLayout.setState({ split: null });
 });
 
 afterEach(cleanup);
@@ -19,7 +19,7 @@ afterEach(cleanup);
 describe("editor commands", () => {
   it("opens the editor and the file finder together", () => {
     runCommand("editor.quickOpen");
-    expect(useShellLayout.getState().expanded).toBe("editor");
+    expect(useShellLayout.getState().split).toEqual({ kind: "editor" });
     expect(useEditor.getState().quickOpen).toBe(true);
   });
 

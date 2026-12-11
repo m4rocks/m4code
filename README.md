@@ -61,15 +61,17 @@ Turn agents on or off, choose which of each one's models the pickers offer and w
 - **Approvals and questions.** The agent's pending request is a card above the message box: numbered options, `1-9` to pick or toggle, `Enter` to submit, `Esc` to decline, and a `Submit (n)` button. An answer to a question the agent asked without waiting arrives in the conversation quoting the question, marked as your answer.
 - **Queue.** Messages sent while the agent works wait in a `{n} queued` chip above the box; open it to send one now, edit it (it moves back into the box, images and all), or remove it.
 - **Message actions.** Under a user message: copy, edit and rewind, retry with more thinking, retry this turn or with another model, and fork from here. Under an agent message: copy, quote into the composer, and fork.
-- **Notices.** A failed or limited session shows its reason as a pill at the end of the conversation, with **Retry session**.
+- **Notices.** Handoffs, context compactions, fresh-session links, usage limits, stops, errors, and subagent reports render as icon-badged visual cards in the timeline. Clicking a subagent card opens its read-only transcript in the split pane beside the conversation.
+- **Above the message box.** One line at the top of the box says what your next message meets: a handoff you staged, a usage limit the agent hit and what happens next (paused, carrying on by itself when the window resets, or handing off), a failed turn, or files still uploading. A failed or limited session offers **Retry** there.
 - **Checkpoints.** Each turn snapshots the working tree first. **Edit and rewind** on a message takes the conversation back to before it, optionally restoring the files.
 
 ### Workspace
 
-- **Right sidebar**: cards for the session's actions, in three groups (the folder: open in an editor, editor mode, open folder; git: commit and push, pull, GitHub; the session: find, continue in a fresh session) and its context use. When the window is too narrow to keep the conversation readable beside it, the sidebar, the GitHub pane and the editor open over the conversation instead.
+- **Right sidebar**: cards for the session's actions, in three groups (the folder: open in an editor, editor mode, open folder; git: commit and push, pull, GitHub; the session: find, continue in a fresh session), its subagents (harness icon, title and the step each is running), the GitHub issues and pull requests the agent attached, and its context use.
+- **Split pane**: the editor, the GitHub pane and a read-only view of a subagent open in one pane beside the conversation, which keeps most of the width. When the window is too narrow to keep the conversation readable beside them, the sidebar and the split pane open over the conversation instead.
 - **Editor**: the project's files in a tree (right-click a file or folder to create, rename, delete, cut, copy and paste files, open it, add it to your message, open a terminal there, copy its path, or show it in the file manager), Monaco tabs for files and diffs, `Ctrl+P` to open a file, `Ctrl+S` to save. Either sidebar's button leaves the editor.
 - **Terminal**: shells on the host in the session's folder, in tabs. Each session keeps its own shells and remembers whether its terminal is open, and a session that moves into a worktree takes its shells with it. Ctrl+J (Cmd+J on macOS) opens and closes it, and Ctrl+C with a selection and Ctrl+V copy and paste.
-- **GitHub**: issues and pull requests for the session's repository (`Ctrl+Shift+G`).
+- **GitHub**: issues and pull requests for the session's repository, in the split pane (`Ctrl+Shift+G`).
 - **Command palette** (`Ctrl+Shift+P`, `Cmd+Shift+P` on macOS) lists every command and its shortcut.
 
 ### Other devices

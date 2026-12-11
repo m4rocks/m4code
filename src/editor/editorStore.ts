@@ -61,7 +61,7 @@ export const useEditor = create<EditorState>()((set) => ({
   quickOpen: false,
 
   open: (tab) => {
-    if (useShellLayout.getState().expanded !== "editor") useShellLayout.getState().toggleExpanded("editor");
+    if (useShellLayout.getState().split?.kind !== "editor") useShellLayout.getState().openSplit({ kind: "editor" });
     set((state) => {
       const key = tabKey(tab);
       const at = state.tabs.findIndex((candidate) => tabKey(candidate) === key);

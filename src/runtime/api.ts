@@ -249,6 +249,33 @@ export const api = {
   moveThread: (id: string, position: number) =>
     call<null>("threads.triage", { id, action: "move", position }, hostForThread(id)),
   compactThread: (id: string) => call<null>("threads.compact", { id }, hostForThread(id)),
+  attachGithub: (
+    id: string,
+    item: { repo?: string | null; pull: boolean; number: number; title?: string | null; state?: "open" | "closed" | "merged" | null },
+  ) =>
+    call<null>(
+      "threads.attachGithub",
+      {
+        id,
+        pull: item.pull,
+        number: item.number,
+        ...(item.repo ? { repo: item.repo } : {}),
+        ...(item.title ? { title: item.title } : {}),
+        ...(item.state ? { state: item.state } : {}),
+      },
+      hostForThread(id),
+    ),
+  detachGithub: (id: string, item: { repo?: string | null; pull: boolean; number: number }) =>
+    call<null>(
+      "threads.detachGithub",
+      {
+        id,
+        pull: item.pull,
+        number: item.number,
+        ...(item.repo ? { repo: item.repo } : {}),
+      },
+      hostForThread(id),
+    ),
   rewindThread: (id: string, ordinal: number, files: boolean) =>
     call<null>("threads.rewind", { id, ordinal, files }, hostForThread(id)),
   forkThread: (id: string, entryIndex: number) =>

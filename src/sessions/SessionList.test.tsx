@@ -198,14 +198,14 @@ describe("the session list", () => {
     expect(host.triageThread).toHaveBeenCalledWith("live", "settle");
   });
 
-  it("shows the children of a parent that is still going", () => {
+  it("keeps subagents out of the left session list", () => {
     seed([
       thread({ id: "parent", title: "Parent", status: "working" }),
       thread({ id: "child", title: "Child", parentId: "parent" }),
     ]);
     render(<SessionList />);
 
-    expect(listedIds()).toEqual(["parent", "child"]);
+    expect(listedIds()).toEqual(["parent"]);
   });
 
   it("puts no menu button on a row: its menu is the right-click one", () => {

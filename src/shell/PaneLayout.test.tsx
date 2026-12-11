@@ -8,7 +8,7 @@ import { toggleTerminal, useTerminals } from "@/terminal/tabs.logic";
 import { PaneLayout } from "./PaneLayout";
 
 /**
- * The layout must never rebuild its tree: a pane that appears or disappears takes the conversation, the editor
+ * The layout must never rebuild its tree: a pane that appears or disappears takes the conversation, the split pane
  * and the terminal with it, and all of them keep state worth more than a redraw.
  */
 
@@ -36,16 +36,14 @@ function Draft() {
   );
 }
 
-/** The layout as the window hands it over: the expanded mode is what opens the editor pane. */
+/** The layout as the window hands it over: any split pane uses the single split slot. */
 function Window() {
-  const expanded = useShellLayout((state) => state.expanded);
   return (
     <PaneLayout
-      preset={expanded === "editor" ? "editor" : "default"}
       left={<p>sessions</p>}
       main={<Draft />}
       right={<p>context</p>}
-      editor={<p>editor</p>}
+      split={<p>split</p>}
       bottom={<p>shell</p>}
     />
   );
@@ -60,27 +58,29 @@ function panelCount(): number {
 }
 
 describe("PaneLayout", () => {
-  it("keeps the conversation's draft and its element across a toggle", () => {
+  it("keeps the conversation's draft and its element across toggles and split pane switches", () => {
     renderLayout();
     const draft = screen.getByLabelText<HTMLTextAreaElement>("Draft");
     fireEvent.change(draft, { target: { value: "half a sentence" } });
 
     act(() => toggleTerminal());
-    act(() => useShellLayout.getState().toggleExpanded("editor"));
+    act(() => useShellLayout.getState().toggleSplit({ kind: "editor" }));
+    act(() => useShellLayout.getState().openSplit({ kind: "github", cwd: "/repo" }));
+    act(() => useShellLayout.getState().openSplit({ kind: "subagent", threadId: "sub-1" }));
     act(() => useShellLayout.getState().toggleLeft());
 
     expect(screen.getByLabelText("Draft")).toBe(draft);
     expect(screen.getByLabelText<HTMLTextAreaElement>("Draft").value).toBe("half a sentence");
   });
 
-  it("hides the terminal and the editor without unmounting them", () => {
+  it("hides the terminal and the split pane without unmounting them", () => {
     renderLayout();
     expect(useTerminals.getState().open).toEqual({});
-    expect(useShellLayout.getState().expanded).toBe(null);
+    expect(useShellLayout.getState().split).toBe(null);
 
-    // Still in the tree, so their xterms, tabs and undo history survive the pane being hidden.
+    // Still in the tree, so xterms, tabs and undo history survive the pane being hidden.
     expect(screen.getByText("shell")).toBeDefined();
-    expect(screen.getByText("editor")).toBeDefined();
+    expect(screen.getByText("split")).toBeDefined();
     expect(screen.getByText("context")).toBeDefined();
   });
 
@@ -92,7 +92,8 @@ describe("PaneLayout", () => {
     act(() => useShellLayout.getState().toggleLeft());
     act(() => useShellLayout.getState().toggleRight());
     act(() => toggleTerminal());
-    act(() => useShellLayout.getState().toggleExpanded("editor"));
+    act(() => useShellLayout.getState().toggleSplit({ kind: "editor" }));
+    act(() => useShellLayout.getState().openSplit({ kind: "github", cwd: "/repo" }));
 
     expect(panelCount()).toBe(before);
     expect(screen.getByText("sessions")).toBeDefined();

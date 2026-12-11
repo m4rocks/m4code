@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 
 import { ChatView } from "@/chat/ChatView";
+import { ContextPanel } from "@/context/ContextPanel";
 import { Home } from "@/home/Home";
 import { useNarrow, useWindowMinWidth } from "@/hooks/useMediaQuery";
 import { cn } from "@/lib/utils";
@@ -11,25 +12,21 @@ import { useSelection } from "@/runtime/selection";
 import "@/chat/find/commands";
 import "@/editor/editorCommands";
 import "@/sessions/sessionCommands";
+import { SessionsPanel } from "@/sessions/SessionsPanel";
 import { SettingsDialog } from "@/settings/SettingsDialog";
 import { chooseTheme } from "@/settings/writer";
 import { allTabs, toggleTerminal, useTerminalOpen, useTerminals } from "@/terminal/tabs.logic";
 
 import { CommandPalette } from "./commands/CommandPalette";
-import { ConnectionBanner } from "./ConnectionBanner";
-import { ContextPanel } from "@/context/ContextPanel";
-import { registerCommands } from "./commands/registry";
 import { APP_SHORTCUTS, installKeybindings } from "./commands/keybindings";
-import { CHAT_MIN_WIDTH, EDITOR_MIN_WIDTH, hidesLeft, loadWidth, useShellLayout } from "./layout";
+import { registerCommands } from "./commands/registry";
+import { ConnectionBanner } from "./ConnectionBanner";
+import { CHAT_MIN_WIDTH, hidesLeft, loadWidth, splitMinWidth, useShellLayout } from "./layout";
 import { PaneLayout } from "./PaneLayout";
 import { RightOverlay } from "./RightOverlay";
-import { SessionsPanel } from "@/sessions/SessionsPanel";
+import { SplitPaneRoot } from "./SplitPane";
 import { TopBar } from "./TopBar";
-import { useShellView } from "./view";
 
-// Heavy off-screen panes code-split out of the initial bundle and mount on first use.
-const EditorPane = lazy(() => import("@/editor/EditorPane").then((m) => ({ default: m.EditorPane })));
-const GithubView = lazy(() => import("@/github/GithubView").then((m) => ({ default: m.GithubView })));
 const TerminalPane = lazy(() => import("@/terminal/TerminalPane").then((m) => ({ default: m.TerminalPane })));
 
 type MobilePage = "sessions" | "thread";
@@ -38,16 +35,15 @@ type MobilePage = "sessions" | "thread";
  * The window: top bar, connection state, the desktop panes, the palette, and on mobile a two-page flow (`sessions` →
  * `thread`) that keeps the conversation mounted underneath so drafts survive navigation.
  *
- * The right column (the cards or the GitHub pane) and the editor sit beside the conversation while it keeps its
- * minimum width beside them; past that, on a phone too, they open over it instead (`RightOverlay`).
+ * Both the right context column and the universal splitscreen pane (editor, GitHub, subagents, future side chats)
+ * dock beside the conversation while it keeps its minimum width; past that, on a phone too, they open over it
+ * instead (`RightOverlay`).
  */
 export function Shell() {
   const narrow = useNarrow();
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const expanded = useShellLayout((state) => state.expanded);
+  const split = useShellLayout((state) => state.split);
   const threadId = useSelection((state) => state.threadId);
-  const view = useShellView((state) => state.main);
-  const github = view === "github";
 
   const [mobilePage, setMobilePage] = useState<MobilePage>(() => (threadId === null ? "sessions" : "thread"));
   const narrowRef = useRef(narrow);
@@ -62,16 +58,17 @@ export function Shell() {
   // session's shells.
   const terminalOpen = useTerminalOpen();
   const hasTerminalTabs = useTerminals((state) => allTabs(state).length > 0);
-  const leftWidth = !narrow && leftOpen && !hidesLeft(expanded) ? loadWidth("left") : 0;
-  const rightMinWidth = leftWidth + loadWidth(github ? "github" : "cards") + CHAT_MIN_WIDTH;
+  const leftWidth = !narrow && leftOpen && !hidesLeft(split) ? loadWidth("left") : 0;
+  // The right column never coexists with `split`, so measure it against the left sidebar's unhidden width.
+  const rightMinWidth = (!narrow && leftOpen ? loadWidth("left") : 0) + loadWidth("cards") + CHAT_MIN_WIDTH;
   const rightFits = useWindowMinWidth(rightMinWidth) && !narrow;
-  const editorFits = useWindowMinWidth(EDITOR_MIN_WIDTH + CHAT_MIN_WIDTH) && !narrow;
-  const editing = expanded === "editor";
-  // Mount heavy panes lazily on first open and keep them alive afterward so tabs, undo history, and shells persist.
-  const [editorMounted, setEditorMounted] = useState(editing);
-  if (editing && !editorMounted) setEditorMounted(true);
+  const splitFits = useWindowMinWidth(leftWidth + splitMinWidth(split) + CHAT_MIN_WIDTH) && !narrow;
+  const splitActive = split !== null;
+
+  // Mount the terminal lazily on first open and keep it alive afterward so shells persist.
   const [terminalMounted, setTerminalMounted] = useState(terminalOpen || hasTerminalTabs);
   if ((terminalOpen || hasTerminalTabs) && !terminalMounted) setTerminalMounted(true);
+
   // Opened over the conversation only on request, so shrinking the window never drops the cards over the chat.
   const [overlayOpen, setOverlayOpen] = useState(false);
   // Once the column fits again it docks, and an overlay left open must not come back the next time it stops fitting.
@@ -85,16 +82,14 @@ export function Shell() {
     rightFitsRef.current = rightFits;
   }, [rightFits]);
   const toggleRight = () => {
+    if (useShellLayout.getState().split !== null) {
+      useShellLayout.getState().toggleRight();
+      if (!rightFitsRef.current) setOverlayOpen(true);
+      return;
+    }
     if (rightFitsRef.current) useShellLayout.getState().toggleRight();
     else setOverlayOpen((open) => !open);
   };
-
-  // The GitHub pane takes the inspector's room, so opening it shows that column, beside the chat or over it.
-  useEffect(() => {
-    if (!github) return;
-    if (rightFitsRef.current) useShellLayout.getState().setRightOpen(true);
-    else setOverlayOpen(true);
-  }, [github]);
 
   // Selecting a different thread (e.g. "Ask agent" from GitHub or a command) lands on the thread page on mobile.
   const prevThreadId = useRef(threadId);
@@ -132,6 +127,11 @@ export function Shell() {
           group: "View",
           shortcut: APP_SHORTCUTS.context,
           run: () => {
+            if (useShellLayout.getState().split !== null) {
+              useShellLayout.getState().toggleRight();
+              if (!rightFitsRef.current) setOverlayOpen(true);
+              return;
+            }
             if (rightFitsRef.current) useShellLayout.getState().toggleRight();
             else setOverlayOpen((open) => !open);
           },
@@ -141,7 +141,7 @@ export function Shell() {
           title: "Toggle editor",
           group: "View",
           shortcut: APP_SHORTCUTS.editor,
-          run: () => useShellLayout.getState().toggleExpanded("editor"),
+          run: () => useShellLayout.getState().toggleSplit({ kind: "editor" }),
         },
         {
           id: "terminal.toggle",
@@ -170,45 +170,20 @@ export function Shell() {
 
   const hideThread = narrow && mobilePage !== "thread";
 
-  const rightContent = (
-    // The cards stay mounted under the GitHub pane, so coming back finds them as they were rather than loading again
-    // row by row.
-    <>
-      <div className={cn("h-full", github && "hidden")}>
-        <ContextPanel />
-      </div>
-      {github ? (
-        <Suspense fallback={null}>
-          <GithubView />
-        </Suspense>
-      ) : null}
-    </>
-  );
-  const editorNode = editorMounted ? (
-    <Suspense fallback={null}>
-      <EditorPane />
-    </Suspense>
-  ) : null;
+  const splitNode = <SplitPaneRoot />;
   const terminalNode = terminalMounted ? (
     <Suspense fallback={null}>
       <TerminalPane />
     </Suspense>
   ) : null;
   const overlay =
-    editing && !editorFits ? (
-      <RightOverlay size="full" onClose={() => useShellLayout.getState().closeExpanded()}>
-        {editorNode}
+    splitActive && !splitFits ? (
+      <RightOverlay size="full" onClose={() => useShellLayout.getState().closeSplit()}>
+        {splitNode}
       </RightOverlay>
-    ) : !editing && !rightFits && overlayOpen ? (
-      <RightOverlay
-        size={github ? "github" : "cards"}
-        // Closing the GitHub pane's overlay closes the pane, so opening GitHub again shows it again.
-        onClose={() => {
-          setOverlayOpen(false);
-          if (github) useShellView.getState().closeGithub();
-        }}
-      >
-        {rightContent}
+    ) : !splitActive && !rightFits && overlayOpen ? (
+      <RightOverlay size="cards" onClose={() => setOverlayOpen(false)}>
+        <ContextPanel />
       </RightOverlay>
     ) : null;
 
@@ -230,12 +205,10 @@ export function Shell() {
               <ConnectionBanner />
             </>
           }
-          preset={expanded === "editor" ? "editor" : "default"}
           left={<SessionsPanel />}
           main={threadId ? <ChatView key={threadId} threadId={threadId} /> : <Home />}
-          right={rightFits ? rightContent : null}
-          rightWide={github}
-          editor={editorFits ? editorNode : null}
+          right={rightFits ? <ContextPanel /> : null}
+          split={splitFits ? splitNode : null}
           overlay={overlay}
           bottom={terminalNode}
         />
