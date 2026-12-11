@@ -121,14 +121,9 @@ function patchSettingsOptimistic(
   };
 }
 
-/**
- * Writes one or more settings atomically and reports a refusal.
- * - Shared settings fan out to every connected host (and each host propagates via LWW timestamps to offline/indirect
- *   peers in the mesh).
- * - Machine-local settings write only to `hostId` (defaulting to the primary host).
- */
-export function writeSettings(
+function writeBatch(
   entries: ReadonlyArray<readonly [string, JsonValue]>,
+  shared: boolean,
   hostId?: string | null,
 ): void {
   if (entries.length === 0) return;
@@ -139,7 +134,6 @@ export function writeSettings(
           entries.map(([path, value]) => ({ path, value })),
           target,
         );
-  const shared = entries.every(([path]) => isSharedSetting(path));
   if (shared) {
     const targets = connectedHostIds();
     const rollback = patchSettingsOptimistic(entries, targets.length > 0 ? targets : null);
@@ -168,6 +162,22 @@ export function writeSettings(
     rollback();
     toast.error("That setting was not saved", { description: String(error) });
   });
+}
+
+/**
+ * Writes one or more settings atomically and reports a refusal.
+ * - Shared settings fan out to every connected host (and each host propagates via LWW timestamps to offline/indirect
+ *   peers in the mesh).
+ * - Machine-local settings write only to `hostId` (defaulting to the primary host).
+ */
+export function writeSettings(
+  entries: ReadonlyArray<readonly [string, JsonValue]>,
+  hostId?: string | null,
+): void {
+  const shared = entries.filter(([path]) => isSharedSetting(path));
+  const local = entries.filter(([path]) => !isSharedSetting(path));
+  writeBatch(shared, true, hostId);
+  writeBatch(local, false, hostId);
 }
 
 export function writeSetting(path: string, value: JsonValue, hostId?: string | null): void {

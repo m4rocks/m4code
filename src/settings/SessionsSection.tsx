@@ -1,4 +1,4 @@
-import { ModelPicker, type ModelChoice, type PickerModel } from "@/components/ModelPicker";
+import { ModelPicker, modelCatalog, type PickerModel } from "@/components/ModelPicker";
 import {
   defaultHandoffTarget,
   LIMIT_KINDS,
@@ -43,19 +43,11 @@ export function SessionsSection() {
   const settings = useAppStore((state) => state.settings);
   const infos = useAppStore((state) => state.harnesses);
   const known: Harness[] = infos.length > 0 ? infos.map((info) => info.harness) : [...HARNESSES];
-  const enabledInfos = infos.filter((candidate) => candidate.enabled);
 
   const defaultHarness = settingChoice<Harness>(settings, "harness", known, known[0] ?? "claude");
   const info = infos.find((candidate) => candidate.harness === defaultHarness);
   const modelStored = settingText(settings, "new_session.model");
-  const models: ModelChoice[] = enabledInfos.flatMap((candidate) =>
-    candidate.models.map((model) => ({
-      harness: candidate.harness,
-      harnessName: candidate.name,
-      id: model.id,
-      name: model.name,
-    })),
-  );
+  const models = modelCatalog(infos);
   const effortStored = settingChoice<Effort | typeof MODEL_DEFAULT>(
     settings,
     "new_session.effort",
@@ -63,7 +55,13 @@ export function SessionsSection() {
     MODEL_DEFAULT,
   );
   const efforts = info !== undefined && info.efforts.length > 0 ? info.efforts : EFFORTS;
-  const effortValue = effortStored !== MODEL_DEFAULT && !efforts.includes(effortStored) ? MODEL_DEFAULT : effortStored;
+  const effortChoices = [
+    { value: MODEL_DEFAULT, label: "Harness default" },
+    ...(effortStored !== MODEL_DEFAULT && !efforts.includes(effortStored)
+      ? [{ value: effortStored, label: `${effortLabel(effortStored)} (not supported)` }]
+      : []),
+    ...efforts.map((effort) => ({ value: effort, label: effortLabel(effort) })),
+  ];
   const permissionStored = settingChoice<Permission | typeof MODEL_DEFAULT>(
     settings,
     "new_session.permission_mode",
@@ -71,13 +69,18 @@ export function SessionsSection() {
     MODEL_DEFAULT,
   );
   const permissions = info !== undefined && info.permissions.length > 0 ? info.permissions : PERMISSIONS;
-  const permissionValue =
-    permissionStored !== MODEL_DEFAULT && !permissions.includes(permissionStored) ? MODEL_DEFAULT : permissionStored;
+  const permissionChoices = [
+    { value: MODEL_DEFAULT, label: "Harness default" },
+    ...(permissionStored !== MODEL_DEFAULT && !permissions.includes(permissionStored)
+      ? [{ value: permissionStored, label: `${permissionLabel(permissionStored)} (not supported)` }]
+      : []),
+    ...permissions.map((permission) => ({ value: permission, label: permissionLabel(permission) })),
+  ];
 
   const newSessionPickerModel: PickerModel = {
     models,
     selected: {
-      harness: modelStored === "" ? null : defaultHarness,
+      harness: infos.length > 0 || modelStored !== "" ? defaultHarness : null,
       model: modelStored === "" ? null : modelStored,
     },
     modelName:
@@ -169,11 +172,8 @@ export function SessionsSection() {
           control={
             <SettingSelect
               label="Default effort"
-              value={effortValue}
-              choices={[
-                { value: MODEL_DEFAULT, label: "Harness default" },
-                ...efforts.map((effort) => ({ value: effort, label: effortLabel(effort) })),
-              ]}
+              value={effortStored}
+              choices={effortChoices}
               onPick={(next) => writeSetting("new_session.effort", next === MODEL_DEFAULT ? null : next)}
             />
           }
@@ -184,11 +184,8 @@ export function SessionsSection() {
           control={
             <SettingSelect
               label="Default permission mode"
-              value={permissionValue}
-              choices={[
-                { value: MODEL_DEFAULT, label: "Harness default" },
-                ...permissions.map((permission) => ({ value: permission, label: permissionLabel(permission) })),
-              ]}
+              value={permissionStored}
+              choices={permissionChoices}
               onPick={(next) => writeSetting("new_session.permission_mode", next === MODEL_DEFAULT ? null : next)}
             />
           }

@@ -8,7 +8,6 @@ import type { JsonValue } from "@/protocol/serde_json/JsonValue";
 
 import {
   MODEL_DEFAULT,
-  allModelChoices,
   applyTheme,
   decodeModel,
   effortLabel,
@@ -143,17 +142,6 @@ describe("model choices", () => {
     expect(decodeModel("default")).toBeNull();
     expect(decodeModel("future:opus")).toBeNull();
     expect(decodeModel("claude:")).toBeNull();
-  });
-
-  it("labels every harness's models with the harness", () => {
-    const choices = allModelChoices([
-      info("claude", "Claude Code", [{ id: "opus", name: "Opus" }]),
-      info("codex", "Codex", [{ id: "gpt", name: "GPT" }]),
-    ]);
-    expect(choices).toEqual([
-      { value: "claude:opus", label: "Claude Code · Opus" },
-      { value: "codex:gpt", label: "Codex · GPT" },
-    ]);
   });
 
   it("reads a stored model, and `default` when none is stored", () => {

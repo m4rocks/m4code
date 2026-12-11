@@ -1,6 +1,7 @@
 import { toast } from "sonner";
 
 import {
+  modelCatalog,
   stepChoice,
   type Choice,
   type ChoiceRow,
@@ -8,7 +9,6 @@ import {
   type PickerModel,
 } from "@/components/ModelPicker";
 import type { Effort } from "@/protocol/Effort";
-import type { Harness } from "@/protocol/Harness";
 import type { HarnessInfo } from "@/protocol/HarnessInfo";
 import type { ThreadState } from "@/protocol/ThreadState";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
@@ -17,7 +17,6 @@ import { patchThreadOptimistic, patchThreadStateOptimistic } from "@/runtime/sto
 
 import type { StagedHandoff } from "../composerDraft";
 import {
-  availableHarnesses,
   choiceName,
   configOption,
   currentMode,
@@ -42,15 +41,6 @@ function report(what: string) {
   return (error: unknown) => {
     toast.error(what, { description: error instanceof Error ? error.message : String(error) });
   };
-}
-
-/** Every model of every harness that can run, the harness's own order kept. */
-function catalog(harnesses: HarnessInfo[], own?: { harness: Harness; models: Array<[string, string]> }): ModelChoice[] {
-  return availableHarnesses(harnesses).flatMap((info) => {
-    const models =
-      own && own.harness === info.harness ? own.models : info.models.map((model) => [model.id, model.name] as [string, string]);
-    return models.map(([id, name]) => ({ harness: info.harness, harnessName: info.name, id, name }));
-  });
 }
 
 /** The model value an agent uses for "whatever the account defaults to". */
@@ -160,7 +150,7 @@ export function threadPicker({
       : null;
 
   return {
-    models: catalog(harnesses, current ? { harness: current, models: ownModels } : undefined),
+    models: modelCatalog(harnesses, current ? { harness: current, models: ownModels } : undefined),
     selected: { harness: displayHarness, model: modelValue },
     modelName,
     effortName,
@@ -212,7 +202,7 @@ export function newSessionPicker({
   const permission = value.permission ?? defaultPermission(info);
 
   return {
-    models: catalog(harnesses),
+    models: modelCatalog(harnesses),
     selected: { harness: value.harness, model: value.model },
     modelName: info?.models.find((model) => model.id === value.model)?.name ?? info?.name ?? "No harness",
     effortName: value.effort ? effortLabel(value.effort) : null,

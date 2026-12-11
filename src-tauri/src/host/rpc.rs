@@ -548,6 +548,9 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                 P::One { path, value } => vec![(path, value)],
                 P::Many { updates } => updates.into_iter().map(|u| (u.path, u.value)).collect(),
             };
+            if updates.is_empty() {
+                return Err(RpcError::new(ErrorCode::BadRequest, "settings.set requires at least one update"));
+            }
             host.set_settings(&updates).map_err(|e| RpcError::new(ErrorCode::BadRequest, e))?;
             if updates.iter().any(|(path, _)| super::peers::is_shared_setting(path)) {
                 super::peers::schedule_push(host.clone());

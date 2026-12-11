@@ -262,8 +262,9 @@ impl Host {
         value
     }
 
-    /// Apply one or more dot-paths to settings atomically under `settings_lock`, without touching sync timestamps.
-    fn apply_setting_updates(&self, updates: &[(&str, &Value)]) -> Result<(), String> {
+    /// Apply one or more dot-paths to settings atomically under `settings_lock`.
+    /// When `record_sync` is true, records LWW sync timestamps for shared paths under the same lock.
+    fn apply_setting_updates(&self, updates: &[(&str, &Value)], record_sync: bool) -> Result<(), String> {
         if updates.is_empty() {
             return Ok(());
         }
@@ -293,31 +294,36 @@ impl Host {
         if let Some(client) = client {
             self.db.set_setting("environment", "client", &client);
         }
+        if record_sync {
+            for (path, value) in updates {
+                peers::record_setting_change(self, path, value);
+            }
+        }
         self.publish(Event::Settings { settings: self.settings_value() });
         Ok(())
     }
 
     /// Set one dot-path in the settings without touching sync timestamps (used when applying synced peer updates).
     pub fn apply_synced_setting(&self, path: &str, value: Value) -> Result<(), String> {
-        self.apply_setting_updates(&[(path, &value)])
+        self.apply_setting_updates(&[(path, &value)], false)
+    }
+
+    /// Set several dot-paths from peer sync in one atomic write, publishing a single `Event::Settings`.
+    pub fn apply_synced_settings(&self, updates: &[(String, Value)]) -> Result<(), String> {
+        let refs: Vec<(&str, &Value)> = updates.iter().map(|(p, v)| (p.as_str(), v)).collect();
+        self.apply_setting_updates(&refs, false)
     }
 
     /// Set one dot-path in the settings, record its sync timestamp if shared, and publish the result. A path under
     /// `client.` is stored as given; anything else must still decode as `Settings`.
     pub fn set_setting(&self, path: &str, value: Value) -> Result<(), String> {
-        self.apply_setting_updates(&[(path, &value)])?;
-        peers::record_setting_change(self, path, &value);
-        Ok(())
+        self.apply_setting_updates(&[(path, &value)], true)
     }
 
     /// Set several dot-paths in one atomic write, publishing a single `Event::Settings` with the final state.
     pub fn set_settings(&self, updates: &[(String, Value)]) -> Result<(), String> {
         let refs: Vec<(&str, &Value)> = updates.iter().map(|(p, v)| (p.as_str(), v)).collect();
-        self.apply_setting_updates(&refs)?;
-        for (path, value) in updates {
-            peers::record_setting_change(self, path, value);
-        }
-        Ok(())
+        self.apply_setting_updates(&refs, true)
     }
 
     /// Write what changed between two settings values, one top-level key at a time, through `set_setting`, which

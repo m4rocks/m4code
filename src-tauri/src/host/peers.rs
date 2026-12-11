@@ -423,8 +423,10 @@ pub async fn apply_sync_payload(host: &Arc<Host>, incoming: SyncPayload) -> (Syn
         }
     }
 
-    // Merge shared settings with per-key LWW timestamps.
+    // Merge shared settings with per-key LWW timestamps, applying all winning updates in one batch so peers never
+    // see an intermediate mismatched harness/model pair. Fall back to per-key application if any entry fails to decode.
     let mut state_changed = false;
+    let mut winning: Vec<(String, SyncSettingEntry)> = Vec::new();
     for (path, entry) in incoming.settings {
         if !is_shared_setting(&path) {
             continue;
@@ -437,14 +439,28 @@ pub async fn apply_sync_payload(host: &Arc<Host>, incoming: SyncPayload) -> (Syn
             Some(cur) => is_newer(entry.updated_at, &entry.origin, cur.updated_at, &cur.origin),
             None => true,
         };
-        if !newer {
-            continue;
+        if newer {
+            winning.push((path, entry));
         }
-        if host.apply_synced_setting(&path, entry.value.clone()).is_ok() {
-            if let Ok(encoded) = serde_json::to_value(&entry) {
-                host.db.set_setting(SYNC_SCOPE, &path, &encoded);
+    }
+    if !winning.is_empty() {
+        let batch: Vec<(String, Value)> = winning.iter().map(|(path, entry)| (path.clone(), entry.value.clone())).collect();
+        if host.apply_synced_settings(&batch).is_ok() {
+            for (path, entry) in &winning {
+                if let Ok(encoded) = serde_json::to_value(entry) {
+                    host.db.set_setting(SYNC_SCOPE, path, &encoded);
+                }
             }
             state_changed = true;
+        } else {
+            for (path, entry) in winning {
+                if host.apply_synced_setting(&path, entry.value.clone()).is_ok() {
+                    if let Ok(encoded) = serde_json::to_value(&entry) {
+                        host.db.set_setting(SYNC_SCOPE, &path, &encoded);
+                    }
+                    state_changed = true;
+                }
+            }
         }
     }
 

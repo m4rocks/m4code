@@ -9,7 +9,7 @@ import {
 } from "@/ui/dropdown-menu";
 import { PERMISSIONS, permissionLabel } from "@/settings/settings.logic";
 
-import { ComposerChip } from "./ComposerChip";
+import { ComposerChip } from "@/components/ComposerChip";
 
 /**
  * The permission chip, as the old composer had it: a lock, the mode, and the menu that changes it. A read-only

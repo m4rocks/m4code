@@ -1,10 +1,11 @@
 import { Check, ChevronDown } from "lucide-react";
 import { useState } from "react";
 
+import { ComposerChip } from "@/components/ComposerChip";
 import { HarnessLogo } from "@/components/HarnessLogo";
 import { cn } from "@/lib/utils";
 import type { Harness } from "@/protocol/Harness";
-import { Button } from "@/ui/button";
+import type { HarnessInfo } from "@/protocol/HarnessInfo";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/ui/select";
@@ -50,6 +51,22 @@ export interface PickerModel {
   thinking: ChoiceRow | null;
   /** The agent's own modes (plan, ask, …), when it has any. */
   mode: ChoiceRow | null;
+}
+
+/** Every model of every harness that can run, keeping each harness's own model order. */
+export function modelCatalog(
+  harnesses: HarnessInfo[],
+  own?: { harness: Harness; models: Array<[string, string]> },
+): ModelChoice[] {
+  return harnesses
+    .filter((info) => info.enabled && info.problem === null)
+    .flatMap((info) => {
+      const models =
+        own && own.harness === info.harness
+          ? own.models
+          : info.models.map((model) => [model.id, model.name] as [string, string]);
+      return models.map(([id, name]) => ({ harness: info.harness, harnessName: info.name, id, name }));
+    });
 }
 
 /** The choice `delta` steps from the current one, held at the ends; null when there is nowhere to go. */
@@ -165,16 +182,11 @@ export function ModelPicker({
   return (
     <Popover open={open} onOpenChange={setOpen} modal={modal}>
       <PopoverTrigger asChild disabled={disabled}>
-        <Button
-          variant="outline"
-          size="sm"
+        <ComposerChip
           aria-label={
             ariaLabel ?? `Model: ${picker.modelName}${picker.effortName ? `, ${picker.effortName} thinking` : ""}`
           }
-          className={cn(
-            "h-8 min-w-0 gap-1.5 rounded-lg border-border bg-card px-2.5 text-[14px] font-normal text-foreground/90 shadow-none hover:bg-accent data-[state=open]:bg-accent dark:border-border dark:bg-card dark:hover:bg-accent",
-            className,
-          )}
+          className={className}
         >
           {picker.selected.harness ? (
             <HarnessLogo harness={picker.selected.harness} className="size-3 shrink-0 text-muted-foreground" />
@@ -186,7 +198,7 @@ export function ModelPicker({
             </span>
           ) : null}
           <ChevronDown className="ms-auto size-[13px] shrink-0 text-subtle-foreground" aria-hidden="true" />
-        </Button>
+        </ComposerChip>
       </PopoverTrigger>
       <PopoverContent
         align={align}

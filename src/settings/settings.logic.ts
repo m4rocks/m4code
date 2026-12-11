@@ -138,24 +138,8 @@ export function harnessLabel(harness: Harness, info?: HarnessInfo): string {
   }
 }
 
-/** A model picker entry: the harness's id and a name to show. */
-export interface ModelChoice {
-  value: string;
-  label: string;
-}
-
 /** `default` is the harness's own pick, which is what an unset setting means. */
 export const MODEL_DEFAULT = "default";
-
-/** Every model of every harness, labelled with the harness, for the text-generation picker. */
-export function allModelChoices(infos: HarnessInfo[]): ModelChoice[] {
-  return infos.flatMap((info) =>
-    info.models.map((model) => ({
-      value: encodeModel(info.harness, model.id),
-      label: `${info.name} · ${model.name}`,
-    })),
-  );
-}
 
 export function encodeModel(harness: Harness, id: string): string {
   return `${harness}:${id}`;

@@ -19,7 +19,7 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
 import { Spinner } from "@/ui/spinner";
 
-import { ComposerChip } from "./ComposerChip";
+import { ComposerChip } from "@/components/ComposerChip";
 
 /**
  * The branch & worktree chip, as the old composer had it: the folder's branch and, in a worktree, the worktree's

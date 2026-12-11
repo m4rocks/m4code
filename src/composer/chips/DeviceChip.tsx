@@ -16,7 +16,7 @@ import {
 } from "@/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
 
-import { ComposerChip } from "./ComposerChip";
+import { ComposerChip } from "@/components/ComposerChip";
 
 /**
  * Session-level device selector (matching T3 Code's `BranchToolbarEnvironmentSelector`):
