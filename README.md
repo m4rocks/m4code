@@ -25,7 +25,7 @@ Version 1.0 is a rewrite of the earlier GPUI app and is in alpha. It installs ne
 
 ## Install
 
-Installers for Windows, macOS, and Linux are attached to each release. They are not signed, so your system warns on first launch.
+Installers for Windows, macOS, and Linux are attached to each release. They are not signed, so your system warns on first launch. Once installed, m4code checks for new releases in the background and asks before restarting to install one.
 
 Sign in through the CLI of each agent you plan to use. m4code uses your existing local credentials and never asks for API keys or account logins of its own.
 
@@ -103,4 +103,4 @@ just check    # everything CI checks
 
 See [AGENTS.md](AGENTS.md) for the code layout and conventions, and `src-tauri/src/host/CONTRACT.md` for the host's API. `just dev` runs as "m4code Dev", with its own identifier, data folder and `m4code-dev://` link scheme, so it runs alongside an installed m4code without taking over its window, sessions or links. That lets you work on m4code from an installed copy of it.
 
-To release, bump `version` in `src-tauri/Cargo.toml` and push a `vX.Y.Z` tag. CI builds a draft release with installers for all three systems.
+To release, bump `version` in `src-tauri/Cargo.toml` and push a matching `vX.Y.Z` tag. CI publishes a GitHub release with installers for all three systems and the signed update feed that installed copies poll, and deploys the web client to Vercel production. Pushes to `main` no longer deploy production on their own. The workflow needs the secrets `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, `VERCEL_TOKEN`, `VERCEL_ORG_ID` and `VERCEL_PROJECT_ID`.

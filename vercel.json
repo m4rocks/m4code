@@ -4,6 +4,9 @@
   "installCommand": "pnpm install --frozen-lockfile",
   "buildCommand": "NODE_OPTIONS=--max-old-space-size=6144 pnpm run build",
   "outputDirectory": "dist",
+  "git": {
+    "deploymentEnabled": { "main": false }
+  },
   "rewrites": [
     { "source": "/(.*)", "destination": "/index.html" }
   ],

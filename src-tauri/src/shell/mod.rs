@@ -17,6 +17,8 @@ use tokio::sync::broadcast::error::RecvError;
 use crate::host::{self, Host, Launch};
 use crate::protocol::{Event, ThreadStatus};
 
+mod update;
+
 /// How long quitting waits for the sessions to save what they were doing before the process ends anyway.
 const STOP_WAIT: Duration = Duration::from_secs(3);
 
@@ -126,10 +128,27 @@ fn working_titles(host: &Host) -> Vec<String> {
     host.db.threads().into_iter().filter(|t| t.status == ThreadStatus::Working).map(|t| t.title).collect()
 }
 
+fn running_sessions(app: &AppHandle) -> Vec<String> {
+    app.state::<ShellState>().host.as_deref().map(working_titles).unwrap_or_default()
+}
+
+/// Marks the app as quitting and stops every session, waiting a moment for each to save its turn.
+async fn stop_sessions(app: &AppHandle) {
+    let host = {
+        let state = app.state::<ShellState>();
+        *state.quitting.lock().unwrap() = true;
+        state.host.clone()
+    };
+    if let Some(host) = host {
+        // Stopping a session ends its turn and writes the row; the process waits for that rather than killing a
+        // transcript mid-write, but not forever.
+        host.stop_all_and_wait(STOP_WAIT).await;
+    }
+}
+
 /// Quit, asking first when it would stop running turns and naming them (lifetime rule 3).
 fn quit(app: &AppHandle) {
-    let state = app.state::<ShellState>();
-    let working = state.host.as_deref().map(working_titles).unwrap_or_default();
+    let working = running_sessions(app);
     if working.is_empty() {
         exit(app);
         return;
@@ -150,18 +169,9 @@ fn quit(app: &AppHandle) {
 }
 
 fn exit(app: &AppHandle) {
-    let host = {
-        let state = app.state::<ShellState>();
-        *state.quitting.lock().unwrap() = true;
-        state.host.clone()
-    };
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        if let Some(host) = host {
-            // Stopping a session ends its turn and writes the row; the process waits for that rather than killing a
-            // transcript mid-write, but not forever.
-            host.stop_all_and_wait(STOP_WAIT).await;
-        }
+        stop_sessions(&app).await;
         app.exit(0);
     });
 }
@@ -311,6 +321,7 @@ pub fn run(args: &[String]) {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_os::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(ShellState { connection, host: host.clone(), quitting: Mutex::new(false) })
         .invoke_handler(tauri::generate_handler![host_connection, notify, pick_folder, open_external])
         .setup(move |app| {
@@ -347,6 +358,8 @@ pub fn run(args: &[String]) {
             }
             if let Some(host) = host.clone() {
                 forward_notifications(&handle, host);
+                // Only the window that owns the host updates: an attached one would restart under the owner.
+                update::start(&handle);
             }
             Ok(())
         })

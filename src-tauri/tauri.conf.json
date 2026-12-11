@@ -38,6 +38,11 @@
   "plugins": {
     "deep-link": {
       "desktop": { "schemes": ["m4code"] }
+    },
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDFFMjA0QTNCOUQyMTNDMUYKUldRZlBDR2RPMG9nSHN4NTh0Y0RPUktodkpYa3Zad0Foc0w3SGxMaWNDOElwSVZzcnBqVmN0NVEK",
+      "endpoints": ["https://github.com/m4rocks/m4code/releases/latest/download/latest.json"],
+      "windows": { "installMode": "passive" }
     }
   }
 }

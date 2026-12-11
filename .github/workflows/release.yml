@@ -1,8 +1,13 @@
 name: release
 
-# Push a tag like v1.0.0-alpha.1 to build installers for all three OSes into a draft GitHub release.
-# The draft is published by hand. The Tauri updater feed arrives with M9 (issue #170); until then
-# users download new versions from the release page.
+# Push a tag like v1.0.0-alpha.2 to release m4code:
+# - installers for all three OSes go out as a published GitHub release, with signed updater bundles and the
+#   `latest.json` feed that installed copies poll (see `plugins.updater` in src-tauri/tauri.conf.json);
+# - the web client is deployed to Vercel production.
+# The tag must match `version` in src-tauri/Cargo.toml, because that is the version the updater compares.
+#
+# Secrets: TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD (from `vp exec tauri signer generate`),
+# and VERCEL_TOKEN, VERCEL_ORG_ID and VERCEL_PROJECT_ID.
 on:
   push:
     tags: ["v*"]
@@ -11,17 +16,30 @@ permissions:
   contents: write
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag matches the app version
+        run: |
+          version=$(grep -m1 '^version = ' src-tauri/Cargo.toml | cut -d'"' -f2)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in src-tauri/Cargo.toml"
+            exit 1
+          fi
+
   bundle:
+    needs: version
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-22.04
-            args: ""
+            args: "--config src-tauri/tauri.release.conf.json"
           - os: windows-latest
-            args: ""
+            args: "--config src-tauri/tauri.release.conf.json"
           - os: macos-latest
-            args: "--target universal-apple-darwin"
+            args: "--config src-tauri/tauri.release.conf.json --target universal-apple-darwin"
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -44,12 +62,46 @@ jobs:
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           # The Monaco and Shiki bundle needs more than Node's default heap.
           NODE_OPTIONS: --max-old-space-size=8192
         with:
           tauriScript: vp exec tauri
           tagName: ${{ github.ref_name }}
           releaseName: m4code ${{ github.ref_name }}
+          # Each job uploads into the same draft; `publish` makes it public once all three have finished.
           releaseDraft: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          prerelease: false
+          includeUpdaterJson: true
           args: ${{ matrix.args }}
+
+  publish:
+    needs: bundle
+    runs-on: ubuntu-latest
+    steps:
+      # Published, not a pre-release: the updater feed is `releases/latest`, which skips both.
+      - run: gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  web:
+    needs: version
+    runs-on: ubuntu-latest
+    env:
+      VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+      # vercel.json installs with pnpm; corepack provides the version pinned in package.json.
+      - run: corepack enable
+      - run: npm install --global vercel@latest
+      # Build here with the project's settings from Vercel, then upload the prebuilt output.
+      - run: vercel pull --yes --environment=production --token=${{ secrets.VERCEL_TOKEN }}
+      - run: vercel build --prod --token=${{ secrets.VERCEL_TOKEN }}
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
+      - run: vercel deploy --prebuilt --prod --token=${{ secrets.VERCEL_TOKEN }}
