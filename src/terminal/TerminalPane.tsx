@@ -11,17 +11,26 @@ import { api } from "@/runtime/api";
 import { subscribeHostEvents } from "@/runtime/boot";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
-import { appTakesKeyFromTerminal } from "@/shell/commands/keybindings";
-import { useShellLayout } from "@/shell/layout";
+import { appTakesKeyFromTerminal, isMac, keyOfCode } from "@/shell/commands/keybindings";
 import { Button } from "@/ui/button";
 import { cn } from "@/lib/utils";
 
 import { forgetTerminal, noteOpen, receiveExit, receiveOutput, registerSink } from "./sessions.logic";
-import { preferredCwd, useTerminals, type TerminalTab } from "./tabs.logic";
+import {
+  allTabs,
+  HOME_SCOPE,
+  preferredCwd,
+  scopeIn,
+  useCurrentScope,
+  useTerminalOpen,
+  useTerminals,
+  type TerminalTab,
+} from "./tabs.logic";
 import { TERMINAL_FONT_FAMILY, xtermTheme } from "./theme.logic";
 
 /**
- * The terminal pane: one xterm per tab, each backed by a shell process on the host.
+ * The terminal pane: one xterm per tab, each backed by a shell process on the host, and each session with tabs of
+ * its own (`tabs.logic`).
  *
  * Output reaches a tab through `sessions.logic`, because the host addresses it by terminal id. The pane keeps
  * its subscriptions on the runtime's event stream: the terminal events are not workspace state, so the store
@@ -53,6 +62,21 @@ function fitQuietly(addon: FitAddon, element: HTMLElement | null): void {
   }
 }
 
+/**
+ * Whether a keystroke is the clipboard's rather than the shell's, outside macOS where Command already copies and
+ * pastes. Handing it back to the browser lets its own copy or paste event reach xterm, which copies the selection
+ * or types the clipboard in. Ctrl+C copies only while something is selected; otherwise it interrupts, as in VS Code.
+ */
+function clipboardKey(event: KeyboardEvent, hasSelection: boolean): "copy" | "paste" | null {
+  if (isMac() || !event.ctrlKey || event.altKey || event.metaKey) return null;
+  // The letter the layout types, as the app's own shortcuts read it: on Dvorak the key where QWERTY has V types K,
+  // which is readline's. Shift can rewrite `event.key`, so only then does the physical key decide.
+  const key = event.shiftKey ? (keyOfCode(event.code) ?? event.key.toLowerCase()) : event.key.toLowerCase();
+  if (key === "v") return "paste";
+  if (key === "c" && !event.shiftKey && hasSelection) return "copy";
+  return null;
+}
+
 /** Re-themes on a `data-theme` change or a system appearance change; returns the uninstaller. */
 function observeTheme(apply: () => void): () => void {
   const mutation = new MutationObserver(apply);
@@ -65,7 +89,7 @@ function observeTheme(apply: () => void): () => void {
   };
 }
 
-function TerminalView({ tab, active }: { tab: TerminalTab; active: boolean }) {
+function TerminalView({ tab, scope, active }: { tab: TerminalTab; scope: string; active: boolean }) {
   const container = useRef<HTMLDivElement | null>(null);
   const terminal = useRef<Terminal | null>(null);
   const fit = useRef<FitAddon | null>(null);
@@ -109,8 +133,16 @@ function TerminalView({ tab, active }: { tab: TerminalTab; active: boolean }) {
         if (hostId !== null) void api.resizeTerminal(hostId, cols, rows).catch(ignoreHostFailure);
       }, 100);
     });
-    // Only the app's own chords leave the terminal: every other Ctrl key is one bash and readline use.
-    term.attachCustomKeyEventHandler((event) => !appTakesKeyFromTerminal(event));
+    // Only the app's own chords and the clipboard's leave the terminal: every other Ctrl key is one bash and readline
+    // use.
+    term.attachCustomKeyEventHandler((event) => {
+      if (appTakesKeyFromTerminal(event)) return false;
+      const clipboard = clipboardKey(event, term.hasSelection());
+      // The copy event that follows reads the selection, so it is cleared only after it, ready for the next Ctrl+C
+      // to interrupt again.
+      if (clipboard === "copy" && event.type === "keydown") window.setTimeout(() => term.clearSelection());
+      return clipboard === null;
+    });
 
     const sizes = new ResizeObserver(() => fitQuietly(addon, element));
     sizes.observe(element);
@@ -118,10 +150,13 @@ function TerminalView({ tab, active }: { tab: TerminalTab; active: boolean }) {
       term.options.theme = cssTheme();
     });
 
+    // The shell runs on the host of the session it belongs to, which need not be the one on screen: a session in
+    // the background that moves into a worktree opens its shell again there.
+    const owner = scope === HOME_SCOPE ? null : (useAppStore.getState().threadHosts[scope] ?? null);
     const openedCols = term.cols;
     const openedRows = term.rows;
     api
-      .openTerminal(cwd, openedCols, openedRows)
+      .openTerminal(cwd, openedCols, openedRows, owner)
       .then((opened) => {
         if (closed) {
           // The pane went away while the host was starting the shell: it must not be left running.
@@ -158,13 +193,15 @@ function TerminalView({ tab, active }: { tab: TerminalTab; active: boolean }) {
       terminal.current = null;
       fit.current = null;
     };
-  }, [key, cwd]);
+  }, [key, cwd, scope]);
 
   useEffect(() => {
     if (!active) return;
     if (fit.current !== null) fitQuietly(fit.current, container.current);
-    terminal.current?.focus();
-  }, [active]);
+    // Only when the user asked for this shell: opening the pane, picking or adding the tab. Switching to a session
+    // whose terminal is open leaves the keyboard where it was.
+    if (useTerminals.getState().takeFocus(key)) terminal.current?.focus();
+  }, [active, key]);
 
   return (
     <div
@@ -211,13 +248,14 @@ function TabButton({ tab, active }: { tab: TerminalTab; active: boolean }) {
 
 export function TerminalPane() {
   const platform = usePlatform();
-  const tabs = useTerminals((state) => state.tabs);
-  const activeKey = useTerminals((state) => state.activeKey);
+  const scope = useCurrentScope();
+  const scopes = useTerminals((state) => state.scopes);
+  const { tabs, activeKey } = scopeIn({ scopes }, scope);
   const threadId = useSelection((state) => state.threadId);
   const threads = useAppStore((state) => state.threads);
   const projects = useAppStore((state) => state.projects);
   const home = useAppStore((state) => state.welcome?.home ?? null);
-  const paneOpen = useShellLayout((state) => state.terminalOpen);
+  const paneOpen = useTerminalOpen();
 
   const cwd = preferredCwd({
     threadCwd: threadId === null ? null : (threads[threadId]?.cwd ?? null),
@@ -225,13 +263,18 @@ export function TerminalPane() {
     home,
   });
 
-  // The first shell opens when the pane is first shown, in the folder there is to open it in; the runtime answers
+  // A session that moves into a worktree, or back, takes its shells with it.
+  useEffect(() => {
+    useTerminals.getState().follow(Object.fromEntries(Object.values(threads).map((thread) => [thread.id, thread.cwd])));
+  }, [threads]);
+
+  // A session's first shell opens when its pane is first shown, in the session's folder; the runtime answers
   // `host.hello` first. The pane stays mounted while hidden, so it must not start a shell nobody asked for.
   useEffect(() => {
     if (!paneOpen || cwd === null) return;
-    if (useTerminals.getState().tabs.length > 0) return;
-    useTerminals.getState().add(cwd);
-  }, [cwd, paneOpen]);
+    if (scopeIn(useTerminals.getState(), scope).tabs.length > 0) return;
+    useTerminals.getState().add(scope, cwd);
+  }, [cwd, paneOpen, scope]);
 
   useEffect(() => {
     if (platform === null) return;
@@ -249,11 +292,11 @@ export function TerminalPane() {
     return subscribeHostEvents(handle);
   }, [platform]);
 
-  // The host closes a socket's shells when the socket goes, so a dropped connection ends every shell this pane shows.
+  // The host closes a socket's shells when the socket goes, so a dropped connection ends every shell, in every session.
   const status = useAppStore((state) => state.status);
   useEffect(() => {
     if (status === "open") return;
-    for (const tab of useTerminals.getState().tabs) {
+    for (const tab of allTabs(useTerminals.getState())) {
       if (tab.hostId === null || tab.ended) continue;
       receiveExit(tab.hostId, "disconnected");
       useTerminals.getState().exit(tab.hostId, null);
@@ -262,7 +305,7 @@ export function TerminalPane() {
 
   const openTab = () => {
     if (cwd === null) return;
-    useTerminals.getState().add(cwd);
+    useTerminals.getState().add(scope, cwd);
   };
 
   return (
@@ -273,11 +316,9 @@ export function TerminalPane() {
           aria-label="Terminals"
           className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto"
         >
-          {tabs.length === 0 ? null : (
-            tabs.map((tab) => (
-              <TabButton key={tab.key} tab={tab} active={tab.key === activeKey} />
-            ))
-          )}
+          {tabs.map((tab) => (
+            <TabButton key={tab.key} tab={tab} active={tab.key === activeKey} />
+          ))}
         </div>
         <Button
           size="icon-xs"
@@ -299,10 +340,19 @@ export function TerminalPane() {
               Open a terminal
             </Button>
           </div>
-        ) : (
-          tabs.map((tab) => (
-            <TerminalView key={tab.key} tab={tab} active={tab.key === activeKey} />
-          ))
+        ) : null}
+        {/* Every session's shells stay mounted, so switching back finds them as they were; only the session on
+            screen shows its own. Showing the pane counts as activating its tab, so opening it puts the caret in the
+            shell. */}
+        {Object.entries(scopes).flatMap(([id, held]) =>
+          held.tabs.map((tab) => (
+            <TerminalView
+              key={tab.key}
+              tab={tab}
+              scope={id}
+              active={paneOpen && id === scope && tab.key === held.activeKey}
+            />
+          )),
         )}
       </div>
     </div>

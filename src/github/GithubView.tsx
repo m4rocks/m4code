@@ -24,9 +24,8 @@ import type { GithubPage } from "@/protocol/GithubPage";
 import { api } from "@/runtime/api";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
-import { useShellLayout } from "@/shell/layout";
 import { useShellView } from "@/shell/view";
-import { useTerminals, preferredCwd } from "@/terminal/tabs.logic";
+import { openTerminalIn, preferredCwd } from "@/terminal/tabs.logic";
 import { Button } from "@/ui/button";
 import { Panel } from "@/ui/panel";
 import { Spinner } from "@/ui/spinner";
@@ -206,8 +205,7 @@ export function GithubView() {
 
   const openTerminal = () => {
     if (cwd === null) return;
-    useTerminals.getState().add(cwd);
-    if (!useShellLayout.getState().terminalOpen) useShellLayout.getState().toggleTerminal();
+    openTerminalIn(cwd);
   };
 
   const newItem = () => {

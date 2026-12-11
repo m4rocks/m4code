@@ -1,4 +1,15 @@
-import { AlarmClock, Check, ChevronRight, Clock, GitBranch } from "lucide-react";
+import {
+  AlarmClock,
+  Badge,
+  BadgeAlert,
+  BadgeCheck,
+  BadgeQuestionMark,
+  Check,
+  ChevronRight,
+  Clock,
+  GitBranch,
+  type LucideIcon,
+} from "lucide-react";
 
 import { DeviceIcon } from "@/components/DeviceIcon";
 import { HarnessLogo } from "@/components/HarnessLogo";
@@ -20,7 +31,6 @@ import type { Harness } from "@/protocol/Harness";
 import { useSelection } from "@/runtime/selection";
 import { Button } from "@/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/ui/dropdown-menu";
-import { Spinner } from "@/ui/spinner";
 
 import { renameSession, setSettled, setSnoozed } from "./sessionActions";
 import {
@@ -65,49 +75,34 @@ const HARNESS_NAME: Record<Harness, string> = {
   antigravity: "Antigravity",
 };
 
-/** The one mark a row gets, as the old app drew them: a spinner, a check, a warning, or a quiet ring. */
-function StatusIndicator({ thread }: { thread: SessionThread }) {
+/**
+ * The one mark a row gets, a lucide icon for each: a slowly turning badge while it works, a badge with a question
+ * mark when it waits on you, a checked badge once done, an alert or a clock for trouble, and a faint empty badge otherwise.
+ */
+function statusMark(thread: SessionThread): { icon: LucideIcon; className: string } {
   const status = sessionStatus(thread);
   // Done is the user's word on the session, so it shows over a quiet status; work or trouble still shows first.
   if (thread.settledAt !== null && (status === "idle" || status === "closed")) {
-    return (
-      <span className="grid size-[14px] shrink-0 place-items-center">
-        <Check aria-hidden className="size-[13px] text-muted-foreground" />
-      </span>
-    );
+    return { icon: BadgeCheck, className: "text-muted-foreground" };
   }
   switch (status) {
     case "working":
-      return (
-        <span className="grid size-[14px] shrink-0 place-items-center">
-          <Spinner className="size-[12px] text-muted-foreground" />
-        </span>
-      );
+      // A full turn in three seconds: the default second-long spin reads as busy rather than at work.
+      return { icon: Badge, className: "animate-[spin_3s_linear_infinite] text-muted-foreground" };
     case "needsYou":
-      return (
-        <span className="grid size-[14px] shrink-0 place-items-center">
-          <span aria-hidden className="size-[6px] rounded-full bg-primary" />
-        </span>
-      );
+      return { icon: BadgeQuestionMark, className: "text-primary" };
     case "failed":
-      return (
-        <span className="grid size-[14px] shrink-0 place-items-center">
-          <span aria-hidden className="size-[6px] rounded-full bg-destructive" />
-        </span>
-      );
+      return { icon: BadgeAlert, className: "text-destructive" };
     case "limited":
-      return (
-        <span className="grid size-[14px] shrink-0 place-items-center">
-          <Clock aria-hidden className="size-[12px] text-warning" />
-        </span>
-      );
+      return { icon: Clock, className: "text-warning" };
     default:
-      return (
-        <span className="grid size-[14px] shrink-0 place-items-center">
-          <span aria-hidden className="size-[7px] rounded-full border border-subtle-foreground/60" />
-        </span>
-      );
+      return { icon: Badge, className: "text-subtle-foreground/60" };
   }
+}
+
+function StatusIndicator({ thread }: { thread: SessionThread }) {
+  const { icon: Icon, className } = statusMark(thread);
+  return <Icon aria-hidden className={cn("size-[14px] shrink-0", className)} />;
 }
 
 /** One of a row's hover actions: a ghost icon button, small enough for the row's second line. */
@@ -333,12 +328,6 @@ export const SessionRow = memo(function SessionRow({
             <span className="truncate">{worktree}</span>
           </span>
         )}
-        {hostName && (
-          <span title={hostName} className="flex min-w-0 items-center gap-1 truncate text-[12px] text-subtle-foreground">
-            <DeviceIcon name={hostName} isLocal={isLocalHost} className="size-[11px] shrink-0" />
-            <span className="truncate">{hostName}</span>
-          </span>
-        )}
         {/* Under the pointer the top line ends in the two triage actions a row is most often given. The box keeps
             the line's height, so the row does not grow when they appear. */}
         <span
@@ -357,7 +346,7 @@ export const SessionRow = memo(function SessionRow({
         </span>
       </div>
 
-      {/* Under the title of the line above: the status dot (14px), its gap and its inset. */}
+      {/* Under the title of the line above: the status mark (14px), its gap and its inset. */}
       <div className="flex min-w-0 items-center gap-1.5 ps-[calc(14px+var(--spacing)*2.5)]">
         {renaming ? (
           <TitleEditor
@@ -380,6 +369,17 @@ export const SessionRow = memo(function SessionRow({
         )}
         <span className="ml-auto shrink-0 text-[12px] tabular-nums text-subtle-foreground">{timeValue}</span>
       </div>
+
+      {/* The device the session runs on, under its title. */}
+      {hostName && (
+        <div
+          title={hostName}
+          className="flex min-w-0 items-center gap-1 ps-[calc(14px+var(--spacing)*2.5)] text-[12px] text-subtle-foreground"
+        >
+          <DeviceIcon name={hostName} isLocal={isLocalHost} className="size-[11px] shrink-0" />
+          <span className="truncate">{hostName}</span>
+        </div>
+      )}
     </div>
   );
 });

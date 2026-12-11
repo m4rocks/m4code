@@ -1,8 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import {
   firstLine,
-  formatCost,
   formatDateTime,
   formatDuration,
   formatPercent,
@@ -32,23 +31,6 @@ describe("formatTokens", () => {
 
   it("never shows a negative count", () => {
     expect(formatTokens(-20)).toBe("0");
-  });
-});
-
-describe("formatCost", () => {
-  it("has no answer without a price", () => {
-    expect(formatCost(null)).toBeNull();
-  });
-
-  it("keeps cents readable", () => {
-    expect(formatCost(0)).toBe("$0.00");
-    expect(formatCost(0.004)).toBe("<$0.01");
-    expect(formatCost(0.42)).toBe("$0.42");
-    expect(formatCost(12.345)).toBe("$12.35");
-  });
-
-  it("rounds whole dollars above a hundred", () => {
-    expect(formatCost(1234.5)).toBe("$1,235");
   });
 });
 

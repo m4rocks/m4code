@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render as renderPlain, screen, waitFor } from "@testing-library/react";
 import type { Editor } from "@tiptap/react";
 import type { ReactElement } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { Attachment } from "@/protocol/Attachment";
 import type { ThreadState } from "@/protocol/ThreadState";

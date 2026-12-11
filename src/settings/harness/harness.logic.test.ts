@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import type { HarnessConfig } from "@/protocol/HarnessConfig";
 import type { HarnessModelRow } from "@/protocol/HarnessModelRow";

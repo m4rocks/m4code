@@ -205,6 +205,9 @@ impl Terminals {
         command.args(&args);
         command.cwd(&cwd);
         command.env("TERM", "xterm-256color");
+        // Git Bash's and MSYS2's login profile changes to the home folder unless this is set, which would drop the
+        // folder the shell was opened in.
+        command.env("CHERE_INVOKING", "1");
         let child = slave.spawn_command(command).map_err(|e| RpcError::new(ErrorCode::Failed, format!("{program} could not be started: {e}")))?;
         // The slave must go, or the master never reads the end of the child's output.
         drop(slave);

@@ -13,7 +13,7 @@ import "@/editor/editorCommands";
 import "@/sessions/sessionCommands";
 import { SettingsDialog } from "@/settings/SettingsDialog";
 import { chooseTheme } from "@/settings/writer";
-import { useTerminals } from "@/terminal/tabs.logic";
+import { allTabs, toggleTerminal, useTerminalOpen, useTerminals } from "@/terminal/tabs.logic";
 
 import { CommandPalette } from "./commands/CommandPalette";
 import { ConnectionBanner } from "./ConnectionBanner";
@@ -58,8 +58,10 @@ export function Shell() {
   // Whether each pane fits beside the conversation right now; a pane that does not opens over it.
   // Checking thresholds instead of pixel width avoids re-rendering the entire shell on every resize frame.
   const leftOpen = useShellLayout((state) => state.leftOpen);
-  const terminalOpen = useShellLayout((state) => state.terminalOpen);
-  const hasTerminalTabs = useTerminals((state) => state.tabs.length > 0);
+  // The pane mounts once this session's terminal opens or any session holds a shell, and stays: it keeps every
+  // session's shells.
+  const terminalOpen = useTerminalOpen();
+  const hasTerminalTabs = useTerminals((state) => allTabs(state).length > 0);
   const leftWidth = !narrow && leftOpen && !hidesLeft(expanded) ? loadWidth("left") : 0;
   const rightMinWidth = leftWidth + loadWidth(github ? "github" : "cards") + CHAT_MIN_WIDTH;
   const rightFits = useWindowMinWidth(rightMinWidth) && !narrow;
@@ -146,7 +148,7 @@ export function Shell() {
           title: "Toggle terminal",
           group: "View",
           shortcut: APP_SHORTCUTS.terminal,
-          run: () => useShellLayout.getState().toggleTerminal(),
+          run: toggleTerminal,
         },
         { id: "theme.dark", title: "Use the dark theme", group: "Appearance", run: () => chooseTheme("dark") },
         { id: "theme.light", title: "Use the light theme", group: "Appearance", run: () => chooseTheme("light") },
@@ -211,9 +213,12 @@ export function Shell() {
     ) : null;
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-background">
-      {/* Kept mounted on mobile so drafts, scroll position and running terminals survive switching pages. */}
-      <div inert={hideThread} className={cn("flex min-h-0 flex-1 flex-col", hideThread && "hidden")}>
+    <div className="relative flex h-full min-h-0 flex-col bg-background">
+      {/* Kept mounted on mobile so drafts, scroll position and running terminals survive switching pages. It keeps its
+          size under the sessions page rather than `display: none`: a panel group measured at zero defers its layout and
+          later lays out from its default sizes, dropping the collapses made meanwhile, so the desktop sidebar came
+          back beside the conversation. */}
+      <div inert={hideThread} className={cn("flex min-h-0 flex-1 flex-col", hideThread && "invisible")}>
         <PaneLayout
           top={
             <>
@@ -237,7 +242,7 @@ export function Shell() {
       </div>
 
       {narrow && mobilePage === "sessions" ? (
-        <div className="flex h-full min-h-0 flex-1 flex-col bg-background">
+        <div className="absolute inset-0 z-10 flex min-h-0 flex-col bg-background">
           <ConnectionBanner />
           <div className="min-h-0 flex-1">
             <SessionsPanel onOpenSession={() => setMobilePage("thread")} />

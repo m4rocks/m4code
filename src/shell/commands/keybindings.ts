@@ -5,9 +5,10 @@ import { commandList, runCommand, type Command } from "./registry";
  *
  * `mod` is Command on macOS and Control elsewhere, and only that one: on a Mac Control is the terminal's and the
  * text field's modifier (Ctrl+E, Ctrl+K, Ctrl+B and Ctrl+P are readline and macOS editing keys), so an app
- * shortcut must not answer to it. Every shortcut is therefore a `mod+shift` or `mod+alt` chord — on Windows and
- * Linux, where `mod` is Control, a bare Ctrl+P, Ctrl+E, Ctrl+K, Ctrl+B, Ctrl+W or Ctrl+J belongs to whatever has
- * the caret, bash included.
+ * shortcut must not answer to it. Shortcuts are therefore `mod+shift` or `mod+alt` chords — on Windows and Linux,
+ * where `mod` is Control, a bare Ctrl+P, Ctrl+E, Ctrl+K, Ctrl+B or Ctrl+W belongs to whatever has the caret, bash
+ * included. The terminal's toggle is the one exception: `mod+j`, as in VS Code, which takes Ctrl+J (a second Enter)
+ * from bash.
  */
 
 export interface Combo {
@@ -23,7 +24,7 @@ export const APP_SHORTCUTS = {
   sessions: "mod+shift+b",
   context: "mod+alt+b",
   editor: "mod+shift+e",
-  terminal: "mod+shift+j",
+  terminal: "mod+j",
   find: "mod+f",
 } as const;
 
@@ -115,8 +116,8 @@ export function matchesCombo(event: KeyboardEvent, combo: string): boolean {
 /**
  * The chords a focused shell still lets through to the app: the palette, because a command can only be run from
  * it, and the two toggles that get the keyboard back out of the pane. Everything else is the shell's — bash and
- * readline own Ctrl+P (history), Ctrl+E and Ctrl+K (end and kill the line), Ctrl+B (back a character) and Ctrl+J
- * (accept the line), and taking those would make the terminal unusable.
+ * readline own Ctrl+P (history), Ctrl+E and Ctrl+K (end and kill the line) and Ctrl+B (back a character), and taking
+ * those would make the terminal unusable.
  */
 const TERMINAL_CHORDS: readonly string[] = [
   APP_SHORTCUTS.palette,

@@ -3,7 +3,7 @@ import { create } from "zustand";
 
 /**
  * Where the panels sit, remembered per device. Sizes come from `react-resizable-panels` as a percentage map per
- * group; visibility is plain flags. Every read and write of `localStorage` is guarded: a
+ * group; visibility is plain flags. The terminal is not here: each session opens and closes its own (`tabs.logic`). Every read and write of `localStorage` is guarded: a
  * browser in private mode throws instead of returning null.
  */
 
@@ -23,13 +23,11 @@ export interface ShellLayoutState {
   leftOpen: boolean;
   rightOpen: boolean;
   expanded: ExpandedMode | null;
-  terminalOpen: boolean;
 
   toggleLeft: () => void;
   toggleRight: () => void;
   toggleExpanded: (mode: ExpandedMode) => void;
   closeExpanded: () => void;
-  toggleTerminal: () => void;
   setLeftOpen: (open: boolean) => void;
   setRightOpen: (open: boolean) => void;
 }
@@ -38,7 +36,6 @@ interface StoredLayout {
   leftOpen: boolean;
   rightOpen: boolean;
   expanded: ExpandedMode | null;
-  terminalOpen: boolean;
 }
 
 const SHELL_KEY = "m4code.shell.layout";
@@ -95,7 +92,6 @@ export const DEFAULT_LAYOUT: StoredLayout = {
   leftOpen: true,
   rightOpen: true,
   expanded: null,
-  terminalOpen: false,
 };
 
 function readJson<T>(key: string, fallback: T): T {
@@ -114,7 +110,6 @@ function persisted(): StoredLayout {
     leftOpen: Boolean(stored.leftOpen),
     rightOpen: Boolean(stored.rightOpen),
     expanded: stored.expanded === "editor" ? stored.expanded : null,
-    terminalOpen: Boolean(stored.terminalOpen),
   };
 }
 
@@ -123,7 +118,6 @@ function saveLayout(state: ShellLayoutState): void {
     leftOpen: state.leftOpen,
     rightOpen: state.rightOpen,
     expanded: state.expanded,
-    terminalOpen: state.terminalOpen,
   };
   try {
     localStorage.setItem(SHELL_KEY, JSON.stringify(stored));
@@ -148,7 +142,6 @@ export const useShellLayout = create<ShellLayoutState>()((set, get) => {
       patch(get().expanded === "editor" ? { expanded: null, rightOpen: true } : { rightOpen: !get().rightOpen }),
     toggleExpanded: (mode) => patch({ expanded: get().expanded === mode ? null : mode }),
     closeExpanded: () => patch({ expanded: null }),
-    toggleTerminal: () => patch({ terminalOpen: !get().terminalOpen }),
     setLeftOpen: (open) => patch({ leftOpen: open }),
     setRightOpen: (open) => patch({ rightOpen: open }),
   };

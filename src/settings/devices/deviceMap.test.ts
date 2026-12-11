@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vite-plus/test";
 
 import type { Device } from "@/protocol/Device";
 import type { PeerSummary } from "@/protocol/PeerSummary";

@@ -28,8 +28,7 @@ import { api } from "@/runtime/api";
 import { lastPathSegment } from "@/lib/path";
 import { usePlatform } from "@/platform/usePlatform";
 import { useSelection } from "@/runtime/selection";
-import { useShellLayout } from "@/shell/layout";
-import { useTerminals } from "@/terminal/tabs.logic";
+import { openTerminalIn } from "@/terminal/tabs.logic";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/ui/context-menu";
 import { ScrollArea } from "@/ui/scroll-area";
 
@@ -123,8 +122,7 @@ function EntryMenu({
     useComposerDraft.getState().insert(threadId ?? NEW_SESSION_DRAFT, { kind: "file", path: relative });
   };
   const terminal = () => {
-    useTerminals.getState().add(folder);
-    if (!useShellLayout.getState().terminalOpen) useShellLayout.getState().toggleTerminal();
+    openTerminalIn(folder);
   };
   const ask = useFileTreeUi.getState().ask;
 

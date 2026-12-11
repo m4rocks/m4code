@@ -1,4 +1,6 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vite-plus/test";
+
+import { toggleTerminal, useTerminals } from "@/terminal/tabs.logic";
 
 import {
   DEFAULT_LAYOUT,
@@ -61,10 +63,10 @@ describe("hiding a pane", () => {
 
 describe("the layout flags", () => {
   it("toggles the panes and remembers them for the next start", () => {
-    useShellLayout.getState().toggleTerminal();
-    expect(useShellLayout.getState().terminalOpen).toBe(true);
+    useShellLayout.getState().toggleRight();
+    expect(useShellLayout.getState().rightOpen).toBe(false);
     const stored = localStorage.getItem("m4code.shell.layout") ?? "";
-    expect(JSON.parse(stored)).toMatchObject({ terminalOpen: true, leftOpen: true });
+    expect(JSON.parse(stored)).toMatchObject({ rightOpen: false, leftOpen: true });
   });
 });
 
@@ -81,7 +83,8 @@ describe("leaving the editor", () => {
 
   it("keeps the editor open when the shell is toggled", () => {
     useShellLayout.setState({ expanded: "editor" });
-    useShellLayout.getState().toggleTerminal();
+    toggleTerminal();
     expect(useShellLayout.getState().expanded).toBe("editor");
+    useTerminals.getState().reset();
   });
 });

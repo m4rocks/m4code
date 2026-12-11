@@ -62,10 +62,12 @@ export function SettingRow({
         className,
       )}
     >
-      <div className="min-w-0">
+      {/* The text takes what the control leaves, and a long word in it wraps or truncates: otherwise a long subtitle
+          widens the row and pushes the control out of the dialog. */}
+      <div className="min-w-0 sm:flex-1">
         <div className="text-[14px] leading-5 text-foreground">{label}</div>
         {description === undefined ? null : (
-          <div className="mt-0.5 text-[12.5px] leading-relaxed text-subtle-foreground">{description}</div>
+          <div className="mt-0.5 text-[12.5px] leading-relaxed wrap-anywhere text-subtle-foreground">{description}</div>
         )}
         {children}
       </div>

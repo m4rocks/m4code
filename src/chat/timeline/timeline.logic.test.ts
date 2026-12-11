@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import type { Checkpoint } from "@/protocol/Checkpoint";
 import type { Entry } from "@/protocol/Entry";

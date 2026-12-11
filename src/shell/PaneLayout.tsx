@@ -3,6 +3,7 @@ import type { Layout, LayoutChangedMeta, PanelImperativeHandle } from "react-res
 
 import { useNarrow } from "@/hooks/useMediaQuery";
 import { cn } from "@/lib/utils";
+import { useTerminalOpen } from "@/terminal/tabs.logic";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/ui/resizable";
 
 import {
@@ -43,7 +44,7 @@ export interface PaneLayoutProps {
   /** The right column holds a view that wants the room, as the GitHub pane does: wider, and no hairline before it. */
   rightWide?: boolean;
   editor?: ReactNode;
-  /** A terminal under the conversation, opened from the top bar. */
+  /** A terminal under the conversation, opened from the top bar; each session opens and closes its own. */
   bottom?: ReactNode;
   /** The top bar: over everything right of the session list, which takes the window's full height. */
   top?: ReactNode;
@@ -114,7 +115,7 @@ export function PaneLayout({
   const leftOpen = useShellLayout((state) => state.leftOpen);
   const rightOpen = useShellLayout((state) => state.rightOpen);
   const expanded = useShellLayout((state) => state.expanded);
-  const terminalOpen = useShellLayout((state) => state.terminalOpen);
+  const terminalOpen = useTerminalOpen();
 
   const leftPanel = useRef<PanelImperativeHandle | null>(null);
   const rightPanel = useRef<PanelImperativeHandle | null>(null);

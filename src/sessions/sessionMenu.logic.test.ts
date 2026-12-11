@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { buildSessionMenu, snoozeEntryId, type SessionMenuEntry } from "./sessionMenu.logic";
 import type { SessionThread } from "./sessionList.logic";

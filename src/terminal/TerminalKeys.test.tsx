@@ -1,5 +1,5 @@
 import { cleanup, render } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { PlatformProvider } from "@/platform/usePlatform";
 import { useSelection } from "@/runtime/selection";
@@ -7,7 +7,7 @@ import { useAppStore } from "@/runtime/store";
 import { DEFAULT_LAYOUT, useShellLayout } from "@/shell/layout";
 
 import { TerminalPane } from "./TerminalPane";
-import { useTerminals } from "./tabs.logic";
+import { HOME_SCOPE, useTerminals } from "./tabs.logic";
 
 /**
  * What a focused shell does with a keystroke. xterm asks `attachCustomKeyEventHandler` whether it should handle a
@@ -16,6 +16,7 @@ import { useTerminals } from "./tabs.logic";
 
 const fake = vi.hoisted(() => ({
   handlers: [] as ((event: KeyboardEvent) => boolean)[],
+  selection: false,
 }));
 
 vi.mock("@xterm/xterm", () => {
@@ -34,6 +35,10 @@ vi.mock("@xterm/xterm", () => {
     attachCustomKeyEventHandler(handler: (event: KeyboardEvent) => boolean): void {
       fake.handlers.push(handler);
     }
+    hasSelection(): boolean {
+      return fake.selection;
+    }
+    clearSelection(): void {}
     write(): void {}
     focus(): void {}
     dispose(): void {}
@@ -59,6 +64,7 @@ function press(init: KeyboardEventInit): boolean | undefined {
 beforeEach(() => {
   Object.defineProperty(navigator, "userAgent", { value: LINUX, configurable: true });
   fake.handlers.length = 0;
+  fake.selection = false;
   useTerminals.getState().reset();
   useAppStore.setState({
     projects: [{ id: "p1", name: "App", path: "/work/app", branch: null, remote: null, trusted: true, addedAt: 1 }],
@@ -66,7 +72,8 @@ beforeEach(() => {
     welcome: null,
   });
   useSelection.setState({ threadId: null });
-  useShellLayout.setState({ ...DEFAULT_LAYOUT, terminalOpen: true });
+  useShellLayout.setState(DEFAULT_LAYOUT);
+  useTerminals.getState().setOpen(HOME_SCOPE, true);
 });
 
 afterEach(() => {
@@ -91,7 +98,6 @@ describe("the terminal's keyboard", () => {
       { key: "k", name: "kill to the end" },
       { key: "b", name: "back a character" },
       { key: "w", name: "delete a word" },
-      { key: "j", name: "accept the line" },
     ];
     for (const { key, name } of readline) {
       expect(
@@ -109,8 +115,33 @@ describe("the terminal's keyboard", () => {
     );
 
     expect(press({ key: "p", code: "KeyP", ctrlKey: true, shiftKey: true })).toBe(false);
-    expect(press({ key: "j", code: "KeyJ", ctrlKey: true, shiftKey: true })).toBe(false);
+    expect(press({ key: "j", code: "KeyJ", ctrlKey: true })).toBe(false);
     expect(press({ key: "b", code: "KeyB", ctrlKey: true, altKey: true })).toBe(false);
+  });
+
+  it("hands Ctrl+V to the browser's paste, and Ctrl+C to its copy only over a selection", () => {
+    render(
+      <PlatformProvider platform={null}>
+        <TerminalPane />
+      </PlatformProvider>,
+    );
+    expect(press({ key: "v", code: "KeyV", ctrlKey: true })).toBe(false);
+    expect(press({ key: "V", code: "KeyV", ctrlKey: true, shiftKey: true })).toBe(false);
+    // Nothing selected: Ctrl+C is the shell's interrupt.
+    expect(press({ key: "c", code: "KeyC", ctrlKey: true })).toBe(true);
+    fake.selection = true;
+    expect(press({ key: "c", code: "KeyC", ctrlKey: true })).toBe(false);
+  });
+
+  it("reads the clipboard keys by the letter the layout types", () => {
+    render(
+      <PlatformProvider platform={null}>
+        <TerminalPane />
+      </PlatformProvider>,
+    );
+    // Dvorak: QWERTY's V key types K, readline's kill to the end; the period key types V.
+    expect(press({ key: "k", code: "KeyV", ctrlKey: true })).toBe(true);
+    expect(press({ key: "v", code: "Period", ctrlKey: true })).toBe(false);
   });
 
   it("does not answer to a plain letter", () => {

@@ -105,7 +105,7 @@ function ShelfSessions({ rows, draw }: { rows: SessionThreadRow[]; draw: (row: R
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scrollRef.current,
-    estimateSize: () => 60,
+    estimateSize: () => 78,
     getItemKey: (index) => rows[index]?.thread.id ?? index,
     overscan: 8,
   });
