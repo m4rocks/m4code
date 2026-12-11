@@ -25,7 +25,6 @@ export type SessionMenuIcon =
   | "archive"
   | "unarchive"
   | "fork"
-  | "review"
   | "compact"
   | "delete";
 
@@ -101,7 +100,6 @@ export function buildSessionMenu(thread: SessionThread, now: number): SessionMen
       ? { kind: "action", id: "unarchive", label: "Unarchive", icon: "unarchive" }
       : { kind: "action", id: "archive", label: "Archive", icon: "archive" },
     { kind: "action", id: "fork", label: "Fork", icon: "fork" },
-    { kind: "action", id: "review", label: "Review", icon: "review" },
     { kind: "action", id: "compact", label: "Compact", icon: "compact" },
     { kind: "separator" },
     { kind: "action", id: "delete", label: "Delete", icon: "delete", destructive: true },

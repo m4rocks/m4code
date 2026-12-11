@@ -9,7 +9,6 @@ import {
   GitFork,
   Pin,
   PinOff,
-  ScanSearch,
   ScrollText,
   SquarePen,
   Trash2,
@@ -92,7 +91,6 @@ const ICONS: Record<SessionMenuIcon, ComponentType<{ className?: string }>> = {
   archive: Archive,
   unarchive: ArchiveRestore,
   fork: GitFork,
-  review: ScanSearch,
   compact: ScrollText,
   delete: Trash2,
 };
