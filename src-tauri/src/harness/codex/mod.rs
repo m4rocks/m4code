@@ -197,7 +197,6 @@ const CODEX_CAPABILITIES: super::capabilities::Capabilities = {
             Fact::supported(CODEX_TERMS, "text_generation::codex_launch"),
             Fact::supported(CODEX_TERMS, "thread::plan_updates"),
         ],
-        warning: None,
     }
 };
 
@@ -451,7 +450,6 @@ pub const PROVIDER: Provider = Provider {
     windows_fallback: None,
     server: "codex-acp",
     missing: "npx was not found on PATH. Codex subagents need Node.js.",
-    warning: None,
     cross_harness_default: true,
     task_args: super::runner::no_args,
     environment: super::runner::codex_env,

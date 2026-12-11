@@ -551,10 +551,13 @@
   body,
   #root {
     height: 100%;
+    height: 100dvh;
+    overscroll-behavior: none;
   }
 
   html {
     @apply bg-window;
+    -webkit-text-size-adjust: 100%;
   }
 
   body {
@@ -562,6 +565,7 @@
     font-weight: 400;
     overflow: hidden;
     -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
     /* An app, not a page: nothing selects by default. What is typed in selects, and so do messages, which opt back in
        with `select-text` (ChatMarkdown); Monaco and the terminal keep their own selection. */
     user-select: none;
@@ -630,6 +634,20 @@
 @media (max-width: 767px), (pointer: coarse) {
   :root {
     --topbar-h: calc(var(--touch-target) + 0.25rem);
+  }
+
+  /* Prevent iOS Safari from auto-zooming when focusing inputs, and remove 300ms double-tap delay on touch devices. */
+  button,
+  a,
+  [role="button"] {
+    touch-action: manipulation;
+  }
+
+  input,
+  textarea,
+  select,
+  .composer-editor {
+    font-size: 16px;
   }
 
   [data-slot="input-group"] {

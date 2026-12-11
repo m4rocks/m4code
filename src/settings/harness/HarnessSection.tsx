@@ -92,9 +92,6 @@ function HarnessRow({
         <>
           <span className={cn("block", TONE[status.tone])}>{status.text}</span>
           {showPicked ? <span className="block truncate">{names.join(" · ")}</span> : null}
-          {config.warning !== null ? (
-            <span className="block text-warning">{config.warning}</span>
-          ) : null}
         </>
       }
       control={
@@ -308,12 +305,7 @@ function HarnessDetail({
       <SettingsSection title="Delegation">
         <SettingRow
           label="Allow cross-harness subagents"
-          description={
-            <>
-              <span className="block">{delegation.detail}</span>
-              {config.warning === null ? null : <span className="block text-warning">{config.warning}</span>}
-            </>
-          }
+          description={delegation.detail}
           control={
             <Switch
               aria-label="Allow cross-harness subagents"

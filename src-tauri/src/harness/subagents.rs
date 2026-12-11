@@ -40,8 +40,6 @@ pub struct Provider {
     pub server: &'static str,
     /// The failure when `program` can't be found.
     pub missing: &'static str,
-    /// A risk the settings page shows before the agent is switched on, such as a sign-in its maker's terms forbid here.
-    pub warning: Option<&'static str>,
     /// Where "Allow cross-harness subagents" starts, before the user changes it. Kept here rather than in the
     /// adapter's capabilities so a build without the adapter still saves the right default.
     pub cross_harness_default: bool,

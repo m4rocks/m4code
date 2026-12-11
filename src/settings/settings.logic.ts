@@ -65,6 +65,21 @@ export function themeSetting(settings: JsonValue | null): Theme {
 
 export function applyTheme(theme: Theme): void {
   document.documentElement.dataset.theme = theme;
+  const existing = document.querySelector<HTMLMetaElement>('meta[name="theme-color"][data-dynamic]');
+  if (theme === "system") {
+    existing?.remove();
+    return;
+  }
+  const color = theme === "light" ? "#ffffff" : "#121212";
+  if (existing) {
+    existing.content = color;
+    return;
+  }
+  const meta = document.createElement("meta");
+  meta.name = "theme-color";
+  meta.dataset.dynamic = "true";
+  meta.content = color;
+  document.head.append(meta);
 }
 
 export const PERMISSIONS: readonly Permission[] = ["read-only", "auto", "full-access"];

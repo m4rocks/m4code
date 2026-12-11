@@ -224,6 +224,7 @@ function TabButton({ tab, active }: { tab: TerminalTab; active: boolean }) {
       <button
         type="button"
         role="tab"
+        data-touch="off"
         aria-selected={active}
         aria-label={tab.title}
         title={exited ? `${tab.cwd} (exited)` : tab.cwd}
@@ -236,6 +237,7 @@ function TabButton({ tab, active }: { tab: TerminalTab; active: boolean }) {
       <Button
         size="icon-xs"
         variant="ghost"
+        data-touch="off"
         aria-label={`Close ${tab.title}`}
         className="size-4 opacity-60 group-hover:opacity-100"
         onClick={() => useTerminals.getState().close(tab.key)}
@@ -323,6 +325,7 @@ export function TerminalPane() {
         <Button
           size="icon-xs"
           variant="ghost"
+          data-touch="off"
           className="shrink-0"
           aria-label="New terminal"
           title={cwd === null ? "No folder to open a shell in yet" : `New shell in ${cwd}`}

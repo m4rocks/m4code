@@ -331,7 +331,7 @@ function FitViewOnChange({ signature }: { signature: string }) {
   const { fitView } = useReactFlow();
   useEffect(() => {
     const id = window.requestAnimationFrame(() => {
-      void fitView({ padding: 0.22, duration: 220, maxZoom: 1.05 });
+      void fitView({ padding: 0.28, duration: 220, maxZoom: 1.05 });
     });
     return () => window.cancelAnimationFrame(id);
   }, [fitView, signature]);
@@ -376,8 +376,8 @@ export function DevicesMap({ snapshot, isDesktop, selfLabel, selected, onSelect,
           edges={edges}
           nodeTypes={NODE_TYPES}
           fitView
-          fitViewOptions={{ padding: 0.22, maxZoom: 1.05 }}
-          minZoom={0.45}
+          fitViewOptions={{ padding: 0.28, maxZoom: 1.05 }}
+          minZoom={0.35}
           maxZoom={1.5}
           nodesConnectable={false}
           elementsSelectable

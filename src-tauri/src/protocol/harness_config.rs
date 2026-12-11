@@ -25,8 +25,6 @@ pub struct HarnessConfig {
     pub claude: Option<ClaudeHarnessConfig>,
     /// Every action the adapter declares, available or not (`capabilities.rs`).
     pub features: Vec<AdapterFeature>,
-    /// A standing risk of running this agent, such as a sign-in its maker's terms forbid here.
-    pub warning: Option<String>,
 }
 
 /// The one "Allow cross-harness subagents" switch: receiving delegated work and delegating out are the same choice.

@@ -43,9 +43,6 @@ const CLAUDE_CAPABILITIES: super::capabilities::Capabilities = {
             Fact::supported(CLAUDE_TERMS, "text_generation::claude_launch"),
             Fact::supported(CLAUDE_TERMS, "thread::plan_updates"),
         ],
-        warning: Some(
-            "Consumer Pro/Max plans are governed by Anthropic's Consumer Terms; m4code runs the official unmodified Claude Code CLI with your own direct sign-in.",
-        ),
     }
 };
 

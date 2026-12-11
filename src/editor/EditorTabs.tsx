@@ -69,6 +69,7 @@ export function EditorTabs() {
             >
               <button
                 type="button"
+                data-touch="off"
                 onClick={() => activate(index)}
                 aria-current={isActive ? "true" : undefined}
                 title={subtitle === null ? title : `${title} — ${subtitle}`}
@@ -86,6 +87,7 @@ export function EditorTabs() {
               </button>
               <button
                 type="button"
+                data-touch="off"
                 aria-label={`Close ${title}`}
                 title={`Close ${title}`}
                 onClick={() => requestClose(index)}

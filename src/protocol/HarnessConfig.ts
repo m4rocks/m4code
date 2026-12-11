@@ -32,8 +32,4 @@ claude: ClaudeHarnessConfig | null,
 /**
  * Every action the adapter declares, available or not (`capabilities.rs`).
  */
-features: Array<AdapterFeature>, 
-/**
- * A standing risk of running this agent, such as a sign-in its maker's terms forbid here.
- */
-warning: string | null, };
+features: Array<AdapterFeature>, };

@@ -30,7 +30,6 @@ function config(overrides: Partial<HarnessConfig> = {}): HarnessConfig {
     delegation: { on: false, crossHarness: false, refusal: null },
     claude: null,
     features: [],
-    warning: null,
     ...overrides,
   };
 }

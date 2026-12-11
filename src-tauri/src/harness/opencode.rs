@@ -117,7 +117,6 @@ const OPENCODE_CAPABILITIES: super::capabilities::Capabilities = {
             Fact::supported(OPENCODE_TERMS, "opencode::text_generation_launch"),
             Fact::unsupported("OpenCode does not emit structured plan updates over ACP.", OPENCODE_TERMS),
         ],
-        warning: None,
     }
 };
 
@@ -192,7 +191,6 @@ pub const PROVIDER: Provider = Provider {
     windows_fallback: None,
     server: "opencode",
     missing: "opencode was not found on PATH. OpenCode subagents need OpenCode installed.",
-    warning: None,
     cross_harness_default: true,
     task_args: super::runner::no_args,
     environment: super::runner::opencode_env,

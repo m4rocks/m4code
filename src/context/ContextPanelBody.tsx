@@ -22,6 +22,7 @@ import { toast } from "sonner";
 import { useFind } from "@/chat/find/useFind";
 import { HarnessLogo } from "@/components/HarnessLogo";
 import { recentProjectId } from "@/composer/controls.logic";
+import { useNarrow } from "@/hooks/useMediaQuery";
 import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 import { usePlatform } from "@/platform/usePlatform";
@@ -173,6 +174,7 @@ function OpenInEditor({ cwd }: { cwd: string | null }) {
 }
 
 function Actions() {
+  const narrow = useNarrow();
   const { cwd, threadStatus } = useTargetFolder();
   const git = useGitStatus(cwd, threadStatus);
   const threadId = useSelection((state) => state.threadId);
@@ -232,13 +234,15 @@ function Actions() {
       {/* The folder, then git, then the session: one card, a hairline between the groups. */}
       <PanelRows>
         <OpenInEditor cwd={cwd} />
-        <ActionRow
-          icon={FileCode}
-          label="Editor mode"
-          active={split?.kind === "editor"}
-          disabled={cwd === null}
-          onClick={() => useShellLayout.getState().toggleSplit({ kind: "editor" })}
-        />
+        {narrow ? null : (
+          <ActionRow
+            icon={FileCode}
+            label="Editor mode"
+            active={split?.kind === "editor"}
+            disabled={cwd === null}
+            onClick={() => useShellLayout.getState().toggleSplit({ kind: "editor" })}
+          />
+        )}
         <ActionRow
           icon={FolderOpen}
           label="Open folder"

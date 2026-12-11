@@ -200,6 +200,7 @@ export function UsageFooter() {
               </span>
               <button
                 type="button"
+                data-touch="off"
                 onClick={() => void platform?.openExternal(row.dashboard ?? "")}
                 className="flex h-6 min-w-0 flex-1 items-center justify-between gap-1 rounded-[5px] border border-panel-border bg-background px-2 text-[12px] text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
               >

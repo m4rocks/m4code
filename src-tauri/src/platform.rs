@@ -562,6 +562,97 @@ pub fn git_branch(path: &Path) -> Option<String> {
     head.shorthand().ok().map(String::from).filter(|name| name != "HEAD")
 }
 
+/// Prevents automatic idle sleep while held so a running host and its sessions do not get suspended when the user
+/// walks away or connects from another device. The display may still turn off normally.
+pub struct WakeLock {
+    #[cfg(windows)]
+    release: Option<(std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>)>,
+    #[cfg(not(windows))]
+    child: Option<std::process::Child>,
+}
+
+impl WakeLock {
+    /// Acquire a system wake lock for the lifetime of the returned guard. Returns `None` if the platform cannot
+    /// provide one (logged, never fatal).
+    pub fn prevent_sleep() -> Option<Self> {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::Power::{ES_CONTINUOUS, ES_SYSTEM_REQUIRED, SetThreadExecutionState};
+            let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+            let (ready_tx, ready_rx) = std::sync::mpsc::channel::<bool>();
+            // `SetThreadExecutionState` is per-thread, so one dedicated thread holds it for the host's lifetime.
+            let handle = std::thread::Builder::new()
+                .name("m4code-wake-lock".into())
+                .spawn(move || {
+                    let prev = unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED) };
+                    let _ = ready_tx.send(prev != 0);
+                    if prev == 0 {
+                        return;
+                    }
+                    let _ = stop_rx.recv();
+                    unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
+                })
+                .ok()?;
+            match ready_rx.recv() {
+                Ok(true) => Some(Self { release: Some((stop_tx, handle)) }),
+                _ => {
+                    tracing::warn!("could not acquire Windows wake lock (SetThreadExecutionState failed)");
+                    let _ = handle.join();
+                    None
+                }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let pid = std::process::id().to_string();
+            match Command::new("caffeinate")
+                .args(["-i", "-w", &pid])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+            {
+                Ok(child) => Some(Self { child: Some(child) }),
+                Err(err) => {
+                    tracing::warn!(%err, "could not acquire macOS wake lock (caffeinate)");
+                    None
+                }
+            }
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            match Command::new("systemd-inhibit")
+                .args(["--what=idle", "--who=m4code", "--why=m4code host is running", "--mode=block", "sleep", "infinity"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+            {
+                Ok(child) => Some(Self { child: Some(child) }),
+                Err(err) => {
+                    tracing::debug!(%err, "could not acquire Linux wake lock (systemd-inhibit)");
+                    None
+                }
+            }
+        }
+    }
+}
+
+impl Drop for WakeLock {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        if let Some((tx, handle)) = self.release.take() {
+            drop(tx);
+            let _ = handle.join();
+        }
+        #[cfg(not(windows))]
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -744,5 +835,13 @@ bye
     fn env_expansion() {
         unsafe { std::env::set_var("M4CODE_TEST_X", "val") };
         assert_eq!(expand_env("a%M4CODE_TEST_X%b"), "avalb");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn wake_lock_acquires_and_releases_cleanly() {
+        let lock = WakeLock::prevent_sleep();
+        assert!(lock.is_some(), "Windows SetThreadExecutionState should succeed");
+        drop(lock);
     }
 }

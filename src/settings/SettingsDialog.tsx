@@ -6,6 +6,7 @@ import {
   LayoutGrid,
   MessagesSquare,
   Pencil,
+  Plus,
   RefreshCw,
   Settings2,
   Smartphone,
@@ -15,10 +16,12 @@ import {
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 
+import { AddProjectDialog } from "@/components/AddProjectDialog";
 import { DeviceIcon } from "@/components/DeviceIcon";
 import { useNarrow } from "@/hooks/useMediaQuery";
 import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
+import { usePlatform } from "@/platform/usePlatform";
 import { api } from "@/runtime/api";
 import { useAppStore } from "@/runtime/store";
 import { registerCommands } from "@/shell/commands/registry";
@@ -27,6 +30,7 @@ import { Button } from "@/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/ui/dialog";
 import { Input } from "@/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/ui/select";
+import { Spinner } from "@/ui/spinner";
 
 import { AboutSection } from "./AboutSection";
 import { GeneralSection } from "./GeneralSection";
@@ -117,10 +121,26 @@ const PAGES: Page[] = [
 
 /** The projects page: the folders sessions run in on the selected device. */
 function ProjectsPage({ hostId }: { hostId?: string | null }) {
+  const platform = usePlatform();
+  const environments = useAppStore((state) => state.environments);
   const projects = useAppStore((state) =>
     hostId && state.environments[hostId] ? state.environments[hostId].projects : state.projects,
   );
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
+  const [addingRemote, setAddingRemote] = useState(false);
+
+  const targetEnv = hostId ? environments[hostId] : undefined;
+  const pickFolder = platform?.kind === "desktop" && (targetEnv === undefined || targetEnv.isLocal) ? platform.pickFolder : null;
+
+  const addProject = () => {
+    if (pickFolder === null) {
+      setAddingRemote(true);
+      return;
+    }
+    void pickFolder()
+      .then((folder) => (folder === null ? undefined : api.addProject(folder, hostId ?? null)))
+      .catch((cause: unknown) => toast.error("Could not add the project", { description: messageOf(cause) }));
+  };
 
   const rename = async () => {
     if (renaming === null || renaming.name.trim() === "") return;
@@ -142,62 +162,71 @@ function ProjectsPage({ hostId }: { hostId?: string | null }) {
   };
 
   return (
-    <SettingsSection
-      title="Folders"
-      footnote={
-        projects.length === 0
-          ? "No projects yet. Add the folder you work in, and its sessions group under it."
-          : undefined
-      }
-    >
-      {projects.map((project) => (
-        <SettingRow
-          key={project.id}
-          label={
-            renaming?.id === project.id ? (
-              <Input
-                autoFocus
-                aria-label={`Rename ${project.name}`}
-                value={renaming.name}
-                onChange={(event) => setRenaming({ id: project.id, name: event.target.value })}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") void rename();
-                  if (event.key === "Escape") setRenaming(null);
-                }}
-                onBlur={() => void rename()}
-                className="h-8 max-w-[220px] text-[14px]"
-              />
-            ) : (
-              project.name
-            )
-          }
-          description={<span className="block truncate font-mono">{project.path}</span>}
-          control={
-            <>
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                aria-label={`Rename ${project.name}`}
-                title="Rename"
-                onClick={() => setRenaming({ id: project.id, name: project.name })}
-              >
-                <Pencil aria-hidden />
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                aria-label={`Remove ${project.name}`}
-                title="Remove"
-                onClick={() => void remove(project.id, project.name)}
-                className="hover:text-destructive"
-              >
-                <Trash2 aria-hidden />
-              </Button>
-            </>
-          }
-        />
-      ))}
-    </SettingsSection>
+    <>
+      <SettingsSection
+        title="Folders"
+        footnote={
+          projects.length === 0
+            ? "No projects yet. Add the folder you work in, and its sessions group under it."
+            : undefined
+        }
+      >
+        {projects.map((project) => (
+          <SettingRow
+            key={project.id}
+            label={
+              renaming?.id === project.id ? (
+                <Input
+                  autoFocus
+                  aria-label={`Rename ${project.name}`}
+                  value={renaming.name}
+                  onChange={(event) => setRenaming({ id: project.id, name: event.target.value })}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") void rename();
+                    if (event.key === "Escape") setRenaming(null);
+                  }}
+                  onBlur={() => void rename()}
+                  className="h-8 max-w-[220px] text-[14px]"
+                />
+              ) : (
+                project.name
+              )
+            }
+            description={<span className="block truncate font-mono">{project.path}</span>}
+            control={
+              <>
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={`Rename ${project.name}`}
+                  title="Rename"
+                  onClick={() => setRenaming({ id: project.id, name: project.name })}
+                >
+                  <Pencil aria-hidden />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={`Remove ${project.name}`}
+                  title="Remove"
+                  onClick={() => void remove(project.id, project.name)}
+                  className="hover:text-destructive"
+                >
+                  <Trash2 aria-hidden />
+                </Button>
+              </>
+            }
+          />
+        ))}
+        <div className="px-6 py-3">
+          <Button variant="outline" size="sm" onClick={addProject} className="gap-1.5">
+            <Plus aria-hidden className="size-3.5" />
+            Add project…
+          </Button>
+        </div>
+      </SettingsSection>
+      <AddProjectDialog open={addingRemote} onOpenChange={setAddingRemote} defaultHostId={hostId} />
+    </>
   );
 }
 
@@ -217,7 +246,13 @@ function PageContent({ page, hostId }: { page: PageId; hostId: string | null }) 
       return <NotificationsSection />;
     case "devices":
       return (
-        <Suspense fallback={null}>
+        <Suspense
+          fallback={
+            <div className="flex flex-1 items-center justify-center py-12 text-muted-foreground">
+              <Spinner className="size-4" />
+            </div>
+          }
+        >
           <DevicesSection />
         </Suspense>
       );
@@ -282,7 +317,7 @@ function SettingsDialogBody({
   const current = PAGES.find((candidate) => candidate.id === page) ?? PAGES[0]!;
 
   return (
-    <div className="flex h-[min(620px,calc(100vh-6rem))] min-h-0">
+    <div className={cn("flex min-h-0", narrow ? "h-[calc(100dvh-2rem)]" : "h-[min(620px,calc(100dvh-6rem))]")}>
       {narrow ? null : (
         <nav
           aria-label="Settings pages"
@@ -340,19 +375,20 @@ function SettingsDialogBody({
           </div>
           <p className="text-[12.5px] text-muted-foreground">{current.blurb}</p>
           {narrow ? (
-            <div className="mt-2 flex flex-wrap gap-1">
+            <div className="-mx-6 mt-2 flex gap-1 overflow-x-auto px-6 pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
               {PAGES.map((entry) => (
                 <button
                   key={entry.id}
                   type="button"
+                  data-touch="off"
                   aria-current={entry.id === page ? "page" : undefined}
                   onClick={() => onSelectPage(entry.id)}
                   className={cn(
-                    "flex h-8 items-center gap-1.5 rounded-md px-2.5 text-[13px]",
+                    "flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-[13px] whitespace-nowrap",
                     entry.id === page ? "bg-row-active text-foreground" : "text-muted-foreground",
                   )}
                 >
-                  <entry.icon aria-hidden className="size-3" />
+                  <entry.icon aria-hidden className="size-3 shrink-0" />
                   {entry.label}
                 </button>
               ))}
@@ -365,10 +401,12 @@ function SettingsDialogBody({
         </div>
 
         <footer className="flex shrink-0 items-center gap-3 border-t border-border px-6 py-3 text-[12px] text-subtle-foreground">
-          <span className="inline-flex items-center gap-1">
-            <kbd className="rounded border border-border bg-muted px-1 py-px font-mono text-[11px]">Esc</kbd>
-            close
-          </span>
+          {narrow ? null : (
+            <span className="inline-flex items-center gap-1">
+              <kbd className="rounded border border-border bg-muted px-1 py-px font-mono text-[11px]">Esc</kbd>
+              close
+            </span>
+          )}
           <span className="ms-auto">
             {multiDevice
               ? "Shared settings sync across connected devices"

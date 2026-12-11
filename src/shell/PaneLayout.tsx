@@ -68,12 +68,6 @@ const rightHandle = cn(
   grip,
 );
 
-function remember(group: string) {
-  return (layout: Layout, meta: LayoutChangedMeta): void => {
-    if (meta.isUserInteraction) saveSizes(group, withoutCollapsed(layout));
-  };
-}
-
 /** How long a pane takes to open, close or change width when the app moves it; a drag follows the pointer instead. */
 const PANE_MOTION_MS = 220;
 
@@ -122,13 +116,38 @@ export function PaneLayout({
   const showTerminal = terminalOpen && bottom != null;
   // A collapsed pane is still in the tree (see above), so it is made inert: Tab and screen readers skip what is hidden.
 
+  const leftExpanded = useRef(showLeft);
+  const rightExpanded = useRef(showRight);
+  const splitExpanded = useRef(showSplit);
+  const terminalExpanded = useRef(showTerminal);
+
   const rememberColumns = (_layout: Layout, meta: LayoutChangedMeta) => {
-    if (!meta.isUserInteraction) return;
+    if (!meta.isUserInteraction) {
+      if (!showLeft && !leftPanel.current?.isCollapsed()) leftPanel.current?.collapse();
+      return;
+    }
     if (showLeft) saveWidth("left", leftPanel.current?.getSize().inPixels ?? 0);
   };
   const rememberRight = (_layout: Layout, meta: LayoutChangedMeta) => {
-    if (!meta.isUserInteraction) return;
+    if (!meta.isUserInteraction) {
+      if (!showRight && !rightPanel.current?.isCollapsed()) rightPanel.current?.collapse();
+      return;
+    }
     if (showRight) saveWidth("cards", rightPanel.current?.getSize().inPixels ?? 0);
+  };
+  const rememberSplit = (layout: Layout, meta: LayoutChangedMeta) => {
+    if (!meta.isUserInteraction) {
+      if (!showSplit && !splitPanel.current?.isCollapsed()) splitPanel.current?.collapse();
+      return;
+    }
+    saveSizes("chat-split", withoutCollapsed(layout));
+  };
+  const rememberRows = (layout: Layout, meta: LayoutChangedMeta) => {
+    if (!meta.isUserInteraction) {
+      if (!showTerminal && !terminalPanel.current?.isCollapsed()) terminalPanel.current?.collapse();
+      return;
+    }
+    saveSizes("rows", withoutCollapsed(layout));
   };
 
   // Only the group whose own pane moved eases to its new width; nested groups (like the right cards when the left
@@ -139,22 +158,44 @@ export function PaneLayout({
   useGroupMotion(root, "chat-split", String(showSplit));
   useGroupMotion(root, "rows", String(showTerminal));
 
-  // Before paint, so a pane that starts closed never flashes open for a frame. Each pane syncs only on its own flag.
-  useLayoutEffect(() => {
-    syncPanel(leftPanel.current, showLeft);
-  }, [showLeft]);
-  useLayoutEffect(() => {
-    syncPanel(rightPanel.current, showRight);
-  }, [showRight]);
-  useLayoutEffect(() => {
-    syncPanel(splitPanel.current, showSplit);
-  }, [showSplit]);
-  useLayoutEffect(() => {
-    syncPanel(terminalPanel.current, showTerminal);
-  }, [showTerminal]);
-
   // Default split share keeps the conversation larger than the split pane.
   const defaultSplitPercent = String(SPLIT_PANE_CONFIG[activeSplit?.kind ?? "github"].defaultPercent);
+
+  // Before paint, so a pane that starts closed never flashes open for a frame. Each pane syncs only on its own flag.
+  // A pane that mounted collapsed (`defaultSize={0}`) has no remembered expanded size yet, so its first open resizes
+  // to its default width/share instead of clamping to `minSize`.
+  useLayoutEffect(() => {
+    if (showLeft && !leftExpanded.current) {
+      leftExpanded.current = true;
+      leftPanel.current?.resize(loadWidth("left"));
+    } else {
+      syncPanel(leftPanel.current, showLeft);
+    }
+  }, [showLeft]);
+  useLayoutEffect(() => {
+    if (showRight && !rightExpanded.current) {
+      rightExpanded.current = true;
+      rightPanel.current?.resize(loadWidth("cards"));
+    } else {
+      syncPanel(rightPanel.current, showRight);
+    }
+  }, [showRight]);
+  useLayoutEffect(() => {
+    if (showSplit && !splitExpanded.current) {
+      splitExpanded.current = true;
+      splitPanel.current?.resize(defaultSplitPercent);
+    } else {
+      syncPanel(splitPanel.current, showSplit);
+    }
+  }, [showSplit, defaultSplitPercent]);
+  useLayoutEffect(() => {
+    if (showTerminal && !terminalExpanded.current) {
+      terminalExpanded.current = true;
+      terminalPanel.current?.resize("30");
+    } else {
+      syncPanel(terminalPanel.current, showTerminal);
+    }
+  }, [showTerminal]);
 
   return (
     <div ref={root} className={cn("flex min-h-0 flex-1 bg-background", className)}>
@@ -164,7 +205,7 @@ export function PaneLayout({
           panelRef={leftPanel}
           collapsible
           collapsedSize={0}
-          defaultSize={loadWidth("left")}
+          defaultSize={showLeft ? loadWidth("left") : 0}
           minSize={COLUMN_WIDTHS.left.min}
           maxSize={COLUMN_WIDTHS.left.max}
           groupResizeBehavior="preserve-pixel-size"
@@ -183,7 +224,7 @@ export function PaneLayout({
                 orientation="vertical"
                 id="rows"
                 defaultLayout={loadSizes("rows")}
-                onLayoutChanged={remember("rows")}
+                onLayoutChanged={rememberRows}
                 className="min-h-0 flex-1"
               >
                 <ResizablePanel id="content" className="min-h-0">
@@ -198,7 +239,7 @@ export function PaneLayout({
                         orientation="horizontal"
                         id="chat-split"
                         defaultLayout={loadSizes("chat-split")}
-                        onLayoutChanged={remember("chat-split")}
+                        onLayoutChanged={rememberSplit}
                         className="h-full"
                       >
                         <ResizablePanel id="main" minSize="35" className="min-w-0">
@@ -211,7 +252,7 @@ export function PaneLayout({
                           collapsible
                           collapsedSize={0}
                           // Chat keeps most of the row; the split pane extends beside it like editor mode.
-                          defaultSize={defaultSplitPercent}
+                          defaultSize={showSplit ? defaultSplitPercent : 0}
                           minSize="28"
                           maxSize="65"
                           className="min-w-0"
@@ -227,7 +268,7 @@ export function PaneLayout({
                       panelRef={rightPanel}
                       collapsible
                       collapsedSize={0}
-                      defaultSize={loadWidth("cards")}
+                      defaultSize={showRight ? loadWidth("cards") : 0}
                       minSize={COLUMN_WIDTHS.cards.min}
                       maxSize={COLUMN_WIDTHS.cards.max}
                       groupResizeBehavior="preserve-pixel-size"
@@ -243,7 +284,7 @@ export function PaneLayout({
                   panelRef={terminalPanel}
                   collapsible
                   collapsedSize={0}
-                  defaultSize="30"
+                  defaultSize={showTerminal ? "30" : 0}
                   minSize="12"
                   className="min-h-0"
                 >

@@ -49,6 +49,7 @@ export function EditorPane() {
               type="button"
               variant="ghost"
               size="icon-xs"
+              data-touch="off"
               aria-label="Close editor pane"
               title="Close editor pane"
               onClick={() => useShellLayout.getState().closeSplit()}

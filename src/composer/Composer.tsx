@@ -678,15 +678,16 @@ export function Composer({
                 }}
               />
 
-              <button
-                type="button"
-                aria-label="Attach files"
-                title="Attach files, or paste and drop them"
-                onClick={() => fileInputRef.current?.click()}
-                className="ms-auto inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-row-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
-              >
-                <Paperclip className="size-[18px]" aria-hidden="true" />
-              </button>
+              <div className="ms-auto flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  aria-label="Attach files"
+                  title="Attach files, or paste and drop them"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-row-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
+                >
+                  <Paperclip className="size-[18px]" aria-hidden="true" />
+                </button>
 
               {stoppable ? (
                 <Tooltip>
@@ -751,6 +752,7 @@ export function Composer({
                   </TooltipContent>
                 </Tooltip>
               )}
+              </div>
             </div>
 
             <input

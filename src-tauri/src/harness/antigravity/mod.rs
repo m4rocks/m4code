@@ -25,9 +25,6 @@ const ANTIGRAVITY_TERMS: super::capabilities::Terms = super::capabilities::Terms
     sentence: "Running the unmodified Antigravity harness through its supported interfaces (ACP, subagent, headless CLI, MCP, skills, and hooks) is permitted.",
 };
 
-const ANTIGRAVITY_WARNING: &str =
-    "Antigravity's terms permit running the unmodified agy binary over ACP with your own account, but prohibit extracting credentials or proxying outside the official runtime.";
-
 const ANTIGRAVITY_CAPABILITIES: super::capabilities::Capabilities = {
     use super::capabilities::{Capabilities, Fact};
     Capabilities {
@@ -47,7 +44,6 @@ const ANTIGRAVITY_CAPABILITIES: super::capabilities::Capabilities = {
             Fact::supported(ANTIGRAVITY_TERMS, "antigravity::text_generation_launch"),
             Fact::supported(ANTIGRAVITY_TERMS, "thread::plan_updates"),
         ],
-        warning: Some(ANTIGRAVITY_WARNING),
     }
 };
 
@@ -174,7 +170,6 @@ pub const PROVIDER: Provider = Provider {
     windows_fallback: Some("agy/bin/agy.exe"),
     server: "agy",
     missing: "agy was not found. Antigravity subagents need the Antigravity CLI installed.",
-    warning: Some(ANTIGRAVITY_WARNING),
     cross_harness_default: true,
     task_args: super::runner::antigravity_args,
     environment: super::runner::no_env,

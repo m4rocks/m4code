@@ -91,12 +91,6 @@ fn config_of(settings: &Settings, harness: Harness, problem: Option<String>) -> 
             costly: costly(),
         }),
         features: features(harness),
-        warning: harness
-            .adapter()
-            .capabilities
-            .terms_warning()
-            .or_else(|| harness.agent().and_then(|agent| agent.provider().warning))
-            .map(str::to_string),
     }
 }
 

@@ -63,7 +63,8 @@ export function Shell() {
   const rightMinWidth = (!narrow && leftOpen ? loadWidth("left") : 0) + loadWidth("cards") + CHAT_MIN_WIDTH;
   const rightFits = useWindowMinWidth(rightMinWidth) && !narrow;
   const splitFits = useWindowMinWidth(leftWidth + splitMinWidth(split) + CHAT_MIN_WIDTH) && !narrow;
-  const splitActive = split !== null;
+  // The code editor is hidden on mobile viewports; keep GitHub and subagent overlays available.
+  const splitActive = split !== null && !(narrow && split.kind === "editor");
 
   // Mount the terminal lazily on first open and keep it alive afterward so shells persist.
   const [terminalMounted, setTerminalMounted] = useState(terminalOpen || hasTerminalTabs);
@@ -72,10 +73,16 @@ export function Shell() {
   // Opened over the conversation only on request, so shrinking the window never drops the cards over the chat.
   const [overlayOpen, setOverlayOpen] = useState(false);
   // Once the column fits again it docks, and an overlay left open must not come back the next time it stops fitting.
+  // Opening a split pane from the context overlay also dismisses the context overlay so closing the split returns to chat.
   const [fitsBefore, setFitsBefore] = useState(rightFits);
   if (fitsBefore !== rightFits) {
     setFitsBefore(rightFits);
     if (rightFits) setOverlayOpen(false);
+  }
+  const [splitBefore, setSplitBefore] = useState(splitActive);
+  if (splitBefore !== splitActive) {
+    setSplitBefore(splitActive);
+    if (splitActive) setOverlayOpen(false);
   }
   const rightFitsRef = useRef(rightFits);
   useEffect(() => {
@@ -141,7 +148,9 @@ export function Shell() {
           title: "Toggle editor",
           group: "View",
           shortcut: APP_SHORTCUTS.editor,
-          run: () => useShellLayout.getState().toggleSplit({ kind: "editor" }),
+          run: () => {
+            if (!narrowRef.current) useShellLayout.getState().toggleSplit({ kind: "editor" });
+          },
         },
         {
           id: "terminal.toggle",
@@ -188,7 +197,15 @@ export function Shell() {
     ) : null;
 
   return (
-    <div className="relative flex h-full min-h-0 flex-col bg-background">
+    <div
+      className="relative flex h-full min-h-0 flex-col bg-background"
+      style={{
+        paddingTop: "env(safe-area-inset-top)",
+        paddingBottom: "env(safe-area-inset-bottom)",
+        paddingLeft: "env(safe-area-inset-left)",
+        paddingRight: "env(safe-area-inset-right)",
+      }}
+    >
       {/* Kept mounted on mobile so drafts, scroll position and running terminals survive switching pages. It keeps its
           size under the sessions page rather than `display: none`: a panel group measured at zero defers its layout and
           later lays out from its default sizes, dropping the collapses made meanwhile, so the desktop sidebar came

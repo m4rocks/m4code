@@ -248,8 +248,6 @@ impl Handoff {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Capabilities {
     pub facts: [Fact; Group::ALL.len()],
-    /// Standing terms notice shown in Settings before enabling or delegating to this harness.
-    pub warning: Option<&'static str>,
 }
 
 impl Capabilities {
@@ -259,7 +257,6 @@ impl Capabilities {
         const TERMS: Terms = Terms::Unknown { url: "" };
         Self {
             facts: [Fact::unsupported(GONE, TERMS); Group::ALL.len()],
-            warning: None,
         }
     };
 
@@ -311,21 +308,6 @@ impl Capabilities {
             Capability::Allowed => Handoff::Any,
             Capability::Refused(reason) => Handoff::Never(reason),
         }
-    }
-
-    /// Standing terms warning for Settings: explicit notice or the first forbidden group's sentence.
-    pub const fn terms_warning(&self) -> Option<&'static str> {
-        if let Some(warning) = self.warning {
-            return Some(warning);
-        }
-        let mut i = 0;
-        while i < self.facts.len() {
-            if let Terms::Forbidden { sentence, .. } = self.facts[i].terms {
-                return Some(sentence);
-            }
-            i += 1;
-        }
-        None
     }
 }
 

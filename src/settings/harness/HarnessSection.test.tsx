@@ -37,7 +37,6 @@ const claude: HarnessConfig = {
       termsUrl: "https://example.com/terms",
     },
   ],
-  warning: null,
 };
 
 const codex: HarnessConfig = {
@@ -52,7 +51,6 @@ const codex: HarnessConfig = {
   delegation: { on: false, crossHarness: false, refusal: "Codex cannot run as a subagent here." },
   claude: null,
   features: [{ label: "Rewind messages", available: true, status: "Supported", reason: null, termsUrl: null }],
-  warning: null,
 };
 
 const infos: HarnessInfo[] = [

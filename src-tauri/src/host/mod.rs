@@ -828,6 +828,8 @@ pub struct Started {
     pub server: tokio::task::JoinHandle<()>,
     /// Held for the process's life: one host per data folder.
     _lock: Option<std::fs::File>,
+    /// Prevents automatic idle sleep while the host is running (display may still sleep).
+    _wake_lock: Option<crate::platform::WakeLock>,
 }
 
 pub struct Options {
@@ -960,7 +962,12 @@ pub async fn start(options: Options) -> Result<Launch, String> {
             host.session(&thread.id);
         }
     }
-    Ok(Launch::Started(Started { host, addr: bound.addr, server, _lock: lock }))
+    let wake_lock = if std::env::var_os("M4CODE_ACP_SERVER").is_none() && !cfg!(test) {
+        crate::platform::WakeLock::prevent_sleep()
+    } else {
+        None
+    };
+    Ok(Launch::Started(Started { host, addr: bound.addr, server, _lock: lock, _wake_lock: wake_lock }))
 }
 
 /// The settings `probe_harnesses` reads: the harnesses on offer, their executable, their model catalogs and ticks,

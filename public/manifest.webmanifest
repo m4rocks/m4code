@@ -1,0 +1,19 @@
+{
+  "name": "m4code",
+  "short_name": "m4code",
+  "description": "Run coding agents side by side across your paired desktops.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#121212",
+  "theme_color": "#121212",
+  "icons": [
+    {
+      "src": "/icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
