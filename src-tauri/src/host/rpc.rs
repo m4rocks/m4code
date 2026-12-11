@@ -171,7 +171,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                 host: host.descriptor(),
                 home: directories::BaseDirs::new().map(|d| d.home_dir().to_string_lossy().into_owned()).unwrap_or_default(),
                 projects: projects(host),
-                threads: host.db.threads(),
+                threads: host.decorate_summaries(host.db.threads()),
                 harnesses: host.harnesses_for_hello(),
                 usage: super::usage::windows(host),
                 settings: host.settings_value(),
@@ -191,7 +191,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             // Subscribed before the read: an event published in between reaches the client, which replays it over the
             // answer, and whole-entry events make that harmless.
             client.subscriptions.insert(id.clone());
-            let summary = host.db.thread(&id).ok_or_else(|| not_found("thread"))?;
+            let summary = host.decorate_summary(host.db.thread(&id).ok_or_else(|| not_found("thread"))?);
             // A running session saves a quarter second behind what it has published, so it answers for itself.
             let live = match host.running_session(&id) {
                 Some(session) => session.snapshot().await,
@@ -334,6 +334,45 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
         "threads.compact" => {
             let id = id_param(params)?;
             host.session(&id).send(Command::Compact);
+            ok()
+        }
+        "threads.attachGithub" => {
+            #[derive(Deserialize)]
+            struct P {
+                id: String,
+                #[serde(default)]
+                repo: Option<String>,
+                pull: bool,
+                number: u32,
+                #[serde(default)]
+                title: Option<String>,
+                #[serde(default)]
+                state: Option<crate::protocol::github::GithubState>,
+            }
+            let P { id, repo, pull, number, title, state } = parse(params)?;
+            if host.db.thread(&id).is_none() {
+                return Err(not_found("thread"));
+            }
+            let repo = repo.map(|r| r.trim().to_string()).filter(|r| !r.is_empty());
+            let item = crate::protocol::github::AttachedGithub { repo, pull, number, title, state };
+            host.attach_github(&id, &item);
+            ok()
+        }
+        "threads.detachGithub" => {
+            #[derive(Deserialize)]
+            struct P {
+                id: String,
+                #[serde(default)]
+                repo: Option<String>,
+                pull: bool,
+                number: u32,
+            }
+            let P { id, repo, pull, number } = parse(params)?;
+            if host.db.thread(&id).is_none() {
+                return Err(not_found("thread"));
+            }
+            let repo = repo.map(|r| r.trim().to_string()).filter(|r| !r.is_empty());
+            host.detach_github(&id, repo.as_deref(), pull, number);
             ok()
         }
         "threads.rewind" => {
@@ -1048,5 +1087,41 @@ mod tests {
         assert_eq!(res["queued"], false);
         assert_eq!(host.db.thread("t").unwrap().harness, crate::harness::Harness::Codex);
         host.stop_session("t", Duration::from_secs(1)).await;
+    }
+
+    #[tokio::test]
+    async fn attach_and_detach_github_round_trip_through_thread_state() {
+        let (host, _data) = host();
+        thread(&host, "t", None);
+        let mut client = client(&["read", "write"]);
+        dispatch(
+            &host,
+            &mut client,
+            "threads.attachGithub",
+            json!({ "id": "t", "pull": true, "number": 183, "title": "Fix model switch", "state": "merged" }),
+        )
+        .await
+        .unwrap();
+        let detail: ThreadDetail = serde_json::from_value(
+            dispatch(&host, &mut client, "threads.get", json!({ "id": "t" })).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(detail.state.attached_github.len(), 1);
+        assert_eq!(detail.state.attached_github[0].number, 183);
+        assert_eq!(detail.state.attached_github[0].title.as_deref(), Some("Fix model switch"));
+
+        dispatch(
+            &host,
+            &mut client,
+            "threads.detachGithub",
+            json!({ "id": "t", "pull": true, "number": 183 }),
+        )
+        .await
+        .unwrap();
+        let after: ThreadDetail = serde_json::from_value(
+            dispatch(&host, &mut client, "threads.get", json!({ "id": "t" })).await.unwrap(),
+        )
+        .unwrap();
+        assert!(after.state.attached_github.is_empty());
     }
 }

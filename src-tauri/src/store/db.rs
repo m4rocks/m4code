@@ -7,6 +7,7 @@ use std::sync::{Mutex, MutexGuard};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
+use crate::protocol::github::{AttachedGithub, GithubState};
 use crate::protocol::{Checkpoint, ContextUse, Device, Entry, EntryOrigin, Permission, Project, QueuedMessage, ThreadStatus, ThreadSummary};
 
 /// Each entry runs once, in order, inside the transaction that records it. Never edit or reorder one.
@@ -196,6 +197,22 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("0004_entry_timestamps", "ALTER TABLE thread_items ADD COLUMN created_at INTEGER;"),
     ("0005_entry_origins", "ALTER TABLE thread_items ADD COLUMN origin TEXT; ALTER TABLE queued_messages ADD COLUMN origin TEXT;"),
     ("0006_run_entry_index", "ALTER TABLE runs ADD COLUMN entry_index INTEGER;"),
+    (
+        "0007_thread_github",
+        r#"
+        CREATE TABLE thread_github (
+            thread_id TEXT NOT NULL,
+            repo TEXT NOT NULL DEFAULT '',
+            pull INTEGER NOT NULL,
+            number INTEGER NOT NULL,
+            title TEXT,
+            state TEXT,
+            position INTEGER NOT NULL,
+            PRIMARY KEY (thread_id, repo, pull, number)
+        ) WITHOUT ROWID;
+        CREATE INDEX thread_github_order ON thread_github(thread_id, position);
+        "#,
+    ),
 ];
 
 pub struct Db(Mutex<Connection>);
@@ -441,6 +458,7 @@ impl Db {
                 _ => None,
             },
             position: r.get(24)?,
+            current_step: None,
         })
     }
 
@@ -579,6 +597,7 @@ impl Db {
             "DELETE FROM queued_messages WHERE thread_id = ?1",
             "DELETE FROM runs WHERE thread_id = ?1",
             "DELETE FROM checkpoints WHERE thread_id = ?1",
+            "DELETE FROM thread_github WHERE thread_id = ?1",
             "DELETE FROM threads WHERE id = ?1",
         ] {
             let _ = tx.execute(sql, [id]);
@@ -598,6 +617,164 @@ impl Db {
     pub fn thread_meta(&self, thread_id: &str) -> Value {
         self.lock().query_row("SELECT meta FROM threads WHERE id = ?1", [thread_id], |r| r.get::<_, String>(0)).optional().ok().flatten()
             .and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_else(|| Value::Object(Default::default()))
+    }
+
+    // ---- attached GitHub items ----------------------------------------------------------------------------------
+
+    /// Most GitHub items one session keeps; the oldest go first when exceeded.
+    const MAX_ATTACHED_GITHUB: usize = 20;
+
+    fn github_state_to_str(state: GithubState) -> &'static str {
+        match state {
+            GithubState::Open => "open",
+            GithubState::Closed => "closed",
+            GithubState::Merged => "merged",
+        }
+    }
+
+    fn parse_github_state(raw: Option<String>) -> Option<GithubState> {
+        match raw.as_deref() {
+            Some("open") => Some(GithubState::Open),
+            Some("closed") => Some(GithubState::Closed),
+            Some("merged") => Some(GithubState::Merged),
+            _ => None,
+        }
+    }
+
+    pub fn attached_github(&self, thread_id: &str) -> Vec<AttachedGithub> {
+        let connection = self.lock();
+        let mut statement = connection
+            .prepare("SELECT repo, pull, number, title, state FROM thread_github WHERE thread_id = ?1 ORDER BY position ASC")
+            .unwrap();
+        statement
+            .query_map([thread_id], |r| {
+                let repo: String = r.get(0)?;
+                Ok(AttachedGithub {
+                    repo: (!repo.is_empty()).then_some(repo),
+                    pull: r.get::<_, i64>(1)? != 0,
+                    number: r.get::<_, i64>(2)? as u32,
+                    title: r.get(3)?,
+                    state: Self::parse_github_state(r.get(4)?),
+                })
+            })
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect()
+    }
+
+    /// Attach a GitHub issue or pull request unless already present (case-insensitive on repo). True if changed.
+    pub fn attach_github(&self, thread_id: &str, item: &AttachedGithub) -> bool {
+        let mut connection = self.lock();
+        let Ok(tx) = connection.transaction() else { return false };
+        let existing: Vec<(String, bool, u32)> = {
+            let mut stmt = tx
+                .prepare("SELECT repo, pull, number FROM thread_github WHERE thread_id = ?1 ORDER BY position ASC")
+                .unwrap();
+            stmt.query_map([thread_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? != 0, r.get::<_, i64>(2)? as u32)))
+                .unwrap()
+                .filter_map(Result::ok)
+                .collect()
+        };
+        let repo_norm = item.repo.as_deref().unwrap_or("");
+        if existing.iter().any(|(r, p, n)| r.eq_ignore_ascii_case(repo_norm) && *p == item.pull && *n == item.number) {
+            return false;
+        }
+        let next_pos: i64 = tx
+            .query_row("SELECT COALESCE(MAX(position), 0) + 1 FROM thread_github WHERE thread_id = ?1", [thread_id], |r| r.get(0))
+            .unwrap_or(1);
+        let state = item.state.map(Self::github_state_to_str);
+        if tx
+            .execute(
+                "INSERT INTO thread_github (thread_id, repo, pull, number, title, state, position) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![thread_id, repo_norm, item.pull as i64, item.number as i64, item.title, state, next_pos],
+            )
+            .is_err()
+        {
+            return false;
+        }
+        let overflow = (existing.len() + 1).saturating_sub(Self::MAX_ATTACHED_GITHUB);
+        if overflow > 0 {
+            let _ = tx.execute(
+                "DELETE FROM thread_github WHERE thread_id = ?1 AND position IN (SELECT position FROM thread_github WHERE thread_id = ?1 ORDER BY position ASC LIMIT ?2)",
+                params![thread_id, overflow as i64],
+            );
+        }
+        tx.commit().is_ok()
+    }
+
+    /// Detach a GitHub issue or pull request (case-insensitive on repo). True if removed.
+    pub fn detach_github(&self, thread_id: &str, repo: Option<&str>, pull: bool, number: u32) -> bool {
+        let repo_norm = repo.unwrap_or("");
+        self.lock()
+            .execute(
+                "DELETE FROM thread_github WHERE thread_id = ?1 AND lower(repo) = lower(?2) AND pull = ?3 AND number = ?4",
+                params![thread_id, repo_norm, pull as i64, number as i64],
+            )
+            .map(|rows| rows > 0)
+            .unwrap_or(false)
+    }
+
+    /// Record what GitHub says about an attached item's title and state. True when either changed.
+    pub fn set_github_status(
+        &self,
+        thread_id: &str,
+        repo: Option<&str>,
+        pull: bool,
+        number: u32,
+        title: &str,
+        state: GithubState,
+    ) -> bool {
+        let repo_norm = repo.unwrap_or("");
+        let state_str = Self::github_state_to_str(state);
+        self.lock()
+            .execute(
+                "UPDATE thread_github SET title = ?5, state = ?6
+                 WHERE thread_id = ?1 AND lower(repo) = lower(?2) AND pull = ?3 AND number = ?4
+                   AND (COALESCE(title, '') != ?5 OR COALESCE(state, '') != ?6)",
+                params![thread_id, repo_norm, pull as i64, number as i64, title, state_str],
+            )
+            .map(|rows| rows > 0)
+            .unwrap_or(false)
+    }
+
+    /// Every thread that has attached GitHub items, with its folder and items, for background status refreshes.
+    pub fn threads_with_attached_github(&self) -> Vec<(String, String, Vec<AttachedGithub>)> {
+        let connection = self.lock();
+        let mut statement = connection
+            .prepare(
+                "SELECT t.id, t.cwd, g.repo, g.pull, g.number, g.title, g.state
+                 FROM thread_github g
+                 JOIN threads t ON t.id = g.thread_id
+                 ORDER BY t.id ASC, g.position ASC",
+            )
+            .unwrap();
+        let mut grouped: Vec<(String, String, Vec<AttachedGithub>)> = Vec::new();
+        let rows = statement
+            .query_map([], |r| {
+                let repo: String = r.get(2)?;
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    AttachedGithub {
+                        repo: (!repo.is_empty()).then_some(repo),
+                        pull: r.get::<_, i64>(3)? != 0,
+                        number: r.get::<_, i64>(4)? as u32,
+                        title: r.get(5)?,
+                        state: Self::parse_github_state(r.get(6)?),
+                    },
+                ))
+            })
+            .unwrap();
+        for (id, cwd, item) in rows.filter_map(Result::ok) {
+            if let Some(last) = grouped.last_mut()
+                && last.0 == id
+            {
+                last.2.push(item);
+            } else {
+                grouped.push((id, cwd, vec![item]));
+            }
+        }
+        grouped
     }
 
     pub fn set_thread_meta(&self, thread_id: &str, meta: &Value) {
@@ -1118,5 +1295,41 @@ mod tests {
         assert!(db.thread("t").is_none());
         assert!(db.entries("t").is_empty());
         assert!(db.receipt("c").is_none());
+    }
+
+    #[test]
+    fn attached_github_items_deduplicate_update_detach_and_cap() {
+        let db = Db::in_memory();
+        let thread = ThreadSummary { id: "t".into(), cwd: "/w".into(), title: "x".into(), status: ThreadStatus::Idle, ..Default::default() };
+        db.insert_thread(&thread).unwrap();
+
+        let issue = AttachedGithub { repo: None, pull: false, number: 5, title: None, state: None };
+        let pr = AttachedGithub { repo: None, pull: true, number: 5, title: None, state: None };
+        let other = AttachedGithub { repo: Some("Org/Repo".into()), pull: false, number: 5, title: None, state: None };
+        assert!(db.attach_github("t", &issue));
+        assert!(!db.attach_github("t", &issue), "same issue twice");
+        assert!(db.attach_github("t", &pr), "pull request with same number is distinct");
+        assert!(db.attach_github("t", &other));
+        assert!(
+            !db.attach_github("t", &AttachedGithub { repo: Some("org/repo".into()), pull: false, number: 5, title: None, state: None }),
+            "repository names ignore case"
+        );
+        assert!(db.set_github_status("t", None, false, 5, "Fix build", GithubState::Open));
+        assert!(!db.set_github_status("t", None, false, 5, "Fix build", GithubState::Open), "unchanged status is a no-op");
+        assert!(db.set_github_status("t", None, false, 5, "Fix build", GithubState::Closed));
+        assert!(db.detach_github("t", Some("org/repo"), false, 5));
+
+        let items = db.attached_github("t");
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].title.as_deref(), Some("Fix build"));
+        assert_eq!(items[0].state, Some(GithubState::Closed));
+
+        for n in 10..35 {
+            db.attach_github("t", &AttachedGithub { repo: None, pull: false, number: n, title: None, state: None });
+        }
+        assert_eq!(db.attached_github("t").len(), Db::MAX_ATTACHED_GITHUB);
+
+        db.delete_thread("t");
+        assert!(db.attached_github("t").is_empty());
     }
 }

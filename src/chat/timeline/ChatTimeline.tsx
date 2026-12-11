@@ -11,7 +11,6 @@ import { pendingFor, settledSends, usePendingSends } from "@/runtime/pendingSend
 import { useAppStore } from "@/runtime/store";
 
 import { focusComposer, interruptThread } from "../actions";
-import { ChatStatusBanner } from "../ChatStatusBanner";
 import { matchesFor } from "../find/find.logic";
 import { useFind } from "../find/useFind";
 import { FindBar } from "../find/FindBar";
@@ -65,7 +64,6 @@ const EMPTY_QUEUED: QueuedMessage[] = [];
 type TimelineItem =
   | { kind: "row"; key: string; row: TimelineRow }
   | { kind: "turn"; key: string; header: TurnHeader }
-  | { kind: "banner"; key: string }
   | { kind: "starting"; key: string };
 
 function sameTimelineRow(a: TimelineRow, b: TimelineRow): boolean {
@@ -120,6 +118,7 @@ interface StepRowProps {
   dispatch: (action: ExpandAction) => void;
   cwd: string | null;
   streaming: boolean;
+  readOnly: boolean;
 }
 
 function areStepRowPropsEqual(prev: StepRowProps, next: StepRowProps): boolean {
@@ -130,6 +129,7 @@ function areStepRowPropsEqual(prev: StepRowProps, next: StepRowProps): boolean {
     prev.expand === next.expand &&
     prev.cwd === next.cwd &&
     prev.streaming === next.streaming &&
+    prev.readOnly === next.readOnly &&
     prev.dispatch === next.dispatch &&
     prev.checkpoints === next.checkpoints &&
     prev.config === next.config &&
@@ -148,6 +148,7 @@ const StepRow = memo(function StepRow({
   dispatch,
   cwd,
   streaming,
+  readOnly,
 }: StepRowProps) {
   switch (row.kind) {
     case "user":
@@ -157,10 +158,11 @@ const StepRow = memo(function StepRow({
           row={row}
           checkpoints={checkpoints}
           config={config}
+          readOnly={readOnly}
         />
       );
     case "agent":
-      return <AgentMessageRow threadId={threadId} row={row} />;
+      return <AgentMessageRow threadId={threadId} row={row} readOnly={readOnly} />;
     case "notice":
       return <NoticeRow row={row} />;
     case "boundary":
@@ -186,6 +188,7 @@ const StepRow = memo(function StepRow({
           open={open}
           full={full}
           cwd={cwd}
+          threadId={readOnly ? undefined : threadId}
           streaming={streaming && (only === null || only.kind === "thought")}
           stepOpen={stepOpen}
           onToggle={() => dispatch({ type: "toggle", key: only === null ? key : keyOf(only) })}
@@ -206,7 +209,7 @@ function rowOpen(row: TimelineRow, expand: ExpandState): boolean {
   return false;
 }
 
-export function ChatTimeline({ threadId }: { threadId: string }) {
+export function ChatTimeline({ threadId, readOnly = false }: { threadId: string; readOnly?: boolean }) {
   const entries = useAppStore((state) => state.details[threadId]?.entries) ?? EMPTY_ENTRIES;
   const entryTimestamps = useAppStore((state) => state.details[threadId]?.entryTimestamps);
   const entryOrigins = useAppStore((state) => state.details[threadId]?.entryOrigins);
@@ -215,9 +218,6 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
   // A turn waiting on the user is still running: only the host clearing its start says it is over.
   const busy = turnIsRunning(thread?.status, state?.turnStartedAt);
   const cwd = thread?.cwd ?? null;
-  const sessionNotice =
-    thread !== undefined &&
-    (thread.status === "failed" || thread.status === "limited");
 
   const [expand, dispatch] = useReducer(expandReducer, INITIAL_EXPAND);
   const spans = state?.turns ?? EMPTY_SPANS;
@@ -270,9 +270,8 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
         })),
     [pending, settled, entries.length],
   );
-  // Find in session: the bar's own store holds the query; the timeline counts what matches and brings the cursor's
-  // row into view. Matching rows get the old app's card highlight, and every turn is shown whole while find looks.
-  const findOpen = useFind((state) => state.open);
+  // Find in session: only active on the main interactive conversation, never hijacked by read-only subagent panes.
+  const findOpen = useFind((state) => !readOnly && state.open);
   const findQuery = useFind((state) => state.query);
   const findCursor = useFind((state) => state.cursor);
   const finding = findOpen && findQuery.trim().length > 0;
@@ -292,9 +291,8 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
     // Keyed as the turn header that replaces it (`fold.logic`), for the same reason as the pending rows.
     const lastPending = pendingRows[pendingRows.length - 1];
     if (lastPending !== undefined && turnStartedAt === null) folded.push({ kind: "starting", key: `turn-${lastPending.index}` });
-    if (sessionNotice) folded.push({ kind: "banner", key: "session-status" });
     return folded;
-  }, [rows, pendingRows, spans, entryTimestamps, busy, turnStartedAt, expand, finding, sessionNotice]);
+  }, [rows, pendingRows, spans, entryTimestamps, busy, turnStartedAt, expand, finding]);
 
   // Matches are counted over the conversation's rows and placed by where those rows sit among the items.
   const matchedRows = useMemo(() => {
@@ -312,8 +310,9 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
   const matchKey = matchedRows.join(",");
   const matchCount = matchedRows.length;
   useEffect(() => {
+    if (readOnly) return;
     useFind.getState().setCount(matchCount);
-  }, [matchCount]);
+  }, [matchCount, readOnly]);
   // The last *entry* is the one that gets the wider bottom gap, whatever the status row under it draws.
   const lastRowIndex = useMemo(() => {
     for (let at = items.length - 1; at >= 0; at -= 1) {
@@ -372,6 +371,7 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
 
   // Ctrl+O opens every step (and every folded output); Esc stops the turn, as the old app's chat scope did.
   useEffect(() => {
+    if (readOnly) return;
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
       const typing =
@@ -394,11 +394,11 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [busy, expand.detail, threadId]);
+  }, [busy, expand.detail, readOnly, threadId]);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <FindBar />
+      {readOnly ? null : <FindBar />}
       <div className="relative min-h-0 flex-1">
         <div
           ref={scrollRef}
@@ -418,15 +418,19 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
           onTouchMove={markReaderScroll}
           onPointerDown={markReaderScroll}
           onKeyDown={markReaderScroll}
-          aria-label="Conversation"
+          aria-label={readOnly ? "Subagent conversation" : "Conversation"}
           // A click anywhere in the conversation puts the caret back in the message box, unless it was a click on a
           // control or the end of a text selection — the old app did the same before a typed word.
-          onClick={(event) => {
-            const target = event.target as HTMLElement | null;
-            if (target?.closest("button, a, input, textarea, select, [role=menu]") !== null) return;
-            if ((window.getSelection()?.toString() ?? "").length > 0) return;
-            focusComposer();
-          }}
+          onClick={
+            readOnly
+              ? undefined
+              : (event) => {
+                  const target = event.target as HTMLElement | null;
+                  if (target?.closest("button, a, input, textarea, select, [role=menu]") !== null) return;
+                  if ((window.getSelection()?.toString() ?? "").length > 0) return;
+                  focusComposer();
+                }
+          }
           // The virtualizer places the rows and keeps the view still when one above it changes size; the browser's own
           // scroll anchoring would correct the same change a second time.
           className="scroll-thin h-full overflow-y-auto pt-6 [overflow-anchor:none]"
@@ -472,10 +476,6 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
                           starting={thread.status === "closed" || thread.status === "starting"}
                         />
                       ) : null
-                    ) : item.kind === "banner" ? (
-                      thread ? (
-                        <ChatStatusBanner thread={thread} />
-                      ) : null
                     ) : (
                       <StepRow
                         threadId={threadId}
@@ -493,6 +493,7 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
                           lastRow.row.kind === "work" &&
                           lastRow.row.key === item.row.key
                         }
+                        readOnly={readOnly}
                       />
                     )}
                   </div>
@@ -502,7 +503,7 @@ export function ChatTimeline({ threadId }: { threadId: string }) {
           </div>
         </div>
 
-        <SelectionQuote threadId={threadId} container={scrollRef} />
+        {readOnly ? null : <SelectionQuote threadId={threadId} container={scrollRef} />}
 
         {/* The old app's 18px fade: content dissolves into the strip above the message box. */}
         <div

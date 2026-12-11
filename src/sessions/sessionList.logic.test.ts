@@ -181,51 +181,35 @@ describe("child sessions", () => {
   const parent = thread({ id: "parent", createdAt: NOW - DAY, lastActivity: NOW - MINUTE });
   const child = thread({ id: "child", parentId: "parent", createdAt: NOW - HOUR, lastActivity: NOW - 2 * MINUTE });
 
-  it("moves a done parent onto the Done shelf, its children with it", () => {
-    const rows = buildSessionList([{ ...parent, settledAt: NOW - HOUR }, child], NOW);
-    expect(threadRowIds(rows)).toEqual([]);
-    expect(rows.filter((row) => row.kind === "shelf")).toEqual([{ kind: "shelf", shelf: "done", count: 1, expanded: false }]);
-
-    const open = buildSessionList([{ ...parent, settledAt: NOW - HOUR }, child], NOW, {
-      shelves: { done: true, snoozed: false, archived: false },
-    });
-    expect(threadRowIds(open)).toEqual(["parent"]);
-  });
-
-  it("shows the children of a working parent", () => {
+  it("omits subagents from the left session list because they live in the right sidebar", () => {
     const rows = buildSessionList([{ ...parent, settledAt: null, status: "working" }, child], NOW);
-    expect(threadRows(rows).map((row) => [row.thread.id, row.depth, row.childrenOpen])).toEqual([
-      ["parent", 0, true],
-      ["child", 1, false],
+    expect(threadRows(rows).map((row) => [row.thread.id, row.depth, row.childCount, row.childrenOpen])).toEqual([
+      ["parent", 0, 0, false],
     ]);
   });
 
-  it("keeps a finished subagent under its parent that is still going", () => {
-    const rows = buildSessionList([{ ...parent, status: "working" }, { ...child, settledAt: NOW - MINUTE }], NOW);
-    expect(threadRowIds(rows)).toEqual(["parent", "child"]);
-  });
-
-  it("folds a child away with the archived parent it belongs to", () => {
-    const rows = buildSessionList([{ ...parent, archivedAt: NOW - DAY }, child], NOW, {
-      childrenOpen: { parent: true },
+  it("omits subagents even when their parent is done, archived, or absent", () => {
+    const done = buildSessionList([{ ...parent, settledAt: NOW - HOUR }, child], NOW, {
+      shelves: { done: true, snoozed: false, archived: false },
     });
-    expect(threadRowIds(rows)).toEqual([]);
-  });
+    expect(threadRowIds(done)).toEqual(["parent"]);
 
-  it("stands a child on its own when its parent is gone", () => {
-    const rows = buildSessionList([child], NOW);
-    expect(threadRows(rows).map((row) => [row.thread.id, row.depth])).toEqual([["child", 0]]);
+    const archived = buildSessionList([{ ...parent, archivedAt: NOW - DAY }, child], NOW);
+    expect(threadRowIds(archived)).toEqual([]);
+
+    const orphan = buildSessionList([child], NOW);
+    expect(threadRowIds(orphan)).toEqual([]);
   });
 });
 
 describe("the flat list", () => {
-  it("lists every session at the top level for stepping", () => {
+  it("lists every top-level session for stepping without subagents", () => {
     const rows = buildSessionList(
       [thread({ id: "a" }), thread({ id: "kid", parentId: "a" }), thread({ id: "b", projectId: "p2" })],
       NOW,
       { flat: true },
     );
-    expect(threadRowIds(rows).sort()).toEqual(["a", "b", "kid"]);
+    expect(threadRowIds(rows).sort()).toEqual(["a", "b"]);
     expect(threadRows(rows).every((row) => row.depth === 0)).toBe(true);
   });
 

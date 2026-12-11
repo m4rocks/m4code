@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
+import { useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
 import type { Layout, LayoutChangedMeta, PanelImperativeHandle } from "react-resizable-panels";
 
 import { useNarrow } from "@/hooks/useMediaQuery";
@@ -8,6 +8,7 @@ import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/ui/resiz
 
 import {
   COLUMN_WIDTHS,
+  SPLIT_PANE_CONFIG,
   hidesLeft,
   loadSizes,
   loadWidth,
@@ -19,11 +20,12 @@ import {
 } from "./layout";
 
 /**
- * The one pane layout of the app: one flat surface for the top bar, the conversation and the sidebar, separated by
- * hairlines that double as resize handles, and the right sidebar as a stack of cards on that surface.
+ * The one pane layout of the app: one flat surface for the top bar, the conversation, the sidebar, and the universal
+ * splitscreen pane (editor, GitHub, subagents, future side chats), separated by hairlines that double as resize
+ * handles, and the right sidebar as a stack of cards on that surface.
  *
- * `preset="editor"` keeps chat and gives it an editor beside it, and minimises the right sidebar (D54). Panels are
- * slots: the timeline, composer, editor and terminal arrive through these props.
+ * When a split pane is open, it sits beside the conversation in a splitscreen where the conversation keeps most of
+ * the width, and the right context cards fold away until the split pane closes.
  *
  * The tree never changes shape. A hidden pane is collapsed to zero rather than left out of the tree, because
  * adding or removing a panel rebuilds the groups around it and React remounts everything inside them: the
@@ -31,24 +33,18 @@ import {
  * terminal's xterms — and the shells behind them — alive while the pane is hidden.
  */
 
-export type PanePreset = "default" | "editor";
-
 export interface PaneLayoutProps {
-  preset?: PanePreset;
   left?: ReactNode;
   main?: ReactNode;
-  /** False when the main slot draws its own panels, as the GitHub pane does. */
-  mainCard?: boolean;
   /** The right column: the inspector's own stack of cards, so this slot is not a card itself. */
   right?: ReactNode;
-  /** The right column holds a view that wants the room, as the GitHub pane does: wider, and no hairline before it. */
-  rightWide?: boolean;
-  editor?: ReactNode;
+  /** The universal splitscreen pane beside the conversation (editor, GitHub, subagent, side chat). */
+  split?: ReactNode;
   /** A terminal under the conversation, opened from the top bar; each session opens and closes its own. */
   bottom?: ReactNode;
   /** The top bar: over everything right of the session list, which takes the window's full height. */
   top?: ReactNode;
-  /** Drawn over everything under the top bar, as the right column is when the window is too narrow for it. */
+  /** Drawn over everything under the top bar, as a side pane is when the window is too narrow for it. */
   overlay?: ReactNode;
   className?: string;
 }
@@ -99,13 +95,10 @@ function useGroupMotion(root: RefObject<HTMLDivElement | null>, groupId: string,
 }
 
 export function PaneLayout({
-  preset = "default",
   left,
   main,
-  mainCard = true,
   right,
-  rightWide = false,
-  editor,
+  split,
   bottom,
   top,
   overlay,
@@ -114,33 +107,20 @@ export function PaneLayout({
   const narrow = useNarrow();
   const leftOpen = useShellLayout((state) => state.leftOpen);
   const rightOpen = useShellLayout((state) => state.rightOpen);
-  const expanded = useShellLayout((state) => state.expanded);
+  const activeSplit = useShellLayout((state) => state.split);
   const terminalOpen = useTerminalOpen();
 
   const leftPanel = useRef<PanelImperativeHandle | null>(null);
   const rightPanel = useRef<PanelImperativeHandle | null>(null);
-  const editorPanel = useRef<PanelImperativeHandle | null>(null);
+  const splitPanel = useRef<PanelImperativeHandle | null>(null);
   const terminalPanel = useRef<PanelImperativeHandle | null>(null);
 
-  const showLeft = !narrow && leftOpen && left != null && !hidesLeft(expanded);
-  const showRight = !narrow && rightOpen && right != null && preset !== "editor";
-  const showEditor = !narrow && expanded === "editor" && editor != null && preset === "editor";
+  const splitActive = activeSplit !== null;
+  const showLeft = !narrow && leftOpen && left != null && !hidesLeft(activeSplit);
+  const showRight = !narrow && rightOpen && right != null && !splitActive;
+  const showSplit = !narrow && splitActive && split != null;
   const showTerminal = terminalOpen && bottom != null;
   // A collapsed pane is still in the tree (see above), so it is made inert: Tab and screen readers skip what is hidden.
-
-  // The cards and the GitHub pane share the right column, each at the width it was last dragged to, kept across
-  // restarts; switching between them gives each its own back.
-  const rightColumn = rightWide ? "github" : "cards";
-  const wide = useRef(rightWide);
-  useEffect(() => {
-    if (wide.current === rightWide) return;
-    wide.current = rightWide;
-    // A frame later, once the panel has taken the new limits: the cards' maximum would clamp the GitHub pane, and its
-    // minimum the cards.
-    const target = loadWidth(rightWide ? "github" : "cards");
-    const frame = requestAnimationFrame(() => rightPanel.current?.resize(target));
-    return () => cancelAnimationFrame(frame);
-  }, [rightWide]);
 
   const rememberColumns = (_layout: Layout, meta: LayoutChangedMeta) => {
     if (!meta.isUserInteraction) return;
@@ -148,15 +128,15 @@ export function PaneLayout({
   };
   const rememberRight = (_layout: Layout, meta: LayoutChangedMeta) => {
     if (!meta.isUserInteraction) return;
-    if (showRight) saveWidth(rightColumn, rightPanel.current?.getSize().inPixels ?? 0);
+    if (showRight) saveWidth("cards", rightPanel.current?.getSize().inPixels ?? 0);
   };
 
   // Only the group whose own pane moved eases to its new width; nested groups (like the right cards when the left
   // sidebar toggles) keep instant layout so `preserve-pixel-size` never lags behind a CSS transition.
   const root = useRef<HTMLDivElement | null>(null);
   useGroupMotion(root, "columns", String(showLeft));
-  useGroupMotion(root, "content-split", `${showRight}:${rightWide}`);
-  useGroupMotion(root, "chat-editor", String(showEditor));
+  useGroupMotion(root, "content-split", String(showRight));
+  useGroupMotion(root, "chat-split", String(showSplit));
   useGroupMotion(root, "rows", String(showTerminal));
 
   // Before paint, so a pane that starts closed never flashes open for a frame. Each pane syncs only on its own flag.
@@ -167,11 +147,14 @@ export function PaneLayout({
     syncPanel(rightPanel.current, showRight);
   }, [showRight]);
   useLayoutEffect(() => {
-    syncPanel(editorPanel.current, showEditor);
-  }, [showEditor]);
+    syncPanel(splitPanel.current, showSplit);
+  }, [showSplit]);
   useLayoutEffect(() => {
     syncPanel(terminalPanel.current, showTerminal);
   }, [showTerminal]);
+
+  // Default split share keeps the conversation larger than the split pane.
+  const defaultSplitPercent = String(SPLIT_PANE_CONFIG[activeSplit?.kind ?? "github"].defaultPercent);
 
   return (
     <div ref={root} className={cn("flex min-h-0 flex-1 bg-background", className)}>
@@ -210,33 +193,30 @@ export function PaneLayout({
                     onLayoutChanged={rememberRight}
                     className="h-full"
                   >
-                    <ResizablePanel id="chat-editor-pane" minSize="30" className="min-w-0">
+                    <ResizablePanel id="chat-split-pane" minSize="30" className="min-w-0">
                       <ResizablePanelGroup
                         orientation="horizontal"
-                        id="chat-editor"
-                        defaultLayout={loadSizes("chat-editor")}
-                        onLayoutChanged={remember("chat-editor")}
+                        id="chat-split"
+                        defaultLayout={loadSizes("chat-split")}
+                        onLayoutChanged={remember("chat-split")}
                         className="h-full"
                       >
-                        <ResizablePanel id="main" minSize="30" className="min-w-0">
-                          {mainCard ? (
-                            <div className="h-full min-h-0 overflow-hidden bg-background">{main}</div>
-                          ) : (
-                            main
-                          )}
+                        <ResizablePanel id="main" minSize="35" className="min-w-0">
+                          <div className="h-full min-h-0 overflow-hidden bg-background">{main}</div>
                         </ResizablePanel>
-                        <ResizableHandle withHandle className={cn(line, !showEditor && "hidden")} />
+                        <ResizableHandle withHandle className={cn(line, !showSplit && "hidden")} />
                         <ResizablePanel
-                          id="editor"
-                          panelRef={editorPanel}
+                          id="split"
+                          panelRef={splitPanel}
                           collapsible
                           collapsedSize={0}
-                          // The editor is what the mode is for, so it takes most of the row and the chat keeps a column.
-                          defaultSize="68"
-                          minSize="30"
+                          // Chat keeps most of the row; the split pane extends beside it like editor mode.
+                          defaultSize={defaultSplitPercent}
+                          minSize="28"
+                          maxSize="65"
                           className="min-w-0"
                         >
-                          <div inert={!showEditor} className="h-full min-h-0 overflow-hidden bg-background">{editor}</div>
+                          <div inert={!showSplit} className="h-full min-h-0 overflow-hidden bg-background">{split}</div>
                         </ResizablePanel>
                       </ResizablePanelGroup>
                     </ResizablePanel>
@@ -247,9 +227,9 @@ export function PaneLayout({
                       panelRef={rightPanel}
                       collapsible
                       collapsedSize={0}
-                      defaultSize={loadWidth(rightColumn)}
-                      minSize={COLUMN_WIDTHS[rightColumn].min}
-                      maxSize={COLUMN_WIDTHS[rightColumn].max}
+                      defaultSize={loadWidth("cards")}
+                      minSize={COLUMN_WIDTHS.cards.min}
+                      maxSize={COLUMN_WIDTHS.cards.max}
                       groupResizeBehavior="preserve-pixel-size"
                       className="min-w-0"
                     >

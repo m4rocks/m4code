@@ -47,7 +47,7 @@ export function EditorTabs() {
     <>
       <div
         aria-label="Open editors"
-        className="flex h-9 shrink-0 items-stretch overflow-x-auto border-b border-panel-border bg-background"
+        className="flex min-w-0 flex-1 items-stretch overflow-x-auto bg-background"
       >
         {tabs.map((tab, index) => {
           const title = tabTitle(tab);

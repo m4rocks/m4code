@@ -540,6 +540,16 @@ impl Thread {
         }
     }
 
+    /// A turn whose last words are only the provider saying the usage limit was hit (Claude Code and Antigravity
+    /// sometimes end the turn normally with it as the answer): take that answer back and return the limit message,
+    /// so the turn fails as limited instead of looking finished.
+    pub fn take_limit_reply(&mut self) -> Option<String> {
+        let Some(Entry::Agent(text)) = self.entries.last() else { return None };
+        let message = super::limits::usage_limit_message(text)?;
+        self.entries.pop();
+        Some(message)
+    }
+
     /// Add what the user sent, and return where it went. Agents don't echo a live prompt back.
     pub fn sent(&mut self, text: impl Into<String>) -> Option<usize> {
         let text = text.into();

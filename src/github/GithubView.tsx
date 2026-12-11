@@ -1,6 +1,5 @@
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import {
-  ArrowLeft,
   CircleAlert,
   CircleDot,
   ExternalLink,
@@ -9,6 +8,7 @@ import {
   Lock,
   Plus,
   Terminal,
+  X,
 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { toast } from "sonner";
@@ -25,10 +25,9 @@ import { api } from "@/runtime/api";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
 import { readSetting } from "@/settings/settings.logic";
-import { useShellView } from "@/shell/view";
+import { useShellLayout } from "@/shell/layout";
 import { openTerminalIn, preferredCwd } from "@/terminal/tabs.logic";
 import { Button } from "@/ui/button";
-import { Panel } from "@/ui/panel";
 import { Spinner } from "@/ui/spinner";
 
 import { githubCheckout, githubComment, githubDetail, githubItems, githubRepo } from "./client";
@@ -58,8 +57,10 @@ import { EmptyState } from "./parts";
 const WIDE = 860;
 
 export function GithubView() {
-  const closeGithub = useShellView((state) => state.closeGithub);
-  const openedFor = useShellView((state) => state.githubCwd);
+  const closeGithub = useShellLayout((state) => state.closeSplit);
+  const split = useShellLayout((state) => (state.split?.kind === "github" ? state.split : null));
+  const openedFor = split?.cwd ?? null;
+  const requestedItem = split?.item ?? null;
   const threadId = useSelection((state) => state.threadId);
   const threadCwd = useAppStore((state) => (threadId === null ? null : (state.threads[threadId]?.cwd ?? null)));
   const projects = useAppStore((state) => state.projects);
@@ -67,17 +68,30 @@ export function GithubView() {
   const harnesses = useAppStore((state) => state.harnesses);
   const platform = usePlatform();
 
-  // The folder the pane was opened for wins: the old app's GitHub view never followed the selection, so browsing
-  // issues in one repository stays there while another session is picked behind it.
+  // The folder the pane was opened for wins: browsing issues in one repository stays there while another session is
+  // picked behind it.
   const cwd = openedFor ?? preferredCwd({ threadCwd, projects, home });
   const project = projects.find((candidate) => candidate.path === cwd) ?? null;
   const projectName = project?.name ?? folderName(cwd) ?? "GitHub";
 
-  const [kind, setKind] = useState<GithubKind>("issues");
+  const [kind, setKind] = useState<GithubKind>(() => (requestedItem?.pull ? "pulls" : "issues"));
   const [queries, setQueries] = useState<Record<GithubKind, ListQuery>>({ issues: initialQuery("issues"), pulls: initialQuery("pulls") });
   // The item the detail column shows, with the folder it belongs to: a folder change is a different repository, so an
   // item opened in the old one reads as closed rather than as another repository's issue 12.
   const [opened, setOpened] = useState<{ item: GithubItem; cwd: string | null } | null>(null);
+  // A direct jump from an attached item in the right sidebar asks for that number even before the list finishes.
+  const [directNumber, setDirectNumber] = useState<{ number: number; cwd: string | null } | null>(() =>
+    requestedItem !== null ? { number: requestedItem.number, cwd } : null,
+  );
+  const [lastRequested, setLastRequested] = useState(requestedItem);
+  if (lastRequested !== requestedItem) {
+    setLastRequested(requestedItem);
+    if (requestedItem !== null) {
+      setKind(requestedItem.pull ? "pulls" : "issues");
+      setOpened(null);
+      setDirectNumber({ number: requestedItem.number, cwd });
+    }
+  }
 
   const root = useRef<HTMLDivElement | null>(null);
   const wide = useIsWide(root, WIDE);
@@ -110,12 +124,16 @@ export function GithubView() {
   });
 
   const selected = opened !== null && opened.cwd === cwd ? opened.item : null;
-  const setSelected = (item: GithubItem | null) => setOpened(item === null ? null : { item, cwd });
+  const activeNumber = selected?.number ?? (directNumber !== null && directNumber.cwd === cwd ? directNumber.number : null);
+  const setSelected = (item: GithubItem | null) => {
+    setOpened(item === null ? null : { item, cwd });
+    setDirectNumber(null);
+  };
 
   const detailQuery = useQuery({
-    queryKey: ["github", "detail", cwd, selected?.number],
-    queryFn: () => githubDetail(cwd ?? "", selected?.number ?? 0),
-    enabled: cwd !== null && repoQuery.isSuccess && selected !== null,
+    queryKey: ["github", "detail", cwd, activeNumber],
+    queryFn: () => githubDetail(cwd ?? "", activeNumber ?? 0),
+    enabled: cwd !== null && repoQuery.isSuccess && activeNumber !== null,
     retry: false,
     staleTime: 30_000,
   });
@@ -136,11 +154,13 @@ export function GithubView() {
     setQueries((current) => ({ ...current, [kind]: listQuery(current[kind], action) }));
   };
 
+  const item = detailQuery.data?.item ?? selected;
+
   const refresh = () =>
     Promise.all([
       repoQuery.refetch(),
       listQueryResult.refetch(),
-      ...(selected !== null ? [detailQuery.refetch()] : []),
+      ...(activeNumber !== null ? [detailQuery.refetch()] : []),
     ]);
 
   const openUrl = (url: string) => {
@@ -150,9 +170,9 @@ export function GithubView() {
   };
 
   const comment = async (body: string) => {
-    if (cwd === null || selected === null) return;
+    if (cwd === null || item === null) return;
     try {
-      await githubComment(cwd, selected.number, body);
+      await githubComment(cwd, item.number, body);
       await detailQuery.refetch();
     } catch (error) {
       toast.error("Could not post the comment", { description: messageOf(error) });
@@ -161,10 +181,10 @@ export function GithubView() {
   };
 
   const checkout = async () => {
-    if (cwd === null || selected === null) return;
+    if (cwd === null || item === null) return;
     try {
-      const branch = await githubCheckout(cwd, selected.number);
-      toast.success(branch === "" ? `Checked out #${selected.number}` : `Checked out ${branch}`);
+      const branch = await githubCheckout(cwd, item.number);
+      toast.success(branch === "" ? `Checked out #${item.number}` : `Checked out ${branch}`);
       refresh();
     } catch (error) {
       toast.error("Could not check it out", { description: messageOf(error) });
@@ -173,7 +193,7 @@ export function GithubView() {
 
   /** "Ask agent" starts a session in this folder with a prompt that names the item, then shows it. */
   const ask = async (action: AgentAction) => {
-    if (cwd === null || selected === null) return;
+    if (cwd === null || item === null) return;
     const target = initialNewSession({
       projects,
       threads: Object.values(useAppStore.getState().threads),
@@ -192,7 +212,7 @@ export function GithubView() {
         model: target.model,
         effort: target.effort,
         permission: target.permission,
-        prompt: agentPrompt(selected, action),
+        prompt: agentPrompt(item, action),
         attachments: [],
         parentId: null,
         side: false,
@@ -216,7 +236,6 @@ export function GithubView() {
     openUrl(kind === "issues" ? `${url}/issues/new` : `${url}/compare`);
   };
 
-  const item = detailQuery.data?.item ?? selected;
   const phaseError = repoQuery.isError ? repoQuery.error : null;
 
   return (
@@ -224,129 +243,153 @@ export function GithubView() {
       ref={root}
       tabIndex={-1}
       onKeyDown={(event) => {
-        // Escape steps back one level, as it did in the old app: the open item first, then the pane itself.
+        // Escape steps back one level: the open item first, then the pane itself.
         if (event.key !== "Escape") return;
-        if (selected !== null) setSelected(null);
+        if (activeNumber !== null) setSelected(null);
         else closeGithub();
       }}
-      className="flex h-full min-h-0 flex-col bg-background pr-[var(--panel-gap)] pb-[var(--panel-gap)] outline-none"
+      className="flex h-full min-h-0 flex-col overflow-hidden bg-background outline-none"
     >
-      <Panel className="min-h-0 flex-1">
-        <div className="flex min-h-10 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border px-2 py-1.5">
-          <IconButton label="Back to the session" onClick={closeGithub}>
-            <ArrowLeft size={14} />
-          </IconButton>
-          <span className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
-            {repoQuery.data?.info.private ? <Lock aria-hidden size={13} /> : <FolderGit2 aria-hidden size={13} />}
-            <span className="truncate text-[13.5px] font-semibold text-foreground">
-              {repoQuery.data === undefined ? projectName : `${repoQuery.data.repo.owner}/${repoQuery.data.repo.name}`}
-            </span>
+      <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-panel-border bg-background px-2.5 py-1">
+        <span className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
+          {repoQuery.data?.info.private ? <Lock aria-hidden size={13} /> : <FolderGit2 aria-hidden size={13} />}
+          <span className="truncate text-[13.5px] font-semibold text-foreground">
+            {repoQuery.data === undefined ? projectName : `${repoQuery.data.repo.owner}/${repoQuery.data.repo.name}`}
           </span>
-          <span aria-hidden className="h-4 w-px shrink-0 bg-border" />
-          <div className="flex items-center gap-1">
-            <KindTab
-              kind="issues"
-              active={kind === "issues"}
-              count={counts.issues?.open}
-              glyph={<CircleDot aria-hidden size={12.5} />}
-              onClick={() => dispatch({ type: "kind", kind: "issues" })}
-            />
-            <KindTab
-              kind="pulls"
-              active={kind === "pulls"}
-              count={counts.pulls?.open}
-              glyph={<GitPullRequest aria-hidden size={12.5} />}
-              onClick={() => dispatch({ type: "kind", kind: "pulls" })}
-            />
-          </div>
-          <div className="ml-auto flex shrink-0 items-center gap-1">
-            <RefreshButton
-              label="Refresh"
-              onRefresh={refresh}
-              busy={repoQuery.isFetching || listQueryResult.isFetching || detailQuery.isFetching}
-              className="size-6 rounded-[5px]"
-            />
-            <IconButton label="Open on GitHub" onClick={() => openUrl(repoQuery.data?.repo.url ?? "")} disabled={repoQuery.data === undefined}>
-              <ExternalLink size={13.5} />
-            </IconButton>
-            <Button
-              size="sm"
-              onClick={newItem}
-              disabled={repoQuery.data === undefined}
-              title={kind === "issues" ? "New issue on GitHub" : "New pull request on GitHub"}
-              className="ml-0.5 h-6 gap-1 px-2 text-[12.5px]"
-            >
-              <Plus size={12.5} />
-              New
-            </Button>
-          </div>
+        </span>
+        <span aria-hidden className="h-4 w-px shrink-0 bg-border" />
+        <div className="flex items-center gap-1">
+          <KindTab
+            kind="issues"
+            active={kind === "issues"}
+            count={counts.issues?.open}
+            glyph={<CircleDot aria-hidden size={12.5} />}
+            onClick={() => dispatch({ type: "kind", kind: "issues" })}
+          />
+          <KindTab
+            kind="pulls"
+            active={kind === "pulls"}
+            count={counts.pulls?.open}
+            glyph={<GitPullRequest aria-hidden size={12.5} />}
+            onClick={() => dispatch({ type: "kind", kind: "pulls" })}
+          />
         </div>
+        <div className="ml-auto flex shrink-0 items-center gap-1">
+          <RefreshButton
+            label="Refresh"
+            onRefresh={refresh}
+            busy={repoQuery.isFetching || listQueryResult.isFetching || detailQuery.isFetching}
+            className="size-6 rounded-[5px]"
+          />
+          <IconButton label="Open on GitHub" onClick={() => openUrl(repoQuery.data?.repo.url ?? "")} disabled={repoQuery.data === undefined}>
+            <ExternalLink size={13.5} />
+          </IconButton>
+          <Button
+            size="sm"
+            onClick={newItem}
+            disabled={repoQuery.data === undefined}
+            title={kind === "issues" ? "New issue on GitHub" : "New pull request on GitHub"}
+            className="ml-0.5 h-6 gap-1 px-2 text-[12.5px]"
+          >
+            <Plus size={12.5} />
+            New
+          </Button>
+          <IconButton label="Close GitHub pane" onClick={closeGithub}>
+            <X size={14} />
+          </IconButton>
+        </div>
+      </div>
 
-        <div className="flex min-h-0 flex-1 flex-col">
-        {cwd === null ? (
-          <EmptyState
-            lead={<FolderGit2 size={17} />}
-            title="No folder yet"
-            text="Pick a session to see the issues and pull requests of its repository."
-          />
-        ) : repoQuery.isPending ? (
-          <EmptyState
-            lead={<Spinner className="size-[17px]" />}
-            title="Connecting to GitHub…"
-            text={`Looking up the repository of ${projectName}.`}
-          />
-        ) : phaseError !== null ? (
-          <PhaseState error={phaseError} project={projectName} onRetry={refresh} onOpenUrl={openUrl} onTerminal={openTerminal} />
-        ) : (
-          <div className="flex min-h-0 flex-1">
-            {wide || selected === null ? (
-              <div className={cn("min-h-0 min-w-0", wide ? "shrink-0 border-r border-border" : "flex-1")} style={wide ? { width: LIST_WIDTH } : undefined}>
-                <GithubList
-                  query={query}
-                  page={page}
-                  loading={listQueryResult.isPending}
-                  error={listQueryResult.isError ? listQueryResult.error : null}
-                  selected={selected?.number ?? null}
-                  issuesEnabled={repoQuery.data?.info.issuesEnabled ?? null}
-                  now={now}
-                  onAction={dispatch}
-                  onOpen={setSelected}
+      <div className="flex min-h-0 flex-1 flex-col">
+      {cwd === null ? (
+        <EmptyState
+          lead={<FolderGit2 size={17} />}
+          title="No folder yet"
+          text="Pick a session to see the issues and pull requests of its repository."
+        />
+      ) : repoQuery.isPending ? (
+        <EmptyState
+          lead={<Spinner className="size-[17px]" />}
+          title="Connecting to GitHub…"
+          text={`Looking up the repository of ${projectName}.`}
+        />
+      ) : phaseError !== null ? (
+        <PhaseState error={phaseError} project={projectName} onRetry={refresh} onOpenUrl={openUrl} onTerminal={openTerminal} />
+      ) : (
+        <div className="flex min-h-0 flex-1">
+          {wide || activeNumber === null ? (
+            <div className={cn("min-h-0 min-w-0", wide ? "shrink-0 border-r border-border" : "flex-1")} style={wide ? { width: LIST_WIDTH } : undefined}>
+              <GithubList
+                query={query}
+                page={page}
+                loading={listQueryResult.isPending}
+                error={listQueryResult.isError ? listQueryResult.error : null}
+                selected={activeNumber}
+                issuesEnabled={repoQuery.data?.info.issuesEnabled ?? null}
+                now={now}
+                onAction={dispatch}
+                onOpen={setSelected}
+              />
+            </div>
+          ) : null}
+
+          {item === null ? (
+            activeNumber !== null && detailQuery.isPending ? (
+              <div className="flex min-w-0 flex-1 items-center justify-center">
+                <EmptyState
+                  lead={<Spinner className="size-[17px]" />}
+                  title={`Loading #${activeNumber}…`}
+                  text="Fetching item details from GitHub."
                 />
               </div>
-            ) : null}
-
-            {item === null ? (
-              wide ? (
-                <div className="flex min-w-0 flex-1 items-center justify-center">
-                  <EmptyState
-                    lead={kind === "issues" ? <CircleDot size={17} /> : <GitPullRequest size={17} />}
-                    title="Select an issue or pull request"
-                    text="Search with GitHub syntax, e.g. is:open label:bug author:@me"
-                  />
-                </div>
-              ) : null
-            ) : (
-              <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-                <GithubDetailColumn
-                  item={item}
-                  detail={detailQuery.data}
-                  repo={repoQuery.data ?? null}
-                  error={detailQuery.isError ? detailQuery.error : null}
-                  fetching={detailQuery.isFetching && detailQuery.data !== undefined}
-                  now={detailNow}
-                  stacked={!wide}
-                  onBack={() => setSelected(null)}
-                  onOpenUrl={openUrl}
-                  onComment={comment}
-                  onAsk={(action) => void ask(action)}
-                  onCheckout={() => void checkout()}
+            ) : activeNumber !== null && detailQuery.isError ? (
+              <div className="flex min-w-0 flex-1 items-center justify-center">
+                <EmptyState
+                  lead={<CircleDot size={17} />}
+                  title={`Could not load #${activeNumber}`}
+                  text={messageOf(detailQuery.error)}
+                  actions={
+                    <>
+                      <Button size="sm" variant="outline" onClick={() => void detailQuery.refetch()}>
+                        Retry
+                      </Button>
+                      <Button size="sm" variant="ghost" onClick={() => setSelected(null)}>
+                        Back to list
+                      </Button>
+                    </>
+                  }
                 />
               </div>
-            )}
-          </div>
-        )}
+            ) : wide ? (
+              <div className="flex min-w-0 flex-1 items-center justify-center">
+                <EmptyState
+                  lead={kind === "issues" ? <CircleDot size={17} /> : <GitPullRequest size={17} />}
+                  title="Select an issue or pull request"
+                  text="Search with GitHub syntax, e.g. is:open label:bug author:@me"
+                />
+              </div>
+            ) : null
+          ) : (
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+              <GithubDetailColumn
+                item={item}
+                detail={detailQuery.data}
+                repo={repoQuery.data ?? null}
+                error={detailQuery.isError ? detailQuery.error : null}
+                fetching={detailQuery.isFetching && detailQuery.data !== undefined}
+                now={detailNow}
+                stacked={!wide}
+                onBack={() => setSelected(null)}
+                onOpenUrl={openUrl}
+                onComment={comment}
+                onAsk={(action) => void ask(action)}
+                onCheckout={() => void checkout()}
+              />
+            </div>
+          )}
         </div>
-      </Panel>
+      )}
+      </div>
     </div>
   );
 }

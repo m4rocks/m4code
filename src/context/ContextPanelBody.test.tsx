@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { ThreadState } from "@/protocol/ThreadState";
@@ -11,11 +11,24 @@ import { TooltipProvider } from "@/ui/tooltip";
 
 import { ContextPanelBody } from "./ContextPanelBody";
 
-/**
- * The panel as a whole: the actions on the folder in front of you, the agent's outline, and the session's status.
- * With nothing selected the actions are aimed at the folder a new session would start in, and the status card says
- * there is no session.
- */
+const host = vi.hoisted(() => ({
+  detachGithub: vi.fn(() => Promise.resolve(null)),
+  editors: vi.fn(() => Promise.resolve([])),
+  gitStatus: vi.fn(() => Promise.resolve({ branch: "main", ahead: 0, behind: 0, files: [] })),
+}));
+
+vi.mock("@/runtime/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/runtime/api")>();
+  return {
+    ...actual,
+    api: {
+      ...actual.api,
+      detachGithub: host.detachGithub,
+      editors: host.editors,
+      gitStatus: host.gitStatus,
+    },
+  };
+});
 
 function thread(overrides: Partial<ThreadSummary> = {}): ThreadSummary {
   return {
@@ -70,12 +83,12 @@ function state(overrides: Partial<ThreadState> = {}): ThreadState {
     checkpoints: [],
     turns: [],
     configErrors: [],
+    attachedGithub: [],
     ...overrides,
   };
 }
 
 beforeAll(() => {
-  // Radix's scroll area measures its viewport; happy-dom has no ResizeObserver.
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -87,9 +100,10 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
+  host.detachGithub.mockClear();
   useSelection.setState({ threadId: null });
   useAppStore.setState({ threads: {}, details: {}, usage: [], harnesses: [], projects: [] });
-  useShellLayout.setState({ expanded: null });
+  useShellLayout.setState({ split: null });
 });
 
 afterEach(() => {
@@ -97,7 +111,6 @@ afterEach(() => {
 });
 
 function draw() {
-  // The editors row asks the host once per window; a client of its own keeps each test's cache empty.
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
@@ -109,12 +122,13 @@ function draw() {
 }
 
 describe("ContextPanelBody", () => {
-  it("draws only the actions with nothing selected", () => {
+  it("draws only the actions and status with nothing selected", () => {
     draw();
     expect(screen.getByText("Actions")).toBeTruthy();
     expect(screen.getByText("Editor mode")).toBeTruthy();
     expect(screen.getByText("GitHub")).toBeTruthy();
     expect(screen.queryByText("Show shell")).toBeNull();
+    expect(screen.queryByText("Subagents")).toBeNull();
     // No session: the context card still stands, and says so.
     expect(screen.getByText("Context")).toBeTruthy();
     expect(screen.getByText("no session")).toBeTruthy();
@@ -143,5 +157,76 @@ describe("ContextPanelBody", () => {
     expect(screen.queryByText("12.4k")).toBeNull();
     expect(screen.queryByText("$0.42")).toBeNull();
     expect(screen.queryByText("Auto-compact")).toBeNull();
+  });
+
+  it("shows subagents with harness icon, title, and live current step, and opens the subagent split pane", () => {
+    useSelection.setState({ threadId: "t1" });
+    useAppStore.setState({
+      threads: {
+        t1: thread({ id: "t1", status: "working" }),
+        "sub-1": thread({
+          id: "sub-1",
+          parentId: "t1",
+          harness: "antigravity",
+          title: "Inspect shell layout",
+          status: "working",
+          currentStep: "Read src/shell/Shell.tsx",
+          createdAt: 10,
+        }),
+      },
+      details: { t1: { entries: [], state: state() } },
+    });
+    draw();
+
+    expect(screen.getByText("Subagents")).toBeTruthy();
+    expect(screen.getByLabelText("Antigravity")).toBeTruthy();
+    expect(screen.getByText("Inspect shell layout")).toBeTruthy();
+    expect(screen.getByText("Read src/shell/Shell.tsx")).toBeTruthy();
+
+    fireEvent.click(screen.getByText("Inspect shell layout"));
+    expect(useShellLayout.getState().split).toEqual({
+      kind: "subagent",
+      threadId: "sub-1",
+      toolCallId: null,
+    });
+  });
+
+  it("renders attached GitHub items, opens the GitHub split pane on click, and detaches on Ã—", () => {
+    useSelection.setState({ threadId: "t1" });
+    useAppStore.setState({
+      threads: { t1: thread({ id: "t1", cwd: "/work/app" }) },
+      details: {
+        t1: {
+          entries: [],
+          state: state({
+            attachedGithub: [
+              { pull: true, number: 183, title: "Fix settings model switch race", state: "merged" },
+              { repo: "other/repo", pull: false, number: 42, title: "Upstream issue", state: "open" },
+            ],
+          }),
+        },
+      },
+    });
+    draw();
+
+    expect(screen.getByText("#183")).toBeTruthy();
+    expect(screen.getByText(/Fix settings model switch race/)).toBeTruthy();
+    expect(screen.getByText("other/repo#42")).toBeTruthy();
+
+    fireEvent.click(screen.getByText("#183"));
+    expect(useShellLayout.getState().split).toEqual({
+      kind: "github",
+      cwd: "/work/app",
+      item: { pull: true, number: 183 },
+    });
+
+    fireEvent.click(screen.getByLabelText("Detach #183"));
+    expect(host.detachGithub).toHaveBeenCalledWith("t1", {
+      pull: true,
+      number: 183,
+      title: "Fix settings model switch race",
+      state: "merged",
+    });
+    expect(screen.queryByText("#183")).toBeNull();
   });
 });

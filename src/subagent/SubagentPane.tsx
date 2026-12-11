@@ -1,0 +1,219 @@
+import { Check, CircleAlert, Eye, PauseCircle } from "lucide-react";
+import { useEffect } from "react";
+
+import { ChatMarkdown } from "@/chat/markdown/ChatMarkdown";
+import { ChatTimeline } from "@/chat/timeline/ChatTimeline";
+import { labeledOutput, titleInCwd, toolTextContent } from "@/chat/timeline/timeline.logic";
+import { HarnessLogo } from "@/components/HarnessLogo";
+import { cn } from "@/lib/utils";
+import type { ToolCall } from "@/protocol/ToolCall";
+import { loadThread, releaseThread } from "@/runtime/details";
+import { useSelection } from "@/runtime/selection";
+import { useAppStore } from "@/runtime/store";
+import { SplitPaneFrame, SplitPaneHeader } from "@/shell/SplitPane";
+import { Spinner } from "@/ui/spinner";
+
+import { harnessColorClass, nativeToolPhase, subagentCurrentStep, subagentPhaseOfStatus, type SubagentPhase } from "./subagent.logic";
+
+/**
+ * Non-interactable splitscreen pane for inspecting a subagent's live activity and transcript beside the parent
+ * conversation. Supports both m4code child sessions (`toolCallId === null`) and native harness subagent tool calls
+ * (`toolCallId !== null`).
+ */
+
+function StatusPill({ phase }: { phase: SubagentPhase }) {
+  switch (phase) {
+    case "running":
+      return (
+        <span className="inline-flex h-5 items-center gap-1 rounded-full bg-info/15 px-2 text-[11.5px] font-medium text-info">
+          <Spinner className="size-[11px]" />
+          Running
+        </span>
+      );
+    case "waiting":
+      return (
+        <span className="inline-flex h-5 items-center gap-1 rounded-full bg-warning/15 px-2 text-[11.5px] font-medium text-warning">
+          Needs input
+        </span>
+      );
+    case "done":
+      return (
+        <span className="inline-flex h-5 items-center gap-1 rounded-full bg-success/15 px-2 text-[11.5px] font-medium text-success">
+          <Check aria-hidden className="size-[11px]" />
+          Done
+        </span>
+      );
+    case "failed":
+      return (
+        <span className="inline-flex h-5 items-center gap-1 rounded-full bg-destructive/15 px-2 text-[11.5px] font-medium text-destructive">
+          <CircleAlert aria-hidden className="size-[11px]" />
+          Failed
+        </span>
+      );
+    case "stopped":
+      return (
+        <span className="inline-flex h-5 items-center gap-1 rounded-full bg-muted px-2 text-[11.5px] font-medium text-muted-foreground">
+          <PauseCircle aria-hidden className="size-[11px]" />
+          Stopped
+        </span>
+      );
+  }
+}
+
+function ReadOnlyBadge() {
+  return (
+    <span
+      title="Subagent pane is read-only"
+      className="inline-flex h-5 items-center gap-1 rounded-full border border-panel-border bg-card px-2 text-[11px] font-medium text-subtle-foreground"
+    >
+      <Eye aria-hidden className="size-[11px]" />
+      Read-only
+    </span>
+  );
+}
+
+/** Read-only view for a native harness subagent that lives as a single tool call in the parent thread. */
+function NativeSubagentBody({ call, cwd }: { call: ToolCall; cwd: string | null }) {
+  const labeled = labeledOutput(call);
+  const textParts = toolTextContent(call);
+  const hasBody = labeled.length > 0 || textParts.length > 0;
+
+  return (
+    <div className="scroll-thin flex h-full min-h-0 flex-col gap-4 overflow-y-auto px-5 py-5">
+      <div className="flex flex-col gap-1 rounded-lg border border-panel-border bg-card/70 px-3.5 py-2.5">
+        <span className="text-[11px] font-semibold tracking-wide text-subtle-foreground uppercase">
+          {call.subagent ?? "Subagent"}
+        </span>
+        <span className="text-[14px] font-medium text-foreground">{titleInCwd(call, cwd)}</span>
+      </div>
+
+      {hasBody ? (
+        <div className="flex flex-col gap-3">
+          {textParts.map((part, index) => (
+            <div key={index} className="rounded-lg border border-panel-border bg-card/50 px-3.5 py-3 text-[13.5px]">
+              <ChatMarkdown text={part} />
+            </div>
+          ))}
+          {labeled.map(([label, text]) => (
+            <div key={label} className="flex flex-col gap-1.5">
+              <span className="text-[11.5px] font-semibold text-subtle-foreground uppercase">{label}</span>
+              <pre className="overflow-x-auto rounded-lg border border-panel-border bg-inset p-3 font-mono text-[12px] leading-[1.5] whitespace-pre-wrap text-foreground">
+                {text}
+              </pre>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="flex flex-1 flex-col items-center justify-center gap-2 py-12 text-center text-[13px] text-subtle-foreground">
+          {call.status === "Running" || call.status === "Pending" ? (
+            <>
+              <Spinner className="size-4 text-muted-foreground" />
+              <span>Subagent is working…</span>
+            </>
+          ) : (
+            <span>No output recorded for this subagent call.</span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function SubagentPane({
+  threadId,
+  toolCallId = null,
+}: {
+  threadId: string;
+  toolCallId?: string | null;
+}) {
+  const thread = useAppStore((state) => state.threads[threadId]);
+  const detail = useAppStore((state) => state.details[threadId]);
+  const isNative = toolCallId !== null;
+
+  // Subscribe to the child subagent's live entry stream while this pane is open, releasing on close unless the main
+  // window has selected the same thread.
+  useEffect(() => {
+    if (isNative) return;
+    void loadThread(threadId);
+    return () => {
+      if (useSelection.getState().threadId !== threadId) {
+        releaseThread(threadId);
+      }
+    };
+  }, [isNative, threadId]);
+
+  if (isNative) {
+    const call = (detail?.entries ?? []).find(
+      (entry): entry is { Tool: ToolCall } => "Tool" in entry && entry.Tool.id === toolCallId,
+    )?.Tool;
+    const harness = thread?.harness ?? "claude";
+    const parentWorking = thread !== undefined && subagentPhaseOfStatus(thread.status) === "running";
+    const phase: SubagentPhase = call === undefined ? "stopped" : nativeToolPhase(call, parentWorking);
+
+    return (
+      <SplitPaneFrame
+        header={
+          <SplitPaneHeader
+            icon={<HarnessLogo harness={harness} size={15} className={harnessColorClass(harness)} />}
+            title={call ? titleInCwd(call, thread?.cwd ?? null) : "Subagent"}
+            subtitle={call?.subagent ?? undefined}
+            badge={
+              <span className="flex items-center gap-1.5">
+                <StatusPill phase={phase} />
+                <ReadOnlyBadge />
+              </span>
+            }
+            closeLabel="Close subagent pane"
+          />
+        }
+      >
+        {call ? (
+          <NativeSubagentBody call={call} cwd={thread?.cwd ?? null} />
+        ) : (
+          <div className="flex flex-1 items-center justify-center px-6 text-[13px] text-subtle-foreground">
+            This subagent step is no longer available.
+          </div>
+        )}
+      </SplitPaneFrame>
+    );
+  }
+
+  const harness = thread?.harness ?? "claude";
+  const phase = thread ? subagentPhaseOfStatus(thread.status) : "stopped";
+  const step = thread ? subagentCurrentStep(thread, detail) : null;
+  const hasEntries = (detail?.entries.length ?? 0) > 0;
+
+  return (
+    <SplitPaneFrame
+      header={
+        <SplitPaneHeader
+          icon={<HarnessLogo harness={harness} size={15} className={cn(harnessColorClass(harness))} />}
+          title={thread?.title ?? "Subagent"}
+          subtitle={thread?.model ?? undefined}
+          badge={
+            <span className="flex items-center gap-1.5">
+              <StatusPill phase={phase} />
+              <ReadOnlyBadge />
+            </span>
+          }
+          closeLabel="Close subagent pane"
+        />
+      }
+    >
+      {hasEntries ? (
+        <ChatTimeline key={threadId} threadId={threadId} readOnly />
+      ) : (
+        <div className="flex flex-1 flex-col items-center justify-center gap-2.5 px-6 text-center">
+          <div className="grid size-9 place-items-center rounded-lg border border-panel-border bg-card">
+            <HarnessLogo harness={harness} size={18} className={harnessColorClass(harness)} />
+          </div>
+          <div className="text-[14px] font-medium text-foreground">{thread?.title ?? "Subagent"}</div>
+          <div className="flex items-center gap-1.5 text-[13px] text-subtle-foreground">
+            {phase === "running" ? <Spinner className="size-[13px]" /> : null}
+            <span>{step ?? "Waiting for activity…"}</span>
+          </div>
+        </div>
+      )}
+    </SplitPaneFrame>
+  );
+}

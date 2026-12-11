@@ -1,6 +1,7 @@
 //! The host: owns sessions, the store, files, git, terminals and language servers, and serves them to clients over
 //! one WebSocket (`server.rs`). It never learns whether a window exists; the Tauri shell is just another client.
 
+pub mod attached;
 pub mod auth;
 pub mod bridge;
 pub mod fresh;
@@ -20,6 +21,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
+use crate::protocol::github::{AttachedGithub, GithubState};
 use crate::protocol::{ClientKind, Device, ErrorCode, Event, HarnessInfo, HostDescriptor, ModelInfo, NotifyKind, ThreadState, ThreadStatus, ThreadSummary, CAPABILITIES, PROTOCOL_VERSION};
 use crate::store::db::{Db, now_ms};
 
@@ -38,6 +40,8 @@ pub struct Host {
     events: broadcast::Sender<Published>,
     sessions: Mutex<HashMap<String, session::Handle>>,
     live: Mutex<HashMap<String, ThreadState>>,
+    /// What each running session is currently doing (tool title or `"Thinking…"`), merged into `ThreadSummary`.
+    current_steps: Mutex<HashMap<String, String>>,
     seq: std::sync::atomic::AtomicU64,
     titled: Mutex<HashSet<String>>,
     pub terminals: terminals::Terminals,
@@ -95,6 +99,7 @@ impl Host {
             events,
             sessions: Default::default(),
             live: Default::default(),
+            current_steps: Default::default(),
             seq: Default::default(),
             titled: Default::default(),
             terminals: Default::default(),
@@ -352,28 +357,101 @@ impl Host {
     /// Persist a thread row and tell every client.
     pub fn save_thread(&self, thread: ThreadSummary) {
         self.db.update_thread(&thread);
+        let thread = self.decorate_summary(thread);
         self.publish(Event::Thread { seq: self.next_seq(), thread });
+    }
+
+    /// Merge live in-memory fields (like the active running step) into a `ThreadSummary` read from SQLite.
+    pub fn decorate_summary(&self, mut thread: ThreadSummary) -> ThreadSummary {
+        thread.current_step = self.current_steps.lock().unwrap().get(&thread.id).cloned();
+        thread
+    }
+
+    pub fn decorate_summaries(&self, threads: Vec<ThreadSummary>) -> Vec<ThreadSummary> {
+        let steps = self.current_steps.lock().unwrap();
+        threads
+            .into_iter()
+            .map(|mut thread| {
+                thread.current_step = steps.get(&thread.id).cloned();
+                thread
+            })
+            .collect()
+    }
+
+    /// Update the live running step label for a thread, publishing its row only when the label actually changes.
+    pub fn set_current_step(&self, id: &str, step: Option<String>) {
+        let changed = {
+            let mut steps = self.current_steps.lock().unwrap();
+            match step {
+                Some(next) if steps.get(id).map(String::as_str) != Some(next.as_str()) => {
+                    steps.insert(id.to_string(), next);
+                    true
+                }
+                None if steps.remove(id).is_some() => true,
+                _ => false,
+            }
+        };
+        if changed {
+            self.publish_row(id);
+        }
     }
 
     /// Publish a thread's row as it now reads in the store, after a targeted write: what a client sees was read
     /// back, not remembered from before another writer's change.
     pub fn publish_row(&self, id: &str) -> Option<ThreadSummary> {
-        let thread = self.db.thread(id)?;
+        let thread = self.decorate_summary(self.db.thread(id)?);
         self.publish(Event::Thread { seq: self.next_seq(), thread: thread.clone() });
         Some(thread)
     }
 
     pub fn live_state(&self, id: &str) -> ThreadState {
-        self.live.lock().unwrap().get(id).cloned().unwrap_or_else(|| ThreadState {
+        let mut state = self.live.lock().unwrap().get(id).cloned().unwrap_or_else(|| ThreadState {
             queued: self.db.queued(id),
             checkpoints: self.db.checkpoints(id),
             turns: self.db.turn_spans(id),
             ..Default::default()
-        })
+        });
+        state.attached_github = self.db.attached_github(id);
+        state
     }
 
     pub fn set_live_state(&self, id: &str, state: ThreadState) {
         self.live.lock().unwrap().insert(id.to_string(), state);
+    }
+
+    pub fn attach_github(&self, id: &str, item: &AttachedGithub) -> bool {
+        if !self.db.attach_github(id, item) {
+            return false;
+        }
+        self.publish_attached_state(id);
+        true
+    }
+
+    pub fn detach_github(&self, id: &str, repo: Option<&str>, pull: bool, number: u32) -> bool {
+        if !self.db.detach_github(id, repo, pull, number) {
+            return false;
+        }
+        self.publish_attached_state(id);
+        true
+    }
+
+    pub fn set_github_status(&self, id: &str, repo: Option<&str>, pull: bool, number: u32, title: &str, state: GithubState) -> bool {
+        if !self.db.set_github_status(id, repo, pull, number, title, state) {
+            return false;
+        }
+        self.publish_attached_state(id);
+        true
+    }
+
+    fn publish_attached_state(&self, id: &str) {
+        let state = self.live_state(id);
+        {
+            let mut live = self.live.lock().unwrap();
+            if let Some(entry) = live.get_mut(id) {
+                entry.attached_github = state.attached_github.clone();
+            }
+        }
+        self.publish_thread(Event::State { thread_id: id.to_string(), state }, id);
     }
 
     /// The thread's session actor, started when there is none.
@@ -389,6 +467,7 @@ impl Host {
     pub fn forget_session(&self, id: &str) {
         self.sessions.lock().unwrap().remove(id);
         self.live.lock().unwrap().remove(id);
+        self.set_current_step(id, None);
     }
 
     pub fn running_count(&self) -> usize {
@@ -873,6 +952,7 @@ pub async fn start(options: Options) -> Result<Launch, String> {
     }
     workers::start(host.clone());
     bridge::start(host.clone());
+    attached::start(host.clone());
     watch::start(host.clone());
     usage::start(host.clone());
     peers::start(host.clone());

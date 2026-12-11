@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Editor, JSONContent } from "@tiptap/react";
-import { ArrowUp, Clock, CornerDownRight, Paperclip, Square, X } from "lucide-react";
+import { ArrowUp, Clock, CornerDownRight, Paperclip, Square } from "lucide-react";
 import { toast } from "sonner";
 
 import { HarnessLogo } from "@/components/HarnessLogo";
@@ -21,6 +21,7 @@ import { cn } from "@/lib/utils";
 import { Spinner } from "@/ui/spinner";
 
 import { ComposerMenu } from "./ComposerMenu";
+import { ComposerNotice, SessionStatusNotice } from "./ComposerNotice";
 import { DeviceChip } from "./chips/DeviceChip";
 import { GitChip } from "./chips/GitChip";
 import { PermissionChip } from "./chips/PermissionChip";
@@ -611,25 +612,25 @@ export function Composer({
               />
             ) : null}
 
+            {threadId !== null ? <SessionStatusNotice thread={summary} /> : null}
+
             {staged && threadId !== null ? (
-              <div className="flex items-center gap-2 border-b border-border/60 px-3.5 py-1.5 text-[12.5px] text-muted-foreground">
-                <HarnessLogo harness={staged.harness} className="size-3 shrink-0" />
-                <span className="min-w-0 flex-1 truncate">
-                  Next message hands off to <span className="font-medium text-foreground">{picker.modelName}</span>
-                </span>
-                <button
-                  type="button"
-                  aria-label="Cancel handoff"
-                  title="Cancel handoff"
-                  onClick={() => {
-                    useComposerDraft.getState().setHandoff(threadId, null);
-                    editorRef.current?.focus();
-                  }}
-                  className="flex size-5 shrink-0 items-center justify-center rounded-md text-subtle-foreground transition-colors hover:bg-row-hover hover:text-foreground"
-                >
-                  <X className="size-3.5" aria-hidden />
-                </button>
-              </div>
+              <ComposerNotice
+                icon={<HarnessLogo harness={staged.harness} className="size-3" />}
+                onDismiss={() => {
+                  useComposerDraft.getState().setHandoff(threadId, null);
+                  editorRef.current?.focus();
+                }}
+                dismissLabel="Cancel handoff"
+              >
+                Next message hands off to <span className="font-medium text-foreground">{picker.modelName}</span>
+              </ComposerNotice>
+            ) : null}
+
+            {uploading > 0 ? (
+              <ComposerNotice icon={<Spinner />}>
+                Uploading {uploading} {uploading === 1 ? "file" : "files"} before sending
+              </ComposerNotice>
             ) : null}
 
             <MessageEditor
@@ -789,12 +790,6 @@ export function Composer({
               onWorktree={threadId === null ? (worktree) => pick({ worktree }) : undefined}
             />
           </div>
-
-          {uploading > 0 ? (
-            <p className="mt-1 px-1 text-xs text-subtle-foreground" role="status">
-              Uploading {uploading} {uploading === 1 ? "file" : "files"} before sending.
-            </p>
-          ) : null}
         </div>
       </div>
     </TooltipProvider>

@@ -1,29 +1,37 @@
-import { Bot, Link as LinkIcon } from "lucide-react";
+import {
+  ArrowLeftRight,
+  Bot,
+  ChevronDown,
+  CircleAlert,
+  CircleStop,
+  CornerDownRight,
+  Gauge,
+  Info,
+  Link as LinkIcon,
+  Minimize2,
+} from "lucide-react";
 import type { ReactNode } from "react";
 
+import { HarnessLogo } from "@/components/HarnessLogo";
 import { cn } from "@/lib/utils";
 import { getPlatform } from "@/platform";
 import type { Checkpoint } from "@/protocol/Checkpoint";
 import type { ConfigOption } from "@/protocol/ConfigOption";
-import { useSelection } from "@/runtime/selection";
+import { useAppStore } from "@/runtime/store";
+import { useShellLayout } from "@/shell/layout";
+import { subagentCurrentStep } from "@/subagent/subagent.logic";
 import { Bubble, BubbleContent } from "@/ui/bubble";
 import { Message, MessageContent, MessageFooter as MessageFoot, MessageHeader } from "@/ui/message";
-import {
-  TraceCollapsible,
-  TraceCollapsibleContent,
-  TraceCollapsibleTrigger,
-  TraceIcon,
-  TraceLine,
-  TraceTitle,
-} from "@/ui/trace";
+import { Spinner } from "@/ui/spinner";
 
 import { ChatMarkdown } from "../markdown/ChatMarkdown";
 import { EntryNote } from "./EntryNote";
 import { AgentMessageActions, UserMessageActions } from "../message/MessageActions";
 import { extractCitations, keepLineBreaks } from "../markdown/markdown.logic";
+import { NoticeCard } from "./NoticeCard";
+import { classifyNotice, harnessOf, type NoticeKindKey } from "./notice.logic";
 import { reportLine, reportState } from "./report.logic";
 import type { TimelineRow } from "./timeline.logic";
-import { TraceBadge } from "../parts";
 
 /**
  * The rows of the conversation that are not steps: what the user said, what the agent answered, the notices in
@@ -105,11 +113,13 @@ export function UserMessageRow({
   row,
   checkpoints,
   config,
+  readOnly = false,
 }: {
   threadId: string;
   row: Extract<TimelineRow, { kind: "user" }>;
   checkpoints: Checkpoint[];
   config: ConfigOption[];
+  readOnly?: boolean;
 }) {
   const text = row.text.trim();
   return (
@@ -128,7 +138,7 @@ export function UserMessageRow({
           </Bubble>
         )}
       {/* A message the host has not taken yet has no place in the conversation to rewind or fork from. */}
-      {row.pending ? null : <MessageFooter timestamp={row.timestamp} side="end">
+      {row.pending || readOnly ? null : <MessageFooter timestamp={row.timestamp} side="end">
         <UserMessageActions
           threadId={threadId}
           entryIndex={row.index}
@@ -175,18 +185,20 @@ export function AgentMessageRow({
   row,
   prompt = null,
   config = [],
+  readOnly = false,
 }: {
   threadId: string;
   row: Extract<TimelineRow, { kind: "agent" }>;
   prompt?: string | null;
   config?: ConfigOption[];
+  readOnly?: boolean;
 }) {
   return (
     <Message className="group">
       <MessageContent className="gap-2 px-[2px]">
       <ChatMarkdown text={row.text} />
       <CitationsRow text={row.text} />
-      {row.text.trim().length === 0 ? null : (
+      {row.text.trim().length === 0 || readOnly ? null : (
         <MessageFooter timestamp={row.timestamp} side="start">
           <AgentMessageActions
             threadId={threadId}
@@ -202,39 +214,47 @@ export function AgentMessageRow({
   );
 }
 
+function NoticeIcon({ kind, active }: { kind: NoticeKindKey; active: boolean }) {
+  if (active) return <Spinner className="size-3.5" />;
+  switch (kind) {
+    case "error":
+      return <CircleAlert className="size-3.5" />;
+    case "handoff":
+      return <ArrowLeftRight className="size-3.5" />;
+    case "compaction":
+      return <Minimize2 className="size-3.5" />;
+    case "fresh":
+      return <CornerDownRight className="size-3.5" />;
+    case "limit":
+      return <Gauge className="size-3.5" />;
+    case "stopped":
+      return <CircleStop className="size-3.5" />;
+    case "info":
+      return <Info className="size-3.5" />;
+  }
+}
+
 export function NoticeRow({ row }: { row: Extract<TimelineRow, { kind: "notice" }> }) {
+  const appearance = classifyNotice(row);
   return (
-    <div
-      role="note"
-      className={cn(
-        "flex w-full min-w-0 flex-wrap items-center gap-[8px] rounded-[6px] border px-[10px] py-[6px] text-[13px] leading-[1.5]",
-        row.error
-          ? "border-destructive-subtle-border bg-destructive-subtle text-destructive"
-          : "border-panel-border bg-background text-muted-foreground",
-      )}
-    >
-      <span className="min-w-0 flex-1">{row.text}</span>
-    </div>
+    <NoticeCard
+      icon={<NoticeIcon kind={appearance.kind} active={appearance.active} />}
+      tone={appearance.tone}
+      description={row.text}
+    />
   );
 }
 
-/** The harness a report came from, in the colour the rest of the app gives that agent. */
+/** The harness a report came from, drawn with its real provider mark. */
 function HarnessMark({ harness }: { harness: string }) {
-  const tone =
-    harness === "claude"
-      ? "text-harness-claude"
-      : harness === "codex"
-        ? "text-harness-codex"
-        : harness === "antigravity"
-          ? "text-harness-antigravity"
-          : "text-muted-foreground";
-  return <Bot className={cn("size-[13px]", tone)} aria-hidden />;
+  const known = harnessOf(harness);
+  if (known !== null) return <HarnessLogo harness={known} size={14} />;
+  return <Bot className="size-3.5" aria-hidden />;
 }
 
 /**
- * A subagent's report, which the host writes into the parent's conversation as a user entry. The old app read it
- * back and drew a step: the child harness, its title, how the child's turn ended, an "Open" chip for the child
- * session, and the report itself behind the chevron.
+ * A subagent's report, drawn as a visual notice card carrying its harness mark and status badge. Clicking the card
+ * opens the read-only subagent split pane beside the conversation; the chevron reveals the report body inline.
  */
 export function SubagentReportRow({
   row,
@@ -245,31 +265,37 @@ export function SubagentReportRow({
   open: boolean;
   onToggle: () => void;
 }) {
+  const childThread = useAppStore((store) => store.threads[row.report.id]);
+  const childDetail = useAppStore((store) => store.details[row.report.id]);
   const state = reportState(row.report.state);
+  const step = childThread ? subagentCurrentStep(childThread, childDetail) : state.label;
+  const knownHarness = harnessOf(row.report.harness);
+  const tone = state.tone === "failed" ? "error" : (knownHarness ?? "info");
+  const openPane = () => useShellLayout.getState().openSplit({ kind: "subagent", threadId: row.report.id });
+
   return (
-    <TraceCollapsible open={open} onOpenChange={onToggle} className="py-1">
-      <div className="flex min-w-0 items-center gap-[8px]">
-        <TraceCollapsibleTrigger className="min-w-0" aria-label={`${reportLine(row.report)}, show the report`}>
-          <TraceLine status={state.tone === "failed" ? "error" : undefined}>
-            <TraceIcon>
-              <HarnessMark harness={row.report.harness} />
-            </TraceIcon>
-            <TraceTitle>{row.report.title}</TraceTitle>
-          </TraceLine>
-        </TraceCollapsibleTrigger>
-        <TraceBadge tone={state.tone}>{state.label}</TraceBadge>
+    <NoticeCard
+      icon={<HarnessMark harness={row.report.harness} />}
+      tone={tone}
+      title={row.report.title}
+      description={step}
+      onClick={openPane}
+      clickLabel={`Inspect ${row.report.title} in subagent pane`}
+      action={
         <button
           type="button"
-          onClick={() => useSelection.getState().select(row.report.id)}
-          className="h-6 shrink-0 rounded-md border border-panel-border bg-card px-2 text-[12.5px] whitespace-nowrap text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          aria-expanded={open}
+          aria-label={`${reportLine(row.report)}, ${open ? "hide" : "show"} the report`}
+          title={open ? "Hide report" : "Show report"}
+          onClick={onToggle}
+          className="grid size-5 shrink-0 cursor-pointer place-items-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
         >
-          Open
+          <ChevronDown aria-hidden className={cn("size-3.5 transition-transform", open && "rotate-180")} />
         </button>
-      </div>
-      <TraceCollapsibleContent>
-        <ChatMarkdown text={row.report.body} className="text-[13px]" />
-      </TraceCollapsibleContent>
-    </TraceCollapsible>
+      }
+    >
+      {open ? <ChatMarkdown text={row.report.body} className="text-[13px]" /> : null}
+    </NoticeCard>
   );
 }
 

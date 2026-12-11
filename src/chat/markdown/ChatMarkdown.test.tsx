@@ -53,7 +53,7 @@ function thread(): ThreadSummary {
 beforeEach(() => {
   openExternal.mockClear();
   useEditor.setState({ tabs: [], active: 0, drafts: {}, closing: null, quickOpen: false });
-  useShellLayout.setState({ expanded: null });
+  useShellLayout.setState({ split: null });
   useAppStore.setState({ threads: { t1: thread() } });
   useSelection.setState({ threadId: "t1" });
 });
@@ -66,7 +66,7 @@ describe("ChatMarkdown links", () => {
     fireEvent.click(screen.getByText("tokenizer.ts:12"));
 
     expect(useEditor.getState().tabs).toEqual([{ kind: "file", path: "/work/app/src/tokenizer.ts" }]);
-    expect(useShellLayout.getState().expanded === "editor").toBe(true);
+    expect(useShellLayout.getState().split?.kind === "editor").toBe(true);
     expect(openExternal).not.toHaveBeenCalled();
   });
 

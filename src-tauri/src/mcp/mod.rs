@@ -233,7 +233,7 @@ fn titles_dir() -> PathBuf {
     crate::datadir::data_dir().join("titles")
 }
 
-fn attach_dir(data: &Path) -> PathBuf {
+pub fn attach_dir(data: &Path) -> PathBuf {
     data.join("attach")
 }
 
@@ -709,7 +709,7 @@ pub fn read_attached() -> Vec<(String, Attachment)> {
 
 /// Files are complete when listed (see `write_line`), so each one is read and then removed. A line written after
 /// the listing is left for the next call.
-fn read_attached_in(dir: &Path) -> Vec<(String, Attachment)> {
+pub fn read_attached_in(dir: &Path) -> Vec<(String, Attachment)> {
     let Ok(entries) = std::fs::read_dir(dir) else { return vec![] };
     let mut out = vec![];
     for e in entries.flatten() {

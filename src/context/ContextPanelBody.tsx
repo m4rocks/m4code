@@ -1,32 +1,39 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowDownToLine,
+  Check,
   ChevronDown,
+  CircleAlert,
+  CircleDot,
   CornerDownRight,
   ExternalLink,
   FileCode,
   FolderOpen,
   GitCommitHorizontal,
+  GitMerge,
   GitPullRequest,
   Search,
+  X,
   type LucideIcon,
 } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import { useFind } from "@/chat/find/useFind";
+import { HarnessLogo } from "@/components/HarnessLogo";
 import { recentProjectId } from "@/composer/controls.logic";
 import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
-import { Button } from "@/ui/button";
-import { Spinner } from "@/ui/spinner";
+import { usePlatform } from "@/platform/usePlatform";
+import type { AttachedGithub } from "@/protocol/AttachedGithub";
 import { api } from "@/runtime/api";
 import { useSelection } from "@/runtime/selection";
-import { useAppStore } from "@/runtime/store";
+import { patchThreadStateOptimistic, useAppStore } from "@/runtime/store";
 import { useNewSessionTarget } from "@/sessions/newSession";
 import { settingCount, settingFlag } from "@/settings/settings.logic";
 import { useShellLayout } from "@/shell/layout";
-import { useShellView } from "@/shell/view";
+import { harnessColorClass, subagentsForThread, type SubagentItem } from "@/subagent/subagent.logic";
+import { Button } from "@/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -35,15 +42,16 @@ import {
 } from "@/ui/dropdown-menu";
 import { Panel, PanelLabel, PanelRow, PanelRows } from "@/ui/panel";
 import { Separator } from "@/ui/separator";
+import { Spinner } from "@/ui/spinner";
 
 import { formatPercent, formatTokens } from "./format.logic";
 import { contextFraction } from "./usage.logic";
 import { useGitStatus } from "./useGitStatus";
 
 /**
- * The right sidebar, as the old app drew it: a stack of outlined cards on the flat surface — the actions on the
- * folder in front of you (the open session's, or on the Welcome screen the project a new session would start in),
- * the agent's outline, and the session's status.
+ * The right sidebar: a stack of outlined cards on the flat surface — the actions on the folder in front of you,
+ * the active session's subagents (with harness icon, title, and live running step), attached GitHub issues and
+ * pull requests, and the session's status.
  */
 
 type GitOp = "commit" | "pull";
@@ -168,8 +176,7 @@ function Actions() {
   const { cwd, threadStatus } = useTargetFolder();
   const git = useGitStatus(cwd, threadStatus);
   const threadId = useSelection((state) => state.threadId);
-  const expanded = useShellLayout((state) => state.expanded);
-  const githubOpen = useShellView((state) => state.main === "github");
+  const split = useShellLayout((state) => state.split);
   const [busy, setBusy] = useState<GitOp | null>(null);
   const [continuing, setContinuing] = useState(false);
 
@@ -228,9 +235,9 @@ function Actions() {
         <ActionRow
           icon={FileCode}
           label="Editor mode"
-          active={expanded === "editor"}
+          active={split?.kind === "editor"}
           disabled={cwd === null}
-          onClick={() => useShellLayout.getState().toggleExpanded("editor")}
+          onClick={() => useShellLayout.getState().toggleSplit({ kind: "editor" })}
         />
         <ActionRow
           icon={FolderOpen}
@@ -272,9 +279,9 @@ function Actions() {
         <ActionRow
           icon={GitPullRequest}
           label="GitHub"
-          active={githubOpen}
+          active={split?.kind === "github"}
           disabled={cwd === null}
-          onClick={() => useShellView.getState().openGithub(cwd)}
+          onClick={() => useShellLayout.getState().toggleSplit({ kind: "github", cwd })}
         />
       </PanelRows>
       <Separator className="mx-2.5 data-[orientation=horizontal]:w-auto" />
@@ -292,6 +299,215 @@ function Actions() {
           disabled={threadId === null}
           onClick={() => threadId !== null && void continueFresh(threadId)}
         />
+      </PanelRows>
+    </Panel>
+  );
+}
+
+function SubagentStatusIcon({ phase }: { phase: SubagentItem["phase"] }) {
+  switch (phase) {
+    case "running":
+      return <Spinner className="size-[12px] shrink-0 text-info" />;
+    case "waiting":
+      return <span aria-label="Needs input" className="size-[7px] shrink-0 rounded-full bg-warning" />;
+    case "done":
+      return <Check aria-hidden className="size-[13px] shrink-0 text-success" />;
+    case "failed":
+      return <CircleAlert aria-hidden className="size-[13px] shrink-0 text-destructive" />;
+    case "stopped":
+      return <span aria-hidden className="size-[7px] shrink-0 rounded-full border border-subtle-foreground/60" />;
+  }
+}
+
+/** Subagents belonging to the open session: harness icon, title, and live current step. Clicking opens the read-only pane. */
+function SubagentsCard() {
+  const threadId = useSelection((state) => state.threadId);
+  const threads = useAppStore((state) => state.threads);
+  const details = useAppStore((state) => state.details);
+  const split = useShellLayout((state) => state.split);
+
+  const items = useMemo(
+    () => subagentsForThread(threadId, threads, details),
+    [threadId, threads, details],
+  );
+
+  if (items.length === 0) return null;
+
+  return (
+    <Panel>
+      <PanelLabel>
+        <span>Subagents</span>
+        <span className="tabular-nums">{items.length}</span>
+      </PanelLabel>
+      <PanelRows>
+        {items.map((item) => {
+          const active =
+            split?.kind === "subagent" &&
+            split.threadId === item.threadId &&
+            (split.toolCallId ?? null) === item.toolCallId;
+          const running = item.phase === "running";
+          return (
+            <button
+              key={item.key}
+              type="button"
+              onClick={() =>
+                useShellLayout
+                  .getState()
+                  .toggleSplit({ kind: "subagent", threadId: item.threadId, toolCallId: item.toolCallId })
+              }
+              title={`${item.title} — ${item.currentStep}`}
+              className={cn(
+                "flex w-full min-w-0 cursor-pointer items-start gap-2.5 rounded-md px-2.5 py-1.5 text-left outline-none transition-colors hover:bg-accent focus-visible:bg-accent",
+                active && "bg-row-active",
+              )}
+            >
+              <span className="mt-0.5 shrink-0">
+                <HarnessLogo harness={item.harness} size={14} className={harnessColorClass(item.harness)} />
+              </span>
+              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span
+                  className={cn(
+                    "min-w-0 truncate text-[13.5px] leading-[1.3] font-medium",
+                    running ? "text-foreground" : "text-muted-foreground",
+                  )}
+                >
+                  {item.title}
+                </span>
+                <span
+                  className={cn(
+                    "min-w-0 truncate text-[12px] leading-[1.3]",
+                    running ? "text-muted-foreground shimmer" : "text-subtle-foreground",
+                  )}
+                >
+                  {item.currentStep}
+                </span>
+              </span>
+              <span className="mt-1 shrink-0">
+                <SubagentStatusIcon phase={item.phase} />
+              </span>
+            </button>
+          );
+        })}
+      </PanelRows>
+    </Panel>
+  );
+}
+
+function GithubItemIcon({ item }: { item: AttachedGithub }) {
+  if (item.pull) {
+    if (item.state === "merged") {
+      return <GitMerge aria-hidden className="size-[14px] shrink-0 text-state-merged" />;
+    }
+    const tone =
+      item.state === "open"
+        ? "text-state-open"
+        : item.state === "closed"
+          ? "text-state-closed"
+          : "text-muted-foreground";
+    return <GitPullRequest aria-hidden className={cn("size-[14px] shrink-0", tone)} />;
+  }
+  const tone =
+    item.state === "open"
+      ? "text-state-open"
+      : item.state === "closed"
+        ? "text-state-merged"
+        : "text-muted-foreground";
+  return <CircleDot aria-hidden className={cn("size-[14px] shrink-0", tone)} />;
+}
+
+/** GitHub issues and pull requests attached to the active session: click to open, × to detach. */
+function AttachedGithubCard() {
+  const threadId = useSelection((state) => state.threadId);
+  const { cwd } = useTargetFolder();
+  const platform = usePlatform();
+  const attached = useAppStore((state) =>
+    threadId === null ? undefined : state.details[threadId]?.state?.attachedGithub,
+  );
+
+  if (threadId === null || !attached || attached.length === 0) return null;
+
+  const openItem = (item: AttachedGithub) => {
+    if (item.repo) {
+      const segment = item.pull ? "pull" : "issues";
+      const url = `https://github.com/${item.repo}/${segment}/${item.number}`;
+      void platform?.openExternal(url).catch((cause: unknown) => {
+        toast.error("Could not open on GitHub", { description: messageOf(cause) });
+      });
+      return;
+    }
+    useShellLayout.getState().openSplit({
+      kind: "github",
+      cwd,
+      item: { pull: item.pull, number: item.number },
+    });
+  };
+
+  const detach = (item: AttachedGithub) => {
+    const rollback = patchThreadStateOptimistic(threadId, (current) => ({
+      ...current,
+      attachedGithub: (current.attachedGithub ?? []).filter(
+        (candidate) =>
+          !(
+            (candidate.repo ?? "").toLowerCase() === (item.repo ?? "").toLowerCase() &&
+            candidate.pull === item.pull &&
+            candidate.number === item.number
+          ),
+      ),
+    }));
+    void api.detachGithub(threadId, item).catch((cause: unknown) => {
+      rollback?.();
+      toast.error("Could not detach GitHub item", { description: messageOf(cause) });
+    });
+  };
+
+  return (
+    <Panel>
+      <PanelLabel>
+        <span>GitHub</span>
+        <span className="tabular-nums">{attached.length}</span>
+      </PanelLabel>
+      <PanelRows>
+        {attached.map((item) => {
+          const refLabel = `${item.repo ?? ""}#${item.number}`;
+          const suffix =
+            item.state === "closed" ? " (closed)" : item.state === "merged" ? " (merged)" : "";
+          const key = `${item.repo ?? ""}:${item.pull ? "pr" : "issue"}:${item.number}`;
+          return (
+            <div
+              key={key}
+              className="group flex min-w-0 items-center gap-1 rounded-md transition-colors hover:bg-accent"
+            >
+              <button
+                type="button"
+                onClick={() => openItem(item)}
+                title={item.title ? `${refLabel} ${item.title}${suffix}` : refLabel}
+                className="flex min-h-7 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md py-1 pl-2.5 text-left text-[13.5px] leading-[1.35] outline-none focus-visible:bg-accent"
+              >
+                <GithubItemIcon item={item} />
+                <span className="min-w-0 flex-1 truncate">
+                  <span className="font-medium text-muted-foreground">{refLabel}</span>
+                  {item.title ? (
+                    <span className="ml-1.5 text-foreground">
+                      {item.title}
+                      {suffix ? <span className="text-subtle-foreground">{suffix}</span> : null}
+                    </span>
+                  ) : (
+                    <span className="ml-1.5 text-subtle-foreground">Loading…</span>
+                  )}
+                </span>
+              </button>
+              <button
+                type="button"
+                aria-label={`Detach ${refLabel}`}
+                title={`Detach ${refLabel}`}
+                onClick={() => detach(item)}
+                className="mr-1 grid size-5 shrink-0 cursor-pointer place-items-center rounded-sm text-subtle-foreground opacity-0 transition-opacity hover:bg-secondary hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
+              >
+                <X aria-hidden className="size-[12.5px]" />
+              </button>
+            </div>
+          );
+        })}
       </PanelRows>
     </Panel>
   );
@@ -390,6 +606,8 @@ export function ContextPanelBody() {
     // The left edge has the resize gutter; the right and the foot get the same gap, so no card touches the window.
     <div className="flex h-full min-h-0 flex-col gap-[var(--panel-gap)] overflow-y-auto pr-[var(--panel-gap)] pb-[var(--panel-gap)]">
       <Actions />
+      <SubagentsCard />
+      <AttachedGithubCard />
       <Status />
     </div>
   );

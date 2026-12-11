@@ -1,7 +1,8 @@
-import { Brackets, Clock, FileText, Globe, Pencil, Search, Terminal } from "lucide-react";
+import { Brackets, Clock, FileText, Globe, PanelRightOpen, Pencil, Search, Terminal } from "lucide-react";
 import { useState } from "react";
 
 import { cn } from "@/lib/utils";
+import { useShellLayout } from "@/shell/layout";
 import { Dialog, DialogContent, DialogTitle } from "@/ui/dialog";
 import type { ToolCall } from "@/protocol/ToolCall";
 import type { ToolContent } from "@/protocol/ToolContent";
@@ -115,6 +116,7 @@ export function ToolCard({
   open,
   full,
   cwd,
+  threadId,
   onToggle,
   className,
 }: {
@@ -123,6 +125,7 @@ export function ToolCard({
   /** Ctrl+O: every line of every output. */
   full: boolean;
   cwd: string | null;
+  threadId?: string;
   onToggle: () => void;
   className?: string;
 }) {
@@ -155,8 +158,22 @@ export function ToolCard({
     </TraceLine>
   );
   const chips =
-    locations.length > 0 ? (
+    locations.length > 0 || (call.subagent !== null && threadId !== undefined) ? (
       <span className="flex min-w-0 shrink-0 items-center gap-[4px]">
+        {call.subagent !== null && threadId !== undefined ? (
+          <button
+            type="button"
+            title="Inspect subagent in split pane"
+            onClick={(event) => {
+              event.stopPropagation();
+              useShellLayout.getState().openSplit({ kind: "subagent", threadId, toolCallId: call.id });
+            }}
+            className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-panel-border bg-card px-2 text-[12px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          >
+            <PanelRightOpen className="size-[12px]" aria-hidden />
+            Inspect
+          </button>
+        ) : null}
         {locations.map(([path, lineAt], index) => (
           <LocationChip
             key={`${path}:${lineAt ?? ""}:${index}`}

@@ -64,15 +64,15 @@ export function TopBar({ narrow, onOpenLeft, onOpenRight }: TopBarProps) {
   const leftOpen = useShellLayout((state) => state.leftOpen);
   const rightOpen = useShellLayout((state) => state.rightOpen);
   const terminalOpen = useTerminalOpen();
-  const expanded = useShellLayout((state) => state.expanded);
-  const editing = hidesLeft(expanded);
+  const split = useShellLayout((state) => state.split);
+  const leftHiddenBySplit = hidesLeft(split);
 
   const thread = useAppStore((state) => (activeThreadId ? state.threads[activeThreadId] : undefined));
   const mac = platform?.platformName === "macos";
   // macOS keeps its own traffic lights over the content, so only the other desktops draw window buttons.
   const nativeWindow = mac ? null : (platform?.window ?? null);
   // The bar starts right of the session list, which keeps macOS's window buttons; with the list gone, the bar does.
-  const sidebarShown = !narrow && leftOpen && !editing;
+  const sidebarShown = !narrow && leftOpen && !leftHiddenBySplit;
   const barStart = mac && !sidebarShown ? 84 : 8;
 
   const title = thread?.title ?? "m4code";
@@ -95,7 +95,7 @@ export function TopBar({ narrow, onOpenLeft, onOpenRight }: TopBarProps) {
           <ArrowLeft className="size-[17px]" />
         </IconButton>
       ) : (
-        <IconButton label="Toggle sessions" active={leftOpen && !editing} onClick={onOpenLeft}>
+        <IconButton label="Toggle sessions" active={leftOpen && !leftHiddenBySplit} onClick={onOpenLeft}>
           <PanelLeft className="size-[17px]" />
         </IconButton>
       )}
@@ -112,7 +112,7 @@ export function TopBar({ narrow, onOpenLeft, onOpenRight }: TopBarProps) {
       <div className="no-drag flex items-center gap-1">
         <IconButton
           label={narrow ? "Open context" : "Toggle context"}
-          active={!narrow && rightOpen && !editing}
+          active={!narrow && rightOpen && split === null}
           onClick={onOpenRight}
         >
           <GalleryVerticalEnd className="size-[17px]" />

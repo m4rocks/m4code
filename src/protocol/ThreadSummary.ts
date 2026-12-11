@@ -21,4 +21,8 @@ side: boolean, worktree: string | null, tokens: number, costUsd: number | null, 
  * Where the user dragged the session in the list: it sorts as if it had been created at this time (ms). `None`
  * keeps it at its creation time.
  */
-position: number | null, };
+position: number | null, 
+/**
+ * What a running session is doing right now (e.g. its active tool title or `"Thinking…"`), cleared once idle.
+ */
+currentStep?: string, };

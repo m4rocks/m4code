@@ -6,7 +6,7 @@ import { useEditor } from "./editorStore";
 
 function reset(): void {
   useEditor.setState({ tabs: [], active: 0, drafts: {}, closing: null, quickOpen: false });
-  useShellLayout.setState({ expanded: null });
+  useShellLayout.setState({ split: null });
 }
 
 describe("useEditor", () => {
@@ -35,7 +35,7 @@ describe("useEditor", () => {
 
   it("shows the editor pane", () => {
     useEditor.getState().open({ kind: "checkpoint", threadId: "t1", ordinal: 2 });
-    expect(useShellLayout.getState().expanded).toBe("editor");
+    expect(useShellLayout.getState().split).toEqual({ kind: "editor" });
   });
 
   it("closes the front tab and leaves its neighbour in front", () => {

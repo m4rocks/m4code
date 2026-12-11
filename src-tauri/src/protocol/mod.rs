@@ -128,6 +128,10 @@ pub struct ThreadSummary {
     /// Where the user dragged the session in the list: it sorts as if it had been created at this time (ms). `None`
     /// keeps it at its creation time.
     pub position: Option<i64>,
+    /// What a running session is doing right now (e.g. its active tool title or `"Thinking…"`), cleared once idle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub current_step: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
@@ -185,6 +189,9 @@ pub struct ThreadState {
     pub turns: Vec<TurnSpan>,
     /// Config values the harness refused, in words.
     pub config_errors: Vec<String>,
+    /// GitHub issues and pull requests attached to this session, oldest first.
+    #[serde(default)]
+    pub attached_github: Vec<github::AttachedGithub>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]

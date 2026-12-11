@@ -1613,6 +1613,13 @@ impl Actor {
             .thread(&self.id)
             .map(|t| t.title)
             .unwrap_or_default();
+        let result = match result {
+            Ok(value) if value["stopReason"] != "cancelled" => match self.thread.take_limit_reply() {
+                Some(limit) => Err(limit),
+                None => Ok(value),
+            },
+            other => other,
+        };
         match result {
             Ok(value) => {
                 let usage = value.get("usage").cloned();
@@ -1682,7 +1689,9 @@ impl Actor {
                 }
             }
             Err(why) => {
-                let limited = crate::harness::limits::looks_like_usage_limit_error(&why);
+                let limit = crate::harness::limits::usage_limit_message(&why);
+                let limited = limit.is_some();
+                let why = limit.unwrap_or(why);
                 self.host.db.end_run(
                     turn.run,
                     "failed",
@@ -1851,6 +1860,8 @@ impl Actor {
             self.publish_entry(index);
         }
         self.published_len = len;
+        let step = current_step_of(&self.thread.entries, &self.cwd.to_string_lossy(), self.turn.is_some());
+        self.host.set_current_step(&self.id, step);
     }
 
     /// A user message joins the conversation, saying how it arrived when that was not the composer's usual send.
@@ -1919,6 +1930,7 @@ impl Actor {
             checkpoints: self.checkpoints.clone(),
             turns: self.spans.clone(),
             config_errors: self.config_errors.clone(),
+            attached_github: self.host.db.attached_github(&self.id),
         }
     }
 
@@ -1956,6 +1968,9 @@ impl Actor {
             reason.as_deref(),
             status == ThreadStatus::Working,
         );
+        if status != ThreadStatus::Working && status != ThreadStatus::Starting {
+            self.host.set_current_step(&self.id, None);
+        }
         self.host.publish_row(&self.id);
     }
 
@@ -1970,6 +1985,7 @@ impl Actor {
             self.host.db.end_run(turn.run, "cancelled", None, None);
         }
         self.turn_started_at = None;
+        self.host.set_current_step(&self.id, None);
         // A thread whose agent exited, or never started, keeps that status: closing it would hide why it stopped.
         let kept = self
             .host
@@ -2066,6 +2082,55 @@ async fn deadline<T>(
     match tokio::time::timeout(Duration::from_secs(90), request).await {
         Ok(result) => result,
         Err(_) => Err(format!("Timed out while {step}.")),
+    }
+}
+
+fn strip_cwd_prefix(title: &str, cwd: &str) -> String {
+    let base = cwd.trim_end_matches(['/', '\\']).replace('\\', "/");
+    if base.is_empty() {
+        return title.to_string();
+    }
+    title
+        .replace(&format!("file://{base}/"), "")
+        .replace(&format!("{base}/"), "")
+}
+
+/// One-line description of what a running turn is doing right now, shown in the right sidebar's subagents card.
+fn current_step_of(entries: &[Entry], cwd: &str, working: bool) -> Option<String> {
+    if !working {
+        return None;
+    }
+    let mut last_tool: Option<String> = None;
+    let mut saw_thought = false;
+    for (offset, entry) in entries.iter().rev().enumerate() {
+        match entry {
+            Entry::User(_) => break,
+            Entry::Tool(call) => {
+                let raw = if !call.title.is_empty() {
+                    call.title.as_str()
+                } else if !call.kind.is_empty() {
+                    call.kind.as_str()
+                } else {
+                    "Tool"
+                };
+                let label = strip_cwd_prefix(raw, cwd);
+                if matches!(call.status, ToolStatus::Pending | ToolStatus::Running) {
+                    return Some(label);
+                }
+                if last_tool.is_none() {
+                    last_tool = Some(label);
+                }
+            }
+            Entry::Thought(_) if offset == 0 => {
+                saw_thought = true;
+            }
+            _ => {}
+        }
+    }
+    if saw_thought {
+        Some("Thinking…".into())
+    } else {
+        last_tool.or_else(|| Some("Working…".into()))
     }
 }
 
@@ -2212,6 +2277,38 @@ mod tests {
             "the stopped actor did not keep what it was handed"
         );
         assert_eq!(queued[0].id, sent.id);
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_only_answers_with_the_limit_is_limited() {
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::Claude);
+        let mut actor = actor(&host, &summary);
+        let run = host
+            .db
+            .start_run(&summary.id, "claude", None, None, None, Some(0));
+        actor.generation = 1;
+        actor.turn = Some(Turn {
+            run,
+            ordinal: 1,
+            generation: 1,
+            from: 0,
+            hold: None,
+            steered_restart: false,
+        });
+        let limit = "You've hit your 5-hour limit \u{b7} resets 7:10pm (Europe/Bucharest)";
+        actor.thread.entries.push(Entry::Agent(limit.into()));
+        actor
+            .turn_ended(1, Ok(json!({"stopReason": "end_turn"})))
+            .await;
+        let thread = host.db.thread(&summary.id).unwrap();
+        assert_eq!(thread.status, ThreadStatus::Limited);
+        assert_eq!(thread.status_reason.as_deref(), Some(limit));
+        assert_eq!(
+            actor.thread.entries.last(),
+            Some(&Entry::notice(limit, true)),
+            "the limit stayed an answer instead of a notice"
+        );
     }
 
     #[tokio::test]
@@ -2837,5 +2934,24 @@ mod tests {
     fn legacy_steer_restart_origin_deserializes_as_steer() {
         let origin: EntryOrigin = serde_json::from_str(r#"{"kind":"steerRestart"}"#).unwrap();
         assert_eq!(origin, EntryOrigin::Steer);
+    }
+
+    #[test]
+    fn current_step_tracks_running_tool_or_thought_and_clears_when_idle() {
+        let entries = vec![
+            Entry::User("inspect".into()),
+            Entry::Tool(crate::protocol::ToolCall {
+                id: "c1".into(),
+                title: "Read /work/app/src/shell/Shell.tsx".into(),
+                kind: "read".into(),
+                status: ToolStatus::Running,
+                ..Default::default()
+            }),
+        ];
+        assert_eq!(current_step_of(&entries, "/work/app", true).as_deref(), Some("Read src/shell/Shell.tsx"));
+        assert_eq!(current_step_of(&entries, "/work/app", false), None);
+
+        let thinking = vec![Entry::User("inspect".into()), Entry::Thought("checking layout".into())];
+        assert_eq!(current_step_of(&thinking, "/work/app", true).as_deref(), Some("Thinking…"));
     }
 }
