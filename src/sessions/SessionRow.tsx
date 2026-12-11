@@ -90,7 +90,8 @@ function statusMark(thread: SessionThread): { icon: LucideIcon; className: strin
       // A full turn in three seconds: the default second-long spin reads as busy rather than at work.
       return { icon: Badge, className: "animate-[spin_3s_linear_infinite] text-muted-foreground" };
     case "needsYou":
-      return { icon: BadgeQuestionMark, className: "text-primary" };
+      // The one coloured mark that asks for the user, so a waiting session stands out from a busy list.
+      return { icon: BadgeQuestionMark, className: "animate-pulse text-info" };
     case "failed":
       return { icon: BadgeAlert, className: "text-destructive" };
     case "limited":

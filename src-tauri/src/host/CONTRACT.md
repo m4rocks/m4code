@@ -27,7 +27,6 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `threads.compact` | `{ id }` | `null` |
 | `threads.rewind` | `{ id, ordinal, files: boolean }` cuts the conversation back to before turn `ordinal`, and restores files when `files` | `null` |
 | `threads.fork` | `{ id, entryIndex }` | `ThreadSummary` |
-| `threads.review` | `{ id }` starts a reviewer agent on the thread's diff | `ThreadSummary` (the reviewer, a child) |
 | `message.send` | `SendMessage` (with optional `handoff` to move to another harness on send) | `{ queued: boolean }` |
 | `queue.remove` | `{ threadId, id }` | `null` |
 | `queue.edit` | `{ threadId, id, text }` | `null` |

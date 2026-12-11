@@ -16,14 +16,14 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::Host;
-use crate::git::{commit, detect, snapshot, worktree};
+use crate::git::{commit, detect, worktree};
 use crate::github::cli;
-use crate::protocol::{Checkpoint, CreateThread, ErrorCode, FileDiff, GitFile, GitStatus, RpcError, ThreadSummary};
+use crate::protocol::{Checkpoint, ErrorCode, FileDiff, GitFile, GitStatus, RpcError};
 
 /// Above this, one side of a file is left out of a diff: a client shows the file itself instead.
 const MAX_TEXT: usize = 1 << 21;
 
-/// The most of a change that goes to a model, in the commit message and the review prompt.
+/// The most of a change that goes to a model, in the commit message.
 const MAX_PROMPT: usize = 40_000;
 
 const SYSTEM: &str = "You write git commit messages. Reply with the commit message only: no preamble, no code \
@@ -174,28 +174,6 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
         }
         other => Err(super::unsupported(other)),
     }
-}
-
-/// A reviewer session on everything `id` changed: a child thread that reads the diff and reports, never edits.
-pub async fn start_reviewer(host: &Arc<Host>, id: &str) -> Result<ThreadSummary, RpcError> {
-    let thread = host.db.thread(id).ok_or_else(|| not_found("thread"))?;
-    let cwd = folder(host, &thread.cwd)?;
-    let base = host.db.checkpoints(id).first().map(|c| c.git_ref.clone());
-    let patch = blocking(move || review_patch(&cwd, base.as_deref())).await?;
-    let create = CreateThread {
-        cwd: thread.cwd.clone(),
-        harness: Some(thread.harness),
-        model: thread.model.clone(),
-        effort: thread.effort.clone(),
-        permission: thread.permission,
-        prompt: Some(review_prompt(&patch)),
-        attachments: Vec::new(),
-        parent_id: Some(id.to_string()),
-        side: true,
-        worktree: false,
-        origin: None,
-    };
-    crate::host::rpc::create_thread(host, create).await
 }
 
 /// A worktree for a session, on a branch of its own, in the data folder's worktree store. Blocking.
@@ -671,27 +649,6 @@ fn cleaned(raw: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_string())
 }
 
-// ---- the reviewer -------------------------------------------------------------------------------------------------
-
-/// Everything the session changed: from the snapshot before its first turn to the working tree, new files too.
-fn review_patch(cwd: &Path, base: Option<&str>) -> Result<String, String> {
-    if let Some(base) = base {
-        return snapshot::capture(cwd, base);
-    }
-    snapshot::capture(cwd, "HEAD").or_else(|_| git(cwd, &["-c", "core.quotePath=false", "status", "--porcelain", "-uall"]))
-}
-
-/// What the reviewer is told: the changes, and that it reports rather than edits.
-fn review_prompt(patch: &str) -> String {
-    let patch = shortened(patch);
-    format!(
-        "Review the changes this session made, below.\n\n{patch}\n\n\
-         Read the files here for the context around each change. Check them for bugs, missed cases and anything \
-         that will not work, and do not change anything. Reply with the findings that matter, most important \
-         first, each naming its file and line; say plainly when there is nothing wrong."
-    )
-}
-
 /// The start of a long text, cut on a character boundary.
 fn shortened(text: &str) -> &str {
     if text.len() <= MAX_PROMPT {
@@ -842,9 +799,9 @@ mod tests {
         let root = dir.path();
         std::fs::write(root.join("a.txt"), "one\n").unwrap();
         commit_everything(root, "one");
-        let before = snapshot::take(root, "s-1").unwrap();
+        let before = crate::git::snapshot::take(root, "s-1").unwrap();
         std::fs::write(root.join("a.txt"), "one\ntwo\n").unwrap();
-        let after = snapshot::take(root, "s-2").unwrap();
+        let after = crate::git::snapshot::take(root, "s-2").unwrap();
 
         let files = diffs(root, Range::Between(&before, &after), None).unwrap();
         assert_eq!(files.len(), 1);

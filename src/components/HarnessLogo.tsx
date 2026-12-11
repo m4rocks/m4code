@@ -1,10 +1,20 @@
+import { useId } from "react";
+
 import type { Harness } from "@/protocol/Harness";
 import { cn } from "@/lib/utils";
 
 /**
- * The provider marks, from Lobe Icons' mono set (MIT, `@lobehub/icons-static-svg`): one path each, drawn in the
- * colour of the text around it. The same artwork the old app drew beside a harness's name.
+ * The provider marks, from Lobe Icons (MIT, `@lobehub/icons-static-svg`): one path each, filled with the brand's
+ * colours from Lobe's colour set. OpenCode has no brand colour, so it takes the colour of the text around it.
  */
+
+/** Gradient stops top-left to bottom-right; one stop is a flat fill. */
+const COLORS: Record<Harness, string[] | null> = {
+  claude: ["#D97757"],
+  codex: ["#B1A7FF", "#7A9DFF", "#3941FF"],
+  antigravity: ["#FFE432", "#FC413D", "#00B95C", "#3186FF"],
+  opencode: null,
+};
 
 const MARKS: Record<Harness, { name: string; path: string }> = {
   antigravity: {
@@ -26,19 +36,24 @@ const MARKS: Record<Harness, { name: string; path: string }> = {
 };
 
 /**
- * One harness's mark, in the colour of the text beside it and at the size the old page drew it: 15 in the list, 17 in a
- * detail header, 11.5 in the models picker.
+ * One harness's mark in its brand colours, at the size the old page drew it: 15 in the list, 17 in a detail header,
+ * 11.5 in the models picker. `mono` draws it in the colour of the text beside it, for a harness that is turned off.
  */
 export function HarnessLogo({
   harness,
   size = 16,
+  mono = false,
   className,
 }: {
   harness: Harness;
   size?: number;
+  mono?: boolean;
   className?: string;
 }) {
   const mark = MARKS[harness];
+  const gradient = useId();
+  const colors = mono ? null : COLORS[harness];
+  const fill = colors === null ? "currentColor" : colors.length === 1 ? colors[0] : `url(#${gradient})`;
   return (
     <svg
       width={size}
@@ -46,11 +61,20 @@ export function HarnessLogo({
       viewBox="0 0 24 24"
       role="img"
       aria-label={mark.name}
-      fill="currentColor"
+      fill={fill}
       fillRule="evenodd"
       clipRule="evenodd"
       className={cn("shrink-0", className)}
     >
+      {colors !== null && colors.length > 1 ? (
+        <defs>
+          <linearGradient id={gradient} x1="0" y1="0" x2="1" y2="1">
+            {colors.map((color, index) => (
+              <stop key={color} offset={index / (colors.length - 1)} stopColor={color} />
+            ))}
+          </linearGradient>
+        </defs>
+      ) : null}
       <path d={mark.path} />
     </svg>
   );

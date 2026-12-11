@@ -254,7 +254,6 @@ export const api = {
   forkThread: (id: string, entryIndex: number) =>
     call<ThreadSummary>("threads.fork", { id, entryIndex }, hostForThread(id)),
   continueFresh: (id: string) => call<ThreadSummary>("threads.continueFresh", { id }, hostForThread(id)),
-  reviewThread: (id: string) => call<ThreadSummary>("threads.review", { id }, hostForThread(id)),
 
   sendMessage: (message: SendMessage) =>
     call<{ queued: boolean; outcome?: "sent" | "queued" | "steered" | "restarted" }>(

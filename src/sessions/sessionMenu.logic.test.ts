@@ -47,7 +47,6 @@ describe("session menu", () => {
       "unread",
       "archive",
       "fork",
-      "review",
       "compact",
       "delete",
     ]);
@@ -66,7 +65,6 @@ describe("session menu", () => {
       "unread",
       "unarchive",
       "fork",
-      "review",
       "compact",
       "delete",
     ]);

@@ -228,15 +228,6 @@ export async function compactThread(threadId: string): Promise<void> {
   }
 }
 
-export async function reviewThread(threadId: string): Promise<void> {
-  try {
-    const reviewer = await api.reviewThread(threadId);
-    toast.success("Reviewer started", { description: reviewer.title });
-  } catch (error) {
-    notifyFailure("Could not start a review", error);
-  }
-}
-
 export async function renameThread(threadId: string, title: string): Promise<void> {
   const rollback = patchThreadOptimistic(threadId, { title });
   try {

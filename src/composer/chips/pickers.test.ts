@@ -41,8 +41,10 @@ const codex = harness({
   permissions: ["read-only", "auto"],
 });
 
+const NO_DEFAULTS = { effort: null, permission: null };
+
 function picker(value: NewSessionDraft, onChange = vi.fn()) {
-  return newSessionPicker({ value, onChange, harnesses: [harness(), codex] });
+  return newSessionPicker({ value, onChange, harnesses: [harness(), codex], defaults: NO_DEFAULTS });
 }
 
 describe("newSessionPicker", () => {
@@ -52,6 +54,7 @@ describe("newSessionPicker", () => {
       value: draft,
       onChange,
       harnesses: [harness(), codex],
+      defaults: NO_DEFAULTS,
     });
 
     const gpt = model.models.find((choice) => choice.harness === "codex" && choice.id === "gpt");
@@ -66,6 +69,19 @@ describe("newSessionPicker", () => {
     });
   });
 
+  it("falls back to the Settings defaults for what a newly picked harness can't keep", () => {
+    const onChange = vi.fn();
+    const wide = harness({ harness: "codex", name: "Codex", efforts: ["low", "medium", "xhigh"], permissions: ["auto", "full-access"] });
+    const model = newSessionPicker({
+      value: { ...draft, effort: "max", permission: "read-only" },
+      onChange,
+      harnesses: [harness(), wide],
+      defaults: { effort: "xhigh", permission: "full-access" },
+    });
+    model.onPickModel(model.models.find((choice) => choice.harness === "codex")!);
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ effort: "xhigh", permission: "full-access" }));
+  });
+
   it("offers the harness's thinking levels as the slider's steps", () => {
     const onChange = vi.fn();
     const model = picker(draft, onChange);
@@ -77,7 +93,7 @@ describe("newSessionPicker", () => {
   });
 
   it("has no thinking slider for a harness without levels", () => {
-    expect(newSessionPicker({ value: draft, onChange: vi.fn(), harnesses: [harness({ efforts: [] })] }).thinking).toBeNull();
+    expect(newSessionPicker({ value: draft, onChange: vi.fn(), harnesses: [harness({ efforts: [] })], defaults: NO_DEFAULTS }).thinking).toBeNull();
   });
 
   it("names the model on the button with the level beside it", () => {
@@ -136,6 +152,35 @@ describe("threadPicker", () => {
     expect(model.models.map((choice) => choice.id)).not.toContain("default");
   });
 
+  it("hides models excluded in Settings even when the live agent reports them, while still naming the active model", () => {
+    const model = threadPicker({
+      threadId: "t1",
+      summary: { harness: "claude", model: "haiku" } as Parameters<typeof threadPicker>[0]["summary"],
+      state: {
+        modes: [],
+        mode: null,
+        config: [
+          {
+            id: "model",
+            name: "Model",
+            category: "model",
+            current: "haiku",
+            choices: [
+              ["default", "Default (recommended)"],
+              ["opus", "Opus"],
+              ["sonnet", "Sonnet"],
+              ["haiku", "Haiku"],
+            ],
+          },
+        ],
+      } as unknown as Parameters<typeof threadPicker>[0]["state"],
+      harnesses: [harness({ models: [{ id: "opus", name: "Opus" }] })],
+    });
+
+    expect(model.models.map((choice) => choice.id)).toEqual(["opus"]);
+    expect(model.modelName).toBe("Haiku");
+  });
+
   it("leaves the agent's own default thinking level out of the levels it offers", () => {
     const model = threadPicker({
       threadId: "t1",
@@ -189,7 +234,11 @@ describe("threadPicker", () => {
     const gpt = initial.models.find((choice) => choice.harness === "codex" && choice.id === "gpt")!;
     initial.onPickModel(gpt);
 
+    // Codex offers no High, so the handoff leaves the level to it; a level it does offer goes along.
     expect(onStageHandoff).toHaveBeenCalledWith({ harness: "codex", model: "gpt", effort: null });
+    threadPicker({ threadId: "t1", summary: { ...summary!, effort: "medium" }, state: null, harnesses, staged: null, onStageHandoff })
+      .onPickModel(gpt);
+    expect(onStageHandoff).toHaveBeenLastCalledWith({ harness: "codex", model: "gpt", effort: "medium" });
     expect(setHarness).not.toHaveBeenCalled();
 
     // While staged, the chip shows the target harness and thinking adjustments stay local.

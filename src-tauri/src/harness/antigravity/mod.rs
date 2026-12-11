@@ -35,12 +35,12 @@ pub const ADAPTER: Adapter = Adapter {
         Ok(())
     },
     configure_mcp: super::stdio_mcp,
-    launch_args: |_, full_access| {
-        if full_access { vec!["--dangerously-skip-permissions".into()] } else { Vec::new() }
-    },
+    launch_args: super::no_launch_args,
+    // agy has no mode that skips its prompts (it rejects `yolo`), so Full Access runs in `default` and the host
+    // approves its tool prompts, as T3 Code does; a switch then takes effect at once, without relaunching agy.
     modes: [Some("plan"), Some("auto"), Some("default")],
-    mode_aliases: &[("default", super::Permission::Auto), ("accept-edits", super::Permission::Auto)],
-    full_access_relaunch: true,
+    mode_aliases: &[("accept-edits", super::Permission::Auto)],
+    host_approves_full_access: true,
     native_compaction_managed: false,
     discover: |_| super::runner::locate(Agent::Antigravity),
     custom_path: false,

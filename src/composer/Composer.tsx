@@ -194,6 +194,7 @@ export function Composer({
           threads: targetEnv ? Object.values(targetEnv.threads) : Object.values(allThreads ?? {}),
           harnesses,
           preferredProjectId: targetProjectId,
+          permission: readSetting(settings, "new_session.permission_mode"),
         })
       : { projectId: null, harness: null, model: null, effort: null, permission: null, worktree: false };
   // The store names the project the next session starts in, so the list and the palette can aim this box.
@@ -555,7 +556,15 @@ export function Composer({
   };
   const picker =
     threadId === null
-      ? newSessionPicker({ value: newSession, harnesses, onChange: pick })
+      ? newSessionPicker({
+          value: newSession,
+          harnesses,
+          onChange: pick,
+          defaults: {
+            effort: readSetting(settings, "new_session.effort"),
+            permission: readSetting(settings, "new_session.permission_mode"),
+          },
+        })
       : threadPicker({
           threadId,
           summary,

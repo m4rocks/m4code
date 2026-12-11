@@ -1,6 +1,6 @@
 import { toast } from "sonner";
 
-import { compactThread, reviewThread } from "@/chat/actions";
+import { compactThread } from "@/chat/actions";
 import { api } from "@/runtime/api";
 import { evictCachedThread } from "@/runtime/details";
 import { useSelection } from "@/runtime/selection";
@@ -38,6 +38,8 @@ export function setPinned(id: string, pinned: boolean): void {
 }
 
 export function setSettled(id: string, settled: boolean): void {
+  // A session marked done is finished with, so its pane gives way to Home at once.
+  if (settled && useSelection.getState().threadId === id) useSelection.getState().select(null);
   const rollback = patchThreadOptimistic(id, { settledAt: settled ? Date.now() : null });
   call(api.triageThread(id, settled ? "settle" : "unsettle"), "Cannot settle the session", rollback);
 }
@@ -165,8 +167,6 @@ export function runSessionMenuAction(thread: SessionThread, entryId: string): vo
       return setArchived(thread.id, false);
     case "fork":
       return forkSession(thread.id);
-    case "review":
-      return void reviewThread(thread.id);
     case "compact":
       return void compactThread(thread.id);
     case "delete":

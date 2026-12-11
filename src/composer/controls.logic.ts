@@ -124,6 +124,8 @@ export function initialNewSession(input: {
   threads: ThreadSummary[];
   harnesses: HarnessInfo[];
   preferredProjectId?: string | null;
+  /** The Settings default (`new_session.permission_mode`). */
+  permission: unknown;
 }): NewSessionDraft {
   const available = availableHarnesses(input.harnesses);
   const harness = available[0] ?? null;
@@ -137,7 +139,7 @@ export function initialNewSession(input: {
     harness: harness?.harness ?? null,
     model: harness?.models[0]?.id ?? null,
     effort: null,
-    permission: defaultPermission(harness),
+    permission: defaultPermission(harness, input.permission),
     worktree: false,
   };
 }
@@ -156,9 +158,15 @@ export function defaultEffort(harness: HarnessInfo | null | undefined, preferred
   return offered[Math.floor(offered.length / 2)] ?? null;
 }
 
-/** Auto where the harness offers it, so a fresh session can edit without a prompt every time. */
-export function defaultPermission(harness: HarnessInfo | null): Permission {
+/**
+ * The Settings default where the harness offers it, else Auto where it can, so a fresh session can edit without a
+ * prompt every time. The draft always names a mode, and the host takes it over its own default, so leaving the
+ * Settings one out here would override it.
+ */
+export function defaultPermission(harness: HarnessInfo | null | undefined, preferred: unknown): Permission {
   const offered = harness?.permissions ?? PERMISSION_CHOICES.map((choice) => choice.value);
+  const chosen = offered.find((permission) => permission === preferred);
+  if (chosen !== undefined) return chosen;
   if (offered.includes("auto")) return "auto";
   return offered[0] ?? "auto";
 }

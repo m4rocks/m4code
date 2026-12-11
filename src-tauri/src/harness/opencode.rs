@@ -106,7 +106,7 @@ pub const ADAPTER: Adapter = Adapter {
     launch_args: super::no_launch_args,
     modes: [Some("plan"), None, Some("build")],
     mode_aliases: &[],
-    full_access_relaunch: false,
+    host_approves_full_access: false,
     native_compaction_managed: true,
     discover: |_| crate::platform::find_executable("opencode"),
     custom_path: false,

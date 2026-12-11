@@ -133,4 +133,25 @@ describe("withHarnessOptions", () => {
     const config = withHarnessOptions(live, harness, { effort: "high", model: "opus" }, label);
     expect(config.filter((option) => option.category === "thought_level")).toEqual(live);
   });
+
+  it("filters a live session's model choices to the harness's allowed catalog", () => {
+    const live = [
+      {
+        id: "model",
+        name: "Model",
+        category: "model",
+        current: "opus",
+        choices: [
+          ["opus", "Opus"],
+          ["sonnet", "Sonnet"],
+          ["haiku", "Haiku"],
+        ] as [string, string][],
+      },
+    ];
+    const config = withHarnessOptions(live, harness, { effort: "high", model: "opus" }, label);
+    expect(config.find((option) => option.category === "model")?.choices).toEqual([
+      ["opus", "Opus"],
+      ["sonnet", "Sonnet"],
+    ]);
+  });
 });

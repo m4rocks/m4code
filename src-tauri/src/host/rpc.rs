@@ -391,11 +391,6 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             let thread = super::fresh::continue_fresh(host, &id).await?;
             Ok(serde_json::to_value(thread)?)
         }
-        "threads.review" => {
-            let id = id_param(params)?;
-            let reviewer = super::workers::start_reviewer(host, &id).await?;
-            Ok(serde_json::to_value(reviewer)?)
-        }
         "message.send" => {
             let p: SendMessage = parse(params)?;
             let thread = host.db.thread(&p.thread_id).ok_or_else(|| not_found("thread"))?;

@@ -63,8 +63,18 @@ export function withHarnessOptions(
   labelOf: (effort: Effort) => string,
 ): ConfigOption[] {
   if (harness === undefined) return config;
+  const allowedModels = harness.models.length > 0 ? new Set(harness.models.map((model) => model.id)) : null;
+  // A live session's `model` option lists every model the agent offers, including ones excluded in Settings.
+  let filtered = false;
+  const base = config.map((option) => {
+    if (allowedModels === null || (option.category !== "model" && option.id !== "model")) return option;
+    const kept = option.choices.filter(([id]) => allowedModels.has(id));
+    if (kept.length === 0 || kept.length === option.choices.length) return option;
+    filtered = true;
+    return { ...option, choices: kept };
+  });
   const extra: ConfigOption[] = [];
-  if (thoughtLevelOption(config) === null && harness.efforts.length > 0) {
+  if (thoughtLevelOption(base) === null && harness.efforts.length > 0) {
     extra.push({
       id: "thought_level",
       name: "Thinking",
@@ -73,7 +83,7 @@ export function withHarnessOptions(
       choices: harness.efforts.map((effort) => [effort, labelOf(effort)]),
     });
   }
-  const hasModel = config.some((option) => option.category === "model" || option.id === "model");
+  const hasModel = base.some((option) => option.category === "model" || option.id === "model");
   if (!hasModel && harness.models.length > 0) {
     extra.push({
       id: "model",
@@ -83,7 +93,8 @@ export function withHarnessOptions(
       choices: harness.models.map((model) => [model.id, model.name]),
     });
   }
-  return extra.length === 0 ? config : [...config, ...extra];
+  if (extra.length === 0) return filtered ? base : config;
+  return [...base, ...extra];
 }
 
 const RETRY_HIGHER_PREFIX = "Please retry this request with higher thinking:";

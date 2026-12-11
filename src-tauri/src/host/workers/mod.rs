@@ -14,7 +14,7 @@ mod jobs;
 mod platform;
 
 use super::Host;
-use crate::protocol::{ErrorCode, RpcError, ThreadSummary};
+use crate::protocol::{ErrorCode, RpcError};
 
 pub(crate) fn unsupported(method: &str) -> RpcError {
     RpcError::new(ErrorCode::Unsupported, format!("{method} is not available yet."))
@@ -42,10 +42,6 @@ pub async fn harnesses(host: &Arc<Host>, method: &str, params: Value) -> Result<
 
 pub async fn platform(host: &Arc<Host>, method: &str, params: Value) -> Result<Value, RpcError> {
     platform::call(host, method, params).await
-}
-
-pub async fn start_reviewer(host: &Arc<Host>, id: &str) -> Result<ThreadSummary, RpcError> {
-    git::start_reviewer(host, id).await
 }
 
 pub async fn create_worktree(main: &Path, thread_id: &str) -> Result<PathBuf, String> {
