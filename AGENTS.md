@@ -76,7 +76,7 @@ alone, for a browser or a paired device. The repository is `m4rocks/m4code`, and
 - `just host` plus `just web`: run the host alone and the client in a browser.
 - `just check`: runs everything CI runs.
   - Rust: clippy with `-D warnings` and the tests, both without the `gui` feature.
-  - Web: typecheck, lint and vitest.
+  - Web: typecheck, lint (Oxlint) and the tests (Vitest through Vite+).
   - The protocol drift check, the host demo and the module-edge rules.
 - `just protocol`: regenerates `src/protocol/` after any change to a type in `src-tauri/src/protocol/`.
 - The web client's tooling runs through the Vite+ CLI, which drives pnpm. `vp dev`, `vp test` and `vp build` are Vite+'s
@@ -113,9 +113,10 @@ alone, for a browser or a paired device. The repository is `m4rocks/m4code`, and
 
 ### Web client
 
-- The repository does not use Prettier, so keep the formatting of the code you touch.
-- ESLint runs the React compiler rules, which forbid calling `setState` inside an effect. To make state follow a prop,
+- The repository does not use a formatter (Prettier or `vp fmt`), so keep the formatting of the code you touch.
+- Oxlint runs the React compiler rules, which forbid calling `setState` inside an effect. To make state follow a prop,
   adjust it during render instead.
+- Tests import from `vite-plus/test`, not `vitest`; the lint rule `vite-plus/prefer-vite-plus-imports` holds it.
 - Pressable things get a finger-sized target on small and touch screens from one rule in `theme.css`
   (`--touch-target`). Rely on that rule rather than adding mobile sizes per component. Opt an element out with
   `data-touch="off"`.

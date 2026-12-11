@@ -11,3 +11,4 @@
 /mod/.claude-plugin/types/
 .DS_Store
 /.pnpm-store
+.vitest/

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import type { Effort } from "@/protocol/Effort";
 import type { Harness } from "@/protocol/Harness";

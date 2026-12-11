@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import type { Entry } from "@/protocol/Entry";
 import type { ToolCall } from "@/protocol/ToolCall";

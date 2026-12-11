@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { Entry } from "@/protocol/Entry";
 import type { ThreadDetail } from "@/protocol/ThreadDetail";

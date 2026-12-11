@@ -1,4 +1,4 @@
-import { defineConfig } from "vitest/config";
+import { defineConfig, lazyPlugins } from "vite-plus";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
@@ -13,14 +13,125 @@ function hostPort(): string {
 const host = `http://127.0.0.1:${hostPort()}`;
 
 export default defineConfig({
-  plugins: [
+  // The ESLint setup, carried over to Oxlint: the recommended TypeScript rules, the React compiler's rules, and Tauri
+  // kept behind src/platform. `scripts/` is host-side Node and `src/protocol` is generated, so neither is linted.
+  lint: {
+    plugins: ["oxc", "typescript", "unicorn"],
+    categories: {
+      correctness: "warn",
+    },
+    env: {
+      builtin: true,
+    },
+    ignorePatterns: ["dist", "node_modules", "src-tauri", "mod", "scripts", "src/protocol"],
+    rules: {
+      "no-array-constructor": "error",
+      "no-unused-expressions": "error",
+      "no-unused-vars": "error",
+      "typescript/ban-ts-comment": "error",
+      "typescript/no-duplicate-enum-values": "error",
+      "typescript/no-empty-object-type": "error",
+      "typescript/no-explicit-any": "error",
+      "typescript/no-extra-non-null-assertion": "error",
+      "typescript/no-misused-new": "error",
+      "typescript/no-namespace": "error",
+      "typescript/no-non-null-asserted-optional-chain": "error",
+      "typescript/no-require-imports": "error",
+      "typescript/no-this-alias": "error",
+      "typescript/no-unnecessary-type-constraint": "error",
+      "typescript/no-unsafe-declaration-merging": "error",
+      "typescript/no-unsafe-function-type": "error",
+      "typescript/no-wrapper-object-types": "error",
+      "typescript/prefer-as-const": "error",
+      "typescript/prefer-namespace-keyword": "error",
+      "typescript/triple-slash-reference": "error",
+      "vite-plus/prefer-vite-plus-imports": "error",
+    },
+    overrides: [
+      {
+        files: ["**/*.ts", "**/*.tsx", "**/*.mts", "**/*.cts"],
+        rules: {
+          "constructor-super": "off",
+          "getter-return": "off",
+          "no-class-assign": "off",
+          "no-const-assign": "off",
+          "no-dupe-class-members": "off",
+          "no-dupe-keys": "off",
+          "no-func-assign": "off",
+          "no-import-assign": "off",
+          "no-new-native-nonconstructor": "off",
+          "no-obj-calls": "off",
+          "no-redeclare": "off",
+          "no-setter-return": "off",
+          "no-this-before-super": "off",
+          "no-undef": "off",
+          "no-unreachable": "off",
+          "no-unsafe-negation": "off",
+          "no-var": "error",
+          "no-with": "off",
+          "prefer-const": "error",
+          "prefer-rest-params": "error",
+          "prefer-spread": "error",
+        },
+      },
+      {
+        files: ["**/*.{ts,tsx}"],
+        rules: {
+          "no-restricted-imports": [
+            "error",
+            {
+              patterns: [
+                {
+                  group: ["@tauri-apps/*", "@tauri-apps/*/*"],
+                  message:
+                    "Import Tauri only from src/platform/tauri/. The rest of the app goes through src/platform.",
+                },
+              ],
+            },
+          ],
+          "react/rules-of-hooks": "error",
+          "react/exhaustive-deps": "warn",
+          "react/static-components": "error",
+          "react/use-memo": "error",
+          "react/preserve-manual-memoization": "error",
+          "react/incompatible-library": "warn",
+          "react/immutability": "error",
+          "react/globals": "error",
+          "react/refs": "error",
+          "react/set-state-in-effect": "error",
+          "react/error-boundaries": "error",
+          "react/purity": "error",
+          "react/set-state-in-render": "error",
+          "react/unsupported-syntax": "warn",
+        },
+        plugins: ["react"],
+      },
+      {
+        files: ["src/platform/tauri/**/*.ts"],
+        rules: {
+          "no-restricted-imports": "off",
+        },
+      },
+    ],
+    options: {
+      typeAware: true,
+      typeCheck: true,
+    },
+    jsPlugins: [
+      {
+        name: "vite-plus",
+        specifier: "vite-plus/oxlint-plugin",
+      },
+    ],
+  },
+  plugins: lazyPlugins(() => [
     react({
       babel: {
         plugins: [["babel-plugin-react-compiler", {}]],
       },
     }),
     tailwindcss(),
-  ],
+  ]),
   resolve: {
     alias: {
       "@": `${root}src`,
