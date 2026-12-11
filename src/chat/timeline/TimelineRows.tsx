@@ -240,7 +240,8 @@ export function NoticeRow({ row }: { row: Extract<TimelineRow, { kind: "notice" 
     <NoticeCard
       icon={<NoticeIcon kind={appearance.kind} active={appearance.active} />}
       tone={appearance.tone}
-      description={row.text}
+      // Each harness words its limit message differently, so every one reads the same here.
+      description={appearance.kind === "limit" ? "Usage limit hit" : row.text}
     />
   );
 }
