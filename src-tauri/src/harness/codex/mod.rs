@@ -183,7 +183,7 @@ const CODEX_CAPABILITIES: super::capabilities::Capabilities = {
     Capabilities {
         facts: [
             Fact::supported(CODEX_TERMS, "codex::models_catalog"),
-            Fact::supported(CODEX_TERMS, "permission::only_native_auto_modes_enable_auto"),
+            Fact::supported(CODEX_TERMS, "permission::each_harness_runs_the_three_permissions_in_these_modes"),
             Fact::supported(CODEX_TERMS, "session::effort_options"),
             Fact::supported(CODEX_TERMS, "codex::configure_mcp"),
             Fact::supported(CODEX_TERMS, "session::image_attachments"),
@@ -223,9 +223,12 @@ pub const ADAPTER: Adapter = Adapter {
     },
     configure_mcp,
     launch_args: |model| model.map_or_else(Vec::new, |model| vec!["-c".into(), format!("model={model:?}")]),
-    modes: [Some("read-only"), Some("agent"), Some("agent-full-access")],
-    mode_aliases: &[("workspace-write", super::Permission::Auto)],
-    host_approves_full_access: false,
+    modes: super::Modes {
+        read_only: super::Mode::Native("read-only"),
+        auto: super::Mode::Native("agent"),
+        full_access: super::Mode::Native("agent-full-access"),
+        aliases: &[("workspace-write", super::Permission::Auto)],
+    },
     native_compaction_managed: false,
     discover: |_| crate::platform::find_executable("codex-acp").or_else(|| {
         let codex = crate::platform::find_executable("codex")?;

@@ -29,7 +29,7 @@ const CLAUDE_CAPABILITIES: super::capabilities::Capabilities = {
     Capabilities {
         facts: [
             Fact::supported(CLAUDE_TERMS, "claude::models_catalog"),
-            Fact::supported(CLAUDE_TERMS, "permission::only_native_auto_modes_enable_auto"),
+            Fact::supported(CLAUDE_TERMS, "permission::each_harness_runs_the_three_permissions_in_these_modes"),
             Fact::supported(CLAUDE_TERMS, "session::effort_options"),
             Fact::supported(CLAUDE_TERMS, "claude::configure_mcp"),
             Fact::supported(CLAUDE_TERMS, "session::image_attachments"),
@@ -57,13 +57,16 @@ pub const ADAPTER: Adapter = Adapter {
     prepare: prepare_launch,
     configure_mcp: super::stdio_mcp,
     launch_args: super::no_launch_args,
-    modes: [Some("plan"), Some("auto"), Some("bypassPermissions")],
-    mode_aliases: &[
-        ("default", super::Permission::Auto),
-        ("acceptEdits", super::Permission::Auto),
-        ("dontAsk", super::Permission::Auto),
-    ],
-    host_approves_full_access: false,
+    modes: super::Modes {
+        read_only: super::Mode::Native("plan"),
+        auto: super::Mode::Native("auto"),
+        full_access: super::Mode::Native("bypassPermissions"),
+        aliases: &[
+            ("default", super::Permission::Auto),
+            ("acceptEdits", super::Permission::Auto),
+            ("dontAsk", super::Permission::Auto),
+        ],
+    },
     native_compaction_managed: true,
     discover,
     custom_path: true,

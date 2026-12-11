@@ -113,7 +113,6 @@ export function SessionsSection() {
       writeSettings(updates);
     },
     thinking: null,
-    mode: null,
   };
 
   const generationPicked = decodeModel(storedModel(settings, "text_generation_model"));
@@ -137,7 +136,6 @@ export function SessionsSection() {
     },
     onPickModel: (choice) => writeSetting("text_generation_model", { harness: choice.harness, id: choice.id }),
     thinking: null,
-    mode: null,
   };
 
   const autoCompact = settingFlag(settings, "auto_compact", true);

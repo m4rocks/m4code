@@ -8,7 +8,6 @@ import type { Harness } from "@/protocol/Harness";
 import type { HarnessInfo } from "@/protocol/HarnessInfo";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/ui/select";
 import { Slider } from "@/ui/slider";
 
 export interface ModelChoice {
@@ -49,8 +48,6 @@ export interface PickerModel {
   defaultOption?: DefaultOption | null;
   /** The thinking levels, lowest first, as the slider's steps; null when the harness has none. */
   thinking: ChoiceRow | null;
-  /** The agent's own modes (plan, ask, …), when it has any. */
-  mode: ChoiceRow | null;
 }
 
 /** Every model of every harness that can run, keeping each harness's own model order. */
@@ -81,8 +78,8 @@ const DEFAULT_VALUE = "__model_default__";
 
 /**
  * Shared searchable model picker used in the composer and Settings → Sessions: models grouped by harness
- * (up and down move, Enter picks), an optional default/clear option at the top, and optional thinking slider
- * and agent mode selector below.
+ * (up and down move, Enter picks), an optional default/clear option at the top, and an optional thinking slider
+ * below.
  */
 
 function SectionLabel({ children }: { children: string }) {
@@ -124,26 +121,6 @@ function ThinkingSlider({ row }: { row: ChoiceRow }) {
   );
 }
 
-function ModeSelect({ row }: { row: ChoiceRow }) {
-  return (
-    <div className="flex items-center justify-between gap-2 px-1">
-      <SectionLabel>{row.label}</SectionLabel>
-      <Select value={row.value} onValueChange={row.onPick}>
-        <SelectTrigger size="sm" aria-label={row.label} className="h-7 min-w-32 text-xs">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {row.choices.map((choice) => (
-            <SelectItem key={choice.value} value={choice.value} className="text-xs">
-              {choice.label}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-    </div>
-  );
-}
-
 /** The models grouped by harness, in the order the harnesses came. */
 function byHarness(models: ModelChoice[]): ModelChoice[][] {
   const groups: ModelChoice[][] = [];
@@ -177,7 +154,7 @@ export function ModelPicker({
   const selectedKey = picker.defaultOption?.selected
     ? DEFAULT_VALUE
     : `${picker.selected.harness}:${picker.selected.model}`;
-  const hasFooter = picker.thinking !== null || picker.mode !== null;
+  const hasFooter = picker.thinking !== null;
 
   return (
     <Popover open={open} onOpenChange={setOpen} modal={modal}>
@@ -274,11 +251,6 @@ export function ModelPicker({
           // A rule ends the scrolling list above, so its last heading never runs into the slider.
           <div className="border-t border-border px-3 pt-3">
             <ThinkingSlider row={picker.thinking} />
-          </div>
-        ) : null}
-        {picker.mode ? (
-          <div className="px-3">
-            <ModeSelect row={picker.mode} />
           </div>
         ) : null}
       </PopoverContent>

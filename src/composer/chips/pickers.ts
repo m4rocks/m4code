@@ -13,26 +13,23 @@ import type { HarnessInfo } from "@/protocol/HarnessInfo";
 import type { ThreadState } from "@/protocol/ThreadState";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import { api } from "@/runtime/api";
-import { patchThreadOptimistic, patchThreadStateOptimistic } from "@/runtime/store";
+import { patchThreadOptimistic } from "@/runtime/store";
 
 import type { StagedHandoff } from "../composerDraft";
 import {
   choiceName,
   configOption,
-  currentMode,
   defaultEffort,
   defaultPermission,
   effortLabel,
   harnessInfo,
-  modeChoices,
   type NewSessionDraft,
 } from "../controls.logic";
 
 /**
  * What the composer's model picker offers, as data: the models of every harness that can run, grouped by harness,
- * the thinking level as the steps of a slider, and the agent's mode. Permission, project and branch are chips of
- * their own beside it. An open session writes each pick to the host; a session not started yet keeps them in its
- * draft.
+ * and the thinking level as the steps of a slider. Permission, project and branch are chips of their own beside it.
+ * An open session writes each pick to the host; a session not started yet keeps them in its draft.
  */
 
 export { stepChoice, type Choice, type ChoiceRow, type ModelChoice, type PickerModel };
@@ -137,31 +134,6 @@ export function threadPicker({
           },
         }
       : null;
-  const modes = activeStaged ? [] : modeChoices(state);
-  const mode: ChoiceRow | null =
-    modes.length > 0
-      ? {
-          id: "mode",
-          label: "Mode",
-          value: currentMode(state) ?? "",
-          choices: modes.map(([value, label]) => ({ value, label })),
-          // ACP modes travel as a config option; the host routes the category to the session.
-          onPick: (value) => {
-            const rollback = patchThreadStateOptimistic(threadId, (cur) => ({
-              ...cur,
-              mode: value,
-              config: cur.config.map((opt) =>
-                opt.category === "mode" || opt.id === "mode" ? { ...opt, current: value } : opt,
-              ),
-            }));
-            void api.setThreadOption(threadId, "mode", value).catch((error) => {
-              rollback?.();
-              report("Could not change the mode")(error);
-            });
-          },
-        }
-      : null;
-
   const effortName =
     thinking !== null && thinkingValue !== ""
       ? (thinkingChoices.find((choice) => choice.value === thinkingValue)?.label ??
@@ -208,7 +180,6 @@ export function threadPicker({
       });
     },
     thinking,
-    mode,
   };
 }
 
@@ -256,7 +227,6 @@ export function newSessionPicker({
             onPick: (effort) => onChange({ effort: effort as Effort }),
           }
         : null,
-    mode: null,
   };
 }
 

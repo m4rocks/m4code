@@ -103,7 +103,7 @@ const OPENCODE_CAPABILITIES: super::capabilities::Capabilities = {
     Capabilities {
         facts: [
             Fact::supported(OPENCODE_TERMS, "opencode::models_catalog"),
-            Fact::supported(OPENCODE_TERMS, "permission::only_native_auto_modes_enable_auto"),
+            Fact::supported(OPENCODE_TERMS, "permission::each_harness_runs_the_three_permissions_in_these_modes"),
             Fact::supported(OPENCODE_TERMS, "session::effort_options"),
             Fact::supported(OPENCODE_TERMS, "opencode::configure_mcp"),
             Fact::supported(OPENCODE_TERMS, "session::image_attachments"),
@@ -131,9 +131,14 @@ pub const ADAPTER: Adapter = Adapter {
     prepare: prepare_launch,
     configure_mcp: super::stdio_mcp,
     launch_args: super::no_launch_args,
-    modes: [Some("plan"), None, Some("build")],
-    mode_aliases: &[],
-    host_approves_full_access: false,
+    // OpenCode's `build` agent asks only where the user's OpenCode config says to, which is Auto. It has no agent that
+    // skips those prompts, so Full Access runs `build` too and the host approves them, as for Antigravity.
+    modes: super::Modes {
+        read_only: super::Mode::Native("plan"),
+        auto: super::Mode::Native("build"),
+        full_access: super::Mode::HostApproved("build"),
+        aliases: &[],
+    },
     native_compaction_managed: true,
     discover: |_| crate::platform::find_executable("opencode"),
     custom_path: false,

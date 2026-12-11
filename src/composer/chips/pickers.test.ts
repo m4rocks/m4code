@@ -245,7 +245,7 @@ describe("threadPicker", () => {
     const stagedPicker = threadPicker({
       threadId: "t1",
       summary,
-      state: { modes: [["plan", "Plan"]], mode: "plan", config: [] } as unknown as Parameters<typeof threadPicker>[0]["state"],
+      state: { modes: [], mode: null, config: [] } as unknown as Parameters<typeof threadPicker>[0]["state"],
       harnesses,
       staged: { harness: "codex", model: "gpt", effort: null },
       onStageHandoff,
@@ -253,7 +253,6 @@ describe("threadPicker", () => {
     expect(stagedPicker.selected).toEqual({ harness: "codex", model: "gpt" });
     expect(stagedPicker.modelName).toBe("GPT");
     expect(stagedPicker.effortName).toBeNull();
-    expect(stagedPicker.mode).toBeNull();
     stagedPicker.thinking!.onPick("medium");
     expect(onStageHandoff).toHaveBeenLastCalledWith({ harness: "codex", model: "gpt", effort: "medium" });
     expect(setOption).not.toHaveBeenCalled();

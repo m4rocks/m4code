@@ -650,11 +650,7 @@ impl Host {
             }
             let modes = settings.harness_modes.get(harness.key()).cloned().unwrap_or_default();
             let commands = settings.harness_commands.get(harness.key()).cloned().unwrap_or_default();
-            let permissions = if modes.is_empty() {
-                crate::harness::permission::Permission::ALL.into_iter().filter(|p| p.native(harness).is_some()).collect()
-            } else {
-                crate::harness::permission::offered(harness, &modes)
-            };
+            let permissions = crate::harness::permission::offered(harness, &modes);
             let caps = &adapter.capabilities;
             let capabilities = crate::harness::capabilities::Group::ALL
                 .into_iter()

@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use self::subagents::{Agent, AgentModel};
-use self::permission::Permission;
+use self::permission::{Mode, Modes, Permission};
 use crate::mcp::session::SessionTools;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
@@ -105,11 +105,7 @@ pub struct Adapter {
     pub prepare: fn(&SessionInput<'_>, &mut SessionPlan) -> Result<(), String>,
     pub configure_mcp: fn(&SessionTools, &mut SessionPlan) -> Result<(), String>,
     pub launch_args: fn(Option<&str>) -> Vec<String>,
-    pub modes: [Option<&'static str>; 3],
-    pub mode_aliases: &'static [(&'static str, Permission)],
-    /// Full Access has no mode of its own here, so it runs in the adapter's ordinary prompting mode and the host
-    /// approves the agent's tool prompts while the user has picked it.
-    pub host_approves_full_access: bool,
+    pub modes: Modes,
     pub native_compaction_managed: bool,
     /// Finds the agent's executable, given the path set in Settings for an adapter with `custom_path`.
     pub discover: fn(Option<&Path>) -> Option<PathBuf>,
@@ -414,9 +410,12 @@ static UNAVAILABLE_ADAPTER: Adapter = Adapter {
     prepare: |_, _| Err("This adapter is unavailable in this build.".into()),
     configure_mcp: stdio_mcp,
     launch_args: no_launch_args,
-    modes: [None; 3],
-    mode_aliases: &[],
-    host_approves_full_access: false,
+    modes: Modes {
+        read_only: Mode::Unavailable("This adapter is unavailable in this build."),
+        auto: Mode::Unavailable("This adapter is unavailable in this build."),
+        full_access: Mode::Unavailable("This adapter is unavailable in this build."),
+        aliases: &[],
+    },
     native_compaction_managed: false,
     discover: |_| None,
     custom_path: false,

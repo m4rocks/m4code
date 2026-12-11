@@ -1,5 +1,5 @@
 /**
- * The composer's control bar: which config option a category is, how permissions and modes read, what the
+ * The composer's control bar: which config option a category is, how permissions read, what the
  * context gauge says, and what a session that has not started yet should default to.
  */
 import type { ConfigOption } from "@/protocol/ConfigOption";
@@ -53,28 +53,6 @@ export function choiceName(option: ConfigOption | null, value: string | null): s
   if (!option || value === null) return null;
   const found = option.choices.find(([id]) => id === value);
   return found ? found[1] : value;
-}
-
-/**
- * The agent's modes, from the ACP mode list or from a `mode` config option when the harness reports it there
- * instead. An empty list hides the control.
- */
-export function modeChoices(state: ThreadState | null): Array<[string, string]> {
-  if (!state) return [];
-  if (state.modes.length > 0) return state.modes;
-  return configOption(state, "mode")?.choices ?? [];
-}
-
-export function currentMode(state: ThreadState | null): string | null {
-  if (!state) return null;
-  return state.mode ?? configOption(state, "mode")?.current ?? null;
-}
-
-export function modeName(state: ThreadState | null): string | null {
-  const current = currentMode(state);
-  if (current === null) return null;
-  const found = modeChoices(state).find(([id]) => id === current);
-  return found ? found[1] : current;
 }
 
 /** Harnesses that can actually run: enabled, and without a problem such as a missing CLI or sign-in. */

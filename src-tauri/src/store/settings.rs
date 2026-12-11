@@ -251,16 +251,6 @@ impl Settings {
         harness.key()
     }
 
-    /// The universal permission modes `harness` has: those its ACP adapter last listed, or every mode it maps until
-    /// its adapter answers.
-    pub fn permissions_for(&self, harness: crate::harness::Harness) -> Vec<crate::harness::permission::Permission> {
-        use crate::harness::permission::{self, Permission};
-        match self.harness_modes.get(Self::harness_key(harness)).filter(|modes| !modes.is_empty()) {
-            Some(modes) => permission::offered(harness, modes),
-            None => Permission::ALL.into_iter().filter(|p| p.native(harness).is_some()).collect(),
-        }
-    }
-
     /// Update the cached permission modes for `harness`; returns `true` when the list actually changed.
     pub fn set_harness_modes(&mut self, harness: crate::harness::Harness, modes: Vec<(String, String)>) -> bool {
         if modes.is_empty() {

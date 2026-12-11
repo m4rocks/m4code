@@ -30,7 +30,7 @@ const ANTIGRAVITY_CAPABILITIES: super::capabilities::Capabilities = {
     Capabilities {
         facts: [
             Fact::supported(ANTIGRAVITY_TERMS, "antigravity::models_catalog"),
-            Fact::supported(ANTIGRAVITY_TERMS, "permission::only_native_auto_modes_enable_auto"),
+            Fact::supported(ANTIGRAVITY_TERMS, "permission::each_harness_runs_the_three_permissions_in_these_modes"),
             Fact::unsupported("Antigravity does not expose a per-turn thinking effort control.", ANTIGRAVITY_TERMS),
             Fact::supported(ANTIGRAVITY_TERMS, "antigravity::configure_mcp"),
             Fact::supported(ANTIGRAVITY_TERMS, "session::image_attachments"),
@@ -65,9 +65,12 @@ pub const ADAPTER: Adapter = Adapter {
     launch_args: super::no_launch_args,
     // agy has no mode that skips its prompts (it rejects `yolo`), so Full Access runs in `default` and the host
     // approves its tool prompts, as T3 Code does; a switch then takes effect at once, without relaunching agy.
-    modes: [Some("plan"), Some("auto"), Some("default")],
-    mode_aliases: &[("accept-edits", super::Permission::Auto)],
-    host_approves_full_access: true,
+    modes: super::Modes {
+        read_only: super::Mode::Native("plan"),
+        auto: super::Mode::Native("auto"),
+        full_access: super::Mode::HostApproved("default"),
+        aliases: &[("accept-edits", super::Permission::Auto)],
+    },
     native_compaction_managed: false,
     discover: |_| super::runner::locate(Agent::Antigravity),
     custom_path: false,

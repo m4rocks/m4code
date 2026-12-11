@@ -733,13 +733,12 @@ impl Actor {
 
     async fn apply_permission(&mut self, permission: Permission) {
         self.chosen_permission = Some(permission);
-        let Some(mode) = permission.listed(self.harness, &self.thread.modes) else {
-            self.config_errors.push(format!(
-                "{} has no {} mode.",
-                self.harness.name(),
-                permission.label()
-            ));
-            return;
+        let mode = match permission.available(self.harness, &self.thread.modes) {
+            Ok(mode) => mode,
+            Err(why) => {
+                self.config_errors.push(format!("{} is unavailable: {why}", permission.label()));
+                return;
+            }
         };
         if self.thread.mode.as_deref() == Some(mode) {
             return;
@@ -770,14 +769,17 @@ impl Actor {
         }
     }
 
-    /// The permission the agent's live mode stands for. Where the host grants Full Access, its mode is the adapter's
-    /// ordinary prompting one, so only the user's pick makes it Full Access; otherwise it is left unsaid, and the row
-    /// keeps what the user chose rather than taking Full Access from the mode.
+    /// The permission the agent's live mode stands for. Where two permissions share a mode and the host tells them
+    /// apart (Full Access it approves for), the user's pick decides; a host-approved one is never read from the mode
+    /// alone, so the row keeps what the user chose rather than taking Full Access from it.
     fn permission(&self) -> Option<Permission> {
         let mode = self.thread.mode.as_deref()?;
-        let permission = Permission::ALL.into_iter().find(|p| p.native(self.harness) == Some(mode))?;
-        let granted_by_host = permission == Permission::FullAccess && self.harness.adapter().host_approves_full_access;
-        (!granted_by_host || self.chosen_permission == Some(Permission::FullAccess)).then_some(permission)
+        if let Some(chosen) = self.chosen_permission
+            && chosen.native(self.harness) == Some(mode)
+        {
+            return Some(chosen);
+        }
+        Permission::of(self.harness, mode).filter(|p| !p.host_approved(self.harness))
     }
 
     /// Mirror the live model, effort and permission onto the thread's row.
@@ -1365,11 +1367,10 @@ impl Actor {
                     .pointer("/toolCall/kind")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-                // Full Access on an adapter without a mode for it (Antigravity) is the host's to grant; m4code's own
-                // tools act only on what the user asked for, so their prompts are answered yes too.
+                // Full Access on an adapter without a mode for it (Antigravity, OpenCode) is the host's to grant; m4code's
+                // own tools act only on what the user asked for, so their prompts are answered yes too.
                 // A mode switch (a plan's "ready to code?") is the user's to answer even under Full Access.
-                let full_access = self.harness.adapter().host_approves_full_access
-                    && self.permission() == Some(Permission::FullAccess)
+                let full_access = self.permission().is_some_and(|p| p.host_approved(self.harness))
                     && kind != "switch_mode";
                 if full_access
                     || (!matches!(kind, "execute" | "edit" | "delete" | "move")

@@ -9,13 +9,10 @@ import {
   availableHarnesses,
   choiceName,
   configOption,
-  currentMode,
   defaultEffort,
   defaultPermission,
   effortLabel,
   initialNewSession,
-  modeChoices,
-  modeName,
   permissionChoice,
   recentProjectId,
 } from "./controls.logic";
@@ -165,47 +162,6 @@ describe("config options", () => {
     expect(choiceName(configOption(state(), "model"), "sonnet")).toBe("Sonnet");
     expect(choiceName(configOption(state(), "model"), "custom")).toBe("custom");
     expect(choiceName(null, "opus")).toBeNull();
-  });
-});
-
-describe("modes", () => {
-  it("prefers the ACP mode list", () => {
-    const withModes = state({
-      modes: [
-        ["plan", "Plan"],
-        ["edit", "Edit"],
-      ],
-      mode: "edit",
-    });
-    expect(modeChoices(withModes)).toEqual([
-      ["plan", "Plan"],
-      ["edit", "Edit"],
-    ]);
-    expect(currentMode(withModes)).toBe("edit");
-    expect(modeName(withModes)).toBe("Edit");
-  });
-
-  it("reads a harness that reports its mode as a config option", () => {
-    const viaConfig = state({
-      config: [
-        {
-          id: "mode",
-          name: "Mode",
-          category: "mode",
-          current: "acceptEdits",
-          choices: [["acceptEdits", "Accept edits"]],
-        },
-      ],
-    });
-    expect(modeChoices(viaConfig)).toEqual([["acceptEdits", "Accept edits"]]);
-    expect(currentMode(viaConfig)).toBe("acceptEdits");
-    expect(modeName(viaConfig)).toBe("Accept edits");
-  });
-
-  it("is empty without a mode", () => {
-    expect(modeChoices(null)).toEqual([]);
-    expect(modeChoices(state())).toEqual([]);
-    expect(modeName(state())).toBeNull();
   });
 });
 

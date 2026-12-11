@@ -81,27 +81,6 @@ impl From<SavedDefaults> for NewSessionDefaults {
     }
 }
 
-/// Who is starting the session; some defaults are not for every caller.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Starter {
-    /// The user: the New session button, or the GitHub pane's Ask Claude.
-    User,
-    Handoff,
-    /// Fix Git with Claude, which has to edit files and run git, so plan mode would stop it.
-    FixGit,
-    /// Another session, through `start_code_session`: it can't start a session that skips every prompt unless the
-    /// user chose that there.
-    OtherSession,
-}
-
-/// Keep agent-started sessions from inheriting Full Access, including through Auto's fallback.
-pub fn initial_permission(wanted: Permission, offered: &[Permission], by: Starter) -> Option<Permission> {
-    if by == Starter::OtherSession && wanted != Permission::ReadOnly {
-        return [Permission::Auto, Permission::ReadOnly].into_iter().find(|p| offered.contains(p));
-    }
-    wanted.resolve(offered)
-}
-
 pub fn config_options(defaults: &NewSessionDefaults) -> Vec<(&'static str, String)> {
     let mut options = vec![];
     if let Some(model) = &defaults.model {
@@ -125,15 +104,6 @@ mod tests {
     fn options_are_set_by_category() {
         assert!(config_options(&NewSessionDefaults::default()).is_empty());
         assert_eq!(config_options(&all_set(Permission::Auto)), vec![("model", "opus".to_string()), ("thought_level", "high".to_string())]);
-    }
-
-    #[test]
-    fn only_user_started_sessions_can_inherit_the_full_access_fallback() {
-        let offered = [Permission::ReadOnly, Permission::FullAccess];
-        assert_eq!(initial_permission(Permission::Auto, &offered, Starter::User), Some(Permission::FullAccess));
-        assert_eq!(initial_permission(Permission::Auto, &offered, Starter::Handoff), Some(Permission::FullAccess));
-        assert_eq!(initial_permission(Permission::Auto, &offered, Starter::OtherSession), Some(Permission::ReadOnly));
-        assert_eq!(initial_permission(Permission::FullAccess, &Permission::ALL, Starter::OtherSession), Some(Permission::Auto));
     }
 
     #[test]
