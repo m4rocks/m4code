@@ -122,11 +122,10 @@ struct Folder {
 }
 
 /// A folder a client named, refused when it is outside the folders this host works in (its projects, home and data
-/// folder, where m4code keeps its worktrees). A folder that is gone is judged by where it was.
+/// folder, where m4code keeps its worktrees). A folder that is gone is judged by its parent inside `allowed_path`.
 fn guard(host: &Host, folder: &Path) -> Result<(), RpcError> {
     let path = std::path::absolute(folder).map_err(|e| RpcError::new(ErrorCode::BadRequest, format!("{}: {e}", folder.display())))?;
-    let judged = if path.exists() { path.clone() } else { path.parent().map_or_else(|| path.clone(), Path::to_path_buf) };
-    if host.allowed_path(&judged) {
+    if host.allowed_path(&path) {
         Ok(())
     } else {
         Err(RpcError::new(ErrorCode::Forbidden, format!("{} is outside the folders this host may work in.", path.display())))
@@ -334,13 +333,13 @@ pub async fn switch(host: &Arc<Host>, id: &str, wanted: &str, base: WorktreeBase
         Some(session) => blocking(move || Ok(inspect(&session).1.is_none_or(|transcript| can_resume(&transcript).unwrap_or(false)))).await?,
         None => true,
     };
+    // A turn may have started while the checks or worktree creation ran; a busy session keeps its folder.
+    if host.db.thread(id).is_some_and(|t| is_busy(t.status)) {
+        return Err(RpcError::new(ErrorCode::Conflict, BUSY));
+    }
     let was_running = host.running_session(id).is_some();
     if !host.stop_session(id, Duration::from_secs(5)).await {
         return Err(RpcError::new(ErrorCode::Conflict, "The running session did not stop. Try again in a moment."));
-    }
-    // The turn may have started while the checks ran; a busy session keeps its folder.
-    if host.db.thread(id).is_some_and(|t| is_busy(t.status)) {
-        return Err(RpcError::new(ErrorCode::Conflict, BUSY));
     }
     let folder = target.folder.to_string_lossy().into_owned();
     let is_main = path_key(&target.folder) == path_key(&main);
@@ -352,7 +351,8 @@ pub async fn switch(host: &Arc<Host>, id: &str, wanted: &str, base: WorktreeBase
         host.db.set_thread_meta(id, &meta);
     }
     let label = if is_main { "main checkout".to_string() } else { name_of(&target.folder) };
-    let branch = detect(&target.folder).and_then(|git| git.branch);
+    let target_folder = target.folder.clone();
+    let branch = blocking(move || Ok(detect(&target_folder).and_then(|git| git.branch))).await?;
     let made = if target.new { "a new worktree" } else { "worktree" };
     let notice = match (is_main, branch) {
         (true, _) => format!("Moved from {} back to the main checkout.", label_of(&git, &from)),
@@ -372,8 +372,12 @@ fn label_of(git: &GitInfo, folder: &Path) -> String {
     worktree::label(git, folder).unwrap_or_else(|| name_of(folder))
 }
 
-/// A line in the conversation, for a stopped session (the store holds its entries).
+/// A line in the conversation: routed through the live actor when one is running so its entry list stays in sync.
 fn add_notice(host: &Host, id: &str, text: String) {
+    if let Some(session) = host.running_session(id) {
+        session.send(super::session::Command::Notice(text));
+        return;
+    }
     add_entries(host, id, vec![Entry::notice(text, false)]);
 }
 
@@ -397,15 +401,15 @@ pub async fn switch_after_turn(host: &Arc<Host>, id: &str, wanted: &str, base: W
     let (cwd, typed) = (PathBuf::from(&thread.cwd), wanted.to_string());
     let plan = tokio::task::spawn_blocking(move || plan(&cwd, &typed)).await.map_err(|e| e.to_string())??;
     let name = if path_key(&plan.target.folder) == path_key(plan.git.main_checkout()) { "the main checkout".to_string() } else { name_of(&plan.target.folder) };
-    let folder = plan.target.folder.to_string_lossy().into_owned();
+    // An existing worktree goes by its folder, while a new one keeps the typed name so `switch` creates it.
+    let target = if plan.target.new { wanted.trim().to_string() } else { plan.target.folder.to_string_lossy().into_owned() };
     let (host, id) = (host.clone(), id.to_string());
     tokio::spawn(async move {
         let status = || host.db.thread(&id).map(|thread| thread.status);
         if !turn_ends(HANDOFF_PATIENCE, HANDOFF_POLL, status).await {
             return;
         }
-        // An existing worktree goes by its folder, so a name the model typed twice is not made twice.
-        if let Err(why) = switch(&host, &id, &folder, base, true).await {
+        if let Err(why) = switch(&host, &id, &target, base, true).await {
             add_notice(&host, &id, format!("Couldn't switch worktrees: {}", why.message));
             host.publish_row(&id);
         }
@@ -563,6 +567,38 @@ mod tests {
         let message = remove(&host, folder.clone(), main, true).await.unwrap();
         assert!(message.starts_with("Removed worktree fix-login"), "{message}");
         assert!(!folder.exists());
+    }
+
+    #[tokio::test]
+    async fn switch_after_turn_creates_a_new_worktree_once_the_turn_ends() {
+        crate::datadir::use_throwaway_folders();
+        let dir = repo();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let host = Host::open(data.path().to_path_buf()).unwrap();
+        let thread = ThreadSummary {
+            id: "t".into(),
+            cwd: root.to_string_lossy().into_owned(),
+            title: "work".into(),
+            status: ThreadStatus::Working,
+            ..Default::default()
+        };
+        host.db.insert_thread(&thread).unwrap();
+
+        let reply = switch_after_turn(&host, "t", "from-mcp", WorktreeBase::Current).await.unwrap();
+        assert!(reply.contains("makes the worktree and moves this session to from-mcp"), "{reply}");
+        // Turn ends: the spawned task finishes the switch.
+        host.db.set_status("t", ThreadStatus::Idle, None, false);
+        for _ in 0..80 {
+            if host.db.thread("t").and_then(|t| t.worktree).is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let moved = host.db.thread("t").unwrap();
+        let wt = PathBuf::from(moved.worktree.expect("switch_after_turn moved the thread into from-mcp"));
+        assert!(wt.ends_with("from-mcp") && wt.is_dir(), "unexpected worktree: {}", wt.display());
+        let _ = remove(&host, wt, Some(root), true).await;
     }
 
     #[tokio::test]

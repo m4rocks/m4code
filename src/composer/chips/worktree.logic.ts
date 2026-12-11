@@ -49,9 +49,10 @@ export function switchQuestion(files: number, from: string, to: string): Questio
   };
 }
 
-/** A worktree name the host takes: letters, digits, - and _, not starting with -. Null when it is fine. */
+/** A worktree name the host takes: letters, digits, - and _, not starting with -, and not "main". Null when it is fine. */
 export function nameProblem(name: string): string | null {
   if (name === "") return null;
+  if (name.toLowerCase() === "main") return "Main is the main checkout — pick another name.";
   if (!/^[A-Za-z0-9_-]+$/.test(name) || name.startsWith("-")) {
     return "Use letters, digits, - and _, and don't start with -.";
   }

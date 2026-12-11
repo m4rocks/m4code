@@ -162,7 +162,7 @@ export function GitChip({
 
   const typed = query.trim();
   const typedProblem = nameProblem(typed);
-  const newName = typed || worktrees.data?.suggestedName || "";
+  const newName = typed || (choice?.isNew ? choice.name : worktrees.data?.suggestedName) || "";
   const createNew = () => {
     if (typedProblem !== null || newName === "") return;
     setQuery("");
@@ -326,7 +326,10 @@ export function GitChip({
                           key={value}
                           type="button"
                           aria-pressed={base === value}
-                          onClick={() => setBase(value)}
+                          onClick={() => {
+                            setBase(value);
+                            if (choice?.isNew) onChoose?.({ ...choice, base: value });
+                          }}
                           className={cn(
                             "rounded-md px-1.5 py-0.5 outline-none focus-visible:ring-1 focus-visible:ring-ring",
                             base === value ? "bg-row-active text-foreground" : "hover:text-foreground",

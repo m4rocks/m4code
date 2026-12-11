@@ -106,6 +106,8 @@ pub enum Command {
     Snapshot(oneshot::Sender<Snapshot>),
     /// Rename the live session in its harness when supported (e.g. Claude Code's `renameSession`).
     Rename(String),
+    /// Append a notice through the live actor so its in-memory entry list stays in sync with SQLite.
+    Notice(String),
     Stop,
 }
 
@@ -985,6 +987,11 @@ impl Actor {
                     )
                     .await;
                 }
+            }
+            Command::Notice(text) => {
+                let at = self.thread.notice(text, false);
+                self.changed(at);
+                self.save();
             }
             Command::RemoveQueued(id) => {
                 self.queue.retain(|m| m.id != id);

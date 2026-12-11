@@ -45,6 +45,8 @@ describe("nameProblem", () => {
     expect(nameProblem("")).toBeNull();
     expect(nameProblem("fix-login_2")).toBeNull();
     expect(nameProblem("-x")).not.toBeNull();
+    expect(nameProblem("main")).not.toBeNull();
+    expect(nameProblem("Main")).not.toBeNull();
     expect(nameProblem("has space")).not.toBeNull();
     expect(nameProblem("a/b")).not.toBeNull();
   });

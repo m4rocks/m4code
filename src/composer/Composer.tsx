@@ -525,7 +525,7 @@ export function Composer({
       menu: menu !== null,
     };
     // Esc stops the turn from the box too, where the focus usually is; an open menu takes it first.
-    if (event.key === "Escape" && !composing && menu === null && threadId !== null && (working || sentPending)) {
+    if (event.key === "Escape" && !event.repeat && !composing && menu === null && threadId !== null && (working || sentPending)) {
       event.preventDefault();
       void api.interruptThread(threadId).catch((cause: unknown) => {
         toast.error("Could not stop the turn", { description: messageOf(cause) });
