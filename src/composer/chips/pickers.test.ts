@@ -152,6 +152,35 @@ describe("threadPicker", () => {
     expect(model.models.map((choice) => choice.id)).not.toContain("default");
   });
 
+  it("hides models excluded in Settings even when the live agent reports them, while still naming the active model", () => {
+    const model = threadPicker({
+      threadId: "t1",
+      summary: { harness: "claude", model: "haiku" } as Parameters<typeof threadPicker>[0]["summary"],
+      state: {
+        modes: [],
+        mode: null,
+        config: [
+          {
+            id: "model",
+            name: "Model",
+            category: "model",
+            current: "haiku",
+            choices: [
+              ["default", "Default (recommended)"],
+              ["opus", "Opus"],
+              ["sonnet", "Sonnet"],
+              ["haiku", "Haiku"],
+            ],
+          },
+        ],
+      } as unknown as Parameters<typeof threadPicker>[0]["state"],
+      harnesses: [harness({ models: [{ id: "opus", name: "Opus" }] })],
+    });
+
+    expect(model.models.map((choice) => choice.id)).toEqual(["opus"]);
+    expect(model.modelName).toBe("Haiku");
+  });
+
   it("leaves the agent's own default thinking level out of the levels it offers", () => {
     const model = threadPicker({
       threadId: "t1",

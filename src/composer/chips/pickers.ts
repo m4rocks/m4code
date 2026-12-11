@@ -47,6 +47,21 @@ function report(what: string) {
 /** The model value an agent uses for "whatever the account defaults to". */
 const AGENT_DEFAULT = "default";
 
+/**
+ * Keeps only the models allowed by Settings → Harnesses (already filtered into `HarnessInfo.models`), falling back to
+ * every live choice when none overlap so a harness never loses its picker while its catalog is still catching up.
+ */
+function keepAllowedModels(
+  choices: Array<[string, string]>,
+  allowed: readonly { id: string }[] | undefined,
+): Array<[string, string]> {
+  const visible = choices.filter(([id]) => id !== AGENT_DEFAULT);
+  if (!allowed || allowed.length === 0) return visible;
+  const ids = new Set(allowed.map((model) => model.id));
+  const kept = visible.filter(([id]) => ids.has(id));
+  return kept.length > 0 ? kept : visible;
+}
+
 export function threadPicker({
   threadId,
   summary,
@@ -67,10 +82,13 @@ export function threadPicker({
   const currentInfo = harnessInfo(harnesses, current);
   const modelOption = configOption(state, "model");
   // The agent's own `default` entry names no model: Claude Code reports it ("Default (recommended)") until the model
-  // m4code asked for lands. The harness catalog leaves it out, and so does this picker.
-  const ownModels: Array<[string, string]> = (
-    modelOption?.choices ?? currentInfo?.models.map((model) => [model.id, model.name] as [string, string]) ?? []
-  ).filter(([id]) => id !== AGENT_DEFAULT);
+  // m4code asked for lands. A live session's choices also include models excluded in Settings, so filter them against
+  // the harness's allowed catalog.
+  const ownModels: Array<[string, string]> = modelOption
+    ? keepAllowedModels(modelOption.choices, currentInfo?.models)
+    : (currentInfo?.models.map((model) => [model.id, model.name] as [string, string]) ?? []).filter(
+        ([id]) => id !== AGENT_DEFAULT,
+      );
   const reported = modelOption?.current ?? null;
   const currentModelValue = summary?.model ?? (reported === AGENT_DEFAULT ? null : reported);
 
