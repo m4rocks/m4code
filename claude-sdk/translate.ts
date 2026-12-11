@@ -1,0 +1,510 @@
+import type {
+  ModelInfo,
+  PermissionMode,
+  SDKControlGetUsageResponse,
+  SDKRateLimitInfo,
+  SlashCommand,
+} from "@anthropic-ai/claude-agent-sdk";
+
+export interface AcpPromptBlock {
+  type: string;
+  text?: string;
+  data?: string;
+  mimeType?: string;
+  uri?: string;
+  name?: string;
+  resource?: {
+    uri?: string;
+    text?: string;
+    mimeType?: string;
+    blob?: string;
+  };
+}
+
+export type AnthropicContentBlock =
+  | { type: "text"; text: string }
+  | {
+      type: "image";
+      source: {
+        type: "base64";
+        media_type: "image/jpeg" | "image/png" | "image/gif" | "image/webp";
+        data: string;
+      };
+    };
+
+const SUPPORTED_IMAGE_TYPES = new Set([
+  "image/jpeg",
+  "image/png",
+  "image/gif",
+  "image/webp",
+]);
+
+/** Convert ACP `prompt` content blocks into Anthropic SDK message content blocks. */
+export function toPromptBlocks(prompt: unknown): AnthropicContentBlock[] {
+  if (typeof prompt === "string") {
+    return prompt.length > 0 ? [{ type: "text", text: prompt }] : [];
+  }
+  if (!Array.isArray(prompt)) return [];
+  const blocks: AnthropicContentBlock[] = [];
+  for (const raw of prompt as AcpPromptBlock[]) {
+    if (!raw || typeof raw !== "object") continue;
+    if (raw.type === "text" && typeof raw.text === "string" && raw.text.length > 0) {
+      blocks.push({ type: "text", text: raw.text });
+    } else if (raw.type === "image" && typeof raw.data === "string" && raw.data.length > 0) {
+      const mime = typeof raw.mimeType === "string" && SUPPORTED_IMAGE_TYPES.has(raw.mimeType)
+        ? (raw.mimeType as "image/jpeg" | "image/png" | "image/gif" | "image/webp")
+        : "image/png";
+      blocks.push({
+        type: "image",
+        source: { type: "base64", media_type: mime, data: raw.data },
+      });
+    } else if (raw.type === "resource" && raw.resource) {
+      if (typeof raw.resource.text === "string") {
+        const header = raw.resource.uri ? `[${raw.resource.uri}]\n` : "";
+        blocks.push({ type: "text", text: `${header}${raw.resource.text}` });
+      }
+    } else if (raw.type === "resource_link" && typeof raw.uri === "string") {
+      blocks.push({ type: "text", text: raw.name ? `${raw.name} (${raw.uri})` : raw.uri });
+    }
+  }
+  return blocks;
+}
+
+/** Map a Claude Code tool name to m4code's ACP tool kind. */
+export function toolKind(name: string): string {
+  switch (name) {
+    case "Read":
+    case "LS":
+    case "ListMcpResourcesTool":
+    case "ReadMcpResourceTool":
+      return "read";
+    case "Edit":
+    case "MultiEdit":
+    case "Write":
+    case "NotebookEdit":
+      return "edit";
+    case "Bash":
+    case "KillShell":
+      return "execute";
+    case "Glob":
+    case "Grep":
+    case "ToolSearch":
+      return "search";
+    case "WebFetch":
+    case "WebSearch":
+      return "fetch";
+    case "EnterPlanMode":
+    case "ExitPlanMode":
+      return "switch_mode";
+    case "Agent":
+    case "Task":
+    case "TodoWrite":
+    case "TaskCreate":
+    case "TaskUpdate":
+      return "think";
+    default:
+      return "other";
+  }
+}
+
+function asString(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+function asNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function shortLine(text: string, max = 120): string {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+}
+
+/** Human-readable tool title for m4code's timeline. */
+export function toolTitle(name: string, input: Record<string, unknown> | undefined): string {
+  if (!input) return name;
+  const path = asString(input.file_path) ?? asString(input.notebook_path) ?? asString(input.path);
+  switch (name) {
+    case "Read":
+      return path ? `Read ${path}` : "Read";
+    case "Edit":
+    case "MultiEdit":
+      return path ? `Edit ${path}` : name;
+    case "Write":
+      return path ? `Write ${path}` : "Write";
+    case "NotebookEdit":
+      return path ? `Edit ${path}` : "NotebookEdit";
+    case "Bash": {
+      const desc = asString(input.description);
+      if (desc) return shortLine(desc);
+      const cmd = asString(input.command);
+      return cmd ? shortLine(cmd) : "Bash";
+    }
+    case "Glob": {
+      const pattern = asString(input.pattern);
+      return pattern ? `Glob ${shortLine(pattern)}` : "Glob";
+    }
+    case "Grep": {
+      const pattern = asString(input.pattern);
+      return pattern ? `Grep ${shortLine(pattern)}` : "Grep";
+    }
+    case "WebFetch": {
+      const url = asString(input.url);
+      return url ? `Fetch ${shortLine(url)}` : "WebFetch";
+    }
+    case "WebSearch": {
+      const q = asString(input.query);
+      return q ? `Search ${shortLine(q)}` : "WebSearch";
+    }
+    case "Agent":
+    case "Task": {
+      const desc = asString(input.description);
+      return desc ? shortLine(desc) : name;
+    }
+    default:
+      return name;
+  }
+}
+
+/** Extract file locations for m4code's timeline badges and jump-to-file. */
+export function toolLocations(
+  name: string,
+  input: Record<string, unknown> | undefined,
+): Array<{ path: string; line?: number }> {
+  if (!input) return [];
+  const path = asString(input.file_path) ?? asString(input.notebook_path);
+  if (!path) return [];
+  const line = asNumber(input.offset) ?? asNumber(input.line);
+  if (name === "Read" || name === "Edit" || name === "MultiEdit" || name === "Write" || name === "NotebookEdit") {
+    return [line !== undefined ? { path, line } : { path }];
+  }
+  return [];
+}
+
+/** Extract diff content from Edit / Write inputs so m4code renders inline diffs. */
+export function toolDiffContent(
+  name: string,
+  input: Record<string, unknown> | undefined,
+): Array<Record<string, unknown>> {
+  if (!input) return [];
+  const path = asString(input.file_path);
+  if (!path) return [];
+  if (name === "Edit" && typeof input.new_string === "string") {
+    return [
+      {
+        type: "diff",
+        path,
+        oldText: typeof input.old_string === "string" ? input.old_string : null,
+        newText: input.new_string,
+      },
+    ];
+  }
+  if (name === "Write" && typeof input.content === "string") {
+    return [
+      {
+        type: "diff",
+        path,
+        oldText: null,
+        newText: input.content,
+      },
+    ];
+  }
+  return [];
+}
+
+/** Build the `_meta` object for a tool call update. */
+export function toolMeta(
+  name: string,
+  input: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  const meta: Record<string, unknown> = {};
+  if (name.startsWith("mcp__")) {
+    const rest = name.slice("mcp__".length);
+    const sep = rest.indexOf("__");
+    if (sep > 0) {
+      meta.claudeCode = { mcp: { server: rest.slice(0, sep), tool: rest.slice(sep + 2) } };
+    }
+  }
+  if ((name === "Agent" || name === "Task") && input) {
+    const m4code: Record<string, unknown> = {};
+    if (typeof input.subagent_type === "string" && input.subagent_type.length > 0) {
+      m4code.subagent = input.subagent_type;
+    }
+    if (input.run_in_background === true) {
+      m4code.background = true;
+    }
+    if (Object.keys(m4code).length > 0) {
+      meta.m4code = m4code;
+    }
+  }
+  return Object.keys(meta).length > 0 ? meta : undefined;
+}
+
+/** Extract plain text and image blocks from a Claude `tool_result` content field. */
+export function toolResultContent(content: unknown): {
+  text: string | undefined;
+  items: Array<Record<string, unknown>>;
+} {
+  if (typeof content === "string") {
+    return {
+      text: content,
+      items: content.length > 0 ? [{ type: "content", content: { type: "text", text: content } }] : [],
+    };
+  }
+  if (!Array.isArray(content)) {
+    return { text: undefined, items: [] };
+  }
+  const texts: string[] = [];
+  const items: Array<Record<string, unknown>> = [];
+  for (const block of content) {
+    if (!block || typeof block !== "object") continue;
+    const b = block as Record<string, unknown>;
+    if (b.type === "text" && typeof b.text === "string") {
+      texts.push(b.text);
+      items.push({ type: "content", content: { type: "text", text: b.text } });
+    } else if (b.type === "image" && b.source && typeof b.source === "object") {
+      const src = b.source as Record<string, unknown>;
+      if (typeof src.data === "string" && typeof src.media_type === "string") {
+        items.push({
+          type: "content",
+          content: { type: "image", mimeType: src.media_type, data: src.data },
+        });
+      }
+    }
+  }
+  return {
+    text: texts.length > 0 ? texts.join("\n") : undefined,
+    items,
+  };
+}
+
+/** Translate Claude's `TodoWrite` tool input into an ACP `plan` update. */
+export function todoWriteToPlan(input: Record<string, unknown> | undefined): Record<string, unknown> | null {
+  if (!input || !Array.isArray(input.todos)) return null;
+  const entries: Array<{ content: string; status: string }> = [];
+  for (const item of input.todos) {
+    if (!item || typeof item !== "object") continue;
+    const row = item as Record<string, unknown>;
+    const content = asString(row.content);
+    const status = asString(row.status) ?? "pending";
+    if (content) {
+      entries.push({ content, status });
+    }
+  }
+  return { sessionUpdate: "plan", entries };
+}
+
+export interface AskUserQuestionItem {
+  question: string;
+  header?: string;
+  options?: Array<{ label: string; description?: string }>;
+  multiSelect?: boolean;
+}
+
+/** Convert Claude's `AskUserQuestion` tool input into ACP `elicitation/create` params. */
+export function askUserQuestionToElicitation(
+  sessionId: string,
+  input: Record<string, unknown>,
+): Record<string, unknown> | null {
+  const questions = Array.isArray(input.questions) ? (input.questions as AskUserQuestionItem[]) : [];
+  if (questions.length === 0) return null;
+  const properties: Record<string, unknown> = {};
+  const required: string[] = [];
+  questions.forEach((q, idx) => {
+    if (!q || typeof q.question !== "string") return;
+    const key = `q_${idx}`;
+    const opts = Array.isArray(q.options) ? q.options.filter((o) => o && typeof o.label === "string") : [];
+    if (opts.length > 0) {
+      const titled = opts.map((o) => ({
+        const: o.label,
+        title: o.label,
+        ...(o.description ? { description: o.description } : {}),
+      }));
+      if (q.multiSelect) {
+        properties[key] = {
+          type: "array",
+          title: q.question,
+          items: { anyOf: titled },
+        };
+      } else {
+        properties[key] = {
+          type: "string",
+          title: q.question,
+          oneOf: titled,
+        };
+      }
+    } else {
+      properties[key] = {
+        type: "string",
+        title: q.question,
+      };
+    }
+    required.push(key);
+  });
+  if (Object.keys(properties).length === 0) return null;
+  const firstQuestion = questions[0]?.question ?? "Claude has a question";
+  return {
+    sessionId,
+    mode: "form",
+    message: questions.length === 1 ? firstQuestion : "Claude has questions",
+    requestedSchema: {
+      type: "object",
+      properties,
+      required,
+    },
+  };
+}
+
+/** Convert m4code's `elicitation/create` response back into Claude's `AskUserQuestion` `answers` map. */
+export function elicitationReplyToAnswers(
+  input: Record<string, unknown>,
+  reply: unknown,
+): Record<string, string> | null {
+  if (!reply || typeof reply !== "object") return null;
+  const res = reply as Record<string, unknown>;
+  if (res.action !== "accept" || !res.content || typeof res.content !== "object") {
+    return null;
+  }
+  const content = res.content as Record<string, unknown>;
+  const questions = Array.isArray(input.questions) ? (input.questions as AskUserQuestionItem[]) : [];
+  const answers: Record<string, string> = {};
+  questions.forEach((q, idx) => {
+    if (!q || typeof q.question !== "string") return;
+    const raw = content[`q_${idx}`];
+    if (typeof raw === "string") {
+      answers[q.question] = raw;
+    } else if (Array.isArray(raw)) {
+      answers[q.question] = raw.map(String).join(", ");
+    } else if (typeof raw === "boolean" || typeof raw === "number") {
+      answers[q.question] = String(raw);
+    }
+  });
+  return answers;
+}
+
+export const PERMISSION_MODES: Array<{ id: PermissionMode; name: string }> = [
+  { id: "plan", name: "Plan" },
+  { id: "default", name: "Ask" },
+  { id: "acceptEdits", name: "Accept edits" },
+  { id: "auto", name: "Auto" },
+  { id: "bypassPermissions", name: "Full access" },
+];
+
+const EFFORT_LABELS: Record<string, string> = {
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "Extra high",
+  max: "Max",
+};
+
+/** Build ACP `modes` + `configOptions` payloads from Claude SDK metadata. */
+export function buildSessionMetadata(
+  models: ModelInfo[],
+  currentModel: string,
+  currentEffort: string,
+  currentMode: string,
+): {
+  modes: { currentModeId: string; availableModes: Array<{ id: string; name: string }> };
+  configOptions: Array<Record<string, unknown>>;
+} {
+  const modelChoices = models.map((m) => ({
+    value: m.value,
+    name: m.displayName || m.value,
+  }));
+  const activeModel = currentModel || modelChoices[0]?.value || "";
+  const activeModelInfo = models.find(
+    (m) => m.value === activeModel || m.resolvedModel === activeModel,
+  );
+  const effortValues = activeModelInfo?.supportedEffortLevels?.length
+    ? activeModelInfo.supportedEffortLevels
+    : ["low", "medium", "high", "max"];
+  const effortChoices = effortValues.map((level) => ({
+    value: level,
+    name: EFFORT_LABELS[level] ?? level,
+  }));
+  const activeEffort = currentEffort && effortValues.includes(currentEffort as never)
+    ? currentEffort
+    : effortValues.includes("high" as never)
+      ? "high"
+      : effortValues[0] ?? "high";
+
+  const modes = {
+    currentModeId: currentMode || "auto",
+    availableModes: PERMISSION_MODES,
+  };
+  const configOptions: Array<Record<string, unknown>> = [
+    {
+      id: "model",
+      name: "Model",
+      category: "model",
+      type: "select",
+      currentValue: activeModel,
+      options: modelChoices,
+    },
+    {
+      id: "thought_level",
+      name: "Effort",
+      category: "thought_level",
+      type: "select",
+      currentValue: activeEffort,
+      options: effortChoices,
+    },
+    {
+      id: "mode",
+      name: "Permissions",
+      category: "mode",
+      type: "select",
+      currentValue: modes.currentModeId,
+      options: PERMISSION_MODES.map((m) => ({ value: m.id, name: m.name })),
+    },
+  ];
+  return { modes, configOptions };
+}
+
+/** Translate SDK `SlashCommand[]` into ACP `available_commands_update`. */
+export function commandsUpdate(commands: SlashCommand[]): Record<string, unknown> {
+  return {
+    sessionUpdate: "available_commands_update",
+    availableCommands: commands.map((c) => ({
+      name: c.name,
+      description: c.description || "",
+    })),
+  };
+}
+
+/** Normalize an SDK `rate_limit_event` payload for m4code's `_claude/rate_limit` notification. */
+export function formatRateLimitEvent(info: SDKRateLimitInfo): Record<string, unknown> | null {
+  if (!info || typeof info !== "object") return null;
+  const kind = info.rateLimitType;
+  if (kind !== "five_hour" && kind !== "seven_day") return null;
+  return {
+    kind,
+    status: info.status,
+    utilization: typeof info.utilization === "number" ? info.utilization : null,
+    resetsAt: typeof info.resetsAt === "number" ? info.resetsAt : null,
+  };
+}
+
+/** Normalize `get_usage` response into m4code's `{ fiveHour, sevenDay }` payload. */
+export function formatUsageResponse(response: SDKControlGetUsageResponse): {
+  fiveHour: { utilization: number; resetsAt: string | null } | null;
+  sevenDay: { utilization: number; resetsAt: string | null } | null;
+} {
+  const rl = response.rate_limits;
+  const pick = (
+    bucket: { utilization?: number | null; resets_at?: string | null } | null | undefined,
+  ): { utilization: number; resetsAt: string | null } | null => {
+    if (!bucket || typeof bucket.utilization !== "number" || !Number.isFinite(bucket.utilization)) {
+      return null;
+    }
+    return {
+      utilization: bucket.utilization,
+      resetsAt: typeof bucket.resets_at === "string" ? bucket.resets_at : null,
+    };
+  };
+  return {
+    fiveHour: pick(rl?.five_hour),
+    sevenDay: pick(rl?.seven_day),
+  };
+}

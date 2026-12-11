@@ -1,4 +1,0 @@
-{
-  "description": "m4code session helpers",
-  "modules": ["./register.js"]
-}

@@ -656,16 +656,11 @@ impl Host {
                 crate::harness::permission::offered(harness, &modes)
             };
             let caps = &adapter.capabilities;
-            let capabilities = [
-                ("rewind", caps.rewind.allowed()),
-                ("fork", caps.fork.allowed()),
-                ("compaction", adapter.compact_command.is_some() || caps.compaction_fallback.allowed()),
-                ("textGeneration", caps.text_generation.allowed()),
-                ("subagents", caps.spawns_subagents.allowed()),
-                ("usage", adapter.usage.is_some()),
-                ("images", true),
-                ("steering", adapter.steering != crate::harness::SteeringMode::QueueOnly),
-            ].into_iter().filter(|(_, on)| *on).map(|(name, _)| name.to_string()).collect();
+            let capabilities = crate::harness::capabilities::Group::ALL
+                .into_iter()
+                .filter(|group| caps.fact(*group).declared().allowed())
+                .map(|group| group.id().to_string())
+                .collect();
             HarnessInfo {
                 harness,
                 name: adapter.name.into(),

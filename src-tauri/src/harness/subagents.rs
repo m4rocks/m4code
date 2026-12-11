@@ -1,21 +1,11 @@
 //! Custom subagents: agent types that run a task in another coding agent instead of Claude (Settings → Custom
 //! subagents). What differs from one agent to the next lives in its `Provider`, in the agent's adapter.
-//!
-//! m4code lists the agent types in `M4CODE_SUBAGENTS`, and the mod registers them, so Claude Code names them
-//! `m4code:<type>`. Interactive Claude Code ignores `claude --agents` (only `-p` reads it), so the mod is the one way
-//! to define them per session. The mod answers each turn of those agents through the `m4code --acp` helper
-//! (`harness/runner.rs`).
-
+//! Cross-harness delegation runs through m4code's MCP server (`spawn_subagent`).
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-/// The agent types the mod answers for, as JSON. Absent when no custom subagent is on.
-pub const ENV: &str = "M4CODE_SUBAGENTS";
-/// The path of this executable, which the mod runs as `<path> --acp`.
-pub const EXE_ENV: &str = "M4CODE_EXE";
-
-/// Claude Code takes up to 64 characters in an agent type's name, before the plugin's `m4code:`.
+/// Claude Code takes up to 64 characters in an agent type's name.
 const TYPE_NAME_MAX: usize = 64;
 
 /// A coding agent a custom subagent runs the task in. Its serde name is the key the mod reads in `M4CODE_SUBAGENTS`

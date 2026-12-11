@@ -33,7 +33,7 @@ Sign in through the CLI of each agent you plan to use. m4code uses your existing
 
 | Agent | Requirements | Notes |
 | --- | --- | --- |
-| **Claude Code** | `claude` CLI, plus `claude-agent-acp` or Node 22+ and npm | Runs through [claude-agent-acp](https://github.com/agentclientprotocol/claude-agent-acp). Keeps your `claude` sign-in, plugins, and settings. |
+| **Claude Code** | `claude` CLI, Node 22+ | Runs through the Claude Agent SDK (`@anthropic-ai/claude-agent-sdk`). Keeps your `claude` sign-in, plugins, and settings. |
 | **Codex** | Node, `codex login` | Runs through its ACP adapter from npm, downloaded on first run. |
 | **OpenCode** | `opencode` on `PATH` | Uses the providers configured in OpenCode. |
 | **Google Antigravity** | `agy` CLI, signed in | Runs the unmodified CLI through ACP. |
@@ -82,7 +82,7 @@ m4code can serve its interface to a browser on your tailnet or local machine. Ru
 
 - **Local files and settings**: m4code never sends prompts to a model provider itself and never deletes a transcript. Its data lives in a `v1` folder inside the old app's data folder.
 - **Git refs**: in a Git repository, each turn's snapshot is a commit under `refs/m4code-checkpoints/`. Snapshots never touch your index, branches, or stash, though `git log --all` shows them.
-- **Network**: the host listens on loopback, or on a Tailscale address when you ask it to. Outbound: GitHub (the GitHub pane, through your own `gh`), npm (the Claude and Codex ACP adapters), Anthropic's usage endpoint (Claude's usage limits, with the sign-in Claude Code already holds), and whatever each agent's CLI contacts. No telemetry.
+- **Network**: the host listens on loopback, or on a Tailscale address when you ask it to. Outbound: GitHub (the GitHub pane, through your own `gh`), npm (the Codex ACP adapter), Anthropic's usage endpoint (Claude's usage limits, with the sign-in Claude Code already holds), and whatever each agent's CLI contacts. No telemetry.
 
 ## Development
 
@@ -100,7 +100,7 @@ just check    # everything CI checks
 | --- | --- |
 | `src-tauri/` | The Rust host, the desktop shell, and the agent adapters |
 | `src/` | The React interface |
-| `mod/` | The Claude Code plugin loaded by each Claude session |
+| `claude-sdk/` | The Node helper built on `@anthropic-ai/claude-agent-sdk` |
 
 See [AGENTS.md](AGENTS.md) for the code layout and conventions, and `src-tauri/src/host/CONTRACT.md` for the host's API. `just dev` runs as "m4code Dev", with its own identifier, data folder and `m4code-dev://` link scheme, so it runs alongside an installed m4code without taking over its window, sessions or links. That lets you work on m4code from an installed copy of it.
 

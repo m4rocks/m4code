@@ -20,6 +20,37 @@ fn text_generation_launch(launch: &mut super::acp::Launch, data: &std::path::Pat
     Ok(serde_json::Value::Null)
 }
 
+const ANTIGRAVITY_TERMS: super::capabilities::Terms = super::capabilities::Terms::Allowed {
+    url: "https://antigravity.google/terms",
+    sentence: "Running the unmodified Antigravity harness through its supported interfaces (ACP, subagent, headless CLI, MCP, skills, and hooks) is permitted.",
+};
+
+const ANTIGRAVITY_WARNING: &str =
+    "Antigravity's terms permit running the unmodified agy binary over ACP with your own account, but prohibit extracting credentials or proxying outside the official runtime.";
+
+const ANTIGRAVITY_CAPABILITIES: super::capabilities::Capabilities = {
+    use super::capabilities::{Capabilities, Fact};
+    Capabilities {
+        facts: [
+            Fact::supported(ANTIGRAVITY_TERMS, "antigravity::models_catalog"),
+            Fact::supported(ANTIGRAVITY_TERMS, "permission::only_native_auto_modes_enable_auto"),
+            Fact::unsupported("Antigravity does not expose a per-turn thinking effort control.", ANTIGRAVITY_TERMS),
+            Fact::supported(ANTIGRAVITY_TERMS, "antigravity::configure_mcp"),
+            Fact::supported(ANTIGRAVITY_TERMS, "session::image_attachments"),
+            Fact::supported(ANTIGRAVITY_TERMS, "session::decide_steer"),
+            Fact::supported(ANTIGRAVITY_TERMS, "session::compact"),
+            Fact::supported(ANTIGRAVITY_TERMS, "antigravity::limits::reads_usage"),
+            Fact::supported(ANTIGRAVITY_TERMS, "session::context_usage"),
+            Fact::supported(ANTIGRAVITY_TERMS, "rpc::rewind"),
+            Fact::supported(ANTIGRAVITY_TERMS, "rpc::fork"),
+            Fact::supported(ANTIGRAVITY_TERMS, "capabilities::antigravity_allows_conversation_actions_and_cross_harness_work"),
+            Fact::supported(ANTIGRAVITY_TERMS, "antigravity::text_generation_launch"),
+            Fact::supported(ANTIGRAVITY_TERMS, "thread::plan_updates"),
+        ],
+        warning: Some(ANTIGRAVITY_WARNING),
+    }
+};
+
 pub const ADAPTER: Adapter = Adapter {
     name: "Antigravity",
     server_name: "agy",
@@ -71,7 +102,7 @@ pub const ADAPTER: Adapter = Adapter {
     text_generation_launch,
     probe_session_meta: None,
     copies_skills: true,
-    capabilities: super::capabilities::Capabilities::ALL,
+    capabilities: ANTIGRAVITY_CAPABILITIES,
     steering: super::SteeringMode::InterruptRestart,
     steering_interrupts_tools: true,
     steering_accepts_attachments: false,
@@ -143,7 +174,7 @@ pub const PROVIDER: Provider = Provider {
     windows_fallback: Some("agy/bin/agy.exe"),
     server: "agy",
     missing: "agy was not found. Antigravity subagents need the Antigravity CLI installed.",
-    warning: None,
+    warning: Some(ANTIGRAVITY_WARNING),
     cross_harness_default: true,
     task_args: super::runner::antigravity_args,
     environment: super::runner::no_env,

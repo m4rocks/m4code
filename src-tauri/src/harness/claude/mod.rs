@@ -1,9 +1,8 @@
-//! Claude Code through the upstream `claude-agent-acp` server. Like Codex, m4code uses an installed
-//! ACP executable or a pinned npm release. The adapter runs the user's `claude` CLI, preserving their
-//! sign-in, settings and plugins. Session options carry m4code's plugin and session settings.
+//! Claude Code through `@anthropic-ai/claude-agent-sdk`, driven by m4code's bundled Node helper (`claude-sdk/`).
+//! The adapter runs the user's `claude` CLI, preserving their sign-in, settings and plugins.
 
 pub mod costly;
-pub mod plugin;
+pub mod helper;
 pub mod trim;
 pub mod usage;
 
@@ -15,18 +14,45 @@ use std::sync::Mutex;
 use serde_json::{Value, json};
 
 use crate::platform::{find_executable, home_dir};
-use super::{Adapter, Reopen, Server};
-
-// Pinned so upstream adapter changes reach users with a m4code release.
-const ACP_PACKAGE: &str = "@agentclientprotocol/claude-agent-acp@0.114.0";
+use super::{Adapter, Reopen};
 
 /// Where the SDK finds the user's Claude Code. Without it, it would look for a copy of its own.
 pub const EXECUTABLE_ENV: &str = "CLAUDE_CODE_EXECUTABLE";
 
+const CLAUDE_TERMS: super::capabilities::Terms = super::capabilities::Terms::Allowed {
+    url: "https://code.claude.com/docs/en/legal-and-compliance",
+    sentence: "End users authenticate with their own direct credentials through the unmodified official Claude Code CLI.",
+};
+
+const CLAUDE_CAPABILITIES: super::capabilities::Capabilities = {
+    use super::capabilities::{Capabilities, Fact};
+    Capabilities {
+        facts: [
+            Fact::supported(CLAUDE_TERMS, "claude::models_catalog"),
+            Fact::supported(CLAUDE_TERMS, "permission::only_native_auto_modes_enable_auto"),
+            Fact::supported(CLAUDE_TERMS, "session::effort_options"),
+            Fact::supported(CLAUDE_TERMS, "claude::configure_mcp"),
+            Fact::supported(CLAUDE_TERMS, "session::image_attachments"),
+            Fact::supported(CLAUDE_TERMS, "session::decide_steer"),
+            Fact::supported(CLAUDE_TERMS, "session::compact"),
+            Fact::supported(CLAUDE_TERMS, "claude::usage::reads_limits"),
+            Fact::supported(CLAUDE_TERMS, "session::context_usage"),
+            Fact::supported(CLAUDE_TERMS, "rpc::rewind"),
+            Fact::supported(CLAUDE_TERMS, "rpc::fork"),
+            Fact::supported(CLAUDE_TERMS, "capabilities::a_cross_harness_subagent_needs_the_toggle_on_both_sides"),
+            Fact::supported(CLAUDE_TERMS, "text_generation::claude_launch"),
+            Fact::supported(CLAUDE_TERMS, "thread::plan_updates"),
+        ],
+        warning: Some(
+            "Consumer Pro/Max plans are governed by Anthropic's Consumer Terms; m4code runs the official unmodified Claude Code CLI with your own direct sign-in.",
+        ),
+    }
+};
+
 pub const ADAPTER: Adapter = Adapter {
     name: "Claude Code",
-    server_name: "claude-agent-acp",
-    server,
+    server_name: "claude-agent-sdk",
+    server: helper::server,
     reopen: Reopen::Load,
     delete_model_session: false,
     compact_command: Some("compact"),
@@ -41,7 +67,7 @@ pub const ADAPTER: Adapter = Adapter {
         ("dontAsk", super::Permission::Auto),
     ],
     host_approves_full_access: false,
-    native_compaction_managed: false,
+    native_compaction_managed: true,
     discover,
     custom_path: true,
     probe_env: |exe| exe.map(probe_env).ok_or_else(|| "Could not find the Claude Code CLI.".into()),
@@ -69,18 +95,12 @@ pub const ADAPTER: Adapter = Adapter {
         run_hint: "Sign in to Claude Code (`claude auth login`) first.",
     },
     usage: Some(super::UsageSource {
-        // The account's live reading, with the sessions' own reports filling in whatever it lacks (offline, signed out).
+        // Direct OAuth usage reading (zero tokens, no process); running sessions also stream `rate_limit_event` updates.
         read: |_| {
-            let mut limits = usage::latest_limits(&usage::snapshot_dir());
-            match usage::live_limits() {
-                Ok(live) => {
-                    super::limits::merge_usage(&mut limits, &live);
-                }
-                Err(why) => tracing::debug!(error = %why, "Claude's live usage was not read"),
-            }
+            let limits = usage::live_limits()?;
             Ok(vec![super::limits::Pool { name: "Claude Code".into(), usage: limits }])
         },
-        // One small request and a read of files on disk: cheap enough every minute and right after each turn.
+        // One small request: cheap enough every minute and right after each turn.
         every: Some(std::time::Duration::from_secs(60)),
         after_turn: true,
         live: None,
@@ -88,28 +108,24 @@ pub const ADAPTER: Adapter = Adapter {
     text_generation_launch: |_, _| Ok(json!({"claudeCode": {"options": {
         "tools": [],
         "settingSources": [],
-        "plugins": [],
         "persistSession": false,
         "strictMcpConfig": true
     }}})),
     probe_session_meta: Some(|| serde_json::json!({ "claudeCode": { "options": { "persistSession": false } } })),
     copies_skills: false,
-    capabilities: super::capabilities::Capabilities::ALL,
+    capabilities: CLAUDE_CAPABILITIES,
     steering: super::SteeringMode::Active,
     steering_interrupts_tools: false,
     steering_accepts_attachments: true,
     steering_reason: None,
     mcp_off: &[],
-    reports: Some(|| usage::read_snapshots(&usage::snapshot_dir())),
+    reports: None,
     native_sessions: Some(super::NativeSessions {
         statuses: native_statuses,
-        write_name,
         has_transcript: |session_id| claude_home().and_then(|home| find_transcript(&home, session_id)).is_some(),
     }),
     tidy: || {
         crate::datadir::prune(trim::settings_dir(), 7 * 86_400);
-        crate::datadir::prune(usage::snapshot_dir(), 30 * 86_400);
-        crate::datadir::prune(usage::ctl_dir(), 7 * 86_400);
     },
 };
 
@@ -126,8 +142,7 @@ fn followed_worktree(session_id: &str, main: &Path) -> Option<PathBuf> {
 fn prepare_launch(input: &super::SessionInput<'_>, plan: &mut super::SessionPlan) -> Result<(), String> {
     let exe = input.executable_override.ok_or("Could not find the Claude Code CLI. Install it or set its path in Settings.")?;
     plan.off.extend(trimmed_mcp_tools());
-    let allow_subagent_edits = input.child_edits != Some(false);
-    (plan.env, plan.meta) = prepare_session(exe, input.record, input.session_id, input.name.clone(), input.chrome, allow_subagent_edits, &mut plan.off, input.settings);
+    (plan.env, plan.meta) = prepare_session(exe, input.name.clone(), input.chrome, &plan.off, input.settings);
     if let Some(edits) = input.child_edits {
         if edits {
             plan.options.push(("mode", "acceptEdits".into()));
@@ -147,24 +162,13 @@ fn inspect_session_worktree(id: &str) -> (Option<bool>, Option<PathBuf>) {
     (idle, home.and_then(|home| find_transcript(&home, id)))
 }
 
-/// Prefer a separately installed server, as for Codex; otherwise let npx cache the pinned release.
-fn server() -> Result<Server, String> {
-    if let Some(program) = super::find("claude-agent-acp") {
-        return Ok((program, Vec::new()));
-    }
-    let npx = super::find("npx").ok_or("claude-agent-acp was not found on PATH. Install it, or install Node.js 22+ and npm to run Claude Code sessions.")?;
-    Ok((npx, vec!["-y".into(), ACP_PACKAGE.into()]))
-}
-
-/// The upstream adapter's process environment for the user's `claude`.
+/// The SDK helper's process environment for the user's `claude`.
 pub fn environment(claude: &Path) -> Vec<(String, String)> {
     vec![(EXECUTABLE_ENV.into(), claude.to_string_lossy().into_owned())]
 }
 
-/// Environment for probing Claude Code's available models and permission modes.
 /// Claude's thinking, summarized, the way t3code asks for it (`--thinking-display summarized`): with adaptive thinking
 /// on, Claude Code leaves its reasoning out of the stream unless asked, so a turn shows no thoughts at all.
-/// claude-agent-acp reads the request from `CLAUDE_CODE_THINKING_DISPLAY`; a value the user set already is kept.
 fn thinking_display(user_set: bool) -> Option<(String, String)> {
     (!user_set).then(|| ("CLAUDE_CODE_THINKING_DISPLAY".into(), "summarized".into()))
 }
@@ -188,53 +192,16 @@ pub fn trimmed_mcp_tools() -> Vec<&'static str> {
     off
 }
 
-/// Where m4code puts the Claude Code session name it wants for a session; the mod (`M4CODE_NAME_FILE`)
-/// applies it with `/rename`, so nothing is typed into the PTY.
-pub fn name_file(claude_session_id: &str) -> PathBuf {
-    crate::datadir::data_dir().join("names").join(format!("{}.txt", crate::datadir::safe_file_stem(claude_session_id)))
-}
-
-/// Ask the mod for this session name (or none, for a nameless session).
-pub fn write_name(claude_session_id: &str, name: Option<&str>) {
-    let path = name_file(claude_session_id);
-    let _ = match name {
-        Some(name) => crate::datadir::write_atomic(&path, name),
-        None => std::fs::remove_file(&path),
-    };
-}
-
-/// Build the process environment and ACP `_meta` for launching a Claude Code session.
-#[allow(clippy::too_many_arguments)]
+/// Build the process environment and SDK options for launching a Claude Code session.
 pub fn prepare_session(
     claude_exe: &Path,
-    record_id: &str,
-    session_id: Option<&str>,
     name: Option<String>,
     chrome: bool,
-    allow_subagent_edits: bool,
-    tools_off: &mut Vec<&'static str>,
+    tools_off: &[&'static str],
     settings: &crate::store::Settings,
 ) -> (Vec<(String, String)>, Value) {
     let mut env = probe_env(claude_exe);
     env.extend(thinking_display(std::env::var_os("CLAUDE_CODE_THINKING_DISPLAY").is_some()));
-    let plugin_dir = plugin::install().ok();
-    if plugin_dir.is_some() {
-        env.push(("M4CODE_MANAGED_COMPACTION".into(), "1".into()));
-        if let Some(id) = session_id {
-            env.push(("M4CODE_NAME_FILE".into(), name_file(id).to_string_lossy().into_owned()));
-        }
-        env.push((usage::USAGE_DIR_ENV.into(), usage::snapshot_dir().to_string_lossy().into_owned()));
-        env.push((usage::CTL_ENV.into(), usage::ctl_file(record_id).to_string_lossy().into_owned()));
-        // The mod registers the agent types and answers their turns, so they go only where it loads.
-        let targets: Vec<_> = settings.enabled_harnesses_list().into_iter()
-            .filter(|h| super::capabilities::subagent(settings, super::Harness::Claude, *h).allowed()).collect();
-        if let Some(subagents) = settings.custom_subagents.env_for_edits(&targets, allow_subagent_edits)
-            && let Ok(exe) = crate::platform::own_exe()
-        {
-            env.push((super::subagents::ENV.into(), subagents));
-            env.push((super::subagents::EXE_ENV.into(), exe.to_string_lossy().into_owned()));
-        }
-    }
     let mut extra = vec![];
     if let Some(name) = name {
         extra.push(("name", Some(name)));
@@ -244,19 +211,21 @@ pub fn prepare_session(
     }
     let mut allowed = crate::mcp::allowed_tools(tools_off);
     allowed.push("mcp__m4code__workspace_context".into());
-    let session_meta = claude_meta(plugin_dir.as_deref(), &allowed, &extra, Some(trim::session_settings(&settings.limits)));
+    let mut session_settings = trim::session_settings(&settings.limits);
+    if !settings.auto_compact
+        && let Some(obj) = session_settings.as_object_mut()
+    {
+        obj.insert("autoCompact".into(), json!(false));
+    }
+    let session_meta = claude_meta(&allowed, &extra, Some(session_settings));
     (env, session_meta)
 }
 
-/// Claude Code's part of `session/new`: the upstream adapter passes `_meta.claudeCode.options` to the SDK. `plugin` is
-/// m4code's mod; `allowed` the tools it may use unasked; `extra` the flags given as `--name value` (None for a bare
-/// flag).
+/// Claude Code's part of `session/new`: the SDK helper passes `_meta.claudeCode.options` to `query()`.
+/// `allowed` is the tools it may use unasked; `extra` is the flags given as `--name value` (None for a bare flag);
 /// `settings` is the session's own settings layer (the Agent SDK's `settings` option), such as its trims.
-pub fn claude_meta(plugin: Option<&Path>, allowed: &[String], extra: &[(&str, Option<String>)], settings: Option<Value>) -> Value {
+pub fn claude_meta(allowed: &[String], extra: &[(&str, Option<String>)], settings: Option<Value>) -> Value {
     let mut options = json!({});
-    if let Some(dir) = plugin {
-        options["plugins"] = json!([{ "type": "local", "path": dir }]);
-    }
     if !allowed.is_empty() {
         options["allowedTools"] = json!(allowed);
     }
@@ -494,14 +463,14 @@ mod tests {
     }
 
     #[test]
-    fn options_carry_the_mod_tools_and_flags() {
-        let meta = claude_meta(Some(Path::new("/mod")), &["mcp__m4code__show_visual".into()], &[("name", Some("Fix it".into())), ("chrome", None)], Some(json!({"disableWorkflows": true})));
+    fn options_carry_the_tools_and_flags() {
+        let meta = claude_meta(&["mcp__m4code__show_visual".into()], &[("name", Some("Fix it".into())), ("chrome", None)], Some(json!({"disableWorkflows": true})));
         let options = &meta["claudeCode"]["options"];
-        assert_eq!(options["plugins"], json!([{"type": "local", "path": "/mod"}]));
+        assert!(options.get("plugins").is_none());
         assert_eq!(options["allowedTools"], json!(["mcp__m4code__show_visual"]));
         assert_eq!(options["extraArgs"], json!({"name": "Fix it", "chrome": null}));
         assert_eq!(options["settings"], json!({"disableWorkflows": true}));
-        assert_eq!(claude_meta(None, &[], &[], None), json!({"claudeCode": {"options": {}}}), "nothing given adds nothing");
+        assert_eq!(claude_meta(&[], &[], None), json!({"claudeCode": {"options": {}}}), "nothing given adds nothing");
     }
 
     #[test]

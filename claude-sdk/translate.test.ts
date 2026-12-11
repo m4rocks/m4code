@@ -1,0 +1,187 @@
+import { describe, expect, it } from "vite-plus/test";
+import {
+  askUserQuestionToElicitation,
+  buildSessionMetadata,
+  commandsUpdate,
+  elicitationReplyToAnswers,
+  formatRateLimitEvent,
+  formatUsageResponse,
+  todoWriteToPlan,
+  toolDiffContent,
+  toolKind,
+  toolLocations,
+  toolMeta,
+  toolResultContent,
+  toolTitle,
+  toPromptBlocks,
+} from "./translate.ts";
+
+describe("claude-sdk translation helpers", () => {
+  it("converts ACP text, image and resource blocks into Anthropic prompt blocks", () => {
+    const blocks = toPromptBlocks([
+      { type: "text", text: "Check this image" },
+      { type: "image", data: "YWJj", mimeType: "image/png" },
+      { type: "resource", resource: { uri: "file:///a.rs", text: "fn main() {}" } },
+      { type: "resource_link", uri: "https://example.com", name: "Example" },
+    ]);
+    expect(blocks).toEqual([
+      { type: "text", text: "Check this image" },
+      { type: "image", source: { type: "base64", media_type: "image/png", data: "YWJj" } },
+      { type: "text", text: "[file:///a.rs]\nfn main() {}" },
+      { type: "text", text: "Example (https://example.com)" },
+    ]);
+  });
+
+  it("maps tool names to ACP kinds, titles, locations, diffs and metadata", () => {
+    expect(toolKind("Read")).toBe("read");
+    expect(toolKind("Edit")).toBe("edit");
+    expect(toolKind("Bash")).toBe("execute");
+    expect(toolKind("Grep")).toBe("search");
+    expect(toolKind("WebFetch")).toBe("fetch");
+    expect(toolKind("EnterPlanMode")).toBe("switch_mode");
+    expect(toolKind("mcp__m4code__list_models")).toBe("other");
+
+    expect(toolTitle("Read", { file_path: "src/lib.rs" })).toBe("Read src/lib.rs");
+    expect(toolTitle("Bash", { command: "cargo test", description: "Run tests" })).toBe("Run tests");
+    expect(toolLocations("Read", { file_path: "src/lib.rs", offset: 12 })).toEqual([
+      { path: "src/lib.rs", line: 12 },
+    ]);
+    expect(
+      toolDiffContent("Edit", { file_path: "src/lib.rs", old_string: "a", new_string: "b" }),
+    ).toEqual([{ type: "diff", path: "src/lib.rs", oldText: "a", newText: "b" }]);
+    expect(toolMeta("mcp__m4code__list_models", {})).toEqual({
+      claudeCode: { mcp: { server: "m4code", tool: "list_models" } },
+    });
+    expect(toolMeta("Agent", { subagent_type: "Explore", run_in_background: true })).toEqual({
+      m4code: { subagent: "Explore", background: true },
+    });
+  });
+
+  it("extracts text and image content from tool_result payloads", () => {
+    const parsed = toolResultContent([
+      { type: "text", text: "line 1" },
+      { type: "image", source: { type: "base64", media_type: "image/png", data: "AAAA" } },
+    ]);
+    expect(parsed.text).toBe("line 1");
+    expect(parsed.items).toEqual([
+      { type: "content", content: { type: "text", text: "line 1" } },
+      { type: "content", content: { type: "image", mimeType: "image/png", data: "AAAA" } },
+    ]);
+  });
+
+  it("translates TodoWrite into an ACP plan update", () => {
+    expect(
+      todoWriteToPlan({
+        todos: [
+          { content: "Write tests", status: "in_progress" },
+          { content: "Ship it", status: "pending" },
+        ],
+      }),
+    ).toEqual({
+      sessionUpdate: "plan",
+      entries: [
+        { content: "Write tests", status: "in_progress" },
+        { content: "Ship it", status: "pending" },
+      ],
+    });
+  });
+
+  it("round-trips AskUserQuestion through ACP form elicitation", () => {
+    const input = {
+      questions: [
+        {
+          question: "Which target?",
+          options: [
+            { label: "Debug", description: "Fast build" },
+            { label: "Release", description: "Optimized" },
+          ],
+          multiSelect: false,
+        },
+        {
+          question: "Features?",
+          options: [{ label: "A" }, { label: "B" }],
+          multiSelect: true,
+        },
+      ],
+    };
+    const elicitation = askUserQuestionToElicitation("s1", input);
+    expect(elicitation).toMatchObject({
+      sessionId: "s1",
+      mode: "form",
+      message: "Claude has questions",
+    });
+    const answers = elicitationReplyToAnswers(input, {
+      action: "accept",
+      content: { q_0: "Release", q_1: ["A", "B"] },
+    });
+    expect(answers).toEqual({
+      "Which target?": "Release",
+      "Features?": "A, B",
+    });
+    expect(elicitationReplyToAnswers(input, { action: "cancel" })).toBeNull();
+  });
+
+  it("builds modes and configOptions from supported models", () => {
+    const meta = buildSessionMetadata(
+      [
+        {
+          value: "claude-opus-4-6",
+          displayName: "Claude Opus 4.6",
+          description: "Most capable",
+          supportedEffortLevels: ["low", "medium", "high", "max"],
+        },
+      ],
+      "claude-opus-4-6",
+      "high",
+      "auto",
+    );
+    expect(meta.modes.currentModeId).toBe("auto");
+    expect(meta.configOptions.map((c) => c.category)).toEqual(["model", "thought_level", "mode"]);
+    expect(meta.configOptions[0]).toMatchObject({
+      id: "model",
+      currentValue: "claude-opus-4-6",
+      options: [{ value: "claude-opus-4-6", name: "Claude Opus 4.6" }],
+    });
+  });
+
+  it("formats slash commands, rate limit events and usage responses", () => {
+    expect(commandsUpdate([{ name: "compact", description: "Compact context", argumentHint: "" }])).toEqual({
+      sessionUpdate: "available_commands_update",
+      availableCommands: [{ name: "compact", description: "Compact context" }],
+    });
+    expect(
+      formatRateLimitEvent({
+        status: "allowed_warning",
+        rateLimitType: "five_hour",
+        utilization: 0.72,
+        resetsAt: 1792659600,
+      }),
+    ).toEqual({
+      kind: "five_hour",
+      status: "allowed_warning",
+      utilization: 0.72,
+      resetsAt: 1792659600,
+    });
+    expect(
+      formatUsageResponse({
+        session: {
+          total_cost_usd: 0,
+          total_api_duration_ms: 0,
+          total_duration_ms: 0,
+          total_lines_added: 0,
+          total_lines_removed: 0,
+          model_usage: {},
+        },
+        subscription_type: "max",
+        rate_limits_available: true,
+        rate_limits: {
+          five_hour: { utilization: 37, resets_at: "2026-12-09T18:00:00Z" },
+          seven_day: { utilization: 81.5, resets_at: null },
+        },
+      } as never),
+    ).toEqual({
+      fiveHour: { utilization: 37, resetsAt: "2026-12-09T18:00:00Z" },
+      sevenDay: { utilization: 81.5, resetsAt: null },
+    });
+  });
+});

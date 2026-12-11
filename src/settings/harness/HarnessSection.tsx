@@ -92,7 +92,7 @@ function HarnessRow({
         <>
           <span className={cn("block", TONE[status.tone])}>{status.text}</span>
           {showPicked ? <span className="block truncate">{names.join(" · ")}</span> : null}
-          {config.warning !== null && config.delegation.on ? (
+          {config.warning !== null ? (
             <span className="block text-warning">{config.warning}</span>
           ) : null}
         </>
@@ -169,7 +169,7 @@ function ModelsRow({
   );
 }
 
-/** One declared adapter action: a check or a cross, its refusal under the label, and the word for it. */
+/** One declared adapter action: a check or a cross, its refusal under the label, optional terms link, and status. */
 function FeatureRow({ feature }: { feature: HarnessConfig["features"][number] }) {
   return (
     <SettingRow
@@ -183,7 +183,23 @@ function FeatureRow({ feature }: { feature: HarnessConfig["features"][number] })
           {feature.label}
         </span>
       }
-      description={feature.reason ?? undefined}
+      description={
+        feature.reason !== null || feature.termsUrl !== null ? (
+          <>
+            {feature.reason !== null ? <span className="block">{feature.reason}</span> : null}
+            {feature.termsUrl !== null ? (
+              <a
+                href={feature.termsUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="underline underline-offset-2 hover:text-foreground"
+              >
+                Terms of service
+              </a>
+            ) : null}
+          </>
+        ) : undefined
+      }
       control={<span className="text-[12.5px] text-subtle-foreground">{feature.status}</span>}
     />
   );

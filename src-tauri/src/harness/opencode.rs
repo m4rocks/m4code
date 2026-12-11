@@ -93,6 +93,34 @@ fn text_generation_launch(launch: &mut super::acp::Launch, _: &Path) -> Result<V
 }
 
 
+const OPENCODE_TERMS: super::capabilities::Terms = super::capabilities::Terms::Allowed {
+    url: "https://github.com/anomalyco/opencode/blob/dev/LICENSE",
+    sentence: "Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (MIT License).",
+};
+
+const OPENCODE_CAPABILITIES: super::capabilities::Capabilities = {
+    use super::capabilities::{Capabilities, Fact};
+    Capabilities {
+        facts: [
+            Fact::supported(OPENCODE_TERMS, "opencode::models_catalog"),
+            Fact::supported(OPENCODE_TERMS, "permission::only_native_auto_modes_enable_auto"),
+            Fact::supported(OPENCODE_TERMS, "session::effort_options"),
+            Fact::supported(OPENCODE_TERMS, "opencode::configure_mcp"),
+            Fact::supported(OPENCODE_TERMS, "session::image_attachments"),
+            Fact::supported(OPENCODE_TERMS, "session::decide_steer"),
+            Fact::supported(OPENCODE_TERMS, "opencode::managed_compaction_config"),
+            Fact::unsupported("OpenCode does not report subscription usage limits.", OPENCODE_TERMS),
+            Fact::supported(OPENCODE_TERMS, "session::context_usage"),
+            Fact::supported(OPENCODE_TERMS, "rpc::rewind"),
+            Fact::supported(OPENCODE_TERMS, "rpc::fork"),
+            Fact::supported(OPENCODE_TERMS, "capabilities::a_cross_harness_subagent_needs_the_toggle_on_both_sides"),
+            Fact::supported(OPENCODE_TERMS, "opencode::text_generation_launch"),
+            Fact::unsupported("OpenCode does not emit structured plan updates over ACP.", OPENCODE_TERMS),
+        ],
+        warning: None,
+    }
+};
+
 pub const ADAPTER: Adapter = Adapter {
     name: "OpenCode",
     server_name: "opencode",
@@ -132,7 +160,7 @@ pub const ADAPTER: Adapter = Adapter {
     text_generation_launch,
     probe_session_meta: None,
     copies_skills: false,
-    capabilities: super::capabilities::Capabilities::ALL,
+    capabilities: OPENCODE_CAPABILITIES,
     steering: super::SteeringMode::Active,
     steering_interrupts_tools: false,
     steering_accepts_attachments: false,

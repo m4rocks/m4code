@@ -75,6 +75,6 @@ host-build:
 check: rust web-check protocol-drift demo
     node scripts/module-edges.ts
 
-# Tests for the Claude Code plugin in mod/. Needs the `claude` CLI on PATH.
-test-mod:
-    claude plugin test mod
+# Bundle the Claude Agent SDK Node helper embedded in the Rust host.
+claude-sdk:
+    vp run build:claude-sdk

@@ -90,12 +90,3 @@ jobs:
         env:
           # The Monaco and Shiki bundle needs more than Node's default heap.
           NODE_OPTIONS: --max-old-space-size=8192
-
-  mod:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: taiki-e/install-action@just
-      - name: Install Claude Code CLI (for the mod tests)
-        run: npm install -g @anthropic-ai/claude-code@2.1.330
-      - run: just test-mod

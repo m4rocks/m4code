@@ -156,8 +156,6 @@ pub struct NativeSessions {
     /// Each session's status (`busy`, `idle` or `waiting`) by its agent session id. Runs off the UI thread once a
     /// second.
     pub statuses: fn() -> std::collections::HashMap<String, String>,
-    /// Gives a running session its name in the agent's own records, or takes it away with `None`.
-    pub write_name: fn(&str, Option<&str>),
     /// Whether the agent saved a conversation under this session id.
     pub has_transcript: fn(&str) -> bool,
 }
