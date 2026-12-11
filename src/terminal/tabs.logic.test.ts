@@ -128,6 +128,36 @@ describe("the tab store", () => {
     expect(tabs.find((tab) => tab.key === elsewhere)?.cwd).toBe("/tmp");
   });
 
+  it("drops a session that is gone, with its shells and its open pane, and keeps one not heard of yet", () => {
+    const store = createTerminalTabs();
+    store.getState().add("s1", "/work/app");
+    store.getState().add("s2", "/work/other");
+    store.getState().setOpen("s1", true);
+    store.getState().setOpen("s2", true);
+    store.getState().follow({ s1: "/work/app" });
+
+    store.getState().follow({});
+    expect(Object.keys(store.getState().scopes)).toEqual(["s2"]);
+    expect(store.getState().open).toEqual({ s2: true });
+  });
+
+  it("hands the keyboard to a tab only once the user asked for it", () => {
+    const store = createTerminalTabs();
+    const first = store.getState().add("s1", "/work");
+    expect(store.getState().takeFocus(first)).toBe(true);
+    expect(store.getState().takeFocus(first)).toBe(false);
+
+    const second = store.getState().add("s1", "/work");
+    store.getState().takeFocus(second);
+    store.getState().activate(first);
+    expect(store.getState().takeFocus(second)).toBe(false);
+    expect(store.getState().takeFocus(first)).toBe(true);
+
+    // Opening the pane asks for its active tab.
+    store.getState().setOpen("s1", true);
+    expect(store.getState().takeFocus(first)).toBe(true);
+  });
+
   it("selects the neighbour when the active tab closes", () => {
     const store = createTerminalTabs();
     const first = store.getState().add("s1", "/work");

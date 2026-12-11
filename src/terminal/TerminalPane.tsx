@@ -18,6 +18,7 @@ import { cn } from "@/lib/utils";
 import { forgetTerminal, noteOpen, receiveExit, receiveOutput, registerSink } from "./sessions.logic";
 import {
   allTabs,
+  HOME_SCOPE,
   preferredCwd,
   scopeIn,
   useCurrentScope,
@@ -68,7 +69,9 @@ function fitQuietly(addon: FitAddon, element: HTMLElement | null): void {
  */
 function clipboardKey(event: KeyboardEvent, hasSelection: boolean): "copy" | "paste" | null {
   if (isMac() || !event.ctrlKey || event.altKey || event.metaKey) return null;
-  const key = keyOfCode(event.code) ?? event.key.toLowerCase();
+  // The letter the layout types, as the app's own shortcuts read it: on Dvorak the key where QWERTY has V types K,
+  // which is readline's. Shift can rewrite `event.key`, so only then does the physical key decide.
+  const key = event.shiftKey ? (keyOfCode(event.code) ?? event.key.toLowerCase()) : event.key.toLowerCase();
   if (key === "v") return "paste";
   if (key === "c" && !event.shiftKey && hasSelection) return "copy";
   return null;
@@ -86,7 +89,7 @@ function observeTheme(apply: () => void): () => void {
   };
 }
 
-function TerminalView({ tab, active }: { tab: TerminalTab; active: boolean }) {
+function TerminalView({ tab, scope, active }: { tab: TerminalTab; scope: string; active: boolean }) {
   const container = useRef<HTMLDivElement | null>(null);
   const terminal = useRef<Terminal | null>(null);
   const fit = useRef<FitAddon | null>(null);
@@ -147,10 +150,13 @@ function TerminalView({ tab, active }: { tab: TerminalTab; active: boolean }) {
       term.options.theme = cssTheme();
     });
 
+    // The shell runs on the host of the session it belongs to, which need not be the one on screen: a session in
+    // the background that moves into a worktree opens its shell again there.
+    const owner = scope === HOME_SCOPE ? null : (useAppStore.getState().threadHosts[scope] ?? null);
     const openedCols = term.cols;
     const openedRows = term.rows;
     api
-      .openTerminal(cwd, openedCols, openedRows)
+      .openTerminal(cwd, openedCols, openedRows, owner)
       .then((opened) => {
         if (closed) {
           // The pane went away while the host was starting the shell: it must not be left running.
@@ -187,13 +193,15 @@ function TerminalView({ tab, active }: { tab: TerminalTab; active: boolean }) {
       terminal.current = null;
       fit.current = null;
     };
-  }, [key, cwd]);
+  }, [key, cwd, scope]);
 
   useEffect(() => {
     if (!active) return;
     if (fit.current !== null) fitQuietly(fit.current, container.current);
-    terminal.current?.focus();
-  }, [active]);
+    // Only when the user asked for this shell: opening the pane, picking or adding the tab. Switching to a session
+    // whose terminal is open leaves the keyboard where it was.
+    if (useTerminals.getState().takeFocus(key)) terminal.current?.focus();
+  }, [active, key]);
 
   return (
     <div
@@ -341,6 +349,7 @@ export function TerminalPane() {
             <TerminalView
               key={tab.key}
               tab={tab}
+              scope={id}
               active={paneOpen && id === scope && tab.key === held.activeKey}
             />
           )),

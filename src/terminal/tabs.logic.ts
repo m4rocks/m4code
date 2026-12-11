@@ -49,9 +49,12 @@ export interface TerminalTabsState {
   toggle: (scope: string) => void;
   /**
    * Hears every session's folder. When one moves (into a worktree, or back to the main checkout), the shells that
-   * were in its old folder start again in the new one.
+   * were in its old folder start again in the new one. A session that is gone takes its shells and its open pane
+   * with it.
    */
   follow: (cwds: Record<string, string>) => void;
+  /** Whether `key`'s shell should take the keyboard now: once after the user opened, picked or added it. */
+  takeFocus: (key: string) => boolean;
   reset: () => void;
 }
 
@@ -145,6 +148,8 @@ export function createTerminalTabs({ persist = false }: { persist?: boolean } = 
   let counter = 0;
   // Each session's folder as last heard, outside the state so hearing it re-renders nothing.
   let followed: Record<string, string> = {};
+  // The tab the user just asked for. Showing a session's open terminal by switching to it does not take the keyboard.
+  let focusKey: string | null = null;
   return create<TerminalTabsState>()((set, get) => {
     const setOpenScopes = (open: Record<string, true>) => {
       set({ open });
@@ -167,6 +172,7 @@ export function createTerminalTabs({ persist = false }: { persist?: boolean } = 
           ended: false,
         };
         set((state) => ({ scopes: { ...state.scopes, [scope]: { tabs: [...current.tabs, tab], activeKey: key } } }));
+        focusKey = key;
         return key;
       },
 
@@ -183,10 +189,12 @@ export function createTerminalTabs({ persist = false }: { persist?: boolean } = 
           ),
         })),
 
-      activate: (key) =>
+      activate: (key) => {
+        focusKey = key;
         set((state) => ({
           scopes: mapScopes(state.scopes, (tab) => tab.key === key, (scope) => ({ ...scope, activeKey: key })),
-        })),
+        }));
+      },
 
       attach: (key, hostId) =>
         set((state) => ({
@@ -211,6 +219,7 @@ export function createTerminalTabs({ persist = false }: { persist?: boolean } = 
 
       setOpen: (scope, open) => {
         if (Boolean(get().open[scope]) === open) return;
+        if (open) focusKey = scopeIn(get(), scope).activeKey;
         const next = { ...get().open };
         if (open) next[scope] = true;
         else delete next[scope];
@@ -225,7 +234,20 @@ export function createTerminalTabs({ persist = false }: { persist?: boolean } = 
           const before = followed[id];
           if (before !== undefined && before !== cwd) moved.push([id, before, cwd]);
         }
-        followed = { ...followed, ...cwds };
+        // Only a session heard before can be gone: one restored from storage before the list loads is kept.
+        const gone = Object.keys(followed).filter((id) => !(id in cwds));
+        followed = cwds;
+        if (gone.length > 0) {
+          // Unmounting a tab's xterm closes its shell on the host.
+          const scopes = { ...get().scopes };
+          const open = { ...get().open };
+          for (const id of gone) {
+            delete scopes[id];
+            delete open[id];
+          }
+          set({ scopes });
+          if (Object.keys(open).length !== Object.keys(get().open).length) setOpenScopes(open);
+        }
         if (moved.length === 0) return;
         set((state) => {
           const scopes = { ...state.scopes };
@@ -244,8 +266,15 @@ export function createTerminalTabs({ persist = false }: { persist?: boolean } = 
         });
       },
 
+      takeFocus: (key) => {
+        if (focusKey !== key) return false;
+        focusKey = null;
+        return true;
+      },
+
       reset: () => {
         followed = {};
+        focusKey = null;
         set({ scopes: {} });
         setOpenScopes({});
       },

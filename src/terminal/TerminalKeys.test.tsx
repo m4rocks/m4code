@@ -133,6 +133,17 @@ describe("the terminal's keyboard", () => {
     expect(press({ key: "c", code: "KeyC", ctrlKey: true })).toBe(false);
   });
 
+  it("reads the clipboard keys by the letter the layout types", () => {
+    render(
+      <PlatformProvider platform={null}>
+        <TerminalPane />
+      </PlatformProvider>,
+    );
+    // Dvorak: QWERTY's V key types K, readline's kill to the end; the period key types V.
+    expect(press({ key: "k", code: "KeyV", ctrlKey: true })).toBe(true);
+    expect(press({ key: "v", code: "Period", ctrlKey: true })).toBe(false);
+  });
+
   it("does not answer to a plain letter", () => {
     render(
       <PlatformProvider platform={null}>

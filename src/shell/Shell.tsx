@@ -13,7 +13,7 @@ import "@/editor/editorCommands";
 import "@/sessions/sessionCommands";
 import { SettingsDialog } from "@/settings/SettingsDialog";
 import { chooseTheme } from "@/settings/writer";
-import { allTabs, toggleTerminal, useTerminals } from "@/terminal/tabs.logic";
+import { allTabs, toggleTerminal, useTerminalOpen, useTerminals } from "@/terminal/tabs.logic";
 
 import { CommandPalette } from "./commands/CommandPalette";
 import { ConnectionBanner } from "./ConnectionBanner";
@@ -58,8 +58,9 @@ export function Shell() {
   // Whether each pane fits beside the conversation right now; a pane that does not opens over it.
   // Checking thresholds instead of pixel width avoids re-rendering the entire shell on every resize frame.
   const leftOpen = useShellLayout((state) => state.leftOpen);
-  // Any session's terminal, open or holding a shell: the pane keeps every session's shells.
-  const terminalOpen = useTerminals((state) => Object.keys(state.open).length > 0);
+  // The pane mounts once this session's terminal opens or any session holds a shell, and stays: it keeps every
+  // session's shells.
+  const terminalOpen = useTerminalOpen();
   const hasTerminalTabs = useTerminals((state) => allTabs(state).length > 0);
   const leftWidth = !narrow && leftOpen && !hidesLeft(expanded) ? loadWidth("left") : 0;
   const rightMinWidth = leftWidth + loadWidth(github ? "github" : "cards") + CHAT_MIN_WIDTH;
