@@ -254,6 +254,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let real = dir.path().join("real");
         std::fs::create_dir_all(real.join("target")).unwrap();
+        let real = dunce::canonicalize(&real).unwrap();
         git2::Repository::init(&real).unwrap();
         std::fs::write(real.join(".gitignore"), "target/\n").unwrap();
         let link = dir.path().join("link");

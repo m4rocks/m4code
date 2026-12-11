@@ -980,7 +980,7 @@ mod tests {
         assert_eq!(error.code, ErrorCode::BadRequest);
         let outside = tempfile::tempdir().unwrap();
         let raw = outside.path().to_string_lossy().into_owned();
-        let under_home = directories::BaseDirs::new().is_some_and(|dirs| outside.path().starts_with(dirs.home_dir()));
+        let under_home = crate::host::path_under_home(outside.path());
         if !under_home {
             let mut plain = client(&["read", "write"]);
             let error = dispatch(&host, &mut plain, "projects.add", json!({"path": raw})).await.unwrap_err();

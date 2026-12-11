@@ -625,7 +625,7 @@ mod tests {
         let file = outside.path().join("notes.txt");
         std::fs::write(&file, "x").unwrap();
         // Where a temporary folder sits inside home, the guard rightly allows it and there is nothing to refuse.
-        if directories::BaseDirs::new().is_some_and(|dirs| outside.path().starts_with(dirs.home_dir())) {
+        if crate::host::path_under_home(outside.path()) {
             return;
         }
         let raw = file.to_string_lossy().into_owned();

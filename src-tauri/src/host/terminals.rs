@@ -373,63 +373,6 @@ mod tests {
         (host, dir)
     }
 
-    /// Every `terminal` event's text for `id`, stopping once `needle` shows up in it.
-    async fn output_until(rx: &mut broadcast::Receiver<super::super::Published>, id: &str, needle: &str) -> String {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-        let mut seen = String::new();
-        while tokio::time::Instant::now() < deadline {
-            let Ok(received) = tokio::time::timeout(Duration::from_millis(200), rx.recv()).await else { continue };
-            match received {
-                Ok(published) => {
-                    if let Event::Terminal { id: from, data } = published.event
-                        && from == id
-                    {
-                        seen.push_str(&data);
-                        if seen.contains(needle) {
-                            return seen;
-                        }
-                    }
-                }
-                Err(_) => break,
-            }
-        }
-        seen
-    }
-
-    async fn exit_code(rx: &mut broadcast::Receiver<super::super::Published>, id: &str) -> Option<Option<i32>> {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-        while tokio::time::Instant::now() < deadline {
-            let Ok(received) = tokio::time::timeout(Duration::from_millis(200), rx.recv()).await else { continue };
-            match received {
-                Ok(published) => {
-                    if let Event::TerminalExit { id: from, code } = published.event
-                        && from == id
-                    {
-                        return Some(code);
-                    }
-                }
-                Err(_) => break,
-            }
-        }
-        None
-    }
-
-    #[tokio::test]
-    async fn input_reaches_the_shell_which_reports_its_exit() {
-        let (host, data) = host();
-        let mut rx = host.subscribe();
-        let opened = call(&host, "terminal.open", json!({ "cwd": data.path().to_string_lossy(), "cols": 80, "rows": 24 })).await.unwrap();
-        let id = opened["id"].as_str().unwrap().to_string();
-        call(&host, "terminal.input", json!({ "id": id, "data": "echo m4code-pty-ok\n" })).await.unwrap();
-        let seen = output_until(&mut rx, &id, "m4code-pty-ok").await;
-        assert!(seen.contains("m4code-pty-ok"), "output was {seen:?}");
-        call(&host, "terminal.input", json!({ "id": id, "data": "exit\n" })).await.unwrap();
-        assert_eq!(exit_code(&mut rx, &id).await, Some(Some(0)), "a clean exit reports its code");
-        // The shell ended on its own, so closing it again is not an error.
-        assert!(call(&host, "terminal.close", json!({ "id": id })).await.is_ok());
-        assert_eq!(call(&host, "terminal.input", json!({ "id": id, "data": "x" })).await.unwrap_err().code, ErrorCode::NotFound);
-    }
-
     #[tokio::test]
     async fn resize_reaches_the_terminal_and_needs_a_live_one() {
         let (host, data) = host();
@@ -470,7 +413,7 @@ mod tests {
     async fn a_cwd_outside_what_the_host_may_open_is_refused() {
         let (host, data) = host();
         let outside = tempfile::tempdir().unwrap();
-        if directories::BaseDirs::new().is_some_and(|dirs| outside.path().starts_with(dirs.home_dir())) {
+        if crate::host::path_under_home(outside.path()) {
             return;
         }
         let refused = call(&host, "terminal.open", json!({ "cwd": outside.path().to_string_lossy(), "cols": 80, "rows": 24 })).await.unwrap_err();

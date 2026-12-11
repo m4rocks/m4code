@@ -507,7 +507,7 @@ mod tests {
         // On Windows `%TEMP%` sits inside `%USERPROFILE%`, so skip when the tempdir is already under home.
         let outside = dirs.path().join("outside");
         std::fs::create_dir_all(&outside).unwrap();
-        let under_home = directories::BaseDirs::new().is_some_and(|base| outside.starts_with(base.home_dir()));
+        let under_home = crate::host::path_under_home(&outside);
         if !under_home {
             let error = start_session(&host, "t1", &json!({"folder": outside.to_string_lossy()})).await.unwrap_err();
             assert!(error.contains("outside the folders"), "{error}");

@@ -970,6 +970,16 @@ fn changes_harnesses(key: &str) -> bool {
 }
 
 #[cfg(test)]
+pub(crate) fn path_under_home(path: &Path) -> bool {
+    let Some(dirs) = directories::BaseDirs::new() else {
+        return false;
+    };
+    let home = dunce::canonicalize(dirs.home_dir()).unwrap_or_else(|_| dirs.home_dir().to_path_buf());
+    let resolved = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    crate::platform::is_same_or_under(&resolved, &home)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1067,7 +1077,7 @@ mod tests {
         // A folder outside the host's own, reached directly and through `..` from one it may use.
         let outside = tempfile::tempdir().unwrap();
         std::fs::write(outside.path().join("secret.txt"), "x").unwrap();
-        if directories::BaseDirs::new().is_some_and(|dirs| outside.path().starts_with(dirs.home_dir())) {
+        if path_under_home(outside.path()) {
             return; // Inside home the guard rightly allows it and there is nothing to refuse.
         }
         assert!(host.allowed_path(&data.path().join("state.sqlite")), "the data folder is the host's own");
@@ -1084,7 +1094,7 @@ mod tests {
         let (host, data) = host();
         let outside = tempfile::tempdir().unwrap();
         std::fs::write(outside.path().join("secret.txt"), "x").unwrap();
-        if directories::BaseDirs::new().is_some_and(|dirs| outside.path().starts_with(dirs.home_dir())) {
+        if path_under_home(outside.path()) {
             return;
         }
         let link = data.path().join("shortcut");
@@ -1109,7 +1119,7 @@ mod tests {
         let (host, data) = host();
         let outside = tempfile::tempdir().unwrap();
         let raw = outside.path().to_string_lossy().into_owned();
-        let under_home = directories::BaseDirs::new().is_some_and(|dirs| outside.path().starts_with(dirs.home_dir()));
+        let under_home = path_under_home(outside.path());
         assert!(host.workspace(&raw, true).is_ok(), "the orchestrate scope may work anywhere");
         if !under_home {
             assert_eq!(host.workspace(&raw, false).unwrap_err().0, ErrorCode::Forbidden);
