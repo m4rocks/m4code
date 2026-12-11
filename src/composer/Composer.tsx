@@ -4,6 +4,7 @@ import { ArrowUp, Clock, CornerDownRight, Paperclip, Square, X } from "lucide-re
 import { toast } from "sonner";
 
 import { HarnessLogo } from "@/components/HarnessLogo";
+import { ModelPicker } from "@/components/ModelPicker";
 import { NEW_SESSION_DRAFT, useComposerDraft } from "@/composer/composerDraft";
 import { useModifierHeld } from "@/hooks/useModifierHeld";
 import { rememberSentImages } from "@/composer/sentImages";
@@ -21,7 +22,6 @@ import { Spinner } from "@/ui/spinner";
 
 import { ComposerMenu } from "./ComposerMenu";
 import { DeviceChip } from "./chips/DeviceChip";
-import { ModelPicker } from "./chips/ModelPicker";
 import { GitChip } from "./chips/GitChip";
 import { PermissionChip } from "./chips/PermissionChip";
 import { ProjectChip } from "./chips/ProjectChip";

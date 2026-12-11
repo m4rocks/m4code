@@ -1,8 +1,10 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { PlatformProvider } from "@/platform/usePlatform";
+import type { HarnessInfo } from "@/protocol/HarnessInfo";
+import { api } from "@/runtime/api";
 import { useAppStore } from "@/runtime/store";
 import { runCommand } from "@/shell/commands/registry";
 
@@ -21,9 +23,26 @@ function renderDialog() {
 
 afterEach(() => {
   cleanup();
-  useAppStore.setState({ settings: null });
+  vi.restoreAllMocks();
+  useAppStore.setState({ settings: null, harnesses: [] });
   delete document.documentElement.dataset.theme;
 });
+
+function harness(overrides: Partial<HarnessInfo> & Pick<HarnessInfo, "harness" | "name">): HarnessInfo {
+  return {
+    enabled: true,
+    problem: null,
+    models: [],
+    efforts: ["low", "medium", "high"],
+    permissions: ["read-only", "auto", "full-access"],
+    capabilities: [],
+    steering: "active",
+    steeringInterruptsTools: false,
+    steeringAcceptsAttachments: true,
+    commands: [],
+    ...overrides,
+  };
+}
 
 describe("SettingsDialog", () => {
   it("opens from its command and walks every page", async () => {
@@ -56,5 +75,54 @@ describe("SettingsDialog", () => {
     expect(screen.getByRole("switch", { name: "Auto-compact" }).getAttribute("aria-checked")).toBe("false");
     expect(screen.queryByLabelText("Auto-compact threshold")).toBeNull();
     expect(document.documentElement.dataset.theme).toBe("light");
+  });
+
+  it("switches harness and model atomically via the shared model picker and resets unsupported effort", async () => {
+    const batchSpy = vi.spyOn(api, "setSettingsBatch").mockResolvedValue(null);
+    const singleSpy = vi.spyOn(api, "setSettings").mockResolvedValue(null);
+    useAppStore.setState({
+      settings: { harness: "claude", new_session: { model: "opus", effort: "max", permission_mode: "auto" } },
+      harnesses: [
+        harness({
+          harness: "claude",
+          name: "Claude Code",
+          models: [{ id: "opus", name: "Claude Opus" }],
+          efforts: ["low", "medium", "high", "max"],
+        }),
+        harness({
+          harness: "codex",
+          name: "Codex",
+          models: [{ id: "gpt-5.4", name: "GPT-5.4" }],
+          efforts: ["low", "medium", "high"],
+        }),
+      ],
+    });
+
+    renderDialog();
+    runCommand("settings.open");
+    await screen.findByRole("heading", { name: "General" });
+    fireEvent.click(screen.getAllByRole("button", { name: "Sessions" })[0] as HTMLElement);
+
+    const trigger = screen.getByRole("button", { name: "Default model" });
+    expect(trigger.textContent).toContain("Claude Opus");
+
+    fireEvent.click(trigger);
+    fireEvent.click(await screen.findByText("GPT-5.4"));
+
+    expect(batchSpy).toHaveBeenCalledWith(
+      [
+        { path: "harness", value: "codex" },
+        { path: "new_session.model", value: "gpt-5.4" },
+        { path: "new_session.effort", value: null },
+      ],
+      undefined,
+    );
+    expect(trigger.textContent).toContain("GPT-5.4");
+    expect(screen.getByRole("combobox", { name: "Default effort" }).textContent).toBe("Harness default");
+
+    fireEvent.click(trigger);
+    fireEvent.click(await screen.findByRole("option", { name: "Harness default" }));
+    expect(singleSpy).toHaveBeenCalledWith("new_session.model", null, undefined);
+    expect(trigger.textContent).toContain("Harness default");
   });
 });

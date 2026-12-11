@@ -1,3 +1,4 @@
+import { ModelPicker, modelCatalog, type PickerModel } from "@/components/ModelPicker";
 import {
   defaultHandoffTarget,
   LIMIT_KINDS,
@@ -9,6 +10,8 @@ import {
 import type { Effort } from "@/protocol/Effort";
 import type { Harness } from "@/protocol/Harness";
 import type { LimitPolicy } from "@/protocol/LimitPolicy";
+import type { Permission } from "@/protocol/Permission";
+import type { JsonValue } from "@/protocol/serde_json/JsonValue";
 import { useAppStore } from "@/runtime/store";
 import { Switch } from "@/ui/switch";
 
@@ -17,7 +20,6 @@ import {
   HARNESSES,
   MODEL_DEFAULT,
   PERMISSIONS,
-  allModelChoices,
   decodeModel,
   effortLabel,
   harnessLabel,
@@ -29,16 +31,9 @@ import {
   settingText,
   storedModel,
 } from "./settings.logic";
-import { writeSetting } from "./writer";
+import { writeSetting, writeSettings } from "./writer";
 
 const EFFORTS: readonly Effort[] = ["low", "medium", "high", "xhigh", "max"];
-
-/** A model no harness reports any more would leave the picker on nothing; keep it visible as its own entry. */
-function withStored(choices: { value: string; label: string }[], stored: string) {
-  if (stored === MODEL_DEFAULT) return choices;
-  if (choices.some((choice) => choice.value === stored)) return choices;
-  return [{ value: stored, label: stored }, ...choices];
-}
 
 /**
  * Settings → Sessions: what a new session starts with, how a running one takes messages and keeps its context, what
@@ -48,14 +43,11 @@ export function SessionsSection() {
   const settings = useAppStore((state) => state.settings);
   const infos = useAppStore((state) => state.harnesses);
   const known: Harness[] = infos.length > 0 ? infos.map((info) => info.harness) : [...HARNESSES];
-  const enabledInfos = infos.filter((candidate) => candidate.enabled);
 
   const defaultHarness = settingChoice<Harness>(settings, "harness", known, known[0] ?? "claude");
   const info = infos.find((candidate) => candidate.harness === defaultHarness);
   const modelStored = settingText(settings, "new_session.model");
-  const modelValue = modelStored === "" ? MODEL_DEFAULT : `${defaultHarness}:${modelStored}`;
-  // The model picks the harness too: a model belongs to one, so a separate harness row only repeated it.
-  const modelChoices = withStored(allModelChoices(enabledInfos), modelValue);
+  const models = modelCatalog(infos);
   const effortStored = settingChoice<Effort | typeof MODEL_DEFAULT>(
     settings,
     "new_session.effort",
@@ -63,27 +55,89 @@ export function SessionsSection() {
     MODEL_DEFAULT,
   );
   const efforts = info !== undefined && info.efforts.length > 0 ? info.efforts : EFFORTS;
-  const permissionStored = settingChoice<string>(
+  const effortChoices = [
+    { value: MODEL_DEFAULT, label: "Harness default" },
+    ...(effortStored !== MODEL_DEFAULT && !efforts.includes(effortStored)
+      ? [{ value: effortStored, label: `${effortLabel(effortStored)} (not supported)` }]
+      : []),
+    ...efforts.map((effort) => ({ value: effort, label: effortLabel(effort) })),
+  ];
+  const permissionStored = settingChoice<Permission | typeof MODEL_DEFAULT>(
     settings,
     "new_session.permission_mode",
     [...PERMISSIONS, MODEL_DEFAULT],
     MODEL_DEFAULT,
   );
   const permissions = info !== undefined && info.permissions.length > 0 ? info.permissions : PERMISSIONS;
-  const generationValue = storedModel(settings, "text_generation_model");
-  const generationChoices = [
-    { value: MODEL_DEFAULT, label: "Local summary" },
-    ...withStored(allModelChoices(enabledInfos), generationValue),
+  const permissionChoices = [
+    { value: MODEL_DEFAULT, label: "Harness default" },
+    ...(permissionStored !== MODEL_DEFAULT && !permissions.includes(permissionStored)
+      ? [{ value: permissionStored, label: `${permissionLabel(permissionStored)} (not supported)` }]
+      : []),
+    ...permissions.map((permission) => ({ value: permission, label: permissionLabel(permission) })),
   ];
-  const writeModel = (value: string) => {
-    if (value === MODEL_DEFAULT) {
-      writeSetting("new_session.model", null);
-      return;
-    }
-    const picked = decodeModel(value);
-    if (picked === null) return;
-    writeSetting("harness", picked.harness);
-    writeSetting("new_session.model", picked.id);
+
+  const newSessionPickerModel: PickerModel = {
+    models,
+    selected: {
+      harness: infos.length > 0 || modelStored !== "" ? defaultHarness : null,
+      model: modelStored === "" ? null : modelStored,
+    },
+    modelName:
+      modelStored === ""
+        ? "Harness default"
+        : (info?.models.find((model) => model.id === modelStored)?.name ?? modelStored),
+    effortName: null,
+    defaultOption: {
+      label: "Harness default",
+      selected: modelStored === "",
+      onPick: () => writeSetting("new_session.model", null),
+    },
+    onPickModel: (choice) => {
+      const next = infos.find((candidate) => candidate.harness === choice.harness);
+      const updates: Array<[string, JsonValue]> = [
+        ["harness", choice.harness],
+        ["new_session.model", choice.id],
+      ];
+      if (next && next.efforts.length > 0 && effortStored !== MODEL_DEFAULT && !next.efforts.includes(effortStored)) {
+        updates.push(["new_session.effort", null]);
+      }
+      if (
+        next &&
+        next.permissions.length > 0 &&
+        permissionStored !== MODEL_DEFAULT &&
+        !next.permissions.includes(permissionStored)
+      ) {
+        updates.push(["new_session.permission_mode", null]);
+      }
+      writeSettings(updates);
+    },
+    thinking: null,
+    mode: null,
+  };
+
+  const generationPicked = decodeModel(storedModel(settings, "text_generation_model"));
+  const generationInfo = generationPicked
+    ? infos.find((candidate) => candidate.harness === generationPicked.harness)
+    : undefined;
+  const generationPickerModel: PickerModel = {
+    models,
+    selected: {
+      harness: generationPicked?.harness ?? null,
+      model: generationPicked?.id ?? null,
+    },
+    modelName: generationPicked
+      ? (generationInfo?.models.find((model) => model.id === generationPicked.id)?.name ?? generationPicked.id)
+      : "Local summary",
+    effortName: null,
+    defaultOption: {
+      label: "Local summary",
+      selected: generationPicked === null,
+      onPick: () => writeSetting("text_generation_model", null),
+    },
+    onPickModel: (choice) => writeSetting("text_generation_model", { harness: choice.harness, id: choice.id }),
+    thinking: null,
+    mode: null,
   };
 
   const autoCompact = settingFlag(settings, "auto_compact", true);
@@ -102,11 +156,13 @@ export function SessionsSection() {
           label="Model"
           description="The harness and model a new session runs. Harness default lets the adapter choose."
           control={
-            <SettingSelect
-              label="Default model"
-              value={modelValue}
-              choices={[{ value: MODEL_DEFAULT, label: "Harness default" }, ...modelChoices]}
-              onPick={writeModel}
+            <ModelPicker
+              picker={newSessionPickerModel}
+              side="bottom"
+              align="end"
+              modal
+              ariaLabel="Default model"
+              className="min-w-40"
             />
           }
         />
@@ -117,10 +173,7 @@ export function SessionsSection() {
             <SettingSelect
               label="Default effort"
               value={effortStored}
-              choices={[
-                { value: MODEL_DEFAULT, label: "Harness default" },
-                ...efforts.map((effort) => ({ value: effort, label: effortLabel(effort) })),
-              ]}
+              choices={effortChoices}
               onPick={(next) => writeSetting("new_session.effort", next === MODEL_DEFAULT ? null : next)}
             />
           }
@@ -132,10 +185,7 @@ export function SessionsSection() {
             <SettingSelect
               label="Default permission mode"
               value={permissionStored}
-              choices={[
-                { value: MODEL_DEFAULT, label: "Harness default" },
-                ...permissions.map((permission) => ({ value: permission, label: permissionLabel(permission) })),
-              ]}
+              choices={permissionChoices}
               onPick={(next) => writeSetting("new_session.permission_mode", next === MODEL_DEFAULT ? null : next)}
             />
           }
@@ -223,11 +273,13 @@ export function SessionsSection() {
         <SettingRow
           label="Model"
           control={
-            <SettingSelect
-              label="Text generation model"
-              value={generationValue}
-              choices={generationChoices}
-              onPick={(next) => writeSetting("text_generation_model", decodeModel(next))}
+            <ModelPicker
+              picker={generationPickerModel}
+              side="bottom"
+              align="end"
+              modal
+              ariaLabel="Text generation model"
+              className="min-w-40"
             />
           }
         />

@@ -3,7 +3,7 @@ import { ChevronDown, FolderOpen } from "lucide-react";
 import { ProjectMenu } from "@/components/ProjectMenu";
 import type { Project } from "@/protocol/Project";
 
-import { ComposerChip } from "./ComposerChip";
+import { ComposerChip } from "@/components/ComposerChip";
 
 /** The project a new session starts in: a chip with its name, opening the shared searchable project menu. */
 export function ProjectChip({

@@ -1,7 +1,14 @@
 import { toast } from "sonner";
 
+import {
+  modelCatalog,
+  stepChoice,
+  type Choice,
+  type ChoiceRow,
+  type ModelChoice,
+  type PickerModel,
+} from "@/components/ModelPicker";
 import type { Effort } from "@/protocol/Effort";
-import type { Harness } from "@/protocol/Harness";
 import type { HarnessInfo } from "@/protocol/HarnessInfo";
 import type { ThreadState } from "@/protocol/ThreadState";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
@@ -10,7 +17,6 @@ import { patchThreadOptimistic, patchThreadStateOptimistic } from "@/runtime/sto
 
 import type { StagedHandoff } from "../composerDraft";
 import {
-  availableHarnesses,
   choiceName,
   configOption,
   currentMode,
@@ -28,54 +34,13 @@ import {
  * draft.
  */
 
-export interface ModelChoice {
-  harness: Harness;
-  harnessName: string;
-  id: string;
-  name: string;
-}
-
-export interface Choice {
-  value: string;
-  label: string;
-}
-
-export interface ChoiceRow {
-  id: string;
-  label: string;
-  value: string;
-  choices: Choice[];
-  onPick: (value: string) => void;
-}
-
-export interface PickerModel {
-  models: ModelChoice[];
-  selected: { harness: Harness | null; model: string | null };
-  /** The name on the button. */
-  modelName: string;
-  /** The short thinking level beside it, when the harness has one. */
-  effortName: string | null;
-  onPickModel: (choice: ModelChoice) => void;
-  /** The thinking levels, lowest first, as the slider's steps; null when the harness has none. */
-  thinking: ChoiceRow | null;
-  /** The agent's own modes (plan, ask, …), when it has any. */
-  mode: ChoiceRow | null;
-}
+export { stepChoice, type Choice, type ChoiceRow, type ModelChoice, type PickerModel };
 
 /** A rejected pick leaves the setting where it was and says so; the host's message is the useful part. */
 function report(what: string) {
   return (error: unknown) => {
     toast.error(what, { description: error instanceof Error ? error.message : String(error) });
   };
-}
-
-/** Every model of every harness that can run, the harness's own order kept. */
-function catalog(harnesses: HarnessInfo[], own?: { harness: Harness; models: Array<[string, string]> }): ModelChoice[] {
-  return availableHarnesses(harnesses).flatMap((info) => {
-    const models =
-      own && own.harness === info.harness ? own.models : info.models.map((model) => [model.id, model.name] as [string, string]);
-    return models.map(([id, name]) => ({ harness: info.harness, harnessName: info.name, id, name }));
-  });
 }
 
 /** The model value an agent uses for "whatever the account defaults to". */
@@ -185,7 +150,7 @@ export function threadPicker({
       : null;
 
   return {
-    models: catalog(harnesses, current ? { harness: current, models: ownModels } : undefined),
+    models: modelCatalog(harnesses, current ? { harness: current, models: ownModels } : undefined),
     selected: { harness: displayHarness, model: modelValue },
     modelName,
     effortName,
@@ -237,7 +202,7 @@ export function newSessionPicker({
   const permission = value.permission ?? defaultPermission(info);
 
   return {
-    models: catalog(harnesses),
+    models: modelCatalog(harnesses),
     selected: { harness: value.harness, model: value.model },
     modelName: info?.models.find((model) => model.id === value.model)?.name ?? info?.name ?? "No harness",
     effortName: value.effort ? effortLabel(value.effort) : null,
@@ -267,10 +232,4 @@ export function newSessionPicker({
   };
 }
 
-/** The choice `delta` steps from the current one, held at the ends; null when there is nowhere to go. */
-export function stepChoice(row: ChoiceRow, delta: number): string | null {
-  const at = row.choices.findIndex((choice) => choice.value === row.value);
-  const next = Math.min(row.choices.length - 1, Math.max(0, (at === -1 ? 0 : at) + delta));
-  const choice = row.choices[next];
-  return choice === undefined || choice.value === row.value ? null : choice.value;
-}
+

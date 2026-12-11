@@ -63,7 +63,7 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `usage.windows` | `{}` | `UsageWindow[]` |
 | `usage.spend` | `{ days }` | `SpendDay[]` |
 | `settings.get` | `{}` | the environment settings object |
-| `settings.set` | `{ path: string, value }` (dot path into the settings object) | `null` |
+| `settings.set` | `{ path: string, value }` or `{ updates: { path: string, value }[] }` (dot paths into the settings object, applied atomically) | `null` |
 | `harness.config` | `{ harness: Harness }` | `HarnessConfig`: `enabled`, `problem`, `models`, `picked` (`null` = every model on), `delegation` (`on`, `crossHarness`, the adapter's `refusal`), Claude Code's own `claude` settings (Chrome, hidden skills, the pinned `executable` and the one discovery `found`, costly settings), every declared `features` row (available or not, with the refusal) and the provider's `warning` |
 | `harness.set` | `{ harness, path: string, value }`, one of the paths that page writes: `enabled_harnesses`, `claude_path`, `chrome_default`, `limits` (the hidden-skills text), `claude_models`, `claude_picked`, `claude_subagents[.on\|.cross_harness\|.edits]`, `custom_subagents[.codex\|.opencode\|.antigravity]`, `custom_subagents.<agent>_cross_harness\|_edits\|_models\|_catalog` | `null`; refuses the last enabled harness, a path another harness owns, an executable that is neither a file nor on the PATH, and a bad skill name |
 | `harness.models` | `{ harness, query? }` (`query` filters on every word of the name or id) | `HarnessModelRow[]`: what the adapter offers, then any ticked id it no longer offers, marked `offered: false` |
