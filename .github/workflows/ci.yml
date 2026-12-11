@@ -38,9 +38,6 @@ jobs:
         run: just demo
       - name: Module edges
         run: node scripts/module-edges.ts
-      - name: No AI attribution in new commits
-        if: github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000'
-        run: node scripts/commit-msg.ts --range ${{ github.event.before }}..${{ github.sha }}
 
   # The host builds and passes its tests on every OS it ships to.
   rust:

@@ -3,6 +3,5 @@ target
 mod
 scripts
 .github
-.githooks
 .m4code
 justfile

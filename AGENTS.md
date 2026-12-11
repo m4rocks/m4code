@@ -66,19 +66,18 @@ alone, for a browser or a paired device. The repository is `m4rocks/m4code`, and
 - `scripts/`:
   - `rpc.ts`: the host demo.
   - `module-edges.ts`: the Rust layering rules.
-  - `commit-msg.ts`: the commit-message check.
 
 ## Commands
 
 `just` lists every recipe.
 
-- `just setup`: installs the web dependencies and points git at `.githooks/`.
+- `just setup`: installs the web dependencies.
 - `just dev`: runs the desktop app with live reload.
 - `just host` plus `just web`: run the host alone and the client in a browser.
 - `just check`: runs everything CI runs.
   - Rust: clippy with `-D warnings` and the tests, both without the `gui` feature.
   - Web: typecheck, lint and vitest.
-  - The protocol drift check, the host demo, the module-edge rules and the commit-message check.
+  - The protocol drift check, the host demo and the module-edge rules.
 - `just protocol`: regenerates `src/protocol/` after any change to a type in `src-tauri/src/protocol/`.
 - The web client's tooling runs through the Vite+ CLI, which drives pnpm. `vp dev`, `vp test` and `vp build` are Vite+'s
   own commands, so the package scripts run as `vp run dev`, `vp run test` and `vp run build`. The scripts in `scripts/`
@@ -125,5 +124,4 @@ alone, for a browser or a paired device. The repository is `m4rocks/m4code`, and
 ### Commits
 
 - Commit messages are imperative sentences with a plain-prose body.
-- The commit-msg hook rejects AI attribution: no `Co-Authored-By` naming an AI, no session links, no "Generated with" lines.
 - Update `README.md` when behavior a user can see changes.

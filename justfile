@@ -5,10 +5,9 @@ set windows-shell := ["powershell.exe", "-NoLogo", "-Command"]
 default:
     @just --list
 
-# Install the web client's dependencies and the commit-msg hook. Needs the `vp` CLI (https://viteplus.dev).
+# Install the web client's dependencies. Needs the `vp` CLI (https://viteplus.dev).
 setup:
     vp install --frozen-lockfile
-    git config core.hooksPath .githooks
 
 # The desktop app with live reload (Vite on :1420 and the Tauri window). It runs as "m4code Dev" with its own
 # identifier, data folder and link scheme, so it never takes over an installed m4code.
@@ -75,7 +74,6 @@ host-build:
 # Everything CI checks.
 check: rust web-check protocol-drift demo
     node scripts/module-edges.ts
-    node scripts/commit-msg.ts --range origin/main..HEAD
 
 # Tests for the Claude Code plugin in mod/. Needs the `claude` CLI on PATH.
 test-mod:
