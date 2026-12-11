@@ -172,7 +172,6 @@ function ProjectsPage({ hostId }: { hostId?: string | null }) {
             )
           }
           description={<span className="block truncate font-mono">{project.path}</span>}
-          className="sm:[&>div:first-child]:min-w-0 sm:[&>div:first-child]:flex-1"
           control={
             <>
               <Button
