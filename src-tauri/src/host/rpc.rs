@@ -537,13 +537,22 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
         "settings.get" => Ok(host.settings_value()),
         "settings.set" => {
             #[derive(Deserialize)]
-            struct P { path: String, value: Value }
-            let P { path, value } = parse(params)?;
-            host.set_setting(&path, value).map_err(|e| RpcError::new(ErrorCode::BadRequest, e))?;
-            if super::peers::is_shared_setting(&path) {
+            struct Update { path: String, value: Value }
+            #[derive(Deserialize)]
+            #[serde(untagged)]
+            enum P {
+                One { path: String, value: Value },
+                Many { updates: Vec<Update> },
+            }
+            let updates: Vec<(String, Value)> = match parse::<P>(params)? {
+                P::One { path, value } => vec![(path, value)],
+                P::Many { updates } => updates.into_iter().map(|u| (u.path, u.value)).collect(),
+            };
+            host.set_settings(&updates).map_err(|e| RpcError::new(ErrorCode::BadRequest, e))?;
+            if updates.iter().any(|(path, _)| super::peers::is_shared_setting(path)) {
                 super::peers::schedule_push(host.clone());
             }
-            if path.starts_with("enabled_harnesses") || path.ends_with("_path") {
+            if updates.iter().any(|(path, _)| path.starts_with("enabled_harnesses") || path.ends_with("_path")) {
                 host.refresh_harnesses();
                 host.refresh_models();
             }

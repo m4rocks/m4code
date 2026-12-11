@@ -51,13 +51,24 @@ function setJsonPath(root: JsonValue | null, segments: string[], value: JsonValu
   };
 }
 
-/** Optimistically updates a setting in the store so toggles and selects respond without waiting for a host round-trip. */
-function patchSettingsOptimistic(path: string, value: JsonValue, hostIds: string[] | null): () => void {
-  const segments = path.split(".").filter((part) => part.length > 0);
+function applyEntries(root: JsonValue | null, entries: ReadonlyArray<readonly [string, JsonValue]>): JsonValue {
+  let next = root;
+  for (const [path, value] of entries) {
+    const segments = path.split(".").filter((part) => part.length > 0);
+    next = setJsonPath(next, segments, value);
+  }
+  return next;
+}
+
+/** Optimistically updates settings in the store so toggles and selects respond without waiting for a host round-trip. */
+function patchSettingsOptimistic(
+  entries: ReadonlyArray<readonly [string, JsonValue]>,
+  hostIds: string[] | null,
+): () => void {
   const before = useAppStore.getState();
   const prevTop = before.settings;
   const prevEnvs = new Map<string, JsonValue | null>();
-  const nextTop = setJsonPath(prevTop, segments, value);
+  const nextTop = applyEntries(prevTop, entries);
 
   useAppStore.setState((state) => {
     const envKeys = Object.keys(state.environments);
@@ -77,7 +88,7 @@ function patchSettingsOptimistic(path: string, value: JsonValue, hostIds: string
     for (const id of targets) {
       const env = environments[id]!;
       prevEnvs.set(id, env.settings);
-      environments[id] = { ...env, settings: setJsonPath(env.settings, segments, value) };
+      environments[id] = { ...env, settings: applyEntries(env.settings, entries) };
     }
     const primaryUpdated = state.primaryHostId !== null && targets.includes(state.primaryHostId);
     return {
@@ -111,17 +122,29 @@ function patchSettingsOptimistic(path: string, value: JsonValue, hostIds: string
 }
 
 /**
- * Writes one setting and reports a refusal.
+ * Writes one or more settings atomically and reports a refusal.
  * - Shared settings fan out to every connected host (and each host propagates via LWW timestamps to offline/indirect
  *   peers in the mesh).
  * - Machine-local settings write only to `hostId` (defaulting to the primary host).
  */
-export function writeSetting(path: string, value: JsonValue, hostId?: string | null): void {
-  if (isSharedSetting(path)) {
+export function writeSettings(
+  entries: ReadonlyArray<readonly [string, JsonValue]>,
+  hostId?: string | null,
+): void {
+  if (entries.length === 0) return;
+  const send = (target?: string | null) =>
+    entries.length === 1
+      ? api.setSettings(entries[0]![0], entries[0]![1], target)
+      : api.setSettingsBatch(
+          entries.map(([path, value]) => ({ path, value })),
+          target,
+        );
+  const shared = entries.every(([path]) => isSharedSetting(path));
+  if (shared) {
     const targets = connectedHostIds();
-    const rollback = patchSettingsOptimistic(path, value, targets.length > 0 ? targets : null);
+    const rollback = patchSettingsOptimistic(entries, targets.length > 0 ? targets : null);
     if (targets.length > 1) {
-      void Promise.allSettled(targets.map((id) => api.setSettings(path, value, id))).then((outcomes) => {
+      void Promise.allSettled(targets.map((id) => send(id))).then((outcomes) => {
         const failed = outcomes.filter((o): o is PromiseRejectedResult => o.status === "rejected");
         if (failed.length === outcomes.length) {
           rollback();
@@ -134,17 +157,21 @@ export function writeSetting(path: string, value: JsonValue, hostId?: string | n
       });
       return;
     }
-    void api.setSettings(path, value, hostId).catch((error: unknown) => {
+    void send(hostId).catch((error: unknown) => {
       rollback();
       toast.error("That setting was not saved", { description: String(error) });
     });
     return;
   }
-  const rollback = patchSettingsOptimistic(path, value, hostId ? [hostId] : null);
-  void api.setSettings(path, value, hostId).catch((error: unknown) => {
+  const rollback = patchSettingsOptimistic(entries, hostId ? [hostId] : null);
+  void send(hostId).catch((error: unknown) => {
     rollback();
     toast.error("That setting was not saved", { description: String(error) });
   });
+}
+
+export function writeSetting(path: string, value: JsonValue, hostId?: string | null): void {
+  writeSettings([[path, value]], hostId);
 }
 
 /**

@@ -339,6 +339,8 @@ export const api = {
   getSettings: (hostId?: string | null) => call<JsonValue>("settings.get", {}, hostId),
   setSettings: (path: string, value: JsonValue, hostId?: string | null) =>
     call<null>("settings.set", { path, value }, hostId),
+  setSettingsBatch: (updates: Array<{ path: string; value: JsonValue }>, hostId?: string | null) =>
+    call<null>("settings.set", { updates }, hostId),
 
   devices: (hostId?: string | null) => call<Device[]>("devices.list", {}, hostId),
   pairDevice: (hostId?: string | null) => call<Pairing>("devices.pair", {}, hostId),

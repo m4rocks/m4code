@@ -63,6 +63,8 @@ pub struct Host {
     device_kinds: Mutex<HashMap<String, ClientKind>>,
     /// Paired clients reported by remote peers during sync.
     peer_clients: Mutex<HashMap<String, Vec<Device>>>,
+    /// Serializes read-modify-write updates to persisted settings so concurrent writes cannot clobber each other.
+    settings_lock: Mutex<()>,
 }
 
 impl Host {
@@ -108,6 +110,7 @@ impl Host {
             active_connections: Default::default(),
             device_kinds: Default::default(),
             peer_clients: Default::default(),
+            settings_lock: Default::default(),
         });
         host.recover();
         Ok(host)
@@ -259,27 +262,61 @@ impl Host {
         value
     }
 
-    /// Set one dot-path in the settings without touching sync timestamps (used when applying synced peer updates).
-    pub fn apply_synced_setting(&self, path: &str, value: Value) -> Result<(), String> {
-        if let Some(rest) = path.strip_prefix("client.") {
-            let mut client = self.db.setting("environment", "client").unwrap_or_else(|| json!({}));
-            set_path(&mut client, rest, value);
-            self.db.set_setting("environment", "client", &client);
-        } else {
-            let mut current = serde_json::to_value(self.settings()).map_err(|e| e.to_string())?;
-            set_path(&mut current, path, value);
-            let parsed: crate::store::Settings = serde_json::from_value(current).map_err(|e| format!("That setting is not valid: {e}"))?;
+    /// Apply one or more dot-paths to settings atomically under `settings_lock`, without touching sync timestamps.
+    fn apply_setting_updates(&self, updates: &[(&str, &Value)]) -> Result<(), String> {
+        if updates.is_empty() {
+            return Ok(());
+        }
+        let _guard = self.settings_lock.lock().unwrap();
+        let mut client: Option<Value> = None;
+        let mut current: Option<Value> = None;
+        for (path, value) in updates {
+            if let Some(rest) = path.strip_prefix("client.") {
+                let target = client.get_or_insert_with(|| self.db.setting("environment", "client").unwrap_or_else(|| json!({})));
+                set_path(target, rest, (*value).clone());
+            } else {
+                let target = match current.as_mut() {
+                    Some(v) => v,
+                    None => {
+                        let v = serde_json::to_value(self.settings()).map_err(|e| e.to_string())?;
+                        current.insert(v)
+                    }
+                };
+                set_path(target, path, (*value).clone());
+            }
+        }
+        if let Some(current) = current {
+            let parsed: crate::store::Settings =
+                serde_json::from_value(current).map_err(|e| format!("That setting is not valid: {e}"))?;
             self.db.set_setting("environment", "settings", &serde_json::to_value(parsed).map_err(|e| e.to_string())?);
+        }
+        if let Some(client) = client {
+            self.db.set_setting("environment", "client", &client);
         }
         self.publish(Event::Settings { settings: self.settings_value() });
         Ok(())
     }
 
+    /// Set one dot-path in the settings without touching sync timestamps (used when applying synced peer updates).
+    pub fn apply_synced_setting(&self, path: &str, value: Value) -> Result<(), String> {
+        self.apply_setting_updates(&[(path, &value)])
+    }
+
     /// Set one dot-path in the settings, record its sync timestamp if shared, and publish the result. A path under
     /// `client.` is stored as given; anything else must still decode as `Settings`.
     pub fn set_setting(&self, path: &str, value: Value) -> Result<(), String> {
-        self.apply_synced_setting(path, value.clone())?;
+        self.apply_setting_updates(&[(path, &value)])?;
         peers::record_setting_change(self, path, &value);
+        Ok(())
+    }
+
+    /// Set several dot-paths in one atomic write, publishing a single `Event::Settings` with the final state.
+    pub fn set_settings(&self, updates: &[(String, Value)]) -> Result<(), String> {
+        let refs: Vec<(&str, &Value)> = updates.iter().map(|(p, v)| (p.as_str(), v)).collect();
+        self.apply_setting_updates(&refs)?;
+        for (path, value) in updates {
+            peers::record_setting_change(self, path, value);
+        }
         Ok(())
     }
 
@@ -907,6 +944,40 @@ mod tests {
         assert_eq!(value, json!({"a": 1, "b": {"c": true}}));
         set_path(&mut value, "a", json!(2));
         assert_eq!(value["a"], 2);
+    }
+
+    #[test]
+    fn set_settings_applies_harness_and_model_in_one_event() {
+        let (host, _data) = host();
+        let mut events = host.subscribe();
+        host.set_settings(&[
+            ("harness".into(), json!("codex")),
+            ("new_session.model".into(), json!("gpt-5.4")),
+        ])
+        .unwrap();
+        let published = events.try_recv().unwrap();
+        assert!(events.try_recv().is_err(), "batched writes publish a single settings event");
+        match published.event {
+            Event::Settings { settings } => {
+                assert_eq!(settings["harness"], json!("codex"));
+                assert_eq!(settings["new_session"]["model"], json!("gpt-5.4"));
+            }
+            other => panic!("expected settings event, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn concurrent_set_setting_calls_do_not_clobber_each_other() {
+        let (host, _data) = host();
+        let h1 = host.clone();
+        let h2 = host.clone();
+        let t1 = std::thread::spawn(move || h1.set_setting("harness", json!("codex")).unwrap());
+        let t2 = std::thread::spawn(move || h2.set_setting("new_session.model", json!("gpt-5.4")).unwrap());
+        t1.join().unwrap();
+        t2.join().unwrap();
+        let saved = host.settings();
+        assert_eq!(saved.harness, crate::harness::Harness::Codex);
+        assert_eq!(saved.new_session.model.as_deref(), Some("gpt-5.4"));
     }
 
     #[test]

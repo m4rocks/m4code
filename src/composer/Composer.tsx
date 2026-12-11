@@ -21,7 +21,7 @@ import { Spinner } from "@/ui/spinner";
 
 import { ComposerMenu } from "./ComposerMenu";
 import { DeviceChip } from "./chips/DeviceChip";
-import { ModelPicker } from "./chips/ModelPicker";
+import { ModelPicker } from "@/components/ModelPicker";
 import { GitChip } from "./chips/GitChip";
 import { PermissionChip } from "./chips/PermissionChip";
 import { ProjectChip } from "./chips/ProjectChip";
