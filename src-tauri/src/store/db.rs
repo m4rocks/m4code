@@ -610,6 +610,11 @@ impl Db {
         self.lock().query_row("SELECT session_id FROM threads WHERE id = ?1", [thread_id], |r| r.get(0)).optional().ok().flatten().flatten()
     }
 
+    /// The folder a session works in, after it moved to another working tree; `worktree` is null in the main checkout.
+    pub fn set_folder(&self, thread_id: &str, cwd: &str, worktree: Option<&str>) -> bool {
+        self.lock().execute("UPDATE threads SET cwd = ?2, worktree = ?3 WHERE id = ?1", params![thread_id, cwd, worktree]).is_ok_and(|n| n > 0)
+    }
+
     pub fn set_session_id(&self, thread_id: &str, session_id: Option<&str>) {
         let _ = self.lock().execute("UPDATE threads SET session_id = ?2 WHERE id = ?1", params![thread_id, session_id]);
     }

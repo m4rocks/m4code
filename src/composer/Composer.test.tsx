@@ -10,6 +10,7 @@ import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import { useComposerDraft } from "@/composer/composerDraft";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
+import { usePendingSends } from "@/runtime/pendingSends";
 
 import { Composer } from "./Composer";
 import { readDraft } from "./composer.logic";
@@ -19,6 +20,7 @@ const searchFiles = vi.fn();
 const createThread = vi.fn();
 const uploadAttachment = vi.fn();
 const setThreadHarness = vi.fn();
+const interruptThread = vi.fn();
 
 vi.mock("@/runtime/api", () => ({
   api: {
@@ -29,6 +31,7 @@ vi.mock("@/runtime/api", () => ({
     setThreadOption: () => Promise.resolve(null),
     setThreadPermission: () => Promise.resolve(null),
     setThreadHarness: (...args: unknown[]) => setThreadHarness(...args),
+    interruptThread: (...args: unknown[]) => interruptThread(...args),
     branches: () => Promise.resolve({ current: "main", local: ["main"] }),
   },
 }));
@@ -142,6 +145,7 @@ beforeEach(() => {
   createThread.mockReset();
   uploadAttachment.mockReset();
   setThreadHarness.mockReset().mockResolvedValue(null);
+  interruptThread.mockReset().mockResolvedValue(null);
   useComposerDraft.setState({ pending: {}, handoff: {} });
   useAppStore.setState({ threads: {}, details: {}, projects: [], harnesses: [] });
 });
@@ -298,6 +302,21 @@ describe("Composer", () => {
     fireEvent.keyDown(box, { key: "Enter" });
     await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
     expect(sendMessage.mock.calls[0][0]).toMatchObject({ attachments: ["a1"] });
+  });
+
+  it("stops the turn on Esc from the box, where the focus usually is", () => {
+    seed({ status: "working" });
+    renderComposer();
+    fireEvent.keyDown(screen.getByLabelText("Message the agent"), { key: "Escape" });
+    expect(interruptThread).toHaveBeenCalledWith("t1");
+  });
+
+  it("leaves Esc alone while the session is idle", () => {
+    usePendingSends.setState({ byThread: {} });
+    seed({ status: "idle" });
+    renderComposer();
+    fireEvent.keyDown(screen.getByLabelText("Message the agent"), { key: "Escape" });
+    expect(interruptThread).not.toHaveBeenCalled();
   });
 
   it("treats a pending approval as a busy session", async () => {

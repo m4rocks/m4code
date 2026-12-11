@@ -52,6 +52,13 @@ fn export_protocol() {
     crate::protocol::CodeSymbol::export_all().unwrap();
     crate::protocol::GitStatus::export_all().unwrap();
     crate::protocol::GitFile::export_all().unwrap();
+    crate::protocol::WorktreeBase::export_all().unwrap();
+    crate::protocol::WorktreeSession::export_all().unwrap();
+    crate::protocol::WorktreeInfo::export_all().unwrap();
+    crate::protocol::WorktreeList::export_all().unwrap();
+    crate::protocol::WorktreeLeftovers::export_all().unwrap();
+    crate::protocol::StoredWorktree::export_all().unwrap();
+    crate::protocol::WorktreeSwitch::export_all().unwrap();
     crate::protocol::FileDiff::export_all().unwrap();
     crate::protocol::Device::export_all().unwrap();
     crate::protocol::Pairing::export_all().unwrap();

@@ -13,6 +13,7 @@ pub mod terminals;
 pub mod usage;
 pub mod workers;
 pub mod watch;
+pub mod worktrees;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -739,6 +740,7 @@ impl Host {
     pub fn allowed_path(&self, path: &Path) -> bool {
         let Some(path) = self.resolve_path(path) else { return false };
         let roots = std::iter::once(self.data.clone())
+            .chain(Some(crate::datadir::data_dir()).filter(|dir| !dir.as_os_str().is_empty()))
             .chain(directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf()))
             .chain(self.db.projects().into_iter().map(|project| PathBuf::from(project.path)));
         roots.filter_map(|root| dunce::canonicalize(root).ok()).any(|root| crate::platform::is_same_or_under(&path, &root))

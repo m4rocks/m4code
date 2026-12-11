@@ -197,7 +197,16 @@ export function Composer({
           preferredProjectId: targetProjectId,
           permission: readSetting(settings, "new_session.permission_mode"),
         })
-      : { projectId: null, harness: null, model: null, effort: null, permission: null, worktree: false };
+      : {
+          projectId: null,
+          harness: null,
+          model: null,
+          effort: null,
+          permission: null,
+          worktree: false,
+          worktreeName: null,
+          worktreeBase: "main",
+        };
   // The store names the project the next session starts in, so the list and the palette can aim this box.
   const knownTarget =
     threadId === null && projects.some((project) => project.id === targetProjectId) ? targetProjectId : null;
@@ -216,6 +225,8 @@ export function Composer({
           )),
     permission: picked.permission ?? fallback.permission,
     worktree: picked.worktree ?? false,
+    worktreeName: picked.worktreeName ?? null,
+    worktreeBase: picked.worktreeBase ?? "main",
   };
 
   const rawStaged = useComposerDraft((store) => (threadId === null ? null : (store.handoff[threadId] ?? null)));
@@ -402,7 +413,10 @@ export function Composer({
         attachments: attachmentIds,
         parentId: null,
         side: false,
-        worktree: newSession.worktree,
+        worktree: newSession.worktree && newSession.worktreeName === null,
+        ...(newSession.worktreeName === null
+          ? {}
+          : { worktreeName: newSession.worktreeName, worktreeBase: newSession.worktreeBase }),
       };
       const created = targetHostId ? await api.createThread(payload, targetHostId) : await api.createThread(payload);
       rememberSentImages(created.id, doc);
@@ -510,6 +524,14 @@ export function Composer({
       composing,
       menu: menu !== null,
     };
+    // Esc stops the turn from the box too, where the focus usually is; an open menu takes it first.
+    if (event.key === "Escape" && !event.repeat && !composing && menu === null && threadId !== null && (working || sentPending)) {
+      event.preventDefault();
+      void api.interruptThread(threadId).catch((cause: unknown) => {
+        toast.error("Could not stop the turn", { description: messageOf(cause) });
+      });
+      return true;
+    }
     let intent = resolveKeyIntent(keyPress);
     // An open menu with nothing to offer gets out of the way instead of swallowing Enter.
     if (intent === "menu" && rows.length === 0) {
@@ -781,15 +803,30 @@ export function Composer({
                 projects={projects}
                 value={newSession.projectId}
                 hostId={targetHostId}
-                onPick={(projectId) => pick({ projectId, worktree: false })}
+                onPick={(projectId) => pick({ projectId, worktree: false, worktreeName: null })}
               />
             ) : null}
 
             <GitChip
               cwd={cwd}
               hostId={targetHostId}
-              worktree={threadId === null ? newSession.worktree : (summary?.worktree ?? null)}
-              onWorktree={threadId === null ? (worktree) => pick({ worktree }) : undefined}
+              threadId={threadId}
+              worktree={summary?.worktree ?? null}
+              choice={
+                newSession.worktreeName === null
+                  ? null
+                  : { name: newSession.worktreeName, isNew: newSession.worktree, base: newSession.worktreeBase }
+              }
+              onChoose={
+                threadId === null
+                  ? (choice) =>
+                      pick(
+                        choice === null
+                          ? { worktree: false, worktreeName: null }
+                          : { worktree: choice.isNew, worktreeName: choice.name, worktreeBase: choice.base },
+                      )
+                  : undefined
+              }
             />
           </div>
         </div>

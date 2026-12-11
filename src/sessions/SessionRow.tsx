@@ -1,11 +1,12 @@
 import {
   AlarmClock,
-  Badge,
-  BadgeAlert,
-  BadgeCheck,
-  BadgeQuestionMark,
   Check,
   ChevronRight,
+  CircleAlert,
+  CircleDashed,
+  CircleDashedCheck,
+  CircleDotDashed,
+  CircleQuestionMark,
   Clock,
   GitBranch,
   type LucideIcon,
@@ -76,28 +77,29 @@ const HARNESS_NAME: Record<Harness, string> = {
 };
 
 /**
- * The one mark a row gets, a lucide icon for each: a slowly turning badge while it works, a badge with a question
- * mark when it waits on you, a checked badge once done, an alert or a clock for trouble, and a faint empty badge otherwise.
+ * The one mark a row gets, a lucide icon for each: a slowly turning dotted circle while it works, a circled question
+ * mark when it waits on you, a dashed circle with a check once done, an alert or a clock for trouble, and a faint
+ * dashed circle otherwise.
  */
 function statusMark(thread: SessionThread): { icon: LucideIcon; className: string } {
   const status = sessionStatus(thread);
   // Done is the user's word on the session, so it shows over a quiet status; work or trouble still shows first.
   if (thread.settledAt !== null && (status === "idle" || status === "closed")) {
-    return { icon: BadgeCheck, className: "text-muted-foreground" };
+    return { icon: CircleDashedCheck, className: "text-muted-foreground" };
   }
   switch (status) {
     case "working":
       // A full turn in three seconds: the default second-long spin reads as busy rather than at work.
-      return { icon: Badge, className: "animate-[spin_3s_linear_infinite] text-muted-foreground" };
+      return { icon: CircleDotDashed, className: "animate-[spin_3s_linear_infinite] text-muted-foreground" };
     case "needsYou":
       // The one coloured mark that asks for the user, so a waiting session stands out from a busy list.
-      return { icon: BadgeQuestionMark, className: "animate-pulse text-info" };
+      return { icon: CircleQuestionMark, className: "animate-pulse text-info" };
     case "failed":
-      return { icon: BadgeAlert, className: "text-destructive" };
+      return { icon: CircleAlert, className: "text-destructive" };
     case "limited":
       return { icon: Clock, className: "text-warning" };
     default:
-      return { icon: Badge, className: "text-subtle-foreground/60" };
+      return { icon: CircleDashed, className: "text-subtle-foreground/60" };
   }
 }
 

@@ -39,6 +39,7 @@ import { NotificationsSection } from "./NotificationsSection";
 import { SessionsSection } from "./SessionsSection";
 import { SkillsSection } from "./skills/SkillsSection";
 import { SettingRow, SettingsSection } from "./rows";
+import { WorktreesSection } from "./WorktreesSection";
 import { applyTheme, themeSetting } from "./settings.logic";
 
 // `@xyflow/react` powers the live device network map; load it only when the Devices page opens.
@@ -85,7 +86,7 @@ const PAGES: Page[] = [
   {
     id: "projects",
     label: "Projects",
-    blurb: "The folders sessions run in on this device, and the name each one shows.",
+    blurb: "The folders sessions run in on this device, the name each one shows, and the worktrees m4code made.",
     icon: FolderOpen,
     perDevice: true,
   },
@@ -225,6 +226,7 @@ function ProjectsPage({ hostId }: { hostId?: string | null }) {
           </Button>
         </div>
       </SettingsSection>
+      <WorktreesSection hostId={hostId} />
       <AddProjectDialog open={addingRemote} onOpenChange={setAddingRemote} defaultHostId={hostId} />
     </>
   );

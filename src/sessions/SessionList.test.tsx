@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { Project } from "@/protocol/Project";
@@ -190,12 +190,16 @@ describe("the session list", () => {
     expect(listedIds()).toEqual(["live", "finished"]);
   });
 
-  it("marks a session done from its row", () => {
+  it("marks a session done from its row, once its send-off lands", async () => {
     seed([thread({ id: "live", title: "Live" })]);
     render(<SessionList />);
 
     fireEvent.click(screen.getByRole("button", { name: "Mark done" }));
-    expect(host.triageThread).toHaveBeenCalledWith("live", "settle");
+    // A second click while it flies (its row hidden under the flying copy) does not settle it twice.
+    fireEvent.click(screen.getByRole("button", { name: "Mark done", hidden: true }));
+    // The row drops into the Done shelf first; the write follows, so the list rearranges once, under the animation.
+    await waitFor(() => expect(host.triageThread).toHaveBeenCalledWith("live", "settle"), { timeout: 3000 });
+    expect(host.triageThread).toHaveBeenCalledTimes(1);
   });
 
   it("keeps subagents out of the left session list", () => {

@@ -314,6 +314,11 @@ pub(super) fn git_with(cwd: &Path, args: &[&str], stdin: Option<&str>, env: &[(&
     }
 }
 
+/// Drop git's records of worktrees whose folders are gone. Blocking.
+pub fn prune_worktrees(main_checkout: &Path) -> Result<(), String> {
+    git(main_checkout, &["worktree", "prune"], None).map(|_| ())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

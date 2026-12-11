@@ -1,0 +1,205 @@
+/**
+ * The send-off a session gets when it is marked done or snoozed from the live list. A copy of the row takes a mark
+ * (a check for done, a clock for snooze), then drops into its shelf at the foot of the list and fades; meanwhile the
+ * row's own place folds shut, so the sessions below slide up instead of jumping. The shelf header nods when the copy
+ * lands. The write itself waits for the end, so the list rearranges once, under the animation.
+ *
+ * Without the Web Animations API (tests), with reduced motion, or for a row that is not in the live list, the write
+ * happens at once.
+ */
+
+export type SendOffKind = "done" | "snoozed";
+
+/** Sessions mid-flight; a second click on the same row does nothing until it lands. */
+const flying = new Set<string>();
+
+const CHECK =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>';
+const CLOCK =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>';
+
+const LOOK: Record<SendOffKind, { wash: string; ink: string; icon: string }> = {
+  done: { wash: "var(--success-subtle)", ink: "var(--success)", icon: CHECK },
+  snoozed: { wash: "color-mix(in oklab, var(--info) 14%, transparent)", ink: "var(--info)", icon: CLOCK },
+};
+
+/** How long the mark shows before the drop, and how long the drop takes. */
+const MARK_MS = 220;
+const DROP_MS = 460;
+
+function reducedMotion(): boolean {
+  return typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+/** The live list's element for session `id`: its whole group (with any subagent rows) when it is a root. */
+function leaving(id: string): HTMLElement | null {
+  const list = document.querySelector<HTMLElement>('[aria-label="Sessions"]');
+  const row = list?.querySelector<HTMLElement>(`[data-session-id="${id.replace(/["\\]/g, "\\$&")}"]`) ?? null;
+  if (row === null) return null;
+  const group = row.closest<HTMLElement>("[data-session-group]");
+  return group !== null && group.firstElementChild === row ? group : row;
+}
+
+/** Where the copy drops: its shelf's header, else the shelves, else the foot of the list. */
+type Box = { left: number; top: number; width: number; height: number };
+
+function landing(kind: SendOffKind): { element: HTMLElement | null; rect: Box } | null {
+  const shelf = document.querySelector<HTMLElement>(`[data-shelf="${kind}"]`);
+  if (shelf !== null) return { element: shelf, rect: shelf.getBoundingClientRect() };
+  const shelves = document.querySelector<HTMLElement>('[aria-label="Shelves"]');
+  if (shelves !== null) return { element: shelves, rect: shelves.getBoundingClientRect() };
+  const list = document.querySelector<HTMLElement>('[aria-label="Sessions"]');
+  if (list === null) return null;
+  const box = list.getBoundingClientRect();
+  return { element: null, rect: { left: box.left, top: box.bottom - 24, width: box.width, height: 24 } };
+}
+
+/**
+ * Plays the send-off for session `id`, then calls `commit` (the store write). `commit` runs exactly once, at once
+ * when there is nothing to animate.
+ */
+export function sendOff(id: string, kind: SendOffKind, commit: () => void): void {
+  if (flying.has(id)) return;
+  const source = typeof document === "undefined" ? null : leaving(id);
+  const target = source === null ? null : landing(kind);
+  if (source === null || target === null || typeof source.animate !== "function" || reducedMotion()) {
+    commit();
+    return;
+  }
+  const from = source.getBoundingClientRect();
+  // A row with no size (hidden, or a test's DOM without layout) has nothing to show.
+  if (!(from.width > 0 && from.height > 0)) {
+    commit();
+    return;
+  }
+  flying.add(id);
+  const look = LOOK[kind];
+
+  // The copy flies above everything, where the row was; the row stays behind as an empty slot that folds shut.
+  const ghost = source.cloneNode(true) as HTMLElement;
+  for (const marked of [ghost, ...ghost.querySelectorAll<HTMLElement>("[data-session-id],[data-session-group]")]) {
+    marked.removeAttribute("data-session-id");
+    marked.removeAttribute("data-session-group");
+    marked.removeAttribute("aria-current");
+  }
+  ghost.setAttribute("aria-hidden", "true");
+  Object.assign(ghost.style, {
+    position: "fixed",
+    left: `${from.left}px`,
+    top: `${from.top}px`,
+    width: `${from.width}px`,
+    height: `${from.height}px`,
+    margin: "0",
+    zIndex: "60",
+    pointerEvents: "none",
+    transformOrigin: "50% 50%",
+    borderRadius: "var(--radius-lg, 10px)",
+    overflow: "hidden",
+    background: "var(--sidebar)",
+    boxShadow: "0 8px 24px rgb(0 0 0 / 0.28)",
+  });
+  const wash = document.createElement("span");
+  Object.assign(wash.style, { position: "absolute", inset: "0", background: look.wash, opacity: "0" });
+  const mark = document.createElement("span");
+  mark.innerHTML = look.icon;
+  Object.assign(mark.style, {
+    position: "absolute",
+    right: "12px",
+    top: "50%",
+    width: "18px",
+    height: "18px",
+    marginTop: "-9px",
+    color: look.ink,
+    opacity: "0",
+  });
+  ghost.prepend(wash);
+  ghost.append(mark);
+  document.body.append(ghost);
+  source.style.visibility = "hidden";
+
+  const dx = target.rect.left + target.rect.width / 2 - (from.left + from.width / 2);
+  const dy = target.rect.top + target.rect.height / 2 - (from.top + from.height / 2);
+  const total = MARK_MS + DROP_MS;
+  const marked = MARK_MS / total;
+
+  wash.animate([{ opacity: 0 }, { opacity: 1, offset: marked }, { opacity: 1 }], { duration: total, fill: "forwards" });
+  mark.animate(
+    [
+      { opacity: 0, transform: "scale(0.4) rotate(-20deg)" },
+      { opacity: 1, transform: "scale(1.25) rotate(0deg)", offset: marked * 0.7 },
+      { opacity: 1, transform: "scale(1)", offset: marked },
+      { opacity: 1, transform: "scale(1)" },
+    ],
+    { duration: total, fill: "forwards" },
+  );
+  // Done drops briskly with a small tilt; snooze lifts a little, then drifts down and blurs, as if dozing off.
+  const flight: Keyframe[] =
+    kind === "done"
+      ? [
+          { transform: "translate(0, 0) scale(1) rotate(0deg)", opacity: 1, offset: 0 },
+          { transform: "translate(0, 0) scale(1.02) rotate(0deg)", opacity: 1, offset: marked },
+          { transform: `translate(${dx * 0.25}px, ${dy * 0.15 - 6}px) scale(0.95) rotate(-1.5deg)`, opacity: 1, offset: marked + (1 - marked) * 0.3 },
+          { transform: `translate(${dx}px, ${dy}px) scale(0.45) rotate(2deg)`, opacity: 0, offset: 1 },
+        ]
+      : [
+          { transform: "translate(0, 0) scale(1)", opacity: 1, filter: "blur(0px)", offset: 0 },
+          { transform: "translate(0, -5px) scale(1.01)", opacity: 1, filter: "blur(0px)", offset: marked },
+          { transform: `translate(${dx}px, ${dy}px) scale(0.55)`, opacity: 0, filter: "blur(3px)", offset: 1 },
+        ];
+  const drop = ghost.animate(flight, {
+    duration: total,
+    easing: kind === "done" ? "cubic-bezier(0.45, 0, 0.7, 0.2)" : "cubic-bezier(0.4, 0, 0.6, 1)",
+    fill: "forwards",
+  });
+
+  // The slot folds shut while the copy is in the air: height and the list's gap (4px) go to nothing.
+  const fold = source.animate(
+    [
+      { height: `${from.height}px`, marginBottom: "0px", paddingTop: getComputedStyle(source).paddingTop, paddingBottom: getComputedStyle(source).paddingBottom },
+      { height: "0px", marginBottom: "-4px", paddingTop: "0px", paddingBottom: "0px" },
+    ],
+    { duration: DROP_MS, delay: MARK_MS, easing: "cubic-bezier(0.3, 0, 0.2, 1)", fill: "forwards" },
+  );
+  source.style.overflow = "hidden";
+
+  let landed = false;
+  const land = () => {
+    if (landed) return;
+    landed = true;
+    ghost.remove();
+    flying.delete(id);
+    commit();
+    // React keeps the element when the write fails and the row stays: give it back its look.
+    requestAnimationFrame(() => {
+      fold.cancel();
+      source.style.visibility = "";
+      source.style.overflow = "";
+    });
+    nod(kind, look.ink);
+  };
+  void Promise.all([drop.finished, fold.finished]).then(land, land);
+  // A tab in the background may hold the animations back; the write must not wait on them.
+  window.setTimeout(land, total + 400);
+}
+
+/** The shelf header bumps its count and glows briefly as the session lands in it. */
+function nod(kind: SendOffKind, ink: string): void {
+  requestAnimationFrame(() => {
+    const shelf = document.querySelector<HTMLElement>(`[data-shelf="${kind}"]`);
+    if (shelf === null || typeof shelf.animate !== "function") return;
+    const rest = getComputedStyle(shelf).color;
+    shelf.animate(
+      [
+        { color: rest, transform: "scale(1)" },
+        { color: ink, transform: "scale(1.03)", offset: 0.35 },
+        { color: rest, transform: "scale(1)" },
+      ],
+      { duration: 480, easing: "ease-out" },
+    );
+    const count = shelf.querySelector<HTMLElement>("[data-shelf-count]");
+    count?.animate(
+      [{ transform: "scale(1)" }, { transform: "scale(1.45)", offset: 0.3 }, { transform: "scale(1)" }],
+      { duration: 420, easing: "cubic-bezier(0.3, 1.6, 0.5, 1)" },
+    );
+  });
+}

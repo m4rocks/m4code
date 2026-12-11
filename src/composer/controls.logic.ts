@@ -10,6 +10,7 @@ import type { Permission } from "@/protocol/Permission";
 import type { Project } from "@/protocol/Project";
 import type { ThreadState } from "@/protocol/ThreadState";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
+import type { WorktreeBase } from "@/protocol/WorktreeBase";
 
 export interface PermissionChoice {
   value: Permission;
@@ -74,6 +75,13 @@ export interface NewSessionDraft {
   permission: Permission | null;
   /** Start the session in a worktree of its own, on a branch of its own. */
   worktree: boolean;
+  /**
+   * The worktree picked in the branch & worktree chip: an existing one's folder, or a new one's name (with
+   * `worktree` set). Null starts in the project itself, or in an unnamed new worktree when `worktree` is set.
+   */
+  worktreeName: string | null;
+  /** What a new worktree branches from. */
+  worktreeBase: WorktreeBase;
 }
 
 /** The project used most recently, else the newest one, so the picker opens on something plausible. */
@@ -119,6 +127,8 @@ export function initialNewSession(input: {
     effort: null,
     permission: defaultPermission(harness, input.permission),
     worktree: false,
+    worktreeName: null,
+    worktreeBase: "main",
   };
 }
 

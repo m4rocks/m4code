@@ -228,6 +228,8 @@ describe("initialNewSession", () => {
       effort: null,
       permission: "auto",
       worktree: false,
+      worktreeName: null,
+      worktreeBase: "main",
     });
   });
 
