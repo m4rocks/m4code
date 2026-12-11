@@ -3,11 +3,11 @@ import {
   Badge,
   BadgeAlert,
   BadgeCheck,
+  BadgeQuestionMark,
   Check,
   ChevronRight,
   Clock,
   GitBranch,
-  MessageCircleDashedCheck,
   type LucideIcon,
 } from "lucide-react";
 
@@ -76,8 +76,8 @@ const HARNESS_NAME: Record<Harness, string> = {
 };
 
 /**
- * The one mark a row gets, a lucide icon for each: a spinning badge while it works, a question bubble when it waits on
- * you, a checked badge once done, an alert or a clock for trouble, and a faint empty badge otherwise.
+ * The one mark a row gets, a lucide icon for each: a slowly turning badge while it works, a badge with a question
+ * mark when it waits on you, a checked badge once done, an alert or a clock for trouble, and a faint empty badge otherwise.
  */
 function statusMark(thread: SessionThread): { icon: LucideIcon; className: string } {
   const status = sessionStatus(thread);
@@ -87,9 +87,10 @@ function statusMark(thread: SessionThread): { icon: LucideIcon; className: strin
   }
   switch (status) {
     case "working":
-      return { icon: Badge, className: "animate-spin text-muted-foreground" };
+      // A full turn in three seconds: the default second-long spin reads as busy rather than at work.
+      return { icon: Badge, className: "animate-[spin_3s_linear_infinite] text-muted-foreground" };
     case "needsYou":
-      return { icon: MessageCircleDashedCheck, className: "text-primary" };
+      return { icon: BadgeQuestionMark, className: "text-primary" };
     case "failed":
       return { icon: BadgeAlert, className: "text-destructive" };
     case "limited":
