@@ -141,6 +141,7 @@ export function SessionsSection() {
   const autoCompact = settingFlag(settings, "auto_compact", true);
   const threshold = settingCount(settings, "auto_compact_threshold", 90, { min: 50, max: 95 });
   const followUp = settingChoice(settings, "follow_up", ["queue", "steer"] as const, "queue");
+  const notifyModelOnLimit = settingFlag(settings, "notify_model_on_limit", true);
   const limit = (readSetting(settings, "limit_policy") as LimitPolicy | null) ?? { kind: "pause" };
   const pickLimit = (kind: LimitKind) => {
     const policy = toPolicy(kind, limit.kind === "handoff" ? limit : defaultHandoffTarget(infos));
@@ -262,6 +263,17 @@ export function SessionsSection() {
             }
           />
         ) : null}
+        <SettingRow
+          label="Notify running sessions near their limit"
+          description="While a turn runs, tell the agent once per window when usage reaches 90%, so it can wrap up cleanly."
+          control={
+            <Switch
+              aria-label="Notify running sessions near their limit"
+              checked={notifyModelOnLimit}
+              onCheckedChange={(next) => writeSetting("notify_model_on_limit", next)}
+            />
+          }
+        />
       </SettingsSection>
 
       <SettingsSection

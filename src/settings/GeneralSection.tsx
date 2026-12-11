@@ -1,7 +1,8 @@
 import { useAppStore } from "@/runtime/store";
+import { Switch } from "@/ui/switch";
 
 import { SettingRow, SettingSelect, SettingsSection, SettingText } from "./rows";
-import { settingChoice, settingText, themeSetting, THEMES, type Theme } from "./settings.logic";
+import { settingChoice, settingFlag, settingText, themeSetting, THEMES, type Theme } from "./settings.logic";
 import { chooseTheme, writeSetting } from "./writer";
 
 const THEME_LABELS: Record<Theme, string> = { system: "System", dark: "Dark", light: "Light" };
@@ -17,6 +18,10 @@ export function GeneralSection({ hostId }: { hostId?: string | null } = {}) {
 
   const theme = themeSetting(sharedSettings);
   const usageDisplay = settingChoice(sharedSettings, "usage_display", ["used", "left"] as const, "used");
+  const wakeLock = settingFlag(hostSettings, "wake_lock", true);
+  const closeToTray = settingFlag(hostSettings, "close_to_tray", true);
+  const tailscaleServe = settingFlag(hostSettings, "tailscale_serve", true);
+  const autoUpdate = settingFlag(hostSettings, "auto_update", true);
   const shell = settingText(hostSettings, "shell");
 
   return (
@@ -46,6 +51,53 @@ export function GeneralSection({ hostId }: { hostId?: string | null } = {}) {
                 { value: "left", label: "Left" },
               ]}
               onPick={(next) => writeSetting("usage_display", next)}
+            />
+          }
+        />
+      </SettingsSection>
+
+      <SettingsSection title={multiDevice && hostName ? `System (${hostName})` : "System"}>
+        <SettingRow
+          label="Prevent sleep"
+          description="Keep this machine from sleeping while m4code is running. The display can still sleep."
+          control={
+            <Switch
+              aria-label="Prevent sleep"
+              checked={wakeLock}
+              onCheckedChange={(next) => writeSetting("wake_lock", next, hostId)}
+            />
+          }
+        />
+        <SettingRow
+          label="Keep running in tray"
+          description="Closing the window hides m4code to the system tray so sessions keep running."
+          control={
+            <Switch
+              aria-label="Keep running in tray"
+              checked={closeToTray}
+              onCheckedChange={(next) => writeSetting("close_to_tray", next, hostId)}
+            />
+          }
+        />
+        <SettingRow
+          label="Expose over Tailscale HTTPS"
+          description="Automatically configure Tailscale Serve on startup for paired web and mobile clients."
+          control={
+            <Switch
+              aria-label="Expose over Tailscale HTTPS"
+              checked={tailscaleServe}
+              onCheckedChange={(next) => writeSetting("tailscale_serve", next, hostId)}
+            />
+          }
+        />
+        <SettingRow
+          label="Check for updates"
+          description="Automatically check for new m4code releases in the background."
+          control={
+            <Switch
+              aria-label="Check for updates"
+              checked={autoUpdate}
+              onCheckedChange={(next) => writeSetting("auto_update", next, hostId)}
             />
           }
         />

@@ -588,8 +588,12 @@ impl Actor {
                 result
             }
         };
+        self.drain_startup_updates().await;
         self.thread.apply_session(&result);
         self.record_catalog();
+        if !self.thread.commands.is_empty() {
+            self.record_commands();
+        }
         options.sort_by_key(|(category, _)| category != "model");
         for (category, value) in options {
             self.apply_option(&category, &value).await;
@@ -597,6 +601,7 @@ impl Actor {
         if let Some(permission) = permission {
             self.apply_permission(permission).await;
         }
+        self.sync_summary_options();
         Ok(())
     }
 
@@ -625,6 +630,24 @@ impl Actor {
             }
         }
         self.thread.entries = before;
+        for event in deferred {
+            Box::pin(self.on_event(event)).await;
+        }
+    }
+
+    /// Drain non-conversation updates queued during `session/new` (such as an initial `current_mode_update` with the
+    /// adapter's default mode) before applying the thread's saved options and permission, so they cannot briefly
+    /// overwrite the thread's permission mode once the main loop starts.
+    async fn drain_startup_updates(&mut self) {
+        let mut deferred = vec![];
+        while let Ok(event) = self.events.try_recv() {
+            match event {
+                AcpEvent::Update { update, .. } if !is_conversation_update(&update) => {
+                    self.thread.apply(&update);
+                }
+                other => deferred.push(other),
+            }
+        }
         for event in deferred {
             Box::pin(self.on_event(event)).await;
         }
@@ -736,7 +759,6 @@ impl Actor {
                 option.name
             )),
         }
-        self.sync_summary_options();
     }
 
     async fn apply_permission(&mut self, permission: Permission) {
@@ -957,6 +979,7 @@ impl Actor {
                     {
                         self.apply_option("thought_level", &effort).await;
                     }
+                    self.sync_summary_options();
                 }
             }
             Command::SetPermission(permission) => {
@@ -1771,9 +1794,10 @@ impl Actor {
                     Some((if limited { "usage_limit" } else { "error" }, &why)),
                 );
                 self.spans = self.host.db.turn_spans(&self.id);
-                let at = self.thread.notice(why.clone(), true);
-                self.changed(at);
                 if limited {
+                    // The status strip above the composer shows the limit; keep the transcript free of a duplicate
+                    // notice, while still flushing any truncation from `take_limit_reply`.
+                    self.changed(self.thread.entries.len());
                     super::usage::refresh_after_turn(self.host.clone(), self.harness);
                     self.set_status(ThreadStatus::Limited, Some(why.clone()));
                     self.host
@@ -1781,6 +1805,8 @@ impl Actor {
                     self.host.on_limited(&self.id, turn.ordinal);
                     return;
                 }
+                let at = self.thread.notice(why.clone(), true);
+                self.changed(at);
                 self.set_status(ThreadStatus::Failed, Some(why.clone()));
                 self.host
                     .notify(Some(&self.id), &thread_title, &why, NotifyKind::Failed);
@@ -2376,10 +2402,9 @@ mod tests {
         let thread = host.db.thread(&summary.id).unwrap();
         assert_eq!(thread.status, ThreadStatus::Limited);
         assert_eq!(thread.status_reason.as_deref(), Some(limit));
-        assert_eq!(
-            actor.thread.entries.last(),
-            Some(&Entry::notice(limit, true)),
-            "the limit stayed an answer instead of a notice"
+        assert!(
+            actor.thread.entries.is_empty(),
+            "the limit stayed in the transcript instead of moving to the composer status strip"
         );
     }
 

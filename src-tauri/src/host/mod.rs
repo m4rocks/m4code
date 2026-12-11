@@ -70,6 +70,8 @@ pub struct Host {
     peer_clients: Mutex<HashMap<String, Vec<Device>>>,
     /// Serializes read-modify-write updates to persisted settings so concurrent writes cannot clobber each other.
     settings_lock: Mutex<()>,
+    /// Prevents automatic idle sleep while the host is running (display may still sleep), toggled via `wake_lock`.
+    wake_lock: Mutex<Option<crate::platform::WakeLock>>,
 }
 
 impl Host {
@@ -117,6 +119,7 @@ impl Host {
             device_kinds: Default::default(),
             peer_clients: Default::default(),
             settings_lock: Default::default(),
+            wake_lock: Default::default(),
         });
         host.recover();
         Ok(host)
@@ -295,7 +298,9 @@ impl Host {
         if let Some(current) = current {
             let parsed: crate::store::Settings =
                 serde_json::from_value(current).map_err(|e| format!("That setting is not valid: {e}"))?;
+            let wake_lock = parsed.wake_lock;
             self.db.set_setting("environment", "settings", &serde_json::to_value(parsed).map_err(|e| e.to_string())?);
+            self.sync_wake_lock(wake_lock);
         }
         if let Some(client) = client {
             self.db.set_setting("environment", "client", &client);
@@ -351,6 +356,21 @@ impl Host {
             }
         }
         Ok(())
+    }
+
+    /// Acquire or release the OS idle-sleep lock to match `settings.wake_lock`.
+    pub fn sync_wake_lock(&self, enabled: bool) {
+        if std::env::var_os("M4CODE_ACP_SERVER").is_some() || cfg!(test) {
+            return;
+        }
+        let mut slot = self.wake_lock.lock().unwrap();
+        if enabled {
+            if slot.is_none() {
+                *slot = crate::platform::WakeLock::prevent_sleep();
+            }
+        } else {
+            *slot = None;
+        }
     }
 
     // ---- threads ------------------------------------------------------------------------------------------------
@@ -826,8 +846,6 @@ pub struct Started {
     pub server: tokio::task::JoinHandle<()>,
     /// Held for the process's life: one host per data folder.
     _lock: Option<std::fs::File>,
-    /// Prevents automatic idle sleep while the host is running (display may still sleep).
-    _wake_lock: Option<crate::platform::WakeLock>,
 }
 
 pub struct Options {
@@ -919,7 +937,7 @@ pub async fn start(options: Options) -> Result<Launch, String> {
     // When running a real host on loopback (skip in fake-agent demos), automatically expose it over Tailscale HTTPS
     // Serve on port 8734 (8735 for a dev build) so hosted web clients (including mobile Safari and Chrome) get a trusted
     // Let's Encrypt cert.
-    if bound.addr.ip().is_loopback() && std::env::var_os("M4CODE_ACP_SERVER").is_none() {
+    if host.settings().tailscale_serve && bound.addr.ip().is_loopback() && std::env::var_os("M4CODE_ACP_SERVER").is_none() {
         let ts_host = host.clone();
         let local_port = bound.addr.port();
         tokio::task::spawn_blocking(move || {
@@ -960,12 +978,8 @@ pub async fn start(options: Options) -> Result<Launch, String> {
             host.session(&thread.id);
         }
     }
-    let wake_lock = if std::env::var_os("M4CODE_ACP_SERVER").is_none() && !cfg!(test) {
-        crate::platform::WakeLock::prevent_sleep()
-    } else {
-        None
-    };
-    Ok(Launch::Started(Started { host, addr: bound.addr, server, _lock: lock, _wake_lock: wake_lock }))
+    host.sync_wake_lock(host.settings().wake_lock);
+    Ok(Launch::Started(Started { host, addr: bound.addr, server, _lock: lock }))
 }
 
 /// The settings `probe_harnesses` reads: the harnesses on offer, their executable, their model catalogs and ticks,

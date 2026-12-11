@@ -186,6 +186,11 @@ fn on_close(app: &AppHandle) {
         app.exit(0);
         return;
     }
+    let close_to_tray = app.state::<ShellState>().host.as_ref().is_none_or(|host| host.settings().close_to_tray);
+    if !close_to_tray {
+        quit(app);
+        return;
+    }
     if tray_visible() {
         if let Some(window) = window {
             let _ = window.hide();

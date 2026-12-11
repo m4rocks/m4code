@@ -62,6 +62,10 @@ pub struct TextGenerationModel {
     pub id: String,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 fn default_auto_compact() -> bool {
     true
 }
@@ -170,6 +174,18 @@ pub struct Settings {
     pub notify_failed: bool,
     #[serde(default = "default_notify")]
     pub notify_limited: bool,
+    /// Prevent automatic idle sleep while the host is running (machine-local; display may still sleep).
+    #[serde(default = "default_true")]
+    pub wake_lock: bool,
+    /// Closing the desktop window hides to the system tray instead of quitting (machine-local).
+    #[serde(default = "default_true")]
+    pub close_to_tray: bool,
+    /// Automatically expose the loopback host over Tailscale HTTPS Serve on startup (machine-local).
+    #[serde(default = "default_true")]
+    pub tailscale_serve: bool,
+    /// Automatically check for new m4code releases in the background (machine-local).
+    #[serde(default = "default_true")]
+    pub auto_update: bool,
 }
 
 impl Default for Settings {
@@ -206,6 +222,10 @@ impl Default for Settings {
             notify_needs_you: true,
             notify_failed: true,
             notify_limited: true,
+            wake_lock: true,
+            close_to_tray: true,
+            tailscale_serve: true,
+            auto_update: true,
         }
     }
 }

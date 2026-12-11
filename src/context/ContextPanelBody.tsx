@@ -21,6 +21,7 @@ import { toast } from "sonner";
 
 import { useFind } from "@/chat/find/useFind";
 import { HarnessLogo } from "@/components/HarnessLogo";
+import { MeterBar, harnessMeterTone } from "@/components/MeterBar";
 import { recentProjectId } from "@/composer/controls.logic";
 import { useNarrow } from "@/hooks/useMediaQuery";
 import { messageOf } from "@/lib/errors";
@@ -45,7 +46,7 @@ import { Panel, PanelLabel, PanelRow, PanelRows } from "@/ui/panel";
 import { Separator } from "@/ui/separator";
 import { Spinner } from "@/ui/spinner";
 
-import { formatPercent, formatTokens } from "./format.logic";
+import { formatTokens } from "./format.logic";
 import { contextFraction } from "./usage.logic";
 import { useGitStatus } from "./useGitStatus";
 
@@ -517,64 +518,12 @@ function AttachedGithubCard() {
   );
 }
 
-/**
- * A window's share as the old app's `meter`: a label row, a 5px track with the fill and the compaction tick standing
- * past it, then the caption and where compaction runs.
- */
-function Meter({
-  label,
-  fraction,
-  caption,
-  mark,
-}: {
-  label: string;
-  fraction: number | null;
-  caption: string;
-  mark: number | null;
-}) {
-  const value = fraction ?? 0;
-  return (
-    <div className="flex flex-col gap-1">
-      <div className="flex items-baseline justify-between gap-2">
-        <span className="text-[11.5px] font-semibold text-subtle-foreground uppercase">{label}</span>
-        <span
-          className={cn("text-[14px] tabular-nums", fraction === null ? "text-subtle-foreground" : "text-foreground")}
-        >
-          {fraction === null ? "—" : formatPercent(fraction)}
-        </span>
-      </div>
-      <div className="relative h-[5px] w-full rounded-[3px] bg-row-hover">
-        <div
-          className={cn(
-            "h-full rounded-[3px]",
-            value >= 0.9 ? "bg-destructive" : value >= 0.7 ? "bg-warning" : "bg-primary",
-          )}
-          style={{ width: `${Math.round(value * 100)}%` }}
-        />
-        {mark === null ? null : (
-          <div
-            aria-hidden
-            className="absolute -top-[3px] -ml-[2px] flex h-[11px] w-[4px] justify-center rounded-[2px] bg-background"
-            style={{ left: `${mark}%` }}
-          >
-            <div className="h-full w-[2px] rounded-[1px] bg-muted-foreground" />
-          </div>
-        )}
-      </div>
-      <div className="flex items-baseline justify-between gap-2 text-[13px] text-subtle-foreground">
-        <span className="min-w-0 truncate">{caption}</span>
-        {mark === null ? null : <span className="shrink-0">compacts at {Math.round(mark)}%</span>}
-      </div>
-    </div>
-  );
-}
-
 /** `124k of 200k tokens`, in whole thousands as the old app read it: 124,900 tokens is 124k, never 125k. */
 export function contextCaption(used: number, size: number): string {
   return `${Math.trunc(used / 1000)}k of ${Math.trunc(size / 1000)}k tokens`;
 }
 
-/** The session's context window, the one reading the card keeps: its own label heads it. */
+/** The session's context window, drawn with the same meter bar as the sidebar usage limits. */
 function Status() {
   const threadId = useSelection((state) => state.threadId);
   const thread = useAppStore((state) => (threadId === null ? undefined : state.threads[threadId]));
@@ -582,23 +531,34 @@ function Status() {
   const autoCompact = settingFlag(settings, "auto_compact", true);
   const threshold = settingCount(settings, "auto_compact_threshold", 90, { min: 50, max: 95 });
   const context = thread?.context ?? null;
+  const fraction = thread ? contextFraction(context) : null;
+  const caption = !thread
+    ? "no session"
+    : context === null
+      ? "no reading yet"
+      : context.size > 0
+        ? contextCaption(context.used, context.size)
+        : `${formatTokens(context.used)} tokens`;
+  const mark = autoCompact && context !== null ? threshold : null;
 
   return (
     <Panel>
-      <div className="px-2.5 py-1">
-        <Meter
-          label="Context"
-          fraction={thread ? contextFraction(context) : null}
-          caption={
-            !thread
-              ? "no session"
-              : context === null
-                ? "no reading yet"
-                : context.size > 0
-                  ? contextCaption(context.used, context.size)
-                  : `${formatTokens(context.used)} tokens`
-          }
-          mark={autoCompact && context !== null ? threshold : null}
+      <div className="flex flex-col gap-1.5 px-2.5 py-1.5">
+        <div className="flex items-baseline justify-between gap-2">
+          <span className="text-[11.5px] font-semibold text-subtle-foreground uppercase">Context</span>
+          {mark === null ? null : (
+            <span className="shrink-0 text-[11px] text-subtle-foreground tabular-nums">
+              compacts at {Math.round(mark)}%
+            </span>
+          )}
+        </div>
+        <MeterBar
+          fraction={fraction}
+          detail={caption}
+          tone={harnessMeterTone(thread?.harness, "bg-primary")}
+          mark={mark}
+          title={mark === null ? caption : `${caption} · compacts at ${Math.round(mark)}%`}
+          className="w-full flex-none"
         />
       </div>
     </Panel>

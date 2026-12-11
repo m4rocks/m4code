@@ -2,19 +2,19 @@ import { ExternalLink } from "lucide-react";
 import { Fragment } from "react";
 import { toast } from "sonner";
 
+import { HarnessLogo } from "@/components/HarnessLogo";
+import { MeterBar, harnessMeterTone } from "@/components/MeterBar";
 import { RefreshButton } from "@/components/RefreshButton";
 import { formatResetIn } from "@/context/format.logic";
 import { harnessLabel } from "@/context/session.logic";
 import { usagePools, windowFraction, type UsagePool } from "@/context/usage.logic";
 import { useNow } from "@/hooks/useNow";
 import { messageOf } from "@/lib/errors";
-import { cn } from "@/lib/utils";
 import type { Harness } from "@/protocol/Harness";
 import type { UsageWindow } from "@/protocol/UsageWindow";
 import { usePlatform } from "@/platform/usePlatform";
 import { api } from "@/runtime/api";
 import { useAppStore } from "@/runtime/store";
-import { HarnessLogo } from "@/components/HarnessLogo";
 import { settingChoice } from "@/settings/settings.logic";
 
 /**
@@ -32,12 +32,6 @@ const DASHBOARDS: Partial<Record<Harness, string>> = {
   claude: "https://claude.ai/settings/usage",
   opencode: "https://opencode.ai/console",
   antigravity: "https://antigravity.google.com/remote?settingsOpen=true&settingsScreen=Models",
-};
-
-const TONES: Partial<Record<Harness, string>> = {
-  claude: "bg-harness-claude",
-  codex: "bg-harness-codex",
-  antigravity: "bg-harness-antigravity",
 };
 
 /**
@@ -70,42 +64,19 @@ function Meter({
   const used = window === undefined ? null : windowFraction(window.usedPct);
   const stale = window !== undefined && now - window.checkedAt > STALE_AFTER_MS;
   const shown = used === null ? null : left ? 1 - used : used;
-  const percent = shown === null ? "—" : `${Math.round(shown * 100)}%`;
   // A window that has never been used reports a reset at 0 rather than none: it has nothing to count down to.
   const reset = window === undefined || !window.resetsAt ? null : countdown(window.resetsAt, now);
-  const tone =
-    used !== null && used >= 0.9
-      ? "bg-destructive"
-      : used !== null && used >= 0.7
-        ? "bg-warning"
-        : (TONES[harness] ?? "bg-foreground");
   return (
-    <div
-      className="relative h-5 min-w-0 flex-1 overflow-hidden rounded-[5px] bg-row-hover"
+    <MeterBar
+      fraction={shown}
+      severity={used}
+      detail={reset}
+      tone={harnessMeterTone(harness)}
+      dimmed={stale}
       title={
         window === undefined ? "No reading yet" : `${window.label}${reset === null ? "" : `, resets in ${reset}`}`
       }
-    >
-      <div
-        className={cn("absolute inset-y-0 left-0 rounded-[3px]", tone, stale ? "opacity-[0.18]" : "opacity-[0.32]")}
-        style={{ width: `${Math.round((shown ?? 0) * 100)}%` }}
-      />
-      <div className="absolute inset-0 flex items-center justify-between gap-1 px-[5px] tabular-nums">
-        <span
-          className={cn(
-            "text-[12px]",
-            shown === null || stale ? "text-subtle-foreground" : "text-foreground",
-          )}
-        >
-          {percent}
-        </span>
-        {reset === null ? null : (
-          <span className={cn("truncate text-[11px]", stale ? "text-subtle-foreground" : "text-muted-foreground")}>
-            {reset}
-          </span>
-        )}
-      </div>
-    </div>
+    />
   );
 }
 

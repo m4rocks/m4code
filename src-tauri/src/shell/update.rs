@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
@@ -30,6 +30,9 @@ pub fn start(app: &AppHandle) {
 
 /// True when an update was downloaded and offered.
 async fn check(app: &AppHandle) -> bool {
+    if app.state::<super::ShellState>().host.as_ref().is_some_and(|host| !host.settings().auto_update) {
+        return false;
+    }
     let update = match app.updater().map_err(|e| e.to_string()) {
         Ok(updater) => match updater.check().await {
             Ok(Some(update)) => update,

@@ -4,6 +4,7 @@ import type { EntryOrigin } from "@/protocol/EntryOrigin";
 import type { NoticeEvent } from "@/protocol/NoticeEvent";
 import type { ToolCall } from "@/protocol/ToolCall";
 
+import { classifyNotice } from "./notice.logic";
 import { isHiddenPrompt, parseSubagentReport, typedPart, type SubagentReport } from "./report.logic";
 
 /**
@@ -205,6 +206,13 @@ export function buildTimeline(
         timestamp: timestamps[index] ?? null,
       });
     } else if ("Notice" in entry) {
+      // Usage-limit errors live in the status strip above the composer, not as a duplicate timeline card.
+      if (
+        entry.Notice.error &&
+        classifyNotice({ text: entry.Notice.text, error: true, event: entry.Notice.event ?? null }).kind === "limit"
+      ) {
+        return;
+      }
       rows.push({
         kind: "notice",
         key: `notice-${index}`,

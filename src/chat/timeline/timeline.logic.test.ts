@@ -309,4 +309,16 @@ carry on`;
     expect(userPromptText(entries, 2)).toBe("the ask");
   });
 
+  it("omits error usage-limit notices from the timeline while keeping non-error limit notices", () => {
+    const rows = buildTimeline([
+      { User: "go" },
+      { Notice: { text: "Approaching the 5-hour usage limit (90%) — told the agent.", error: false } },
+      { Notice: { text: "Individual quota reached. Resets in 56m9s.", error: true } },
+    ]);
+    expect(rows.map((row) => row.kind)).toEqual(["user", "notice"]);
+    expect(rows[1].kind === "notice" && rows[1].text).toBe(
+      "Approaching the 5-hour usage limit (90%) — told the agent.",
+    );
+  });
+
 });
