@@ -23,15 +23,6 @@ export function formatTokens(tokens: number): string {
   return scaled(count / 1_000_000_000, "B");
 }
 
-/** Dollars. `null` when the host has no price for the harness; cents stay readable below a dollar. */
-export function formatCost(usd: number | null): string | null {
-  if (usd === null || !Number.isFinite(usd)) return null;
-  if (usd <= 0) return "$0.00";
-  if (usd < 0.01) return "<$0.01";
-  if (usd < 100) return `$${usd.toFixed(2)}`;
-  return `$${Math.round(usd).toLocaleString("en-US")}`;
-}
-
 /** A fraction of a whole as a percentage: `0.423` -> `42%`. */
 export function formatPercent(fraction: number | null): string | null {
   if (fraction === null || !Number.isFinite(fraction)) return null;

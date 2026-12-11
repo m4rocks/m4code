@@ -9,8 +9,6 @@ import {
   GitCommitHorizontal,
   GitPullRequest,
   Search,
-  SquareTerminal,
-  Terminal,
   type LucideIcon,
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
@@ -36,8 +34,9 @@ import {
   DropdownMenuTrigger,
 } from "@/ui/dropdown-menu";
 import { Panel, PanelLabel, PanelRow, PanelRows } from "@/ui/panel";
+import { Separator } from "@/ui/separator";
 
-import { formatCost, formatPercent, formatTokens } from "./format.logic";
+import { formatPercent, formatTokens } from "./format.logic";
 import { contextFraction } from "./usage.logic";
 import { useGitStatus } from "./useGitStatus";
 
@@ -170,7 +169,6 @@ function Actions() {
   const git = useGitStatus(cwd, threadStatus);
   const threadId = useSelection((state) => state.threadId);
   const expanded = useShellLayout((state) => state.expanded);
-  const terminalOpen = useShellLayout((state) => state.terminalOpen);
   const githubOpen = useShellView((state) => state.main === "github");
   const [busy, setBusy] = useState<GitOp | null>(null);
   const [continuing, setContinuing] = useState(false);
@@ -224,6 +222,7 @@ function Actions() {
   return (
     <Panel>
       <PanelLabel>Actions</PanelLabel>
+      {/* The folder, then git, then the session: one card, a hairline between the groups. */}
       <PanelRows>
         <OpenInEditor cwd={cwd} />
         <ActionRow
@@ -239,6 +238,9 @@ function Actions() {
           disabled={cwd === null}
           onClick={() => cwd !== null && void attempt(() => api.revealFolder(cwd), "Could not open the folder")}
         />
+      </PanelRows>
+      <Separator className="mx-2.5 data-[orientation=horizontal]:w-auto" />
+      <PanelRows>
         {showsGit ? (
           <>
             <ActionRow
@@ -268,11 +270,15 @@ function Actions() {
           </>
         ) : null}
         <ActionRow
-          icon={terminalOpen ? Terminal : SquareTerminal}
-          label={terminalOpen ? "Hide shell" : "Show shell"}
-          active={terminalOpen}
-          onClick={() => useShellLayout.getState().toggleTerminal()}
+          icon={GitPullRequest}
+          label="GitHub"
+          active={githubOpen}
+          disabled={cwd === null}
+          onClick={() => useShellView.getState().openGithub(cwd)}
         />
+      </PanelRows>
+      <Separator className="mx-2.5 data-[orientation=horizontal]:w-auto" />
+      <PanelRows>
         <ActionRow
           icon={Search}
           label="Find in session"
@@ -285,13 +291,6 @@ function Actions() {
           busy={continuing}
           disabled={threadId === null}
           onClick={() => threadId !== null && void continueFresh(threadId)}
-        />
-        <ActionRow
-          icon={GitPullRequest}
-          label="GitHub"
-          active={githubOpen}
-          disabled={cwd === null}
-          onClick={() => useShellView.getState().openGithub(cwd)}
         />
       </PanelRows>
     </Panel>
@@ -355,59 +354,33 @@ export function contextCaption(used: number, size: number): string {
   return `${Math.trunc(used / 1000)}k of ${Math.trunc(size / 1000)}k tokens`;
 }
 
+/** The session's context window, the one reading the card keeps: its own label heads it. */
 function Status() {
   const threadId = useSelection((state) => state.threadId);
   const thread = useAppStore((state) => (threadId === null ? undefined : state.threads[threadId]));
   const settings = useAppStore((state) => state.settings);
-  const fraction = thread ? contextFraction(thread.context ?? null) : null;
   const autoCompact = settingFlag(settings, "auto_compact", true);
   const threshold = settingCount(settings, "auto_compact_threshold", 90, { min: 50, max: 95 });
+  const context = thread?.context ?? null;
 
-  if (!thread) {
-    return (
-      <Panel>
-        <PanelLabel>Status</PanelLabel>
-        <div className="px-2.5 pb-1.5">
-          <Meter label="Context" fraction={null} caption="no session" mark={null} />
-        </div>
-      </Panel>
-    );
-  }
-
-  const context = thread.context ?? null;
   return (
     <Panel>
-      <PanelLabel>Status</PanelLabel>
-      <div className="px-2.5 pb-1.5">
+      <div className="px-2.5 py-1">
         <Meter
           label="Context"
-          fraction={fraction}
+          fraction={thread ? contextFraction(context) : null}
           caption={
-            context === null
-              ? "no reading yet"
-              : context.size > 0
-                ? contextCaption(context.used, context.size)
-                : `${formatTokens(context.used)} tokens`
+            !thread
+              ? "no session"
+              : context === null
+                ? "no reading yet"
+                : context.size > 0
+                  ? contextCaption(context.used, context.size)
+                  : `${formatTokens(context.used)} tokens`
           }
           mark={autoCompact && context !== null ? threshold : null}
         />
       </div>
-      <PanelRows>
-        <div className="flex min-h-7 items-center justify-between gap-2.5 px-2.5 text-[13.5px]">
-          <span className="shrink-0 text-muted-foreground">Auto-compact</span>
-          <span className="min-w-0 truncate text-subtle-foreground">{autoCompact ? "On" : "Off"} (global)</span>
-        </div>
-        <div className="flex min-h-7 items-center justify-between gap-2.5 px-2.5 text-[13.5px]">
-          <span className="shrink-0 text-muted-foreground">Tokens</span>
-          <span className="min-w-0 truncate tabular-nums text-subtle-foreground">{formatTokens(thread.tokens)}</span>
-        </div>
-        <div className="flex min-h-7 items-center justify-between gap-2.5 px-2.5 text-[13.5px]">
-          <span className="shrink-0 text-muted-foreground">Cost</span>
-          <span className="min-w-0 truncate tabular-nums text-subtle-foreground">
-            {formatCost(thread.costUsd) ?? "—"}
-          </span>
-        </div>
-      </PanelRows>
     </Panel>
   );
 }

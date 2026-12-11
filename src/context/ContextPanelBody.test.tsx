@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ThreadState } from "@/protocol/ThreadState";
@@ -113,10 +113,10 @@ describe("ContextPanelBody", () => {
     draw();
     expect(screen.getByText("Actions")).toBeTruthy();
     expect(screen.getByText("Editor mode")).toBeTruthy();
-    expect(screen.getByText("Show shell")).toBeTruthy();
     expect(screen.getByText("GitHub")).toBeTruthy();
-    // No session: the status card still stands, and says so.
-    expect(screen.getByText("Status")).toBeTruthy();
+    expect(screen.queryByText("Show shell")).toBeNull();
+    // No session: the context card still stands, and says so.
+    expect(screen.getByText("Context")).toBeTruthy();
     expect(screen.getByText("no session")).toBeTruthy();
   });
 
@@ -137,18 +137,11 @@ describe("ContextPanelBody", () => {
     });
     draw();
     expect(screen.queryByText("Outline")).toBeNull();
-    expect(screen.getByText("Status")).toBeTruthy();
-    expect(screen.getByText("12.4k")).toBeTruthy();
-    expect(screen.getByText("$0.42")).toBeTruthy();
     expect(screen.getByText("25%")).toBeTruthy();
     expect(screen.getByText("50k of 200k tokens")).toBeTruthy();
-  });
-
-  it("toggles the shell from its action", () => {
-    draw();
-    fireEvent.click(screen.getByText("Show shell"));
-    expect(screen.getByText("Hide shell")).toBeTruthy();
-    fireEvent.click(screen.getByText("Hide shell"));
-    expect(screen.getByText("Show shell")).toBeTruthy();
+    // The context reading is all the card keeps: no tokens, cost or auto-compact rows.
+    expect(screen.queryByText("12.4k")).toBeNull();
+    expect(screen.queryByText("$0.42")).toBeNull();
+    expect(screen.queryByText("Auto-compact")).toBeNull();
   });
 });
