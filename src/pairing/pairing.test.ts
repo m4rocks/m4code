@@ -1,11 +1,18 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { deviceNameFromUserAgent, isCompleteCode, isUnpaired, normalizeCode, pairUrl } from "./pairing";
+import { deviceNameFromUserAgent, isCompleteCode, isUnpaired, normalizeCode, pairingLink, pairUrl } from "./pairing";
 
 describe("pairing", () => {
   it("puts the pair endpoint on the host's own origin", () => {
     expect(pairUrl("ws://127.0.0.1:8734/ws")).toBe("http://127.0.0.1:8734/pair");
     expect(pairUrl("wss://studio.tailnet.ts.net/ws?token=abc")).toBe("https://studio.tailnet.ts.net/pair");
+  });
+
+  it("links a phone to the hosted client with the host and code, only for an HTTPS host", () => {
+    expect(pairingLink("https://viglen.vulture-anoles.ts.net:8734", "123 456")).toBe(
+      "https://code.m4.rocks/?host=viglen.vulture-anoles.ts.net%3A8734&code=123456",
+    );
+    expect(pairingLink("http://100.64.0.5:8734", "123456")).toBeNull();
   });
 
   it("keeps the digits of a code as typed and stops at six", () => {

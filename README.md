@@ -76,7 +76,7 @@ Turn agents on or off, choose which of each one's models the pickers offer and w
 
 ### Other devices
 
-m4code can serve its interface to a browser on your tailnet or local machine. Run `m4code --host`, or pair from **Settings** under **Devices**: the host shows a six-digit code, and the browser asks for it once. **Devices** draws a map of your desktops and paired clients that keeps itself current; click a device for its details. On a phone or other small screen, buttons and menu items grow to finger size.
+m4code can serve its interface to a browser on your tailnet or local machine. Run `m4code --host`, or choose **Pair a device** under **Settings**, **Devices**: the host shows a QR code and a six-digit code. Scan the QR code with a phone and it opens [code.m4.rocks](https://code.m4.rocks) already paired; on another desktop, choose **Link a desktop** and type the machine's Tailscale name (just `buzzard`, not its full address) and the code. Pairing from a phone needs Tailscale HTTPS on the desktop. **Devices** draws a map of your desktops and paired clients that keeps itself current; click a device for its details. On a phone or other small screen, buttons and menu items grow to finger size.
 
 ## What it touches
 

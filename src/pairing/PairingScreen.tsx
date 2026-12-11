@@ -1,11 +1,12 @@
 import { KeyRound, Monitor, TriangleAlert } from "lucide-react";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import {
   displayHostAddress,
   isLoopbackHost,
   normalizeHostUrl,
   readHostedPairingParams,
+  tailnetOf,
   type SavedHost,
 } from "@/runtime/hosts";
 import { Button } from "@/ui/button";
@@ -25,8 +26,8 @@ interface Props {
 }
 
 /**
- * The web gate and pairing screen: enter a desktop host's Tailnet address (e.g. `100.64.0.5:8734` or
- * `my-mac.tailnet.ts.net`) and the six-digit pairing code from that desktop's Settings → Devices.
+ * The web gate and pairing screen: opened from a scanned pairing link it pairs at once; otherwise enter a desktop's
+ * Tailscale name (`buzzard.tailnet.ts.net`, or `buzzard` beside a saved desktop) and the code from its Settings → Devices.
  */
 export function PairingScreen({ url = null, savedHosts = [], onSelectSaved, onPaired }: Props) {
   const [initialParams] = useState(() => readHostedPairingParams());
@@ -35,8 +36,17 @@ export function PairingScreen({ url = null, savedHosts = [], onSelectSaved, onPa
   );
   const [code, setCode] = useState(() => initialParams?.code ?? "");
   const [name, setName] = useState(() => deviceNameFromUserAgent(navigator.userAgent));
-  const [busy, setBusy] = useState(false);
+  // A scanned pairing link carries everything, so it pairs at once instead of asking for a tap. Links only ever name
+  // an HTTPS host, which this HTTPS page may reach.
+  const [linkTarget] = useState(() => {
+    if (url !== null || initialParams === null || !isCompleteCode(initialParams.code)) return null;
+    const target = normalizeHostUrl(initialParams.host);
+    return target?.httpBaseUrl.startsWith("https://") ? target : null;
+  });
+  const autoPaired = useRef(false);
+  const [busy, setBusy] = useState(linkTarget !== null);
   const [error, setError] = useState<string | null>(null);
+  const tailnet = savedHosts.map((host) => tailnetOf(host.url)).find(Boolean) ?? null;
 
   // Strip `?host=` / `?code=` from the address bar once read so a pairing code does not sit in browser history.
   useEffect(() => {
@@ -64,7 +74,7 @@ export function PairingScreen({ url = null, savedHosts = [], onSelectSaved, onPa
     setHostInput(value);
   };
 
-  const normalized = normalizeHostUrl(hostInput);
+  const normalized = normalizeHostUrl(hostInput, tailnet);
   const hostTrimmed = hostInput.trim();
   const nonTailscaleInput = hostTrimmed.length > 0 && normalized === null;
   const mixedContentBlocked =
@@ -75,24 +85,35 @@ export function PairingScreen({ url = null, savedHosts = [], onSelectSaved, onPa
     !isLoopbackHost(new URL(normalized.httpBaseUrl).hostname);
   const canSubmit = !busy && normalized !== null && !mixedContentBlocked && isCompleteCode(code);
 
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    if (!canSubmit || normalized === null) return;
-    setBusy(true);
-    setError(null);
-    void pair(normalized.wsUrl, code, name).then((outcome) => {
+  const run = (target: NonNullable<typeof normalized>) =>
+    void pair(target.wsUrl, code, name).then((outcome) => {
       setBusy(false);
       if (outcome.ok) {
         onPaired({
-          id: outcome.environmentId ?? normalized.wsUrl,
-          name: outcome.hostName ?? normalized.displayHost,
-          url: normalized.wsUrl,
+          id: outcome.environmentId ?? target.wsUrl,
+          name: outcome.hostName ?? target.displayHost,
+          url: target.wsUrl,
           token: outcome.token,
         });
         return;
       }
       setError(outcome.message);
     });
+
+  useEffect(() => {
+    if (linkTarget === null || autoPaired.current) return;
+    autoPaired.current = true;
+    run(linkTarget);
+    // Once, for the link the page opened with.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [linkTarget]);
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (!canSubmit || normalized === null) return;
+    setBusy(true);
+    setError(null);
+    run(normalized);
   };
 
   return (
@@ -103,8 +124,8 @@ export function PairingScreen({ url = null, savedHosts = [], onSelectSaved, onPa
           <h1 className="text-base font-medium tracking-tight text-foreground">Connect to a desktop</h1>
         </div>
         <p className="text-sm text-muted-foreground">
-          Enter your desktop&apos;s Tailnet address, open Settings → Devices on that machine, and type the six-digit
-          pairing code it shows.
+          On your desktop, open Settings → Devices → Pair a device and scan the QR code. Or enter the desktop&apos;s
+          Tailscale name and the code it shows.
         </p>
 
         <div className="flex flex-col gap-2">
@@ -117,7 +138,7 @@ export function PairingScreen({ url = null, savedHosts = [], onSelectSaved, onPa
             autoCorrect="off"
             spellCheck={false}
             autoFocus={!hostInput}
-            placeholder="my-mac.tailnet.ts.net:8734"
+            placeholder={tailnet ? "buzzard" : "buzzard.your-tailnet.ts.net"}
             className="font-mono text-xs"
           />
           {nonTailscaleInput ? (
@@ -128,7 +149,7 @@ export function PairingScreen({ url = null, savedHosts = [], onSelectSaved, onPa
           ) : mixedContentBlocked ? (
             <p className="text-xs text-amber-500">
               Browsers block plain <code className="font-mono">http://</code> from an HTTPS page. Use your desktop&apos;s{" "}
-              <code className="font-mono">*.ts.net:8734</code> Tailscale HTTPS address instead.
+              <code className="font-mono">*.ts.net</code> Tailscale HTTPS name instead.
             </p>
           ) : null}
         </div>

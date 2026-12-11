@@ -3,10 +3,11 @@ import {
   Check,
   Copy,
   Globe,
-  KeyRound,
   Laptop,
+  Link2,
   Monitor,
   Plus,
+  QrCode as QrCodeIcon,
   ShieldOff,
   Smartphone,
   TriangleAlert,
@@ -18,17 +19,18 @@ import { toast } from "sonner";
 import { DeviceIcon } from "@/components/DeviceIcon";
 import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
-import { deviceNameFromUserAgent, isCompleteCode, normalizeCode, pair } from "@/pairing/pairing";
+import { deviceNameFromUserAgent, isCompleteCode, normalizeCode, pair, pairingLink } from "@/pairing/pairing";
 import { usePlatform } from "@/platform/usePlatform";
 import type { Pairing } from "@/protocol/Pairing";
 import { api } from "@/runtime/api";
 import { connectDiscoveredPeer, connectSavedHost, disconnectHost } from "@/runtime/boot";
-import { normalizeHostUrl, readHostedPairingParams, useHosts } from "@/runtime/hosts";
+import { normalizeHostUrl, readHostedPairingParams, TAILNET_PORT, tailnetOf, useHosts } from "@/runtime/hosts";
 import { useAppStore } from "@/runtime/store";
 import { Badge } from "@/ui/badge";
 import { Button } from "@/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/ui/dialog";
 import { Input } from "@/ui/input";
+import { Label } from "@/ui/label";
 import { Spinner } from "@/ui/spinner";
 
 import { DevicesMap, type SelectedMapTarget } from "./DevicesMap";
@@ -40,6 +42,7 @@ import {
   type ScannedClient,
   type ScannedHost,
 } from "./deviceMap";
+import { QrCode } from "./QrCode";
 import { formatPairCode, momentLabel, remainingLabel } from "../settings.logic";
 
 /** How often the map rescans the mesh on its own. There is no Scan button: the map just stays current. */
@@ -76,6 +79,63 @@ function ClientGlyph({ kind }: { kind: ScannedClient["kind"] }) {
   return <Monitor aria-hidden className="size-[17px]" />;
 }
 
+/** What another device needs to pair: a QR code a phone scans, and the name and code another desktop types. */
+function PairingPanel({ pairing }: { pairing: Pairing }) {
+  const phoneLink = pairingLink(pairing.url, pairing.code);
+  let machine: string | null = null;
+  try {
+    const host = new URL(pairing.url);
+    // On the tailnet the name alone is enough (`buzzard`), since Link a desktop fills in the rest, port included
+    // unless it is another one (a dev build's 8735).
+    const port = host.port && Number(host.port) !== TAILNET_PORT ? `:${host.port}` : "";
+    if (host.protocol.startsWith("http")) machine = tailnetOf(pairing.url) ? host.hostname.split(".")[0]! + port : host.host;
+  } catch {
+    // No address yet: the code is all there is to show.
+  }
+
+  return (
+    <div className="flex flex-col gap-4 sm:flex-row sm:items-stretch">
+      <div className="flex flex-col items-center gap-2 sm:w-44">
+        {phoneLink ? (
+          <>
+            <QrCode value={phoneLink} label="Pairing QR code" className="size-44 rounded-lg" />
+            <span className="flex items-center gap-1 text-[12px] text-muted-foreground">
+              <Smartphone aria-hidden className="size-[13px]" />
+              Scan with your phone
+              <CopyButton value={phoneLink} label="Copy pairing link" />
+            </span>
+          </>
+        ) : (
+          <div className="flex size-44 items-center rounded-lg border border-dashed border-border p-3 text-center text-[12px] text-muted-foreground">
+            Turn on Tailscale HTTPS for this machine to pair a phone by scanning.
+          </div>
+        )}
+      </div>
+      <div className="flex min-w-0 flex-1 flex-col justify-center gap-3">
+        <div className="flex items-center justify-center gap-2 rounded-lg border border-border bg-card py-3">
+          <span className="font-mono text-2xl font-semibold tracking-[0.3em] text-foreground">
+            {formatPairCode(pairing.code)}
+          </span>
+          <CopyButton value={pairing.code} label="Copy pairing code" />
+        </div>
+        <p className="text-[12.5px] leading-relaxed text-muted-foreground">
+          <Monitor aria-hidden className="mr-1 inline size-[13px] align-[-2px]" />
+          On another desktop, choose <span className="text-foreground">Link a desktop</span>
+          {machine ? (
+            <>
+              {" "}
+              and enter <code className="rounded bg-muted px-1 font-mono text-foreground">{machine}</code> with this
+              code.
+            </>
+          ) : (
+            " and enter this code."
+          )}
+        </p>
+      </div>
+    </div>
+  );
+}
+
 const EMPTY_SNAPSHOT: NetworkScanSnapshot = {
   scannedAt: 0,
   hosts: [],
@@ -104,6 +164,12 @@ export function DevicesSection() {
     [environments],
   );
   const localEnv = orderedEnvs.find((env) => env.isLocal) ?? null;
+  // Any connected host's MagicDNS name gives the tailnet, so another machine can be typed by its name alone.
+  const tailnet = useMemo(
+    () =>
+      orderedEnvs.map((env) => tailnetOf(env.welcome?.host.address ?? env.address ?? env.url)).find(Boolean) ?? null,
+    [orderedEnvs],
+  );
 
   const envSignature = useMemo(
     () =>
@@ -118,8 +184,9 @@ export function DevicesSection() {
   const networkQuery = useQuery<NetworkScanSnapshot>({
     queryKey: ["network-device-map", envSignature],
     queryFn: () => scanNetwork(useAppStore.getState().environments, { forceSync: true, cachedFallback: initialCached }),
-    initialData: initialCached ?? undefined,
-    initialDataUpdatedAt: initialCached?.scannedAt,
+    // Placeholder, not initial data: initial data would count as fresh under every new key, so a device that just
+    // connected would not show until the dialog was reopened.
+    placeholderData: (previous) => previous ?? initialCached ?? undefined,
     staleTime: RESCAN_MS / 2,
     refetchInterval: RESCAN_MS,
     refetchOnWindowFocus: true,
@@ -163,7 +230,7 @@ export function DevicesSection() {
     setRemoteHost(value);
   };
 
-  const normalizedRemote = normalizeHostUrl(remoteHost);
+  const normalizedRemote = normalizeHostUrl(remoteHost, tailnet);
   const canConnectRemote = busy !== "connect-remote" && normalizedRemote !== null && isCompleteCode(remoteCode);
 
   const connectRemote = (event: FormEvent) => {
@@ -361,7 +428,7 @@ export function DevicesSection() {
             }}
             className="h-7 gap-1.5 px-2.5 text-xs"
           >
-            {busy === `pair:${selectedHost.id}` ? <Spinner className="size-[13px]" /> : <KeyRound className="size-[15px]" />}
+            {busy === `pair:${selectedHost.id}` ? <Spinner className="size-[13px]" /> : <QrCodeIcon className="size-[15px]" />}
             Pair a device
           </Button>
         ) : (
@@ -489,8 +556,8 @@ export function DevicesSection() {
         }}
         className="h-7 gap-1 self-end px-2.5 text-xs"
       >
-        <Plus aria-hidden className="size-[15px]" />
-        Connect desktop
+        <Link2 aria-hidden className="size-[15px]" />
+        Link a desktop
       </Button>
     </div>
   ) : null;
@@ -521,8 +588,8 @@ export function DevicesSection() {
               onClick={() => startPairing(defaultPairHost.id, defaultPairHost.name)}
               className="h-7 gap-1.5 px-2.5 text-xs"
             >
-              {busy === `pair:${defaultPairHost.id}` ? <Spinner className="size-[13px]" /> : <KeyRound className="size-[15px]" />}
-              Pair
+              {busy === `pair:${defaultPairHost.id}` ? <Spinner className="size-[13px]" /> : <QrCodeIcon className="size-[15px]" />}
+              Pair a device
             </Button>
           ) : null}
           <Button
@@ -530,10 +597,10 @@ export function DevicesSection() {
             size="sm"
             variant="secondary"
             onClick={() => setShowConnectForm(true)}
-            className="h-7 gap-1 px-2.5 text-xs"
+            className="h-7 gap-1.5 px-2.5 text-xs"
           >
-            <Plus aria-hidden className="size-[15px]" />
-            Connect
+            <Link2 aria-hidden className="size-[15px]" />
+            Link a desktop
           </Button>
         </div>
       </div>
@@ -545,39 +612,59 @@ export function DevicesSection() {
           if (!open) setRemoteError(null);
         }}
       >
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="sm:max-w-sm">
           <DialogHeader>
-            <DialogTitle>Connect another desktop</DialogTitle>
+            <DialogTitle>Link a desktop</DialogTitle>
             <DialogDescription>
-              Enter its address and the pairing code it shows under Settings, Devices, Pair.
+              On the other desktop, open Settings → Devices → Pair a device. Enter its name and the code it shows.
             </DialogDescription>
           </DialogHeader>
-          <form onSubmit={connectRemote} className="flex flex-col gap-2">
-            <Input
-              value={remoteHost}
-              onChange={(event) => handleRemoteHostChange(event.target.value)}
-              placeholder="my-mac.tailnet.ts.net or 100.64.0.5:8734"
-              aria-label="Remote desktop address"
-              autoCapitalize="none"
-              autoCorrect="off"
-              spellCheck={false}
-              className="font-mono text-xs"
-            />
-            <div className="flex gap-2">
+          <form onSubmit={connectRemote} className="flex flex-col gap-3">
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="link-host">Machine name</Label>
               <Input
+                id="link-host"
+                value={remoteHost}
+                onChange={(event) => handleRemoteHostChange(event.target.value)}
+                placeholder={tailnet ? "buzzard" : "buzzard.your-tailnet.ts.net"}
+                autoCapitalize="none"
+                autoCorrect="off"
+                autoFocus
+                spellCheck={false}
+              />
+              <p className="min-h-4 truncate text-[12px] text-subtle-foreground">
+                {normalizedRemote !== null ? (
+                  <>
+                    Connects to <span className="font-mono">{normalizedRemote.displayHost}</span>
+                  </>
+                ) : remoteHost.trim() !== "" ? (
+                  tailnet ? (
+                    "Use the name Tailscale shows for that machine."
+                  ) : (
+                    "Use its full .ts.net name or its 100.x Tailscale address."
+                  )
+                ) : (
+                  "The name it has in Tailscale."
+                )}
+              </p>
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="link-code">Pairing code</Label>
+              <Input
+                id="link-code"
                 value={remoteCode}
                 onChange={(event) => setRemoteCode(normalizeCode(event.target.value))}
                 placeholder="000000"
-                aria-label="Remote pairing code"
                 inputMode="numeric"
+                autoComplete="one-time-code"
                 maxLength={6}
-                className="flex-1 font-mono text-xs tracking-[0.2em]"
+                className="h-10 text-center font-mono text-lg tracking-[0.35em]"
               />
-              <Button type="submit" disabled={!canConnectRemote} className="gap-1.5">
-                {busy === "connect-remote" ? <Spinner className="size-[15px]" /> : <Plus className="size-[15px]" />}
-                Link
-              </Button>
             </div>
+            <Button type="submit" disabled={!canConnectRemote} className="gap-1.5">
+              {busy === "connect-remote" ? <Spinner className="size-[15px]" /> : <Link2 className="size-[15px]" />}
+              Link
+            </Button>
             {remoteError === null ? null : (
               <p role="alert" className="flex items-start gap-1.5 text-xs text-destructive">
                 <TriangleAlert aria-hidden className="mt-0.5 size-[15px] shrink-0" />
@@ -593,24 +680,10 @@ export function DevicesSection() {
           <DialogHeader>
             <DialogTitle>Pair a device with {pairingState?.hostName}</DialogTitle>
             <DialogDescription>
-              Open the address on the other device, or enter the code there.
-              {pairingState ? ` The code ${remainingLabel(pairingState.pairing.expiresAt, now)}.` : null}
+              {pairingState ? `The code ${remainingLabel(pairingState.pairing.expiresAt, now)} and works once.` : null}
             </DialogDescription>
           </DialogHeader>
-          {pairingState ? (
-            <div className="flex flex-col gap-3">
-              <div className="flex items-center justify-center gap-2 rounded-lg border border-border bg-card py-4">
-                <span className="font-mono text-2xl font-semibold tracking-[0.3em] text-foreground">
-                  {formatPairCode(pairingState.pairing.code)}
-                </span>
-                <CopyButton value={pairingState.pairing.code} label="Copy pairing code" />
-              </div>
-              <div className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
-                <code className="min-w-0 flex-1 truncate font-mono text-[12px]">{pairingState.pairing.url}</code>
-                <CopyButton value={pairingState.pairing.url} label="Copy pairing address" />
-              </div>
-            </div>
-          ) : null}
+          {pairingState ? <PairingPanel pairing={pairingState.pairing} /> : null}
         </DialogContent>
       </Dialog>
 

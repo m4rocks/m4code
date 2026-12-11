@@ -6,7 +6,7 @@ import { PairingScreen } from "@/pairing/PairingScreen";
 import type { Platform } from "@/platform";
 import { PlatformProvider } from "@/platform/usePlatform";
 import { connectSavedHost, startRuntime } from "@/runtime/boot";
-import { useHosts, type SavedHost } from "@/runtime/hosts";
+import { displayHostAddress, normalizeHostUrl, readHostedPairingParams, useHosts, type SavedHost } from "@/runtime/hosts";
 import { useAppStore } from "@/runtime/store";
 import { applyTheme, settingFlag, themeSetting } from "@/settings/settings.logic";
 import { writeSetting } from "@/settings/writer";
@@ -29,9 +29,17 @@ export function App() {
   const settings = useAppStore((state) => state.settings);
   const threadsCount = useAppStore((state) => Object.keys(state.threads).length);
 
+  // A scanned pairing link for a desktop this browser has not saved yet, which pairs even beside saved ones.
+  const [pairingLink, setPairingLink] = useState(() => {
+    const params = readHostedPairingParams();
+    const target = params === null ? null : normalizeHostUrl(params.host);
+    if (target === null) return false;
+    return !useHosts.getState().hosts.some((host) => displayHostAddress(host.url) === target.displayHost);
+  });
+
   const isWeb = platform !== null && platform.kind !== "desktop";
   // The hosted web build is gated until at least one desktop host is paired.
-  const gated = isWeb && hosts.length === 0;
+  const gated = isWeb && (hosts.length === 0 || pairingLink);
   // Query flag `?setup=1` lets developers preview the setup wizard directly in the browser or desktop window.
   const forceSetup =
     typeof location !== "undefined" && new URLSearchParams(location.search).get("setup") === "1";
@@ -84,6 +92,7 @@ export function App() {
   const onPaired = (host: SavedHost) => {
     useHosts.getState().addHost(host);
     connectSavedHost(host);
+    setPairingLink(false);
   };
 
   const onSetupComplete = () => {
@@ -113,7 +122,7 @@ export function App() {
             ) : needsSetup ? (
               <SetupWizard onComplete={onSetupComplete} />
             ) : gated ? (
-              <PairingScreen onPaired={onPaired} />
+              <PairingScreen savedHosts={hosts} onSelectSaved={() => setPairingLink(false)} onPaired={onPaired} />
             ) : (
               <Shell />
             )}

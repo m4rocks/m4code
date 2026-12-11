@@ -36,11 +36,32 @@ describe("PairingScreen", () => {
     await waitFor(() => {
       expect(onPaired).toHaveBeenCalled();
     });
-    expect(fetchMock).toHaveBeenCalledWith("http://127.0.0.1:8734/pair", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ code: "123456", name: "Desk phone" }),
+    expect(fetchMock).toHaveBeenCalledWith(
+      "http://127.0.0.1:8734/pair",
+      expect.objectContaining({
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: "123456", name: "Desk phone" }),
+      }),
+    );
+  });
+
+  it("pairs straight away when opened from a scanned pairing link", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(respond(200, { token: "abc", hostName: "viglen" }));
+    vi.stubGlobal("fetch", fetchMock);
+    history.replaceState(null, "", "/?host=viglen.tail.ts.net%3A8734&code=123456");
+    const onPaired = vi.fn();
+
+    render(<PairingScreen onPaired={onPaired} />);
+
+    await waitFor(() => {
+      expect(onPaired).toHaveBeenCalledWith(
+        expect.objectContaining({ name: "viglen", url: "wss://viglen.tail.ts.net:8734/ws", token: "abc" }),
+      );
     });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("https://viglen.tail.ts.net:8734/pair");
+    expect(location.search).toBe("");
   });
 
   it("shows the host's reason in plain words when the code is refused", async () => {

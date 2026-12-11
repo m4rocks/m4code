@@ -1,6 +1,7 @@
 import { toast } from "sonner";
 
-import { isUnpaired, pair } from "@/pairing/pairing";
+import { messageOf } from "@/lib/errors";
+import { deviceNameFromUserAgent, isUnpaired, pair } from "@/pairing/pairing";
 import { getPlatform, type Platform } from "@/platform";
 import type { Event } from "@/protocol/Event";
 import type { NotifyKind } from "@/protocol/NotifyKind";
@@ -72,10 +73,13 @@ export function subscribeHostEvents(listener: HostEventListener): () => void {
   };
 }
 
+/**
+ * How this client is listed on a host it pairs with on its own (a peer discovered through another host). A browser
+ * takes the name a manual pairing gives it ("Safari on iPhone"), so the same phone is recognisable on every host.
+ */
 function deviceName(platform: Platform): string {
-  const label = platform.platformName === "web" ? "browser" : platform.platformName;
-  const name = label.charAt(0).toUpperCase() + label.slice(1);
-  return platform.kind === "mobile" ? `${name} phone` : `${name} ${platform.kind}`;
+  if (platform.kind !== "desktop") return deviceNameFromUserAgent(navigator.userAgent);
+  return `${platform.platformName.charAt(0).toUpperCase()}${platform.platformName.slice(1)} desktop`;
 }
 
 function findMounted(hostId: string): MountedHost | undefined {
@@ -186,25 +190,28 @@ export async function connectDiscoveredPeer(
   silent = false,
 ): Promise<boolean> {
   if (findMounted(peerHostId)) return true;
-  if (connectingPeers.has(peerHostId)) return false;
+  if (connectingPeers.has(peerHostId)) {
+    if (!silent) toast.message("Already connecting to that desktop…");
+    return false;
+  }
+  // A quiet attempt still says why it failed somewhere: a device that stays gray for no stated reason is unfixable.
+  const fail = (title: string, description?: string): false => {
+    if (silent) console.warn(title, description ?? "");
+    else toast.error(title, { description });
+    return false;
+  };
   connectingPeers.add(peerHostId);
   try {
     const platform = runtimePlatform ?? (await getPlatform());
     const invite = await api.invitePeer(peerHostId, viaHostId);
     const normalized = normalizeHostUrl(invite.address);
-    if (!normalized) {
-      if (!silent) toast.error(`Invalid address for ${invite.hostName}`);
-      return false;
-    }
+    if (!normalized) return fail(`Invalid address for ${invite.hostName}`, invite.address);
     const label =
       platform.kind === "desktop"
         ? desktopLinkName(useAppStore.getState().environments[localEnvironmentId() ?? ""]?.name ?? platform.platformName)
         : deviceName(platform);
     const outcome = await pair(normalized.wsUrl, invite.code, label);
-    if (!outcome.ok) {
-      if (!silent) toast.error(`Could not connect to ${invite.hostName}`, { description: outcome.message });
-      return false;
-    }
+    if (!outcome.ok) return fail(`Could not connect to ${invite.hostName}`, outcome.message);
     const saved: SavedHost = {
       id: outcome.environmentId ?? invite.hostId,
       name: outcome.hostName ?? invite.hostName,
@@ -215,10 +222,7 @@ export async function connectDiscoveredPeer(
     connectSavedHost(saved);
     return true;
   } catch (error) {
-    if (!silent) {
-      toast.error("Could not connect to peer", { description: String(error) });
-    }
-    return false;
+    return fail("Could not connect to that desktop", messageOf(error));
   } finally {
     connectingPeers.delete(peerHostId);
   }

@@ -222,6 +222,21 @@ describe("runtime wiring", () => {
     stop();
   });
 
+  it("names a phone the way a manual pairing does, so it is recognisable on hosts it pairs with by itself", async () => {
+    const agent = vi
+      .spyOn(navigator, "userAgent", "get")
+      .mockReturnValue(
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1",
+      );
+    const { socket, stop } = attach("mobile");
+    socket.open();
+    await settle();
+
+    expect(mocks.hello).toHaveBeenCalledWith({ clientKind: "mobile", deviceName: "Safari on iPhone" });
+    stop();
+    agent.mockRestore();
+  });
+
   it("shows a notification itself in a browser, where nothing else does", async () => {
     const { socket, stop } = attach("browser");
     socket.open();

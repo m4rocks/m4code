@@ -6,6 +6,24 @@ import { httpBase } from "@/runtime/upload";
  * `HttpOnly` cookie the socket then carries, which is the only thing that can change that answer.
  */
 
+/** The hosted web client a phone opens to pair. */
+export const HOSTED_WEB_URL = "https://code.m4.rocks";
+
+/**
+ * The link a phone scans to pair with a host: the hosted client, told which host and which code. Null when the host
+ * has no `https://` address, since an HTTPS page cannot reach a plain `http://` one.
+ */
+export function pairingLink(hostAddress: string, code: string): string | null {
+  if (!hostAddress.startsWith("https://")) return null;
+  const link = new URL(HOSTED_WEB_URL);
+  link.searchParams.set("host", new URL(hostAddress).host);
+  link.searchParams.set("code", normalizeCode(code));
+  return link.toString();
+}
+
+/** How long a pairing request may take. Without a limit a host that vanished mid-request holds the attempt forever. */
+const PAIR_TIMEOUT_MS = 15_000;
+
 /** Where `POST /pair` lives, derived from the socket URL the platform handed out. */
 export function pairUrl(wsUrl: string): string {
   return `${httpBase(wsUrl)}/pair`;
@@ -81,6 +99,7 @@ export async function pair(wsUrl: string, code: string, name: string): Promise<P
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ code: normalizeCode(code), name: name.trim() }),
+      signal: AbortSignal.timeout(PAIR_TIMEOUT_MS),
     });
   } catch {
     return { ok: false, message: "Cannot reach the host. Check that it is still running, then try again." };

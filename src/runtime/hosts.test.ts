@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
-import { normalizeHostUrl, readHostedPairingParams, useHosts } from "./hosts";
+import { normalizeHostUrl, readHostedPairingParams, tailnetOf, useHosts } from "./hosts";
 
 afterEach(() => {
   localStorage.clear();
@@ -20,10 +20,11 @@ describe("hosts", () => {
       displayHost: "127.0.0.1:8734",
     });
     expect(normalizeHostUrl("my-mac.tailnet.ts.net")).toEqual({
-      httpBaseUrl: "https://my-mac.tailnet.ts.net",
-      wsUrl: "wss://my-mac.tailnet.ts.net/ws",
-      displayHost: "my-mac.tailnet.ts.net",
+      httpBaseUrl: "https://my-mac.tailnet.ts.net:8734",
+      wsUrl: "wss://my-mac.tailnet.ts.net:8734/ws",
+      displayHost: "my-mac.tailnet.ts.net:8734",
     });
+    expect(normalizeHostUrl("https://my-mac.tailnet.ts.net/")?.displayHost).toBe("my-mac.tailnet.ts.net:8734");
     expect(normalizeHostUrl("my-mac.tailnet.ts.net:8734")).toEqual({
       httpBaseUrl: "https://my-mac.tailnet.ts.net:8734",
       wsUrl: "wss://my-mac.tailnet.ts.net:8734/ws",
@@ -39,6 +40,27 @@ describe("hosts", () => {
     expect(normalizeHostUrl("https://example.com")).toBeNull();
     expect(normalizeHostUrl("ftp://invalid")).toBeNull();
     expect(normalizeHostUrl("   ")).toBeNull();
+  });
+
+  it("expands a bare machine name on the tailnet it is given", () => {
+    expect(normalizeHostUrl("buzzard", "vulture-anoles.ts.net")?.httpBaseUrl).toBe(
+      "https://buzzard.vulture-anoles.ts.net:8734",
+    );
+    expect(normalizeHostUrl(" Buzzard:8735 ", "vulture-anoles.ts.net")?.wsUrl).toBe(
+      "wss://buzzard.vulture-anoles.ts.net:8735/ws",
+    );
+    // Without a tailnet a bare name is not an address, and names that are already one are left alone.
+    expect(normalizeHostUrl("buzzard")).toBeNull();
+    expect(normalizeHostUrl("localhost:1420", "vulture-anoles.ts.net")?.httpBaseUrl).toBe("http://localhost:1420");
+    expect(normalizeHostUrl("100.64.0.5:8734", "vulture-anoles.ts.net")?.httpBaseUrl).toBe("http://100.64.0.5:8734");
+  });
+
+  it("reads the tailnet from a host address", () => {
+    expect(tailnetOf("https://viglen.vulture-anoles.ts.net:8734")).toBe("vulture-anoles.ts.net");
+    expect(tailnetOf("wss://viglen.vulture-anoles.ts.net:8734/ws")).toBe("vulture-anoles.ts.net");
+    expect(tailnetOf("viglen.vulture-anoles.ts.net:8734")).toBe("vulture-anoles.ts.net");
+    expect(tailnetOf("http://100.64.0.5:8734")).toBeNull();
+    expect(tailnetOf(null)).toBeNull();
   });
 
   it("reads hosted pairing query parameters", () => {

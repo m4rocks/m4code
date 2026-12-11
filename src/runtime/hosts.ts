@@ -43,21 +43,45 @@ export function isLoopbackHost(hostname: string): boolean {
   return LOOPBACK_HOST.test(hostname.trim().toLowerCase());
 }
 
+/** The port every host serves Tailscale HTTPS on (`tailscale serve --https=8734`), so a typed name needs none. */
+export const TAILNET_PORT = 8734;
+
+/** The tailnet's MagicDNS suffix (`tailnet-name.ts.net`) from a host address on it, or null. */
+export function tailnetOf(address: string | null | undefined): string | null {
+  if (!address) return null;
+  try {
+    const hostname = new URL(/^[a-z][a-z\d+-]*:\/\//i.test(address) ? address : `https://${address}`).hostname;
+    return /^[^.]+\.(.+\.ts\.net)$/i.exec(hostname)?.[1]?.toLowerCase() ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Normalizes a user-entered desktop address (`my-mac.tailnet.ts.net:8734`, `100.64.0.5:8734`, `https://...`, `wss://...`)
- * into its HTTP base URL and WebSocket URL (`/ws`). Restricted exclusively to Tailscale networks (plus loopback for
- * local development and tests). Returns `null` when invalid or outside Tailscale.
+ * Normalizes a user-entered desktop address into its HTTP base URL and WebSocket URL (`/ws`). Takes a bare machine
+ * name (`buzzard`, given the `tailnet` suffix), a MagicDNS name (`my-mac.tailnet.ts.net`, on `TAILNET_PORT` unless a
+ * port is typed), a Tailnet IP (`100.64.0.5:8734`) or a full `https://` / `wss://` URL. Restricted to Tailscale (plus
+ * loopback for local development and tests). Returns `null` when invalid or outside Tailscale.
  */
-export function normalizeHostUrl(raw: string): { httpBaseUrl: string; wsUrl: string; displayHost: string } | null {
+export function normalizeHostUrl(
+  raw: string,
+  tailnet: string | null = null,
+): { httpBaseUrl: string; wsUrl: string; displayHost: string } | null {
   const trimmed = raw.trim().replace(/^\/+/, "");
   if (!trimmed) return null;
 
-  const hasScheme = /^[a-zA-Z][a-zA-Z\d+-]*:\/\//.test(trimmed);
-  const hostPart = (trimmed.split("/")[0] ?? "").replace(/:\d+$/, "");
-  const defaultScheme = TAILSCALE_DNS.test(hostPart) ? "https://" : "http://";
+  const scheme = /^([a-zA-Z][a-zA-Z\d+-]*):\/\//.exec(trimmed)?.[1]?.toLowerCase() ?? null;
+  let authority = (scheme === null ? trimmed : trimmed.slice(scheme.length + 3)).split("/")[0] ?? "";
+  if (tailnet !== null && /^[a-z\d-]+(:\d+)?$/i.test(authority) && !/^localhost(:|$)/i.test(authority)) {
+    authority = authority.replace(/^[^:]+/, (name) => `${name}.${tailnet}`);
+  }
+  const hostname = authority.replace(/:\d+$/, "");
+  const magicDns = TAILSCALE_DNS.test(hostname);
+  // m4code never serves on 443, so a MagicDNS name without a port means the host's own port.
+  if (magicDns && hostname === authority) authority = `${authority}:${TAILNET_PORT}`;
   let parsed: URL;
   try {
-    parsed = new URL(hasScheme ? trimmed : `${defaultScheme}${trimmed}`);
+    parsed = new URL(`${scheme ?? (magicDns ? "https" : "http")}://${authority}`);
   } catch {
     return null;
   }
