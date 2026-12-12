@@ -72,7 +72,6 @@ fn export_protocol() {
     crate::protocol::SkillCatalogEntry::export_all().unwrap();
     crate::protocol::RepoSkillInfo::export_all().unwrap();
     crate::protocol::SkillsUpdateResult::export_all().unwrap();
-    crate::protocol::SpendDay::export_all().unwrap();
     crate::harness::defaults::Effort::export_all().unwrap();
     crate::harness::acp::ElicitationKind::export_all().unwrap();
     crate::harness::acp::ElicitationOption::export_all().unwrap();

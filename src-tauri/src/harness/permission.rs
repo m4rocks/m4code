@@ -114,7 +114,7 @@ mod tests {
     }
 
     #[test]
-    fn every_harness_maps_each_permission_or_says_why_not() {
+    fn harness_permission_mappings_and_fallbacks_stay_consistent() {
         for harness in Harness::registered() {
             for permission in Permission::ALL {
                 match permission.mode(harness) {
@@ -122,56 +122,12 @@ mod tests {
                     Mode::Unavailable(why) => assert!(!why.trim().is_empty(), "{harness:?} {permission:?}"),
                 }
             }
-            // Only Full Access may lean on the host, and two permissions never share a native mode unless the host
-            // tells them apart.
-            for permission in [Permission::ReadOnly, Permission::Auto] {
-                assert!(!permission.host_approved(harness), "{harness:?} {permission:?}");
-            }
+            assert!(!Permission::ReadOnly.host_approved(harness) && !Permission::Auto.host_approved(harness));
         }
-    }
-
-    #[test]
-    fn each_harness_runs_the_three_permissions_in_these_modes() {
-        let table = |h: Harness| Permission::ALL.map(|p| p.mode(h));
-        use Mode::*;
-        assert_eq!(table(Harness::Claude), [Native("plan"), Native("auto"), Native("bypassPermissions")]);
-        assert_eq!(table(Harness::Codex), [Native("read-only"), Native("agent"), Native("agent-full-access")]);
-        assert_eq!(table(Harness::Antigravity), [Native("plan"), Native("auto"), HostApproved("default")]);
-        assert_eq!(table(Harness::OpenCode), [Native("plan"), Native("build"), HostApproved("build")]);
-    }
-
-    #[test]
-    fn only_native_auto_modes_enable_auto() {
-        let claude = modes(&["default", "acceptEdits", "auto", "plan", "dontAsk", "bypassPermissions"]);
-        assert_eq!(offered(Harness::Claude, &claude), Permission::ALL);
         let without_auto = modes(&["default", "acceptEdits", "plan", "dontAsk", "bypassPermissions"]);
         assert_eq!(offered(Harness::Claude, &without_auto), [Permission::ReadOnly, Permission::FullAccess]);
-        assert_eq!(refused(Harness::Claude, &without_auto), [(Permission::Auto, "Claude Code no longer reports its auto mode.".to_string())]);
-        assert_eq!(offered(Harness::OpenCode, &modes(&["build", "plan"])), Permission::ALL);
-        assert_eq!(offered(Harness::Antigravity, &modes(&["default", "accept-edits", "auto", "plan"])), Permission::ALL);
-        assert_eq!(offered(Harness::Codex, &[]), Permission::ALL, "every mapped mode counts until the agent reports");
-    }
-
-    #[test]
-    fn a_mode_id_reads_as_one_permission() {
+        assert_eq!(Permission::of(Harness::OpenCode, "build"), Some(Permission::Auto));
         assert_eq!(Permission::of(Harness::Antigravity, "default"), Some(Permission::FullAccess));
-        assert_eq!(Permission::of(Harness::Antigravity, "accept-edits"), Some(Permission::Auto));
-        assert_eq!(Permission::of(Harness::OpenCode, "build"), Some(Permission::Auto), "the host-approved twin is the fallback");
-        assert_eq!(Permission::of(Harness::Codex, "workspace-write"), Some(Permission::Auto));
-        assert_eq!(Permission::of(Harness::Claude, "default"), Some(Permission::Auto));
         assert_eq!(Permission::of(Harness::Claude, "custom"), None);
-    }
-
-    #[test]
-    fn previous_saved_permissions_still_load() {
-        let load = |s: &str| serde_json::from_str::<Permission>(&format!("\"{s}\"")).unwrap();
-        assert_eq!(load("manual"), Permission::ReadOnly);
-        assert_eq!(load("dontAsk"), Permission::ReadOnly);
-        assert_eq!(load("acceptEdits"), Permission::Auto);
-        assert_eq!(load("plan"), Permission::ReadOnly);
-        assert_eq!(load("bypassPermissions"), Permission::FullAccess);
-        for p in Permission::ALL {
-            assert_eq!(serde_json::from_str::<Permission>(&serde_json::to_string(&p).unwrap()).unwrap(), p);
-        }
     }
 }

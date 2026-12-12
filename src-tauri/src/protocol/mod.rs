@@ -21,9 +21,9 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// What this host can do. A client hides what a host lacks rather than failing on it.
 pub const CAPABILITIES: &[&str] = &[
     "threads", "turn-steering", "turn-steer-restart", "turn-queue", "approvals", "questions", "plans", "attachments", "compaction",
-    "thread.settle", "thread.snooze", "thread.pin", "thread.archive", "usage.windows", "usage.pace", "usage.spend",
+    "thread.settle", "thread.snooze", "thread.pin", "thread.archive", "usage.windows", "usage.pace",
     "git.status", "git.diff", "git.commit", "git.push", "git.checkpoints", "git.worktrees", "worktrees.switch", "files.read",
-    "files.write", "files.search", "terminal", "lsp", "skills", "github", "platform", "devices.pair", "peers", "handoff", "side-chat",
+    "files.write", "files.search", "terminal", "skills", "github", "platform", "devices.pair", "peers", "handoff", "side-chat",
     "cards",
 ];
 
@@ -752,15 +752,4 @@ pub struct RepoSkillInfo {
 pub struct SkillsUpdateResult {
     pub updated: u32,
     pub failures: Vec<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct SpendDay {
-    pub day: String,
-    pub harness: Harness,
-    pub input_tokens: u64,
-    pub output_tokens: u64,
-    pub cached_tokens: u64,
-    pub cost_usd: Option<f64>,
 }

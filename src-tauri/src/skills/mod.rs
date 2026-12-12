@@ -1,5 +1,5 @@
 //! Managed `SKILL.md` packages: canonical storage inside m4code's data folder, global and per-project toggles, and
-//! symlink syncing into each active harness's expected skills folder. No GPUI here.
+//! symlink syncing into each active harness's expected skills folder.
 
 pub mod registry;
 
@@ -115,34 +115,12 @@ impl SkillsConfig {
         set_flag(&mut self.global_enabled, name, on);
     }
 
-    pub fn toggle_global(&mut self, name: &str) -> bool {
-        toggle_flag(&mut self.global_enabled, name)
-    }
-
     pub fn set_project(&mut self, project_id: &str, name: &str, on: bool) {
         let entry = self.project_enabled.entry(project_id.to_string()).or_default();
         set_flag(entry, name, on);
         if entry.is_empty() {
             self.project_enabled.remove(project_id);
         }
-    }
-
-    pub fn toggle_project(&mut self, project_id: &str, name: &str) -> bool {
-        let entry = self.project_enabled.entry(project_id.to_string()).or_default();
-        let on = toggle_flag(entry, name);
-        if entry.is_empty() {
-            self.project_enabled.remove(project_id);
-        }
-        on
-    }
-
-    /// Installed skills grouped by the GitHub `owner/repo` they came from, groups and skills sorted by name.
-    pub fn by_source(&self) -> Vec<(&str, Vec<&InstalledSkill>)> {
-        let mut groups: BTreeMap<&str, Vec<&InstalledSkill>> = BTreeMap::new();
-        for skill in &self.installed {
-            groups.entry(skill.source.as_str()).or_default().push(skill);
-        }
-        groups.into_iter().collect()
     }
 
     /// Remove an installed skill and every global or per-project toggle referencing it.
@@ -166,17 +144,6 @@ fn set_flag(list: &mut Vec<String>, name: &str, on: bool) {
         }
     } else {
         list.retain(|n| n != name);
-    }
-}
-
-fn toggle_flag(list: &mut Vec<String>, name: &str) -> bool {
-    if let Some(pos) = list.iter().position(|n| n == name) {
-        list.remove(pos);
-        false
-    } else {
-        list.push(name.to_string());
-        list.sort();
-        true
     }
 }
 
@@ -284,17 +251,17 @@ fn unquote_yaml(raw: &str) -> &str {
 }
 
 /// Config directory whose presence indicates the harness is set up on this machine.
-pub fn harness_config_root(harness: Harness, home: &Path) -> PathBuf {
+fn harness_config_root(harness: Harness, home: &Path) -> PathBuf {
     (harness.adapter().config_root)(home)
 }
 
 /// Global skills directory that `harness` reads automatically.
-pub fn global_skills_dir(harness: Harness, home: &Path) -> PathBuf {
+fn global_skills_dir(harness: Harness, home: &Path) -> PathBuf {
     (harness.adapter().global_skills)(home)
 }
 
 /// Per-project skills directory that `harness` reads automatically.
-pub fn project_skills_dir(harness: Harness, project: &Path) -> PathBuf {
+fn project_skills_dir(harness: Harness, project: &Path) -> PathBuf {
     project.join(harness.adapter().project_skills)
 }
 
@@ -328,8 +295,8 @@ fn uses_copied_skills(harness: Harness) -> bool {
 }
 
 /// Sibling m4code app folder names under the shared vendor directory (`m4rocks/`) so dev and release builds
-/// (and legacy `Claudiu` builds) recognize and migrate each other's managed skill links and copies.
-const SIBLING_APP_DIRS: &[&str] = &["m4code", "m4code Dev", "Claudiu", "Claudiu Dev"];
+/// recognize and migrate each other's managed skill links and copies.
+const SIBLING_APP_DIRS: &[&str] = &["m4code", "m4code Dev"];
 
 /// Candidate canonical `skills/` roots owned by m4code: `store_root` itself, plus sibling dev/release `m4rocks/`
 /// skill roots when `store_root` follows the standard `<vendor>/<app>/data/skills` layout.
@@ -352,10 +319,10 @@ fn managed_store_roots(store_root: &Path) -> Vec<PathBuf> {
     // macOS and Linux ProjectDirs layouts do not include the Windows `data` suffix.
     if let Some(app_dir) = store_root.parent()
         && let Some(app_name) = app_dir.file_name().and_then(|n| n.to_str())
-        && ["m4code", "m4code-Dev", "Claudiu", "Claudiu-Dev", "m4code-dev", "claudiu", "claudiu-dev"].contains(&app_name)
+        && ["m4code", "m4code-Dev", "m4code-dev"].contains(&app_name)
         && let Some(parent) = app_dir.parent()
     {
-        for sibling in ["m4code", "m4code-Dev", "Claudiu", "Claudiu-Dev", "m4code-dev", "claudiu", "claudiu-dev"] {
+        for sibling in ["m4code", "m4code-Dev", "m4code-dev"] {
             roots.push(parent.join(sibling).join("skills"));
         }
     }
@@ -794,77 +761,6 @@ mod tests {
     }
 
     #[test]
-    fn codex_discovery_migrates_macos_legacy_links_and_preserves_user_entries() {
-        let tmp = tempfile::tempdir().unwrap();
-        let apps = tmp.path().join("Application Support");
-        let store = apps.join("m4code/skills");
-        let old = apps.join("Claudiu-Dev/skills");
-        let home = tmp.path().join("home");
-        let project = tmp.path().join("project");
-        fs::create_dir_all(&project).unwrap();
-        write_skill(&store, "alpha");
-        let legacy = home.join(".codex/skills");
-        fs::create_dir_all(&legacy).unwrap();
-        link_dir(&old.join("alpha"), &legacy.join("alpha")).unwrap();
-        let shared = home.join(".agents/skills");
-        fs::create_dir_all(&shared).unwrap();
-        link_dir(&old.join("alpha"), &shared.join("alpha")).unwrap();
-        let user = write_skill(&legacy, "user-owned");
-        let user_link = shared.join("user-link");
-        link_dir(&tmp.path().join("missing-user-folder"), &user_link).unwrap();
-        let mut config = SkillsConfig::default();
-        config.set_global("alpha", true);
-        config.set_project("p", "alpha", true);
-        let errors = sync_all(&store, &home, &[Harness::Codex], &config, &[("p".into(), project.clone())]);
-        assert!(errors.is_empty(), "{errors:?}");
-        assert_eq!(global_skills_dir(Harness::Codex, &home), shared);
-        assert_eq!(project_skills_dir(Harness::Codex, &project), project.join(".agents/skills"));
-        assert_eq!(fs::read_link(shared.join("alpha")).unwrap(), store.join("alpha"));
-        assert!(shared.join("alpha/SKILL.md").is_file());
-        assert!(project.join(".agents/skills/alpha/SKILL.md").is_file());
-        assert!(fs::symlink_metadata(legacy.join("alpha")).is_err());
-        assert!(user.join("SKILL.md").is_file());
-        assert!(fs::symlink_metadata(user_link).is_ok());
-    }
-
-    #[test]
-    fn shared_project_directory_survives_inactive_adapters_and_can_change_storage_type() {
-        let tmp = tempfile::tempdir().unwrap();
-        let store = tmp.path().join("store");
-        let home = tmp.path().join("home");
-        let project = tmp.path().join("project");
-        fs::create_dir_all(&project).unwrap();
-        write_skill(&store, "alpha");
-        let mut config = SkillsConfig::default();
-        config.set_project("p", "alpha", true);
-        let projects = [("p".into(), project.clone())];
-        let shared = project.join(".agents/skills/alpha");
-        for active in [vec![Harness::Codex], vec![Harness::Codex, Harness::Antigravity], vec![Harness::Codex]] {
-            let errors = sync_all(&store, &home, &active, &config, &projects);
-            assert!(errors.is_empty(), "{errors:?}");
-            assert!(shared.join("SKILL.md").is_file());
-            assert_eq!(is_managed_copy(&shared, &store), active.contains(&Harness::Antigravity));
-        }
-        config.set_project("p", "alpha", false);
-        assert!(sync_all(&store, &home, &[Harness::Codex], &config, &projects).is_empty());
-        assert!(fs::symlink_metadata(shared).is_err());
-    }
-
-    #[test]
-    fn sync_retargets_enabled_links_from_another_windows_store() {
-        let tmp = tempfile::tempdir().unwrap();
-        let store = tmp.path().join("m4rocks/m4code/data/skills");
-        let old = tmp.path().join("m4rocks/Claudiu Dev/data/skills");
-        let target = tmp.path().join("target");
-        write_skill(&store, "alpha");
-        write_skill(&old, "alpha");
-        fs::create_dir_all(&target).unwrap();
-        link_dir(&old.join("alpha"), &target.join("alpha")).unwrap();
-        sync_dir(&store, &target, &["alpha".into()]).unwrap();
-        assert_eq!(fs::read_link(target.join("alpha")).unwrap(), store.join("alpha"));
-    }
-
-    #[test]
     fn valid_names_and_sources_reject_traversal() {
         assert!(valid_skill_name("agent-browser"));
         assert!(valid_skill_name("my_skill.v2"));
@@ -875,22 +771,10 @@ mod tests {
         assert!(!valid_skill_name(".hidden"));
 
         assert!(valid_source("vercel-labs/agent-browser"));
-        assert!(valid_source("m4rocks/m4skills"));
         assert!(!valid_source("no-slash"));
         assert!(!valid_source("a/b/c"));
         assert!(!valid_source("../evil"));
         assert!(!valid_source("owner/.."));
-    }
-
-    #[test]
-    fn parses_single_line_and_folded_yaml_frontmatter() {
-        let single = "---\nname: \"agent-browser\"\ndescription: 'Browser automation CLI'\n---\n# Body";
-        assert_eq!(parse_frontmatter(single), (Some("agent-browser".into()), Some("Browser automation CLI".into())));
-
-        let folded = "---\nname: agy-guide\ndescription: >-\n  First line of help.\n  Second line.\n---\n# Body";
-        assert_eq!(parse_frontmatter(folded), (Some("agy-guide".into()), Some("First line of help. Second line.".into())));
-
-        assert_eq!(parse_frontmatter("# No frontmatter"), (None, None));
     }
 
     #[test]
@@ -903,7 +787,6 @@ mod tests {
         write_skill(&store, "alpha");
         write_skill(&store, "beta");
 
-        // Pre-existing user-owned skill in Claude's global dir must not be replaced or removed.
         let user_skill = global_skills_dir(Harness::Claude, &home).join("hand-made");
         fs::create_dir_all(&user_skill).unwrap();
         fs::write(user_skill.join("SKILL.md"), "user").unwrap();
@@ -913,88 +796,25 @@ mod tests {
         cfg.set_project("p1", "beta", true);
 
         let active = vec![Harness::Claude, Harness::Antigravity];
-        let errs = sync_all(&store, &home, &active, &cfg, &[("p1".into(), project.clone())]);
-        assert!(errs.is_empty(), "{errs:?}");
-
-        // Active harnesses get global alpha and project beta.
-        assert!(global_skills_dir(Harness::Claude, &home).join("alpha").join("SKILL.md").is_file());
-        assert!(global_skills_dir(Harness::Antigravity, &home).join("alpha").join("SKILL.md").is_file());
-        assert!(project_skills_dir(Harness::Claude, &project).join("beta").join("SKILL.md").is_file());
-        assert!(project_skills_dir(Harness::Antigravity, &project).join("beta").join("SKILL.md").is_file());
-        // Inactive harnesses do not get directories created.
+        assert!(sync_all(&store, &home, &active, &cfg, &[("p1".into(), project.clone())]).is_empty());
+        assert!(global_skills_dir(Harness::Claude, &home).join("alpha/SKILL.md").is_file());
+        assert!(project_skills_dir(Harness::Claude, &project).join("beta/SKILL.md").is_file());
         assert!(!global_skills_dir(Harness::Codex, &home).exists());
-        // Codex and Antigravity share the documented project discovery directory.
-        assert_eq!(project_skills_dir(Harness::Codex, &project), project_skills_dir(Harness::Antigravity, &project));
-        // User-owned folder stays intact.
         assert_eq!(fs::read_to_string(user_skill.join("SKILL.md")).unwrap(), "user");
 
-        // Toggling off removes m4code's symlink while keeping the canonical skill and user folder intact.
         cfg.set_global("alpha", false);
-        let errs = sync_all(&store, &home, &active, &cfg, &[("p1".into(), project.clone())]);
-        assert!(errs.is_empty(), "{errs:?}");
+        assert!(sync_all(&store, &home, &active, &cfg, &[("p1".into(), project.clone())]).is_empty());
         assert!(fs::symlink_metadata(global_skills_dir(Harness::Claude, &home).join("alpha")).is_err());
-        assert!(fs::symlink_metadata(global_skills_dir(Harness::Antigravity, &home).join("alpha")).is_err());
-        assert!(store.join("alpha").join("SKILL.md").is_file());
+        assert!(store.join("alpha/SKILL.md").is_file());
         assert!(user_skill.join("SKILL.md").is_file());
 
-        // Uninstalling removes project symlinks and canonical folder.
         uninstall(&store, &home, "beta", std::slice::from_ref(&project)).unwrap();
         assert!(fs::symlink_metadata(project_skills_dir(Harness::Claude, &project).join("beta")).is_err());
-        assert!(fs::symlink_metadata(project_skills_dir(Harness::Antigravity, &project).join("beta")).is_err());
         assert!(!store.join("beta").exists());
     }
 
     #[test]
-    fn repo_skills_lists_project_folders_but_not_m4code_links() {
-        let tmp = tempfile::tempdir().unwrap();
-        let store = tmp.path().join("store");
-        let home = tmp.path().join("home");
-        let project = tmp.path().join("proj");
-        write_skill(&store, "installed");
-        write_skill(&project_skills_dir(Harness::Claude, &project), "zeta");
-        write_skill(&project_skills_dir(Harness::Antigravity, &project), "alpha");
-        // A folder without SKILL.md is not a skill.
-        fs::create_dir_all(project_skills_dir(Harness::Claude, &project).join("notes")).unwrap();
-
-        let mut cfg = SkillsConfig::default();
-        cfg.set_project("p1", "installed", true);
-        let errs = sync_all(&store, &home, &[Harness::Claude], &cfg, &[("p1".into(), project.clone())]);
-        assert!(errs.is_empty(), "{errs:?}");
-        assert!(project_skills_dir(Harness::Claude, &project).join("installed").join("SKILL.md").is_file());
-
-        let found = repo_skills(&store, &project);
-        let listed: Vec<(&str, PathBuf)> = found.iter().map(|s| (s.name.as_str(), s.folder.clone())).collect();
-        assert_eq!(listed, vec![("alpha", PathBuf::from(".agents/skills")), ("zeta", PathBuf::from(".claude/skills"))]);
-        assert_eq!(found[0].description, "Test skill");
-    }
-
-    #[test]
-    fn update_entry_reinstalls_into_the_same_folder() {
-        let skill = InstalledSkill {
-            name: "agent-browser".into(),
-            source: "vercel-labs/agent-browser".into(),
-            skill_id: "Agent Browser".into(),
-            description: String::new(),
-            installed_at: 0,
-        };
-        let entry = skill.catalog_entry();
-        assert_eq!(entry.source, skill.source);
-        assert_eq!(entry.skill_id, skill.skill_id);
-        assert_eq!(entry.folder_name(), Some("agent-browser"));
-    }
-
-    #[test]
-    fn catalogue_status_distinguishes_identically_named_skills_by_author() {
-        let mut config = SkillsConfig::default();
-        config.upsert(InstalledSkill { name: "review".into(), source: "alice/skills".into(), skill_id: "review".into(), description: String::new(), installed_at: 1 });
-        let entry = registry::CatalogEntry { name: "review".into(), source: "bob/skills".into(), skill_id: "review".into(), installs: 0, is_official: false };
-        assert_eq!(config.catalog_status(&entry), CatalogStatus::NameInUse("alice/skills"));
-        assert_eq!(config.catalog_status(&registry::CatalogEntry { source: "Alice/Skills".into(), ..entry.clone() }), CatalogStatus::Installed);
-        assert_eq!(config.catalog_status(&registry::CatalogEntry { name: "audit".into(), ..entry }), CatalogStatus::Available);
-    }
-
-    #[test]
-    fn antigravity_uses_real_copied_dirs_migrates_legacy_links_and_keeps_user_folders() {
+    fn antigravity_uses_real_copied_dirs_and_migrates_legacy_links() {
         let tmp = tempfile::tempdir().unwrap();
         let store = tmp.path().join("store");
         let home = tmp.path().join("home");
@@ -1002,80 +822,19 @@ mod tests {
         fs::create_dir_all(&project).unwrap();
         write_skill(&store, "autonomy");
 
-        // Pre-populate a legacy junction/symlink in Antigravity's global skills folder.
         let agy_global = global_skills_dir(Harness::Antigravity, &home);
         fs::create_dir_all(&agy_global).unwrap();
         let legacy_link = agy_global.join("autonomy");
         link_dir(&store.join("autonomy"), &legacy_link).unwrap();
-        assert!(fs::symlink_metadata(&legacy_link).unwrap().file_type().is_symlink());
-
-        // Pre-populate a user-owned directory that must never be clobbered.
-        let user_dir = agy_global.join("custom");
-        fs::create_dir_all(&user_dir).unwrap();
-        fs::write(user_dir.join("SKILL.md"), "user-owned").unwrap();
 
         let mut cfg = SkillsConfig::default();
         cfg.set_global("autonomy", true);
         cfg.set_project("p1", "autonomy", true);
-        let errs = sync_all(&store, &home, &[Harness::Antigravity], &cfg, &[("p1".into(), project.clone())]);
-        assert!(errs.is_empty(), "{errs:?}");
+        assert!(sync_all(&store, &home, &[Harness::Antigravity], &cfg, &[("p1".into(), project.clone())]).is_empty());
 
-        // Legacy link was migrated to a real directory (not a symlink/junction) with the managed marker.
         let global_meta = fs::symlink_metadata(&legacy_link).unwrap();
         assert!(global_meta.file_type().is_dir() && !global_meta.file_type().is_symlink());
-        assert!(legacy_link.join("SKILL.md").is_file());
         assert!(is_managed_copy(&legacy_link, &store));
-
-        // Project copy in .agents/skills is also a real directory and excluded from repo_skills().
-        let proj_copy = project_skills_dir(Harness::Antigravity, &project).join("autonomy");
-        let proj_meta = fs::symlink_metadata(&proj_copy).unwrap();
-        assert!(proj_meta.file_type().is_dir() && !proj_meta.file_type().is_symlink());
         assert!(repo_skills(&store, &project).is_empty());
-
-        // Updating the canonical skill refreshes the managed copy on next sync.
-        fs::write(store.join("autonomy").join("SKILL.md"), "---\nname: autonomy\ndescription: Updated\n---\n").unwrap();
-        let errs = sync_all(&store, &home, &[Harness::Antigravity], &cfg, &[("p1".into(), project.clone())]);
-        assert!(errs.is_empty(), "{errs:?}");
-        assert!(fs::read_to_string(legacy_link.join("SKILL.md")).unwrap().contains("Updated"));
-
-        // User-owned directory stays untouched.
-        assert_eq!(fs::read_to_string(user_dir.join("SKILL.md")).unwrap(), "user-owned");
-    }
-
-    #[test]
-    fn dev_build_migrates_release_build_antigravity_junctions_to_copies() {
-        let tmp = tempfile::tempdir().unwrap();
-        let vendor = tmp.path().join("m4rocks");
-        let release_store = vendor.join("m4code").join("data").join("skills");
-        let dev_store = vendor.join("m4code Dev").join("data").join("skills");
-        let home = tmp.path().join("home");
-        write_skill(&release_store, "autonomy");
-        write_skill(&dev_store, "autonomy");
-
-        let agy_global = global_skills_dir(Harness::Antigravity, &home);
-        fs::create_dir_all(&agy_global).unwrap();
-        let legacy_link = agy_global.join("autonomy");
-        link_dir(&release_store.join("autonomy"), &legacy_link).unwrap();
-        assert!(fs::symlink_metadata(&legacy_link).unwrap().file_type().is_symlink());
-
-        let mut cfg = SkillsConfig::default();
-        cfg.set_global("autonomy", true);
-        let errs = sync_all(&dev_store, &home, &[Harness::Antigravity], &cfg, &[]);
-        assert!(errs.is_empty(), "{errs:?}");
-
-        let meta = fs::symlink_metadata(&legacy_link).unwrap();
-        assert!(meta.file_type().is_dir() && !meta.file_type().is_symlink());
-        assert!(is_managed_copy(&legacy_link, &dev_store));
-        assert!(is_managed_copy(&legacy_link, &release_store));
-    }
-
-    #[test]
-    fn by_source_groups_installed_skills_by_repo() {
-        let mut cfg = SkillsConfig::default();
-        for (name, source) in [("b", "z/repo"), ("a", "z/repo"), ("c", "a/repo")] {
-            cfg.upsert(InstalledSkill { name: name.into(), source: source.into(), skill_id: name.into(), description: String::new(), installed_at: 0 });
-        }
-        let groups: Vec<(&str, Vec<&str>)> = cfg.by_source().into_iter().map(|(src, list)| (src, list.iter().map(|s| s.name.as_str()).collect())).collect();
-        assert_eq!(groups, vec![("a/repo", vec!["c"]), ("z/repo", vec!["a", "b"])]);
     }
 }

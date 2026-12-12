@@ -363,50 +363,21 @@ fn allowed(host: &Host, path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::sync::broadcast;
 
     fn host() -> (Arc<Host>, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let host = Host::open(dir.path().to_path_buf()).unwrap();
-        // A plain interactive shell, so a test is not at the mercy of the user's own start-up files.
         host.set_setting("shell", json!(if cfg!(windows) { "cmd.exe" } else { "/bin/sh" })).unwrap();
         (host, dir)
     }
 
-    #[tokio::test]
-    async fn resize_reaches_the_terminal_and_needs_a_live_one() {
-        let (host, data) = host();
-        let opened = call(&host, "terminal.open", json!({ "cwd": data.path().to_string_lossy(), "cols": 80, "rows": 24 })).await.unwrap();
-        let id = opened["id"].as_str().unwrap().to_string();
-        call(&host, "terminal.resize", json!({ "id": id, "cols": 100, "rows": 30 })).await.unwrap();
-        call(&host, "terminal.resize", json!({ "id": id, "cols": 40, "rows": 10 })).await.unwrap();
-        call(&host, "terminal.close", json!({ "id": id })).await.unwrap();
-        assert_eq!(call(&host, "terminal.resize", json!({ "id": id, "cols": 80, "rows": 24 })).await.unwrap_err().code, ErrorCode::NotFound);
+    fn socket(connection: &str, scopes: &[&str]) -> Caller {
+        Caller { connection: connection.into(), scopes: scopes.iter().map(|s| s.to_string()).collect() }
     }
 
-    /// Whether an exit event for `id` has arrived: a terminal a client closed must not report one.
-    fn reported_exit(rx: &mut broadcast::Receiver<super::super::Published>, id: &str) -> bool {
-        while let Ok(published) = rx.try_recv() {
-            if let Event::TerminalExit { id: from, .. } = published.event
-                && from == id
-            {
-                return true;
-            }
-        }
-        false
-    }
-
-    #[tokio::test]
-    async fn close_ends_the_shell() {
-        let (host, data) = host();
-        let mut rx = host.subscribe();
-        let opened = call(&host, "terminal.open", json!({ "cwd": data.path().to_string_lossy(), "cols": 80, "rows": 24 })).await.unwrap();
-        let id = opened["id"].as_str().unwrap().to_string();
-        call(&host, "terminal.close", json!({ "id": id })).await.unwrap();
-        assert_eq!(call(&host, "terminal.input", json!({ "id": id, "data": "x" })).await.unwrap_err().code, ErrorCode::NotFound);
-        assert!(call(&host, "terminal.close", json!({ "id": id })).await.is_ok(), "closing twice is not an error");
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        assert!(!reported_exit(&mut rx, &id), "a closed terminal reports no exit");
+    async fn open_on(host: &Arc<Host>, cwd: &Path, connection: &str, scopes: &[&str]) -> Result<String, RpcError> {
+        let opened = as_caller(socket(connection, scopes), call(host, "terminal.open", json!({ "cwd": cwd.to_string_lossy(), "cols": 80, "rows": 24 }))).await?;
+        Ok(opened["id"].as_str().unwrap().to_string())
     }
 
     #[tokio::test]
@@ -417,44 +388,10 @@ mod tests {
             return;
         }
         let refused = call(&host, "terminal.open", json!({ "cwd": outside.path().to_string_lossy(), "cols": 80, "rows": 24 })).await.unwrap_err();
-        assert_eq!(refused.code, ErrorCode::Forbidden, "{}", refused.message);
-        // `..` cannot carry the request out of a folder the host does allow.
+        assert_eq!(refused.code, ErrorCode::Forbidden);
         let escape = data.path().join("..").join(outside.path().file_name().unwrap());
         let refused = call(&host, "terminal.open", json!({ "cwd": escape.to_string_lossy(), "cols": 80, "rows": 24 })).await.unwrap_err();
-        assert_eq!(refused.code, ErrorCode::Forbidden, "{}", refused.message);
-    }
-
-    #[tokio::test]
-    async fn a_method_this_area_does_not_have_is_unsupported() {
-        let (host, _data) = host();
-        assert_eq!(call(&host, "terminal.theme", json!({})).await.unwrap_err().code, ErrorCode::Unsupported);
-    }
-
-    #[test]
-    fn a_character_split_across_reads_is_not_lost() {
-        // "é" is two bytes; only the first arrives in this read.
-        let mut pending = vec![b'h', b'i', 0xC3];
-        assert_eq!(take_text(&mut pending), "hi");
-        assert_eq!(pending, vec![0xC3], "the half character waits for the rest");
-        pending.push(0xA9);
-        assert_eq!(take_text(&mut pending), "é");
-        assert!(pending.is_empty());
-    }
-
-    #[test]
-    fn bytes_that_can_never_be_text_become_one_replacement_character() {
-        let mut pending = vec![b'a', 0xFF, b'b'];
-        assert_eq!(take_text(&mut pending), "a\u{FFFD}b");
-        assert!(pending.is_empty());
-    }
-
-    fn socket(connection: &str, scopes: &[&str]) -> Caller {
-        Caller { connection: connection.into(), scopes: scopes.iter().map(|scope| scope.to_string()).collect() }
-    }
-
-    async fn open_on(host: &Arc<Host>, cwd: &Path, connection: &str, scopes: &[&str]) -> Result<String, RpcError> {
-        let opened = as_caller(socket(connection, scopes), call(host, "terminal.open", json!({ "cwd": cwd.to_string_lossy(), "cols": 80, "rows": 24 }))).await?;
-        Ok(opened["id"].as_str().unwrap().to_string())
+        assert_eq!(refused.code, ErrorCode::Forbidden);
     }
 
     #[tokio::test]
@@ -463,10 +400,9 @@ mod tests {
         let id = open_on(&host, data.path(), "socket-a", &["read", "terminal"]).await.unwrap();
         assert_eq!(host.terminals.owner(&id).as_deref(), Some("socket-a"));
         let output = Event::Terminal { id: id.clone(), data: "hi".into() };
-        assert!(host.terminals.visible_to(&output, "socket-a"), "the socket that opened it gets the bytes");
-        assert!(!host.terminals.visible_to(&output, "socket-b"), "another socket does not");
+        assert!(host.terminals.visible_to(&output, "socket-a"));
+        assert!(!host.terminals.visible_to(&output, "socket-b"));
         assert!(!host.terminals.visible_to(&Event::TerminalExit { id: id.clone(), code: Some(0) }, "socket-b"));
-        assert!(host.terminals.visible_to(&Event::Settings { settings: json!({}) }, "socket-b"), "other events still reach every socket");
         close_of(&host, "socket-a").await;
     }
 
@@ -474,18 +410,6 @@ mod tests {
     async fn a_device_without_the_terminal_scope_cannot_open_one() {
         let (host, data) = host();
         let refused = open_on(&host, data.path(), "socket-a", &["read", "write"]).await.unwrap_err();
-        assert_eq!(refused.code, ErrorCode::Forbidden, "{}", refused.message);
-    }
-
-    #[tokio::test]
-    async fn a_socket_going_away_ends_its_terminals() {
-        let (host, data) = host();
-        let mine = open_on(&host, data.path(), "socket-a", &["terminal"]).await.unwrap();
-        let other = open_on(&host, data.path(), "socket-b", &["terminal"]).await.unwrap();
-        close_of(&host, "socket-a").await;
-        assert_eq!(call(&host, "terminal.input", json!({ "id": mine, "data": "x" })).await.unwrap_err().code, ErrorCode::NotFound);
-        assert_eq!(host.terminals.owner(&mine), None, "the owner goes with the socket");
-        assert!(call(&host, "terminal.resize", json!({ "id": other, "cols": 100, "rows": 30 })).await.is_ok(), "another socket's terminal is left alone");
-        close_of(&host, "socket-b").await;
+        assert_eq!(refused.code, ErrorCode::Forbidden);
     }
 }

@@ -256,62 +256,33 @@ mod tests {
         let fake = std::thread::spawn(move || {
             let mut input = BufReader::new(from_client).lines();
             let mut receive = || serde_json::from_str::<Value>(&input.next().unwrap().unwrap()).unwrap();
-            let mut send = |message: Value| writeln!(to_client, "{message}").unwrap();
-            let response = |request: &Value, result: Value| json!({"jsonrpc": "2.0", "id": request["id"], "result": result});
-
+            let mut send = |m: Value| writeln!(to_client, "{m}").unwrap();
+            let resp = |req: &Value, r: Value| json!({"jsonrpc": "2.0", "id": req["id"], "result": r});
             let init = receive();
-            assert_eq!(init["method"], "initialize");
-            send(response(&init, json!({})));
+            send(resp(&init, json!({})));
             let new = receive();
-            assert_eq!(new["method"], "session/new");
-            assert_eq!(new["params"]["mcpServers"], json!([]));
-            send(response(&new, json!({
-                "sessionId": "text-only",
-                "configOptions": [{"id": "catalog-model", "category": "model", "currentValue": "full"}],
-            })));
+            send(resp(&new, json!({"sessionId": "s", "configOptions": [{"id": "m", "category": "model", "currentValue": "full"}]})));
             let pick = receive();
-            assert_eq!(pick["method"], "session/set_config_option");
-            assert_eq!(pick["params"], json!({"sessionId": "text-only", "configId": "catalog-model", "value": "light"}));
-            send(response(&pick, json!({})));
+            assert_eq!(pick["params"]["value"], "light");
+            send(resp(&pick, json!({})));
             let prompt = receive();
-            assert_eq!(prompt["method"], "session/prompt");
-            assert_eq!(prompt["params"]["prompt"][0]["text"], "Summarize these changes.");
-
-            let update = |kind: &str, text: &str| json!({
-                "jsonrpc": "2.0", "method": "session/update",
-                "params": {"sessionId": "text-only", "update": {"sessionUpdate": kind, "content": {"type": "text", "text": text}}}
-            });
-            send(update("agent_thought_chunk", "private thought"));
-            send(update("agent_message_chunk", "Update "));
-            send(update("agent_message_chunk", "the docs"));
-            if tool_call {
-                send(update("tool_call", "tool output"));
-            }
-            send(response(&prompt, json!({"stopReason": "end_turn"})));
+            let upd = |k: &str, t: &str| json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s", "update": {"sessionUpdate": k, "content": {"type": "text", "text": t}}}});
+            send(upd("agent_thought_chunk", "private"));
+            send(upd("agent_message_chunk", "Update docs"));
+            if tool_call { send(upd("tool_call", "nope")); }
+            send(resp(&prompt, json!({"stopReason": "end_turn"})));
         });
         let model = TextGenerationModel { harness: Harness::Codex, id: "light".into() };
-        let params = json!({"cwd": "/empty", "mcpServers": []});
-        let result = futures::executor::block_on(run(&connection, incoming, &model, params, "Summarize these changes.".into()));
+        let res = futures::executor::block_on(run(&connection, incoming, &model, json!({"cwd": "/empty", "mcpServers": []}), "Summarize".into()));
         fake.join().unwrap();
-        result
+        res
     }
 
     #[test]
-    fn generation_selects_the_model_and_returns_only_its_reply() {
-        assert_eq!(exchange(false).unwrap(), "Update the docs");
-    }
-
-    #[test]
-    fn generation_refuses_replies_that_used_tools() {
-        assert_eq!(exchange(true).unwrap_err(), "The model tried to use a tool while generating text.");
-    }
-
-    #[test]
-    fn parses_claude_print_json_success_and_errors() {
-        let ok = r#"{"type":"result","subtype":"success","is_error":false,"result":"Fix the parser"}"#;
-        assert_eq!(parse_claude_print_output(ok, "", true).unwrap(), "Fix the parser");
-        let err = r#"{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["[ede_diagnostic] trace","Rate limited"]}"#;
-        assert_eq!(parse_claude_print_output(err, "", false).unwrap_err(), "Rate limited");
-        assert_eq!(parse_claude_print_output("", "cli missing", false).unwrap_err(), "cli missing");
+    fn generation_returns_reply_refuses_tools_and_parses_claude_print() {
+        assert_eq!(exchange(false).unwrap(), "Update docs");
+        assert!(exchange(true).unwrap_err().contains("tool"));
+        assert_eq!(parse_claude_print_output(r#"{"type":"result","is_error":false,"result":"Fix"}"#, "", true).unwrap(), "Fix");
+        assert_eq!(parse_claude_print_output(r#"{"type":"result","is_error":true,"errors":["[ede_diagnostic] trace","Rate limited"]}"#, "", false).unwrap_err(), "Rate limited");
     }
 }

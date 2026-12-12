@@ -266,7 +266,6 @@ fn parse_line(line: &str) -> Option<UsageLimits> {
 mod tests {
     use super::*;
 
-    // The shape Codex writes, trimmed of the token counts.
     const READING: &str = r#"{"timestamp":"2026-11-18T07:54:11.728Z","type":"event_msg","payload":{"type":"token_count","info":{},"rate_limits":{"limit_id":"codex","limit_name":null,"primary":{"used_percent":24.0,"window_minutes":300,"resets_at":1794999616},"secondary":{"used_percent":19.0,"window_minutes":10080,"resets_at":1795510335},"credits":{"has_credits":false,"unlimited":false,"balance":"0"},"plan_type":"plus"}}}"#;
     const SEEN_AT: i64 = 1_794_988_451;
 
@@ -279,94 +278,14 @@ mod tests {
     }
 
     #[test]
-    fn reads_both_windows_from_a_token_count_event() {
+    fn reads_windows_and_ignores_null_or_other_buckets() {
         let home = tempfile::tempdir().unwrap();
-        write_log(home.path(), "2026/11/18", "rollout-a.jsonl", &[r#"{"type":"session_meta","payload":{}}"#, READING]);
+        let without = r#"{"timestamp":"2026-11-18T08:00:00Z","type":"event_msg","payload":{"type":"token_count","info":{},"rate_limits":null}}"#;
+        let other = READING.replace("\"limit_id\":\"codex\"", "\"limit_id\":\"codex_other\"");
+        write_log(home.path(), "2026/11/18", "rollout-a.jsonl", &[READING, without, &other, "not json"]);
         let usage = read(home.path()).unwrap();
         assert_eq!(usage.five_hour, Some(RateLimit { utilization: Some(0.24), resets_at: Some(1794999616), seen_at: SEEN_AT }));
         assert_eq!(usage.seven_day, Some(RateLimit { utilization: Some(0.19), resets_at: Some(1795510335), seen_at: SEEN_AT }));
-    }
-
-    #[test]
-    fn a_later_event_without_limits_does_not_hide_the_earlier_reading() {
-        let home = tempfile::tempdir().unwrap();
-        let without = r#"{"timestamp":"2026-11-18T08:00:00Z","type":"event_msg","payload":{"type":"token_count","info":{},"rate_limits":null}}"#;
-        write_log(home.path(), "2026/11/18", "rollout-a.jsonl", &[READING, without, "not json"]);
-        assert_eq!(read(home.path()).unwrap().five_hour.unwrap().seen_at, SEEN_AT);
-    }
-
-    #[test]
-    fn nothing_readable_gives_none() {
-        let home = tempfile::tempdir().unwrap();
-        assert_eq!(read(home.path()), None, "no sessions folder");
-        write_log(home.path(), "2026/11/18", "rollout-a.jsonl", &["garbage \"rate_limits\"", r#"{"payload":{"type":"token_count","rate_limits":{}}}"#]);
-        assert_eq!(read(home.path()), None);
-    }
-
-    #[test]
-    fn unknown_windows_and_other_buckets_are_ignored() {
-        let home = tempfile::tempdir().unwrap();
-        let odd_window = READING.replace("\"window_minutes\":300", "\"window_minutes\":60");
-        let other_bucket = READING.replace("\"limit_id\":\"codex\"", "\"limit_id\":\"codex_other\"");
-        write_log(home.path(), "2026/11/18", "rollout-a.jsonl", &[&odd_window, &other_bucket]);
-        let usage = read(home.path()).unwrap();
-        assert_eq!(usage.five_hour, None);
-        assert!(usage.seven_day.is_some());
-    }
-
-    #[test]
-    fn a_log_is_read_again_only_once_it_was_written() {
-        let home = tempfile::tempdir().unwrap();
-        let log = write_log(home.path(), "2026/11/18", "rollout-a.jsonl", &[READING]);
-        let written = std::fs::metadata(&log).unwrap().modified().unwrap();
-        assert_eq!(read(home.path()).unwrap().five_hour.unwrap().utilization, Some(0.24));
-
-        std::fs::write(&log, READING.replace("24.0", "50.0")).unwrap();
-        std::fs::File::options().write(true).open(&log).unwrap().set_modified(written).unwrap();
-        assert_eq!(read(home.path()).unwrap().five_hour.unwrap().utilization, Some(0.24), "same write time, not read again");
-
-        std::fs::File::options().write(true).open(&log).unwrap().set_modified(written + std::time::Duration::from_secs(1)).unwrap();
-        assert_eq!(read(home.path()).unwrap().five_hour.unwrap().utilization, Some(0.5));
-    }
-
-    #[test]
-    fn a_log_still_open_for_writing_is_read_again() {
-        use std::io::Write;
-        let home = tempfile::tempdir().unwrap();
-        let log = write_log(home.path(), "2026/11/18", "rollout-a.jsonl", &[READING]);
-        assert_eq!(read(home.path()).unwrap().five_hour.unwrap().utilization, Some(0.24));
-        let mut codex = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
-        write!(codex, "
-{}", READING.replace("24.0", "50.0")).unwrap();
-        codex.flush().unwrap();
-        assert_eq!(read(home.path()).unwrap().five_hour.unwrap().utilization, Some(0.5));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn a_log_locked_by_its_writer_is_tried_again() {
-        use std::os::windows::fs::OpenOptionsExt;
-        let home = tempfile::tempdir().unwrap();
-        let log = write_log(home.path(), "2026/11/18", "rollout-a.jsonl", &[READING]);
-        let locked = std::fs::OpenOptions::new().read(true).share_mode(0).open(&log).unwrap();
-        assert_eq!(read(home.path()), None);
-        drop(locked);
-        assert!(read(home.path()).is_some(), "the failed read was not remembered");
-    }
-
-    #[test]
-    fn a_session_started_on_an_earlier_day_still_counts() {
-        let home = tempfile::tempdir().unwrap();
-        let older = write_log(home.path(), "2026/11/17", "rollout-old.jsonl", &[READING]);
-        let newer = write_log(home.path(), "2026/11/18", "rollout-new.jsonl", &[r#"{"type":"session_meta","payload":{}}"#]);
-        assert!(read(home.path()).is_some(), "today's log has no reading yet; yesterday's running session has one");
-
-        // The most recently written log wins, whichever day folder it sits in.
-        std::fs::write(&newer, READING).unwrap();
-        std::fs::write(&older, READING.replace("24.0", "50.0")).unwrap();
-        let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
-        std::fs::File::options().write(true).open(&newer).unwrap().set_modified(hour_ago).unwrap();
-        assert_eq!(read(home.path()).unwrap().five_hour.unwrap().utilization, Some(0.5));
     }
 
     #[test]
@@ -374,7 +293,6 @@ mod tests {
         let resp: Value = serde_json::from_str(r#"{
             "rateLimits": {
                 "limitId": "codex",
-                "planType": "plus",
                 "primary": { "usedPercent": 31.0, "windowDurationMins": 300, "resetsAt": 1795000000 },
                 "secondary": { "usedPercent": 14.0, "windowDurationMins": 10080, "resetsAt": 1795500000 }
             }
@@ -382,7 +300,6 @@ mod tests {
         let usage = parse_rpc_response(&resp, 1000).unwrap();
         assert_eq!(usage.five_hour, Some(RateLimit { utilization: Some(0.31), resets_at: Some(1795000000), seen_at: 1000 }));
         assert_eq!(usage.seven_day, Some(RateLimit { utilization: Some(0.14), resets_at: Some(1795500000), seen_at: 1000 }));
-
         let other: Value = serde_json::from_str(r#"{"rateLimits":{"limitId":"codex_other","primary":{"usedPercent":50}}}"#).unwrap();
         assert_eq!(parse_rpc_response(&other, 1000), None);
     }

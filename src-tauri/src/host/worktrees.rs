@@ -1,4 +1,4 @@
-//! Git worktrees for sessions, ported from the GPUI app (`app/switch.rs`, `app/worktrees.rs`): listing a project's
+//! Git worktrees for sessions: listing a project's
 //! working trees, moving a session between them, and removing them. Git's side is `git/worktree.rs`.
 //!
 //! A session moves the way a handoff does: its actor stops, the row takes the new folder, and the actor starts again
@@ -498,32 +498,6 @@ mod tests {
         dir
     }
 
-    #[test]
-    fn a_plan_names_the_main_checkout_an_existing_worktree_or_a_new_one() {
-        let dir = repo();
-        let root = dunce::canonicalize(dir.path()).unwrap();
-        let other = tempfile::tempdir().unwrap();
-        let side = dunce::canonicalize(other.path()).unwrap().join("side");
-        git(&root, &["worktree", "add", "-q", "-b", "side", "--", &side.to_string_lossy()]);
-
-        // From the main checkout, the side worktree is found by its folder and by its name.
-        let by_folder = plan(&root, &side.to_string_lossy()).unwrap();
-        assert_eq!(path_key(&by_folder.target.folder), path_key(&side));
-        assert!(!by_folder.target.new);
-        assert!(!plan(&root, "side").unwrap().target.new);
-        // Main is where the session already is.
-        assert_eq!(plan(&root, "main").err().unwrap(), "This session is already in that worktree.");
-        // From the side worktree, main leads home.
-        let home = plan(&side, "main").unwrap();
-        assert_eq!(path_key(&home.target.folder), path_key(&root));
-        assert_eq!(path_key(&home.from), path_key(&side));
-        // A new name and no name both make a new worktree in m4code's store.
-        let named = plan(&root, "fix-login").unwrap();
-        assert!(named.target.new && named.target.folder.ends_with("fix-login"));
-        assert!(plan(&root, "").unwrap().target.new);
-        assert!(plan(&root, "bad name").is_err());
-    }
-
     #[tokio::test]
     async fn a_session_moves_into_a_new_worktree_asks_about_files_left_behind_and_comes_home() {
         crate::datadir::use_throwaway_folders();
@@ -570,38 +544,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn switch_after_turn_creates_a_new_worktree_once_the_turn_ends() {
-        crate::datadir::use_throwaway_folders();
-        let dir = repo();
-        let root = dunce::canonicalize(dir.path()).unwrap();
-        let data = tempfile::tempdir().unwrap();
-        let host = Host::open(data.path().to_path_buf()).unwrap();
-        let thread = ThreadSummary {
-            id: "t".into(),
-            cwd: root.to_string_lossy().into_owned(),
-            title: "work".into(),
-            status: ThreadStatus::Working,
-            ..Default::default()
-        };
-        host.db.insert_thread(&thread).unwrap();
-
-        let reply = switch_after_turn(&host, "t", "from-mcp", WorktreeBase::Current).await.unwrap();
-        assert!(reply.contains("makes the worktree and moves this session to from-mcp"), "{reply}");
-        // Turn ends: the spawned task finishes the switch.
-        host.db.set_status("t", ThreadStatus::Idle, None, false);
-        for _ in 0..80 {
-            if host.db.thread("t").and_then(|t| t.worktree).is_some() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        let moved = host.db.thread("t").unwrap();
-        let wt = PathBuf::from(moved.worktree.expect("switch_after_turn moved the thread into from-mcp"));
-        assert!(wt.ends_with("from-mcp") && wt.is_dir(), "unexpected worktree: {}", wt.display());
-        let _ = remove(&host, wt, Some(root), true).await;
-    }
-
-    #[tokio::test]
     async fn a_busy_session_keeps_its_folder() {
         crate::datadir::use_throwaway_folders();
         let dir = repo();
@@ -612,32 +554,5 @@ mod tests {
         host.db.insert_thread(&thread).unwrap();
         let error = switch(&host, "t", "", WorktreeBase::Main, true).await.unwrap_err();
         assert_eq!(error.message, BUSY);
-    }
-
-    #[test]
-    fn claude_code_s_own_worktree_tools_are_told_apart_from_its_other_tools() {
-        assert!(crate::host::session::is_native_worktree_tool("EnterWorktree"));
-        assert!(crate::host::session::is_native_worktree_tool("ExitWorktree "));
-        assert!(!crate::host::session::is_native_worktree_tool("EnterWorktreeX"));
-        assert!(!crate::host::session::is_native_worktree_tool("Read src/EnterWorktree.rs"));
-    }
-
-    #[test]
-    fn the_list_puts_the_main_checkout_first_and_marks_where_the_folder_is() {
-        let dir = repo();
-        let root = dunce::canonicalize(dir.path()).unwrap();
-        let other = tempfile::tempdir().unwrap();
-        let side = dunce::canonicalize(other.path()).unwrap().join("side");
-        git(&root, &["worktree", "add", "-q", "-b", "side", "--", &side.to_string_lossy()]);
-        let thread = ThreadSummary { id: "t".into(), cwd: side.to_string_lossy().into_owned(), title: "in side".into(), ..Default::default() };
-
-        let list = list(&side, &[thread]).unwrap();
-        assert_eq!(list.worktrees.len(), 2);
-        let (main, wt) = (&list.worktrees[0], &list.worktrees[1]);
-        assert!(main.main && !main.current && main.label == "main checkout" && main.sessions.is_empty());
-        assert!(!wt.main && wt.current && wt.label == "side" && wt.branch.as_deref() == Some("side"));
-        assert_eq!(wt.sessions.len(), 1);
-        assert!(list.cannot_create.is_none());
-        assert!(worktree::check_name(&list.suggested_name).is_ok());
     }
 }

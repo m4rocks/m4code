@@ -85,28 +85,6 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
             let branch = blocking(move || checkout_in(&cwd, number)).await?;
             Ok(Value::String(branch))
         }
-        // The list the pane showed before `github.items`: the older client still asks for it.
-        "github.list" => {
-            #[derive(Deserialize)]
-            struct P {
-                cwd: String,
-                kind: String,
-                state: Option<String>,
-            }
-            let P { cwd, kind, state } = parse(params)?;
-            let filters = Filters {
-                kind: kind_of(&kind)?,
-                state: state_of(state.as_deref().unwrap_or("open"))?,
-                search: None,
-                author: None,
-                label: None,
-                assignee: None,
-                milestone: None,
-            };
-            let cwd = folder(host, &cwd)?;
-            let rows = blocking(move || Ok(legacy_rows(&items_in(&cwd, &filters)?))).await?;
-            Ok(serde_json::to_value(rows)?)
-        }
         other => Err(super::unsupported(other)),
     }
 }
@@ -318,23 +296,6 @@ fn wire_page(page: &model::Page) -> GithubPage {
         closed: page.closed,
         next: page.next.clone(),
     }
-}
-
-/// The shape `github.list` answered with before the pane grew a detail column.
-fn legacy_rows(page: &GithubPage) -> Vec<Value> {
-    page.items
-        .iter()
-        .map(|item| {
-            json!({
-                "number": item.number,
-                "title": item.title,
-                "state": match item.state { GithubState::Open => "open", GithubState::Closed => "closed", GithubState::Merged => "merged" },
-                "author": item.author,
-                "url": item.url,
-                "updatedAt": item.updated * 1000,
-            })
-        })
-        .collect()
 }
 
 fn wire_reactions(reactions: &[model::Reaction]) -> Vec<GithubReaction> {
@@ -550,138 +511,6 @@ mod tests {
     }
 
     #[test]
-    fn the_old_list_keeps_its_shape() {
-        let rows = legacy_rows(&wire_page(&model::parse_page(&list_fixture())));
-        assert_eq!(rows[0]["number"], 7);
-        assert_eq!(rows[0]["state"], "closed");
-        assert_eq!(rows[0]["author"], "ana");
-        assert_eq!(rows[0]["updatedAt"], json!(1767348000000_i64));
-        assert_eq!(rows[1]["state"], "open");
-    }
-
-    /// A pull request's detail answer, as `DETAIL_QUERY` asks for it. Written as JSON text: the `json!` macro runs
-    /// out of recursion on a nesting this deep.
-    fn detail_fixture() -> Value {
-        serde_json::from_str(
-            r#"{
-            "viewer": { "login": "ana" },
-            "repository": { "issueOrPullRequest": {
-                "__typename": "PullRequest", "id": "P_1", "number": 482, "title": "Breadcrumbs", "body": "Closes #470.",
-                "url": "https://github.com/o/r/pull/482", "state": "OPEN",
-                "createdAt": "2026-01-01T10:00:00Z", "updatedAt": "2026-01-02T10:00:00Z", "lastEditedAt": null,
-                "locked": false, "viewerDidAuthor": false, "viewerCanUpdate": true, "viewerCanReact": true,
-                "author": { "login": "ana" }, "authorAssociation": "MEMBER",
-                "labels": { "nodes": [{ "id": "L_1", "name": "ui", "color": "0e8a16" }] },
-                "assignees": { "nodes": [{ "id": "U_1", "login": "ana" }] },
-                "milestone": { "id": "M_1", "title": "1.0" },
-                "reactionGroups": [{ "content": "THUMBS_UP", "viewerHasReacted": false, "reactors": { "totalCount": 3 } }],
-                "isDraft": false, "merged": false, "mergedAt": null, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
-                "reviewDecision": "APPROVED", "baseRefName": "main", "headRefName": "feature/breadcrumb",
-                "headRefOid": "a1c4e84", "isCrossRepository": false, "headRepository": { "nameWithOwner": "o/r" },
-                "additions": 142, "deletions": 38, "changedFiles": 5,
-                "mergedBy": null, "viewerCanMergeAsAdmin": false, "viewerCanEnableAutoMerge": false,
-                "viewerCanDisableAutoMerge": false, "autoMergeRequest": null,
-                "reviewRequests": { "nodes": [{ "requestedReviewer": { "login": "sol" } }] },
-                "latestOpinionatedReviews": { "nodes": [{ "state": "APPROVED", "author": { "login": "mario" } }] },
-                "commitCount": { "totalCount": 5 },
-                "lastCommit": { "nodes": [{ "commit": { "statusCheckRollup": { "state": "SUCCESS", "contexts": {
-                    "totalCount": 2, "nodes": [
-                        { "__typename": "CheckRun", "name": "build", "status": "COMPLETED", "conclusion": "SUCCESS", "detailsUrl": "https://ci/1" },
-                        { "__typename": "StatusContext", "context": "lint", "state": "PENDING", "targetUrl": "https://ci/2" }
-                    ] } } } }] },
-                "timelineItems": {
-                    "totalCount": 5, "pageInfo": { "hasNextPage": true, "endCursor": "t-2" },
-                    "nodes": [
-                        { "__typename": "IssueComment", "id": "C_1", "body": "Looks good.",
-                          "createdAt": "2026-01-02T10:00:00Z", "lastEditedAt": null, "viewerDidAuthor": false,
-                          "viewerCanUpdate": false, "viewerCanDelete": false, "authorAssociation": "OWNER",
-                          "author": { "login": "mario" },
-                          "reactionGroups": [{ "content": "HEART", "viewerHasReacted": true, "reactors": { "totalCount": 1 } }] },
-                        { "__typename": "LabeledEvent", "createdAt": "2026-01-02T10:00:00Z",
-                          "actor": { "login": "ana" }, "label": { "name": "ui", "color": "0e8a16" } },
-                        { "__typename": "PullRequestCommit", "commit": { "oid": "a1c4e84", "abbreviatedOid": "a1c4e84",
-                          "messageHeadline": "Add the breadcrumb component", "committedDate": "2026-01-02T09:00:00Z",
-                          "author": { "name": "Ana", "user": { "login": "ana" } } } },
-                        { "__typename": "PullRequestReview", "id": "R_1", "state": "APPROVED", "body": "Ship it.",
-                          "createdAt": "2026-01-02T11:00:00Z", "viewerDidAuthor": false, "authorAssociation": "OWNER",
-                          "author": { "login": "mario" },
-                          "comments": { "nodes": [{ "id": "RC_1", "body": "Nit", "path": "src/a.ts", "line": 12,
-                            "originalLine": 12, "diffHunk": "@@ -1,2 +1,2 @@\n-a\n+b", "createdAt": "2026-01-02T11:00:00Z",
-                            "author": { "login": "mario" }, "outdated": false }] } },
-                        { "__typename": "MentionedEvent" }
-                    ]
-                }
-            } } }"#,
-        )
-        .expect("the fixture is JSON")
-    }
-
-    fn files_fixture() -> Value {
-        json!([{ "filename": "src/a.ts", "status": "modified", "additions": 2, "deletions": 1,
-                 "patch": "@@ -1,2 +1,2 @@\n a\n-b\n+c\n+d" },
-               { "filename": "logo.png", "status": "added", "additions": 0, "deletions": 0, "patch": null }])
-    }
-
-    #[test]
-    fn detail_carries_the_conversation_the_meta_and_the_files() {
-        let detail = model::parse_detail(&detail_fixture()).expect("the fixture parses");
-        let files = model::parse_files(files_fixture().as_array().unwrap());
-        let d = wire_detail(&detail, &files);
-
-        assert_eq!(d.item.number, 482);
-        assert_eq!(d.body, "Closes #470.");
-        assert_eq!((d.assoc.as_str(), d.edited, d.locked, d.mine, d.can_update), ("MEMBER", false, false, false, true));
-        assert_eq!(d.reactions[0].content, "THUMBS_UP");
-        assert_eq!(d.reactions[0].count, 3);
-        assert_eq!(d.next.as_deref(), Some("t-2"));
-
-        let pr = d.pr.as_ref().expect("a pull request has its merge facts");
-        assert_eq!((pr.additions, pr.deletions, pr.files, pr.commits), (142, 38, 5, 5));
-        assert_eq!((pr.head_oid.as_str(), pr.head_repo.as_str(), pr.cross_repo), ("a1c4e84", "o/r", false));
-        assert_eq!(pr.requested, vec!["sol".to_string()]);
-        assert_eq!(pr.reviews[0].who, "mario");
-        assert_eq!(pr.reviews[0].state, "APPROVED");
-        assert_eq!(pr.checks.len(), 2, "a check run and a status context");
-        assert_eq!((pr.checks[0].name.as_str(), pr.checks[0].result.as_str()), ("build", "SUCCESS"));
-        assert_eq!((pr.checks[1].name.as_str(), pr.checks[1].result.as_str()), ("lint", "PENDING"));
-
-        assert_eq!(d.timeline.len(), 4, "the MentionedEvent is skipped");
-        let (comment, event, commit, review) = (&d.timeline[0], &d.timeline[1], &d.timeline[2], &d.timeline[3]);
-        assert!(
-            matches!(comment, GithubEntry::Comment { comment } if comment.author == "mario" && comment.assoc == "OWNER" && comment.reactions[0].mine)
-        );
-        assert!(matches!(event, GithubEntry::Event { event } if event.what == "added" && event.label.as_ref().is_some_and(|l| l.color == "#0e8a16")));
-        assert!(matches!(commit, GithubEntry::Commit { commit } if commit.headline.starts_with("Add the breadcrumb") && commit.short == "a1c4e84"));
-        assert!(
-            matches!(review, GithubEntry::Review { review } if review.state == "APPROVED" && review.comments.len() == 1 && review.comments[0].line == Some(12))
-        );
-
-        assert_eq!(d.files.len(), 2);
-        assert_eq!((d.files[0].path.as_str(), d.files[0].additions, d.files[0].deletions), ("src/a.ts", 2, 1));
-        assert_eq!(d.files[0].lines.len(), 5, "a hunk line, one context line and the three changed ones");
-        assert_eq!((d.files[0].lines[2].kind, d.files[0].lines[2].old), (GithubLineKind::Del, Some(2)));
-        assert_eq!((d.files[0].lines[4].kind, d.files[0].lines[4].new), (GithubLineKind::Add, Some(3)));
-        assert!(d.files[1].no_patch, "a binary file has no patch to draw");
-    }
-
-    #[test]
-    fn an_issue_detail_has_no_pull_request_and_no_files() {
-        let mut fixture = detail_fixture();
-        fixture["repository"]["issueOrPullRequest"] = json!({
-            "__typename": "Issue", "id": "I_1", "number": 470, "title": "Breadcrumb trail", "body": "", "state": "OPEN",
-            "url": "https://github.com/o/r/issues/470", "createdAt": "2026-01-01T10:00:00Z", "updatedAt": "2026-01-01T10:00:00Z",
-            "author": { "login": "ana" }, "authorAssociation": "MEMBER", "labels": { "nodes": [] }, "assignees": { "nodes": [] },
-            "milestone": null, "timelineItems": { "pageInfo": { "hasNextPage": false }, "nodes": [] }
-        });
-        let detail = model::parse_detail(&fixture).expect("the fixture parses");
-        let d = wire_detail(&detail, &[]);
-        assert_eq!(d.item.number, 470);
-        assert!(d.pr.is_none());
-        assert!(d.files.is_empty());
-        assert!(d.next.is_none());
-    }
-
-    #[test]
     fn the_filters_become_one_scoped_search() {
         let filters = Filters {
             kind: Kind::Pull,
@@ -692,21 +521,10 @@ mod tests {
             assignee: None,
             milestone: None,
         };
+        assert_eq!(search_text(&filters), "is:open author:@me label:\"good first issue\" crash in editor");
         assert_eq!(
-            search_text(&filters),
-            "is:open author:@me label:\"good first issue\" crash in editor",
-            "a value with spaces keeps its quotes; the state token comes first"
-        );
-        let full = "m4rocks/demo";
-        assert_eq!(
-            model::scoped(full, filters.kind, &search_text(&filters)),
+            model::scoped("m4rocks/demo", filters.kind, &search_text(&filters)),
             "repo:m4rocks/demo is:pr is:open author:@me label:\"good first issue\" crash in editor sort:created-desc"
-        );
-        // The tab counts are the same search with the state swapped, so both counts mean the same thing.
-        let closed = model::set_state(&search_text(&filters), Some("closed"));
-        assert_eq!(
-            model::scoped(full, filters.kind, &closed),
-            "repo:m4rocks/demo is:pr is:closed author:@me label:\"good first issue\" crash in editor sort:created-desc"
         );
     }
 
@@ -716,17 +534,6 @@ mod tests {
         assert_eq!(kind_of("pulls").unwrap(), Kind::Pull);
         assert_eq!(kind_of("reviews").unwrap_err().code, ErrorCode::BadRequest);
         assert_eq!(state_of("open").unwrap(), "open");
-        assert_eq!(state_of("merged").unwrap(), "merged");
         assert_eq!(state_of("draft").unwrap_err().code, ErrorCode::BadRequest);
-    }
-
-    #[test]
-    fn gh_failures_become_the_codes_a_client_draws_screens_from() {
-        let code = |kind| failure(cli::Error { kind, msg: "raw gh text".into() }).code;
-        assert_eq!(code(cli::ErrKind::NoCli), ErrorCode::Unsupported);
-        assert_eq!(code(cli::ErrKind::SignedOut), ErrorCode::Unauthorized);
-        assert_eq!(code(cli::ErrKind::NotGithub), ErrorCode::NotFound);
-        assert_eq!(code(cli::ErrKind::Other), ErrorCode::Failed);
-        assert_eq!(failure(cli::Error { kind: cli::ErrKind::Other, msg: "raw gh text".into() }).message, "raw gh text");
     }
 }

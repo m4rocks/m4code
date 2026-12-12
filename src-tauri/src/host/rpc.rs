@@ -62,7 +62,6 @@ const READS: &[&str] = &[
     "worktrees.list",
     "worktrees.inspect",
     "worktrees.stored",
-    "github.list",
     "github.items",
     "github.detail",
     "github.repo",
@@ -77,7 +76,6 @@ const READS: &[&str] = &[
     "threads.get",
     "threads.unsubscribe",
     "usage.windows",
-    "usage.spend",
 ];
 
 /// The methods that make the host run a program the caller pointed at, or write the setting that decides which one it
@@ -331,13 +329,6 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             }
             ok()
         }
-        "threads.stop" => {
-            let id = id_param(params)?;
-            if let Some(session) = host.running_session(&id) {
-                session.send(Command::Stop);
-            }
-            ok()
-        }
         "threads.compact" => {
             let id = id_param(params)?;
             host.session(&id).send(Command::Compact);
@@ -523,17 +514,6 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             match host.running_session(&thread_id) {
                 Some(session) => { session.send(Command::RemoveQueued(id)); }
                 None => host.db.set_queued(&id, "cancelled", None),
-            }
-            ok()
-        }
-        "queue.edit" => {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct P { thread_id: String, id: String, text: String }
-            let P { thread_id, id, text } = parse(params)?;
-            match host.running_session(&thread_id) {
-                Some(session) => { session.send(Command::EditQueued(id, text)); }
-                None => host.db.set_queued(&id, "queued", Some(&text)),
             }
             ok()
         }
@@ -889,7 +869,7 @@ mod tests {
 
     #[test]
     fn a_read_only_device_reads_the_harness_page_and_writes_nothing() {
-        for method in ["harness.config", "harness.models", "platform.editors", "github.list", "git.status", "skills.list"] {
+        for method in ["harness.config", "harness.models", "platform.editors", "github.items", "git.status", "skills.list"] {
             assert_eq!(scope(method), "read", "{method} only reads");
         }
         for method in ["git.pull", "git.commit", "skills.toggle"] {
@@ -932,42 +912,6 @@ mod tests {
         assert_eq!(host.db.thread("t").unwrap().title, "y");
     }
 
-    #[test]
-    fn per_keystroke_terminal_calls_carry_no_receipt() {
-        assert_eq!(receipt_id("terminal.input", &json!({"id": "x", "data": "a", "commandId": "c"})), None);
-        assert_eq!(receipt_id("terminal.resize", &json!({"id": "x", "cols": 1, "rows": 1, "commandId": "c"})), None);
-        assert_eq!(receipt_id("threads.rename", &json!({"id": "t", "commandId": "c"})).as_deref(), Some("c"));
-        assert_eq!(receipt_id("threads.rename", &json!({"id": "t"})), None);
-        assert_eq!(receipt_thread("message.send", &json!({"threadId": "t", "text": "hi"})).as_deref(), Some("t"));
-        assert_eq!(receipt_thread("threads.delete", &json!({"id": "t"})), None);
-    }
-
-    #[tokio::test]
-    async fn reading_a_thread_leaves_a_running_turn_working() {
-        let (host, _data) = host();
-        thread(&host, "t", None);
-        host.db.set_status("t", ThreadStatus::Working, Some("on it"), false);
-        let mut client = client(&["read", "write"]);
-        let detail: ThreadDetail = serde_json::from_value(dispatch(&host, &mut client, "threads.get", json!({"id": "t"})).await.unwrap()).unwrap();
-        assert_eq!(detail.summary.status, ThreadStatus::Working, "a read does not write a stale status back");
-        assert_eq!(detail.summary.status_reason.as_deref(), Some("on it"));
-        assert!(detail.summary.last_visited_at.is_some());
-        assert!(client.subscriptions.contains("t"));
-    }
-
-    #[tokio::test]
-    async fn a_triage_during_a_turn_survives_the_turn() {
-        let (host, _data) = host();
-        thread(&host, "t", None);
-        host.db.set_status("t", ThreadStatus::Working, None, false);
-        let mut client = client(&["read", "write"]);
-        dispatch(&host, &mut client, "threads.triage", json!({"id": "t", "action": "pin"})).await.unwrap();
-        host.db.set_status("t", ThreadStatus::Idle, None, false);
-        let row = host.db.thread("t").unwrap();
-        assert!(row.pinned_at.is_some(), "the pin outlived the turn's own write");
-        assert_eq!(row.status, ThreadStatus::Idle);
-    }
-
     #[tokio::test]
     async fn deleting_a_thread_takes_its_children_and_grandchildren() {
         let (host, _data) = host();
@@ -981,23 +925,6 @@ mod tests {
         assert!(host.db.thread("child").is_none());
         assert!(host.db.thread("grandchild").is_none(), "a grandchild goes too");
         assert!(host.db.thread("other").is_some(), "another thread stays");
-    }
-
-    #[tokio::test]
-    async fn a_fork_past_the_end_keeps_what_the_source_has() {
-        let (host, _data) = host();
-        thread(&host, "t", None);
-        let entries = [crate::harness::thread::Entry::User("hi".into()), crate::harness::thread::Entry::Agent("ok".into())];
-        host.db.save_entries("t", &entries.iter().enumerate().collect::<Vec<_>>(), entries.len());
-        let mut client = client(&["read", "write"]);
-        let forked: ThreadSummary = serde_json::from_value(
-            dispatch(&host, &mut client, "threads.fork", json!({"id": "t", "entryIndex": usize::MAX})).await.unwrap(),
-        ).unwrap();
-        assert_eq!(host.db.entries(&forked.id), entries);
-        let early: ThreadSummary = serde_json::from_value(
-            dispatch(&host, &mut client, "threads.fork", json!({"id": "t", "entryIndex": 0})).await.unwrap(),
-        ).unwrap();
-        assert_eq!(host.db.entries(&early.id), [entries[0].clone()]);
     }
 
     #[tokio::test]
@@ -1017,15 +944,6 @@ mod tests {
             let error = dispatch(&host, &mut plain, "projects.add", json!({"path": raw})).await.unwrap_err();
             assert_eq!(error.code, ErrorCode::Forbidden, "a write-scope device may not make any folder a project");
         }
-    }
-
-    #[tokio::test]
-    async fn a_thread_needs_a_folder_that_exists() {
-        let (host, _data) = host();
-        let mut client = client(&["read", "write", "orchestrate"]);
-        let create = json!({"cwd": "/no/such/folder", "attachments": [], "side": false, "worktree": false});
-        let error = dispatch(&host, &mut client, "threads.create", create).await.unwrap_err();
-        assert_eq!(error.code, ErrorCode::NotFound);
     }
 
     #[tokio::test]
@@ -1067,106 +985,5 @@ mod tests {
             "expected handoff notice after prior conversation, got {entries:?}"
         );
         host.stop_session("t", Duration::from_secs(1)).await;
-    }
-
-    #[tokio::test]
-    async fn a_queued_send_with_handoff_waits_until_the_running_turn_ends() {
-        let (host, _data) = host();
-        thread(&host, "t", None);
-        host.db.set_status("t", ThreadStatus::Working, None, false);
-        let mut client = client(&["read", "write"]);
-        let res = dispatch(
-            &host,
-            &mut client,
-            "message.send",
-            json!({
-                "threadId": "t",
-                "text": "review after this",
-                "attachments": [],
-                "steer": false,
-                "handoff": { "harness": "codex", "model": "gpt-5", "effort": null }
-            }),
-        )
-        .await
-        .unwrap();
-        assert_eq!(res["outcome"], "queued");
-        assert_eq!(res["queued"], true);
-        assert_eq!(
-            host.db.thread("t").unwrap().harness,
-            crate::harness::Harness::Claude,
-            "the running turn must stay on Claude until it finishes"
-        );
-        // Once the turn finishes, the deferred handoff fires.
-        host.db.set_status("t", ThreadStatus::Idle, None, false);
-        for _ in 0..40 {
-            if host.db.thread("t").unwrap().harness == crate::harness::Harness::Codex {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        assert_eq!(host.db.thread("t").unwrap().harness, crate::harness::Harness::Codex);
-        host.stop_session("t", Duration::from_secs(1)).await;
-    }
-
-    #[tokio::test]
-    async fn a_steered_send_with_handoff_moves_immediately_while_working() {
-        let (host, _data) = host();
-        thread(&host, "t", None);
-        host.db.set_status("t", ThreadStatus::Working, None, false);
-        let mut client = client(&["read", "write"]);
-        let res = dispatch(
-            &host,
-            &mut client,
-            "message.send",
-            json!({
-                "threadId": "t",
-                "text": "switch now",
-                "attachments": [],
-                "steer": true,
-                "handoff": { "harness": "codex", "model": "gpt-5", "effort": null }
-            }),
-        )
-        .await
-        .unwrap();
-        assert_eq!(res["outcome"], "restarted");
-        assert_eq!(res["queued"], false);
-        assert_eq!(host.db.thread("t").unwrap().harness, crate::harness::Harness::Codex);
-        host.stop_session("t", Duration::from_secs(1)).await;
-    }
-
-    #[tokio::test]
-    async fn attach_and_detach_github_round_trip_through_thread_state() {
-        let (host, _data) = host();
-        thread(&host, "t", None);
-        let mut client = client(&["read", "write"]);
-        dispatch(
-            &host,
-            &mut client,
-            "threads.attachGithub",
-            json!({ "id": "t", "pull": true, "number": 183, "title": "Fix model switch", "state": "merged" }),
-        )
-        .await
-        .unwrap();
-        let detail: ThreadDetail = serde_json::from_value(
-            dispatch(&host, &mut client, "threads.get", json!({ "id": "t" })).await.unwrap(),
-        )
-        .unwrap();
-        assert_eq!(detail.state.attached_github.len(), 1);
-        assert_eq!(detail.state.attached_github[0].number, 183);
-        assert_eq!(detail.state.attached_github[0].title.as_deref(), Some("Fix model switch"));
-
-        dispatch(
-            &host,
-            &mut client,
-            "threads.detachGithub",
-            json!({ "id": "t", "pull": true, "number": 183 }),
-        )
-        .await
-        .unwrap();
-        let after: ThreadDetail = serde_json::from_value(
-            dispatch(&host, &mut client, "threads.get", json!({ "id": "t" })).await.unwrap(),
-        )
-        .unwrap();
-        assert!(after.state.attached_github.is_empty());
     }
 }

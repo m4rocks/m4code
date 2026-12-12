@@ -13,44 +13,6 @@ pub struct Pool {
     pub usage: UsageLimits,
 }
 
-/// Merge `incoming` into `current` per window, never letting an older reading overwrite a newer one.
-/// Returns `true` when any window changed.
-pub fn merge_usage(current: &mut UsageLimits, incoming: &UsageLimits) -> bool {
-    let mut changed = false;
-    for (slot, next) in [(&mut current.five_hour, &incoming.five_hour), (&mut current.seven_day, &incoming.seven_day)] {
-        if let Some(next) = next
-            && slot.as_ref().is_none_or(|cur| next.seen_at >= cur.seen_at && cur != next)
-        {
-            *slot = Some(next.clone());
-            changed = true;
-        }
-    }
-    changed
-}
-
-/// Merge incoming pools with previously stored pools so a slower in-flight probe cannot clobber a newer live reading.
-pub fn merge_pools(current: &[Pool], incoming: Vec<Pool>) -> Vec<Pool> {
-    incoming
-        .into_iter()
-        .map(|mut pool| {
-            if let Some(prev) = current.iter().find(|p| p.name == pool.name) {
-                let mut merged = prev.usage.clone();
-                merge_usage(&mut merged, &pool.usage);
-                pool.usage = merged;
-            }
-            pool
-        })
-        .collect()
-}
-
-/// Whether any window in `usage` has crossed its `resets_at` boundary since it was observed.
-pub fn has_expired_window(usage: &UsageLimits, now: i64) -> bool {
-    [usage.five_hour.as_ref(), usage.seven_day.as_ref()]
-        .into_iter()
-        .flatten()
-        .any(|w| w.resets_at.is_some_and(|reset| reset <= now && w.seen_at < reset))
-}
-
 const HEAD_BYTES: u64 = 128 * 1024;
 const TAIL_BYTES: u64 = 768 * 1024;
 
@@ -106,7 +68,6 @@ struct WindowSample {
     start_util: f32,
     start_tokens: u64,
     nudged: bool,
-    exhausted_handoff_sent: bool,
 }
 
 /// Tracks per-window utilization and cumulative token burn so m4code can estimate remaining token runway
@@ -140,25 +101,6 @@ impl RunwayTracker {
         None
     }
 
-    /// Returns `true` once per exhausted window (`utilization >= 1.0`) so auto-handoff triggers at most once.
-    pub fn take_exhausted_handoff(&mut self, usage: &UsageLimits, now: i64) -> bool {
-        let mut trigger = false;
-        for (slot, limit) in [(&mut self.five_hour, usage.five_hour.as_ref()), (&mut self.seven_day, usage.seven_day.as_ref())] {
-            let Some(limit) = limit else { continue };
-            if limit.resets_at.is_some_and(|r| r <= now) {
-                continue;
-            }
-            if limit.utilization.is_some_and(|u| u >= 1.0) {
-                let sample = Self::slot_for(slot, limit, 0);
-                if !sample.exhausted_handoff_sent {
-                    sample.exhausted_handoff_sent = true;
-                    trigger = true;
-                }
-            }
-        }
-        trigger
-    }
-
     fn slot_for<'a>(slot: &'a mut Option<WindowSample>, limit: &crate::store::RateLimit, tokens: u64) -> &'a mut WindowSample {
         let util = limit.utilization.unwrap_or(0.0);
         let reset_changed = slot.as_ref().is_some_and(|s| match (s.resets_at, limit.resets_at) {
@@ -166,13 +108,7 @@ impl RunwayTracker {
             _ => util + 0.10 < s.start_util,
         });
         if slot.is_none() || reset_changed {
-            *slot = Some(WindowSample {
-                resets_at: limit.resets_at,
-                start_util: util,
-                start_tokens: tokens,
-                nudged: false,
-                exhausted_handoff_sent: false,
-            });
+            *slot = Some(WindowSample { resets_at: limit.resets_at, start_util: util, start_tokens: tokens, nudged: false });
         } else if let Some(sample) = slot.as_mut()
             && sample.resets_at.is_none()
             && limit.resets_at.is_some()
@@ -305,24 +241,6 @@ mod tests {
     }
 
     #[test]
-    fn merge_usage_keeps_newer_readings_and_detects_expired_windows() {
-        use crate::store::RateLimit;
-        let mut cur = UsageLimits {
-            five_hour: Some(RateLimit { utilization: Some(0.4), resets_at: Some(500), seen_at: 200 }),
-            seven_day: None,
-        };
-        let older = UsageLimits {
-            five_hour: Some(RateLimit { utilization: Some(0.1), resets_at: Some(500), seen_at: 100 }),
-            seven_day: Some(RateLimit { utilization: Some(0.2), resets_at: Some(900), seen_at: 100 }),
-        };
-        assert!(merge_usage(&mut cur, &older));
-        assert_eq!(cur.five_hour.as_ref().unwrap().utilization, Some(0.4), "older probe must not overwrite newer live reading");
-        assert_eq!(cur.seven_day.as_ref().unwrap().utilization, Some(0.2), "missing window is still filled");
-        assert!(!has_expired_window(&cur, 499));
-        assert!(has_expired_window(&cur, 500));
-    }
-
-    #[test]
     fn runway_tracker_estimates_remaining_tokens_and_nudges_once_per_window() {
         use crate::store::RateLimit;
         let mut tracker = RunwayTracker::default();
@@ -341,9 +259,6 @@ mod tests {
         assert!(nudge.message.contains("Auto-handoff will happen"), "{}", nudge.message);
         // Same window does not nudge again.
         assert!(tracker.observe(&at(0.95, 1000), 550_000, true, 250).is_none());
-        // Exhausted triggers auto-handoff once.
-        assert!(tracker.take_exhausted_handoff(&at(1.0, 1000), 300));
-        assert!(!tracker.take_exhausted_handoff(&at(1.0, 1000), 310));
         // New reset window re-arms the tracker.
         assert!(tracker.observe(&at(0.91, 2000), 600_000, false, 1100).is_some());
     }
@@ -363,9 +278,6 @@ mod tests {
         assert!(tracker.observe(&at(0.91, Some(1_795_743_797)), 140_000, true, 120).is_none());
         assert!(tracker.observe(&at(0.92, None), 150_000, true, 125).is_none());
         assert!(tracker.observe(&at(0.92, Some(1_795_743_798)), 160_000, true, 130).is_none());
-        // Exhausted handoff also fires once despite resets_at jitter.
-        assert!(tracker.take_exhausted_handoff(&at(1.0, Some(1_795_743_797)), 200));
-        assert!(!tracker.take_exhausted_handoff(&at(1.0, Some(1_795_743_798)), 205));
     }
 
     #[test]

@@ -40,7 +40,6 @@ gui = [
 ]
 
 [dependencies]
-alacritty_terminal = "0.26.0"
 anyhow = "1.0.104"
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22.1"
@@ -48,14 +47,10 @@ directories = "6.0.0"
 dunce = "1.0.5"
 futures = "0.3.34"
 git2 = { version = "0.21.0", default-features = false }
-image = { version = "0.25", default-features = false, features = ["png", "bmp", "jpeg", "gif", "webp"] }
-lsp-types = "0.97.0"
-mime_guess = "2"
 notify = "8.2.0"
 portable-pty = "0.9"
 rand = "0.9"
 rusqlite = { version = "0.37", features = ["bundled"] }
-rust-embed = { version = "8", features = ["interpolate-folder-path"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.151", features = ["preserve_order"] }
 sha2 = "0.10"
@@ -69,7 +64,6 @@ ts-rs = { version = "11", features = ["serde-json-impl", "no-serde-warnings"] }
 ureq = "3.4.2"
 url = "2.5.8"
 uuid = { version = "1.27.0", features = ["v4", "v7", "serde"] }
-webbrowser = "1"
 which = "8.0.6"
 
 tauri = { version = "2", features = ["tray-icon", "image-png"], optional = true }

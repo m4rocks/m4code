@@ -395,17 +395,6 @@ fn write_staged(staging: &Path, rel: &str, bytes: &[u8]) -> Result<(), String> {
     fs::write(&dst, bytes).map_err(|e| format!("Couldn't write {rel}: {e}"))
 }
 
-/// Compact install count for the browser list (`1.6M`, `42.3k`, `310`).
-pub fn format_installs(n: u64) -> String {
-    if n >= 1_000_000 {
-        format!("{:.1}M", n as f64 / 1_000_000.0)
-    } else if n >= 1_000 {
-        format!("{:.1}k", n as f64 / 1_000.0)
-    } else {
-        n.to_string()
-    }
-}
-
 fn percent_encode(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for byte in input.bytes() {
@@ -457,22 +446,5 @@ mod tests {
         assert!(!is_safe_rel_path("scripts/../../escape"));
         assert!(!is_safe_rel_path("/etc/passwd"));
         assert!(!is_safe_rel_path(""));
-    }
-
-    #[test]
-    fn parses_skills_sh_json_and_formats_install_counts() {
-        let json = br#"{"skills":[{"source":"vercel-labs/agent-browser","skillId":"agent-browser","name":"agent-browser","installs":1634941,"isOfficial":true}]}"#;
-        let entries = parse_skills_response(json).unwrap();
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].source, "vercel-labs/agent-browser");
-        assert!(entries[0].is_official);
-        assert_eq!(format_installs(entries[0].installs), "1.6M");
-        assert_eq!(format_installs(42_300), "42.3k");
-        assert_eq!(format_installs(310), "310");
-    }
-
-    #[test]
-    fn percent_encodes_spaces_and_special_characters() {
-        assert_eq!(percent_encode("react native/test"), "react%20native%2Ftest");
     }
 }

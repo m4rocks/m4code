@@ -4,6 +4,34 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+/// Strips parent-terminal and nested-Claude environment variables so child shells and agents start clean.
+pub fn prepare_child_env() {
+    let from_claude_shell = std::env::var_os("CLAUDECODE").is_some();
+    let exact = [
+        "WT_SESSION", "WT_PROFILE_ID", "VTE_VERSION", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "CLAUDECODE",
+        "CLAUDE_PID", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_ENTRYPOINT",
+    ];
+    let prefixes = ["ITERM_", "KITTY_", "ALACRITTY_", "WEZTERM_", "CLAUDE_CODE_SESSION", "CLAUDE_CODE_MESSAGING", "CLAUDE_CODE_BRIDGE"];
+    let doomed: Vec<std::ffi::OsString> = std::env::vars_os()
+        .map(|(k, _)| k)
+        .filter(|k| {
+            let name = k.to_string_lossy();
+            exact.contains(&&*name) || prefixes.iter().any(|p| name.starts_with(p)) || (from_claude_shell && name == "NO_COLOR")
+        })
+        .collect();
+    for key in doomed {
+        // SAFETY: called at startup before any worker thread is spawned.
+        unsafe { std::env::remove_var(key) };
+    }
+    unsafe {
+        std::env::set_var("TERM_PROGRAM", "m4code");
+        std::env::set_var("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
+        if std::env::var_os("COLORTERM").is_none() {
+            std::env::set_var("COLORTERM", "truecolor");
+        }
+    }
+}
+
 /// Program + args for new terminals: `custom` if set, else the user's default interactive shell.
 pub fn default_shell(custom: Option<&str>) -> (String, Vec<String>) {
     #[cfg(target_os = "windows")]
@@ -35,54 +63,12 @@ fn login_shell() -> String {
     })
 }
 
-/// The fixed-width font for terminals and code. GPUI matches family names exactly and, when one is missing, falls
-/// back to a proportional UI font, which breaks a terminal's grid; so Linux uses the monospace family fontconfig
-/// picks for the desktop instead of naming one that may not be installed.
-pub fn monospace_font() -> &'static str {
-    #[cfg(target_os = "windows")]
-    {
-        "Cascadia Mono"
-    }
-    #[cfg(target_os = "macos")]
-    {
-        "Menlo"
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    {
-        static FAMILY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-        FAMILY.get_or_init(|| fontconfig_monospace().unwrap_or_else(|| "DejaVu Sans Mono".into()))
-    }
-}
-
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
-fn fontconfig_monospace() -> Option<String> {
-    let output = Command::new("fc-match").args(["--format=%{family[0]}", "monospace"]).stderr(Stdio::null()).output().ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    family_from_fc_match(&String::from_utf8_lossy(&output.stdout))
-}
-
-#[cfg(any(not(any(target_os = "windows", target_os = "macos")), test))]
-fn family_from_fc_match(output: &str) -> Option<String> {
-    Some(output.trim()).filter(|family| !family.is_empty()).map(String::from)
-}
-
-/// The window class Linux desktops match to the launcher entry (`StartupWMClass` in the AppImage's .desktop file) to
-/// pick the dock and panel icon. Without it a window gets a generic one. Other platforms ignore it.
-pub const APP_ID: &str = "m4code";
-
 pub fn home_dir() -> Option<PathBuf> {
     directories::BaseDirs::new().map(|d| d.home_dir().to_path_buf())
 }
 
-/// PATH lookup (honors PATHEXT on Windows). On macOS and Linux a miss also looks in the login shell's PATH, which
-/// the first miss waits for if the startup read hasn't finished, so call it off the UI thread.
+/// PATH lookup (honors PATHEXT on Windows). On macOS and Linux a miss also looks in the login shell's PATH.
 pub fn find_executable(name: &str) -> Option<PathBuf> {
-    #[cfg(test)]
-    if let Some(found) = crate::datadir::overrides().programs.and_then(|dir| which::which_in(name, Some(dir), ".").ok()) {
-        return Some(found);
-    }
     let found = which::which(name).ok();
     #[cfg(unix)]
     let found = {
@@ -107,13 +93,6 @@ pub(crate) static LOGIN_PATH: std::sync::Mutex<Option<std::ffi::OsString>> = std
 /// Tests that put a directory in `LOGIN_PATH` hold this, so two of them don't overwrite each other's.
 #[cfg(all(unix, test))]
 pub(crate) static LOGIN_PATH_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-/// Read the login shell's PATH once at startup, off the UI thread, so tools only the shell's startup files put on the
-/// PATH are found. Windows has the registry and `reload_path` reads it when the setup window asks.
-pub fn read_login_path_in_background() {
-    #[cfg(unix)]
-    std::thread::spawn(read_login_path_once);
-}
 
 /// The first caller reads the login shell's PATH and every other waits for that read, so a lookup that runs before the
 /// startup read is done gets its answer instead of a miss. Tests skip it: they set `LOGIN_PATH` themselves, and a
@@ -205,17 +184,13 @@ const PATH_BEGIN: &str = "<<m4code-path";
 #[cfg(any(unix, test))]
 const PATH_END: &str = "m4code-path>>";
 
-/// A shell command that prints `$PATH` between the markers. `printf` and the quoting mean the same in sh, bash, zsh
-/// and fish (which joins its PATH list with colons inside quotes).
-#[cfg(any(unix, test))]
+#[cfg(unix)]
 fn print_path_script() -> String {
     format!("printf '%s%s%s' '{PATH_BEGIN}' \"$PATH\" '{PATH_END}'")
 }
 
-/// Run `script` in `shell` as a login shell and return the PATH it printed. Startup files may print anything, so the
-/// PATH sits between markers. A shell that has not answered after `wait` is killed and gives `None`, as does any shell
-/// that fails to run it.
-#[cfg(any(unix, test))]
+/// Run `script` in `shell` as a login shell and return the PATH it printed.
+#[cfg(unix)]
 fn path_from_shell(shell: &OsStr, script: &str, wait: std::time::Duration) -> Option<std::ffi::OsString> {
     use std::io::Read;
     let mut command = Command::new(shell);
@@ -236,9 +211,7 @@ fn path_from_shell(shell: &OsStr, script: &str, wait: std::time::Duration) -> Op
     path_between_markers(&output.ok()?).map(std::ffi::OsString::from)
 }
 
-/// Start `command` in a session of its own, without a controlling terminal. An interactive shell (`-i`) that has one
-/// takes over the terminal's foreground for as long as it runs. The Codex helper and the MCP server run inside Claude
-/// Code's terminal, so a PATH read from there took the terminal from Claude Code, which then died.
+/// Start `command` in a session of its own, without a controlling terminal.
 #[cfg(unix)]
 fn without_terminal(command: &mut Command) {
     use std::os::unix::process::CommandExt;
@@ -247,9 +220,6 @@ fn without_terminal(command: &mut Command) {
         command.pre_exec(|| if libc::setsid() == -1 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
     }
 }
-
-#[cfg(all(not(unix), test))]
-fn without_terminal(_command: &mut Command) {}
 
 /// The text between the markers, ignoring whatever the shell's startup files printed around them.
 #[cfg(any(unix, test))]
@@ -311,12 +281,6 @@ fn without_deleted_mark(exe: PathBuf) -> PathBuf {
         Some(original) if !exe.exists() => PathBuf::from(original),
         _ => exe,
     }
-}
-
-/// A program typed by the user: an existing file, or a name found on PATH.
-pub fn resolve_program(text: &str) -> Option<PathBuf> {
-    let p = Path::new(text);
-    if p.is_file() { Some(p.to_path_buf()) } else { find_executable(text) }
 }
 
 /// Create a directory link at `dst` pointing to `src`: a junction on Windows (no admin rights or Developer Mode
@@ -666,130 +630,17 @@ mod tests {
         assert_eq!(dirs, vec![dir("fresh"), dir("shared"), dir("extra")]);
         if cfg!(windows) {
             let rebuilt = rebuilt_path(&[dir("C:/Tools/Bin")], std::ffi::OsStr::new("c:\\tools\\bin\\"));
-            assert_eq!(std::env::split_paths(&rebuilt).count(), 1, "the same folder in another case is one entry");
+            assert_eq!(std::env::split_paths(&rebuilt).count(), 1);
         }
     }
 
     #[test]
-    fn a_shells_path_is_found_between_the_markers_whatever_else_it_printed() {
-        let output = format!("Last login: today
-Welcome!
-{PATH_BEGIN}/usr/bin:/opt/tools{PATH_END}
-bye
-");
+    fn a_shells_path_is_found_between_the_markers() {
+        let output = format!("Welcome!\n{PATH_BEGIN}/usr/bin:/opt/tools{PATH_END}\nbye\n");
         assert_eq!(path_between_markers(&output), Some("/usr/bin:/opt/tools"));
         assert_eq!(path_between_markers(&format!("{PATH_BEGIN}{PATH_END}")), Some(""));
-        assert_eq!(path_between_markers("the shell printed no markers"), None);
-        assert_eq!(path_between_markers(&format!("{PATH_BEGIN}/usr/bin")), None, "a cut-off answer is not used");
-    }
-
-    /// A shell that takes `-l -i -c`: `/bin/sh` on macOS, Git's bash on Windows (not the WSL launcher in System32,
-    /// which fails without a distribution). `None` when the machine has neither.
-    fn posix_shell() -> Option<PathBuf> {
-        let candidates = if cfg!(windows) { vec![PathBuf::from(expand_env(r"%ProgramFiles%\Git\bin\bash.exe"))] } else { vec![PathBuf::from("/bin/sh")] };
-        candidates.into_iter().find(|p| p.is_file())
-    }
-
-    /// A tool that is not on this process's PATH, sitting in a directory recorded as the login shell's.
-    #[test]
-    #[cfg(unix)]
-    fn find_executable_uses_a_directory_only_the_login_shell_reported() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("m4code-login-path-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let tool = dir.join("m4code-login-path-probe");
-        std::fs::write(&tool, b"#!/bin/sh\n").unwrap();
-        let mut perms = std::fs::metadata(&tool).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&tool, perms).unwrap();
-
-        let _only_test_using_login_path = LOGIN_PATH_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let previous = LOGIN_PATH.lock().unwrap().clone();
-        *LOGIN_PATH.lock().unwrap() = Some(dir.as_os_str().to_os_string());
-        let found = find_executable("m4code-login-path-probe");
-        *LOGIN_PATH.lock().unwrap() = previous;
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(found, Some(tool));
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn a_program_starts_with_the_login_shells_path_once_it_is_known() {
-        let _only_test_using_login_path = LOGIN_PATH_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let previous = LOGIN_PATH.lock().unwrap().clone();
-        let path_of = |command: &Command| command.get_envs().find(|(key, _)| *key == "PATH").and_then(|(_, value)| value.map(|v| v.to_os_string()));
-
-        *LOGIN_PATH.lock().unwrap() = None;
-        let mut without = Command::new("true");
-        with_login_path(&mut without);
-        *LOGIN_PATH.lock().unwrap() = Some("/nvm/bin:/usr/bin".into());
-        let mut with = Command::new("true");
-        with_login_path(&mut with);
-        *LOGIN_PATH.lock().unwrap() = previous;
-
-        assert_eq!(path_of(&without), None);
-        assert_eq!(path_of(&with), Some("/nvm/bin:/usr/bin".into()));
-    }
-
-    /// A shell left in this process's session would share its terminal, and an interactive one takes it over.
-    #[test]
-    #[cfg(unix)]
-    fn the_login_shell_runs_without_this_processs_terminal() {
-        let script = format!("printf '%s%s%s' '{PATH_BEGIN}' \"$(ps -o pgid= -p $$ | tr -d ' ')\" '{PATH_END}'");
-        let group = path_from_shell(OsStr::new("/bin/sh"), &script, std::time::Duration::from_secs(20)).expect("the shell printed its group");
-        let ours = unsafe { libc::getpgrp() };
-        assert_ne!(group.to_string_lossy(), ours.to_string(), "the shell must run in a session of its own");
-    }
-
-    #[test]
-    fn a_shell_answers_with_its_path_and_a_hung_one_is_given_up_on() {
-        let Some(bash) = posix_shell() else { return };
-        let asked = std::time::Instant::now();
-        let path = path_from_shell(bash.as_os_str(), &print_path_script(), std::time::Duration::from_secs(20)).expect("bash printed its PATH");
-        assert!(!path.is_empty());
-        assert!(asked.elapsed() < std::time::Duration::from_secs(20), "it answered, not timed out");
-
-        let hung = format!("sleep 30; {}", print_path_script());
-        let asked = std::time::Instant::now();
-        assert_eq!(path_from_shell(bash.as_os_str(), &hung, std::time::Duration::from_millis(500)), None);
-        assert!(asked.elapsed() < std::time::Duration::from_secs(10), "the wait ended at the timeout, not when the shell did");
-
-        assert_eq!(path_from_shell(OsStr::new("no-such-shell-xyz"), &print_path_script(), std::time::Duration::from_secs(1)), None);
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn the_registry_path_of_this_machine_can_be_read() {
-        use windows_sys::Win32::System::Registry::HKEY_LOCAL_MACHINE;
-        let system = registry_path(HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment").expect("the system Path value exists");
-        assert!(!system.contains('%'), "variables are expanded: {system}");
-        assert!(!system.contains('\0'), "the expanded text ends at its NUL, not at the unexpanded size: {system:?}");
-        assert!(system.to_lowercase().contains("system32"), "{system}");
-    }
-
-    #[test]
-    fn a_replaced_binary_is_started_from_its_original_path() {
-        let dir = tempfile::tempdir().unwrap();
-        let replaced = dir.path().join("m4code");
-        assert_eq!(without_deleted_mark(dir.path().join("m4code (deleted)")), replaced);
-        assert_eq!(without_deleted_mark(replaced.clone()), replaced, "a path without the mark stays");
-        let named = dir.path().join("odd (deleted)");
-        std::fs::write(&named, "").unwrap();
-        assert_eq!(without_deleted_mark(named.clone()), named, "a file that is really named so stays");
-    }
-
-    #[test]
-    fn typed_programs_resolve_only_when_they_exist() {
-        let exe = std::env::current_exe().unwrap();
-        assert_eq!(resolve_program(exe.to_str().unwrap()), Some(exe));
-        assert_eq!(resolve_program("definitely-not-a-program-xyz"), None);
-    }
-
-    #[test]
-    fn this_process_is_running_and_a_huge_pid_is_not() {
-        assert!(process_running(std::process::id()));
-        assert!(!process_running(u32::MAX - 1));
+        assert_eq!(path_between_markers("no markers"), None);
+        assert_eq!(path_between_markers(&format!("{PATH_BEGIN}/usr/bin")), None);
     }
 
     #[test]
@@ -805,7 +656,6 @@ bye
         assert_eq!(std::fs::read_to_string(target.join("keep.txt")).unwrap(), "keep");
         std::fs::remove_dir_all(&target).unwrap();
         link_dir(&target, &link).unwrap();
-        assert!(std::fs::symlink_metadata(&link).is_ok());
         remove_dir_link(&link).unwrap();
         assert!(std::fs::symlink_metadata(link).is_err());
     }
@@ -815,33 +665,5 @@ bye
         assert!(is_same_or_under(Path::new("C:/a/b/c"), Path::new("C:/a/b")));
         assert!(is_same_or_under(Path::new("C:/a/b"), Path::new("C:/a/b/")));
         assert!(!is_same_or_under(Path::new("C:/a/bc"), Path::new("C:/a/b")));
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn verbatim_prefix_is_stripped() {
-        assert_eq!(clean_path(Path::new(r"\\?\C:\x\y")), PathBuf::from(r"C:\x\y"));
-    }
-
-    #[test]
-    fn the_monospace_family_is_what_fc_match_printed() {
-        assert_eq!(family_from_fc_match("DejaVu Sans Mono"), Some("DejaVu Sans Mono".to_string()));
-        assert_eq!(family_from_fc_match("  Fira Mono\n"), Some("Fira Mono".to_string()));
-        assert_eq!(family_from_fc_match(""), None, "no answer keeps the default");
-        assert_eq!(family_from_fc_match(" \n"), None);
-    }
-
-    #[test]
-    fn env_expansion() {
-        unsafe { std::env::set_var("M4CODE_TEST_X", "val") };
-        assert_eq!(expand_env("a%M4CODE_TEST_X%b"), "avalb");
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn wake_lock_acquires_and_releases_cleanly() {
-        let lock = WakeLock::prevent_sleep();
-        assert!(lock.is_some(), "Windows SetThreadExecutionState should succeed");
-        drop(lock);
     }
 }

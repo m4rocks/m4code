@@ -22,17 +22,6 @@ export function useNarrow(): boolean {
   return useMediaQuery(NARROW_QUERY);
 }
 
-/** The window's width, followed as it is resized. */
-export function useWindowWidth(): number {
-  const [width, setWidth] = useState(() => window.innerWidth);
-  useEffect(() => {
-    const update = () => setWidth(window.innerWidth);
-    window.addEventListener("resize", update);
-    return () => window.removeEventListener("resize", update);
-  }, []);
-  return width;
-}
-
 /**
  * Whether `window.innerWidth >= minWidth`, updating React state only when the threshold is crossed instead of on
  * every pixel of a window resize.

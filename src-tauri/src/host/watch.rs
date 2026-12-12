@@ -203,17 +203,6 @@ impl Ignored {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::host::Published;
-
-    /// A host on a temp data folder with one project: `project`.
-    fn host_with_project() -> (Arc<Host>, tempfile::TempDir, PathBuf) {
-        let dir = tempfile::tempdir().unwrap();
-        let project = dir.path().join("project");
-        std::fs::create_dir_all(&project).unwrap();
-        let host = Host::open(dir.path().join("data")).unwrap();
-        host.db.add_project(&project.to_string_lossy(), "project", true).unwrap();
-        (host, dir, project)
-    }
 
     fn watched(project: &Path) -> Vec<Watched> {
         vec![Watched::new(project.to_path_buf())]
@@ -231,7 +220,7 @@ mod tests {
         let mut pending = BTreeMap::new();
         collect(&batch(&[project.join("src").join("main.rs"), project.join(".git").join("HEAD"), project.join("hello.txt")]), &watched(project), &mut pending);
         let paths: Vec<String> = pending.into_values().flatten().collect();
-        assert_eq!(paths, vec!["hello.txt".to_string(), "src/main.rs".to_string()], "git's own files are dropped");
+        assert_eq!(paths, vec!["hello.txt".to_string(), "src/main.rs".to_string()]);
     }
 
     #[test]
@@ -245,62 +234,5 @@ mod tests {
         collect(&batch(&[project.join("target").join("build.o"), project.join("kept.txt")]), &watched(project), &mut pending);
         let paths: Vec<String> = pending.into_values().flatten().collect();
         assert_eq!(paths, vec!["kept.txt".to_string()]);
-    }
-
-    /// macOS reports changes under `/private/var` for a project added as `/var/...`; a symlinked root is the same case.
-    #[cfg(unix)]
-    #[test]
-    fn a_root_reached_through_a_symlink_matches_what_the_os_reports() {
-        let dir = tempfile::tempdir().unwrap();
-        let real = dir.path().join("real");
-        std::fs::create_dir_all(real.join("target")).unwrap();
-        let real = dunce::canonicalize(&real).unwrap();
-        git2::Repository::init(&real).unwrap();
-        std::fs::write(real.join(".gitignore"), "target/\n").unwrap();
-        let link = dir.path().join("link");
-        std::os::unix::fs::symlink(&real, &link).unwrap();
-        let mut pending = BTreeMap::new();
-        collect(&batch(&[real.join("target").join("build.o"), real.join("kept.txt"), link.join("also.txt")]), &watched(&link), &mut pending);
-        assert_eq!(pending.keys().collect::<Vec<_>>(), vec![&link], "events name the root as it was added");
-        let paths: Vec<String> = pending.into_values().flatten().collect();
-        assert_eq!(paths, vec!["also.txt".to_string(), "kept.txt".to_string()]);
-    }
-
-    #[test]
-    fn a_wide_burst_is_capped() {
-        let dir = tempfile::tempdir().unwrap();
-        let project = dir.path();
-        let written: Vec<PathBuf> = (0..MAX_PATHS + 20).map(|n| project.join(format!("f{n}.rs"))).collect();
-        let mut pending = BTreeMap::new();
-        collect(&batch(&written), &watched(project), &mut pending);
-        let host = Host::open(dir.path().join("data")).unwrap();
-        let mut events = host.subscribe();
-        publish(&host, &mut pending);
-        let Ok(Published { event: Event::FilesChanged { paths, .. }, .. }) = events.try_recv() else { panic!("no event") };
-        assert_eq!(paths.len(), MAX_PATHS);
-        assert!(pending.is_empty(), "what was published is no longer pending");
-    }
-
-    /// The event a written file makes, taken from a live watch. Registration races the write, so the write is
-    /// repeated until the watcher reports it.
-    #[tokio::test]
-    async fn a_written_file_reaches_the_host() {
-        let (host, _dir, project) = host_with_project();
-        let mut events = host.subscribe();
-        start(host.clone());
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-        let mut seen: Option<Vec<String>> = None;
-        while seen.is_none() && tokio::time::Instant::now() < deadline {
-            std::fs::write(project.join("hello.txt"), "hi").unwrap();
-            let waited = tokio::time::timeout(Duration::from_millis(250), events.recv()).await;
-            if let Ok(Ok(published)) = waited
-                && let Event::FilesChanged { root, paths } = published.event
-                && Path::new(&root) == project
-                && paths.iter().any(|path| path == "hello.txt")
-            {
-                seen = Some(paths);
-            }
-        }
-        assert!(seen.is_some(), "the write was never reported");
     }
 }

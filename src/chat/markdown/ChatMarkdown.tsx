@@ -112,8 +112,7 @@ function CodeFence({ children }: { children?: ReactNode }) {
   );
 }
 
-const Anchor: NonNullable<Components["a"]> = ({ node, href, children, ...props }) => {
-  void node;
+const Anchor: NonNullable<Components["a"]> = ({ node: _node, href, children, ...props }) => {
   // A link with nowhere to go — another scheme, or a path with no conversation to resolve it against — reads as
   // plain text instead of a link that swallows the click.
   if (linkTarget(href ?? "", selectedCwd()).kind === "none") {
@@ -131,88 +130,41 @@ const Anchor: NonNullable<Components["a"]> = ({ node, href, children, ...props }
 };
 
 const components: Components = {
-  pre: ({ node, children }) => {
-    void node;
-    return <CodeFence>{children}</CodeFence>;
-  },
-  code: ({ node, children, ...props }) => {
-    void node;
-    return (
-      <code
-        {...props}
-        className="rounded-[4px] border border-border bg-secondary px-[4px] py-[1px] font-mono text-[0.92em] text-foreground"
-      >
-        {children}
-      </code>
-    );
-  },
-  p: ({ node, ...props }) => {
-    void node;
-    return <p className="my-4 leading-[1.6] first:mt-0 last:mb-0" {...props} />;
-  },
+  pre: ({ node: _node, children }) => <CodeFence>{children}</CodeFence>,
+  code: ({ node: _node, children, ...props }) => (
+    <code
+      {...props}
+      className="rounded-[4px] border border-border bg-secondary px-[4px] py-[1px] font-mono text-[0.92em] text-foreground"
+    >
+      {children}
+    </code>
+  ),
+  p: ({ node: _node, ...props }) => <p className="my-4 leading-[1.6] first:mt-0 last:mb-0" {...props} />,
   a: Anchor,
-  ul: ({ node, ...props }) => {
-    void node;
-    return <ul className="my-4 list-disc space-y-1 pl-[1.1em] marker:text-inherit" {...props} />;
-  },
-  ol: ({ node, ...props }) => {
-    void node;
-    return (
-      <ol className="my-4 list-decimal space-y-1 pl-[1.4em] marker:text-inherit" {...props} />
-    );
-  },
-  li: ({ node, ...props }) => {
-    void node;
-    return <li className="leading-[1.6]" {...props} />;
-  },
-  h1: ({ node, ...props }) => {
-    void node;
-    return <h1 className="mt-4 mb-2 text-[1.3em] leading-[1.35] font-semibold" {...props} />;
-  },
-  h2: ({ node, ...props }) => {
-    void node;
-    return <h2 className="mt-4 mb-2 text-[1.15em] leading-[1.4] font-semibold" {...props} />;
-  },
-  h3: ({ node, ...props }) => {
-    void node;
-    return <h3 className="mt-3 mb-1.5 text-[1.05em] leading-[1.4] font-semibold" {...props} />;
-  },
-  blockquote: ({ node, ...props }) => {
-    void node;
-    return (
-      <blockquote
-        {...props}
-        className="my-4 border-l-[3px] border-muted-foreground pl-4 text-muted-foreground"
-      />
-    );
-  },
-  hr: ({ node, ...props }) => {
-    void node;
-    return <hr {...props} className="my-4 border-border" />;
-  },
-  table: ({ node, ...props }) => {
-    void node;
-    return (
-      <div className="my-4 overflow-x-auto">
-        <table {...props} className="w-full border-collapse text-[0.92em]" />
-      </div>
-    );
-  },
-  th: ({ node, ...props }) => {
-    void node;
-    return (
-      <th
-        {...props}
-        className="border border-border bg-card px-2 py-1 text-left font-medium text-foreground"
-      />
-    );
-  },
-  td: ({ node, ...props }) => {
-    void node;
-    return <td {...props} className="border border-border px-2 py-1 align-top" />;
-  },
-  img: ({ node, ...props }) => {
-    void node;
+  ul: ({ node: _node, ...props }) => (
+    <ul className="my-4 list-disc space-y-1 pl-[1.1em] marker:text-inherit" {...props} />
+  ),
+  ol: ({ node: _node, ...props }) => (
+    <ol className="my-4 list-decimal space-y-1 pl-[1.4em] marker:text-inherit" {...props} />
+  ),
+  li: ({ node: _node, ...props }) => <li className="leading-[1.6]" {...props} />,
+  h1: ({ node: _node, ...props }) => <h1 className="mt-4 mb-2 text-[1.3em] leading-[1.35] font-semibold" {...props} />,
+  h2: ({ node: _node, ...props }) => <h2 className="mt-4 mb-2 text-[1.15em] leading-[1.4] font-semibold" {...props} />,
+  h3: ({ node: _node, ...props }) => <h3 className="mt-3 mb-1.5 text-[1.05em] leading-[1.4] font-semibold" {...props} />,
+  blockquote: ({ node: _node, ...props }) => (
+    <blockquote {...props} className="my-4 border-l-[3px] border-muted-foreground pl-4 text-muted-foreground" />
+  ),
+  hr: ({ node: _node, ...props }) => <hr {...props} className="my-4 border-border" />,
+  table: ({ node: _node, ...props }) => (
+    <div className="my-4 overflow-x-auto">
+      <table {...props} className="w-full border-collapse text-[0.92em]" />
+    </div>
+  ),
+  th: ({ node: _node, ...props }) => (
+    <th {...props} className="border border-border bg-card px-2 py-1 text-left font-medium text-foreground" />
+  ),
+  td: ({ node: _node, ...props }) => <td {...props} className="border border-border px-2 py-1 align-top" />,
+  img: ({ node: _node, ...props }) => {
     return <img {...props} alt={props.alt ?? ""} className="my-4 max-w-full rounded-[6px]" />;
   },
 };

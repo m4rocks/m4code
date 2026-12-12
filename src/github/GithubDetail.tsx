@@ -22,10 +22,11 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Spinner } from "@/ui/spinner";
 import { Textarea } from "@/ui/textarea";
 
+import { ListError } from "./GithubList";
 import {
+  agentActions,
   ago,
   associationBadge,
-  agentActions,
   commitsOf,
   openedLine,
   plural,
@@ -36,15 +37,9 @@ import {
   type AgentAction,
 } from "./pane.logic";
 import { Avatar, LabelPill, StateGlyph, StatePill, TONE_TEXT } from "./parts";
-import { ListError } from "./GithubList";
-
-/**
- * The pane's detail column: the item's header, the metadata card, the Conversation / Commits / Files changed tabs
- * and the comment box. A pull request adds its branches, its size and its reviewers; everything else is the same
- * for an issue.
- */
 
 type Tab = "conversation" | "commits" | "files";
+const MAX_DIFF_LINES = 400;
 
 export function GithubDetailColumn({
   item,
@@ -60,7 +55,6 @@ export function GithubDetailColumn({
   onAsk,
   onCheckout,
 }: {
-  /** The header's facts: the loaded detail, or the row that was clicked while it is on its way. */
   item: GithubItem;
   detail: GithubDetail | undefined;
   repo: GithubRepo | null;
@@ -75,14 +69,13 @@ export function GithubDetailColumn({
   onCheckout: () => void;
 }) {
   const [tab, setTab] = useState<Tab>("conversation");
-  const style = stateStyle(item);
   const pr = detail?.pr ?? null;
 
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex shrink-0 flex-col gap-2 border-b border-border px-3 py-2.5">
         <div className="flex items-start gap-1.5">
-          {stacked ? (
+          {stacked && (
             <Button
               type="button"
               variant="ghost"
@@ -94,16 +87,16 @@ export function GithubDetailColumn({
             >
               <ArrowLeft size={14} />
             </Button>
-          ) : null}
+          )}
           <h2 className="min-w-0 flex-1 text-[16.5px] leading-snug font-semibold break-words text-foreground">
             {item.title} <span className="font-normal text-subtle-foreground">#{item.number}</span>
           </h2>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          <StatePill style={style} />
+          <StatePill style={stateStyle(item)} />
           <span className="text-[13px] text-muted-foreground">{openedLine(item, now)}</span>
-          {pr === null ? null : (
+          {pr && (
             <>
               <span className="inline-flex h-[22px] max-w-full items-center gap-1 rounded-[6px] border border-border bg-inset px-[7px] font-mono text-[12.5px] text-muted-foreground">
                 <GitBranch aria-hidden size={12} className="shrink-0" />
@@ -121,30 +114,62 @@ export function GithubDetailColumn({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          <AskAgent item={item} onAsk={onAsk} />
-          <Button variant="outline" size="sm" onClick={() => onOpenUrl(item.url)} className="h-6 gap-1.5 border-panel-border px-2 text-[12.5px]">
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button size="sm" className="h-6 gap-1 px-2 text-[12.5px]">
+                Ask agent
+                <ChevronDown aria-hidden size={12} />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="w-[240px]">
+              {agentActions(item).map((entry) => (
+                <DropdownMenuItem key={entry.action} className="text-[13.5px]" onSelect={() => onAsk(entry.action)}>
+                  {entry.label}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => onOpenUrl(item.url)}
+            className="h-6 gap-1.5 border-panel-border px-2 text-[12.5px]"
+          >
             <ExternalLink />
             Open on GitHub
           </Button>
-          <MoreActions onCheckout={onCheckout} onOpenUrl={() => onOpenUrl(item.url)} />
-          {fetching ? (
+
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="outline" size="sm" aria-label="More actions" className="size-6 justify-center border-panel-border p-0">
+                <Ellipsis />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="w-[200px]">
+              <DropdownMenuItem className="text-[13.5px]" onSelect={onCheckout}>Check out locally</DropdownMenuItem>
+              <DropdownMenuItem className="text-[13.5px]" onSelect={() => onOpenUrl(item.url)}>Open on GitHub</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+
+          {fetching && (
             <span className="flex items-center gap-1.5 text-muted-foreground">
               <Spinner className="size-[13px]" />
               <span className="text-[12.5px]">Refreshing…</span>
             </span>
-          ) : null}
+          )}
         </div>
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto">
         {error ? (
           <ListError error={error} />
-        ) : detail === null || detail === undefined ? (
+        ) : !detail ? (
           <DetailSkeleton />
         ) : (
           <>
             <MetaCard detail={detail} />
-            {pr === null ? null : (
+            {pr && (
               <div className="flex items-end gap-0.5 border-b border-border px-3">
                 <LineTab label="Conversation" active={tab === "conversation"} onClick={() => setTab("conversation")} />
                 <LineTab label="Commits" count={pr.commits} active={tab === "commits"} onClick={() => setTab("commits")} />
@@ -152,9 +177,9 @@ export function GithubDetailColumn({
               </div>
             )}
             <div className="flex flex-col gap-2.5 px-3 py-2.5">
-              {pr !== null && tab === "commits" ? (
+              {pr && tab === "commits" ? (
                 <CommitsTab detail={detail} now={now} />
-              ) : pr !== null && tab === "files" ? (
+              ) : pr && tab === "files" ? (
                 <FilesTab files={detail.files} detail={detail} repo={repo} />
               ) : (
                 <Conversation detail={detail} canTriage={repo?.info.canTriage ?? false} now={now} onComment={onComment} />
@@ -164,51 +189,6 @@ export function GithubDetailColumn({
         )}
       </div>
     </div>
-  );
-}
-
-function AskAgent({ item, onAsk }: { item: GithubItem; onAsk: (action: AgentAction) => void }) {
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button size="sm" className="h-6 gap-1 px-2 text-[12.5px]">
-          Ask agent
-          <ChevronDown aria-hidden size={12} />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-[240px]">
-        {agentActions(item).map((entry) => (
-          <DropdownMenuItem key={entry.action} className="text-[13.5px]" onSelect={() => onAsk(entry.action)}>
-            {entry.label}
-          </DropdownMenuItem>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
-function MoreActions({ onCheckout, onOpenUrl }: { onCheckout: () => void; onOpenUrl: () => void }) {
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button
-          variant="outline"
-          size="sm"
-          aria-label="More actions"
-          className="size-6 justify-center border-panel-border p-0"
-        >
-          <Ellipsis />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-[200px]">
-        <DropdownMenuItem className="text-[13.5px]" onSelect={onCheckout}>
-          Check out locally
-        </DropdownMenuItem>
-        <DropdownMenuItem className="text-[13.5px]" onSelect={onOpenUrl}>
-          Open on GitHub
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
   );
 }
 
@@ -223,7 +203,7 @@ function LineTab({ label, count, active, onClick }: { label: string; count?: num
       )}
     >
       {label}
-      {count === undefined ? null : (
+      {count !== undefined && (
         <span className="inline-flex h-4 min-w-[18px] items-center justify-center rounded-full bg-accent px-[5px] text-[11.5px] text-muted-foreground">
           {count}
         </span>
@@ -232,56 +212,49 @@ function LineTab({ label, count, active, onClick }: { label: string; count?: num
   );
 }
 
-/** The card every part of a conversation is drawn in. */
 function Card({ children, outline }: { children: ReactNode; outline?: string }) {
   return (
-    <div
-      className="flex flex-col overflow-hidden rounded-[8px] border bg-card"
-      style={{ borderColor: outline ?? "var(--border)" }}
-    >
+    <div className="flex flex-col overflow-hidden rounded-[8px] border bg-card" style={{ borderColor: outline ?? "var(--border)" }}>
       {children}
     </div>
   );
 }
 
 function CardHeader({ children }: { children: ReactNode }) {
-  return <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-2 border-b border-border bg-card-header px-3 py-1.5">{children}</div>;
+  return (
+    <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-2 border-b border-border bg-card-header px-3 py-1.5">
+      {children}
+    </div>
+  );
 }
 
 function MetaCard({ detail }: { detail: GithubDetail }) {
-  const pr = detail.pr;
-  const reviewers =
-    pr === null
-      ? []
-      : [
-          ...pr.reviews.map((review) => ({ who: review.who, state: review.state })),
-          ...pr.requested
-            .filter((who) => !pr.reviews.some((review) => review.who === who))
-            .map((who) => ({ who, state: "REQUESTED" })),
-        ];
-  const hasAny =
-    detail.item.labels.length > 0 ||
-    detail.item.assignees.length > 0 ||
-    detail.item.milestone !== null ||
-    reviewers.length > 0;
-  if (!hasAny) return null;
+  const { pr, item } = detail;
+  const reviewers = pr
+    ? [
+        ...pr.reviews.map((r) => ({ who: r.who, state: r.state })),
+        ...pr.requested.filter((who) => !pr.reviews.some((r) => r.who === who)).map((who) => ({ who, state: "REQUESTED" })),
+      ]
+    : [];
+  if (!item.labels.length && !item.assignees.length && !item.milestone && !reviewers.length) return null;
+
   return (
     <div className="px-3 pt-2.5">
       <Card>
         <div className="flex flex-col gap-1.5 px-3 py-2">
-          {detail.item.labels.length > 0 ? (
+          {item.labels.length > 0 && (
             <MetaRow label="LABELS">
               <span className="flex flex-wrap gap-1.5">
-                {detail.item.labels.map((label) => (
+                {item.labels.map((label) => (
                   <LabelPill key={label.id || label.name} label={label} />
                 ))}
               </span>
             </MetaRow>
-          ) : null}
-          {detail.item.assignees.length > 0 ? (
+          )}
+          {item.assignees.length > 0 && (
             <MetaRow label="ASSIGNEES">
               <span className="flex flex-wrap items-center gap-2">
-                {detail.item.assignees.map((user) => (
+                {item.assignees.map((user) => (
                   <span key={user.id || user.login} className="flex items-center gap-1.5 text-[13px] text-muted-foreground">
                     <Avatar login={user.login} size={16} />
                     {user.login}
@@ -289,13 +262,13 @@ function MetaCard({ detail }: { detail: GithubDetail }) {
                 ))}
               </span>
             </MetaRow>
-          ) : null}
-          {detail.item.milestone !== null ? (
+          )}
+          {item.milestone && (
             <MetaRow label="MILESTONE">
-              <span className="text-[13px] text-muted-foreground">{detail.item.milestone.title}</span>
+              <span className="text-[13px] text-muted-foreground">{item.milestone.title}</span>
             </MetaRow>
-          ) : null}
-          {reviewers.length > 0 ? (
+          )}
+          {reviewers.length > 0 && (
             <MetaRow label="REVIEWERS">
               <span className="flex flex-wrap items-center gap-2">
                 {reviewers.map((reviewer) => {
@@ -309,7 +282,7 @@ function MetaCard({ detail }: { detail: GithubDetail }) {
                 })}
               </span>
             </MetaRow>
-          ) : null}
+          )}
         </div>
       </Card>
     </div>
@@ -319,8 +292,88 @@ function MetaCard({ detail }: { detail: GithubDetail }) {
 function MetaRow({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="flex min-h-[20px] items-start gap-2.5">
-      <span className="w-[78px] shrink-0 pt-0.5 text-[11.5px] font-semibold tracking-[0.08em] text-subtle-foreground uppercase">{label}</span>
+      <span className="w-[78px] shrink-0 pt-0.5 text-[11.5px] font-semibold tracking-[0.08em] text-subtle-foreground uppercase">
+        {label}
+      </span>
       <span className="min-w-0 flex-1 pt-px">{children}</span>
+    </div>
+  );
+}
+
+function CommentCard({
+  author,
+  meta,
+  assoc,
+  body,
+  emptyText,
+  reactions,
+}: {
+  author: string;
+  meta: string;
+  assoc: string;
+  body: string;
+  emptyText?: string;
+  reactions: { content: string; count: number; mine: boolean }[];
+}) {
+  const badge = associationBadge(assoc);
+  const shownReactions = reactions.filter((r) => r.count > 0);
+  return (
+    <Card>
+      <CardHeader>
+        <Avatar login={author} size={20} />
+        <span className="text-[14px] font-semibold text-foreground">{author}</span>
+        <span className="text-[13px] text-muted-foreground">{meta}</span>
+        {badge && (
+          <span className="rounded-full border border-panel-border px-[7px] py-px text-[12px] font-medium text-muted-foreground">
+            {badge}
+          </span>
+        )}
+      </CardHeader>
+      <div className="flex flex-col gap-2.5 p-3">
+        {body.trim() === "" && emptyText ? (
+          <p className="text-xs text-subtle-foreground">{emptyText}</p>
+        ) : (
+          <ChatMarkdown text={body} className="text-[14.5px]" />
+        )}
+        {shownReactions.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {shownReactions.map((r) => (
+              <span
+                key={r.content}
+                title={`${r.count} ${r.content.toLowerCase().replaceAll("_", " ")}`}
+                className={cn(
+                  "inline-flex h-[22px] items-center gap-1 rounded-[11px] border px-2 text-xs",
+                  r.mine ? "border-primary text-foreground" : "border-border bg-card-header text-muted-foreground",
+                )}
+              >
+                <span aria-hidden>{reactionEmoji(r.content)}</span>
+                {r.count}
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+    </Card>
+  );
+}
+
+function CommitRow({
+  commit,
+  now,
+  padded,
+}: {
+  commit: { short: string; headline: string; author: string; created: number };
+  now: number;
+  padded?: boolean;
+}) {
+  return (
+    <div className={cn("flex items-center gap-2", padded && "px-1")}>
+      <GitCommitHorizontal aria-hidden size={14} className="shrink-0 text-subtle-foreground" />
+      <span className="shrink-0 font-mono text-[12.5px] text-primary">{commit.short}</span>
+      <span className="min-w-0 flex-1 truncate text-[14px] text-foreground">{commit.headline}</span>
+      <span className="shrink-0 text-[12.5px] text-subtle-foreground">
+        {commit.author} · {ago(commit.created, now)}
+      </span>
     </div>
   );
 }
@@ -332,32 +385,20 @@ function Conversation({
   onComment,
 }: {
   detail: GithubDetail;
-  /** Only a triager may comment on a locked conversation. */
   canTriage: boolean;
   now: number;
   onComment: (body: string) => Promise<unknown>;
 }) {
   return (
     <div className="flex flex-col gap-3">
-      <Card>
-        <CardHeader>
-          <Avatar login={detail.item.author} size={20} />
-          <span className="text-[14px] font-semibold text-foreground">{detail.item.author}</span>
-          <span className="text-[13px] text-muted-foreground">
-            {detail.item.state === "merged" ? "merged" : "opened"} {ago(detail.item.created, now)}
-            {detail.edited ? " · edited" : ""}
-          </span>
-          <AssocBadge assoc={detail.assoc} />
-        </CardHeader>
-        <div className="flex flex-col gap-2.5 p-3">
-          {detail.body.trim() === "" ? (
-            <p className="text-xs text-subtle-foreground">No description provided.</p>
-          ) : (
-            <ChatMarkdown text={detail.body} className="text-[14.5px]" />
-          )}
-          <Reactions reactions={detail.reactions} />
-        </div>
-      </Card>
+      <CommentCard
+        author={detail.item.author}
+        meta={`${detail.item.state === "merged" ? "merged" : "opened"} ${ago(detail.item.created, now)}${detail.edited ? " · edited" : ""}`}
+        assoc={detail.assoc}
+        body={detail.body}
+        emptyText="No description provided."
+        reactions={detail.reactions}
+      />
 
       {detail.timeline.map((entry, index) => (
         <TimelineEntry key={entryKey(entry, index)} entry={entry} now={now} />
@@ -391,27 +432,19 @@ function entryKey(entry: GithubEntry, index: number): string {
 function TimelineEntry({ entry, now }: { entry: GithubEntry; now: number }) {
   switch (entry.type) {
     case "comment": {
-      const comment = entry.comment;
+      const { comment } = entry;
       return (
-        <Card>
-          <CardHeader>
-            <Avatar login={comment.author} size={20} />
-            <span className="text-[14px] font-semibold text-foreground">{comment.author}</span>
-            <span className="text-[13px] text-muted-foreground">
-              commented {ago(comment.created, now)}
-              {comment.edited ? " · edited" : ""}
-            </span>
-            <AssocBadge assoc={comment.assoc} />
-          </CardHeader>
-          <div className="flex flex-col gap-2.5 p-3">
-            <ChatMarkdown text={comment.body} className="text-[14.5px]" />
-            <Reactions reactions={comment.reactions} />
-          </div>
-        </Card>
+        <CommentCard
+          author={comment.author}
+          meta={`commented ${ago(comment.created, now)}${comment.edited ? " · edited" : ""}`}
+          assoc={comment.assoc}
+          body={comment.body}
+          reactions={comment.reactions}
+        />
       );
     }
     case "review": {
-      const review = entry.review;
+      const { review } = entry;
       const verdict = reviewVerb(review.state);
       return (
         <Card outline={`color-mix(in srgb, var(--state-${verdict.tone}) 50%, transparent)`}>
@@ -424,21 +457,23 @@ function TimelineEntry({ entry, now }: { entry: GithubEntry; now: number }) {
             </span>
             <span className="ml-auto text-[12.5px] text-subtle-foreground">{ago(review.created, now)}</span>
           </CardHeader>
-          {review.body.trim() !== "" ? (
+          {review.body.trim() !== "" && (
             <div className="p-3">
               <ChatMarkdown text={review.body} className="text-[14.5px]" />
             </div>
-          ) : null}
-          {review.comments.map((comment, index) => (
-            <div key={`${comment.path}-${index}`} className="flex flex-col border-t border-border">
+          )}
+          {review.comments.map((comment, i) => (
+            <div key={`${comment.path}-${i}`} className="flex flex-col border-t border-border">
               <div className="flex flex-wrap items-center gap-2 px-3 py-1.5">
                 <span className="font-mono text-[12.5px] text-muted-foreground">
                   {comment.path}
                   {comment.line === null ? "" : `:${comment.line}`}
                 </span>
-                {comment.outdated ? (
-                  <span className="rounded-full border border-panel-border px-1.5 py-px text-[11.5px] text-muted-foreground">Outdated</span>
-                ) : null}
+                {comment.outdated && (
+                  <span className="rounded-full border border-panel-border px-1.5 py-px text-[11.5px] text-muted-foreground">
+                    Outdated
+                  </span>
+                )}
               </div>
               <Hunk hunk={comment.hunk} />
               <div className="p-3">
@@ -450,74 +485,30 @@ function TimelineEntry({ entry, now }: { entry: GithubEntry; now: number }) {
       );
     }
     case "event": {
-      const event = entry.event;
+      const { event } = entry;
       return (
         <div className="flex flex-wrap items-center gap-1.5 px-1 text-[13px]">
-          <span aria-hidden className="text-subtle-foreground">
-            •
-          </span>
+          <span aria-hidden className="text-subtle-foreground">•</span>
           <span className="font-medium text-muted-foreground">{event.actor}</span>
           <span className="text-muted-foreground">{event.what}</span>
-          {event.label === null ? null : <LabelPill label={event.label} />}
+          {event.label && <LabelPill label={event.label} />}
           <span className="text-subtle-foreground">{ago(event.created, now)}</span>
         </div>
       );
     }
-    case "commit": {
-      const commit = entry.commit;
-      return (
-        <div className="flex items-center gap-2 px-1">
-          <GitCommitHorizontal aria-hidden size={14} className="shrink-0 text-subtle-foreground" />
-          <span className="shrink-0 font-mono text-[12.5px] text-primary">{commit.short}</span>
-          <span className="min-w-0 flex-1 truncate text-[14px] text-foreground">{commit.headline}</span>
-          <span className="shrink-0 text-[12.5px] text-subtle-foreground">
-            {commit.author} · {ago(commit.created, now)}
-          </span>
-        </div>
-      );
-    }
+    case "commit":
+      return <CommitRow commit={entry.commit} now={now} padded />;
   }
 }
 
-function AssocBadge({ assoc }: { assoc: string }) {
-  const badge = associationBadge(assoc);
-  if (badge === null) return null;
-  return (
-    <span className="rounded-full border border-panel-border px-[7px] py-px text-[12px] font-medium text-muted-foreground">{badge}</span>
-  );
-}
-
-function Reactions({ reactions }: { reactions: { content: string; count: number; mine: boolean }[] }) {
-  const shown = reactions.filter((reaction) => reaction.count > 0);
-  if (shown.length === 0) return null;
-  return (
-    <div className="flex flex-wrap items-center gap-1.5">
-      {shown.map((reaction) => (
-        <span
-          key={reaction.content}
-          title={`${reaction.count} ${reaction.content.toLowerCase().replaceAll("_", " ")}`}
-          className={cn(
-            "inline-flex h-[22px] items-center gap-1 rounded-[11px] border px-2 text-xs",
-            reaction.mine ? "border-primary text-foreground" : "border-border bg-card-header text-muted-foreground",
-          )}
-        >
-          <span aria-hidden>{reactionEmoji(reaction.content)}</span>
-          {reaction.count}
-        </span>
-      ))}
-    </div>
-  );
-}
-
-/** The last lines of a review's hunk, with the added and removed ones banded. */
 function Hunk({ hunk }: { hunk: string }) {
-  const lines = hunk.split("\n").slice(-6).filter((line) => line !== "");
+  const lines = hunk.split("\n").slice(-6).filter(Boolean);
   if (lines.length === 0) return null;
   return (
     <div className="overflow-hidden border-y border-border bg-inset py-1 font-mono text-[12.5px]">
-      {lines.map((line, index) => (
+      {lines.map((line, i) => (
         <div
-          key={index}
+          key={i}
           className={cn(
             "px-2.5 whitespace-nowrap",
             line.startsWith("+") ? "bg-diff-added" : line.startsWith("-") ? "bg-diff-removed" : "",
@@ -536,7 +527,7 @@ function CommentBox({ onComment }: { onComment: (body: string) => Promise<unknow
 
   const submit = async () => {
     const text = body.trim();
-    if (text === "" || sending) return;
+    if (!text || sending) return;
     setSending(true);
     try {
       await onComment(text);
@@ -557,10 +548,10 @@ function CommentBox({ onComment }: { onComment: (body: string) => Promise<unknow
           aria-label="Add a comment"
           placeholder="Leave a comment (Markdown)"
           value={body}
-          onChange={(event) => setBody(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-              event.preventDefault();
+          onChange={(e) => setBody(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+              e.preventDefault();
               void submit();
             }
           }}
@@ -581,24 +572,15 @@ function CommitsTab({ detail, now }: { detail: GithubDetail; now: number }) {
   if (commits.length === 0) return <p className="text-xs text-subtle-foreground">No commits loaded.</p>;
   return (
     <div className="flex flex-col gap-2">
-      {commits.map((commit, index) => (
-        <div key={`${commit.short}-${index}`} className="flex items-center gap-2">
-          <GitCommitHorizontal aria-hidden size={14} className="shrink-0 text-subtle-foreground" />
-          <span className="shrink-0 font-mono text-[12.5px] text-primary">{commit.short}</span>
-          <span className="min-w-0 flex-1 truncate text-[14px] text-foreground">{commit.headline}</span>
-          <span className="shrink-0 text-[12.5px] text-subtle-foreground">
-            {commit.author} · {ago(commit.created, now)}
-          </span>
-        </div>
+      {commits.map((commit, i) => (
+        <CommitRow key={`${commit.short}-${i}`} commit={commit} now={now} />
       ))}
-      {detail.next === null ? null : (
+      {detail.next !== null && (
         <p className="text-xs text-subtle-foreground">More activity exists: open Conversation and load more to see later commits.</p>
       )}
     </div>
   );
 }
-
-const MAX_DIFF_LINES = 400;
 
 function FilesTab({ files, detail, repo }: { files: GithubFile[]; detail: GithubDetail; repo: GithubRepo | null }) {
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -609,8 +591,9 @@ function FilesTab({ files, detail, repo }: { files: GithubFile[]; detail: Github
       </p>
     );
   }
-  const additions = files.reduce((total, file) => total + file.additions, 0);
-  const deletions = files.reduce((total, file) => total + file.deletions, 0);
+  const additions = files.reduce((sum, f) => sum + f.additions, 0);
+  const deletions = files.reduce((sum, f) => sum + f.deletions, 0);
+  const url = repo && repo.repo.url !== "" ? `${repo.repo.url}/pull/${detail.item.number}/files` : null;
   return (
     <div className="flex flex-col gap-2.5">
       <p className="text-[13px] text-muted-foreground">
@@ -622,17 +605,12 @@ function FilesTab({ files, detail, repo }: { files: GithubFile[]; detail: Github
           key={file.path}
           file={file}
           open={expanded === file.path}
-          onToggle={() => setExpanded((current) => (current === file.path ? null : file.path))}
-          url={fileUrl(repo, detail.item.number)}
+          onToggle={() => setExpanded((cur) => (cur === file.path ? null : file.path))}
+          url={url}
         />
       ))}
     </div>
   );
-}
-
-function fileUrl(repo: GithubRepo | null, number: number): string | null {
-  if (repo === null || repo.repo.url === "") return null;
-  return `${repo.repo.url}/pull/${number}/files`;
 }
 
 function FileCard({ file, open, onToggle, url }: { file: GithubFile; open: boolean; onToggle: () => void; url: string | null }) {
@@ -652,17 +630,17 @@ function FileCard({ file, open, onToggle, url }: { file: GithubFile; open: boole
           <ChevronRight aria-hidden size={12} className="shrink-0 text-subtle-foreground" />
         )}
         <span className="min-w-0 flex-1 truncate font-mono text-[13px] text-foreground">{file.path}</span>
-        {file.status === "modified" || file.status === "" ? null : (
+        {file.status && file.status !== "modified" && (
           <span className="rounded-full border border-panel-border px-1.5 py-px text-[11.5px] text-muted-foreground">{file.status}</span>
         )}
         <span className="text-[12.5px] text-state-open">+{file.additions}</span>
         <span className="text-[12.5px] text-state-closed">−{file.deletions}</span>
       </button>
-      {open ? (
-        file.noPatch ? (
+      {open &&
+        (file.noPatch ? (
           <p className="p-3 text-xs text-subtle-foreground">
             No inline diff for this file (binary or too large).{" "}
-            {url === null ? null : (
+            {url && (
               <a href={url} target="_blank" rel="noreferrer" className="text-primary underline-offset-2 hover:underline">
                 Open on GitHub
               </a>
@@ -671,9 +649,9 @@ function FileCard({ file, open, onToggle, url }: { file: GithubFile; open: boole
           </p>
         ) : (
           <div className="overflow-x-auto py-1 font-mono text-[12.5px]">
-            {shown.map((line, index) => (
+            {shown.map((line, i) => (
               <div
-                key={index}
+                key={i}
                 className={cn(
                   "flex whitespace-nowrap",
                   line.kind === "add" ? "bg-diff-added" : line.kind === "del" ? "bg-diff-removed" : line.kind === "hunk" ? "text-muted-foreground" : "",
@@ -683,25 +661,23 @@ function FileCard({ file, open, onToggle, url }: { file: GithubFile; open: boole
                 <span className="w-10 shrink-0 pr-1.5 text-right text-subtle-foreground">{line.old ?? ""}</span>
                 <span className="w-10 shrink-0 pr-1.5 text-right text-subtle-foreground">{line.new ?? ""}</span>
                 <span className="w-3 shrink-0 text-muted-foreground">{line.kind === "add" ? "+" : line.kind === "del" ? "-" : " "}</span>
-                <span>{line.text === "" ? " " : line.text}</span>
+                <span>{line.text || " "}</span>
               </div>
             ))}
-            {hidden > 0 ? (
+            {hidden > 0 && (
               <div className="p-2">
                 <Button variant="ghost" size="xs" onClick={() => setAll(true)} className="gap-1 text-muted-foreground">
                   <ChevronDown />
                   Show {hidden} more lines
                 </Button>
               </div>
-            ) : null}
+            )}
           </div>
-        )
-      ) : null}
+        ))}
     </Card>
   );
 }
 
-/** The shape of a detail that has not arrived: a header, a body and two comments. */
 function DetailSkeleton() {
   return (
     <div aria-hidden className="flex animate-pulse flex-col gap-3 p-4">
@@ -711,8 +687,8 @@ function DetailSkeleton() {
             <div className="size-5 rounded-full bg-muted" />
             <div className="h-2.5 w-[30%] rounded-[4px] bg-muted" />
           </div>
-          {Array.from({ length: bars }, (_, index) => (
-            <div key={index} className="h-2 rounded-[4px] bg-muted" style={{ width: `${[95, 80, 88, 50][index % 4]}%` }} />
+          {Array.from({ length: bars }, (_, i) => (
+            <div key={i} className="h-2 rounded-[4px] bg-muted" style={{ width: `${[95, 80, 88, 50][i % 4]}%` }} />
           ))}
         </div>
       ))}

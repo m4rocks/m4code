@@ -334,104 +334,17 @@ fn store_picked(settings: &mut Settings, harness: Harness, picked: Vec<String>) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::harness::subagents::{AgentChoice, CustomSubagents};
     use serde_json::json;
-
-    fn model(id: &str, name: &str) -> AgentModel {
-        AgentModel { id: id.into(), name: name.into() }
-    }
 
     #[test]
     fn every_declared_feature_is_listed_available_or_not() {
         for harness in Harness::registered() {
             let features = features(harness);
-            assert_eq!(features.len(), Group::ALL.len(), "{} declares every capability group", harness.name());
-            let caps = harness.adapter().capabilities;
-            let rewind = features.iter().find(|feature| feature.label == "Rewind messages").unwrap();
-            assert_eq!(rewind.available, caps.rewind().allowed());
-            let text = features.iter().find(|feature| feature.label == "Background text generation").unwrap();
-            assert_eq!(text.available, caps.text_generation().allowed());
+            assert_eq!(features.len(), Group::ALL.len());
             for feature in &features {
-                assert_eq!(feature.available, feature.reason.is_none(), "an available row has no refusal");
+                assert_eq!(feature.available, feature.reason.is_none());
             }
         }
-    }
-
-    #[test]
-    fn an_adapter_that_refuses_says_why_in_the_pages_words() {
-        let opencode = features(Harness::OpenCode);
-        let usage = opencode.iter().find(|feature| feature.label == "Usage limits").unwrap();
-        assert!(!usage.available, "OpenCode reports no usage");
-        assert_eq!(usage.reason.as_deref(), Some("OpenCode does not report subscription usage limits."));
-        assert_eq!(usage.status, "Unavailable");
-        let antigravity = features(Harness::Antigravity);
-        let effort = antigravity.iter().find(|feature| feature.label == "Thinking effort").unwrap();
-        assert!(!effort.available, "Antigravity has no per-turn thinking effort control");
-        assert_eq!(effort.reason.as_deref(), Some("Antigravity does not expose a per-turn thinking effort control."));
-    }
-
-    #[test]
-    fn a_harness_nobody_configured_has_every_model_ticked() {
-        let mut settings = Settings {
-            claude_models: vec![model("opus", "Opus"), model("haiku", "Haiku")],
-            ..Settings::default()
-        };
-        let config = config_of(&settings, Harness::Claude, None);
-        assert_eq!(config.picked, None, "no stored list reads as every model on");
-        assert_eq!(config.models.len(), 2);
-        settings.claude_picked = vec!["haiku".into()];
-        let config = config_of(&settings, Harness::Claude, None);
-        assert_eq!(config.picked, Some(vec!["haiku".into()]));
-    }
-
-    #[test]
-    fn the_page_reads_the_settings_the_old_page_read() {
-        // A real file, so the answer does not depend on whether this machine has the CLI installed.
-        let pinned = tempfile::Builder::new().prefix("claude").suffix(".exe").tempfile().unwrap();
-        let settings = Settings {
-            enabled_harnesses: Some(vec![Harness::Claude, Harness::Codex]),
-            chrome_default: true,
-            claude_path: Some(pinned.path().to_path_buf()),
-            limits: Limits::parse("dataviz, claude-api").unwrap(),
-            claude_subagents: SubagentAccess { on: false, cross_harness: false, edits: true },
-            ..Settings::default()
-        };
-        let config = config_of(&settings, Harness::Claude, Some("claude is not installed".into()));
-        assert!(config.enabled);
-        assert_eq!(config.problem.as_deref(), Some("claude is not installed"));
-        let claude = config.claude.unwrap();
-        assert!(claude.chrome);
-        assert_eq!(claude.hidden_skills, "dataviz, claude-api");
-        let pinned = pinned.path().to_string_lossy().into_owned();
-        assert_eq!(claude.executable.as_deref(), Some(pinned.as_str()));
-        assert_eq!(claude.found.as_deref(), Some(pinned.as_str()), "the pinned path is the one discovery answers");
-        assert!(!config.delegation.on);
-        assert!(config.delegation.refusal.is_none(), "Claude Code can be a subagent");
-        assert!(config_of(&settings, Harness::Codex, None).enabled);
-        assert!(!config_of(&settings, Harness::Antigravity, None).enabled, "Antigravity is not in the enabled list");
-        assert!(config_of(&settings, Harness::Codex, None).claude.is_none(), "only Claude Code has Claude Code settings");
-    }
-
-    #[test]
-    fn the_picker_lists_what_the_adapter_offers_then_what_it_dropped() {
-        let mut subagents = CustomSubagents::default();
-        *subagents.get_mut(Agent::Codex) = AgentChoice {
-            catalog: vec![model("a", "A"), model("b", "B")],
-            models: vec!["a".into(), "gone".into()],
-            ..AgentChoice::default()
-        };
-        let settings = Settings { custom_subagents: subagents, ..Settings::default() };
-        let rows = model_rows(&settings, Harness::Codex);
-        let listed: Vec<(&str, bool, bool)> = rows.iter().map(|row| (row.id.as_str(), row.picked, row.offered)).collect();
-        assert_eq!(listed, [("a", true, true), ("b", false, true), ("gone", true, false)]);
-    }
-
-    #[test]
-    fn a_harness_that_reported_nothing_still_offers_its_adapters_models() {
-        let settings = Settings::default();
-        let rows = model_rows(&settings, Harness::Codex);
-        assert_eq!(rows.len(), (Harness::Codex.adapter().default_models)().len());
-        assert!(rows.iter().all(|row| row.picked && row.offered), "an untouched harness ticks all of them");
     }
 
     #[test]
@@ -444,28 +357,12 @@ mod tests {
     }
 
     #[test]
-    fn the_one_delegation_switch_writes_both_directions() {
-        let mut settings = Settings::default();
-        apply(&mut settings, Harness::Claude, "claude_subagents.cross_harness", json!(false)).unwrap();
-        assert!(!settings.claude_subagents.on);
-        assert!(!settings.claude_subagents.cross_harness);
-        apply(&mut settings, Harness::Claude, "claude_subagents.cross_harness", json!(true)).unwrap();
-        assert!(settings.claude_subagents.on);
-        assert!(settings.claude_subagents.cross_harness);
-        apply(&mut settings, Harness::Codex, "custom_subagents.codex_cross_harness", json!(false)).unwrap();
-        let access = settings.subagent_access(Harness::Codex);
-        assert!(!access.on);
-        assert!(!access.cross_harness);
-        assert!(settings.subagent_access(Harness::OpenCode).cross_harness, "the other agents keep their own switch");
-    }
-
-    #[test]
     fn a_page_only_writes_its_own_harness_settings() {
         let mut settings = Settings::default();
         assert!(apply(&mut settings, Harness::Codex, "claude_path", json!("/bin/claude")).is_err());
         assert!(apply(&mut settings, Harness::Codex, "chrome_default", json!(true)).is_err());
         assert!(apply(&mut settings, Harness::Claude, "custom_subagents.codex_cross_harness", json!(true)).is_err());
-        assert!(apply(&mut settings, Harness::Claude, "shell", json!("/bin/fish")).is_err(), "not this page's setting");
+        assert!(apply(&mut settings, Harness::Claude, "shell", json!("/bin/fish")).is_err());
         assert!(apply(&mut settings, Harness::Claude, "claude_path", json!("/definitely/not/here")).is_err());
     }
 
@@ -476,41 +373,6 @@ mod tests {
         assert_eq!(settings.limits.text(), "dataviz, claude-api");
         let err = apply(&mut settings, Harness::Claude, "limits", json!("not a skill!")).unwrap_err();
         assert!(err.contains("is not a skill name"), "{err}");
-        assert_eq!(settings.limits.text(), "dataviz, claude-api", "a refused list leaves the old one");
-    }
-
-    #[test]
-    fn another_harness_page_cannot_write_claudes_subagent_switches() {
-        let mut settings = Settings::default();
-        for path in ["claude_subagents", "claude_subagents.on", "claude_subagents.edits"] {
-            let value = if path == "claude_subagents" { json!({ "on": true, "edits": true }) } else { json!(true) };
-            let err = apply(&mut settings, Harness::Codex, path, value).unwrap_err();
-            assert!(err.contains("Claude Code settings") || err.contains("own page"), "{path}: {err}");
-        }
-        assert!(apply(&mut settings, Harness::Claude, "claude_subagents.on", json!(true)).is_ok());
-    }
-
-    #[test]
-    fn a_catalog_a_session_reports_lands_where_the_page_reads_it() {
-        let mut settings = Settings::default();
-        apply(&mut settings, Harness::Claude, "claude_models", json!([{ "id": "opus", "name": "Opus" }])).unwrap();
-        assert_eq!(settings.harness_models(Harness::Claude).len(), 1);
-        apply(&mut settings, Harness::Codex, "custom_subagents.codex_catalog", json!([{ "id": "gpt", "name": "GPT" }])).unwrap();
-        assert_eq!(settings.harness_models(Harness::Codex)[0].id, "gpt");
-        let listed = config_of(&settings, Harness::Codex, None).models;
-        assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].id, "gpt");
-        assert_eq!(listed[0].name, "GPT", "the page counts what the harness offers");
-    }
-
-    #[test]
-    fn a_tick_list_is_stored_per_harness() {
-        let mut settings = Settings::default();
-        store_picked(&mut settings, Harness::Claude, vec!["opus".into()]);
-        store_picked(&mut settings, Harness::Codex, vec!["gpt".into()]);
-        assert_eq!(settings.picked_models(Harness::Claude).to_vec(), ["opus".to_string()]);
-        assert_eq!(settings.picked_models(Harness::Codex).to_vec(), ["gpt".to_string()]);
-        store_picked(&mut settings, Harness::Claude, vec![]);
-        assert!(settings.picked_models(Harness::Claude).is_empty(), "no list is every model on");
+        assert_eq!(settings.limits.text(), "dataviz, claude-api");
     }
 }

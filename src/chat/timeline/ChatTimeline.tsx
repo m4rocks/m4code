@@ -32,7 +32,6 @@ import { foldTurns, type ActivityBlockData } from "./fold.logic";
 import { turnIsRunning } from "./status.logic";
 import {
   AgentMessageRow,
-  BoundaryRow,
   NoticeRow,
   SubagentReportRow,
   UserMessageRow,
@@ -152,7 +151,7 @@ const StepRow = memo(function StepRow({
     case "notice":
       return <NoticeRow row={row} />;
     case "boundary":
-      return <BoundaryRow row={row} />;
+      return null;
     case "report":
       return (
         <SubagentReportRow

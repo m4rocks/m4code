@@ -298,12 +298,3 @@ export function SubagentReportRow({
     </NoticeCard>
   );
 }
-
-/**
- * A worktree switch. The old app drew nothing here at all: the user's next bubble already says the conversation
- * moved, and a rule with a label in it would be one more thing between two messages.
- */
-export function BoundaryRow({ row }: { row: Extract<TimelineRow, { kind: "boundary" }> }) {
-  void row;
-  return null;
-}

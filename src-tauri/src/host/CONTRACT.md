@@ -23,7 +23,6 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `threads.setHarness` | `{ id, harness, model?, effort? }` hands the conversation to another harness | `null` |
 | `threads.triage` | `{ id, action: "settle"\|"unsettle"\|"pin"\|"unpin"\|"archive"\|"unarchive"\|"snooze"\|"unsnooze"\|"read"\|"unread"\|"move", until?: number, position?: number }`; `move` sets where the session sorts in the list, on the ms scale of `createdAt` | `null` |
 | `threads.interrupt` | `{ id }` stops the running turn | `null` |
-| `threads.stop` | `{ id }` ends the agent process | `null` |
 | `threads.compact` | `{ id }` | `null` |
 | `threads.attachGithub` | `{ id, repo?, pull: boolean, number: number, title?, state? }` attaches a GitHub issue or pull request to the session | `null` |
 | `threads.detachGithub` | `{ id, repo?, pull: boolean, number: number }` removes an attached GitHub issue or pull request | `null` |
@@ -31,7 +30,6 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `threads.fork` | `{ id, entryIndex }` | `ThreadSummary` |
 | `message.send` | `SendMessage` (with optional `handoff` to move to another harness on send) | `{ queued: boolean }` |
 | `queue.remove` | `{ threadId, id }` | `null` |
-| `queue.edit` | `{ threadId, id, text }` | `null` |
 | `approval.respond` | `{ threadId, requestId, optionId: string \| null }` (null rejects) | `null` |
 | `question.respond` | `{ threadId, requestId, answers: Record<string, string \| string[] \| boolean> \| null }` | `null` |
 | `projects.add` | `{ path }` | `Project` |
@@ -68,7 +66,6 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `terminal.resize` | `{ id, cols, rows }` | `null` |
 | `terminal.close` | `{ id }` | `null` |
 | `usage.windows` | `{}` | `UsageWindow[]` |
-| `usage.spend` | `{ days }` | `SpendDay[]` |
 | `settings.get` | `{}` | the environment settings object |
 | `settings.set` | `{ path: string, value }` or `{ updates: { path: string, value }[] }` (dot paths into the settings object, applied atomically) | `null` |
 | `harness.config` | `{ harness: Harness }` | `HarnessConfig`: `enabled`, `problem`, `models`, `picked` (`null` = every model on), `delegation` (`on`, `crossHarness`, the adapter's `refusal`), Claude Code's own `claude` settings (Chrome, hidden skills, the pinned `executable` and the one discovery `found`, costly settings), every declared `features` row (available or not, with the refusal) and the provider's `warning` |
@@ -95,7 +92,6 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `skills.installRepo` | `{ source, projectId?: string }` | `SkillInfo[]`; downloads every `SKILL.md` in `owner/repo`, enables in scope, and syncs symlinks |
 | `skills.update` | `{ names: string[] }` | `SkillsUpdateResult`; re-downloads named installed skills, keeps toggles, and syncs symlinks |
 | `skills.uninstall` | `{ name }` | `null`; removes the skill from settings, cleans up symlinks everywhere, and deletes stored files |
-| `github.list` | `{ cwd, kind: "issues" \| "pulls", state?: "open" \| "closed" }` (the list before the pane had a detail column; still answers) | `{ number, title, state, author, url, updatedAt }[]` |
 | `github.repo` | `{ cwd }` | `GithubRepo`: the folder's `repo` and `info`, plus the `branch` it has out. Every failure says which screen to draw: `Unsupported` = `gh` not installed, `Unauthorized` = not signed in, `NotFound` = not a GitHub repository |
 | `github.items` | `{ cwd, kind: "issues" \| "pulls", state: "open" \| "closed" \| "merged", search?, author?, label?, assignee?, milestone? }` (a qualifier is a plain value; `search` is any further GitHub search text) | `GithubPage`: `{ items: GithubItem[], total, open, closed, next }`, `open`/`closed` counted with the same search |
 | `github.detail` | `{ cwd, number }` | `GithubDetail`: the `item`, its `body`, `reactions`, `timeline: GithubEntry[]`, and for a pull request `pr` (branches, `+`/`−`, checks, reviewers, merge state) and `files` (patches split into lines) |

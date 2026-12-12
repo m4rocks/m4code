@@ -5,9 +5,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-/// Claude Code takes up to 64 characters in an agent type's name.
-const TYPE_NAME_MAX: usize = 64;
-
 /// A coding agent a custom subagent runs the task in. Its serde name is the key the mod reads in `M4CODE_SUBAGENTS`
 /// and the prefix of its agent types. Adding one takes a variant here, its place in `ALL`, and a `Provider` in its adapter.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -106,22 +103,6 @@ impl Agent {
     pub fn key(self) -> &'static str {
         self.provider().key
     }
-
-    /// What Claude reads to decide when to use an agent type of this agent.
-    fn description(self, model: &str) -> String {
-        let p = self.provider();
-        if model.is_empty() {
-            return format!("Runs the task in {} on its default model. Use only when the user asks for {}.", p.task_name, p.triggers);
-        }
-        format!("Runs the task in {} on {model}. Use only when the user asks for {} or {model}.", p.task_name, p.triggers)
-    }
-
-    /// The mod answers these agents' turns, so Claude runs for one only if the mod lost track of it (a reload, and
-    /// the agent gone from the agent list). It then says so rather than attempt the task.
-    fn stub_prompt(self) -> String {
-        let name = self.name();
-        format!("Reply with exactly this and nothing else: {name} couldn't run this task because m4code's mod lost track of this agent. Start a new {name} subagent.")
-    }
 }
 
 /// A model an agent offers: its id, which the agent is given, and the name its model picker shows.
@@ -201,51 +182,6 @@ impl<'de> Deserialize<'de> for CustomSubagents {
     }
 }
 
-/// One agent type: its name in Claude Code and the model the agent runs.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AgentType {
-    pub name: String,
-    pub model: String,
-}
-
-/// The agent type name of a model: the agent's key and the id, with every character a type name can't hold (dots,
-/// slashes, colons) turned into a dash, cut to the length Claude Code takes (`gpt-6.1-sol` → `codex-gpt-6-1-sol`,
-/// `ollama/qwen3:8b` → `opencode-ollama-qwen3-8b`). None for an empty id.
-pub fn type_name(agent: Agent, model: &str) -> Option<String> {
-    if model.is_empty() {
-        return None;
-    }
-    let id: String = model.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') { c } else { '-' }).collect();
-    // Every character is ASCII now, so cutting at a byte count can't split one.
-    let mut name = format!("{}-{id}", agent.key());
-    name.truncate(TYPE_NAME_MAX);
-    Some(name)
-}
-
-/// The harness a native subagent of `agent_type` runs in: the provider of one of m4code's own types
-/// (`m4code:codex-…`), else the parent's harness, whose own agent it is.
-pub fn harness_of_type(agent_type: &str, parent: crate::harness::Harness) -> crate::harness::Harness {
-    let Some(name) = agent_type.strip_prefix("m4code:") else { return parent };
-    Agent::ALL
-        .into_iter()
-        .find(|agent| name.strip_prefix(agent.key()).is_some_and(|rest| rest.starts_with('-')))
-        .and_then(|agent| crate::harness::Harness::ALL.into_iter().find(|h| h.agent() == Some(agent)))
-        .unwrap_or(parent)
-}
-
-/// The agent types of the models switched on. A model whose type name an earlier one took gives none.
-pub fn agent_types(agent: Agent, models: &[String]) -> Vec<AgentType> {
-    let mut types: Vec<AgentType> = vec![];
-    for model in models {
-        if let Some(name) = type_name(agent, model)
-            && !types.iter().any(|t| t.name == name)
-        {
-            types.push(AgentType { name, model: model.clone() });
-        }
-    }
-    types
-}
-
 impl CustomSubagents {
     pub fn get(&self, agent: Agent) -> &AgentChoice {
         self.0.get(agent)
@@ -254,48 +190,6 @@ impl CustomSubagents {
     pub fn get_mut(&mut self, agent: Agent) -> &mut AgentChoice {
         self.0.get_mut(agent)
     }
-
-    /// Each agent switched on that has a type, with its types.
-    fn types(&self) -> Vec<(Agent, Vec<AgentType>)> {
-        Agent::ALL
-            .into_iter()
-            .filter(|a| self.get(*a).on)
-            .map(|a| {
-                let choice = self.get(a);
-                let models = if choice.models.is_empty() { choice.catalog.iter().map(|m| m.id.clone()).collect() } else { choice.models.clone() };
-                let types = if models.is_empty() {
-                    vec![AgentType { name: format!("{}-default", a.key()), model: String::new() }]
-                } else {
-                    agent_types(a, &models)
-                };
-                (a, types)
-            })
-            .filter(|(_, types)| !types.is_empty())
-            .collect()
-    }
-
-    /// What the mod reads from `M4CODE_SUBAGENTS`, each type as the mod registers it; `None` when no type is on.
-    #[cfg(test)]
-    pub fn env_for(&self, enabled: &[crate::harness::Harness]) -> Option<String> {
-        self.env_for_edits(enabled, true)
-    }
-
-    /// Same as `env_for`, clamping `edits` to `false` when `allow_edits` is `false`.
-    pub fn env_for_edits(&self, enabled: &[crate::harness::Harness], allow_edits: bool) -> Option<String> {
-        let types: Vec<_> = self.types().into_iter().filter(|(agent, _)| enabled.contains(&crate::harness::Harness::from_agent(*agent))).collect();
-        if types.is_empty() {
-            return None;
-        }
-        let mut env = Map::new();
-        for (agent, types) in types {
-            let types: Vec<Value> = types
-                .iter()
-                .map(|t| json!({ "name": t.name, "model": t.model, "description": agent.description(&t.model), "prompt": agent.stub_prompt() }))
-                .collect();
-            env.insert(agent.key().into(), json!({ "edits": allow_edits, "name": agent.name(), "types": types }));
-        }
-        Some(Value::Object(env).to_string())
-    }
 }
 
 #[cfg(test)]
@@ -303,174 +197,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_native_subagent_runs_in_its_m4code_provider_else_in_the_parents_harness() {
-        use crate::harness::Harness;
-        assert_eq!(harness_of_type("m4code:codex-gpt-6-1-sol", Harness::Claude), Harness::Codex);
-        assert_eq!(harness_of_type("m4code:opencode-ollama-qwen3-8b", Harness::Claude), Harness::OpenCode);
-        assert_eq!(harness_of_type("general-purpose", Harness::Claude), Harness::Claude);
-        assert_eq!(harness_of_type("explore", Harness::OpenCode), Harness::OpenCode, "a harness's own type runs in that harness");
-        assert_eq!(harness_of_type("m4code:codexy", Harness::Claude), Harness::Claude, "only a whole provider key counts");
-    }
-
-    #[test]
     fn missing_subagent_settings_enable_edits_and_cross_harness_work() {
         for choices in [CustomSubagents::default(), serde_json::from_str::<CustomSubagents>("{}").unwrap()] {
             for agent in Agent::ALL {
-                assert!(choices.get(agent).cross_harness);
-                assert!(choices.get(agent).on);
-                assert!(choices.get(agent).edits);
+                assert!(choices.get(agent).cross_harness && choices.get(agent).on && choices.get(agent).edits);
             }
         }
-        let explicit: CustomSubagents = serde_json::from_str(r#"{"codex":false,"codex_edits":false,"opencode":true,"opencode_edits":false,"antigravity":false,"antigravity_edits":false,"antigravity_cross_harness":false}"#).unwrap();
-        assert!(!explicit.get(Agent::Codex).on);
-        assert!(!explicit.get(Agent::Codex).edits);
-        assert!(explicit.get(Agent::OpenCode).on);
-        assert!(!explicit.get(Agent::OpenCode).edits);
-        assert!(!explicit.get(Agent::Antigravity).on);
-        assert!(!explicit.get(Agent::Antigravity).edits);
-        assert!(!explicit.get(Agent::Antigravity).cross_harness);
+        let explicit: CustomSubagents = serde_json::from_str(r#"{"codex":false,"codex_edits":false,"opencode":true,"opencode_edits":false}"#).unwrap();
+        assert!(!explicit.get(Agent::Codex).on && !explicit.get(Agent::Codex).edits);
+        assert!(explicit.get(Agent::OpenCode).on && !explicit.get(Agent::OpenCode).edits);
     }
 
     #[test]
-    fn legacy_delegation_switches_merge_without_enabling_either_direction() {
+    fn legacy_delegation_switches_merge_and_round_trip() {
         for on in [false, true] {
             for cross in [false, true] {
-                let saved = serde_json::json!({ "codex": on, "codex_cross_harness": cross });
-                let settings: CustomSubagents = serde_json::from_value(saved).unwrap();
+                let settings: CustomSubagents = serde_json::from_value(json!({ "codex": on, "codex_cross_harness": cross })).unwrap();
                 let choice = settings.get(Agent::Codex);
-                assert_eq!(choice.on, on && cross);
-                assert_eq!(choice.cross_harness, on && cross);
+                assert_eq!((choice.on, choice.cross_harness), (on && cross, on && cross));
                 let reloaded: CustomSubagents = serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
                 assert_eq!(settings, reloaded);
             }
         }
-    }
-
-
-    fn choices(codex: AgentChoice, opencode: AgentChoice) -> CustomSubagents {
-        let mut choices = CustomSubagents::default();
-        *choices.get_mut(Agent::Codex) = codex;
-        *choices.get_mut(Agent::OpenCode) = opencode;
-        choices
-    }
-
-    fn ids(list: &[&str]) -> Vec<String> {
-        list.iter().map(|s| s.to_string()).collect()
-    }
-
-    fn on(models: &[&str], edits: bool) -> AgentChoice {
-        AgentChoice { on: true, models: ids(models), edits, catalog: vec![], cross_harness: true }
-    }
-
-    #[test]
-    fn antigravity_round_trips_flat_state_and_supplies_mod_texts() {
-        let mut choices = CustomSubagents::default();
-        *choices.get_mut(Agent::Antigravity) = AgentChoice { catalog: vec![AgentModel { id: "gemini-4-neon".into(), name: "Gemini 4 Neon".into() }], ..on(&["gemini-4-neon"], true) };
-        let stored = serde_json::to_value(&choices).unwrap();
-        assert_eq!(stored["antigravity"], true);
-        assert_eq!(stored["antigravity_models"], json!(["gemini-4-neon"]));
-        assert_eq!(stored["antigravity_edits"], true);
-        assert_eq!(stored["antigravity_catalog"][0]["name"], "Gemini 4 Neon");
-        assert_eq!(serde_json::from_value::<CustomSubagents>(stored).unwrap(), choices);
-        let env: Value = serde_json::from_str(&choices.env_for(&crate::harness::Harness::ALL).unwrap()).unwrap();
-        assert_eq!(env["antigravity"]["name"], "Antigravity");
-        assert_eq!(env["antigravity"]["types"][0]["description"], "Runs the task in Google Antigravity on gemini-4-neon. Use only when the user asks for Antigravity, Gemini or gemini-4-neon.");
-        for agent in Agent::ALL {
-            assert_eq!(Agent::ALL[agent.index()], agent);
-            assert_eq!(agent.key(), serde_json::to_value(agent).unwrap().as_str().unwrap(), "the state file and the mod use the same key");
-        }
-    }
-
-    #[test]
-    fn dots_become_dashes_and_codex_gets_the_real_id() {
-        assert_eq!(
-            agent_types(Agent::Codex, &ids(&["gpt-6.1-sol", "gpt-5.6-luna"])),
-            vec![
-                AgentType { name: "codex-gpt-6-1-sol".into(), model: "gpt-6.1-sol".into() },
-                AgentType { name: "codex-gpt-5-6-luna".into(), model: "gpt-5.6-luna".into() },
-            ]
-        );
-    }
-
-    #[test]
-    fn opencode_provider_slashes_become_dashes() {
-        assert_eq!(
-            agent_types(Agent::OpenCode, &ids(&["openai/gpt-6.1-sol", "github-copilot/claude-opus-4.8-fast", "opencode-go/qwen4-max"])),
-            vec![
-                AgentType { name: "opencode-openai-gpt-6-1-sol".into(), model: "openai/gpt-6.1-sol".into() },
-                AgentType { name: "opencode-github-copilot-claude-opus-4-8-fast".into(), model: "github-copilot/claude-opus-4.8-fast".into() },
-                AgentType { name: "opencode-opencode-go-qwen4-max".into(), model: "opencode-go/qwen4-max".into() },
-            ]
-        );
-    }
-
-    #[test]
-    fn every_model_gets_a_type_and_repeats_give_none() {
-        let types = agent_types(Agent::OpenCode, &ids(&["ollama/qwen3:8b", "openrouter/deepseek/deepseek-r1:free", "a b+c", "", "a/b.c", "a.b/c"]));
-        let names: Vec<&str> = types.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(names, ["opencode-ollama-qwen3-8b", "opencode-openrouter-deepseek-deepseek-r1-free", "opencode-a-b-c"]);
-        // "a b+c" takes opencode-a-b-c first, so "a/b.c" and "a.b/c" give none.
-        assert_eq!(types[2].model, "a b+c");
-        let long = "g".repeat(70);
-        let types = agent_types(Agent::Codex, &ids(&[&long]));
-        assert_eq!(types[0].name, format!("codex-{}", "g".repeat(58)), "cut to 64 characters");
-        assert_eq!(types[0].model, long, "the agent still gets the real id");
-    }
-
-    #[test]
-    fn nothing_reaches_the_session_while_every_agent_is_off() {
-        let mut off = choices(on(&["gpt-6.1-sol"], true), on(&["openai/gpt-6.1-sol"], true));
-        for agent in Agent::ALL {
-            off.get_mut(agent).on = false;
-        }
-        assert_eq!(off.env_for(&crate::harness::Harness::ALL), None);
-    }
-
-    #[test]
-    fn the_mod_gets_each_agent_on_with_its_edit_switch_and_types() {
-        let both = choices(on(&["gpt-6.1-sol", "gpt-5.6-luna"], false), on(&["openai/gpt-6.1-sol"], true));
-        let env: Value = serde_json::from_str(&both.env_for(&crate::harness::Harness::ALL).unwrap()).unwrap();
-        assert_eq!(env.as_object().unwrap().keys().collect::<Vec<_>>(), ["codex", "opencode", "antigravity"]);
-        assert_eq!((&env["codex"]["edits"], &env["opencode"]["edits"]), (&json!(true), &json!(true)));
-        let names: Vec<&str> = env["codex"]["types"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["codex-gpt-6-1-sol", "codex-gpt-5-6-luna"]);
-        assert_eq!(
-            env["codex"]["types"][0],
-            json!({
-                "name": "codex-gpt-6-1-sol",
-                "model": "gpt-6.1-sol",
-                "description": "Runs the task in OpenAI Codex on gpt-6.1-sol. Use only when the user asks for Codex, GPT or gpt-6.1-sol.",
-                "prompt": "Reply with exactly this and nothing else: Codex couldn't run this task because m4code's mod lost track of this agent. Start a new Codex subagent.",
-            })
-        );
-        let open = &env["opencode"]["types"][0];
-        assert_eq!((&open["name"], &open["model"]), (&json!("opencode-openai-gpt-6-1-sol"), &json!("openai/gpt-6.1-sol")));
-        assert_eq!(open["description"], "Runs the task in OpenCode on openai/gpt-6.1-sol. Use only when the user asks for OpenCode or openai/gpt-6.1-sol.");
-        assert!(open["prompt"].as_str().unwrap().contains("OpenCode couldn't run this task"));
-    }
-
-    #[test]
-    fn enabled_agents_use_their_default_model_before_the_catalog_arrives() {
-        let codex_only = choices(on(&["gpt-6.1-sol"], false), on(&[], true));
-        let env: Value = serde_json::from_str(&codex_only.env_for(&crate::harness::Harness::ALL).unwrap()).unwrap();
-        assert_eq!(env.as_object().unwrap().keys().collect::<Vec<_>>(), ["codex", "opencode", "antigravity"]);
-        assert_eq!(env["opencode"]["types"][0]["name"], "opencode-default");
-        assert_eq!(env["opencode"]["types"][0]["model"], "");
-        assert_eq!(env["antigravity"]["types"][0]["name"], "antigravity-default");
-        assert_eq!(env["antigravity"]["types"][0]["model"], "");
-        assert!(env["opencode"]["types"][0]["description"].as_str().unwrap().contains("default model"));
-        assert_eq!(codex_only.env_for(&[crate::harness::Harness::Claude]), None);
-    }
-
-    #[test]
-    fn a_state_file_from_before_opencode_keeps_its_codex_settings() {
-        let saved = r#"{"codex":true,"codex_models":["gpt-6.1-sol"],"codex_edits":true,"codex_catalog":[{"id":"gpt-6.1-sol","name":"6.1 Sol"}]}"#;
-        let loaded: CustomSubagents = serde_json::from_str(saved).unwrap();
-        assert_eq!(
-            loaded,
-            choices(AgentChoice { on: true, models: ids(&["gpt-6.1-sol"]), edits: true, catalog: vec![AgentModel { id: "gpt-6.1-sol".into(), name: "6.1 Sol".into() }], cross_harness: true }, CustomSubagents::default().get(Agent::OpenCode).clone())
-        );
-        let again: CustomSubagents = serde_json::from_str(&serde_json::to_string(&loaded).unwrap()).unwrap();
-        assert_eq!(again, loaded);
     }
 }

@@ -8,54 +8,6 @@ fn merged_subagent_access<'de, D: serde::Deserializer<'de>>(deserializer: D) -> 
     Ok(access)
 }
 
-/// Where the window was last left, in logical pixels. `w`/`h` are the restore size while `maximized`.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct WindowGeom {
-    pub x: f32,
-    pub y: f32,
-    pub w: f32,
-    pub h: f32,
-    pub maximized: bool,
-}
-
-impl WindowGeom {
-    /// Which of the `displays` (x, y, w, h) holds the window's center. A monitor that was unplugged or rearranged since
-    /// would otherwise open the window out of reach.
-    pub fn display_of(&self, displays: &[(f32, f32, f32, f32)]) -> Option<usize> {
-        let (cx, cy) = (self.x + self.w / 2.0, self.y + self.h / 2.0);
-        displays.iter().position(|&(x, y, w, h)| cx >= x && cx < x + w && cy >= y && cy < y + h)
-    }
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Layout {
-    /// Last window size and position; the default centered window when unset.
-    #[serde(default)]
-    pub window: Option<WindowGeom>,
-    pub selected_session: Option<Id>,
-    pub sidebar_visible: bool,
-    /// No longer used (the "Other sessions" group is gone); still written because older m4code versions require it.
-    pub other_collapsed: bool,
-    /// The sidebar's RECENT list is open. It starts closed on every launch, so it isn't saved.
-    #[serde(skip)]
-    pub recent_open: bool,
-    /// The project the sidebar list is filtered to.
-    #[serde(default)]
-    pub project_filter: Option<Id>,
-    /// The right sidebar is hidden (stored negated so older state files keep it on).
-    #[serde(default)]
-    pub right_hidden: bool,
-    /// Width of the right sidebar while it shows GitHub; the menu keeps its own, `right_menu_w`.
-    #[serde(default)]
-    pub right_gh_w: Option<f32>,
-    /// Width of the left sidebar when the user has dragged it; the default otherwise.
-    #[serde(default)]
-    pub left_w: Option<f32>,
-    /// Width of the right sidebar's menu when the user has dragged it; the default otherwise.
-    #[serde(default)]
-    pub right_menu_w: Option<f32>,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TextGenerationModel {
     pub harness: crate::harness::Harness,

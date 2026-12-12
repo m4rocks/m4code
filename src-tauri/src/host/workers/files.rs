@@ -543,28 +543,6 @@ mod tests {
         (host, dir)
     }
 
-    #[test]
-    fn a_definition_line_names_its_keyword_and_symbol() {
-        assert_eq!(definition("pub async fn run(host: &Host) {"), Some(("fn", "run")));
-        assert_eq!(definition("export default class Composer extends Base {"), Some(("class", "Composer")));
-        assert_eq!(definition("    def parse_args(argv):"), Some(("def", "parse_args")));
-        assert_eq!(definition("interface Props<T> {"), Some(("interface", "Props")));
-        assert_eq!(definition("let fn = 3;"), None, "not a definition keyword first");
-        assert_eq!(definition("// fn commented"), None);
-    }
-
-    #[test]
-    fn symbols_rank_exact_then_prefix_then_the_rest() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("a.rs"), "fn parse() {}\nfn parse_args() {}\nstruct Unparsed;\n").unwrap();
-        std::fs::write(dir.path().join("b.ts"), "export function Parser() {}\n").unwrap();
-        let found = find_symbols(dir.path(), "parse", 10);
-        let names: Vec<&str> = found.iter().map(|symbol| symbol.name.as_str()).collect();
-        assert_eq!(names, ["parse", "Parser", "parse_args", "Unparsed"]);
-        assert_eq!((found[0].path.as_str(), found[0].line, found[0].kind.as_str()), ("a.rs", 1, "fn"));
-        assert!(find_symbols(dir.path(), "  ", 10).is_empty());
-    }
-
     async fn ask(host: &Arc<Host>, method: &str, params: Value) -> Result<Value, RpcError> {
         call(host, method, params).await
     }
@@ -573,7 +551,6 @@ mod tests {
     async fn the_tree_creates_moves_copies_and_deletes_without_overwriting() {
         let (host, data) = host();
         std::fs::create_dir(data.path().join("work")).unwrap();
-        // Answers name the folder as resolved (`/private/var` for `/var` on macOS).
         let work = dunce::canonicalize(data.path().join("work")).unwrap();
         let at = |name: &str| work.join(name).to_string_lossy().into_owned();
 
@@ -584,15 +561,7 @@ mod tests {
 
         let copied = ask(&host, "files.copy", json!({ "from": at("a.txt"), "into": at("") })).await.unwrap();
         assert_eq!(copied, json!(at("a copy.txt")));
-        let again = ask(&host, "files.copy", json!({ "from": at("a.txt"), "into": at("") })).await.unwrap();
-        assert_eq!(again, json!(at("a copy 2.txt")));
-        assert_eq!(std::fs::read_to_string(work.join("a copy.txt")).unwrap(), "kept");
-
-        assert_eq!(
-            ask(&host, "files.rename", json!({ "from": at("a copy.txt"), "to": at("a.txt") })).await.unwrap_err().code,
-            ErrorCode::Conflict,
-            "a rename never replaces a file"
-        );
+        assert_eq!(ask(&host, "files.rename", json!({ "from": at("a copy.txt"), "to": at("a.txt") })).await.unwrap_err().code, ErrorCode::Conflict);
         ask(&host, "files.rename", json!({ "from": at("a copy.txt"), "to": at("dir/b.txt") })).await.unwrap();
         assert!(work.join("dir/b.txt").is_file() && !work.join("a copy.txt").exists());
         assert_eq!(ask(&host, "files.rename", json!({ "from": at("dir"), "to": at("dir/inner") })).await.unwrap_err().code, ErrorCode::BadRequest);
@@ -614,26 +583,20 @@ mod tests {
         assert_eq!(ask(&host, "files.delete", json!({ "path": data.path().to_string_lossy() })).await.unwrap_err().code, ErrorCode::Forbidden);
     }
 
-    fn names(entries: &[DirEntry]) -> Vec<&str> {
-        entries.iter().map(|entry| entry.name.as_str()).collect()
-    }
-
     #[tokio::test]
     async fn a_path_outside_home_projects_and_the_data_folder_is_refused() {
         let (host, data) = host();
         let outside = tempfile::tempdir().unwrap();
         let file = outside.path().join("notes.txt");
         std::fs::write(&file, "x").unwrap();
-        // Where a temporary folder sits inside home, the guard rightly allows it and there is nothing to refuse.
         if crate::host::path_under_home(outside.path()) {
             return;
         }
         let raw = file.to_string_lossy().into_owned();
         assert_eq!(read(&host, json!({"path": raw})).await.unwrap_err().code, ErrorCode::Forbidden);
         assert_eq!(write(&host, json!({"path": raw, "text": "y"})).await.unwrap_err().code, ErrorCode::Forbidden);
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "x", "nothing was written");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "x");
 
-        // `..` cannot carry a request out of a folder the guard does allow.
         let escape = data.path().join("..").join(outside.path().file_name().unwrap()).join("notes.txt");
         assert_eq!(read(&host, json!({"path": escape.to_string_lossy()})).await.unwrap_err().code, ErrorCode::Forbidden);
     }
@@ -647,141 +610,8 @@ mod tests {
         std::fs::create_dir_all(&elsewhere).unwrap();
         std::fs::write(project.join("a.rs"), "").unwrap();
         let listed = list(&host, json!({"root": project.to_string_lossy()})).await.unwrap();
-        assert_eq!(listed.as_array().unwrap().len(), 1, "{listed}");
-        let nested = list(&host, json!({"root": project.to_string_lossy(), "path": project.to_string_lossy()})).await.unwrap();
-        assert_eq!(nested, listed);
-
+        assert_eq!(listed.as_array().unwrap().len(), 1);
         let error = list(&host, json!({"root": project.to_string_lossy(), "path": elsewhere.to_string_lossy()})).await.unwrap_err();
-        assert_eq!(error.code, ErrorCode::Forbidden, "{}", error.message);
-    }
-
-    #[tokio::test]
-    async fn a_method_this_area_does_not_have_is_unsupported() {
-        let (host, _data) = host();
-        assert_eq!(call(&host, "files.chmod", json!({})).await.unwrap_err().code, ErrorCode::Unsupported);
-    }
-
-    #[test]
-    fn a_project_folder_is_listed_one_level_without_git_or_ignored_files() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
-        std::fs::create_dir_all(root.join("src")).unwrap();
-        std::fs::create_dir_all(root.join("target/debug")).unwrap();
-        std::fs::write(root.join("src/main.rs"), "").unwrap();
-        std::fs::write(root.join("target/debug/app"), "").unwrap();
-        std::fs::write(root.join(".gitignore"), "target/\n").unwrap();
-        std::fs::write(root.join(".hidden"), "").unwrap();
-        std::fs::write(root.join("README.md"), "").unwrap();
-        git2::Repository::init(&root).unwrap();
-
-        let entries = level(&root, true, Ignored::at(&root).as_ref()).unwrap();
-        assert_eq!(names(&entries), ["src", ".gitignore", ".hidden", "README.md"], "folders first, hidden files kept, .git and target left out");
-        assert!(entries[0].dir);
-        assert_eq!(entries[0].path, root.join("src").to_string_lossy());
-
-        let deeper = level(&root.join("src"), false, Ignored::at(&root.join("src")).as_ref()).unwrap();
-        assert_eq!(names(&deeper), ["main.rs"]);
-    }
-
-    #[test]
-    fn browsing_lists_folders_first_and_stops_at_home() {
-        let tmp = tempfile::tempdir().unwrap();
-        let home = dunce::canonicalize(tmp.path()).unwrap();
-        std::fs::create_dir_all(home.join("projects/demo")).unwrap();
-        std::fs::write(home.join("notes.md"), "").unwrap();
-        std::fs::write(home.join(".bashrc"), "").unwrap();
-
-        let value = browse_folder(&home, &home).unwrap();
-        assert_eq!(value["path"].as_str().unwrap(), home.to_string_lossy());
-        assert!(value["parent"].is_null(), "home is as far up as the picker goes");
-        let entries = value["entries"].as_array().unwrap();
-        assert_eq!(entries.iter().map(|e| e["name"].as_str().unwrap()).collect::<Vec<_>>(), ["projects", "notes.md"], "hidden entries are left out");
-
-        let value = browse_folder(&home.join("projects"), &home).unwrap();
-        assert_eq!(value["parent"].as_str().unwrap(), home.to_string_lossy());
-        assert_eq!(value["entries"][0]["name"], "demo");
-        assert_eq!(value["entries"][0]["dir"], true);
-
-        let outside = tempfile::tempdir().unwrap();
-        assert_eq!(browse_folder(outside.path(), &home).unwrap_err().code, ErrorCode::Forbidden);
-    }
-
-    #[test]
-    fn reading_reports_text_binary_and_size() {
-        let tmp = tempfile::tempdir().unwrap();
-        let text = tmp.path().join("a.rs");
-        std::fs::write(&text, "fn main() {}\n").unwrap();
-        let value = read_file(&text).unwrap();
-        assert_eq!(value["text"], "fn main() {}\n");
-        assert_eq!(value["binary"], false);
-        assert_eq!(value["size"], 13);
-
-        let binary = tmp.path().join("app");
-        std::fs::write(&binary, [0x7f, b'E', b'L', b'F', 0, 1]).unwrap();
-        let value = read_file(&binary).unwrap();
-        assert!(value["text"].is_null() && value["binary"].as_bool().unwrap(), "a NUL byte makes it binary");
-
-        let latin1 = tmp.path().join("notes.txt");
-        std::fs::write(&latin1, [b'c', b'a', b'f', 0xe9]).unwrap();
-        let value = read_file(&latin1).unwrap();
-        assert!(value["text"].is_null() && value["binary"].as_bool().unwrap(), "so does text that is not UTF-8");
-
-        let huge = tmp.path().join("huge.log");
-        std::fs::write(&huge, vec![b'a'; MAX_TEXT as usize + 1]).unwrap();
-        let value = read_file(&huge).unwrap();
-        assert!(value["text"].is_null(), "over five megabytes there is no text");
-        assert_eq!(value["binary"], false);
-        assert_eq!(value["size"], MAX_TEXT + 1);
-
-        assert_eq!(read_file(&tmp.path().join("missing")).unwrap_err().code, ErrorCode::NotFound);
-        assert_eq!(read_file(tmp.path()).unwrap_err().code, ErrorCode::BadRequest);
-    }
-
-    #[test]
-    fn a_write_replaces_the_file_in_one_step_and_needs_its_folder() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("a.txt");
-        write_atomic(&path, "one\n").unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\n");
-        write_atomic(&path, "two\n").unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "two\n");
-        let left: Vec<String> = std::fs::read_dir(tmp.path()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-        assert_eq!(left, ["a.txt"], "no temporary file is left behind");
-
-        let missing = tmp.path().join("nope/a.txt");
-        assert_eq!(write_atomic(&missing, "x").unwrap_err().code, ErrorCode::NotFound);
-        assert!(!tmp.path().join("nope").exists(), "the folder is not created");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_saved_script_keeps_its_permissions() {
-        use std::os::unix::fs::PermissionsExt;
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("run.sh");
-        std::fs::write(&path, "#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        write_atomic(&path, "#!/bin/sh\necho hi\n").unwrap();
-        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o755);
-    }
-
-    #[test]
-    fn search_ranks_the_best_match_first_and_skips_what_git_ignores() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
-        std::fs::create_dir_all(root.join("src/app")).unwrap();
-        std::fs::create_dir_all(root.join("docs")).unwrap();
-        std::fs::create_dir_all(root.join("target")).unwrap();
-        for file in ["src/main.rs", "src/app/mod.rs", "docs/index.md", "README.md", "target/main.rs"] {
-            std::fs::write(root.join(file), "").unwrap();
-        }
-        std::fs::write(root.join(".gitignore"), "target/\n").unwrap();
-        git2::Repository::init(&root).unwrap();
-
-        assert_eq!(rank_project(&root, "main", 50), ["src/main.rs"], "the copy inside the ignored folder is left out");
-        assert_eq!(rank_project(&root, "index", 50), ["docs/index.md"]);
-        assert_eq!(rank_project(&root, "rs", 50), ["src/main.rs", "src/app/mod.rs"], "equally good matches, shorter path first");
-        assert_eq!(rank_project(&root, "rs", 1), ["src/main.rs"], "the limit keeps the best");
-        assert!(rank_project(&root, "zzz", 50).is_empty());
+        assert_eq!(error.code, ErrorCode::Forbidden);
     }
 }

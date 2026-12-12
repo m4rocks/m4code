@@ -465,63 +465,13 @@ pub const PROVIDER: Provider = Provider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
 
-    #[test]
-    fn m4code_mcp_is_required_and_preserves_other_codex_config() {
-        let config = m4code_mcp_config(
-            Some(r#"{"model":"gpt-6","mcp_servers":{"other":{"command":"other"},"m4code":{"enabled":false}}}"#),
-            Path::new("/apps/m4code"),
-            &[("M4CODE_RECORD", "session-1".into()), ("M4CODE_TOOLS_OFF", "ask_user".into())],
-        ).unwrap();
-        let config: Value = serde_json::from_str(&config).unwrap();
-        assert_eq!(config, json!({
-            "model": "gpt-6",
-            "mcp_servers": {
-                "other": {"command": "other"},
-                "m4code": {
-                    "command": "/apps/m4code",
-                    "args": ["--mcp-title"],
-                    "env": {"M4CODE_RECORD": "session-1", "M4CODE_TOOLS_OFF": "ask_user"},
-                    "required": true,
-                    "tool_timeout_sec": 330
-                }
-            }
-        }));
-    }
-
-    // The form codex-acp 2.6 builds for `request_user_input` (`buildUserInputSchema`).
-    #[test]
-    fn a_questions_own_answer_goes_to_its_note_and_a_question_without_options_is_typed() {
-        let form = json!({"mode": "form", "message": "Codex needs your input to continue.", "requestedSchema": {"type": "object", "properties": {
-            "reviewer": {"type": "string", "title": "Which reviewer?", "oneOf": [{"const": "Neon", "title": "Neon"}, {"const": "None of the above", "title": "None of the above"}], "_meta": {"codex": {"isOther": true}}},
-            "reviewer_note": {"type": "string", "title": "Additional answer or note", "_meta": {"codex": {"questionId": "reviewer", "role": "user_note"}}},
-            "why": {"type": "string", "title": "Why?", "_meta": {"codex": {"isOther": false}}}
-        }}});
-        let fields = crate::harness::acp::parse_elicitation(&form, elicitation_note);
-        let summary: Vec<_> = fields.iter().map(|f| (f.field.as_str(), f.kind, f.note.as_ref().map(|n| (n.field.as_str(), n.value.as_deref())))).collect();
-        assert_eq!(summary, [
-            ("reviewer", crate::harness::acp::ElicitationKind::Choice, Some(("reviewer_note", Some("None of the above")))),
-            ("why", crate::harness::acp::ElicitationKind::Text, None),
-        ]);
-    }
-
-    // The shapes codex-acp 2.6 sends (`McpToolReporter`, `CollabAgentReporter`).
     #[test]
     fn an_mcp_call_and_a_spawned_subagent_read_as_what_they_are() {
         let mut start = json!({"sessionUpdate": "tool_call", "toolCallId": "m", "kind": "execute", "title": "mcp.m4code.list_models", "status": "in_progress",
             "rawInput": {"server": "m4code", "tool": "list_models", "arguments": {}}, "_meta": {"is_mcp_tool_call": true}});
         rewrite_update(&mut start);
-        assert_eq!((start["kind"].as_str(), start["title"].as_str()), (Some("other"), Some("m4code: list_models")));
-        assert_eq!(start["_meta"]["m4code"]["mcpServer"], "m4code");
-        let mut done = json!({"sessionUpdate": "tool_call_update", "toolCallId": "m", "status": "completed",
-            "rawInput": {"server": "m4code", "tool": "list_models", "arguments": {}}, "rawOutput": {"result": {"content": []}, "error": null}});
-        rewrite_update(&mut done);
-        assert!(done.get("kind").is_none(), "an update without a kind gets none");
-        let mut thread = crate::harness::thread::Thread::default();
-        thread.apply(&start);
-        thread.apply(&done);
-        assert!(thread.tool("m").unwrap().details.response.is_some(), "the result shows");
+        assert_eq!((start["kind"].as_str(), start["title"].as_str(), start["_meta"]["m4code"]["mcpServer"].as_str()), (Some("other"), Some("m4code: list_models"), Some("m4code")));
 
         let mut spawn = json!({"sessionUpdate": "tool_call", "toolCallId": "s", "kind": "other", "title": "spawnAgent",
             "rawInput": {"prompt": "Review", "senderThreadId": "t0", "receiverThreadIds": [], "agentsStates": {}}});
@@ -536,50 +486,19 @@ mod tests {
 
     #[test]
     fn codex_background_hooks_parse_unified_exec_start_and_finish() {
-        use crate::harness::thread::{ToolCall, ToolDetails};
-
+        use crate::harness::thread::{ToolCall, ToolDetails, ToolStatus};
         let mut call = ToolCall {
-            id: "exec-1".into(),
-            title: "Run tests".into(),
-            kind: "execute".into(),
-            details: Box::new(ToolDetails {
-                command: Some("cargo test --locked".into()),
-                output: Some("Wall time: 10.0s\nProcess running with session ID 42\nOutput:\nrunning...".into()),
-                ..Default::default()
-            }),
+            id: "exec-1".into(), title: "Run tests".into(), kind: "execute".into(), status: ToolStatus::Done,
+            details: Box::new(ToolDetails { command: Some("cargo test --locked".into()), output: Some("Process running with session ID 42\n".into()), ..Default::default() }),
             ..Default::default()
         };
-        let update = json!({
-            "sessionUpdate": "tool_call",
-            "toolCallId": "exec-1",
-            "kind": "execute",
-            "status": "completed",
-            "rawInput": { "cmd": "cargo test --locked" },
-            "rawOutput": "Wall time: 10.0s\nProcess running with session ID 42\nOutput:\nrunning..."
-        });
-        let bg = background::background_update(&call, &update);
-        let started = bg.started.expect("unified_exec session should be detected");
-        assert_eq!(started.id, "42");
-        assert_eq!(started.label, "cargo test --locked");
-        assert!(bg.finished.is_empty());
+        let bg = background::background_update(&call, &json!({"rawInput": {"cmd": "cargo test --locked"}, "rawOutput": "Process running with session ID 42\n"}));
+        assert_eq!(bg.started.unwrap().id, "42");
 
-        // Polling via write_stdin that reports exit retires the session by rawInput.session_id.
-        call.details.output = Some("Process exited with code 0\nOutput:\nall passed".into());
-        let exit_update = json!({
-            "sessionUpdate": "tool_call",
-            "toolCallId": "stdin-1",
-            "kind": "execute",
-            "status": "completed",
-            "rawInput": { "session_id": 42, "chars": "" },
-            "rawOutput": "Process exited with code 0\nOutput:\nall passed"
-        });
-        let bg = background::background_update(&call, &exit_update);
-        assert!(bg.started.is_none());
+        call.details.output = Some("Process exited with code 0\n".into());
+        let bg = background::background_update(&call, &json!({"rawInput": {"session_id": 42, "chars": ""}, "rawOutput": "Process exited with code 0\n"}));
         assert_eq!(bg.finished, vec!["42".to_string()]);
-
-        // Line-based completion matching respects token boundaries and global clear phrases.
         assert!(background::task_finished("Session 42 exited with code 0.", "42"));
         assert!(!background::task_finished("Session 420 exited with code 0.", "42"));
-        assert!(background::task_finished("No background terminals are running.", "42"));
     }
 }

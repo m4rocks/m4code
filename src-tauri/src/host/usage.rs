@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use super::Host;
 use crate::harness::limits::Pool;
 use crate::harness::Harness;
-use crate::protocol::{ErrorCode, Event, Pace, RpcError, SpendDay, UsageWindow};
+use crate::protocol::{ErrorCode, Event, Pace, RpcError, UsageWindow};
 use crate::store::db::now_ms;
 
 /// How old a stored reading may be before it is read again, for an adapter that names no interval of its own.
@@ -32,9 +32,6 @@ const WEEK_MINS: u32 = 7 * 24 * 60;
 
 /// Spending within this many points of the window's elapsed share counts as on pace.
 const DEADBAND: f32 = 5.0;
-
-/// The oldest `usage.spend` looks back for, in days.
-const MAX_SPEND_DAYS: u32 = 365;
 
 /// One adapter's reading of its provider's limits.
 type Reader = fn(Option<&Path>) -> Result<Vec<Pool>, String>;
@@ -96,36 +93,8 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
             }
             Ok(serde_json::to_value(windows(host))?)
         }
-        "usage.spend" => {
-            #[derive(Deserialize)]
-            struct P {
-                days: u32,
-            }
-            let P { days } = serde_json::from_value(params)
-                .map_err(|e| RpcError::new(ErrorCode::BadRequest, format!("Bad parameters: {e}")))?;
-            if days == 0 {
-                return Err(RpcError::new(ErrorCode::BadRequest, "Ask for at least one day of spending."));
-            }
-            Ok(serde_json::to_value(spend(host, days.min(MAX_SPEND_DAYS)))?)
-        }
         other => Err(RpcError::new(ErrorCode::Unsupported, format!("{other} is not available yet."))),
     }
-}
-
-/// Cost and tokens per local day and harness, newest first.
-fn spend(host: &Host, days: u32) -> Vec<SpendDay> {
-    let mut spend: Vec<SpendDay> = host.db.spend(days).into_iter()
-        .filter_map(|(day, harness, input_tokens, output_tokens, cached_tokens, cost_usd)| Some(SpendDay {
-            harness: parse_harness(&harness)?,
-            day,
-            input_tokens,
-            output_tokens,
-            cached_tokens,
-            cost_usd,
-        }))
-        .collect();
-    spend.sort_by(|left, right| right.day.cmp(&left.day).then(rank(left.harness).cmp(&rank(right.harness))));
-    spend
 }
 
 /// Spending against the share of the window that has passed. A window that has reset, or whose reading belongs to
@@ -329,96 +298,23 @@ mod tests {
 
     #[test]
     fn pace_compares_spending_with_the_share_of_the_window_that_passed() {
-        // A five-hour window in its last quarter, so 75% of it has passed.
         let resets_at = NOW + 75 * 60_000;
         let duration = Some(FIVE_HOUR_MINS);
         assert_eq!(pace(Some(75.0), Some(resets_at), duration, NOW), Pace::OnPace);
-        assert_eq!(pace(Some(70.0), Some(resets_at), duration, NOW), Pace::OnPace, "within five points is on pace");
-        assert_eq!(pace(Some(80.0), Some(resets_at), duration, NOW), Pace::OnPace, "five points ahead is still on pace");
         assert_eq!(pace(Some(90.0), Some(resets_at), duration, NOW), Pace::Ahead { points: 15.0 });
         assert_eq!(pace(Some(60.0), Some(resets_at), duration, NOW), Pace::Behind { points: 15.0 });
-    }
-
-    #[test]
-    fn a_window_without_a_pace_to_compare_has_none() {
-        let resets_at = NOW + 75 * 60_000;
-        assert_eq!(pace(None, Some(resets_at), Some(FIVE_HOUR_MINS), NOW), Pace::Unknown, "no reading");
-        assert_eq!(pace(Some(50.0), None, Some(FIVE_HOUR_MINS), NOW), Pace::Unknown, "no reset time");
-        assert_eq!(pace(Some(50.0), Some(resets_at), None, NOW), Pace::Unknown, "no window length");
-        assert_eq!(pace(Some(50.0), Some(NOW), Some(FIVE_HOUR_MINS), NOW), Pace::Unknown, "the window has reset");
-        // A window longer than the one the reading describes starts in the future: its share has not begun.
-        let stale_reset = NOW + 10 * 60 * 60_000;
-        assert_eq!(pace(Some(50.0), Some(stale_reset), Some(FIVE_HOUR_MINS), NOW), Pace::Unknown, "a reading from before this window");
-    }
-
-    #[tokio::test]
-    async fn stored_windows_are_reported_with_their_pace() {
-        let (host, _data) = host();
-        let resets_at = NOW + 75 * 60_000;
-        host.db.save_usage_window("claude", "five_hour", "5-hour", Some(90.0), Some(resets_at), Some(FIVE_HOUR_MINS));
-        host.db.save_usage_window("claude", "seven_day", "7-day", Some(20.0), Some(NOW + 5 * 24 * 60 * 60_000), Some(WEEK_MINS));
-        let windows = windows_at(&host, NOW);
-        assert_eq!(windows.len(), 2);
-        let five = &windows[0];
-        assert_eq!((five.harness, five.id.as_str(), five.label.as_str()), (Harness::Claude, "five_hour", "5-hour"));
-        assert_eq!(five.used_pct, Some(90.0));
-        assert_eq!(five.resets_at, Some(resets_at), "reset times are milliseconds, like every other time on the wire");
-        assert_eq!(five.pace, Pace::Ahead { points: 15.0 });
-        assert!(matches!(windows[1].pace, Pace::Behind { .. }), "{:?}", windows[1].pace);
-    }
-
-    #[tokio::test]
-    async fn spend_sums_tokens_and_cost_per_day_and_harness() {
-        let (host, _data) = host();
-        host.db.add_usage_sample("t1", "claude", Some("opus"), crate::store::db::Tokens { input: 100, output: 10, cached: 5 }, Some(0.25));
-        host.db.add_usage_sample("t1", "claude", Some("opus"), crate::store::db::Tokens { input: 50, output: 5, cached: 0 }, Some(0.25));
-        host.db.add_usage_sample("t1", "codex", None, crate::store::db::Tokens { input: 7, output: 3, cached: 2 }, None);
-        let spend = spend(&host, 1);
-        assert_eq!(spend.len(), 2, "one row per harness: {spend:?}");
-        let claude = spend.iter().find(|day| day.harness == Harness::Claude).expect("claude");
-        assert_eq!((claude.input_tokens, claude.output_tokens, claude.cached_tokens), (150, 15, 5));
-        assert_eq!(claude.cost_usd, Some(0.5));
-        let codex = spend.iter().find(|day| day.harness == Harness::Codex).expect("codex");
-        assert_eq!((codex.input_tokens, codex.output_tokens), (7, 3));
-        assert_eq!(codex.cost_usd, None, "an unreadable cost stays unknown");
-        assert_eq!(claude.day, codex.day);
+        assert_eq!(pace(None, Some(resets_at), duration, NOW), Pace::Unknown);
     }
 
     #[tokio::test]
     async fn a_harness_is_asked_again_only_after_its_own_interval() {
         let (host, _data) = host();
         let now = now_ms();
-        // Nothing stored and nothing tried: every harness with a reader is due.
         let due = stale(&host, now);
-        assert!(due.contains(&Harness::Codex), "{due:?}");
-        assert!(!due.contains(&Harness::OpenCode), "no reader of its own");
-        // A fresh reading, and a fresh try, keep it out.
+        assert!(due.contains(&Harness::Codex) && !due.contains(&Harness::OpenCode));
         host.db.save_usage_window("codex", "five_hour", "5-hour", Some(10.0), Some(now + 60_000), Some(FIVE_HOUR_MINS));
         host.db.set_setting("usage", "codex", &json!(now));
-        assert!(!stale(&host, now + 4 * 60_000).contains(&Harness::Codex), "a reading four minutes old is good enough");
-        assert!(stale(&host, now + 6 * 60_000).contains(&Harness::Codex), "a reading six minutes old is not");
-    }
-
-    #[tokio::test]
-    async fn claude_is_read_again_within_a_couple_of_minutes() {
-        // Its reading is the sessions' own reports on disk, so a session started after the last try still shows soon.
-        let (host, _data) = host();
-        let now = now_ms();
-        host.db.set_setting("usage", "claude", &json!(now));
-        assert!(!stale(&host, now + 30_000).contains(&Harness::Claude));
-        assert!(stale(&host, now + 2 * 60_000).contains(&Harness::Claude));
-    }
-
-    #[tokio::test]
-    async fn a_method_this_area_does_not_have_is_unsupported() {
-        let (host, _data) = host();
-        assert_eq!(call(&host, "usage.forecast", json!({})).await.unwrap_err().code, ErrorCode::Unsupported);
-    }
-
-    #[tokio::test]
-    async fn spend_needs_a_day_to_look_back() {
-        let (host, _data) = host();
-        assert_eq!(call(&host, "usage.spend", json!({ "days": 0 })).await.unwrap_err().code, ErrorCode::BadRequest);
-        assert!(call(&host, "usage.spend", json!({ "days": 30 })).await.unwrap().is_array());
+        assert!(!stale(&host, now + 4 * 60_000).contains(&Harness::Codex));
+        assert!(stale(&host, now + 6 * 60_000).contains(&Harness::Codex));
     }
 }

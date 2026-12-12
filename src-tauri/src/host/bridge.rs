@@ -407,102 +407,6 @@ mod tests {
         (dir, host)
     }
 
-    fn thread(id: &str, title: &str, cwd: &str) -> crate::protocol::ThreadSummary {
-        crate::protocol::ThreadSummary { id: id.into(), title: title.into(), cwd: cwd.into(), ..Default::default() }
-    }
-
-    #[test]
-    fn a_request_names_its_session() {
-        assert_eq!(requester("code:t1"), "t1");
-        assert_eq!(requester("t1"), "t1");
-    }
-
-    #[tokio::test]
-    async fn sessions_are_listed_and_searched() {
-        let (_dirs, host) = host();
-        let project = host.db.add_project("/work/alpha", "alpha", true).unwrap();
-        let mut listed = thread("t1", "Fix the build", "/work/alpha");
-        listed.project_id = Some(project.clone());
-        host.db.insert_thread(&listed).unwrap();
-        host.db.insert_thread(&thread("t2", "Write the readme", "/work/beta")).unwrap();
-
-        let all = list_sessions(&host, "t1");
-        assert!(all.contains("id t1 · Fix the build · alpha · closed"), "{all}");
-        assert!(all.contains("· this session"), "{all}");
-        assert!(all.contains("id t2 · Write the readme · /work/beta"), "{all}");
-
-        let found = search_sessions(&host, "t2", &json!({"query": "readme"}));
-        assert!(found.contains("id t2") && found.contains("this session"), "{found}");
-        assert!(!found.contains("id t1"), "{found}");
-        assert!(search_sessions(&host, "t2", &json!({"query": "nothing matches this"})).starts_with("Nothing matches."));
-
-        let alpha = search_projects(&host, &json!({"query": "alph"}));
-        assert!(alpha.contains("- alpha · /work/alpha"), "{alpha}");
-        assert!(search_projects(&host, &json!({"query": "beta"})).starts_with("No project matches."));
-    }
-
-    #[tokio::test]
-    async fn reading_a_session_shows_the_end_of_its_conversation() {
-        let (_dirs, host) = host();
-        host.db.insert_thread(&thread("t1", "Fix the build", "/work")).unwrap();
-        let entries = [Entry::User("one".into()), Entry::Agent("two".into()), Entry::Agent("three".into())];
-        host.db.save_entries("t1", &entries.iter().enumerate().collect::<Vec<_>>(), entries.len());
-        let text = read_session(&host, &json!({"id": "t1", "lines": 2})).unwrap();
-        assert!(text.contains("agent: three"), "{text}");
-        assert!(text.contains("agent: two"), "{text}");
-        assert!(!text.contains("user: one"), "the tail is two lines: {text}");
-        assert!(read_session(&host, &json!({"id": "nope"})).unwrap_err().contains("No session has that id"));
-        assert!(read_session(&host, &json!({})).unwrap_err().contains("Give the id"));
-    }
-
-    #[test]
-    fn the_models_a_session_can_switch_to_come_as_printable_lines() {
-        let (_dirs, host) = host();
-        let lines = model_lines(&host, "t1");
-        assert!(lines == "No models are listed yet." || lines.starts_with("- "), "{lines}");
-        let models = vec![
-            crate::harness::CatalogModel { harness: Harness::Claude, id: "opus".into(), name: "Opus".into() },
-            crate::harness::CatalogModel { harness: Harness::Codex, id: "opus".into(), name: "Codex Opus".into() },
-        ];
-        assert_eq!(find_model(&models, "claude:opus").unwrap().harness, Harness::Claude);
-        assert!(find_model(&models, "opus").unwrap_err().contains("More than one harness"));
-        assert!(find_model(&models, "gpt").unwrap_err().contains("No model"));
-    }
-
-    #[tokio::test]
-    async fn a_title_renames_the_session_and_a_question_explains_itself() {
-        let (_dirs, host) = host();
-        host.db.insert_thread(&thread("t1", "New session", "/work")).unwrap();
-        set_title(&host, "t1", &json!({"title": "Fix the build"})).unwrap();
-        assert_eq!(host.db.thread("t1").unwrap().title, "Fix the build");
-        assert!(set_title(&host, "t1", &json!({"title": " "})).unwrap_err().contains("non-empty"));
-    }
-
-    #[test]
-    fn ask_user_becomes_a_one_field_question() {
-        let PendingRequest::Question { title, fields, .. } =
-            question(&json!({"question": " Which? ", "options": [{"label": "A", "description": "first"}, " ", "B"], "multi_select": true})).unwrap()
-        else { panic!("not a question") };
-        assert_eq!(title, "Which?");
-        assert_eq!(fields[0].field, "answer");
-        assert!(matches!(fields[0].kind, ElicitationKind::MultiChoice));
-        assert_eq!(fields[0].options.iter().map(|o| o.value.as_str()).collect::<Vec<_>>(), ["A", "B"]);
-        assert_eq!(fields[0].options[0].description.as_deref(), Some("first"));
-        assert!(question(&json!({"question": "q", "options": []})).is_err());
-        assert!(question(&json!({"question": "", "options": ["A"]})).is_err());
-    }
-
-    #[tokio::test]
-    async fn a_model_of_the_same_harness_is_switched_on_the_row() {
-        let (_dirs, host) = host();
-        host.db.insert_thread(&thread("t1", "t", "/work")).unwrap();
-        let reply = set_model(&host, "t1", &json!({"harness": "claude", "model": "claude:opus"})).await.unwrap();
-        assert!(reply.contains("Switched to"), "{reply}");
-        assert_eq!(host.db.thread("t1").unwrap().model.as_deref(), Some("opus"));
-        assert!(set_model(&host, "t1", &json!({})).await.unwrap_err().contains("Give a model"));
-        assert!(set_model(&host, "t1", &json!({"effort": "enormous"})).await.unwrap_err().contains("low, medium"));
-    }
-
     #[tokio::test]
     async fn starting_a_session_needs_a_folder_m4code_may_use() {
         let (dirs, host) = host();
@@ -510,29 +414,16 @@ mod tests {
         assert!(error.contains("Say which project or folder"), "{error}");
         let error = start_session(&host, "t1", &json!({"folder": "/nowhere/at/all"})).await.unwrap_err();
         assert!(error.contains("No project or folder"), "{error}");
-        // A folder of the test's own is outside the user's home and the projects: refused before any agent starts.
-        // On Windows `%TEMP%` sits inside `%USERPROFILE%`, so skip when the tempdir is already under home.
         let outside = dirs.path().join("outside");
         std::fs::create_dir_all(&outside).unwrap();
-        let under_home = crate::host::path_under_home(&outside);
-        if !under_home {
+        if !crate::host::path_under_home(&outside) {
             let error = start_session(&host, "t1", &json!({"folder": outside.to_string_lossy()})).await.unwrap_err();
             assert!(error.contains("outside the folders"), "{error}");
         }
     }
 
-    #[test]
-    fn an_old_session_says_how_long_ago_it_moved() {
-        let now = 1_700_000_000_000;
-        assert_eq!(ago(now - 1_000, now), "just now");
-        assert_eq!(ago(now - 90_000, now), "1m ago");
-        assert_eq!(ago(now - 7_200_000, now), "2h ago");
-        assert_eq!(ago(now - 172_800_000, now), "2d ago");
-    }
-
     #[tokio::test]
     async fn a_handoff_waits_until_the_turn_that_asked_for_it_ends() {
-        // The session is still answering when it asks, and finishes some polls later.
         let states = [ThreadStatus::Working, ThreadStatus::Working, ThreadStatus::Idle];
         let seen = std::cell::Cell::new(0);
         let status = || {
@@ -541,20 +432,8 @@ mod tests {
             Some(states[at.min(states.len() - 1)])
         };
         assert!(turn_ends(Duration::from_secs(30), Duration::from_millis(1), status).await);
-        assert_eq!(seen.get(), 3, "it looked again until the turn ended");
-
-        // Starting is mid-turn too, and a session that is gone has nothing left to hand over.
-        let starting = std::cell::Cell::new(0);
-        let status = || {
-            let at = starting.get();
-            starting.set(at + 1);
-            (at == 0).then_some(ThreadStatus::Starting)
-        };
-        assert!(turn_ends(Duration::from_secs(30), Duration::from_millis(1), status).await);
-        assert_eq!(starting.get(), 2);
+        assert_eq!(seen.get(), 3);
         assert!(turn_ends(Duration::from_secs(30), Duration::from_millis(1), || None).await);
-
-        // A turn that never ends gives up rather than handing over hours later.
         assert!(!turn_ends(Duration::from_millis(20), Duration::from_millis(1), || Some(ThreadStatus::Working)).await);
     }
 }

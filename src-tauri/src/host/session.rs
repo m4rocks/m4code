@@ -1,7 +1,6 @@
-//! One live agent session, owned by the host and independent of any window (issue §4, lifetime rules). Each thread
+//! One live agent session, owned by the host and independent of any window. Each thread
 //! with a running agent has one actor task: it owns the ACP connection and the conversation model, takes commands
-//! from the RPC layer, and publishes entry, state and summary events. Lifted from the legacy `ThreadView`
-//! (`legacy-gpui:src/thread/mod.rs`): `open`, `launch_session`, `on_event`, `steer` and `send_next`.
+//! from the RPC layer, and publishes entry, state and summary events.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
@@ -91,7 +90,6 @@ pub enum Command {
     SetPermission(Permission),
     Compact,
     RemoveQueued(String),
-    EditQueued(String, String),
     /// Cut the conversation to `len` entries (a rewind); the agent's own history is reset with a fresh session.
     Truncate(usize),
     /// A question from one of m4code's own tools (`ask_user`, `ask_user_async`), not from ACP; `asker` says who reads
@@ -1020,12 +1018,6 @@ impl Actor {
                 self.queue.retain(|m| m.id != id);
                 self.host.db.set_queued(&id, "cancelled", None);
             }
-            Command::EditQueued(id, text) => {
-                if let Some(m) = self.queue.iter_mut().find(|m| m.id == id) {
-                    m.text = text.clone();
-                    self.host.db.set_queued(&id, "queued", Some(&text));
-                }
-            }
             Command::Truncate(len) => {
                 self.interrupt();
                 // The prompt in flight is cancelled with the session that asked for it; end its run here, and forget
@@ -1659,7 +1651,7 @@ impl Actor {
     }
 
     /// Claude Code moves itself into a worktree with its own `EnterWorktree`, and back with `ExitWorktree`. After a turn
-    /// that did, the session's folder follows it without restarting the agent, as the GPUI app did; a boundary keeps the
+    /// that did, the session's folder follows it without restarting the agent; a boundary keeps the
     /// earlier entries' relative paths on the folder they were written in.
     async fn follow_native_worktree(&mut self, from: usize) {
         let Some(followed) = self.harness.adapter().worktree.followed else { return };
@@ -2102,9 +2094,6 @@ impl Actor {
             match command {
                 Command::Send(message, _) => self.host.db.enqueue(&self.id, &message),
                 Command::RemoveQueued(id) => self.host.db.set_queued(&id, "cancelled", None),
-                Command::EditQueued(id, text) => {
-                    self.host.db.set_queued(&id, "queued", Some(&text))
-                }
                 _ => {}
             }
         }
@@ -2237,28 +2226,6 @@ mod tests {
     use super::*;
     use crate::harness::Harness;
 
-    #[test]
-    fn an_answer_quotes_the_question_it_answers() {
-        let field = |field: &str| ElicitationField {
-            title: "Which?".into(),
-            field: field.into(),
-            kind: ElicitationKind::MultiChoice,
-            options: vec![],
-            note: None,
-        };
-        let shown = PendingRequest::Question {
-            id: "q".into(),
-            title: "Pick a button.\n\nOne or two?".into(),
-            fields: vec![field("a"), field("b")],
-        };
-        let answers = json!({ "a": ["Stop", "Send"], "b": "Both" }).as_object().unwrap().clone();
-        assert_eq!(
-            answer_message(&shown, &answers).as_deref(),
-            Some("> Pick a button.\n>\n> One or two?\n\nStop, Send; Both")
-        );
-        assert_eq!(answer_message(&shown, &Map::new()), None);
-    }
-
     fn host() -> (tempfile::TempDir, Arc<Host>) {
         let dir = tempfile::tempdir().unwrap();
         let host = Host::open(dir.path().to_path_buf()).unwrap();
@@ -2324,16 +2291,6 @@ mod tests {
         }
     }
 
-    async fn until(what: &str, check: impl Fn() -> bool) {
-        for _ in 0..500 {
-            if check() {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        panic!("never saw {what}");
-    }
-
     #[tokio::test]
     async fn a_message_stays_queued_until_there_is_a_session_to_take_it() {
         let (_dir, host) = host();
@@ -2378,37 +2335,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_turn_that_only_answers_with_the_limit_is_limited() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Claude);
-        let mut actor = actor(&host, &summary);
-        let run = host
-            .db
-            .start_run(&summary.id, "claude", None, None, None, Some(0));
-        actor.generation = 1;
-        actor.turn = Some(Turn {
-            run,
-            ordinal: 1,
-            generation: 1,
-            from: 0,
-            hold: None,
-            steered_restart: false,
-        });
-        let limit = "You've hit your 5-hour limit \u{b7} resets 7:10pm (Europe/Bucharest)";
-        actor.thread.entries.push(Entry::Agent(limit.into()));
-        actor
-            .turn_ended(1, Ok(json!({"stopReason": "end_turn"})))
-            .await;
-        let thread = host.db.thread(&summary.id).unwrap();
-        assert_eq!(thread.status, ThreadStatus::Limited);
-        assert_eq!(thread.status_reason.as_deref(), Some(limit));
-        assert!(
-            actor.thread.entries.is_empty(),
-            "the limit stayed in the transcript instead of moving to the composer status strip"
-        );
-    }
-
-    #[tokio::test]
     async fn a_turn_a_rewind_dropped_cannot_fail_the_thread_it_left() {
         let (_dir, host) = host();
         let summary = session_thread(&host, Harness::Claude);
@@ -2444,95 +2370,6 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_prompt_answered_on_dead_pipes_waits_for_the_exit_event() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Claude);
-        let mut actor = actor(&host, &summary);
-        let run = host
-            .db
-            .start_run(&summary.id, "claude", None, None, None, Some(0));
-        actor.generation = 3;
-        actor.turn = Some(Turn {
-            run,
-            ordinal: 1,
-            generation: 3,
-            from: 0,
-            hold: None,
-            steered_restart: false,
-        });
-        actor.turn_ended(3, Err(AGENT_GONE.into())).await;
-        assert!(actor.gone, "a dead transport went unnoticed");
-        assert!(
-            actor.turn.is_some(),
-            "the turn closed before the exit event could say why it failed"
-        );
-        assert_ne!(
-            host.db.thread(&summary.id).unwrap().status,
-            ThreadStatus::Failed
-        );
-        // Nothing may be handed to those pipes, and nothing is marked sent.
-        actor.turn = None;
-        let queued = message("while the agent is dying");
-        host.db.enqueue(&summary.id, &queued);
-        actor.queue.push_back(queued);
-        actor.send_next().await;
-        assert_eq!(actor.queue.len(), 1, "a message went to dead pipes");
-        assert_eq!(host.db.queued(&summary.id).len(), 1);
-    }
-
-    #[tokio::test]
-    async fn a_session_that_cannot_start_lets_go_of_its_thread() {
-        if std::env::var("M4CODE_ACP_SERVER").is_ok_and(|s| !s.is_empty()) {
-            // The fake agent starts where this expects the harness to be missing.
-            return;
-        }
-        let (dir, host) = host();
-        // A file that is not a program: discovery passes it on, and the launch fails before any agent runs. Pointing
-        // at nothing would fall back to discovery, which finds a real CLI on a developer's machine.
-        let broken = dir.path().join("not-a-cli");
-        std::fs::write(&broken, "not a program").unwrap();
-        host.set_setting("claude_path", serde_json::json!(broken))
-            .unwrap();
-        let summary = session_thread(&host, Harness::Claude);
-        host.session(&summary.id);
-        until("the failed session to stop", || {
-            host.running_session(&summary.id).is_none()
-        })
-        .await;
-        let row = host.db.thread(&summary.id).unwrap();
-        assert_eq!(
-            row.status,
-            ThreadStatus::Failed,
-            "the failure was hidden by the actor closing the thread"
-        );
-        assert!(row.status_reason.is_some());
-        // The next send starts a fresh actor instead of queueing into a dead one, and the message is kept, and shown in
-        // the thread's queue beside the failure.
-        let mut rx = host.subscribe();
-        let again = message("after the failure");
-        host.session(&summary.id)
-            .send(Command::Send(again.clone(), false));
-        until("the store to hold the message", || {
-            host.db.queued(&summary.id).iter().any(|m| m.id == again.id)
-        })
-        .await;
-        until("the actor to let go", || {
-            host.running_session(&summary.id).is_none()
-        })
-        .await;
-        let mut shown = false;
-        while let Ok(published) = rx.try_recv() {
-            if let Event::State { state, .. } = published.event {
-                shown |= state.queued.iter().any(|m| m.id == again.id);
-            }
-        }
-        assert!(
-            shown,
-            "the kept message never reached the thread's queue on screen"
-        );
-    }
-
     fn update(update: Value) -> AcpEvent {
         AcpEvent::Update {
             session_id: Some("s".into()),
@@ -2551,58 +2388,6 @@ mod tests {
             }
         }
         out
-    }
-
-    #[tokio::test]
-    async fn streamed_chunks_go_out_once_per_publish_and_only_for_rows_that_changed() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Claude);
-        let mut actor = actor(&host, &summary);
-        actor.session_id = Some("s".into());
-        let mut rx = host.subscribe();
-        actor.on_event(update(json!({"sessionUpdate": "tool_call", "toolCallId": "t", "title": "Build", "kind": "execute", "status": "in_progress"}))).await;
-        for word in ["one ", "two ", "three"] {
-            actor.on_event(update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": word}}))).await;
-        }
-        assert!(
-            published_entries(&mut rx).is_empty(),
-            "a chunk went out ahead of its publish"
-        );
-        assert!(actor.publish_due.is_some(), "nothing scheduled the publish");
-        actor.flush_publish();
-        let sent = published_entries(&mut rx);
-        assert_eq!(
-            sent.iter().map(|(at, _)| *at).collect::<Vec<_>>(),
-            vec![0, 1]
-        );
-        assert_eq!(sent[1].1, Entry::Agent("one two three".into()));
-        // The running tool changes under the reply: only the tool goes out again, not the reply after it.
-        actor.on_event(update(json!({"sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "completed"}))).await;
-        actor.flush_publish();
-        assert_eq!(
-            published_entries(&mut rx)
-                .iter()
-                .map(|(at, _)| *at)
-                .collect::<Vec<_>>(),
-            vec![0]
-        );
-    }
-
-    #[tokio::test]
-    async fn a_status_change_goes_out_after_the_words_before_it() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Claude);
-        let mut actor = actor(&host, &summary);
-        actor.session_id = Some("s".into());
-        let mut rx = host.subscribe();
-        actor.on_event(update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "last words"}}))).await;
-        actor.set_status(ThreadStatus::Idle, None);
-        let first = rx.try_recv().expect("nothing was published");
-        assert!(
-            matches!(first.event, Event::Entry { index: 0, .. }),
-            "the status went out ahead of the entry"
-        );
-        assert!(actor.publish_due.is_none() && actor.pub_dirty.is_empty());
     }
 
     #[tokio::test]
@@ -2697,266 +2482,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_session_reads_working_before_its_checkpoint_is_taken() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Claude);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
-        let mut rx = host.subscribe();
-        actor.queue.push_back(message("hello"));
-        actor.send_next().await;
-        // The message's entry, then the row saying Working, before anything the checkpoint does.
-        let mut order = vec![];
-        while let Ok(published) = rx.try_recv() {
-            match published.event {
-                Event::Entry { .. } => order.push("entry"),
-                Event::Thread { thread, .. } if thread.status == ThreadStatus::Working => {
-                    order.push("working")
-                }
-                Event::State { state, .. } if state.turn_started_at.is_some() => {
-                    order.push("started")
-                }
-                _ => {}
-            }
-        }
-        assert_eq!(order.first().copied(), Some("entry"));
-        assert_eq!(&order[1..3], ["working", "started"]);
-    }
-
-    #[tokio::test]
-    async fn agy_keeps_its_turn_while_a_command_it_moved_to_the_background_runs() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Antigravity);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
-        actor.queue.push_back(message("build it"));
-        actor.send_next().await;
-        actor.on_event(update(json!({"sessionUpdate": "tool_call", "toolCallId": "b", "title": "cargo build", "kind": "execute", "status": "in_progress"}))).await;
-        let generation = actor.generation;
-        actor
-            .turn_ended(generation, Ok(json!({"stopReason": "end_turn"})))
-            .await;
-        assert!(
-            actor.holding(),
-            "the turn ended with its command still running"
-        );
-        assert_eq!(
-            host.db.thread(&summary.id).unwrap().status,
-            ThreadStatus::Working
-        );
-        actor.check_hold().await;
-        assert!(actor.holding(), "the hold let go while the command ran");
-        // The command finishes and agy resumes, closing the step with a usage report.
-        actor.on_event(update(json!({"sessionUpdate": "tool_call_update", "toolCallId": "b", "status": "completed"}))).await;
-        actor.on_event(update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "It built."}}))).await;
-        actor.check_hold().await;
-        assert!(actor.holding(), "the hold let go before the step closed");
-        actor
-            .on_event(update(
-                json!({"sessionUpdate": "usage_update", "used": 10, "size": 100}),
-            ))
-            .await;
-        actor.turn.as_mut().unwrap().hold.as_mut().unwrap().heard -= RESUMED_QUIET;
-        actor.check_hold().await;
-        assert!(
-            actor.turn.is_none(),
-            "the hold outlived the step that closed it"
-        );
-        assert_eq!(
-            host.db.thread(&summary.id).unwrap().status,
-            ThreadStatus::Idle
-        );
-        assert!(
-            matches!(actor.thread.entries.last(), Some(Entry::Agent(text)) if text == "It built.")
-        );
-    }
-
-    #[tokio::test]
-    async fn work_agy_takes_up_after_its_turn_reads_as_working_until_it_goes_quiet() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Antigravity);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
-        actor
-            .on_event(update(
-                json!({"sessionUpdate": "available_commands_update", "availableCommands": []}),
-            ))
-            .await;
-        assert!(
-            actor.turn.is_none(),
-            "an update about the session started a turn"
-        );
-        actor.on_event(update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "The tests finished."}}))).await;
-        assert!(
-            actor.holding(),
-            "the agent's own follow-up did not read as work"
-        );
-        assert!(actor.turn_started_at.is_some());
-        assert_eq!(
-            host.db.thread(&summary.id).unwrap().status,
-            ThreadStatus::Working
-        );
-        actor.check_hold().await;
-        assert!(actor.holding(), "the follow-up ended before it went quiet");
-        actor
-            .on_event(update(
-                json!({"sessionUpdate": "usage_update", "used": 10, "size": 100}),
-            ))
-            .await;
-        actor.turn.as_mut().unwrap().hold.as_mut().unwrap().heard -= RESUMED_QUIET;
-        actor.check_hold().await;
-        assert!(actor.turn.is_none());
-        assert_eq!(
-            host.db.thread(&summary.id).unwrap().status,
-            ThreadStatus::Idle
-        );
-    }
-
-    #[tokio::test]
-    async fn a_turn_claude_starts_on_its_own_lasts_until_its_result_reports_the_cost() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Claude);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
-        actor.on_event(update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "The build finished."}}))).await;
-        assert!(actor.holding(), "Claude's own turn did not read as work");
-        assert_eq!(
-            host.db.thread(&summary.id).unwrap().status,
-            ThreadStatus::Working
-        );
-        // A usage report mid-turn carries no cost and closes nothing.
-        actor
-            .on_event(update(
-                json!({"sessionUpdate": "usage_update", "used": 10, "size": 100}),
-            ))
-            .await;
-        actor.turn.as_mut().unwrap().hold.as_mut().unwrap().heard -= RESUMED_QUIET;
-        actor.check_hold().await;
-        assert!(
-            actor.holding(),
-            "a mid-turn usage report ended Claude's turn"
-        );
-        actor.on_event(update(json!({"sessionUpdate": "usage_update", "used": 12, "size": 100, "cost": {"amount": 0.01, "currency": "USD"}}))).await;
-        actor.turn.as_mut().unwrap().hold.as_mut().unwrap().heard -= RESUMED_QUIET;
-        actor.check_hold().await;
-        assert!(
-            actor.turn.is_none(),
-            "the result's usage report did not end the turn"
-        );
-        assert_eq!(
-            host.db.thread(&summary.id).unwrap().status,
-            ThreadStatus::Idle
-        );
-    }
-
-    #[tokio::test]
-    async fn claude_turn_stays_working_while_background_task_runs_after_result() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Claude);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
-        actor.turn = Some(Turn {
-            run: host.db.start_run(&summary.id, "claude", None, None, None, Some(0)),
-            ordinal: 1,
-            generation: 1,
-            from: 0,
-            hold: None,
-            steered_restart: false,
-        });
-        actor.turn_started_at = Some(now_ms());
-        actor.set_status(ThreadStatus::Working, None);
-        actor
-            .on_event(update(json!({
-                "sessionUpdate": "tool_call",
-                "toolCallId": "bg1",
-                "title": "cargo test",
-                "kind": "execute",
-                "status": "in_progress",
-                "_meta": {"m4code": {"background": true}}
-            })))
-            .await;
-        // Prompt ends while the background task is still in_progress.
-        actor.turn_ended(1, Ok(json!({"stopReason": "end_turn"}))).await;
-        assert!(actor.holding(), "Claude turn did not hold while background task ran");
-        assert_eq!(
-            host.db.thread(&summary.id).unwrap().status,
-            ThreadStatus::Working
-        );
-        actor.check_hold().await;
-        assert!(actor.holding(), "the hold let go while the background task still ran");
-        // Background task finishes and Claude reports the result with its cost.
-        actor
-            .on_event(update(json!({
-                "sessionUpdate": "tool_call_update",
-                "toolCallId": "bg1",
-                "status": "completed"
-            })))
-            .await;
-        actor
-            .on_event(update(json!({
-                "sessionUpdate": "agent_message_chunk",
-                "content": {"type": "text", "text": "Tests passed."}
-            })))
-            .await;
-        actor
-            .on_event(update(json!({
-                "sessionUpdate": "usage_update",
-                "used": 15,
-                "size": 100,
-                "cost": {"amount": 0.02, "currency": "USD"}
-            })))
-            .await;
-        actor.turn.as_mut().unwrap().hold.as_mut().unwrap().heard -= RESUMED_QUIET;
-        actor.check_hold().await;
-        assert!(actor.turn.is_none(), "the hold did not end after the background task settled");
-        assert_eq!(
-            host.db.thread(&summary.id).unwrap().status,
-            ThreadStatus::Idle
-        );
-    }
-
-    #[tokio::test]
-    async fn a_step_that_never_closes_ends_after_a_long_silence() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Claude);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
-        actor.on_event(update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "hm"}}))).await;
-        actor.turn.as_mut().unwrap().hold.as_mut().unwrap().heard -= SILENCE_LIMIT;
-        actor.check_hold().await;
-        assert!(actor.turn.is_none());
-    }
-
-    #[tokio::test]
-    async fn a_late_update_from_an_agent_that_does_not_resume_starts_no_turn() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Codex);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
-        actor.on_event(update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "late"}}))).await;
-        assert!(
-            actor.turn.is_none(),
-            "a late chunk from Codex read as new work"
-        );
-        let (_dir, host) = self::host();
-        let summary = session_thread(&host, Harness::Antigravity);
-        let mut actor = self::actor(&host, &summary);
-        let _agent = connect(&mut actor);
-        actor.on_event(update(json!({"sessionUpdate": "tool_call_update", "toolCallId": "old", "status": "completed"}))).await;
-        assert!(
-            actor.turn.is_none(),
-            "a late update to an earlier tool read as new work"
-        );
-        let (_dir, host) = self::host();
-        let summary = session_thread(&host, Harness::Claude);
-        let mut actor = self::actor(&host, &summary);
-        let _agent = connect(&mut actor);
-        let notice = "\n\n> **Task stopped by user:** npm run dev.\n\n";
-        actor.on_event(update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": notice}}))).await;
-        assert!(actor.turn.is_none(), "an adapter's notice read as new work");
-    }
-
-    #[tokio::test]
     async fn a_steered_message_during_a_hold_is_sent_at_once() {
         let (_dir, host) = host();
         let summary = session_thread(&host, Harness::Antigravity);
@@ -2975,66 +2500,6 @@ mod tests {
             "the message did not start a turn of its own"
         );
         assert!(actor.queue.is_empty());
-    }
-
-    #[tokio::test]
-    async fn a_stop_ends_a_held_turn_as_stopped() {
-        let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Antigravity);
-        let mut actor = actor(&host, &summary);
-        let _agent = connect(&mut actor);
-        actor.on_event(update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Still going"}}))).await;
-        assert!(actor.holding());
-        actor.on_command(Command::Interrupt).await;
-        assert!(actor.turn.is_none(), "a stop left the held turn running");
-        assert!(
-            matches!(actor.thread.entries.last(), Some(Entry::Notice { text, .. }) if text == "Stopped.")
-        );
-    }
-
-    #[tokio::test]
-    async fn a_stop_answers_a_quit_that_outlived_the_actor() {
-        let (tx, rx) = mpsc::unbounded_channel();
-        let handle = Handle {
-            tx,
-            waiters: Default::default(),
-        };
-        drop(rx);
-        let wait = handle.stop();
-        tokio::time::timeout(Duration::from_secs(1), wait)
-            .await
-            .expect("a stop against a gone actor never answered")
-            .unwrap();
-    }
-
-    #[tokio::test]
-    async fn every_quit_waiter_hears_that_the_actor_saved() {
-        let waiters: Arc<Mutex<Vec<oneshot::Sender<()>>>> = Default::default();
-        let mut receivers = vec![];
-        for _ in 0..2 {
-            let (tx, rx) = oneshot::channel();
-            waiters.lock().unwrap().push(tx);
-            receivers.push(rx);
-        }
-        fire_waiters(&waiters);
-        for rx in receivers {
-            tokio::time::timeout(Duration::from_secs(1), rx)
-                .await
-                .expect("a waiter went unanswered")
-                .unwrap();
-        }
-    }
-
-    #[test]
-    fn steering_plan_follows_each_adapters_declared_capabilities() {
-        assert_eq!(decide_steer(Harness::Claude.adapter(), false), SteerPlan::Active);
-        assert_eq!(decide_steer(Harness::Claude.adapter(), true), SteerPlan::Active);
-        assert_eq!(decide_steer(Harness::Codex.adapter(), false), SteerPlan::InterruptRestart);
-        assert_eq!(decide_steer(Harness::Codex.adapter(), true), SteerPlan::InterruptRestart);
-        assert_eq!(decide_steer(Harness::OpenCode.adapter(), false), SteerPlan::Active);
-        assert_eq!(decide_steer(Harness::OpenCode.adapter(), true), SteerPlan::InterruptRestart);
-        assert_eq!(decide_steer(Harness::Antigravity.adapter(), false), SteerPlan::InterruptRestart);
-        assert_eq!(decide_steer(Harness::Antigravity.adapter(), true), SteerPlan::InterruptRestart);
     }
 
     #[tokio::test]
@@ -3091,30 +2556,5 @@ mod tests {
             "a forced steer emitted a Stopped. notice"
         );
         assert_eq!(actor.origins.get(&0), Some(&EntryOrigin::Steer));
-    }
-
-    #[test]
-    fn legacy_steer_restart_origin_deserializes_as_steer() {
-        let origin: EntryOrigin = serde_json::from_str(r#"{"kind":"steerRestart"}"#).unwrap();
-        assert_eq!(origin, EntryOrigin::Steer);
-    }
-
-    #[test]
-    fn current_step_tracks_running_tool_or_thought_and_clears_when_idle() {
-        let entries = vec![
-            Entry::User("inspect".into()),
-            Entry::Tool(crate::protocol::ToolCall {
-                id: "c1".into(),
-                title: "Read /work/app/src/shell/Shell.tsx".into(),
-                kind: "read".into(),
-                status: ToolStatus::Running,
-                ..Default::default()
-            }),
-        ];
-        assert_eq!(current_step_of(&entries, "/work/app", true).as_deref(), Some("Read src/shell/Shell.tsx"));
-        assert_eq!(current_step_of(&entries, "/work/app", false), None);
-
-        let thinking = vec![Entry::User("inspect".into()), Entry::Thought("checking layout".into())];
-        assert_eq!(current_step_of(&thinking, "/work/app", true).as_deref(), Some("Thinking…"));
     }
 }

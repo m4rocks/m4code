@@ -890,18 +890,6 @@ impl Db {
         );
     }
 
-    /// Tokens and cost per local day and harness, newest first.
-    pub fn spend(&self, days: u32) -> Vec<(String, String, u64, u64, u64, Option<f64>)> {
-        let cutoff = now_ms() - i64::from(days) * 86_400_000;
-        let connection = self.lock();
-        let mut statement = connection.prepare(
-            "SELECT date(at / 1000, 'unixepoch', 'localtime') AS day, harness, SUM(input_tokens), SUM(output_tokens), SUM(cached_tokens), SUM(cost_usd)
-             FROM usage_samples WHERE at >= ?1 GROUP BY day, harness ORDER BY day DESC",
-        ).unwrap();
-        statement.query_map([cutoff], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? as u64, r.get::<_, i64>(3)? as u64, r.get::<_, i64>(4)? as u64, r.get(5)?)))
-            .unwrap().filter_map(Result::ok).collect()
-    }
-
     // ---- checkpoints --------------------------------------------------------------------------------------------
 
     pub fn add_checkpoint(&self, thread_id: &str, repo: &str, checkpoint: &Checkpoint) {

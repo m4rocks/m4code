@@ -656,7 +656,7 @@
 
   /* A dialog's or sheet's close button sits 1rem in from the corner around a 1rem icon. Grown, it keeps the icon
      where it was by moving out by half the growth. */
-  :is([data-slot="dialog-close"], [data-slot="sheet-close"]).absolute {
+  [data-slot="dialog-close"].absolute {
     top: calc(1rem - (var(--touch-target) - 1rem) / 2);
     right: calc(1rem - (var(--touch-target) - 1rem) / 2);
   }

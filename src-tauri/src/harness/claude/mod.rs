@@ -276,41 +276,7 @@ fn ignore_update(update: &Value) -> bool {
 
 /// Claude Code's data directory (`CLAUDE_CONFIG_DIR` is the documented override).
 pub fn claude_home() -> Option<PathBuf> {
-    #[cfg(test)]
-    if let Some(dir) = OWN_CLAUDE_HOME.read().unwrap_or_else(|e| e.into_inner()).clone() {
-        return Some(dir);
-    }
     std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).or_else(|| home_dir().map(|h| h.join(".claude")))
-}
-
-#[cfg(test)]
-static OWN_CLAUDE_HOME: std::sync::RwLock<Option<PathBuf>> = std::sync::RwLock::new(None);
-
-/// A fresh Claude Code data folder that `claude_home` returns while the guard lives, without changing
-/// `CLAUDE_CONFIG_DIR`, which the unit tests share (#149). It changes what the whole process reads, so it needs the
-/// test's own data folder, which keeps it apart from the unit tests and from other such tests.
-#[cfg(test)]
-pub fn own_claude_home(_data: &crate::datadir::OwnFolder) -> OwnClaudeHome {
-    let dir = tempfile::tempdir().unwrap();
-    *OWN_CLAUDE_HOME.write().unwrap_or_else(|e| e.into_inner()) = Some(dir.path().to_path_buf());
-    OwnClaudeHome(dir)
-}
-
-#[cfg(test)]
-pub struct OwnClaudeHome(tempfile::TempDir);
-
-#[cfg(test)]
-impl OwnClaudeHome {
-    pub fn path(&self) -> &Path {
-        self.0.path()
-    }
-}
-
-#[cfg(test)]
-impl Drop for OwnClaudeHome {
-    fn drop(&mut self) {
-        *OWN_CLAUDE_HOME.write().unwrap_or_else(|e| e.into_inner()) = None;
-    }
 }
 
 /// One registry file as last read: its modified time and size, and what it said (session id, `updatedAt`, status).
@@ -444,41 +410,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sessions_ask_for_claudes_thinking_unless_the_user_chose_already() {
-        assert_eq!(thinking_display(false), Some(("CLAUDE_CODE_THINKING_DISPLAY".into(), "summarized".into())));
-        assert_eq!(thinking_display(true), None);
-    }
-
-    #[test]
-    fn the_remote_control_refusal_stays_out_of_the_conversation() {
-        let chunk = |text: &str| json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}});
-        let refusal = "
-
-> **Could not start Remote Control:** Remote Control is disabled by your organization's policy (managed setting `disableRemoteControl`).
-
-";
-        assert!(ignore_update(&chunk(refusal)));
-        assert!(!ignore_update(&chunk("Remote Control could not start, so here is a workaround.")), "the agent's own words stay");
-        assert!(!ignore_update(&json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": refusal}})));
-    }
-
-    #[test]
-    fn options_carry_the_tools_and_flags() {
-        let meta = claude_meta(&["mcp__m4code__show_visual".into()], &[("name", Some("Fix it".into())), ("chrome", None)], Some(json!({"disableWorkflows": true})));
-        let options = &meta["claudeCode"]["options"];
-        assert!(options.get("plugins").is_none());
-        assert_eq!(options["allowedTools"], json!(["mcp__m4code__show_visual"]));
-        assert_eq!(options["extraArgs"], json!({"name": "Fix it", "chrome": null}));
-        assert_eq!(options["settings"], json!({"disableWorkflows": true}));
-        assert_eq!(claude_meta(&[], &[], None), json!({"claudeCode": {"options": {}}}), "nothing given adds nothing");
-    }
-
-    #[test]
-    fn the_acp_server_runs_the_users_claude() {
-        assert_eq!(environment(Path::new("/opt/claude")), vec![(EXECUTABLE_ENV.to_string(), "/opt/claude".to_string())]);
-    }
-
-    #[test]
     fn statuses_follow_registry_files_as_they_change_and_go() {
         let home = tempfile::tempdir().unwrap();
         let dir = home.path().join("sessions");
@@ -487,7 +418,6 @@ mod tests {
         let mut seen = StatusFiles::default();
         write("1.json", "busy");
         assert_eq!(session_statuses(home.path(), &mut seen).get("s1").map(String::as_str), Some("busy"));
-        // Busy to idle: the same length, and a timestamp that hasn't moved.
         let stamp = fs::metadata(dir.join("1.json")).unwrap().modified().unwrap();
         write("1.json", "idle");
         File::options().write(true).open(dir.join("1.json")).unwrap().set_modified(stamp).unwrap();
@@ -502,43 +432,12 @@ mod tests {
         let path = dir.path().join("s.jsonl");
         let entered = r#"{"type":"worktree-state","worktreeSession":{"worktreeName":"t1","worktreePath":"/wt/t1"},"sessionId":"s"}"#;
         fs::write(&path, format!("{{\"type\":\"user\"}}\n{entered}\n{{\"type\":\"assistant\"}}")).unwrap();
-        assert!(worktree_recorded(&path).unwrap());
         assert_eq!(worktree_session_state(&path).unwrap(), Some(WorktreeState::Entered(Some(PathBuf::from("/wt/t1")))));
 
         let exited = r#"{"type":"worktree-state","worktreeSession":null,"sessionId":"s"}"#;
         fs::write(&path, format!("{entered}\n{exited}\n")).unwrap();
-        assert!(!worktree_recorded(&path).unwrap());
         assert_eq!(worktree_session_state(&path).unwrap(), Some(WorktreeState::Exited));
-
-        fs::write(&path, format!("{entered}\n{{\"type\":\"user\"}}\n")).unwrap();
-        assert!(worktree_recorded(&path).unwrap());
         fs::write(&path, "{\"type\":\"user\"}\n").unwrap();
-        assert!(!worktree_recorded(&path).unwrap(), "no line at all means no worktree");
-    }
-
-    #[test]
-    fn a_worktree_state_line_far_from_the_end_is_found() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("s.jsonl");
-        let filler = format!("{{\"type\":\"user\",\"text\":\"{}\"}}\n", "x".repeat(1000));
-        let state = r#"{"type":"worktree-state","worktreeSession":{"worktreeName":"t1"},"sessionId":"s"}"#;
-        fs::write(&path, format!("{state}\n{}", filler.repeat(3000))).unwrap();
-        assert!(fs::metadata(&path).unwrap().len() > 2 << 20);
-        assert!(worktree_recorded(&path).unwrap());
-    }
-
-    #[test]
-    fn the_bar_is_full_at_the_threshold_while_auto_compact_is_on() {
-        assert_eq!(context_limit(Some(1_000_000), Some(167_000), Some(true)), Some(167_000));
-        assert_eq!(context_limit(Some(1_000_000), Some(167_000), None), Some(167_000));
-        assert_eq!(context_limit(Some(1_000_000), Some(167_000), Some(false)), Some(1_000_000), "off: the model's window");
-        assert_eq!(context_limit(Some(1_000_000), None, Some(true)), Some(1_000_000));
-        assert_eq!(context_limit(None, None, None), None);
-    }
-
-    #[test]
-    fn context_fraction_switches_window() {
-        assert!((context_fraction(100_000) - 0.5).abs() < 1e-6);
-        assert!((context_fraction(500_000) - 0.5).abs() < 1e-6);
+        assert!(!worktree_recorded(&path).unwrap());
     }
 }

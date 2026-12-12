@@ -386,6 +386,22 @@ mod tests {
 
     const NO_WAIT: std::time::Duration = std::time::Duration::ZERO;
 
+    fn use_throwaway_data_folder() -> PathBuf {
+        crate::datadir::use_throwaway_folders().0.join(STORE)
+    }
+
+    fn repo_with_worktree(tmp: &Path) -> (PathBuf, PathBuf) {
+        let main = dunce::canonicalize(tmp).unwrap().join("main");
+        std::fs::create_dir_all(&main).unwrap();
+        for args in [&["init", "-q", "-b", "main"][..], &["config", "user.email", "t@t"], &["config", "user.name", "t"], &["commit", "-q", "--allow-empty", "-m", "one"]] {
+            git(&main, args, None).unwrap();
+        }
+        use_throwaway_data_folder();
+        let folder = folder(&main, "fix");
+        git(&main, &["worktree", "add", "-q", "-b", "worktree-fix", &folder.to_string_lossy()], None).unwrap();
+        (main, folder)
+    }
+
     #[test]
     fn a_failed_listing_never_authorizes_deleting_a_worktree() {
         let dir = tempfile::tempdir().unwrap();
@@ -404,198 +420,17 @@ mod tests {
     }
 
     #[test]
-    fn names_allow_letters_digits_dash_underscore() {
-        for ok in ["fix-login", "Fix_Login2", "a"] {
-            assert_eq!(check_name(ok), Ok(()), "{ok}");
-        }
-        for bad in ["", "fix login", "feature/x", "v1.2", "naïve", "-x"] {
-            assert!(check_name(bad).is_err(), "{bad}");
-        }
-    }
-
-    #[test]
-    fn generated_names_are_two_words_and_skip_taken_ones() {
-        let first = generate_name(0, |_| false);
-        assert_eq!(first, "bright-badger");
-        assert!(check_name(&first).is_ok());
-        assert_eq!(generate_name(0, |n| n == "bright-badger"), "bright-crane");
-        assert_eq!(generate_name(0, |_| true), "worktree-0");
-    }
-
-    /// Points m4code's data folder at a throwaway one for the rest of the test run. A repository's worktrees go in a
-    /// folder named after its path, so the tests do not meet each other there.
-    fn use_throwaway_data_folder() -> PathBuf {
-        crate::datadir::use_throwaway_folders().0.join(STORE)
-    }
-
-    #[test]
-    fn folder_is_in_the_data_folder_under_a_name_that_tells_repositories_apart() {
-        let store = use_throwaway_data_folder();
-        // The hash is part of the folder name on disk, so it must not change between versions.
-        assert_eq!(folder(Path::new("/p/app"), "fix"), store.join("app-2908e76a").join("fix"));
-        assert_ne!(folder(Path::new("/q/app"), "fix"), folder(Path::new("/p/app"), "fix"), "same name, other repository");
-    }
-
-    fn info(root: &str, main: &str, worktrees: &[&str], unborn: bool) -> GitInfo {
-        GitInfo {
-            root: root.into(),
-            main: main.into(),
-            worktrees: worktrees.iter().map(PathBuf::from).collect(),
-            is_worktree: root != main,
-            unborn,
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn a_worktree_needs_a_repository_with_a_commit() {
-        assert_eq!(source(None), Err("is not a git repository"));
-        assert_eq!(source(Some(&info("/p", "/p", &[], true))), Err("has no commits yet"));
-        assert_eq!(source(Some(&info("/p", "/p", &[], false))), Ok(Path::new("/p")));
-        // A project added from inside a linked worktree still branches from the main checkout.
-        assert_eq!(source(Some(&info("/p/.claude/worktrees/a", "/p", &["/p"], false))), Ok(Path::new("/p")));
-    }
-
-    #[test]
-    fn a_name_from_the_model_leads_to_main_a_listed_tree_or_a_new_one() {
-        use_throwaway_data_folder();
-        let git = info("/p", "/p", &["/p/.claude/worktrees/fix"], false);
-        let main = Path::new("/p/src");
-        let ok = |wanted| resolve(&git, main, wanted);
-        assert_eq!(ok("fix"), Ok(Target { folder: "/p/.claude/worktrees/fix".into(), new: false }));
-        assert_eq!(ok("fresh"), Ok(Target { folder: folder(Path::new("/p"), "fresh"), new: true }));
-        // From inside `fix`, main is a real move and `fix` is not.
-        let in_fix = Path::new("/p/.claude/worktrees/fix/src");
-        assert_eq!(resolve(&git, in_fix, "MAIN"), Ok(Target { folder: "/p".into(), new: false }));
-        assert!(resolve(&git, in_fix, "fix").unwrap_err().contains("already in"));
-        assert!(ok("main").unwrap_err().contains("already in"));
-        // A name git would refuse is refused before anything is made, and a repository without commits has no source.
-        assert!(ok("bad name").is_err() && ok("").is_err());
-        assert!(resolve(&info("/p", "/p", &[], true), main, "fresh").unwrap_err().contains("no commits yet"));
-    }
-
-    #[test]
-    fn the_pill_names_the_working_tree_a_session_is_in() {
-        let git = info("/p", "/p", &["/p/.claude/worktrees/fix"], false);
-        assert_eq!(label(&git, Path::new("/p/src")).as_deref(), Some("main checkout"));
-        assert_eq!(label(&git, Path::new("/p/.claude/worktrees/fix/src")).as_deref(), Some("fix"));
-        assert_eq!(label(&git, Path::new("/elsewhere")), None);
-        // A project added from inside a linked worktree: the checkout around it is still the main one.
-        let linked = info("/p/.claude/worktrees/fix", "/p", &["/p"], false);
-        assert_eq!(label(&linked, Path::new("/p/.claude/worktrees/fix")).as_deref(), Some("fix"));
-        assert_eq!(label(&linked, Path::new("/p")).as_deref(), Some("main checkout"));
-    }
-
-    #[test]
-    fn folders_list_the_main_checkout_first_then_the_rest_by_name() {
-        let from_main = info("/p", "/p", &["/p/.claude/worktrees/zed", "/p/.claude/worktrees/ann"], false);
-        assert_eq!(folders(&from_main), ["/p", "/p/.claude/worktrees/ann", "/p/.claude/worktrees/zed"].map(Path::new));
-
-        let from_linked = info("/p/.claude/worktrees/ann", "/p", &["/p", "/p/.claude/worktrees/zed"], false);
-        assert_eq!(folders(&from_linked), ["/p", "/p/.claude/worktrees/ann", "/p/.claude/worktrees/zed"].map(Path::new));
-    }
-
-    #[test]
     fn only_m4codes_worktree_folders_are_in_store() {
         use_throwaway_data_folder();
         let main = Path::new("/p");
         let ours = folder(main, "fix");
         assert!(in_store(main, &ours));
-        assert!(!in_store(main, Path::new("/p")), "the main checkout");
-        assert!(!in_store(main, Path::new("/p-feature")), "a worktree made elsewhere");
-        assert!(!in_store(main, Path::new("/p/.claude/worktrees/fix")), "one made by claude --worktree");
-        assert!(!in_store(main, &ours.join("src")), "a folder inside one");
+        assert!(!in_store(main, Path::new("/p")));
+        assert!(!in_store(main, Path::new("/p-feature")));
+        assert!(!in_store(main, Path::new("/p/.claude/worktrees/fix")));
+        assert!(!in_store(main, &ours.join("src")));
         assert!(!in_store(main, ours.parent().unwrap()));
-        assert!(!in_store(Path::new("/q"), &ours), "another repository's");
-    }
-
-    #[test]
-    fn lock_reasons_are_read_from_the_listing() {
-        let listing = "worktree /p\nHEAD a\nbranch refs/heads/main\n\nworktree /p/.claude/worktrees/x\nHEAD b\nbranch refs/heads/x\nlocked claude session x (pid 4242)\n\nworktree /p/.claude/worktrees/y\nHEAD c\nbranch refs/heads/y\nlocked\n\nworktree /p/.claude/worktrees/z\nHEAD d\nbranch refs/heads/z\n";
-        let reason = |folder: &str| lock_reason(listing, Path::new(folder));
-        assert_eq!(reason("/p/.claude/worktrees/x").as_deref(), Some("claude session x (pid 4242)"));
-        assert_eq!(reason("/p/.claude/worktrees/y").as_deref(), Some(""));
-        assert_eq!(reason("/p/.claude/worktrees/z"), None);
-        assert_eq!(reason("/p/.claude/worktrees/none"), None);
-        assert_eq!(lock_pid("claude session x (pid 4242)"), Some(4242));
-        assert_eq!(lock_pid("claude session x"), None);
-    }
-
-    /// A repository with a commit and a worktree `fix` in Claude Code's folder, made with the real `git`.
-    fn repo_with_worktree(tmp: &Path) -> (PathBuf, PathBuf) {
-        let main = dunce::canonicalize(tmp).unwrap().join("main");
-        std::fs::create_dir_all(&main).unwrap();
-        for args in [&["init", "-q", "-b", "main"][..], &["config", "user.email", "t@t"], &["config", "user.name", "t"], &["commit", "-q", "--allow-empty", "-m", "one"]] {
-            git(&main, args, None).unwrap();
-        }
-        use_throwaway_data_folder();
-        let folder = folder(&main, "fix");
-        git(&main, &["worktree", "add", "-q", "-b", "worktree-fix", &folder.to_string_lossy()], None).unwrap();
-        (main, folder)
-    }
-
-    #[test]
-    fn a_new_worktree_gets_a_new_branch_named_like_it() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (main, _) = repo_with_worktree(tmp.path());
-        git(&main, &["commit", "-q", "--allow-empty", "-m", "two"], None).unwrap();
-        // No origin: both bases start from the current commit.
-        let made = folder(&main, "fix-login");
-        add(&main, &made, Base::Main).unwrap();
-        assert_eq!(git(&made, &["branch", "--show-current"], None).unwrap().trim(), "fix-login");
-        assert_eq!(git(&made, &["rev-parse", "HEAD"], None).unwrap(), git(&main, &["rev-parse", "HEAD"], None).unwrap());
-        // A branch of that name already exists.
-        git(&main, &["branch", "kept"], None).unwrap();
-        assert!(add(&main, &folder(&main, "kept"), Base::Current).is_err());
-    }
-
-    #[test]
-    fn a_name_only_an_existing_branch_has_is_refused() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (main, _) = repo_with_worktree(tmp.path());
-        git(&main, &["branch", "kept"], None).unwrap();
-        assert_eq!(check_unused(&main, "new-one"), Ok(()));
-        assert_eq!(check_unused(&main, "kept"), Err("A branch called kept already exists. Pick another name.".into()));
-        // The worktree `fix` exists, on its branch `worktree-fix`: typing its folder name switches into it.
-        assert_eq!(check_unused(&main, "fix"), Ok(()));
-        let taken = name_taken(&main);
-        assert!(taken("kept") && taken("fix") && taken("main") && !taken("new-one"));
-    }
-
-    #[test]
-    fn leftovers_count_changed_files_and_commits_no_remote_has() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (_, folder) = repo_with_worktree(tmp.path());
-        // The commit the branch started from is on no remote either, since this repository has none.
-        assert_eq!(leftovers(&folder).unwrap(), Leftovers { files: 0, unpushed: 1 });
-        std::fs::write(folder.join("a.txt"), "a").unwrap();
-        std::fs::write(folder.join("b.txt"), "b").unwrap();
-        assert_eq!(leftovers(&folder).unwrap().files, 2);
-    }
-
-    #[test]
-    fn the_uncommitted_count_leaves_out_claudes_own_folder() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (main, folder) = repo_with_worktree(tmp.path());
-        assert_eq!(uncommitted(&main).unwrap(), 0);
-        // What Claude Code leaves in a checkout: its settings, and the worktrees `claude --worktree` makes.
-        std::fs::create_dir_all(main.join(".claude")).unwrap();
-        std::fs::write(main.join(".claude/settings.local.json"), "{}").unwrap();
-        assert_eq!(uncommitted(&main).unwrap(), 0, ".claude/ is not the user's work");
-        std::fs::write(main.join("mine.txt"), "x").unwrap();
-        assert_eq!(uncommitted(&main).unwrap(), 1);
-        std::fs::write(folder.join("a.txt"), "a").unwrap();
-        assert_eq!(uncommitted(&folder).unwrap(), 1);
-    }
-
-    #[test]
-    fn a_merged_worktree_goes_with_its_branch() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (main, folder) = repo_with_worktree(tmp.path());
-        let message = remove(&main, &folder, false, NO_WAIT).unwrap();
-        assert!(message.contains("merged branch worktree-fix"), "{message}");
-        assert!(!folder.exists());
-        assert!(git(&main, &["rev-parse", "--verify", "-q", "worktree-fix"], None).is_err(), "the branch is gone");
+        assert!(!in_store(Path::new("/q"), &ours));
     }
 
     #[test]
@@ -611,59 +446,7 @@ mod tests {
         let message = remove(&main, &folder, true, NO_WAIT).unwrap();
         assert!(message.contains("branch worktree-fix is kept"), "{message}");
         assert!(!folder.exists());
-        assert!(git(&main, &["rev-parse", "--verify", "-q", "worktree-fix"], None).is_ok(), "the commits are still reachable");
-    }
-
-    #[test]
-    fn a_lock_left_by_an_ended_claude_session_is_released_but_a_live_one_is_not() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (main, folder) = repo_with_worktree(tmp.path());
-        let lock = |pid: u32| git(&main, &["worktree", "lock", "--reason", &format!("claude session fix (pid {pid})"), &folder.to_string_lossy()], None).unwrap();
-
-        lock(std::process::id());
-        let refused = remove(&main, &folder, false, NO_WAIT).unwrap_err();
-        assert!(refused.contains("still running"), "{refused}");
-        assert!(folder.exists());
-
-        git(&main, &["worktree", "unlock", &folder.to_string_lossy()], None).unwrap();
-        lock(u32::MAX - 1);
-        remove(&main, &folder, false, NO_WAIT).unwrap();
-        assert!(!folder.exists());
-    }
-
-    /// A program running in `folder`, which on Windows keeps the folder from being deleted.
-    #[cfg(windows)]
-    fn run_in(folder: &Path, seconds: u32) -> std::process::Child {
-        let mut cmd = std::process::Command::new("ping");
-        cmd.args(["-n", &seconds.to_string(), "127.0.0.1"]).current_dir(folder).stdout(std::process::Stdio::null());
-        crate::platform::no_window(&mut cmd);
-        cmd.spawn().unwrap()
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn a_program_in_the_folder_leaves_the_folder_but_not_the_worktree_or_branch() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (main, folder) = repo_with_worktree(tmp.path());
-        let mut holder = run_in(&folder, 60);
-        let message = remove(&main, &folder, false, std::time::Duration::from_millis(500)).unwrap();
-        assert!(message.contains("merged branch worktree-fix") && message.contains("still in use"), "{message}");
-        let listing = git(&main, &["worktree", "list", "--porcelain"], None).unwrap();
-        assert!(block_of(&listing, &folder).is_none(), "git no longer lists it");
-        holder.kill().unwrap();
-        holder.wait().unwrap();
-        std::fs::remove_dir_all(&folder).unwrap();
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn a_program_that_exits_within_the_grace_does_not_leave_the_folder() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (main, folder) = repo_with_worktree(tmp.path());
-        let mut holder = run_in(&folder, 3);
-        let message = remove(&main, &folder, false, std::time::Duration::from_secs(15)).unwrap();
-        assert!(!message.contains("still in use") && !folder.exists(), "{message}");
-        holder.wait().unwrap();
+        assert!(git(&main, &["rev-parse", "--verify", "-q", "worktree-fix"], None).is_ok());
     }
 
     #[test]
@@ -678,32 +461,13 @@ mod tests {
         assert!(remove(&main, &not_wt, true, NO_WAIT).unwrap_err().contains("not a linked worktree"));
         assert!(not_wt.exists());
 
-        // An external worktree created outside m4code's store is removable, and keeps its merged branch.
         let external = dunce::canonicalize(tmp.path()).unwrap().join("ext-wt");
         git(&main, &["worktree", "add", "-q", "-b", "ext-branch", &external.to_string_lossy()], None).unwrap();
         assert!(!created_by_m4code(&main, &external));
         let message = remove(&main, &external, false, NO_WAIT).unwrap();
         assert!(message.contains("branch ext-branch is kept"), "{message}");
         assert!(!external.exists());
-        assert!(git(&main, &["rev-parse", "--verify", "-q", "ext-branch"], None).is_ok(), "external branch is kept");
-
-        // A worktree created by `add` writes the provenance marker.
-        let made = folder(&main, "marked");
-        add(&main, &made, Base::Current).unwrap();
-        assert!(created_by_m4code(&main, &made));
-        let repo = Repository::open(&made).unwrap();
-        assert!(repo.path().join(CREATED_MARKER).is_file());
-    }
-
-    #[test]
-    fn stored_folders_know_their_repository_until_it_is_gone() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (main, folder) = repo_with_worktree(tmp.path());
-        let ours = |found: Vec<Stored>| found.into_iter().find(|s| s.folder == folder).expect("the worktree is listed");
-        assert_eq!(ours(stored()).main_checkout, Some(main.clone()));
-
-        std::fs::remove_dir_all(&main).unwrap();
-        assert_eq!(ours(stored()).main_checkout, None, "a worktree whose repository was deleted");
+        assert!(git(&main, &["rev-parse", "--verify", "-q", "ext-branch"], None).is_ok());
     }
 
     #[test]

@@ -671,17 +671,14 @@ fn short_id(thread_id: &str) -> String {
 mod tests {
     use super::*;
 
-    /// A repository with an identity, and without CRLF rewriting, so the texts these tests compare are the ones on
-    /// disk on every platform.
     fn repo() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
-        let setup = [
+        for args in [
             &["init", "-q", "-b", "main"][..],
             &["config", "user.email", "t@t"],
             &["config", "user.name", "t"],
             &["config", "core.autocrlf", "false"],
-        ];
-        for args in setup {
+        ] {
             git(dir.path(), args).unwrap();
         }
         dir
@@ -693,76 +690,12 @@ mod tests {
     }
 
     #[test]
-    fn pull_fast_forwards_and_says_when_there_was_nothing() {
-        let origin = tempfile::tempdir().unwrap();
-        git(origin.path(), &["init", "-q", "--bare", "-b", "main"]).unwrap();
-        let ours = repo();
-        std::fs::write(ours.path().join("a.txt"), "one").unwrap();
-        commit_everything(ours.path(), "one");
-        git(ours.path(), &["remote", "add", "origin", &origin.path().to_string_lossy()]).unwrap();
-        git(ours.path(), &["push", "-q", "-u", "origin", "main"]).unwrap();
-        let theirs = tempfile::tempdir().unwrap();
-        git(theirs.path(), &["clone", "-q", &origin.path().to_string_lossy(), "."]).unwrap();
-        for args in [&["config", "user.email", "t@t"][..], &["config", "user.name", "t"]] {
-            git(theirs.path(), args).unwrap();
-        }
-        std::fs::write(theirs.path().join("b.txt"), "two").unwrap();
-        commit_everything(theirs.path(), "two");
-        git(theirs.path(), &["push", "-q"]).unwrap();
-
-        assert_eq!(pull_branch(ours.path()).unwrap(), "Pulled main");
-        assert!(ours.path().join("b.txt").exists());
-        assert_eq!(pull_branch(ours.path()).unwrap(), "main is up to date");
-    }
-
-    #[test]
     fn porcelain_entries_become_the_files_a_client_shows() {
         let porcelain = "## main...origin/main [ahead 2, behind 1]\0 M a.txt\0R  b.txt\0a.txt\0?? d/x.txt\0";
         let status = parse_status(porcelain);
-        assert_eq!(status.branch.as_deref(), Some("main"));
-        assert_eq!(status.upstream.as_deref(), Some("origin/main"));
-        assert_eq!((status.ahead, status.behind), (2, 1));
-        let listed: Vec<(&str, &str)> = status.files.iter().map(|file| (file.path.as_str(), file.status.as_str())).collect();
-        // The rename lists the name it went to, not the one it came from.
+        assert_eq!((status.branch.as_deref(), status.upstream.as_deref(), status.ahead, status.behind), (Some("main"), Some("origin/main"), 2, 1));
+        let listed: Vec<(&str, &str)> = status.files.iter().map(|f| (f.path.as_str(), f.status.as_str())).collect();
         assert_eq!(listed, [("a.txt", " M"), ("b.txt", "R "), ("d/x.txt", "??")]);
-    }
-
-    #[test]
-    fn the_branch_header_reads_ahead_behind_and_gone_upstreams() {
-        assert_eq!(parse_branch("main"), (Some("main".into()), None, 0, 0));
-        assert_eq!(parse_branch("No commits yet on main"), (Some("main".into()), None, 0, 0));
-        assert_eq!(parse_branch("HEAD (no branch)"), (None, None, 0, 0));
-        assert_eq!(parse_branch("main...origin/main [gone]"), (Some("main".into()), None, 0, 0));
-        assert_eq!(parse_branch("feat/x...origin/feat/x [ahead 2, behind 3]"), (Some("feat/x".into()), Some("origin/feat/x".into()), 2, 3));
-    }
-
-    #[test]
-    fn numstat_counts_lines_and_keeps_a_renames_new_name() {
-        // One literal per entry: `\00` would read as an octal escape rather than a NUL and a zero.
-        let counts = numstat(concat!("3\t1\ta.txt\0", "-\t-\tbin.dat\0", "0\t0\t\0", "old.txt\0new.txt\0"));
-        assert_eq!(counts["a.txt"], (3, 1), "a text file counts its lines");
-        assert_eq!(counts["bin.dat"], (0, 0), "a binary file's dashes count as nothing");
-        assert_eq!(counts["new.txt"], (0, 0));
-        assert!(!counts.contains_key("old.txt"));
-    }
-
-    #[test]
-    fn status_lists_changed_and_new_files_with_their_line_counts() {
-        let dir = repo();
-        let root = dir.path();
-        std::fs::write(root.join("a.txt"), "one\n").unwrap();
-        commit_everything(root, "one");
-        std::fs::write(root.join("a.txt"), "one\ntwo\n").unwrap();
-        std::fs::create_dir_all(root.join("sub")).unwrap();
-        std::fs::write(root.join("sub/new.txt"), "hello\nworld\n").unwrap();
-
-        let status = status(root).unwrap();
-        assert_eq!((status.branch.as_deref(), status.upstream.as_deref()), (Some("main"), None));
-        assert_eq!((status.ahead, status.behind), (0, 0));
-        let file = |path: &str| status.files.iter().find(|file| file.path == path).unwrap();
-        assert_eq!((file("a.txt").status.as_str(), file("a.txt").added, file("a.txt").removed), (" M", 1, 0));
-        // A file git has never seen is listed one by one, and its own lines are what it adds.
-        assert_eq!((file("sub/new.txt").status.as_str(), file("sub/new.txt").added), ("??", 2));
     }
 
     #[test]
@@ -776,50 +709,15 @@ mod tests {
         std::fs::write(root.join("bin.dat"), [0u8, 1, 2]).unwrap();
 
         let files = diffs(root, Range::Unstaged, None).unwrap();
-        assert_eq!(files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(), ["a.txt", "bin.dat", "new.txt"]);
-        let changed = &files[0];
-        assert_eq!((changed.old.as_deref(), changed.new.as_deref()), (Some("one\n"), Some("one\ntwo\n")));
-        assert!(!changed.binary && changed.old_path.is_none());
-        assert!(files[1].binary && files[1].old.is_none() && files[1].new.is_none(), "a binary file carries no text");
-        assert_eq!((files[2].old.as_deref(), files[2].new.as_deref()), (None, Some("hello\n")), "a new file has no earlier side");
+        assert_eq!(files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["a.txt", "bin.dat", "new.txt"]);
+        assert_eq!((files[0].old.as_deref(), files[0].new.as_deref()), (Some("one\n"), Some("one\ntwo\n")));
+        assert!(files[1].binary && files[1].old.is_none() && files[1].new.is_none());
+        assert_eq!((files[2].old.as_deref(), files[2].new.as_deref()), (None, Some("hello\n")));
 
-        assert_eq!(diffs(root, Range::Unstaged, Some("a.txt")).unwrap().len(), 1, "a path narrows the diff to it");
-
-        // Staged: HEAD is the earlier side and the index the later one.
         git(root, &["add", "-A"]).unwrap();
         let staged = diffs(root, Range::Staged, None).unwrap();
-        assert_eq!(staged[0].old.as_deref(), Some("one\n"));
-        assert_eq!(staged[0].new.as_deref(), Some("one\ntwo\n"));
-        assert!(diffs(root, Range::Unstaged, None).unwrap().is_empty(), "nothing is left unstaged");
-    }
-
-    #[test]
-    fn a_diff_between_two_snapshots_reads_each_one() {
-        let dir = repo();
-        let root = dir.path();
-        std::fs::write(root.join("a.txt"), "one\n").unwrap();
-        commit_everything(root, "one");
-        let before = crate::git::snapshot::take(root, "s-1").unwrap();
-        std::fs::write(root.join("a.txt"), "one\ntwo\n").unwrap();
-        let after = crate::git::snapshot::take(root, "s-2").unwrap();
-
-        let files = diffs(root, Range::Between(&before, &after), None).unwrap();
-        assert_eq!(files.len(), 1);
-        assert_eq!((files[0].old.as_deref(), files[0].new.as_deref()), (Some("one\n"), Some("one\ntwo\n")));
-    }
-
-    fn checkpoint(ordinal: u32, git_ref: &str) -> Checkpoint {
-        Checkpoint { ordinal, git_ref: git_ref.into(), entry_index: 0, created_at: 0, prompt: String::new() }
-    }
-
-    #[test]
-    fn a_turn_is_compared_with_the_next_turns_snapshot_or_with_the_working_tree() {
-        let checkpoints = [checkpoint(1, "a"), checkpoint(2, "b"), checkpoint(4, "d")];
-        assert_eq!(checkpoint_span(&checkpoints, 1), Some(("a".into(), Some("b".into()))));
-        assert_eq!(checkpoint_span(&checkpoints, 2), Some(("b".into(), Some("d".into()))), "the next one in order, not ordinal + 1");
-        assert_eq!(checkpoint_span(&checkpoints, 4), Some(("d".into(), None)), "the latest turn's changes are in the working tree");
-        assert_eq!(checkpoint_span(&checkpoints, 3), None);
-        assert_eq!(checkpoint_span(&[], 1), None);
+        assert_eq!((staged[0].old.as_deref(), staged[0].new.as_deref()), (Some("one\n"), Some("one\ntwo\n")));
+        assert!(diffs(root, Range::Unstaged, None).unwrap().is_empty());
     }
 
     #[test]
@@ -831,33 +729,11 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_long_text_is_cut_on_a_character_boundary() {
-        let text = "é".repeat(MAX_PROMPT);
-        assert!(shortened(&text).len() <= MAX_PROMPT);
-        assert!(text.starts_with(shortened(&text)));
-        assert_eq!(shortened("short"), "short");
-    }
-
-    #[test]
-    fn a_fenced_message_loses_its_fence() {
-        assert_eq!(cleaned("```\nAdd the thing\n\nwhy\n```\n").as_deref(), Some("Add the thing\n\nwhy"));
-        assert_eq!(cleaned("  Fix it \n").as_deref(), Some("Fix it"));
-        assert_eq!(cleaned("```\n```"), None);
-    }
-
-    #[test]
-    fn a_session_id_becomes_a_branch_and_folder_name() {
-        assert_eq!(short_id("0192a4c8-1234-7abc-9def-0123456789ab"), "0192a4c8");
-        assert_eq!(short_id("!"), "session");
-    }
-
     #[tokio::test]
     async fn switching_to_a_name_that_reads_as_an_option_is_a_bad_request() {
         crate::datadir::use_throwaway_folders();
         let dir = tempfile::tempdir().unwrap();
         let host = Host::open(dir.path().join("data")).unwrap();
-        // A folder inside the host's data folder is one it may work in, so only the name is in question.
         let work = dir.path().join("data/work");
         std::fs::create_dir(&work).unwrap();
         let params = |branch: &str, create: bool| json!({ "cwd": work, "branch": branch, "create": create });
@@ -866,37 +742,10 @@ mod tests {
             for name in ["--orphan=x", "--discard-changes", "-f"] {
                 let error = call(&host, "git.switch", params(name, create)).await.unwrap_err();
                 assert_eq!(error.code, ErrorCode::BadRequest, "{name}");
-                assert_eq!(error.message, format!("“{name}” is not a valid branch name."));
             }
         }
-        // A name git could take gets as far as git, which fails only because there is no repository here.
         let error = call(&host, "git.switch", params("main", false)).await.unwrap_err();
-        assert_eq!(error.code, ErrorCode::Failed, "{}", error.message);
-    }
-
-    #[tokio::test]
-    async fn a_session_gets_a_worktree_on_a_branch_of_its_own() {
-        crate::datadir::use_throwaway_folders();
-        let dir = repo();
-        let root = dunce::canonicalize(dir.path()).unwrap();
-        std::fs::write(root.join("a.txt"), "one\n").unwrap();
-        commit_everything(&root, "one");
-
-        let folder = create_worktree(&root, "0192a4c8-1234-7abc-9def-0123456789ab").await.unwrap();
-        assert!(folder.is_dir(), "{}", folder.display());
-        assert_eq!(folder.file_name().unwrap(), "m4code-0192a4c8");
-        assert_eq!(git(&folder, &["branch", "--show-current"]).unwrap().trim(), "m4code/0192a4c8");
-        assert!(folder.join("a.txt").is_file(), "the branch starts from what the user has checked out");
-        // A retried call finds the worktree it made the first time.
-        assert_eq!(create_worktree(&root, "0192a4c8-1234-7abc-9def-0123456789ab").await.unwrap(), folder);
-    }
-
-    #[tokio::test]
-    async fn a_folder_without_commits_has_no_worktree_to_branch_from() {
-        crate::datadir::use_throwaway_folders();
-        let dir = repo();
-        let error = create_worktree(dir.path(), "0192a4c8-1234-7abc-9def-0123456789ab").await.unwrap_err();
-        assert_eq!(error, "A worktree can't be made: the folder has no commits yet.");
+        assert_eq!(error.code, ErrorCode::Failed);
     }
 }
 

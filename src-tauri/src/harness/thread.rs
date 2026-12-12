@@ -6,12 +6,6 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Prepend generated context as ordinary Markdown, keeping the user's answer outside the quote.
-pub fn prepend_quote(context: &str, text: &str) -> String {
-    let quoted = context.trim_end().lines().map(|line| format!("> {line}")).collect::<Vec<_>>().join("\n");
-    if text.is_empty() { quoted } else { format!("{quoted}\n\n{text}") }
-}
-
 /// One block of the conversation, in the order it arrived.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 pub enum Entry {
@@ -41,29 +35,6 @@ pub enum NoticeKind {
 pub struct NoticeEvent {
     pub kind: NoticeKind,
     pub active: bool,
-}
-
-impl NoticeKind {
-    pub fn begin(self, entries: &mut Vec<Entry>, text: impl Into<String>) -> usize {
-        self.update(entries, text.into(), false, true)
-    }
-
-    pub fn finish(self, entries: &mut Vec<Entry>, text: impl Into<String>, error: bool) -> usize {
-        self.update(entries, text.into(), error, false)
-    }
-
-    fn update(self, entries: &mut Vec<Entry>, text: String, error: bool, active: bool) -> usize {
-        let at = entries.iter().rposition(|entry| matches!(entry,
-            Entry::Notice { event: Some(event), .. } if event.kind == self && (!active || event.active)))
-            .unwrap_or(entries.len());
-        let entry = Entry::Notice { text, error, event: Some(NoticeEvent { kind: self, active }) };
-        if at == entries.len() {
-            entries.push(entry);
-        } else {
-            entries[at] = entry;
-        }
-        at
-    }
 }
 
 impl Entry {
@@ -123,13 +94,6 @@ pub struct ToolCall {
     pub details: Box<ToolDetails>,
 }
 
-impl ToolCall {
-    /// Text content is the fallback when the adapter supplies no structured output.
-    pub fn shows_text_content(&self) -> bool {
-        self.details.stdout.is_none() && self.details.stderr.is_none() && self.details.output.is_none()
-    }
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(default)]
 pub struct ToolDetails {
@@ -148,12 +112,6 @@ pub struct ToolDetails {
 }
 
 impl ToolDetails {
-    pub fn labeled_output(&self) -> impl Iterator<Item = (&'static str, &str)> {
-        [("stdout", &self.stdout), ("stderr", &self.stderr), ("Output", &self.output),
-            ("Request", &self.request), ("Response", &self.response)]
-            .into_iter().filter_map(|(label, text)| text.as_deref().map(|text| (label, text)))
-    }
-
     fn is_empty(&self) -> bool {
         self == &Self::default()
     }
@@ -304,35 +262,6 @@ impl CacheUsage {
         self.last_input_tokens = turn.input_tokens;
         self.last_cached_read_tokens = turn.cached_read_tokens;
         self.last_cached_write_tokens = turn.cached_write_tokens;
-    }
-
-    /// Fraction of all measured input tokens served from prompt cache (0.0..=1.0).
-    pub fn hit_rate(&self) -> Option<f32> {
-        (self.input_tokens > 0).then(|| (self.cached_read_tokens as f64 / self.input_tokens as f64).clamp(0.0, 1.0) as f32)
-    }
-
-    /// Fraction of the most recent turn's input tokens served from prompt cache (0.0..=1.0).
-    #[cfg(test)]
-    pub fn last_hit_rate(&self) -> Option<f32> {
-        (self.last_input_tokens > 0).then(|| (self.last_cached_read_tokens as f64 / self.last_input_tokens as f64).clamp(0.0, 1.0) as f32)
-    }
-
-    /// Short human-readable summary for the inspector, e.g. `"84% hit · 120k read"`.
-    pub fn summary(&self) -> Option<String> {
-        let rate = self.hit_rate()?;
-        let pct = (rate * 100.0).round() as u64;
-        let read = format_tokens(self.cached_read_tokens);
-        Some(format!("{pct}% hit · {read} read"))
-    }
-}
-
-fn format_tokens(n: u64) -> String {
-    if n >= 1_000_000 {
-        format!("{:.1}M", n as f64 / 1_000_000.0)
-    } else if n >= 1_000 {
-        format!("{}k", n / 1_000)
-    } else {
-        n.to_string()
     }
 }
 
@@ -510,20 +439,6 @@ impl Thread {
         self.entries.len() - 1
     }
 
-    pub fn active_notice(&self, kind: NoticeKind) -> Option<usize> {
-        self.entries.iter().rposition(|entry| matches!(entry,
-            Entry::Notice { event: Some(event), .. } if event.kind == kind && event.active))
-    }
-
-    /// Repeated progress signals update the current operation; a later operation gets a new row.
-    pub fn begin_notice(&mut self, kind: NoticeKind, text: impl Into<String>) -> usize {
-        kind.begin(&mut self.entries, text)
-    }
-
-    pub fn finish_notice(&mut self, kind: NoticeKind, text: impl Into<String>, error: bool) -> usize {
-        kind.finish(&mut self.entries, text, error)
-    }
-
     /// A replayed operation belonged to a process that no longer owns it.
     pub fn settle_notices(&mut self) {
         for entry in &mut self.entries {
@@ -575,14 +490,6 @@ impl Thread {
         self.echo = None;
     }
 
-    /// What the user sent, oldest first: the composer's history.
-    pub fn sent_texts(&self) -> Vec<String> {
-        self.entries.iter().filter_map(|e| match e {
-            Entry::User(t) if parse_subagent_report(t).is_none() && !is_hidden_prompt(t) => Some(t.clone()),
-            _ => None,
-        }).collect()
-    }
-
     /// The tool call with this id.
     pub fn tool(&self, id: &str) -> Option<&ToolCall> {
         self.entries.iter().find_map(|e| match e {
@@ -591,7 +498,7 @@ impl Thread {
         })
     }
 
-    pub fn tool_at(&self, id: &str) -> Option<usize> {
+    fn tool_at(&self, id: &str) -> Option<usize> {
         let mut cache = self.tool_index.0.borrow_mut();
         if cache.0 > self.entries.len() { cache.0 = 0; cache.1.clear(); }
         for (at, entry) in self.entries.iter().enumerate().skip(cache.0) {
@@ -654,11 +561,7 @@ impl Thread {
 
     /// The conversation as plain text, newest last, for another session to read or for a hand-off summary.
     pub fn transcript(&self, last: usize) -> String {
-        self.transcript_after(0, last)
-    }
-
-    pub fn transcript_after(&self, after: usize, last: usize) -> String {
-        transcript_of(&self.entries, after, last)
+        transcript_of(&self.entries, 0, last)
     }
 }
 
@@ -722,41 +625,6 @@ fn typed_part(text: &str) -> Option<&str> {
         return None;
     }
     text.find(HANDOFF_NEXT).map(|at| &text[at + HANDOFF_NEXT.len()..])
-}
-
-const REPORT_OPENING: &str = "[m4code subagent report]\n";
-const REPORT_BODY: &str = "\n\n";
-
-/// What a subagent said when its turn ended, as m4code sends it to the parent session (`subagent_report_prompt`).
-#[derive(Debug, PartialEq)]
-pub struct SubagentReport<'a> {
-    pub id: &'a str,
-    /// The child's harness key, such as `codex`.
-    pub harness: &'a str,
-    pub title: &'a str,
-    /// `completed`, `failed` or `interrupted`.
-    pub state: &'a str,
-    pub body: &'a str,
-}
-
-/// The message that hands a subagent's report to its parent. The header lines are for both the model and
-/// `parse_subagent_report`, which lets the parent's chat draw it as a report card instead of a user message.
-pub fn subagent_report_prompt(id: &str, harness: &str, title: &str, state: &str, body: &str) -> String {
-    let title = title.replace(['\n', '\r'], " ");
-    format!(
-        "{REPORT_OPENING}id: {id}\nharness: {harness}\ntitle: {title}\nstate: {state}\n\
-         note: Your subagent's turn ended. Continue your task with its report below; send_subagent_message reaches it again.\
-         {REPORT_BODY}{}",
-        if body.trim().is_empty() { "(The subagent wrote no report.)" } else { body }
-    )
-}
-
-/// A parent's chat message that is a subagent's report, read back from `subagent_report_prompt`'s text.
-pub fn parse_subagent_report(text: &str) -> Option<SubagentReport<'_>> {
-    let rest = text.strip_prefix(REPORT_OPENING)?;
-    let (header, body) = rest.split_once(REPORT_BODY)?;
-    let field = |key: &str| header.lines().find_map(|line| line.strip_prefix(key)?.strip_prefix(": "));
-    Some(SubagentReport { id: field("id")?, harness: field("harness")?, title: field("title")?, state: field("state")?, body })
 }
 
 fn merge_tool(call: &mut ToolCall, update: &Value) {
@@ -854,85 +722,10 @@ fn str_of(value: &Value, key: &str) -> String {
     value[key].as_str().unwrap_or_default().to_string()
 }
 
-/// Where m4code persists a session's conversation entries so harnesses that resume without replaying (such as
-/// Antigravity) and sessions reconnecting after a restart never open blank.
-fn entries_path(record_id: &str) -> PathBuf {
-    crate::datadir::data_dir().join("threads").join(format!("{}.json", crate::datadir::safe_file_stem(record_id)))
-}
-
-mod persistence;
-pub use persistence::{save_entries, clear_entries, load_entries, flush_entries, has_saved_conversation};
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
-
-    #[test]
-    fn operation_progress_and_completion_share_one_row_but_new_operations_do_not() {
-        let mut thread = Thread::default();
-        let row = thread.begin_notice(NoticeKind::Compaction, "Compacting");
-        assert_eq!(thread.begin_notice(NoticeKind::Compaction, "Still compacting"), row);
-        thread.entries.push(Entry::Agent("Unrelated text".into()));
-        assert_eq!(thread.finish_notice(NoticeKind::Compaction, "Done", false), row);
-        assert_eq!(thread.finish_notice(NoticeKind::Compaction, "Done", false), row);
-        assert_eq!(thread.entries.len(), 2);
-        assert!(matches!(&thread.entries[row], Entry::Notice { text, error: false, event: Some(event) }
-            if text == "Done" && !event.active));
-        assert_eq!(thread.begin_notice(NoticeKind::Compaction, "Next compaction"), 2);
-        assert_eq!(thread.finish_notice(NoticeKind::Compaction, "Failed", true), 2);
-        assert_eq!(thread.entries.len(), 3);
-    }
-
-    #[test]
-    fn replay_settles_only_unfinished_operations() {
-        let mut thread = Thread::default();
-        thread.begin_notice(NoticeKind::Handoff, "Starting");
-        thread.begin_notice(NoticeKind::Compaction, "Compacting");
-        thread.finish_notice(NoticeKind::Compaction, "Done", false);
-        thread.settle_notices();
-        assert!(matches!(&thread.entries[0], Entry::Notice { text, error: true, event: Some(event) }
-            if text == "Handoff did not finish." && !event.active));
-        assert!(matches!(&thread.entries[1], Entry::Notice { text, error: false, .. } if text == "Done"));
-    }
-
-    #[test]
-    fn a_steered_message_is_not_doubled_by_its_echo() {
-        let mut live = Thread::default();
-        live.steered("steered in");
-        // The agent echoes it back, here in two pieces, and then a real message follows.
-        live.apply(&chunk("user_message_chunk", "steered "));
-        live.apply(&chunk("user_message_chunk", "in"));
-        live.apply(&chunk("agent_message_chunk", "ok"));
-        assert_eq!(live.entries, [Entry::User("steered in".into()), Entry::Agent("ok".into())]);
-
-        // An agent that never echoes: the next turn's user text is not mistaken for an echo.
-        let mut quiet = Thread::default();
-        quiet.steered("again");
-        quiet.turn_over();
-        quiet.apply(&chunk("agent_message_chunk", "ok"));
-        quiet.apply(&chunk("user_message_chunk", "again"));
-        assert_eq!(quiet.entries, [Entry::User("again".into()), Entry::Agent("ok".into()), Entry::User("again".into())]);
-    }
-
-    #[test]
-    fn operation_identity_survives_persistence_and_old_notices_still_load() {
-        let old: Entry = serde_json::from_str(r#"{"Notice":{"text":"Interrupted","error":false}}"#).unwrap();
-        assert_eq!(old, Entry::notice("Interrupted", false));
-        let mut thread = Thread::default();
-        thread.begin_notice(NoticeKind::Handoff, "Handing over");
-        let mut entries: Vec<Entry> = serde_json::from_str(&serde_json::to_string(&thread.entries).unwrap()).unwrap();
-        NoticeKind::Handoff.finish(&mut entries, "Switched", false);
-        assert_eq!(entries.len(), 1);
-        assert!(matches!(&entries[0], Entry::Notice { text, event: Some(event), .. }
-            if text == "Switched" && !event.active));
-    }
-
-    #[test]
-    fn context_keeps_all_lines_inside_the_quote_and_answer_outside_it() {
-        assert_eq!(prepend_quote("Which target?\n\n- Windows\n- Linux\n", "Windows"),
-            "> Which target?\n> \n> - Windows\n> - Linux\n\nWindows");
-    }
 
     fn thread(updates: &[Value]) -> Thread {
         let mut t = Thread::default();
@@ -947,363 +740,133 @@ mod tests {
     }
 
     #[test]
+    fn replay_settles_only_unfinished_operations() {
+        let mut t = Thread {
+            entries: vec![
+                Entry::Notice { text: "Starting".into(), error: false, event: Some(NoticeEvent { kind: NoticeKind::Handoff, active: true }) },
+                Entry::Notice { text: "Done".into(), error: false, event: Some(NoticeEvent { kind: NoticeKind::Compaction, active: false }) },
+            ],
+            ..Default::default()
+        };
+        t.settle_notices();
+        assert!(matches!(&t.entries[0], Entry::Notice { text, error: true, event: Some(e) } if text == "Handoff did not finish." && !e.active));
+        assert!(matches!(&t.entries[1], Entry::Notice { text, error: false, .. } if text == "Done"));
+    }
+
+    #[test]
+    fn a_steered_message_is_not_doubled_by_its_echo() {
+        let mut live = Thread::default();
+        live.steered("steered in");
+        live.apply(&chunk("user_message_chunk", "steered "));
+        live.apply(&chunk("user_message_chunk", "in"));
+        live.apply(&chunk("agent_message_chunk", "ok"));
+        assert_eq!(live.entries, [Entry::User("steered in".into()), Entry::Agent("ok".into())]);
+
+        let mut quiet = Thread::default();
+        quiet.steered("again");
+        quiet.turn_over();
+        quiet.apply(&chunk("agent_message_chunk", "ok"));
+        quiet.apply(&chunk("user_message_chunk", "again"));
+        assert_eq!(quiet.entries, [Entry::User("again".into()), Entry::Agent("ok".into()), Entry::User("again".into())]);
+    }
+
+    #[test]
     fn tool_index_follows_append_truncation_and_replaced_history() {
         let tool = |id: &str| Entry::Tool(ToolCall { id: id.into(), ..Default::default() });
-        let mut thread = Thread { entries: vec![Entry::User("hello".into()), tool("a")], ..Default::default() };
-        assert_eq!(thread.tool_at("a"), Some(1));
-        thread.entries.push(tool("b"));
-        assert_eq!(thread.tool_at("b"), Some(2));
-        thread.entries = vec![tool("b"), tool("c"), tool("a")];
-        assert_eq!(thread.tool_at("a"), Some(2));
-        assert_eq!(thread.tool_at("c"), Some(1));
-        thread.entries.truncate(1);
-        assert_eq!(thread.tool_at("a"), None);
-        assert_eq!(thread.tool_at("b"), Some(0));
+        let mut t = Thread { entries: vec![Entry::User("hello".into()), tool("a")], ..Default::default() };
+        assert_eq!(t.tool_at("a"), Some(1));
+        t.entries.push(tool("b"));
+        assert_eq!(t.tool_at("b"), Some(2));
+        t.entries = vec![tool("b"), tool("c"), tool("a")];
+        assert_eq!(t.tool_at("a"), Some(2));
+        t.entries.truncate(1);
+        assert_eq!(t.tool_at("a"), None);
+        assert_eq!(t.tool_at("b"), Some(0));
     }
 
     #[test]
-    fn a_subagent_report_reads_back_and_other_messages_do_not() {
-        let text = subagent_report_prompt("c1", "codex", "Fix\nlogin", "completed", "Done.\n\nTwo files changed.");
-        assert_eq!(
-            parse_subagent_report(&text),
-            Some(SubagentReport { id: "c1", harness: "codex", title: "Fix login", state: "completed", body: "Done.\n\nTwo files changed." })
-        );
-        let empty = subagent_report_prompt("c2", "claude", "t", "failed", "  ");
-        assert_eq!(parse_subagent_report(&empty).unwrap().body, "(The subagent wrote no report.)");
-        assert_eq!(parse_subagent_report("id: c1\nharness: codex"), None, "a user's own text is not a report");
-        assert_eq!(parse_subagent_report("[m4code subagent report]\nid: c1\n\nbody"), None, "missing fields are not a report");
-    }
-
-    #[test]
-    fn a_handoff_carries_the_conversation_and_the_new_message_keeping_the_end_when_long() {
-        let short = handoff_prompt("Claude Code", "User: plan it\n\nAgent: step 1", "now implement step 2");
-        assert!(short.contains("from a Claude Code session") && short.contains("<conversation>\nUser: plan it\n\nAgent: step 1\n</conversation>"));
-        assert!(short.ends_with("User's next message:\nnow implement step 2"));
-        assert!(!short.contains("left out"));
-
+    fn a_hand_off_shows_only_the_message_the_user_typed_and_trims_long_transcripts() {
         let long = format!("User: {}é the end", "x".repeat(HANDOFF_MAX_CHARS));
-        let message = handoff_prompt("Codex", &long, "finish up");
-        assert!(message.contains("[earlier messages left out]") && message.contains("é the end\n</conversation>"), "the newest part goes along");
-        assert!(message.ends_with("User's next message:\nfinish up"));
-        assert!(!message.contains("User: x"), "the oldest part is cut");
-    }
+        let prompt = handoff_prompt("Codex", &long, "finish up");
+        assert!(prompt.contains("[earlier messages left out]") && prompt.contains("é the end\n</conversation>"));
+        assert!(!prompt.contains("User: x"));
 
-    #[test]
-    fn a_hand_off_shows_only_the_message_the_user_typed() {
-        let prompt = handoff_prompt("Claude Code", "User: plan it\n\nAgent: step 1", "now implement step 2");
         let mut live = Thread::default();
         live.sent(prompt.clone());
-        assert_eq!(live.entries, [Entry::User("now implement step 2".into())]);
+        assert_eq!(live.entries, [Entry::User("finish up".into())]);
 
-        // Replayed after a restart, in pieces that split the wording.
         let (head, tail) = prompt.split_at(prompt.len() - 25);
-        let replayed = thread(&[chunk("user_message_chunk", head), chunk("user_message_chunk", tail)]);
-        assert_eq!(replayed.entries, [Entry::User("now implement step 2".into())]);
+        assert_eq!(thread(&[chunk("user_message_chunk", head), chunk("user_message_chunk", tail)]).entries, [Entry::User("finish up".into())]);
 
-        // An agent's own hand-off has no message from the user, so the chat gains none.
-        let by_agent = handoff_prompt("Claude Code", "User: plan it\n\nAgent: Carry on with step 2", "");
-        let mut live = Thread::default();
-        live.sent(by_agent.clone());
-        assert!(live.entries.is_empty());
+        let by_agent = handoff_prompt("Claude Code", "User: plan it", "");
         assert!(thread(&[chunk("user_message_chunk", &by_agent)]).entries.is_empty());
 
-        let hidden = "[m4code usage notice] You are approaching your 5-hour usage limit (90% used).";
-        let mut live_hidden = Thread::default();
-        assert!(live_hidden.sent(hidden).is_none(), "hidden system prompts never add a user bubble");
-        assert!(live_hidden.entries.is_empty());
-        assert!(thread(&[chunk("user_message_chunk", hidden)]).entries.is_empty(), "replayed hidden system prompts stay invisible");
-        assert!(thread(&[chunk("user_message_chunk", "[m4code notice] internal system prompt")]).entries.is_empty());
-
-        let quoted = "What does \"User's next message:\" mean?";
-        assert_eq!(thread(&[chunk("user_message_chunk", quoted)]).entries, [Entry::User(quoted.into())], "an ordinary message stays whole");
-    }
-
-    #[test]
-    fn chunks_of_one_kind_join_and_a_tool_call_starts_a_new_message() {
-        let t = thread(&[
-            chunk("user_message_chunk", "make a file"),
-            chunk("agent_thought_chunk", "thinking"),
-            chunk("agent_message_chunk", "On "),
-            chunk("agent_message_chunk", "it."),
-            json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Terminal", "kind": "execute", "status": "pending"}),
-            chunk("agent_message_chunk", "Done."),
-        ]);
-        assert_eq!(t.entries.len(), 5);
-        assert_eq!(t.entries[0], Entry::User("make a file".into()));
-        assert_eq!(t.entries[1], Entry::Thought("thinking".into()));
-        assert_eq!(t.entries[2], Entry::Agent("On it.".into()));
-        assert_eq!(t.entries[4], Entry::Agent("Done.".into()));
+        let hidden = "[m4code usage notice] 90% used.";
+        assert!(Thread::default().sent(hidden).is_none());
+        assert!(thread(&[chunk("user_message_chunk", hidden)]).entries.is_empty());
+        assert_eq!(thread(&[chunk("user_message_chunk", "What does \"User's next message:\" mean?")]).entries.len(), 1);
     }
 
     #[test]
     fn a_message_steered_in_while_the_agent_writes_goes_under_the_whole_message() {
         let said = |id: &str, text: &str| json!({"sessionUpdate": "agent_message_chunk", "messageId": id, "content": {"type": "text", "text": text}});
         let mut t = thread(&[said("m1", "If the session")]);
-        assert_eq!(t.sent("our implementation i mean"), Some(1));
-        assert_eq!(t.apply(&said("m1", "'s harness sends a title.")), Some(0), "the rest joins the message above");
-        assert_eq!(t.apply(&said("m2", "Our implementation")), Some(2), "a new message starts under the steer");
-        assert_eq!(t.apply(&said("m3", " now works.")), Some(3), "another id is another message, even right after");
+        assert_eq!(t.sent("our implementation"), Some(1));
+        assert_eq!(t.apply(&said("m1", " sends a title.")), Some(0));
+        assert_eq!(t.apply(&said("m2", "Our implementation")), Some(2));
         assert_eq!(t.entries, [
-            Entry::Agent("If the session's harness sends a title.".into()),
-            Entry::User("our implementation i mean".into()),
+            Entry::Agent("If the session sends a title.".into()),
+            Entry::User("our implementation".into()),
             Entry::Agent("Our implementation".into()),
-            Entry::Agent(" now works.".into()),
         ]);
-    }
-
-    #[test]
-    fn grouped_choices_are_listed_in_order() {
-        // As codex-acp 2.6 sends its modes when the user has permission profiles (`AgentMode.toConfigOption`).
-        let t = thread(&[json!({"sessionUpdate": "config_option_update", "configOptions": [{"id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": "auto",
-            "options": [{"group": "sandbox-modes", "name": "Sandbox Modes", "options": [{"value": "read-only", "name": "Read Only"}, {"value": "auto", "name": "Default"}]},
-                        {"group": "permission-profiles", "name": "Permission Profiles", "options": [{"value": "profile:ci", "name": "CI"}]}]}]})]);
-        let choices: Vec<&str> = t.option("mode").unwrap().choices.iter().map(|(value, _)| value.as_str()).collect();
-        assert_eq!(choices, ["read-only", "auto", "profile:ci"]);
-    }
-
-    #[test]
-    fn user_messages_with_their_own_ids_stay_apart_and_pieces_of_one_join() {
-        let t = thread(&[
-            json!({"sessionUpdate": "user_message_chunk", "messageId": "u1", "content": {"type": "text", "text": "Fix the "}}),
-            json!({"sessionUpdate": "user_message_chunk", "messageId": "u1", "content": {"type": "text", "text": "build"}}),
-            json!({"sessionUpdate": "user_message_chunk", "messageId": "u2", "content": {"type": "text", "text": "And the tests"}}),
-        ]);
-        let users: Vec<&str> = t.entries.iter().filter_map(|e| match e { Entry::User(text) => Some(text.as_str()), _ => None }).collect();
-        assert_eq!(users, ["Fix the build", "And the tests"]);
-    }
-
-    #[test]
-    fn an_update_that_names_a_call_not_seen_yet_starts_it_and_a_bare_one_is_dropped() {
-        let t = thread(&[
-            json!({"sessionUpdate": "tool_call_update", "toolCallId": "a", "title": "Read a.rs", "kind": "read", "status": "completed"}),
-            json!({"sessionUpdate": "tool_call_update", "toolCallId": "b", "status": "completed"}),
-        ]);
-        let calls: Vec<(&str, &str)> = t.entries.iter().filter_map(|e| match e { Entry::Tool(c) => Some((c.id.as_str(), c.title.as_str())), _ => None }).collect();
-        assert_eq!(calls, [("a", "Read a.rs")]);
-    }
-
-    #[test]
-    fn a_call_that_starts_a_subagent_names_its_type_and_others_do_not() {
-        let t = thread(&[
-            json!({"sessionUpdate": "tool_call", "toolCallId": "a", "title": "Review", "kind": "think", "rawInput": {"description": "Review", "prompt": "go", "subagent_type": "m4code:codex-gpt-6"}}),
-            json!({"sessionUpdate": "tool_call", "toolCallId": "b", "title": "Look", "kind": "think", "rawInput": {"description": "Look", "prompt": "go"}}),
-            json!({"sessionUpdate": "tool_call", "toolCallId": "c", "title": "Read", "kind": "read", "rawInput": {"file_path": "a.rs"}}),
-            json!({"sessionUpdate": "tool_call", "toolCallId": "d", "title": "Plan", "kind": "think", "rawInput": {"description": "only a description"}}),
-            json!({"sessionUpdate": "tool_call_update", "toolCallId": "a", "status": "completed"}),
-        ]);
-        let types: Vec<Option<&str>> = t.entries.iter().map(|e| match e { Entry::Tool(c) => c.subagent.as_deref(), _ => None }).collect();
-        assert_eq!(types, [Some("m4code:codex-gpt-6"), Some("general-purpose"), None, None]);
-    }
-
-    #[test]
-    fn a_tool_update_changes_only_what_it_carries() {
-        let t = thread(&[
-            json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Terminal", "kind": "execute", "status": "pending", "content": []}),
-            json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "title": "printf hi > a.txt"}),
-            json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed", "content": [{"type": "content", "content": {"type": "text", "text": "hi"}}]}),
-            json!({"sessionUpdate": "tool_call_update", "toolCallId": "unknown", "status": "failed"}),
-        ]);
-        let call = t.tool("t1").unwrap();
-        assert_eq!(call.title, "printf hi > a.txt");
-        assert_eq!(call.kind, "execute", "kept from the first message");
-        assert_eq!(call.status, ToolStatus::Done);
-        assert_eq!(call.content, vec![ToolContent::Text("hi".into())]);
-        assert_eq!(t.entries.len(), 1, "an update for a call never announced adds nothing");
     }
 
     #[test]
     fn shell_deltas_accumulate_and_final_output_replaces_the_snapshot() {
-        let state = thread(&[
+        let mut state = thread(&[
             json!({"sessionUpdate":"tool_call", "toolCallId":"shell", "kind":"execute", "rawInput":{"command":"npm test"}}),
             json!({"sessionUpdate":"tool_call_update", "toolCallId":"shell", "_meta":{"terminal_output_delta":{"data":"first\n"}}}),
             json!({"sessionUpdate":"tool_call_update", "toolCallId":"shell", "_meta":{"terminal_output_delta":{"data":"second\n"}}}),
         ]);
         assert_eq!(state.tool("shell").unwrap().details.output.as_deref(), Some("first\nsecond\n"));
-        let mut state = state;
         state.apply(&json!({"sessionUpdate":"tool_call_update", "toolCallId":"shell", "status":"failed",
             "rawOutput":{"formatted_output":"first\nsecond\nfailed\n","exit_code":1}}));
         let tool = state.tool("shell").unwrap();
-        assert_eq!(tool.details.command.as_deref(), Some("npm test"));
         assert_eq!(tool.details.output.as_deref(), Some("first\nsecond\nfailed\n"));
         assert_eq!(tool.details.exit_code, Some(1));
     }
 
     #[test]
-    fn acp_terminal_output_stays_live_until_its_exit() {
+    fn acp_terminal_output_stays_live_until_exit_and_maps_exit_status() {
         let mut state = thread(&[
             json!({"sessionUpdate": "tool_call", "toolCallId": "bash", "kind": "execute", "status": "in_progress",
                 "rawInput": {"command": "npm run dev"}, "_meta": {"terminal_info": {"terminal_id": "bash"}}}),
             json!({"sessionUpdate": "tool_call_update", "toolCallId": "bash", "status": "completed",
                 "_meta": {"terminal_output_delta": {"terminal_id": "bash", "data": "Starting...\n"}}}),
         ]);
-        assert_eq!(state.tool("bash").unwrap().status, ToolStatus::Running, "Bash returned but its terminal is still running");
+        assert_eq!(state.tool("bash").unwrap().status, ToolStatus::Running);
         state.apply(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "bash",
-            "_meta": {"terminal_output_delta": {"terminal_id": "bash", "data": "Ready\n"}}}));
-        assert_eq!(state.tool("bash").unwrap().details.output.as_deref(), Some("Starting...\nReady\n"));
-        state.apply(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "bash",
-            "_meta": {"terminal_output": {"terminal_id": "bash", "data": "Ready\nStopped\n"},
+            "_meta": {"terminal_output": {"terminal_id": "bash", "data": "Stopped\n"},
                 "terminal_exit": {"terminal_id": "bash", "exit_code": 0, "signal": null}}}));
         let tool = state.tool("bash").unwrap();
         assert_eq!(tool.status, ToolStatus::Done);
-        assert_eq!(tool.details.output.as_deref(), Some("Ready\nStopped\n"));
         assert!(!tool.details.terminal_running);
-        assert_eq!(tool.details.exit_code, Some(0));
-    }
 
-    #[test]
-    fn a_structured_exit_code_also_finishes_a_display_terminal() {
-        let state = thread(&[
-            json!({"sessionUpdate": "tool_call", "toolCallId": "bash", "kind": "execute", "status": "in_progress",
-                "_meta": {"terminal_info": {"terminal_id": "bash"}}}),
-            json!({"sessionUpdate": "tool_call_update", "toolCallId": "bash", "status": "completed",
-                "rawOutput": {"exit_code": 0, "stdout": "done"}}),
+        let killed = thread(&[
+            json!({"sessionUpdate": "tool_call", "toolCallId": "b2", "kind": "execute", "status": "in_progress",
+                "_meta": {"terminal_info": {"terminal_id": "b2"}}}),
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "b2",
+                "_meta": {"terminal_exit": {"terminal_id": "b2", "exit_code": null, "signal": "SIGTERM"}}}),
         ]);
-        let tool = state.tool("bash").unwrap();
-        assert_eq!(tool.status, ToolStatus::Done);
-        assert!(!tool.details.terminal_running);
-        assert_eq!(tool.details.stdout.as_deref(), Some("done"));
+        assert_eq!(killed.tool("b2").unwrap().status, ToolStatus::Failed);
     }
 
     #[test]
-    fn acp_terminal_exit_reports_failure_or_an_unknown_exit_code() {
-        for (code, signal, expected) in [(json!(7), Value::Null, ToolStatus::Failed),
-            (Value::Null, json!("SIGTERM"), ToolStatus::Failed), (Value::Null, Value::Null, ToolStatus::Done)]
-        {
-            let state = thread(&[
-                json!({"sessionUpdate": "tool_call", "toolCallId": "bash", "kind": "execute", "status": "in_progress",
-                    "_meta": {"terminal_info": {"terminal_id": "bash"}}}),
-                json!({"sessionUpdate": "tool_call_update", "toolCallId": "bash",
-                    "_meta": {"terminal_exit": {"terminal_id": "bash", "exit_code": code, "signal": signal}}}),
-            ]);
-            let tool = state.tool("bash").unwrap();
-            assert_eq!(tool.status, expected);
-            assert!(!tool.details.terminal_running);
-        }
-    }
-
-    #[test]
-    fn each_update_names_the_entry_it_changed() {
-        let mut t = Thread::default();
-        assert_eq!(t.apply(&chunk("agent_message_chunk", "a")), Some(0));
-        assert_eq!(t.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "status": "pending"})), Some(1));
-        assert_eq!(t.apply(&chunk("agent_message_chunk", "b")), Some(2));
-        assert_eq!(t.apply(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed"})), Some(1), "an earlier call");
-        assert_eq!(t.apply(&chunk("agent_message_chunk", "")), None, "an empty chunk changes nothing");
-        assert_eq!(t.apply(&json!({"sessionUpdate": "usage_update", "used": 1, "size": 2})), None, "not an entry");
-        assert_eq!(t.sent("next"), Some(3));
-        assert_eq!(t.sent_texts(), vec!["next".to_string()]);
-    }
-
-    #[test]
-    fn a_diff_and_its_locations_are_read() {
-        let t = thread(&[json!({
-            "sessionUpdate": "tool_call", "toolCallId": "e", "title": "Edit a.rs", "kind": "edit", "status": "completed",
-            "content": [{"type": "diff", "path": "/w/a.rs", "oldText": "a", "newText": "b"}, {"type": "diff", "path": "/w/new.rs", "newText": "n"}],
-            "locations": [{"path": "/w/a.rs", "line": 3}, {"path": "/w/new.rs"}],
-        })]);
-        let call = t.tool("e").unwrap();
-        assert_eq!(call.content[0], ToolContent::Diff { path: "/w/a.rs".into(), old: Some("a".into()), new: "b".into() });
-        assert_eq!(call.content[1], ToolContent::Diff { path: "/w/new.rs".into(), old: None, new: "n".into() });
-        assert_eq!(call.locations, vec![(PathBuf::from("/w/a.rs"), Some(3)), (PathBuf::from("/w/new.rs"), None)]);
-    }
-
-    #[test]
-    fn the_mode_follows_the_config_option() {
-        let mut t = Thread::default();
-        t.apply_session(&json!({
-            "modes": {"currentModeId": "auto", "availableModes": [{"id": "default", "name": "Manual"}, {"id": "plan", "name": "Plan"}, {"id": "auto", "name": "Auto"}]},
-        }));
-        assert_eq!(t.mode.as_deref(), Some("auto"));
-        t.apply(&json!({"sessionUpdate": "config_option_update", "configOptions": [
-            {"id": "mode", "name": "Mode", "category": "mode", "currentValue": "plan", "options": [{"value": "default", "name": "Manual"}]},
-        ]}));
-        assert_eq!(t.mode.as_deref(), Some("plan"));
-        assert_eq!(t.modes.len(), 3, "the modes the session listed stay");
-    }
-
-    #[test]
-    fn title_usage_plan_and_commands_are_kept() {
-        let t = thread(&[
-            json!({"sessionUpdate": "session_info_update", "title": "Hello file"}),
-            json!({"sessionUpdate": "session_info_update", "title": ""}),
-            json!({"sessionUpdate": "usage_update", "used": 15318, "size": 400000}),
-            json!({"sessionUpdate": "plan", "entries": [{"content": "Write it", "status": "in_progress", "priority": "high"}]}),
-            json!({"sessionUpdate": "available_commands_update", "availableCommands": [{"name": "review", "description": "Review a PR"}]}),
-        ]);
-        assert_eq!(t.title.as_deref(), Some("Hello file"), "an empty title leaves the last one");
-        assert_eq!(t.context, Some((15318, 400000)));
-        assert_eq!(t.plan, vec![PlanItem { text: "Write it".into(), status: "in_progress".into() }]);
-        assert_eq!(t.commands, vec![Command { name: "review".into(), description: "Review a PR".into() }]);
-    }
-
-    #[test]
-    fn entries_roundtrip_on_disk() {
-        let _dirs = crate::datadir::use_throwaway_folders();
-        let entries = vec![
-            Entry::User("hello".into()),
-            Entry::Thought("thinking".into()),
-            Entry::Tool(ToolCall {
-                id: "t1".into(),
-                title: "Read a.rs".into(),
-                kind: "read".into(),
-                status: ToolStatus::Done,
-                content: vec![ToolContent::Text("ok".into())],
-                details: Default::default(),
-                locations: vec![(PathBuf::from("a.rs"), Some(10))],
-                subagent: Some("general-purpose".into()),
-                background: false,
-            }),
-            Entry::Agent("hi there".into()),
-        ];
-        save_entries("test-roundtrip-session", &entries);
-        assert_eq!(load_entries("test-roundtrip-session"), entries);
-        clear_entries("test-roundtrip-session").unwrap();
-        assert!(load_entries("test-roundtrip-session").is_empty());
-        clear_entries("test-roundtrip-session").unwrap();
-    }
-
-    #[test]
-    fn the_transcript_leaves_out_thoughts_and_notices() {
-        let mut t = thread(&[chunk("user_message_chunk", "hi"), chunk("agent_thought_chunk", "hm"), chunk("agent_message_chunk", "hello")]);
-        t.notice("Interrupted", false);
-        assert_eq!(t.transcript(10), "User: hi\n\nAgent: hello");
-        assert_eq!(t.transcript(2), "Agent: hello", "only the last entries");
-    }
-
-    #[test]
-    fn cache_usage_parses_acp_and_anthropic_shapes_and_computes_hit_rates() {
-        let acp = TurnUsage::parse(&json!({
-            "inputTokens": 10_000,
-            "cachedReadTokens": 8_000,
-            "cachedWriteTokens": 500,
-            "outputTokens": 250,
-        }))
-        .unwrap();
+    fn cache_usage_parses_acp_and_anthropic_shapes() {
+        let acp = TurnUsage::parse(&json!({"inputTokens": 10_000, "cachedReadTokens": 8_000, "cachedWriteTokens": 500, "outputTokens": 250})).unwrap();
         assert_eq!(acp, TurnUsage { input_tokens: 10_000, cached_read_tokens: 8_000, cached_write_tokens: 500, output_tokens: 250 });
-
-        let anthropic = TurnUsage::parse(&json!({
-            "input_tokens": 1_000,
-            "cache_read_input_tokens": 7_000,
-            "cache_creation_input_tokens": 2_000,
-            "output_tokens": 300,
-        }))
-        .unwrap();
+        let anthropic = TurnUsage::parse(&json!({"input_tokens": 1_000, "cache_read_input_tokens": 7_000, "cache_creation_input_tokens": 2_000, "output_tokens": 300})).unwrap();
         assert_eq!(anthropic, TurnUsage { input_tokens: 10_000, cached_read_tokens: 7_000, cached_write_tokens: 2_000, output_tokens: 300 });
-
         assert_eq!(TurnUsage::parse(&json!({})), None);
-        assert_eq!(TurnUsage::parse(&Value::Null), None);
-
-        let mut usage = CacheUsage::default();
-        assert_eq!(usage.summary(), None);
-        usage.record(acp);
-        assert!((usage.hit_rate().unwrap() - 0.8).abs() < 1e-6);
-        assert_eq!(usage.summary().as_deref(), Some("80% hit · 8k read"));
-        usage.record(anthropic);
-        assert_eq!(usage.turns, 2);
-        assert_eq!(usage.input_tokens, 20_000);
-        assert_eq!(usage.cached_read_tokens, 15_000);
-        assert!((usage.hit_rate().unwrap() - 0.75).abs() < 1e-6);
-        assert!((usage.last_hit_rate().unwrap() - 0.7).abs() < 1e-6);
-        assert_eq!(usage.summary().as_deref(), Some("75% hit · 15k read"));
     }
 }

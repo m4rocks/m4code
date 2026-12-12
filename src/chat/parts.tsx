@@ -3,40 +3,6 @@ import type { ComponentProps, ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/ui/button";
 
-/**
- * The chat's own small parts, ported from the old app's `panels::ui` and `thread::elements`: the badge a report line
- * carries, the 20px icon button a message's actions use, and the chip above the message box. The step lines
- * themselves are shadcn's AI Elements `trace` (`@/ui/trace`).
- */
-
-/** `trace_badge`: a 4px-radius chip inside a trace line. */
-export function TraceBadge({
-  children,
-  tone = "subtle",
-}: {
-  children: ReactNode;
-  tone?: "subtle" | "busy" | "failed" | "ended";
-}) {
-  return (
-    <span
-      className={cn(
-        "shrink-0 rounded-md border px-1.5 py-0.5 text-[12px] leading-none whitespace-nowrap",
-        tone === "busy" && "border-panel-border bg-card text-busy",
-        tone === "failed" &&
-          "border-destructive-subtle-border bg-destructive-subtle text-destructive",
-        tone === "ended" && "border-panel-border bg-card text-muted-foreground",
-        tone === "subtle" && "border-border bg-card text-subtle-foreground",
-      )}
-    >
-      {children}
-    </span>
-  );
-}
-
-/**
- * A message's action: a 24px square (`size-6`), a 15px icon, muted until the pointer reaches it. Other props reach
- * the button, so it can be a menu's trigger.
- */
 export function MessageActionButton({
   label,
   className,

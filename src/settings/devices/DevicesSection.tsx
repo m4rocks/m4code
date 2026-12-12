@@ -13,7 +13,7 @@ import {
   TriangleAlert,
   Unplug,
 } from "lucide-react";
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import { DeviceIcon } from "@/components/DeviceIcon";
@@ -33,7 +33,9 @@ import { Input } from "@/ui/input";
 import { Label } from "@/ui/label";
 import { Spinner } from "@/ui/spinner";
 
+import { formatPairCode, momentLabel, remainingLabel } from "../settings.logic";
 import { DevicesMap, type SelectedMapTarget } from "./DevicesMap";
+import { QrCode } from "./QrCode";
 import {
   loadDeviceMapCache,
   saveDeviceMapCache,
@@ -42,11 +44,9 @@ import {
   type ScannedClient,
   type ScannedHost,
 } from "./deviceMap";
-import { QrCode } from "./QrCode";
-import { formatPairCode, momentLabel, remainingLabel } from "../settings.logic";
 
-/** How often the map rescans the mesh on its own. There is no Scan button: the map just stays current. */
 const RESCAN_MS = 60_000;
+const EMPTY_SNAPSHOT: NetworkScanSnapshot = { scannedAt: 0, hosts: [], clients: [], peerLinks: [] };
 
 function CopyButton({ value, label }: { value: string; label: string }) {
   const [copied, setCopied] = useState(false);
@@ -73,24 +73,48 @@ function CopyButton({ value, label }: { value: string; label: string }) {
   );
 }
 
-function ClientGlyph({ kind }: { kind: ScannedClient["kind"] }) {
-  if (kind === "browser") return <Globe aria-hidden className="size-[17px]" />;
-  if (kind === "mobile") return <Smartphone aria-hidden className="size-[17px]" />;
-  return <Monitor aria-hidden className="size-[17px]" />;
+function DetailCard({
+  icon,
+  dotClass,
+  body,
+  actions,
+}: {
+  icon: ReactNode;
+  dotClass: string;
+  body: ReactNode;
+  actions: ReactNode;
+}) {
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex min-w-0 flex-1 items-center gap-3">
+        <div className="relative grid size-8 shrink-0 place-items-center rounded-md border border-border bg-background text-foreground">
+          {icon}
+          <span aria-hidden className={cn("absolute -right-0.5 -bottom-0.5 size-2 rounded-full ring-2 ring-card", dotClass)} />
+        </div>
+        <div className="min-w-0">{body}</div>
+      </div>
+      <div className="flex items-center justify-end gap-1.5">{actions}</div>
+    </div>
+  );
 }
 
-/** What another device needs to pair: a QR code a phone scans, and the name and code another desktop types. */
+function hostStatusText(host: ScannedHost): string {
+  if (host.discovered) return host.viaHostName ? `via ${host.viaHostName}` : "not connected";
+  if (host.status === "open") return "Connected";
+  if (host.status === "reconnecting") return "Reconnecting…";
+  if (host.status === "connecting") return "Connecting…";
+  return "Offline";
+}
+
 function PairingPanel({ pairing }: { pairing: Pairing }) {
   const phoneLink = pairingLink(pairing.url, pairing.code);
   let machine: string | null = null;
   try {
     const host = new URL(pairing.url);
-    // On the tailnet the name alone is enough (`buzzard`), since Link a desktop fills in the rest, port included
-    // unless it is another one (a dev build's 8735).
     const port = host.port && Number(host.port) !== TAILNET_PORT ? `:${host.port}` : "";
     if (host.protocol.startsWith("http")) machine = tailnetOf(pairing.url) ? host.hostname.split(".")[0]! + port : host.host;
   } catch {
-    // No address yet: the code is all there is to show.
+    // No address yet.
   }
 
   return (
@@ -123,9 +147,7 @@ function PairingPanel({ pairing }: { pairing: Pairing }) {
           On another desktop, choose <span className="text-foreground">Link a desktop</span>
           {machine ? (
             <>
-              {" "}
-              and enter <code className="rounded bg-muted px-1 font-mono text-foreground">{machine}</code> with this
-              code.
+              {" "}and enter <code className="rounded bg-muted px-1 font-mono text-foreground">{machine}</code> with this code.
             </>
           ) : (
             " and enter this code."
@@ -136,41 +158,21 @@ function PairingPanel({ pairing }: { pairing: Pairing }) {
   );
 }
 
-const EMPTY_SNAPSHOT: NetworkScanSnapshot = {
-  scannedAt: 0,
-  hosts: [],
-  clients: [],
-  peerLinks: [],
-};
-
-/**
- * Settings → Devices: interactive, cached network-wide map of every connected desktop, discovered peer, and paired
- * web/mobile/desktop client across the entire mesh. Click any floating badge for details, pairing, connecting, or
- * revoking access.
- */
 export function DevicesSection() {
-  const platform = usePlatform();
-  const isDesktop = platform?.kind === "desktop";
+  const isDesktop = usePlatform()?.kind === "desktop";
   const queryClient = useQueryClient();
-
-  const environments = useAppStore((state) => state.environments);
-  const primaryHostId = useAppStore((state) => state.primaryHostId);
+  const environments = useAppStore((s) => s.environments);
+  const primaryHostId = useAppStore((s) => s.primaryHostId);
 
   const orderedEnvs = useMemo(
-    () =>
-      Object.values(environments).sort(
-        (a, b) => Number(b.isLocal) - Number(a.isLocal) || a.name.localeCompare(b.name),
-      ),
+    () => Object.values(environments).sort((a, b) => Number(b.isLocal) - Number(a.isLocal) || a.name.localeCompare(b.name)),
     [environments],
   );
-  const localEnv = orderedEnvs.find((env) => env.isLocal) ?? null;
-  // Any connected host's MagicDNS name gives the tailnet, so another machine can be typed by its name alone.
+  const localEnv = orderedEnvs.find((e) => e.isLocal) ?? null;
   const tailnet = useMemo(
-    () =>
-      orderedEnvs.map((env) => tailnetOf(env.welcome?.host.address ?? env.address ?? env.url)).find(Boolean) ?? null,
+    () => orderedEnvs.map((e) => tailnetOf(e.welcome?.host.address ?? e.address ?? e.url)).find(Boolean) ?? null,
     [orderedEnvs],
   );
-
   const envSignature = useMemo(
     () =>
       orderedEnvs
@@ -178,29 +180,24 @@ export function DevicesSection() {
         .join("|"),
     [orderedEnvs],
   );
-
   const initialCached = useMemo(() => loadDeviceMapCache(), []);
 
   const networkQuery = useQuery<NetworkScanSnapshot>({
     queryKey: ["network-device-map", envSignature],
     queryFn: () => scanNetwork(useAppStore.getState().environments, { forceSync: true, cachedFallback: initialCached }),
-    // Placeholder, not initial data: initial data would count as fresh under every new key, so a device that just
-    // connected would not show until the dialog was reopened.
-    placeholderData: (previous) => previous ?? initialCached ?? undefined,
+    placeholderData: (prev) => prev ?? initialCached ?? undefined,
     staleTime: RESCAN_MS / 2,
     refetchInterval: RESCAN_MS,
     refetchOnWindowFocus: true,
     gcTime: 1000 * 60 * 30,
   });
 
-  const snapshot: NetworkScanSnapshot = networkQuery.data ?? EMPTY_SNAPSHOT;
-
+  const snapshot = networkQuery.data ?? EMPTY_SNAPSHOT;
   const [selected, setSelected] = useState<SelectedMapTarget | null>(null);
   const [showConnectForm, setShowConnectForm] = useState(false);
   const [pairingState, setPairingState] = useState<{ hostId: string; hostName: string; pairing: Pairing } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
-
   const [remoteHost, setRemoteHost] = useState("");
   const [remoteCode, setRemoteCode] = useState("");
   const [remoteError, setRemoteError] = useState<string | null>(null);
@@ -212,17 +209,21 @@ export function DevicesSection() {
     return () => clearInterval(timer);
   }, [pairingActive]);
 
-  const selfLabel = useMemo(() => {
-    if (typeof navigator === "undefined") return "This browser";
-    return deviceNameFromUserAgent(navigator.userAgent) || "This browser";
-  }, []);
+  const selfLabel = useMemo(
+    () => (typeof navigator === "undefined" ? "This browser" : deviceNameFromUserAgent(navigator.userAgent) || "This browser"),
+    [],
+  );
 
-  // After a change the map rescans quietly; a failed scan keeps the last map rather than telling the user.
   const rescanNetwork = () => void queryClient.invalidateQueries({ queryKey: ["network-device-map"] });
+  const closeConnectForm = () => {
+    setRemoteHost("");
+    setRemoteCode("");
+    setShowConnectForm(false);
+  };
 
   const handleRemoteHostChange = (value: string) => {
     const parsed = readHostedPairingParams(value);
-    if (parsed !== null) {
+    if (parsed) {
       setRemoteHost(parsed.host);
       if (parsed.code) setRemoteCode(parsed.code);
       return;
@@ -239,32 +240,24 @@ export function DevicesSection() {
     setBusy("connect-remote");
     setRemoteError(null);
 
-    if (localEnv !== null) {
+    if (localEnv) {
       void api
         .linkPeer(normalizedRemote.httpBaseUrl, remoteCode, localEnv.id)
         .then(async (summary) => {
           useHosts.getState().undismissPeer(summary.hostId);
-          setRemoteHost("");
-          setRemoteCode("");
-          setShowConnectForm(false);
+          closeConnectForm();
           await connectDiscoveredPeer(summary.hostId, localEnv.id, true);
           toast.success(`Linked with ${summary.hostName}`);
           rescanNetwork();
         })
-        .catch((error: unknown) => {
-          setRemoteError(messageOf(error));
-        })
+        .catch((err: unknown) => setRemoteError(messageOf(err)))
         .finally(() => setBusy(null));
       return;
     }
 
-    const label = deviceNameFromUserAgent(navigator.userAgent);
-    void pair(normalizedRemote.wsUrl, remoteCode, label)
+    void pair(normalizedRemote.wsUrl, remoteCode, deviceNameFromUserAgent(navigator.userAgent))
       .then((outcome) => {
-        if (!outcome.ok) {
-          setRemoteError(outcome.message);
-          return;
-        }
+        if (!outcome.ok) return setRemoteError(outcome.message);
         const saved = {
           id: outcome.environmentId ?? normalizedRemote.wsUrl,
           name: outcome.hostName ?? normalizedRemote.displayHost,
@@ -273,9 +266,7 @@ export function DevicesSection() {
         };
         useHosts.getState().addHost(saved);
         connectSavedHost(saved);
-        setRemoteHost("");
-        setRemoteCode("");
-        setShowConnectForm(false);
+        closeConnectForm();
         toast.success(`Connected to ${saved.name}`);
         window.setTimeout(rescanNetwork, 600);
       })
@@ -284,10 +275,7 @@ export function DevicesSection() {
 
   const handleDisconnectHost = (host: ScannedHost) => {
     setBusy(`disconnect:${host.id}`);
-    const unlink =
-      localEnv !== null && localEnv.id !== host.id
-        ? api.unlinkPeer(host.id, localEnv.id).catch(() => undefined)
-        : Promise.resolve();
+    const unlink = localEnv && localEnv.id !== host.id ? api.unlinkPeer(host.id, localEnv.id).catch(() => undefined) : Promise.resolve();
     void unlink
       .then(() => {
         disconnectHost(host.id, true);
@@ -317,13 +305,11 @@ export function DevicesSection() {
     setBusy(`pair:${hostId}`);
     void api
       .pairDevice(hostId)
-      .then((answer) => {
-        setPairingState({ hostId, hostName, pairing: answer });
+      .then((pairing) => {
+        setPairingState({ hostId, hostName, pairing });
         setNow(Date.now());
       })
-      .catch((error: unknown) => {
-        toast.error("Cannot start a pairing", { description: messageOf(error) });
-      })
+      .catch((err: unknown) => toast.error("Cannot start a pairing", { description: messageOf(err) }))
       .finally(() => setBusy(null));
   };
 
@@ -343,165 +329,124 @@ export function DevicesSection() {
         toast.success(`Revoked ${client.name}`);
         rescanNetwork();
       })
-      .catch((error: unknown) => {
-        toast.error(`Cannot revoke ${client.name}`, { description: messageOf(error) });
-      })
+      .catch((err: unknown) => toast.error(`Cannot revoke ${client.name}`, { description: messageOf(err) }))
       .finally(() => setBusy(null));
   };
 
-  const selectedHost =
-    selected?.kind === "host" ? snapshot.hosts.find((h) => h.id === selected.hostId) ?? null : null;
-  const selectedClient =
-    selected?.kind === "client" ? snapshot.clients.find((c) => c.key === selected.clientKey) ?? null : null;
-
-  const visibleClientsCount = isDesktop
-    ? snapshot.clients.length
-    : snapshot.clients.filter((c) => !c.current).length;
+  const selectedHost = selected?.kind === "host" ? snapshot.hosts.find((h) => h.id === selected.hostId) ?? null : null;
+  const selectedClient = selected?.kind === "client" ? snapshot.clients.find((c) => c.key === selected.clientKey) ?? null : null;
+  const visibleClientsCount = isDesktop ? snapshot.clients.length : snapshot.clients.filter((c) => !c.current).length;
   const connectedHostsCount = snapshot.hosts.filter((h) => h.connected).length;
   const discoveredHostsCount = snapshot.hosts.filter((h) => h.discovered).length;
   const defaultPairHost = localEnv ?? orderedEnvs[0] ?? null;
 
   const details = selectedHost ? (
-    <div className="flex flex-col gap-3">
-      <div className="flex min-w-0 flex-1 items-center gap-3">
-        <div className="relative grid size-8 shrink-0 place-items-center rounded-md border border-border bg-background text-foreground">
-          <DeviceIcon name={selectedHost.name} isLocal={selectedHost.isLocal} className="size-[17px]" />
-          <span
-            aria-hidden
-            className={cn(
-              "absolute -right-0.5 -bottom-0.5 size-2 rounded-full ring-2 ring-card",
-              selectedHost.status === "open"
-                ? "bg-state-open"
-                : selectedHost.status === "connecting" || selectedHost.status === "reconnecting"
-                  ? "bg-warning"
-                  : "bg-muted-foreground/50",
-            )}
-          />
-        </div>
-        <div className="min-w-0">
+    <DetailCard
+      icon={<DeviceIcon name={selectedHost.name} isLocal={selectedHost.isLocal} className="size-[17px]" />}
+      dotClass={
+        selectedHost.status === "open"
+          ? "bg-state-open"
+          : selectedHost.status === "connecting" || selectedHost.status === "reconnecting"
+            ? "bg-warning"
+            : "bg-muted-foreground/50"
+      }
+      body={
+        <>
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="truncate text-[14px] font-medium text-foreground">{selectedHost.name}</span>
-            {selectedHost.isLocal ? (
-              <Badge variant="secondary" className="h-4 px-1.5 text-[11px]">
-                this computer
-              </Badge>
-            ) : null}
-            <span className="text-[12px] text-subtle-foreground">
-              {selectedHost.discovered
-                ? selectedHost.viaHostName
-                  ? `via ${selectedHost.viaHostName}`
-                  : "not connected"
-                : selectedHost.status === "open"
-                  ? "Connected"
-                  : selectedHost.status === "reconnecting"
-                    ? "Reconnecting…"
-                    : selectedHost.status === "connecting"
-                      ? "Connecting…"
-                      : "Offline"}
-            </span>
+            {selectedHost.isLocal && <Badge variant="secondary" className="h-4 px-1.5 text-[11px]">this computer</Badge>}
+            <span className="text-[12px] text-subtle-foreground">{hostStatusText(selectedHost)}</span>
           </div>
           <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[12.5px] text-muted-foreground">
-            {selectedHost.address ? (
+            {selectedHost.address && (
               <>
                 <code className="truncate font-mono text-[12px]">{selectedHost.address}</code>
                 <CopyButton value={selectedHost.address} label="Copy address" />
               </>
-            ) : null}
+            )}
             <span className="text-subtle-foreground">
-              · {snapshot.clients.filter((c) => c.hostId === selectedHost.id && (isDesktop || !c.current)).length}{" "}
-              paired clients
+              · {snapshot.clients.filter((c) => c.hostId === selectedHost.id && (isDesktop || !c.current)).length} paired clients
             </span>
           </div>
-        </div>
-      </div>
-
-      <div className="flex items-center justify-end gap-1.5">
-        {selectedHost.connected ? (
-          <Button
-            type="button"
-            size="sm"
-            variant="secondary"
-            disabled={busy === `pair:${selectedHost.id}`}
-            onClick={() => {
-              setSelected(null);
-              startPairing(selectedHost.id, selectedHost.name);
-            }}
-            className="h-7 gap-1.5 px-2.5 text-xs"
-          >
-            {busy === `pair:${selectedHost.id}` ? <Spinner className="size-[13px]" /> : <QrCodeIcon className="size-[15px]" />}
-            Pair a device
-          </Button>
-        ) : (
-          <Button
-            type="button"
-            size="sm"
-            variant="secondary"
-            disabled={busy === `peer:${selectedHost.id}` || !selectedHost.reachable}
-            onClick={() => handleConnectDiscovered(selectedHost)}
-            className="h-7 gap-1.5 px-2.5 text-xs"
-          >
-            {busy === `peer:${selectedHost.id}` ? <Spinner className="size-[13px]" /> : <Plus className="size-[15px]" />}
-            Connect
-          </Button>
-        )}
-        {selectedHost.connected && !selectedHost.isLocal ? (
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            disabled={busy === `disconnect:${selectedHost.id}`}
-            onClick={() => handleDisconnectHost(selectedHost)}
-            className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-destructive"
-          >
-            <Unplug aria-hidden className="size-[15px]" />
-            Disconnect
-          </Button>
-        ) : null}
-      </div>
-    </div>
+        </>
+      }
+      actions={
+        <>
+          {selectedHost.connected ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              disabled={busy === `pair:${selectedHost.id}`}
+              onClick={() => {
+                setSelected(null);
+                startPairing(selectedHost.id, selectedHost.name);
+              }}
+              className="h-7 gap-1.5 px-2.5 text-xs"
+            >
+              {busy === `pair:${selectedHost.id}` ? <Spinner className="size-[13px]" /> : <QrCodeIcon className="size-[15px]" />}
+              Pair a device
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              disabled={busy === `peer:${selectedHost.id}` || !selectedHost.reachable}
+              onClick={() => handleConnectDiscovered(selectedHost)}
+              className="h-7 gap-1.5 px-2.5 text-xs"
+            >
+              {busy === `peer:${selectedHost.id}` ? <Spinner className="size-[13px]" /> : <Plus className="size-[15px]" />}
+              Connect
+            </Button>
+          )}
+          {selectedHost.connected && !selectedHost.isLocal && (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              disabled={busy === `disconnect:${selectedHost.id}`}
+              onClick={() => handleDisconnectHost(selectedHost)}
+              className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-destructive"
+            >
+              <Unplug aria-hidden className="size-[15px]" />
+              Disconnect
+            </Button>
+          )}
+        </>
+      }
+    />
   ) : selectedClient ? (
-    <div className="flex flex-col gap-3">
-      <div className="flex min-w-0 flex-1 items-center gap-3">
-        <div className="relative grid size-8 shrink-0 place-items-center rounded-md border border-border bg-background text-foreground">
-          <ClientGlyph kind={selectedClient.kind} />
-          <span
-            aria-hidden
-            className={cn(
-              "absolute -right-0.5 -bottom-0.5 size-2 rounded-full ring-2 ring-card",
-              selectedClient.online ? "bg-state-open" : "bg-muted-foreground/40",
-            )}
-          />
-        </div>
-        <div className="min-w-0">
+    <DetailCard
+      icon={
+        selectedClient.kind === "browser" ? (
+          <Globe aria-hidden className="size-[17px]" />
+        ) : selectedClient.kind === "mobile" ? (
+          <Smartphone aria-hidden className="size-[17px]" />
+        ) : (
+          <Monitor aria-hidden className="size-[17px]" />
+        )
+      }
+      dotClass={selectedClient.online ? "bg-state-open" : "bg-muted-foreground/40"}
+      body={
+        <>
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="truncate text-[14px] font-medium text-foreground">{selectedClient.name}</span>
             <Badge variant="secondary" className="h-4 px-1.5 text-[11px]">
-              {selectedClient.kind === "browser"
-                ? "web client"
-                : selectedClient.kind === "mobile"
-                  ? "mobile"
-                  : "client"}
+              {selectedClient.kind === "browser" ? "web client" : selectedClient.kind === "mobile" ? "mobile" : "client"}
             </Badge>
-            {selectedClient.current ? (
-              <Badge variant="secondary" className="h-4 px-1.5 text-[11px]">
-                this client
-              </Badge>
-            ) : null}
-            <span className="text-[12px] text-subtle-foreground">
-              {selectedClient.online ? "Online" : "Offline"}
-            </span>
+            {selectedClient.current && <Badge variant="secondary" className="h-4 px-1.5 text-[11px]">this client</Badge>}
+            <span className="text-[12px] text-subtle-foreground">{selectedClient.online ? "Online" : "Offline"}</span>
           </div>
           <p className="mt-0.5 text-[12.5px] text-muted-foreground">
-            Paired on <span className="font-medium text-foreground">{selectedClient.hostName}</span>
-            {" · "}
-            Paired {momentLabel(selectedClient.pairedAt)}
-            {selectedClient.lastSeenAt !== null ? ` · last seen ${momentLabel(selectedClient.lastSeenAt)}` : ""}
+            Paired on <span className="font-medium text-foreground">{selectedClient.hostName}</span> · Paired{" "}
+            {momentLabel(selectedClient.pairedAt)}
+            {selectedClient.lastSeenAt !== null && ` · last seen ${momentLabel(selectedClient.lastSeenAt)}`}
           </p>
-        </div>
-      </div>
-
-      <div className="flex items-center justify-end gap-1.5">
-        {selectedClient.current ? null : selectedClient.canRevoke ? (
+        </>
+      }
+      actions={
+        selectedClient.current ? null : selectedClient.canRevoke ? (
           <Button
             type="button"
             size="sm"
@@ -510,67 +455,55 @@ export function DevicesSection() {
             onClick={() => handleRevokeClient(selectedClient)}
             className="h-7 gap-1.5 px-2.5 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive"
           >
-            {busy === `revoke:${selectedClient.key}` ? (
-              <Spinner className="size-[13px]" />
-            ) : (
-              <ShieldOff aria-hidden className="size-[15px]" />
-            )}
+            {busy === `revoke:${selectedClient.key}` ? <Spinner className="size-[13px]" /> : <ShieldOff aria-hidden className="size-[15px]" />}
             Revoke
           </Button>
         ) : (
-          <span className="text-[12px] text-subtle-foreground">
-            Connect to {selectedClient.hostName} to revoke
-          </span>
-        )}
-      </div>
-    </div>
+          <span className="text-[12px] text-subtle-foreground">Connect to {selectedClient.hostName} to revoke</span>
+        )
+      }
+    />
   ) : selected?.kind === "self" ? (
-    <div className="flex flex-col gap-3">
-      <div className="flex min-w-0 flex-1 items-center gap-3">
-        <div className="relative grid size-8 shrink-0 place-items-center rounded-md border border-border bg-background text-foreground">
-          <Globe aria-hidden className="size-[17px]" />
-          <span
-            aria-hidden
-            className="absolute -right-0.5 -bottom-0.5 size-2 rounded-full bg-state-open ring-2 ring-card"
-          />
-        </div>
-        <div className="min-w-0">
+    <DetailCard
+      icon={<Globe aria-hidden className="size-[17px]" />}
+      dotClass="bg-state-open"
+      body={
+        <>
           <div className="flex items-center gap-1.5">
             <span className="truncate text-[14px] font-medium text-foreground">{selfLabel}</span>
-            <Badge variant="secondary" className="h-4 px-1.5 text-[11px]">
-              this browser
-            </Badge>
+            <Badge variant="secondary" className="h-4 px-1.5 text-[11px]">this browser</Badge>
           </div>
           <p className="mt-0.5 text-[12.5px] text-muted-foreground">
             Connected to {connectedHostsCount} {connectedHostsCount === 1 ? "desktop" : "desktops"} in your mesh.
           </p>
-        </div>
-      </div>
-      <Button
-        type="button"
-        size="sm"
-        variant="secondary"
-        onClick={() => {
-          setSelected(null);
-          setShowConnectForm(true);
-        }}
-        className="h-7 gap-1 self-end px-2.5 text-xs"
-      >
-        <Link2 aria-hidden className="size-[15px]" />
-        Link a desktop
-      </Button>
-    </div>
+        </>
+      }
+      actions={
+        <Button
+          type="button"
+          size="sm"
+          variant="secondary"
+          onClick={() => {
+            setSelected(null);
+            setShowConnectForm(true);
+          }}
+          className="h-7 gap-1 px-2.5 text-xs"
+        >
+          <Link2 aria-hidden className="size-[15px]" />
+          Link a desktop
+        </Button>
+      }
+    />
   ) : null;
 
   return (
     <div className="mx-3.5 mt-1 flex min-h-0 flex-1 flex-col gap-2.5">
-      {/* Compact top toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5 text-[12.5px] text-muted-foreground">
           <Badge variant="secondary" className="h-5 gap-1 px-2 text-[12px] font-normal">
             <Laptop aria-hidden className="size-[13px]" />
             {connectedHostsCount} {connectedHostsCount === 1 ? "desktop" : "desktops"}
-            {discoveredHostsCount > 0 ? ` (+${discoveredHostsCount})` : ""}
+            {discoveredHostsCount > 0 && ` (+${discoveredHostsCount})`}
           </Badge>
           <Badge variant="secondary" className="h-5 gap-1 px-2 text-[12px] font-normal">
             <Globe aria-hidden className="size-[13px]" />
@@ -579,7 +512,7 @@ export function DevicesSection() {
         </div>
 
         <div className="flex items-center gap-1.5">
-          {defaultPairHost ? (
+          {defaultPairHost && (
             <Button
               type="button"
               size="sm"
@@ -591,14 +524,8 @@ export function DevicesSection() {
               {busy === `pair:${defaultPairHost.id}` ? <Spinner className="size-[13px]" /> : <QrCodeIcon className="size-[15px]" />}
               Pair a device
             </Button>
-          ) : null}
-          <Button
-            type="button"
-            size="sm"
-            variant="secondary"
-            onClick={() => setShowConnectForm(true)}
-            className="h-7 gap-1.5 px-2.5 text-xs"
-          >
+          )}
+          <Button type="button" size="sm" variant="secondary" onClick={() => setShowConnectForm(true)} className="h-7 gap-1.5 px-2.5 text-xs">
             <Link2 aria-hidden className="size-[15px]" />
             Link a desktop
           </Button>
@@ -625,7 +552,7 @@ export function DevicesSection() {
               <Input
                 id="link-host"
                 value={remoteHost}
-                onChange={(event) => handleRemoteHostChange(event.target.value)}
+                onChange={(e) => handleRemoteHostChange(e.target.value)}
                 placeholder={tailnet ? "buzzard" : "buzzard.your-tailnet.ts.net"}
                 autoCapitalize="none"
                 autoCorrect="off"
@@ -633,16 +560,10 @@ export function DevicesSection() {
                 spellCheck={false}
               />
               <p className="min-h-4 truncate text-[12px] text-subtle-foreground">
-                {normalizedRemote !== null ? (
-                  <>
-                    Connects to <span className="font-mono">{normalizedRemote.displayHost}</span>
-                  </>
-                ) : remoteHost.trim() !== "" ? (
-                  tailnet ? (
-                    "Use the name Tailscale shows for that machine."
-                  ) : (
-                    "Use its full .ts.net name or its 100.x Tailscale address."
-                  )
+                {normalizedRemote ? (
+                  <>Connects to <span className="font-mono">{normalizedRemote.displayHost}</span></>
+                ) : remoteHost.trim() ? (
+                  tailnet ? "Use the name Tailscale shows for that machine." : "Use its full .ts.net name or its 100.x Tailscale address."
                 ) : (
                   "The name it has in Tailscale."
                 )}
@@ -653,7 +574,7 @@ export function DevicesSection() {
               <Input
                 id="link-code"
                 value={remoteCode}
-                onChange={(event) => setRemoteCode(normalizeCode(event.target.value))}
+                onChange={(e) => setRemoteCode(normalizeCode(e.target.value))}
                 placeholder="000000"
                 inputMode="numeric"
                 autoComplete="one-time-code"
@@ -665,7 +586,7 @@ export function DevicesSection() {
               {busy === "connect-remote" ? <Spinner className="size-[15px]" /> : <Link2 className="size-[15px]" />}
               Link
             </Button>
-            {remoteError === null ? null : (
+            {remoteError && (
               <p role="alert" className="flex items-start gap-1.5 text-xs text-destructive">
                 <TriangleAlert aria-hidden className="mt-0.5 size-[15px] shrink-0" />
                 <span>{remoteError}</span>
@@ -675,19 +596,18 @@ export function DevicesSection() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={pairingState !== null} onOpenChange={(open) => (open ? undefined : setPairingState(null))}>
+      <Dialog open={pairingState !== null} onOpenChange={(open) => !open && setPairingState(null)}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Pair a device with {pairingState?.hostName}</DialogTitle>
             <DialogDescription>
-              {pairingState ? `The code ${remainingLabel(pairingState.pairing.expiresAt, now)} and works once.` : null}
+              {pairingState && `The code ${remainingLabel(pairingState.pairing.expiresAt, now)} and works once.`}
             </DialogDescription>
           </DialogHeader>
-          {pairingState ? <PairingPanel pairing={pairingState.pairing} /> : null}
+          {pairingState && <PairingPanel pairing={pairingState.pairing} />}
         </DialogContent>
       </Dialog>
 
-      {/* Interactive Devices Map */}
       <DevicesMap
         snapshot={snapshot}
         isDesktop={isDesktop}

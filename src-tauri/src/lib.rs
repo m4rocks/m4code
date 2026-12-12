@@ -9,13 +9,11 @@ pub mod github;
 pub mod harness;
 pub mod host;
 pub mod logging;
-pub mod lsp;
 pub mod mcp;
 pub mod platform;
 pub mod protocol;
 pub mod skills;
 pub mod store;
-pub mod terminal;
 #[cfg(feature = "gui")]
 pub mod shell;
 

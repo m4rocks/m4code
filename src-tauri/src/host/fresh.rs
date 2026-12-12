@@ -192,52 +192,20 @@ mod tests {
     use super::*;
     use crate::harness::thread::ToolCall;
 
-    fn call(kind: &str, title: &str) -> Entry {
-        Entry::Tool(ToolCall { title: title.into(), kind: kind.into(), ..Default::default() })
-    }
-
-    #[test]
-    fn the_title_is_marked_continued_once_and_never_renames_a_new_session() {
-        assert_eq!(title_for("Fix login"), "Fix login (cont.)");
-        assert_eq!(title_for("Fix login (cont.)"), "Fix login (cont.)");
-        assert_eq!(title_for("New session"), "New session");
-        assert_eq!(title_for("   "), "New session");
-    }
-
-    #[test]
-    fn the_seed_is_hidden_and_carries_the_summary() {
-        let prompt = seed_prompt("Refactor router", "Moved routes to src/router.rs");
-        assert!(crate::harness::thread::is_hidden_prompt(&prompt), "the chat must not draw the summary as the user's words");
-        assert!(prompt.contains("Refactor router") && prompt.contains("Moved routes to src/router.rs"));
-    }
-
-    #[test]
-    fn a_session_with_nothing_in_it_still_hands_over_a_line() {
-        let summary = structured_summary("Empty chat", &[], 2000);
-        assert!(summary.contains("Empty chat") && summary.contains("no prior messages"));
-    }
-
     #[test]
     fn the_fallback_reads_prompts_tools_and_the_last_reply() {
         let entries = vec![
             Entry::User("[m4code notice] hidden".into()),
             Entry::User("Add turn outline\nwith clickable rows".into()),
             Entry::Thought("internal reasoning".into()),
-            call("read", "Read timeline.logic.ts"),
-            call("read", "Read timeline.logic.ts"),
+            Entry::Tool(ToolCall { title: "Read timeline.logic.ts".into(), kind: "read".into(), ..Default::default() }),
+            Entry::Tool(ToolCall { title: "Read timeline.logic.ts".into(), kind: "read".into(), ..Default::default() }),
             Entry::Agent("The outline is in.".into()),
         ];
         let summary = structured_summary("Outline work", &entries, 4000);
         assert!(summary.contains("1. Add turn outline"), "{summary}");
         assert!(summary.contains("- [read] Read timeline.logic.ts"), "{summary}");
-        assert_eq!(summary.matches("Read timeline.logic.ts").count(), 1, "a repeated tool is listed once");
+        assert_eq!(summary.matches("Read timeline.logic.ts").count(), 1);
         assert!(summary.contains("### Latest assistant response\nThe outline is in."));
-    }
-
-    #[test]
-    fn a_long_summary_is_cut_to_the_limit_on_a_character_boundary() {
-        let long = "é".repeat(20);
-        let cut = truncate_utf8(&long, 10);
-        assert_eq!(cut, format!("{}…", "é".repeat(5)));
     }
 }

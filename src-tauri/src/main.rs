@@ -31,8 +31,7 @@ fn run_host(args: &[String]) -> i32 {
     };
     host::use_data_dir(&options.data);
     m4code_lib::logging::init(&options.data, "host");
-    alacritty_terminal::tty::setup_env();
-    m4code_lib::terminal::prepare_child_env();
+    m4code_lib::platform::prepare_child_env();
     let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
     runtime.block_on(async move {
         match host::start(options).await {

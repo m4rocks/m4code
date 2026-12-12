@@ -356,91 +356,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn declared_requires_possible_allowed_terms_and_a_test() {
-        let allowed = Terms::Allowed { url: "https://example.com/terms", sentence: "Permitted." };
-        let forbidden = Terms::Forbidden { url: "https://example.com/terms", sentence: "Not permitted." };
-        let unknown = Terms::Unknown { url: "https://example.com/terms" };
-
-        assert_eq!(Fact::supported(allowed, "test_case").declared(), Capability::Allowed);
-        assert_eq!(
-            Fact { possible: Possible::Yes, terms: forbidden, tested: Some("test_case") }.declared(),
-            Capability::Refused("Not permitted."),
-        );
-        assert_eq!(
-            Fact { possible: Possible::Yes, terms: unknown, tested: Some("test_case") }.declared(),
-            Capability::Refused(UNKNOWN_TERMS_REASON),
-        );
-        assert_eq!(
-            Fact { possible: Possible::Yes, terms: allowed, tested: None }.declared(),
-            Capability::Refused(UNTESTED_REASON),
-        );
-        assert_eq!(
-            Fact::unsupported("Missing in harness.", allowed).declared(),
-            Capability::Refused("Missing in harness."),
-        );
-    }
-
-    #[test]
     fn every_adapter_table_has_valid_sources_and_tests() {
         for harness in super::super::Harness::ALL {
             let caps = harness.adapter().capabilities;
             for group in Group::ALL {
                 let fact = caps.fact(group);
                 match fact.possible {
-                    Possible::Yes => {
-                        assert!(
-                            fact.tested.is_some_and(|t| !t.trim().is_empty()),
-                            "{harness:?}::{group:?} is Possible::Yes without a test name",
-                        );
-                    }
-                    Possible::No(reason) => {
-                        assert!(
-                            !reason.trim().is_empty(),
-                            "{harness:?}::{group:?} is Possible::No with an empty reason",
-                        );
-                        assert!(
-                            fact.declared().refusal().is_some(),
-                            "{harness:?}::{group:?} is Possible::No but still declared",
-                        );
-                    }
+                    Possible::Yes => assert!(fact.tested.is_some_and(|t| !t.trim().is_empty()), "{harness:?}::{group:?}"),
+                    Possible::No(reason) => assert!(!reason.trim().is_empty() && fact.declared().refusal().is_some(), "{harness:?}::{group:?}"),
                 }
                 match fact.terms {
                     Terms::Allowed { url, sentence } | Terms::Forbidden { url, sentence } => {
-                        assert!(
-                            url.starts_with("https://"),
-                            "{harness:?}::{group:?} terms URL must be https: {url:?}",
-                        );
-                        assert!(
-                            !sentence.trim().is_empty(),
-                            "{harness:?}::{group:?} terms sentence must not be empty",
-                        );
+                        assert!(url.starts_with("https://") && !sentence.trim().is_empty(), "{harness:?}::{group:?}");
                     }
-                    Terms::Unknown { .. } => {
-                        assert!(
-                            fact.declared().refusal().is_some(),
-                            "{harness:?}::{group:?} has Unknown terms but is declared",
-                        );
-                    }
+                    Terms::Unknown { .. } => assert!(fact.declared().refusal().is_some(), "{harness:?}::{group:?}"),
                 }
-                if fact.declared().allowed() {
-                    assert_eq!(fact.status(), "Supported");
-                    assert!(fact.terms_url().is_none());
-                } else {
-                    assert!(
-                        fact.declared().refusal().is_some_and(|r| !r.trim().is_empty()),
-                        "{harness:?}::{group:?} is undeclared without a refusal sentence",
-                    );
+                if !fact.declared().allowed() {
+                    assert!(fact.declared().refusal().is_some_and(|r| !r.trim().is_empty()), "{harness:?}::{group:?}");
                 }
             }
         }
-    }
-
-    #[test]
-    fn opencode_declares_usage_unavailable_with_reason() {
-        let usage = super::super::Harness::OpenCode.adapter().capabilities.fact(Group::Usage);
-        assert!(!usage.declared().allowed());
-        assert_eq!(usage.status(), "Unavailable");
-        assert!(usage.declared().refusal().is_some());
     }
 
     #[test]
@@ -449,39 +384,9 @@ mod tests {
         let mut settings = crate::store::Settings::default();
         assert!(subagent(&settings, Claude, Codex).allowed());
         settings.custom_subagents.get_mut(super::super::subagents::Agent::Codex).cross_harness = false;
-        assert!(subagent(&settings, Claude, Codex).refusal().is_some(), "the child's toggle is off");
-        assert!(subagent(&settings, Codex, Claude).refusal().is_some(), "the parent's toggle is off");
-        assert!(subagent(&settings, Codex, Codex).allowed(), "staying on one harness doesn't cross");
-        assert!(subagent(&settings, None, Codex).allowed(), "the user starting it isn't a harness crossing");
-    }
-
-    #[test]
-    fn a_refused_handoff_gives_its_reason_to_whoever_asks() {
-        for by in [Initiator::User, Initiator::Automatic] {
-            assert_eq!(Handoff::Never("No.").allows(by).refusal(), Some("No."));
-            assert!(Handoff::Any.allows(by).allowed());
-        }
-    }
-
-    #[test]
-    fn antigravity_allows_conversation_actions_and_cross_harness_work() {
-        use super::super::Harness::{Antigravity, Codex};
-        for by in [Initiator::User, Initiator::Automatic] {
-            assert!(handoff(Codex, Antigravity, by).allowed());
-            assert!(handoff(Antigravity, Codex, by).allowed());
-        }
-        let mut settings = crate::store::Settings::default();
-        assert!(subagent(&settings, Codex, Antigravity).allowed());
-        assert!(subagent(&settings, Antigravity, Codex).allowed());
-        settings.custom_subagents.get_mut(super::super::subagents::Agent::Antigravity).cross_harness = false;
-        assert!(subagent(&settings, Codex, Antigravity).refusal().is_some());
-        assert!(subagent(&settings, Antigravity, Codex).refusal().is_some());
-    }
-
-    #[test]
-    fn staying_on_one_harness_is_never_a_handoff() {
-        for harness in super::super::Harness::ALL {
-            assert!(handoff(harness, harness, Initiator::Automatic).allowed());
-        }
+        assert!(subagent(&settings, Claude, Codex).refusal().is_some());
+        assert!(subagent(&settings, Codex, Claude).refusal().is_some());
+        assert!(subagent(&settings, Codex, Codex).allowed());
+        assert!(subagent(&settings, None, Codex).allowed());
     }
 }

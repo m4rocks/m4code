@@ -33,30 +33,6 @@ impl Error {
     }
 }
 
-/// What `gh auth status` says about this machine, for the setup window.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum AuthState {
-    /// `gh` is not installed.
-    Missing,
-    SignedOut,
-    Ready,
-    /// `gh` ran but failed for another reason (offline, say); carries its message.
-    Unknown(String),
-}
-
-impl AuthState {
-    fn from_status(status: Result<String, Error>) -> Self {
-        match status {
-            Ok(_) => AuthState::Ready,
-            Err(e) => match e.kind {
-                ErrKind::NoCli => AuthState::Missing,
-                ErrKind::SignedOut => AuthState::SignedOut,
-                ErrKind::NotGithub | ErrKind::Other => AuthState::Unknown(e.msg),
-            },
-        }
-    }
-}
-
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.msg)
@@ -71,14 +47,6 @@ pub fn locate() -> Option<PathBuf> {
             .map(PathBuf::from)
             .find(|p| p.is_file())
     })
-}
-
-/// Find `gh` and ask it whether it is signed in. Blocking, for a background thread.
-pub fn check_auth() -> AuthState {
-    match locate() {
-        Some(exe) => Gh::new(exe, crate::platform::home_dir().unwrap_or_default()).auth_status(),
-        None => AuthState::Missing,
-    }
 }
 
 /// The GitHub repository a folder belongs to.
@@ -279,11 +247,6 @@ impl Gh {
         super::model::parse_status(&answer).ok_or_else(|| Error::other("unexpected answer from GitHub"))
     }
 
-    /// Whether `gh auth status` succeeds. Blocking; `cwd` does not matter for it.
-    pub fn auth_status(&self) -> AuthState {
-        AuthState::from_status(self.run(&["auth", "status"], None))
-    }
-
     /// `gh pr checkout <n>` in this folder.
     pub fn checkout(&self, number: u32) -> Result<String, Error> {
         self.run(&["pr", "checkout", &number.to_string()], None)?;
@@ -408,42 +371,7 @@ pub fn detail_query_text() -> &'static str {
     Q.get_or_init(detail_query)
 }
 
-pub const LABELS_QUERY: &str = "query($owner:String!,$name:String!){repository(owner:$owner,name:$name){
-  labels(first:100,orderBy:{field:NAME,direction:ASC}){nodes{id name color}}}}";
-pub const USERS_QUERY: &str = "query($owner:String!,$name:String!){repository(owner:$owner,name:$name){
-  assignableUsers(first:100){nodes{id login name}}}}";
-pub const MILESTONES_QUERY: &str = "query($owner:String!,$name:String!){repository(owner:$owner,name:$name){
-  milestones(first:50,states:OPEN,orderBy:{field:DUE_DATE,direction:ASC}){nodes{id title}}}}";
-
-// ----------------------------------------------------------------------------------------------------- mutations
-
-pub const M_COMMENT: &str = "mutation($id:ID!,$body:String!){addComment(input:{subjectId:$id,body:$body}){commentEdge{node{id body createdAt author{login}}}}}";
-pub const M_EDIT_COMMENT: &str = "mutation($id:ID!,$body:String!){updateIssueComment(input:{id:$id,body:$body}){clientMutationId}}";
-pub const M_DELETE_COMMENT: &str = "mutation($id:ID!){deleteIssueComment(input:{id:$id}){clientMutationId}}";
-pub const M_CLOSE_ISSUE: &str = "mutation($id:ID!,$reason:IssueClosedStateReason){closeIssue(input:{issueId:$id,stateReason:$reason}){clientMutationId}}";
-pub const M_REOPEN_ISSUE: &str = "mutation($id:ID!){reopenIssue(input:{issueId:$id}){clientMutationId}}";
-pub const M_CLOSE_PR: &str = "mutation($id:ID!){closePullRequest(input:{pullRequestId:$id}){clientMutationId}}";
-pub const M_REOPEN_PR: &str = "mutation($id:ID!){reopenPullRequest(input:{pullRequestId:$id}){clientMutationId}}";
-pub const M_EDIT_ISSUE: &str = "mutation($id:ID!,$title:String,$body:String,$milestone:ID){updateIssue(input:{id:$id,title:$title,body:$body,milestoneId:$milestone}){clientMutationId}}";
-pub const M_EDIT_PR: &str = "mutation($id:ID!,$title:String,$body:String,$milestone:ID){updatePullRequest(input:{pullRequestId:$id,title:$title,body:$body,milestoneId:$milestone}){clientMutationId}}";
-pub const M_ADD_LABEL: &str = "mutation($id:ID!,$ids:[ID!]!){addLabelsToLabelable(input:{labelableId:$id,labelIds:$ids}){clientMutationId}}";
-pub const M_REMOVE_LABEL: &str = "mutation($id:ID!,$ids:[ID!]!){removeLabelsFromLabelable(input:{labelableId:$id,labelIds:$ids}){clientMutationId}}";
-pub const M_ADD_ASSIGNEE: &str = "mutation($id:ID!,$ids:[ID!]!){addAssigneesToAssignable(input:{assignableId:$id,assigneeIds:$ids}){clientMutationId}}";
-pub const M_REMOVE_ASSIGNEE: &str = "mutation($id:ID!,$ids:[ID!]!){removeAssigneesFromAssignable(input:{assignableId:$id,assigneeIds:$ids}){clientMutationId}}";
-pub const M_REQUEST_REVIEW: &str = "mutation($id:ID!,$ids:[ID!]!){requestReviews(input:{pullRequestId:$id,userIds:$ids,union:true}){clientMutationId}}";
-pub const M_CREATE_ISSUE: &str = "mutation($repo:ID!,$title:String!,$body:String,$labels:[ID!],$assignees:[ID!]){createIssue(input:{repositoryId:$repo,title:$title,body:$body,labelIds:$labels,assigneeIds:$assignees}){issue{number}}}";
 pub const M_CREATE_PR: &str = "mutation($repo:ID!,$base:String!,$head:String!,$title:String!,$body:String,$draft:Boolean){createPullRequest(input:{repositoryId:$repo,baseRefName:$base,headRefName:$head,title:$title,body:$body,draft:$draft}){pullRequest{number}}}";
-pub const M_MERGE: &str = "mutation($id:ID!,$method:PullRequestMergeMethod!,$head:GitObjectID,$headline:String,$body:String){mergePullRequest(input:{pullRequestId:$id,mergeMethod:$method,expectedHeadOid:$head,commitHeadline:$headline,commitBody:$body}){clientMutationId}}";
-pub const M_AUTO_MERGE: &str = "mutation($id:ID!,$method:PullRequestMergeMethod!){enablePullRequestAutoMerge(input:{pullRequestId:$id,mergeMethod:$method}){clientMutationId}}";
-pub const M_NO_AUTO_MERGE: &str = "mutation($id:ID!){disablePullRequestAutoMerge(input:{pullRequestId:$id}){clientMutationId}}";
-pub const M_READY: &str = "mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){clientMutationId}}";
-pub const M_DRAFT: &str = "mutation($id:ID!){convertPullRequestToDraft(input:{pullRequestId:$id}){clientMutationId}}";
-pub const M_UPDATE_BRANCH: &str = "mutation($id:ID!){updatePullRequestBranch(input:{pullRequestId:$id}){clientMutationId}}";
-pub const M_REVIEW: &str = "mutation($id:ID!,$event:PullRequestReviewEvent!,$body:String){addPullRequestReview(input:{pullRequestId:$id,event:$event,body:$body}){clientMutationId}}";
-pub const M_REACT: &str = "mutation($id:ID!,$content:ReactionContent!){addReaction(input:{subjectId:$id,content:$content}){clientMutationId}}";
-pub const M_UNREACT: &str = "mutation($id:ID!,$content:ReactionContent!){removeReaction(input:{subjectId:$id,content:$content}){clientMutationId}}";
-pub const M_LOCK: &str = "mutation($id:ID!){lockLockable(input:{lockableId:$id}){clientMutationId}}";
-pub const M_UNLOCK: &str = "mutation($id:ID!){unlockLockable(input:{lockableId:$id}){clientMutationId}}";
 
 /// Files of a pull request (REST: GraphQL does not expose patches), up to `pages` x 100.
 pub fn pull_files(gh: &Gh, repo: &RepoRef, number: u32, pages: u32) -> Result<Vec<Value>, Error> {
@@ -461,59 +389,16 @@ pub fn pull_files(gh: &Gh, repo: &RepoRef, number: u32, pages: u32) -> Result<Ve
     Ok(all)
 }
 
-/// Delete a branch on GitHub (the head of a merged pull request).
-pub fn delete_branch(gh: &Gh, repo: &RepoRef, branch: &str) -> Result<(), Error> {
-    gh.rest("DELETE", &format!("repos/{}/git/refs/heads/{}", repo.full(), encode_path(branch)), None).map(|_| ())
-}
-
-/// Percent-encode a ref name for a URL path, keeping `/`.
-fn encode_path(s: &str) -> String {
-    let mut out = String::new();
-    for b in s.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => out.push(b as char),
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn graphql_errors_are_joined() {
+    fn graphql_errors_and_classification() {
         let text = r#"{"data":null,"errors":[{"message":"a"},{"message":"b"}]}"#;
         assert_eq!(graphql_errors(text).as_deref(), Some("a; b"));
-        assert_eq!(graphql_errors(r#"{"data":{}}"#), None);
-        assert_eq!(graphql_errors("not json"), None);
-    }
-
-    #[test]
-    fn errors_are_classified() {
         assert_eq!(classify("To get started with GitHub CLI, please run:  gh auth login"), ErrKind::SignedOut);
         assert_eq!(classify("none of the git remotes configured for this repository point to a known GitHub host"), ErrKind::NotGithub);
         assert_eq!(classify("boom"), ErrKind::Other);
-    }
-
-    #[test]
-    fn auth_status_results_become_setup_states() {
-        // `Gh::run` classifies a failed call's text, so the same happens here.
-        let failed = |text: &str| Err(Error { kind: classify(text), msg: text.into() });
-        assert_eq!(AuthState::from_status(Ok("Logged in to github.com account octocat".into())), AuthState::Ready);
-        assert_eq!(AuthState::from_status(failed("You are not logged into any GitHub hosts. To log in, run: gh auth login")), AuthState::SignedOut);
-        assert_eq!(AuthState::from_status(failed("The token in keyring is invalid. To re-authenticate, run: gh auth login -h github.com")), AuthState::SignedOut);
-        assert_eq!(
-            AuthState::from_status(failed("error connecting to api.github.com")),
-            AuthState::Unknown("error connecting to api.github.com".into())
-        );
-        let not_installed = Err(Error { kind: ErrKind::NoCli, msg: "could not run gh".into() });
-        assert_eq!(AuthState::from_status(not_installed), AuthState::Missing);
-    }
-
-    #[test]
-    fn branch_names_are_path_encoded() {
-        assert_eq!(encode_path("feat/a b#1"), "feat/a%20b%231");
     }
 }

@@ -181,7 +181,7 @@ fn run_task(request: &Request, emit: &mut impl FnMut(Event)) -> Result<String, S
     }
     // Claude Code's mod starts every task this helper runs. Its agent types were listed at launch, so the settings
     // are read again here: a toggle switched off since then holds.
-    let settings = crate::store::Store::read_settings(&crate::store::Store::default_path());
+    let settings = crate::store::read_settings(&crate::datadir::data_dir());
     super::capabilities::subagent(&settings, super::Harness::Claude, harness).refusal().map_or(Ok(()), |refusal| Err(refusal.to_string()))?;
     let provider = request.agent.provider();
     let args = (provider.task_args)(request)?;
@@ -529,13 +529,9 @@ fn list_models(agent: Agent, from_agent: impl BufRead, to_agent: impl Write, cwd
 mod conversation;
 #[cfg(test)]
 use conversation::converse;
-#[cfg(test)]
-use conversation::converse_waiting;
 
 mod messages;
 use messages::Messages;
-#[cfg(test)]
-use messages::tool_target;
 
 /// The answer to a permission request: an allowing option when edits are on, a refusing one when they are off.
 /// codex-acp offers two refusals of the same kind: `decline` lets Codex carry on without the action, `cancel` ends its

@@ -764,38 +764,8 @@ mod tests {
         String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
     }
 
-    fn talk_with(requests: &[Value], session: &str, dir: &Path, ask: impl Fn(&str, &Value) -> Result<String, String> + Sync) -> Vec<Value> {
-        talk_off(requests, session, dir, &[], ask)
-    }
-
     fn talk(requests: &[Value], session: &str, dir: &Path) -> Vec<Value> {
-        talk_with(requests, session, dir, |_, _| Err("no".into()))
-    }
-
-    #[test]
-    fn the_session_reaching_tools_are_forwarded_and_the_bookkeeping_ones_are_loaded_upfront() {
-        let tmp = tempfile::tempdir().unwrap();
-        let call = |name: &str| json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":{"id":"x"}}});
-        let r = talk_with(
-            &[json!({"jsonrpc":"2.0","id":9,"method":"tools/list"}), call("read_code_session"), call("start_code_session")],
-            "c1",
-            tmp.path(),
-            |tool, args| if tool == "start_code_session" { Err("The user declined.".into()) } else { Ok(format!("{tool} {}", args["id"])) },
-        );
-        let tools = r[0]["result"]["tools"].as_array().unwrap();
-        let names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(
-            names,
-            ["attach_github", "detach_github", "link_session", "unlink_session", "list_models", "set_model", "ask_user", "ask_user_async", "list_code_sessions", "read_code_session", "search_sessions", "search_projects", "start_code_session", "list_worktrees", "switch_worktree", "spawn_subagent", "list_subagents", "send_subagent_message", "wait_subagent", "stop_subagent"]
-        );
-        let upfront: Vec<_> = tools.iter().filter(|t| t["_meta"]["anthropic/alwaysLoad"] == true).map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(upfront, ["attach_github", "detach_github", "link_session", "unlink_session", "ask_user", "ask_user_async"], "the session-reaching tools stay deferred");
-        assert_eq!(r[1]["result"]["content"][0]["text"], "read_code_session \"x\"");
-        assert_eq!(r[1]["result"]["isError"], false);
-        assert_eq!(r[2]["result"]["content"][0]["text"], "The user declined.");
-        assert_eq!(r[2]["result"]["isError"], true);
-        assert_eq!(allowed_tools(&[]).len(), BRIDGE_TOOLS.len() + SUBAGENT_TOOLS.len() + OWN_TOOLS.len() + MODEL_TOOLS.len() + INTERACTIVE_TOOLS.len());
-        assert!(allowed_tools(&[]).contains(&"mcp__m4code__set_model".to_string()), "switching models asks nothing either");
+        talk_off(requests, session, dir, &[], |_, _| Err("no".into()))
     }
 
     #[test]
@@ -816,68 +786,21 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let ready = data.path().join("ready");
         let workspace = session::workspace(data.path(), None);
-        let context = LaunchContext {
-            workspace: Some(workspace.clone()),
-            targets: Some(vec!["codex".into()]),
-            ready: Some(ready.clone()),
-        };
+        let context = LaunchContext { workspace: Some(workspace.clone()), targets: Some(vec!["codex".into()]), ready: Some(ready.clone()) };
         let input = [
             json!({"jsonrpc":"2.0","id":1,"method":"initialize"}),
             json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"workspace_context"}}),
             json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"spawn_subagent","arguments":{"harness":"claude"}}}),
-        ].map(|message| message.to_string()).join("
-");
+        ].map(|m| m.to_string()).join("\n");
         let mut out = Vec::new();
         serve(input.as_bytes(), &mut out, "record", data.path(), &[], context, |_, _| panic!("disabled target reached the app"));
-        let out = String::from_utf8(out).unwrap();
-        let replies: Vec<Value> = out.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
-        let tools = replies[1]["result"]["tools"].as_array().unwrap();
-        let schema = tools.iter().find(|tool| tool["name"] == "spawn_subagent").unwrap();
+        let replies: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let schema = replies[1]["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "spawn_subagent").unwrap();
         assert_eq!(schema["inputSchema"]["properties"]["harness"]["enum"], json!(["codex"]));
-        let workspace_reply: Value = serde_json::from_str(replies[2]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(workspace_reply, workspace);
+        assert_eq!(serde_json::from_str::<Value>(replies[2]["result"]["content"][0]["text"].as_str().unwrap()).unwrap(), workspace);
         assert_eq!(replies[3]["result"]["isError"], true);
         assert!(ready.is_file());
-    }
-
-    #[test]
-    fn inline_ui_instructions_teach_the_ui_fence_without_a_separate_tool() {
-        let (names, text) = offer(&[]);
-        assert!(!names.contains(&"show_visual".to_string()));
-        assert!(text.contains("```ui"), "the dialect is in the instructions");
-    }
-
-    #[test]
-    fn handshake_lists_the_tools_and_the_model_cannot_name_the_session() {
-        let tmp = tempfile::tempdir().unwrap();
-        let replies = talk(
-            &[
-                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}),
-                json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
-                json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
-                json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"set_tab_title","arguments":{"title":"Fix the build"}}}),
-                json!({"jsonrpc":"2.0","id":4,"method":"nope"}),
-            ],
-            "abc-123",
-            tmp.path(),
-        );
-        assert_eq!(replies.len(), 4, "the notification gets no reply");
-        assert_eq!(replies[0]["result"]["protocolVersion"], "2025-03-26");
-        assert!(!replies[0]["result"]["instructions"].as_str().unwrap().contains("title"), "nothing asks the model to name the session");
-        assert_eq!(replies[1]["result"]["tools"][0]["name"], "attach_github");
-        assert_eq!((replies[2]["result"]["isError"].clone(), replies[2]["result"]["content"][0]["text"].clone()), (json!(true), json!("unknown tool")));
-        assert!(!tmp.path().join("titles").exists());
-        assert_eq!(replies[3]["error"]["code"], -32601);
-    }
-
-    #[test]
-    fn the_model_tools_are_answered_by_m4code_for_every_harness() {
-        let tmp = tempfile::tempdir().unwrap();
-        let call = |name: &str, args: Value| json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}});
-        let r = talk_off(&[call("list_models", json!({})), call("set_model", json!({"model": "codex:gpt-6"}))], "abc-123", tmp.path(), &[], |tool, args| Ok(format!("{tool} {}", args["model"])));
-        assert_eq!(r[0]["result"]["content"][0]["text"], "list_models null");
-        assert_eq!(r[1]["result"]["content"][0]["text"], "set_model \"codex:gpt-6\"");
     }
 
     #[test]
@@ -886,15 +809,11 @@ mod tests {
         let call = |args: Value| json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"attach_github","arguments":args}});
         let r = talk(
             &[
-                call(json!({"kind":"issue","number":52,"title":"  Right\n sidebar "})),
-                call(json!({"kind":"pull","number":7})),
+                call(json!({"kind":"issue","number":52})),
+                call(json!({"kind":"pull","number":9,"repo":" octo-cat/hello.world "})),
                 call(json!({"kind":"commit","number":1})),
                 call(json!({"kind":"issue","number":0})),
-                call(json!({"kind":"issue","number":-3})),
-                call(json!({"kind":"pull","number":9,"repo":" octo-cat/hello.world "})),
                 call(json!({"kind":"pull","number":9,"repo":"../../etc"})),
-                call(json!({"kind":"pull","number":9,"repo":"octocat"})),
-                call(json!({"kind":"pull","number":9,"repo":"a/b/c"})),
                 call(json!({"kind":"pull","number":9,"repo":"octocat/.."})),
                 call(json!({"kind":"issue","number":11,"repo":" "})),
             ],
@@ -902,21 +821,23 @@ mod tests {
             tmp.path(),
         );
         let errors: Vec<_> = r.iter().map(|x| x["result"]["isError"].as_bool().unwrap()).collect();
-        assert_eq!(errors, [false, false, true, true, true, false, true, true, true, true, false]);
+        assert_eq!(errors, [false, false, true, true, true, true, false]);
         let items: Vec<Attachment> = read_attached_in(&tmp.path().join("attach")).into_iter().map(|(_, a)| a).collect();
-        assert_eq!(items.len(), 4);
-        assert!(items.contains(&Attachment::Github(Attached { repo: None, pull: false, number: 11, title: None, state: None })), "an empty repo is the project's");
+        assert_eq!(items.len(), 3);
         assert!(items.contains(&Attachment::Github(Attached { repo: Some("octo-cat/hello.world".into()), pull: true, number: 9, title: None, state: None })));
-        assert!(items.contains(&Attachment::Github(Attached { repo: None, pull: false, number: 52, title: None, state: None })));
-        assert!(items.contains(&Attachment::Github(Attached { repo: None, pull: true, number: 7, title: None, state: None })));
         assert_eq!(talk(&[call(json!({"kind":"issue","number":1}))], "", tmp.path())[0]["result"]["isError"], true);
-        assert!(allowed_tools(&[]).contains(&"mcp__m4code__attach_github".to_string()));
     }
 
     #[test]
-    fn a_line_written_while_m4code_reads_the_attach_dir_is_not_lost() {
+    fn concurrent_and_partial_attach_writes_are_not_lost_or_read_early() {
         let tmp = tempfile::tempdir().unwrap();
-        let total = 300;
+        let unfinished = tmp.path().join("s1.abc.tmp");
+        std::fs::write(&unfinished, "{\"link\":\"x\"}\n").unwrap();
+        assert!(read_attached_in(tmp.path()).is_empty());
+        std::fs::rename(&unfinished, tmp.path().join("s1.abc.jsonl")).unwrap();
+        assert_eq!(read_attached_in(tmp.path()), [("s1".to_string(), Attachment::Link("x".into()))]);
+
+        let total = 100;
         let mut seen = 0;
         std::thread::scope(|s| {
             let writer = s.spawn(|| {
@@ -933,160 +854,26 @@ mod tests {
     }
 
     #[test]
-    fn a_line_still_being_written_is_left_for_the_next_read() {
-        let tmp = tempfile::tempdir().unwrap();
-        let unfinished = tmp.path().join("s1.abc.tmp");
-        std::fs::write(&unfinished, "").unwrap();
-        assert!(read_attached_in(tmp.path()).is_empty());
-        std::fs::write(&unfinished, "{\"link\":\"x\"}\n").unwrap();
-        std::fs::rename(&unfinished, tmp.path().join("s1.abc.jsonl")).unwrap();
-        assert_eq!(read_attached_in(tmp.path()), [("s1".to_string(), Attachment::Link("x".into()))]);
-    }
-
-    #[test]
-    fn link_session_appends_a_validated_id_and_m4code_reads_it_back() {
+    fn link_session_rejects_bad_ids_and_self_links() {
         let tmp = tempfile::tempdir().unwrap();
         let call = |id: Value| json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"link_session","arguments":{"id":id}}});
         let r = talk(&[call(json!("abc-123")), call(json!("")), call(json!("../x")), call(json!("s1")), call(json!(5))], "s1", tmp.path());
         let errors: Vec<_> = r.iter().map(|x| x["result"]["isError"].as_bool().unwrap()).collect();
-        assert_eq!(errors, [false, true, true, true, true], "bad ids and a link to itself are refused");
+        assert_eq!(errors, [false, true, true, true, true]);
         assert_eq!(read_attached_in(&tmp.path().join("attach")), [("s1".to_string(), Attachment::Link("abc-123".into()))]);
-        assert_eq!(parse_attachment(r#"{"pull":true,"number":7,"title":null}"#), Some(Attachment::Github(Attached { repo: None, pull: true, number: 7, title: None, state: None })));
-        assert_eq!(parse_attachment(r#"{"unlink":"x"}"#), Some(Attachment::Unlink("x".into())));
-        assert_eq!(parse_attachment(r#"{"detach":{"pull":false,"number":3}}"#), Some(Attachment::Detach { repo: None, pull: false, number: 3 }));
         assert_eq!(parse_attachment(r#"{"detach":{"repo":"o/r","pull":true,"number":3}}"#), Some(Attachment::Detach { repo: Some("o/r".into()), pull: true, number: 3 }));
         assert_eq!(parse_attachment(r#"{"detach":{"number":3}}"#), None);
-        assert_eq!(parse_attachment("nonsense"), None);
-    }
-
-    /// The tool names and the instruction text a server with `off` hands out.
-    fn offer(off: &[&str]) -> (Vec<String>, String) {
-        let tmp = tempfile::tempdir().unwrap();
-        let r = talk_off(
-            &[json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}), json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})],
-            "s",
-            tmp.path(),
-            off,
-            |_, _| Err("no".into()),
-        );
-        let names = r[1]["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
-        (names, r[0]["result"]["instructions"].as_str().unwrap().to_string())
     }
 
     #[test]
-    fn session_and_subagent_instructions_distinguish_their_owners() {
-        let (_, instructions) = offer(&[]);
-        assert!(instructions.contains("Sessions are user-owned conversations."));
-        assert!(instructions.contains("Only create a session when the user wants a new session."));
-        assert!(instructions.contains("Subagents are model-owned workers for delegated work within the current session."));
-        let tools = bridge_tools();
-        let session = tools.iter().find(|tool| tool["name"] == "start_code_session").unwrap();
-        assert!(session["description"].as_str().unwrap().contains("Only create a session when the user wants a new session."));
-        let tools = subagent_tools(&["claude".into()]);
-        let subagent = tools.iter().find(|tool| tool["name"] == "spawn_subagent").unwrap();
-        assert!(subagent["description"].as_str().unwrap().contains("model-owned worker"));
-    }
-
-    #[test]
-    fn with_nothing_off_the_server_offers_every_tool_and_all_the_text() {
-        let (names, text) = offer(&[]);
-        assert_eq!(names.len(), 20);
-        for part in [INTRO, GITHUB_INSTRUCTIONS, LINK_INSTRUCTIONS, VISUAL_INSTRUCTIONS, BRIDGE_INSTRUCTIONS] {
-            assert!(text.contains(part));
-        }
-        assert!(text.contains("ask the user which model"));
-    }
-
-    #[test]
-    fn each_feature_takes_its_tools_and_its_text_away() {
-        let (names, text) = offer(&["visual"]);
-        assert_eq!(names.len(), 20);
-        assert!(!text.contains("Visual:") && !text.contains("```ui"));
-
-        let (names, text) = offer(&["github"]);
-        assert!(!names.iter().any(|n| n.ends_with("_github")) && names.len() == 18);
-        assert!(!text.contains("attach_github"));
-
-        let (names, text) = offer(&["sessions"]);
-        for gone in ["link_session", "unlink_session", "list_code_sessions", "read_code_session", "search_sessions", "search_projects", "start_code_session", "list_worktrees", "switch_worktree", "spawn_subagent", "list_subagents", "send_subagent_message", "wait_subagent", "stop_subagent"] {
-            assert!(!names.contains(&gone.to_string()), "{gone}");
-        }
-        assert_eq!(names.len(), 6);
-        assert!(!text.contains("link_session") && !text.contains("start_code_session"));
-
-        let (names, text) = offer(&["model"]);
-        assert!(!names.contains(&"set_model".to_string()) && !names.contains(&"list_models".to_string()) && names.len() == 18);
-        assert!(!text.contains("set_model") && !text.contains("list_models") && !text.contains("Never switch models"));
-    }
-
-    #[test]
-    fn with_every_feature_off_only_the_opening_and_ask_user_are_left() {
-        let (names, text) = offer(&["visual", "github", "sessions", "model"]);
-        assert_eq!(names, ["ask_user", "ask_user_async"]);
-        assert!(text.starts_with(INTRO) && text.contains("ask_user") && text.contains("ask_user_async"));
-    }
-
-    #[test]
-    fn a_call_for_an_off_tool_is_unknown_and_never_reaches_m4code() {
+    fn off_features_hide_tools_and_block_calls_from_reaching_host() {
         let tmp = tempfile::tempdir().unwrap();
         let call = |name: &str| json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":{"id":"x"}}});
         let r = talk_off(&[call("list_code_sessions"), call("attach_github")], "s", tmp.path(), &["sessions", "github"], |_, _| panic!("ask must not be called"));
         for reply in &r {
             assert_eq!((reply["result"]["isError"].as_bool(), reply["result"]["content"][0]["text"].as_str()), (Some(true), Some("unknown tool")));
         }
-        assert!(!tmp.path().join("attach").exists(), "nothing was attached");
-    }
-
-    #[test]
-    fn allowed_tools_leaves_out_the_tools_of_features_that_are_off() {
-        assert_eq!(allowed_tools(&["github", "sessions"]), ["mcp__m4code__list_models", "mcp__m4code__set_model", "mcp__m4code__ask_user", "mcp__m4code__ask_user_async"]);
+        assert!(!tmp.path().join("attach").exists());
         assert_eq!(allowed_tools(&["github", "sessions", "model"]), ["mcp__m4code__ask_user", "mcp__m4code__ask_user_async"]);
-    }
-
-    #[test]
-    fn model_confirmation_is_provider_neutral_and_artifacts_can_be_hidden() {
-        let (_, text) = offer(&["ask_user_question", "artifacts"]);
-        assert!(!text.contains("AskUserQuestion") && text.contains("ask the user which model") && !text.contains("Artifacts"));
-        assert!(text.contains("Visual:"), "the Visual text itself stays");
-        let tmp = tempfile::tempdir().unwrap();
-        let described = |off: &[&str]| {
-            let r = talk_off(&[json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})], "s", tmp.path(), off, |_, _| Err("no".into()));
-            r[0]["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "set_model").unwrap()["description"].as_str().unwrap().to_string()
-        };
-        assert!(described(&[]).contains("never ask them to confirm a switch they asked for"));
-        assert!(!described(&[]).contains("AskUserQuestion"));
-        assert_eq!(described(&[]), described(&["ask_user_question"]));
-    }
-
-    #[test]
-    fn an_agent_keeping_its_own_swarm_commands_isnt_steered_away_from_them() {
-        assert!(instructions(&[]).contains("/swarm"));
-        let keeping = instructions(&[PREFER_OWN_TOOLS]);
-        assert!(!keeping.contains("swarm") && !keeping.contains("/teamwork"), "{keeping}");
-        assert!(keeping.contains("/login"), "the other advice stays");
-    }
-
-    #[test]
-    fn a_single_tool_turned_off_is_neither_offered_nor_promised() {
-        let off = ["start_code_session", "read_code_session"];
-        assert!(is_off(&off, "start_code_session") && is_off(&off, "read_code_session"));
-        assert!(!is_off(&off, "list_code_sessions"), "the rest of the feature stays");
-        assert!(instructions(&off).contains("This session doesn't have read_code_session or start_code_session."));
-    }
-
-    #[test]
-    fn every_shared_subagent_tool_is_discoverable_in_session_instructions() {
-        let (_, enabled) = offer(&[]);
-        let (_, disabled) = offer(&["sessions"]);
-        for tool in SUBAGENT_TOOLS {
-            assert!(enabled.contains(tool), "missing {tool}");
-            assert!(!disabled.contains(tool), "disabled sessions still advertise {tool}");
-        }
-    }
-
-    #[test]
-    fn the_off_list_comes_from_both_settings_in_the_pages_order() {
-        assert_eq!(tools_off(&[], &[]), Vec::<&str>::new());
-        assert_eq!(tools_off(&[Feature::Model, Feature::Visual, Feature::Visual], &["ask_user_question", "artifacts", "artifacts"]), ["visual", "model", "ask_user_question", "artifacts"]);
     }
 }

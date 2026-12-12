@@ -73,8 +73,8 @@ export function classifyTransport(address: string | null, isLocal = false): Tran
   if (host.endsWith(".ts.net") || /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host)) return "tailscale";
   if (
     host.endsWith(".local") ||
-    /^10\./.test(host) ||
-    /^192\.168\./.test(host) ||
+    host.startsWith("10.") ||
+    host.startsWith("192.168.") ||
     /^172\.(1[6-9]|2\d|3[01])\./.test(host)
   ) {
     return "lan";

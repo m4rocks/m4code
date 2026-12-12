@@ -19,6 +19,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 
 import { messageOf } from "@/lib/errors";
+import { cn } from "@/lib/utils";
 import { usePlatform } from "@/platform/usePlatform";
 import type { Harness } from "@/protocol/Harness";
 import type { SystemChecks } from "@/protocol/SystemChecks";
@@ -42,37 +43,57 @@ const STEPS = [
   { id: "tailscale", title: "Tailscale", icon: Shield },
 ] as const;
 
+const HIGHLIGHTS = [
+  { icon: Terminal, title: "Coding agents", desc: "Detect installed CLIs and choose which to enable." },
+  { icon: Wrench, title: "CLI tools", desc: "Check Git, Node.js, GitHub CLI, and editors." },
+  { icon: Shield, title: "Tailscale access", desc: "Connect from your phone or another desktop privately." },
+] as const;
+
 interface Props {
-  /** Called when the user finishes or skips first-run setup. */
   onComplete: () => void;
-  /** Optional host override; defaults to the local/primary host. */
   hostId?: string | null;
 }
 
 function StatusBadge({ ok, warn, label }: { ok: boolean; warn?: boolean; label: string }) {
-  if (ok) {
-    return (
-      <Badge variant="secondary" className="gap-1 text-state-open">
-        <CheckCircle2 aria-hidden className="size-3" />
-        {label}
-      </Badge>
-    );
-  }
   return (
-    <Badge variant={warn ? "outline" : "secondary"} className={warn ? "gap-1 text-amber-500 border-amber-500/40" : "gap-1 text-muted-foreground"}>
-      <CircleAlert aria-hidden className="size-3" />
+    <Badge
+      variant={!ok && warn ? "outline" : "secondary"}
+      className={cn("gap-1", ok ? "text-state-open" : warn ? "border-amber-500/40 text-amber-500" : "text-muted-foreground")}
+    >
+      {ok ? <CheckCircle2 aria-hidden className="size-3" /> : <CircleAlert aria-hidden className="size-3" />}
       {label}
     </Badge>
   );
 }
 
-/**
- * Multi-step first-run setup wizard for the desktop build: checks installed coding-agent harnesses, CLI tools
- * (`git`, `node`, `gh`, editors), and Tailscale HTTPS remote access.
- */
+function StepHeader({
+  title,
+  description,
+  busy,
+  onRecheck,
+}: {
+  title: string;
+  description: string;
+  busy: boolean;
+  onRecheck: () => void;
+}) {
+  return (
+    <div className="flex items-start justify-between gap-2">
+      <div className="flex flex-col gap-0.5">
+        <h2 className="text-base font-medium tracking-tight text-foreground">{title}</h2>
+        <p className="text-xs text-muted-foreground">{description}</p>
+      </div>
+      <Button type="button" size="sm" variant="outline" onClick={onRecheck} disabled={busy} className="shrink-0 gap-1.5">
+        {busy ? <Spinner className="size-3.5" /> : <RefreshCw aria-hidden className="size-3.5" />}
+        Recheck
+      </Button>
+    </div>
+  );
+}
+
 export function SetupWizard({ onComplete, hostId = null }: Props) {
   const platform = usePlatform();
-  const harnesses = useAppStore((state) => state.harnesses);
+  const harnesses = useAppStore((s) => s.harnesses);
   const [step, setStep] = useState(0);
   const [busyHarness, setBusyHarness] = useState<Harness | null>(null);
   const [recheckingHarnesses, setRecheckingHarnesses] = useState(false);
@@ -91,8 +112,6 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
   const tailscale = tailscaleOverride ?? checks?.tailscale ?? null;
   const enabledHarnesses = harnesses.filter((h) => h.enabled).map((h) => h.harness);
   const readyHarnessesCount = harnesses.filter((h) => h.problem === null).length;
-
-  const progress = ((step + 1) / STEPS.length) * 100;
   const isLast = step === STEPS.length - 1;
 
   const openLink = (url: string) => {
@@ -101,21 +120,16 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
   };
 
   const handleToggleHarness = (harness: Harness) => {
-    const next = toggledHarnesses(enabledHarnesses, harness);
     setBusyHarness(harness);
-    void writeHarness(harness, "enabled_harnesses", next, hostId)
-      .catch((error: unknown) => {
-        toast.error("Could not update harness", { description: messageOf(error) });
-      })
+    void writeHarness(harness, "enabled_harnesses", toggledHarnesses(enabledHarnesses, harness), hostId)
+      .catch((err: unknown) => toast.error("Could not update harness", { description: messageOf(err) }))
       .finally(() => setBusyHarness(null));
   };
 
   const handleRecheckHarnesses = () => {
     setRecheckingHarnesses(true);
     void refreshHarnesses(hostId)
-      .catch((error: unknown) => {
-        toast.error("Could not recheck harnesses", { description: messageOf(error) });
-      })
+      .catch((err: unknown) => toast.error("Could not recheck harnesses", { description: messageOf(err) }))
       .finally(() => setRecheckingHarnesses(false));
   };
 
@@ -134,10 +148,7 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
         setTailscaleOverride(updated);
         toast.success("Tailscale HTTPS enabled");
       })
-      .catch((error: unknown) => {
-        const msg = messageOf(error);
-        setTailscaleError(msg);
-      })
+      .catch((err: unknown) => setTailscaleError(messageOf(err)))
       .finally(() => setEnablingHttps(false));
   };
 
@@ -154,18 +165,15 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
   return (
     <div className="flex h-full min-h-0 flex-col items-center justify-center overflow-y-auto bg-window p-6">
       <div className="flex w-full max-w-xl flex-col overflow-hidden rounded-xl border border-border bg-card shadow-sm">
-        {/* Stepper header */}
         <div className="flex flex-col gap-3 px-6 pt-5 pb-4">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <img src="/icon.png" alt="m4code" className="size-6 rounded-md" />
               <span className="text-sm font-medium tracking-tight text-foreground">m4code setup</span>
             </div>
-            <span className="text-xs text-muted-foreground">
-              Step {step + 1} of {STEPS.length}
-            </span>
+            <span className="text-xs text-muted-foreground">Step {step + 1} of {STEPS.length}</span>
           </div>
-          <Progress value={progress} className="h-1.5" />
+          <Progress value={((step + 1) / STEPS.length) * 100} className="h-1.5" />
           <nav aria-label="Setup steps" className="grid grid-cols-4 gap-1.5">
             {STEPS.map((item, idx) => {
               const Icon = item.icon;
@@ -177,13 +185,14 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
                   type="button"
                   onClick={() => setStep(idx)}
                   aria-current={active ? "step" : undefined}
-                  className={
+                  className={cn(
+                    "flex items-center justify-center gap-1.5 rounded-md px-2 py-1.5 text-xs transition-colors",
                     active
-                      ? "flex items-center justify-center gap-1.5 rounded-md bg-secondary px-2 py-1.5 text-xs font-medium text-foreground transition-colors"
+                      ? "bg-secondary font-medium text-foreground"
                       : done
-                        ? "flex items-center justify-center gap-1.5 rounded-md px-2 py-1.5 text-xs text-foreground/80 hover:bg-secondary/60 transition-colors"
-                        : "flex items-center justify-center gap-1.5 rounded-md px-2 py-1.5 text-xs text-muted-foreground hover:bg-secondary/40 transition-colors"
-                  }
+                        ? "text-foreground/80 hover:bg-secondary/60"
+                        : "text-muted-foreground hover:bg-secondary/40",
+                  )}
                 >
                   {done ? <Check aria-hidden className="size-3.5 text-state-open" /> : <Icon aria-hidden className="size-3.5" />}
                   <span>{item.title}</span>
@@ -195,9 +204,8 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
 
         <Separator />
 
-        {/* Step body */}
         <div className="flex min-h-[320px] flex-col gap-4 px-6 py-5">
-          {step === 0 ? (
+          {step === 0 && (
             <div className="flex flex-1 flex-col justify-center gap-4">
               <div className="flex flex-col gap-1.5">
                 <h1 className="text-lg font-semibold tracking-tight text-foreground">Welcome to m4code</h1>
@@ -207,49 +215,29 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
                 </p>
               </div>
               <div className="grid gap-2.5 sm:grid-cols-3">
-                <div className="flex flex-col gap-1 rounded-lg border border-border bg-background/60 p-3">
-                  <Terminal aria-hidden className="size-4 text-muted-foreground" />
-                  <span className="text-xs font-medium text-foreground">Coding agents</span>
-                  <span className="text-xs text-muted-foreground">Detect installed CLIs and choose which to enable.</span>
-                </div>
-                <div className="flex flex-col gap-1 rounded-lg border border-border bg-background/60 p-3">
-                  <Wrench aria-hidden className="size-4 text-muted-foreground" />
-                  <span className="text-xs font-medium text-foreground">CLI tools</span>
-                  <span className="text-xs text-muted-foreground">Check Git, Node.js, GitHub CLI, and editors.</span>
-                </div>
-                <div className="flex flex-col gap-1 rounded-lg border border-border bg-background/60 p-3">
-                  <Shield aria-hidden className="size-4 text-muted-foreground" />
-                  <span className="text-xs font-medium text-foreground">Tailscale access</span>
-                  <span className="text-xs text-muted-foreground">Connect from your phone or another desktop privately.</span>
-                </div>
+                {HIGHLIGHTS.map(({ icon: Icon, title, desc }) => (
+                  <div key={title} className="flex flex-col gap-1 rounded-lg border border-border bg-background/60 p-3">
+                    <Icon aria-hidden className="size-4 text-muted-foreground" />
+                    <span className="text-xs font-medium text-foreground">{title}</span>
+                    <span className="text-xs text-muted-foreground">{desc}</span>
+                  </div>
+                ))}
               </div>
             </div>
-          ) : null}
+          )}
 
-          {step === 1 ? (
+          {step === 1 && (
             <div className="flex flex-1 flex-col gap-3">
-              <div className="flex items-start justify-between gap-2">
-                <div className="flex flex-col gap-0.5">
-                  <h2 className="text-base font-medium tracking-tight text-foreground">Coding agents</h2>
-                  <p className="text-xs text-muted-foreground">
-                    {readyHarnessesCount > 0
-                      ? `${readyHarnessesCount} ${readyHarnessesCount === 1 ? "agent" : "agents"} ready on this machine. Toggle the ones you want to use.`
-                      : "Install and sign in to at least one CLI agent, then recheck."}
-                  </p>
-                </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={handleRecheckHarnesses}
-                  disabled={recheckingHarnesses}
-                  className="shrink-0 gap-1.5"
-                >
-                  {recheckingHarnesses ? <Spinner className="size-3.5" /> : <RefreshCw aria-hidden className="size-3.5" />}
-                  Recheck
-                </Button>
-              </div>
-
+              <StepHeader
+                title="Coding agents"
+                description={
+                  readyHarnessesCount > 0
+                    ? `${readyHarnessesCount} ${readyHarnessesCount === 1 ? "agent" : "agents"} ready on this machine. Toggle the ones you want to use.`
+                    : "Install and sign in to at least one CLI agent, then recheck."
+                }
+                busy={recheckingHarnesses}
+                onRecheck={handleRecheckHarnesses}
+              />
               <div className="flex flex-col divide-y divide-border rounded-lg border border-border bg-background/50">
                 {HARNESSES.map((harnessId) => {
                   const info = harnesses.find((item) => item.harness === harnessId);
@@ -276,11 +264,7 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
                             }
                           />
                         </div>
-                        {problem ? (
-                          <span className="truncate text-xs text-muted-foreground" title={problem}>
-                            {problem}
-                          </span>
-                        ) : null}
+                        {problem && <span className="truncate text-xs text-muted-foreground" title={problem}>{problem}</span>}
                       </div>
                       <Switch
                         aria-label={`Enable ${harnessLabel(harnessId, info)}`}
@@ -293,39 +277,23 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
                 })}
               </div>
             </div>
-          ) : null}
+          )}
 
-          {step === 2 ? (
+          {step === 2 && (
             <div className="flex flex-1 flex-col gap-3">
-              <div className="flex items-start justify-between gap-2">
-                <div className="flex flex-col gap-0.5">
-                  <h2 className="text-base font-medium tracking-tight text-foreground">Tools & environment</h2>
-                  <p className="text-xs text-muted-foreground">
-                    Local CLIs that power checkpoints, ACP adapters, the GitHub pane, and editor hand-off.
-                  </p>
-                </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={handleRecheckTools}
-                  disabled={checksQuery.isFetching}
-                  className="shrink-0 gap-1.5"
-                >
-                  {checksQuery.isFetching ? <Spinner className="size-3.5" /> : <RefreshCw aria-hidden className="size-3.5" />}
-                  Recheck
-                </Button>
-              </div>
-
+              <StepHeader
+                title="Tools & environment"
+                description="Local CLIs that power checkpoints, ACP adapters, the GitHub pane, and editor hand-off."
+                busy={checksQuery.isFetching}
+                onRecheck={handleRecheckTools}
+              />
               {checksQuery.isLoading ? (
                 <div className="flex flex-1 items-center justify-center gap-2 text-xs text-muted-foreground">
                   <Spinner />
                   Checking local tools…
                 </div>
               ) : checksQuery.isError ? (
-                <p role="alert" className="text-xs text-destructive">
-                  Could not check tools: {messageOf(checksQuery.error)}
-                </p>
+                <p role="alert" className="text-xs text-destructive">Could not check tools: {messageOf(checksQuery.error)}</p>
               ) : checks ? (
                 <div className="flex flex-col gap-3">
                   <div className="flex flex-col divide-y divide-border rounded-lg border border-border bg-background/50">
@@ -342,26 +310,19 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
                                 warn={needsAuth}
                                 label={
                                   fullyReady
-                                    ? tool.authenticated
-                                      ? "Signed in"
-                                      : "Installed"
-                                    : needsAuth
-                                      ? "Not signed in"
-                                      : "Not installed"
+                                    ? tool.authenticated ? "Signed in" : "Installed"
+                                    : needsAuth ? "Not signed in" : "Not installed"
                                 }
                               />
                             </div>
-                            {tool.version || tool.detail ? (
-                              <span className="truncate font-mono text-[11px] text-muted-foreground">
-                                {tool.detail ?? tool.version}
-                              </span>
-                            ) : null}
+                            {(tool.version || tool.detail) && (
+                              <span className="truncate font-mono text-[11px] text-muted-foreground">{tool.detail ?? tool.version}</span>
+                            )}
                           </div>
                         </div>
                       );
                     })}
                   </div>
-
                   <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-background/50 px-3.5 py-2.5">
                     <div className="flex items-center gap-2">
                       <Laptop aria-hidden className="size-4 text-muted-foreground" />
@@ -369,42 +330,23 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
                       {checks.editors.map((ed) => (
-                        <StatusBadge
-                          key={ed.id}
-                          ok={ed.available}
-                          label={ed.available ? ed.label : `${ed.label} (missing)`}
-                        />
+                        <StatusBadge key={ed.id} ok={ed.available} label={ed.available ? ed.label : `${ed.label} (missing)`} />
                       ))}
                     </div>
                   </div>
                 </div>
               ) : null}
             </div>
-          ) : null}
+          )}
 
-          {step === 3 ? (
+          {step === 3 && (
             <div className="flex flex-1 flex-col gap-3">
-              <div className="flex items-start justify-between gap-2">
-                <div className="flex flex-col gap-0.5">
-                  <h2 className="text-base font-medium tracking-tight text-foreground">Remote access via Tailscale</h2>
-                  <p className="text-xs text-muted-foreground">
-                    Remote devices connect exclusively over your private Tailscale network — never exposed to the public
-                    internet.
-                  </p>
-                </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={handleRecheckTools}
-                  disabled={checksQuery.isFetching}
-                  className="shrink-0 gap-1.5"
-                >
-                  {checksQuery.isFetching ? <Spinner className="size-3.5" /> : <RefreshCw aria-hidden className="size-3.5" />}
-                  Recheck
-                </Button>
-              </div>
-
+              <StepHeader
+                title="Remote access via Tailscale"
+                description="Remote devices connect exclusively over your private Tailscale network — never exposed to the public internet."
+                busy={checksQuery.isFetching}
+                onRecheck={handleRecheckTools}
+              />
               {checksQuery.isLoading && tailscale === null ? (
                 <div className="flex flex-1 items-center justify-center gap-2 text-xs text-muted-foreground">
                   <Spinner />
@@ -427,16 +369,9 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
                       <StatusBadge
                         ok={tailscale.installed && tailscale.connected}
                         warn={tailscale.installed && !tailscale.connected}
-                        label={
-                          tailscale.installed
-                            ? tailscale.connected
-                              ? "Connected"
-                              : "Disconnected"
-                            : "Not installed"
-                        }
+                        label={tailscale.installed ? (tailscale.connected ? "Connected" : "Disconnected") : "Not installed"}
                       />
                     </div>
-
                     <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
                       <div className="flex min-w-0 flex-col gap-0.5">
                         <div className="flex items-center gap-1.5">
@@ -459,16 +394,8 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
 
                   {tailscale.httpsUrl ? (
                     <div className="flex items-center gap-2 rounded-lg border border-border bg-background/60 px-3 py-2">
-                      <code className="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
-                        {tailscale.httpsUrl}
-                      </code>
-                      <Button
-                        type="button"
-                        size="icon-xs"
-                        variant="ghost"
-                        aria-label="Copy Tailscale HTTPS URL"
-                        onClick={() => copyHttpsUrl(tailscale.httpsUrl!)}
-                      >
+                      <code className="min-w-0 flex-1 truncate font-mono text-xs text-foreground">{tailscale.httpsUrl}</code>
+                      <Button type="button" size="icon-xs" variant="ghost" aria-label="Copy Tailscale HTTPS URL" onClick={() => copyHttpsUrl(tailscale.httpsUrl!)}>
                         {copiedUrl ? <Check aria-hidden className="size-3.5 text-state-open" /> : <Copy aria-hidden className="size-3.5" />}
                       </Button>
                     </div>
@@ -479,46 +406,26 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
                           Enable MagicDNS &amp; HTTPS Certificates in Tailscale, then activate HTTPS here.
                         </span>
                         <div className="flex items-center gap-1.5">
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            onClick={() => openLink("https://login.tailscale.com/admin/dns")}
-                            className="gap-1 text-xs"
-                          >
+                          <Button type="button" size="sm" variant="outline" onClick={() => openLink("https://login.tailscale.com/admin/dns")} className="gap-1 text-xs">
                             Admin DNS
                             <ExternalLink aria-hidden className="size-3" />
                           </Button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            onClick={handleEnableHttps}
-                            disabled={enablingHttps}
-                            className="gap-1.5 text-xs"
-                          >
+                          <Button type="button" size="sm" onClick={handleEnableHttps} disabled={enablingHttps} className="gap-1.5 text-xs">
                             {enablingHttps ? <Spinner className="size-3" /> : <Lock aria-hidden className="size-3" />}
                             Enable HTTPS
                           </Button>
                         </div>
                       </div>
-                      {tailscaleError || tailscale.httpsError ? (
-                        <p role="alert" className="text-xs text-destructive">
-                          {tailscaleError ?? tailscale.httpsError}
-                        </p>
-                      ) : null}
+                      {(tailscaleError || tailscale.httpsError) && (
+                        <p role="alert" className="text-xs text-destructive">{tailscaleError ?? tailscale.httpsError}</p>
+                      )}
                     </div>
                   ) : !tailscale.installed ? (
                     <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-background/60 px-3 py-2.5">
                       <span className="text-xs text-muted-foreground">
                         You can skip this for now and enable Tailscale any time in Settings → Devices.
                       </span>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={() => openLink("https://tailscale.com/download")}
-                        className="shrink-0 gap-1 text-xs"
-                      >
+                      <Button type="button" size="sm" variant="outline" onClick={() => openLink("https://tailscale.com/download")} className="shrink-0 gap-1 text-xs">
                         Get Tailscale
                         <ExternalLink aria-hidden className="size-3" />
                       </Button>
@@ -527,30 +434,24 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
                 </div>
               ) : null}
             </div>
-          ) : null}
+          )}
         </div>
 
         <Separator />
 
-        {/* Footer actions */}
         <div className="flex items-center justify-between gap-2 px-6 py-4">
           {step === 0 ? (
-            <Button type="button" variant="ghost" size="sm" onClick={onComplete}>
-              Skip setup
-            </Button>
+            <Button type="button" variant="ghost" size="sm" onClick={onComplete}>Skip setup</Button>
           ) : (
             <Button type="button" variant="outline" size="sm" onClick={() => setStep((s) => Math.max(0, s - 1))} className="gap-1.5">
               <ArrowLeft aria-hidden className="size-3.5" />
               Back
             </Button>
           )}
-
           <div className="flex items-center gap-2">
-            {step > 0 && !isLast ? (
-              <Button type="button" variant="ghost" size="sm" onClick={onComplete}>
-                Skip
-              </Button>
-            ) : null}
+            {step > 0 && !isLast && (
+              <Button type="button" variant="ghost" size="sm" onClick={onComplete}>Skip</Button>
+            )}
             {isLast ? (
               <Button type="button" size="sm" onClick={onComplete} className="gap-1.5">
                 <Check aria-hidden className="size-3.5" />

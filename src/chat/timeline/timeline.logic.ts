@@ -230,33 +230,14 @@ export function buildTimeline(
   return rows;
 }
 
-/** 0-based position of this entry among the user's messages; the ordinal a rewind addresses. */
-export function userOrdinal(entries: Entry[], index: number): number {
-  let ordinal = 0;
-  for (let at = 0; at < index && at < entries.length; at += 1) {
-    if ("User" in entries[at]) ordinal += 1;
-  }
-  return ordinal;
-}
-
-/** A user entry the reader can see: not a hidden system prompt, and not a subagent's report. */
-export function isVisibleUserEntry(entry: Entry): boolean {
-  return "User" in entry && !isHiddenPrompt(entry.User) && parseSubagentReport(entry.User) === null;
-}
-
-/** The last user message at or before `index`, or null when the conversation has none. */
-export function lastUserIndex(entries: Entry[], index: number): number | null {
+export function userPromptText(entries: Entry[], index: number): string | null {
   for (let at = Math.min(index, entries.length - 1); at >= 0; at -= 1) {
-    if (isVisibleUserEntry(entries[at])) return at;
+    const entry = entries[at];
+    if ("User" in entry && !isHiddenPrompt(entry.User) && parseSubagentReport(entry.User) === null) {
+      return entry.User;
+    }
   }
   return null;
-}
-
-export function userPromptText(entries: Entry[], index: number): string | null {
-  const at = lastUserIndex(entries, index);
-  if (at === null) return null;
-  const entry = entries[at];
-  return "User" in entry ? entry.User : null;
 }
 
 /** The checkpoint recorded for the turn that starts at `entryIndex`, else the closest earlier one. */
@@ -270,19 +251,6 @@ export function checkpointForEntry(
     .filter((checkpoint) => checkpoint.entryIndex <= entryIndex)
     .sort((a, b) => b.entryIndex - a.entryIndex);
   return earlier[0] ?? null;
-}
-
-/** The files a tool call names, deduplicated, so a row does not list the same path twice. */
-export function toolLocations(call: ToolCall): { path: string; line: number | null }[] {
-  const seen = new Set<string>();
-  const out: { path: string; line: number | null }[] = [];
-  for (const [path, line] of call.locations) {
-    const key = `${path}:${line ?? ""}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push({ path, line });
-  }
-  return out;
 }
 
 /** Terminal output of a call, whichever of the three fields the harness filled in. */
@@ -309,54 +277,6 @@ export function thoughtPreview(text: string, max = 120): string {
     .replace(/\*\*|__|`/g, "")
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1");
   return cleaned.length > max ? `${cleaned.slice(0, max).trimEnd()}…` : cleaned;
-}
-
-/** Which kind of run a stretch of steps is: pure exploration folds into "Explored: …", anything else into work. */
-export function runIsExploration(items: WorkItem[]): boolean {
-  const calls = items.flatMap((item) => (item.kind === "tool" ? [item.call] : []));
-  if (calls.length === 0 || calls.length !== items.length) return false;
-  return calls.every((call) => ["read", "search", "fetch"].includes(call.kind));
-}
-
-/** `Explored: 2 file reads, 1 search` — what a run of reads, searches and fetches looked at. */
-export function explorationLabel(items: WorkItem[]): string {
-  const counts = { read: 0, search: 0, fetch: 0 };
-  for (const item of items) {
-    if (item.kind !== "tool") continue;
-    if (item.call.kind === "read") counts.read += 1;
-    else if (item.call.kind === "search") counts.search += 1;
-    else if (item.call.kind === "fetch") counts.fetch += 1;
-  }
-  const plural = (count: number, one: string, many: string) =>
-    `${count} ${count === 1 ? one : many}`;
-  const parts: string[] = [];
-  if (counts.read > 0) parts.push(plural(counts.read, "file read", "file reads"));
-  if (counts.search > 0) parts.push(plural(counts.search, "search", "searches"));
-  if (counts.fetch > 0) parts.push(plural(counts.fetch, "fetch", "fetches"));
-  return `Explored: ${parts.join(", ")}`;
-}
-
-/** `3 tool calls`, `Thought, 1 tool call`, `Thought` — what a run of steps holds. */
-export function runLabel(items: WorkItem[]): string {
-  const thoughts = items.filter((item) => item.kind === "thought").length;
-  const calls = items.length - thoughts;
-  const callsLabel =
-    calls === 0 ? null : calls === 1 ? "1 tool call" : `${calls} tool calls`;
-  if (callsLabel === null) return "Thought";
-  return thoughts > 0 ? `Thought, ${callsLabel}` : callsLabel;
-}
-
-/** The line a run shows: exploration counts what it looked at, work counts its steps. */
-export function runSummary(items: WorkItem[]): string {
-  return runIsExploration(items) ? explorationLabel(items) : runLabel(items);
-}
-
-/** The last step's own one-liner, shown beside a closed run so it says what it is doing right now. */
-export function runPreview(items: WorkItem[], cwd: string | null = null): string {
-  const last = items[items.length - 1];
-  if (!last) return "";
-  if (last.kind === "thought") return thoughtPreview(last.text);
-  return titleInCwd(last.call, cwd);
 }
 
 /** A call's title, with the session's own folder cut off the paths in it. */

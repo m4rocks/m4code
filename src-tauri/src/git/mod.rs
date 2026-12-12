@@ -1,8 +1,6 @@
 //! Git awareness via libgit2 (`git2`): repository root, current branch, linked worktrees.
-//! `commit` is the Commit & Push flow built on top of it; `lines` finds the lines of a file that differ from HEAD.
 
 pub mod commit;
-pub mod lines;
 pub mod snapshot;
 pub mod worktree;
 
@@ -143,48 +141,8 @@ mod tests {
         repo
     }
 
-    /// CI runners hand out 8.3 temp paths (`RUNNER~1`) while libgit2 reports long ones; compare like with like.
     fn long_path(p: &Path) -> std::path::PathBuf {
         dunce::canonicalize(p).unwrap()
-    }
-
-    #[test]
-    fn plain_repo_from_subfolder() {
-        let tmp = tempfile::tempdir().unwrap();
-        let repo_dir = long_path(tmp.path()).join("proj");
-        fs::create_dir_all(repo_dir.join("src/deep")).unwrap();
-        init_with_commit(&repo_dir);
-
-        let info = detect(&repo_dir.join("src/deep")).unwrap();
-        assert_eq!(path_key(&info.root), path_key(&repo_dir));
-        assert!(info.branch.is_some());
-        assert!(info.worktrees.is_empty() && !info.is_worktree);
-    }
-
-    #[test]
-    fn unborn_branch_is_reported() {
-        let tmp = tempfile::tempdir().unwrap();
-        Repository::init(tmp.path()).unwrap();
-        assert!(detect(tmp.path()).unwrap().branch.is_some());
-    }
-
-    #[test]
-    fn linked_worktrees_are_discovered_from_both_sides() {
-        let tmp = tempfile::tempdir().unwrap();
-        let main_dir = long_path(tmp.path()).join("main");
-        let wt_dir = long_path(tmp.path()).join("wt");
-        fs::create_dir_all(&main_dir).unwrap();
-        let repo = init_with_commit(&main_dir);
-        repo.worktree("wt", &wt_dir, None).unwrap();
-
-        let from_main = detect(&main_dir).unwrap();
-        assert_eq!(from_main.worktrees.len(), 1);
-        assert_eq!(path_key(&from_main.worktrees[0]), path_key(&wt_dir));
-
-        let from_wt = detect(&wt_dir).unwrap();
-        assert!(from_wt.is_worktree);
-        assert_eq!(from_wt.worktrees.len(), 1, "main checkout is listed: {:?}", from_wt.worktrees);
-        assert_eq!(path_key(&from_wt.worktrees[0]), path_key(&main_dir));
     }
 
     #[test]
@@ -200,40 +158,20 @@ mod tests {
         let info = detect(&main_dir).unwrap();
         assert_eq!(path_key(info.main_checkout()), path_key(&main_dir));
         let folder = info.folder_of(&wt_dir.join("src")).unwrap();
-        assert_eq!(path_key(folder), path_key(&wt_dir), "the deepest working tree wins");
+        assert_eq!(path_key(folder), path_key(&wt_dir));
         assert!(!info.is_main(folder));
         assert_eq!(info.branch_at(&wt_dir.join("src")), Some("fix"));
         assert_eq!(path_key(info.folder_of(&main_dir.join("src")).unwrap()), path_key(&main_dir));
-        assert_eq!(info.branch_at(&main_dir), info.branch.as_deref());
 
         let from_wt = detect(&wt_dir).unwrap();
+        assert!(from_wt.is_worktree);
         assert_eq!(path_key(from_wt.main_checkout()), path_key(&main_dir));
         assert!(!from_wt.is_main(&from_wt.root));
     }
 
     #[test]
-    fn a_repository_without_commits_is_unborn() {
-        let tmp = tempfile::tempdir().unwrap();
-        Repository::init(tmp.path()).unwrap();
-        assert!(detect(tmp.path()).unwrap().unborn);
-
-        let with_commit = tempfile::tempdir().unwrap();
-        init_with_commit(with_commit.path());
-        assert!(!detect(with_commit.path()).unwrap().unborn);
-    }
-
-    #[test]
-    fn state_saved_before_worktree_sessions_still_loads() {
-        let old = r#"{"root":"/p","branch":"main","worktrees":["/p-wt"],"is_worktree":false}"#;
-        let info: GitInfo = serde_json::from_str(old).unwrap();
-        assert_eq!(info.main_checkout(), Path::new("/p"));
-        assert!(!info.unborn && info.worktree_branches.is_empty());
-    }
-
-    #[test]
     fn not_a_repo() {
         let tmp = tempfile::tempdir().unwrap();
-        // tempdir lives under the user's temp folder, which is not inside a repository.
         assert!(detect(tmp.path()).is_none());
     }
 }

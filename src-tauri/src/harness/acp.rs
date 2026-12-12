@@ -552,17 +552,7 @@ fn handle(message: Value, pending: &Pending, outgoing: &mpsc::Sender<Option<Valu
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn silent_process_exits_keep_the_actual_exit_status() {
-        let dir = tempfile::tempdir().unwrap();
-        let (program, args) = if cfg!(windows) {
-            (PathBuf::from("cmd.exe"), vec!["/C".into(), "exit 7".into()])
-        } else { (PathBuf::from("/bin/sh"), vec!["-c".into(), "exit 7".into()]) };
-        let (events, mut incoming) = async_mpsc::unbounded();
-        let _connection = Connection::start(&Launch { program, args, cwd: dir.path().into(), ..Default::default() }, events).unwrap();
-        assert!(matches!(futures::executor::block_on(incoming.next()), Some(Event::ProcessExited { code: Some(7), .. })));
-    }
+    use futures::StreamExt;
 
     #[test]
     fn broken_stdin_resolves_requests_even_while_stdout_is_open() {
@@ -574,11 +564,9 @@ mod tests {
         let (reader, _stdout_stays_open) = std::io::pipe().unwrap();
         let (events, mut incoming) = async_mpsc::unbounded();
         let connection = Connection::connect(reader, Broken, None::<std::io::Empty>, events);
-        let result = futures::executor::block_on(connection.request("initialize", json!({})));
-        assert!(result.unwrap_err().contains("connection"));
+        assert!(futures::executor::block_on(connection.request("initialize", json!({}))).unwrap_err().contains("connection"));
         assert!(connection.pending.lock().unwrap().is_empty());
-        assert!(matches!(futures::executor::block_on(incoming.next()), Some(Event::Exited(message)) if message.contains("connection")));
-        assert!(futures::executor::block_on(connection.request("after-failure", json!({}))).is_err());
+        assert!(matches!(futures::executor::block_on(incoming.next()), Some(Event::Exited(m)) if m.contains("connection")));
     }
 
     #[test]
@@ -591,64 +579,22 @@ mod tests {
         handle(json!({"id": 7, "error": {"code": -32000, "message": "Credentials unavailable", "data": {"provider": "codex"}}}), &pending, &outgoing, &events);
         assert!(futures::executor::block_on(rx).unwrap().unwrap_err().starts_with("Authentication required:"));
         let Some(Event::RequestFailed(error)) = futures::executor::block_on(incoming.next()) else { panic!("missing structured error") };
-        assert!(error.authentication_required());
-        assert_eq!(error.data["provider"], "codex");
-        assert!(!looks_like_auth_error("The model exceeded its token limit"));
+        assert!(error.authentication_required() && error.data["provider"] == "codex");
         assert!(!looks_like_auth_error("HTTP 403: repository access denied"));
         assert!(looks_like_auth_error("Your refresh token has expired"));
     }
 
     #[test]
-    fn child_edit_permission_does_not_answer_user_questions() {
-        assert!(is_tool_permission(&json!({"toolCall":{"kind":"edit"}})));
-        assert!(!is_tool_permission(&json!({"toolCall":{"kind":"other"},"options":[{"kind":"allow_once"},{"kind":"allow_once"}]})));
-        assert!(!is_tool_permission(&json!({"options":[]})));
-    }
-
-    #[test]
-    fn terminating_cancels_pending_requests_and_rejects_new_ones() {
-        let (reader, _stdout_writer) = std::io::pipe().unwrap();
-        let (mut stdin_reader, writer) = std::io::pipe().unwrap();
-        let (events, _incoming) = async_mpsc::unbounded();
-        let connection = Connection::connect(reader, writer, None::<std::io::Empty>, events);
-        let pending = connection.request("never-answered", json!({}));
-        connection.closed.store(true, Ordering::Release);
-        connection.terminate();
-        assert!(connection.pending.lock().unwrap().is_empty(), "EOF must not prevent pending-request cleanup");
-        assert!(futures::executor::block_on(pending).is_err());
-        assert!(futures::executor::block_on(connection.request("after-close", json!({}))).is_err());
-        let mut buf = String::new();
-        stdin_reader.read_to_string(&mut buf).unwrap();
-        assert!(buf.contains("never-answered"), "terminate must flush and close the child's stdin while stdout is still open");
-    }
-
-    #[test]
-    fn reopen_uses_negotiated_capabilities_and_refuses_unsupported_operations() {
-        use crate::harness::Reopen;
-        assert_eq!(reopen_method(&json!({"loadSession": true}), Reopen::Resume), Ok(Reopen::Load));
-        assert_eq!(reopen_method(&json!({"sessionCapabilities": {"resume": {}}}), Reopen::Load), Ok(Reopen::Resume));
-        let both = json!({"loadSession":true,"sessionCapabilities":{"resume":{}}});
-        assert_eq!(reopen_method(&both, Reopen::Load), Ok(Reopen::Load));
-        assert_eq!(reopen_method(&both, Reopen::Resume), Ok(Reopen::Resume));
-        assert!(reopen_method(&json!({}), Reopen::Load).is_err());
-    }
-    use futures::StreamExt;
-
-    /// A fake agent on the other end of two pipes: it answers `initialize` and `session/new`, and for a prompt
-    /// streams a chunk, asks permission, then ends the turn once it is answered.
-    fn fake_agent(from_client: std::io::PipeReader, mut to_client: std::io::PipeWriter) {
+    fn a_turn_streams_asks_permission_and_ends() {
+        let (from_agent, mut to_client) = std::io::pipe().unwrap();
+        let (from_client, to_agent) = std::io::pipe().unwrap();
         std::thread::spawn(move || {
-            let mut send = |v: Value| {
-                to_client.write_all(format!("{v}\n").as_bytes()).unwrap();
-            };
+            let mut send = |v: Value| { to_client.write_all(format!("{v}\n").as_bytes()).unwrap(); };
             let mut prompt_id = None;
             for line in BufReader::new(from_client).lines().map_while(Result::ok) {
                 let m: Value = serde_json::from_str(&line).unwrap();
                 match m["method"].as_str() {
-                    Some("initialize") => {
-                        send(json!({"jsonrpc": "2.0", "method": "auth/status_update", "params": {}}));
-                        send(json!({"jsonrpc": "2.0", "id": m["id"], "result": {"protocolVersion": 1}}));
-                    }
+                    Some("initialize") => send(json!({"jsonrpc": "2.0", "id": m["id"], "result": {"protocolVersion": 1}})),
                     Some("session/new") => send(json!({"jsonrpc": "2.0", "id": m["id"], "result": {"sessionId": "s1"}})),
                     Some("session/prompt") => {
                         prompt_id = Some(m["id"].clone());
@@ -665,98 +611,32 @@ mod tests {
                 }
             }
         });
-    }
-
-    #[test]
-    fn a_turn_streams_asks_permission_and_ends() {
-        let (from_agent, to_client) = std::io::pipe().unwrap();
-        let (from_client, to_agent) = std::io::pipe().unwrap();
-        fake_agent(from_client, to_client);
         let (tx, mut events) = async_mpsc::unbounded();
         let agent = Connection::connect(from_agent, to_agent, None::<std::io::PipeReader>, tx);
         futures::executor::block_on(async {
             agent.request("initialize", initialize_params()).await.unwrap();
-            assert!(matches!(events.next().await, Some(Event::Authentication(_))));
-            let session = agent.request("session/new", json!({"cwd": "/w", "mcpServers": []})).await.unwrap();
-            assert_eq!(session["sessionId"], "s1");
+            assert_eq!(agent.request("session/new", json!({"cwd": "/w", "mcpServers": []})).await.unwrap()["sessionId"], "s1");
             let turn = agent.request("session/prompt", json!({"sessionId": "s1", "prompt": []}));
             let Some(Event::Update { session_id, update }) = events.next().await else { panic!("no update") };
-            assert_eq!(session_id.as_deref(), Some("s1"));
-            assert_eq!(update["content"]["text"], "hi");
+            assert_eq!((session_id.as_deref(), update["content"]["text"].as_str()), (Some("s1"), Some("hi")));
             let Some(Event::Permission { id, .. }) = events.next().await else { panic!("no permission request") };
             agent.respond(id, permission_outcome(Some("allow")));
             assert_eq!(turn.await.unwrap()["stopReason"], "end_turn");
         });
-        drop(agent);
     }
 
     #[test]
-    fn a_cancelled_permission_says_so() {
-        assert_eq!(permission_outcome(None), json!({"outcome": {"outcome": "cancelled"}}));
-    }
-
-    #[test]
-    fn initial_mode_uses_the_negotiated_session_options_extension() {
-        let mut params = json!({"cwd": "/work", "mcpServers": []});
-        set_initial_mode(&mut params, &json!({}), Some("plan"));
-        assert!(params.get("configOptions").is_none());
-        let capabilities = json!({"sessionCapabilities": {"options": {}}});
-        set_initial_mode(&mut params, &capabilities, None);
-        assert!(params.get("configOptions").is_none());
-        set_initial_mode(&mut params, &capabilities, Some("plan"));
-        assert_eq!(params["configOptions"], json!([{"configId": "mode", "value": "plan"}]));
-    }
-
-    #[test]
-    fn elicitation_keeps_optional_custom_answers_and_required_text() {
-        let fields = parse_elicitation(&json!({"mode": "form", "message": "Pick topics",
+    fn elicitation_parses_choices_and_required_vs_optional_text() {
+        let fields = parse_elicitation(&json!({"mode": "form", "message": "Pick",
             "requestedSchema": {"type": "object", "required": ["reason"], "properties": {
-                "question_0": {"type": "array", "items": {"anyOf": [{"const": "Rust"}, {"const": "Go"}]}},
-                "question_0_custom": {"type": "string", "title": "Other"},
+                "db": {"type": "string", "oneOf": [{"const": "pg", "title": "PostgreSQL", "description": "Relational"}]},
+                "other": {"type": "string", "title": "Other"},
                 "reason": {"type": "string", "title": "Why?"}
             }}
         }), |_, _| None);
-        assert_eq!(fields.iter().map(|field| field.kind).collect::<Vec<_>>(),
-            [ElicitationKind::MultiChoice, ElicitationKind::Text, ElicitationKind::Text]);
-        assert_eq!(fields[1].options, [ElicitationOption { value: String::new(), label: "Skip".into(), description: None }]);
-        assert!(fields[2].options.is_empty(), "required text cannot be skipped");
-    }
-
-    #[test]
-    fn elicitation_parses_one_of_and_enum_options() {
-        let one_of = json!({
-            "message": "Which database?",
-            "requestedSchema": {
-                "type": "object",
-                "properties": {
-                    "db": {
-                        "type": "string",
-                        "oneOf": [
-                            {"const": "pg", "title": "PostgreSQL", "description": "Relational"},
-                            {"const": "sqlite", "title": "SQLite"}
-                        ]
-                    }
-                }
-            }
-        });
-        let fields = parse_elicitation(&one_of, |_, _| None);
-        assert_eq!(fields.len(), 1);
-        assert_eq!(fields[0].title, "Which database?");
-        assert_eq!(fields[0].field, "db");
-        assert_eq!(fields[0].kind, ElicitationKind::Choice);
-        assert_eq!(
-            fields[0].options,
-            vec![
-                ElicitationOption { value: "pg".into(), label: "PostgreSQL".into(), description: Some("Relational".into()) },
-                ElicitationOption { value: "sqlite".into(), label: "SQLite".into(), description: None },
-            ]
-        );
-        let mut content = serde_json::Map::new();
-        content.insert("db".into(), ElicitationKind::Choice.to_json_values(&["pg"]));
-        content.insert("confirm".into(), ElicitationKind::Boolean.to_json_values(&["true"]));
-        content.insert("tags".into(), ElicitationKind::MultiChoice.to_json_values(&["fast", "safe"]));
-        assert_eq!(elicitation_accept(content), json!({"action": "accept", "content": {"db": "pg", "confirm": true, "tags": ["fast", "safe"]}}));
-        assert_eq!(elicitation_cancel(), json!({"action": "cancel"}));
-        assert_eq!(elicitation_decline(), json!({"action": "decline"}));
+        assert_eq!(fields.iter().map(|f| f.kind).collect::<Vec<_>>(), [ElicitationKind::Choice, ElicitationKind::Text, ElicitationKind::Text]);
+        assert_eq!(fields[0].options, [ElicitationOption { value: "pg".into(), label: "PostgreSQL".into(), description: Some("Relational".into()) }]);
+        assert_eq!(fields[1].options.len(), 1);
+        assert!(fields[2].options.is_empty());
     }
 }

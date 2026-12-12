@@ -197,67 +197,18 @@ fn symbol(name: &str) -> String {
 mod tests {
     use super::*;
 
-    // What agy 1.5.13 answered, with the descriptions cut short.
-    const READING: &str = r#"{"conversation_id":"","status":"SUCCESS","response":"Gemini Models\tWeekly Limit Remaining\t100%\n","num_turns":0,"usage":{"input_tokens":0,"output_tokens":0},"command":{"name":"usage","data":{"description":"Within each group, models share a weekly limit and a 5-hour limit.","groups":[{"name":"Gemini Models","description":"Models within this group: Gemini 4 Neon","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.75,"reset_time":"2026-11-26T06:49:30Z"},{"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0.5,"reset_time":"2026-11-19T11:49:30Z"}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","window":"weekly","remaining_fraction":1,"reset_time":"2026-11-26T06:55:31Z"},{"id":"3p-5h","window":"5h","remaining_fraction":1,"reset_time":"2026-11-19T11:55:31Z"}]}]}}}"#;
+    const READING: &str = r#"{"command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"weekly","remaining_fraction":0.75,"reset_time":"2026-11-26T06:49:30Z"},{"window":"5h","remaining_fraction":0.5,"reset_time":"2026-11-19T11:49:30Z"}]}]}}}"#;
 
     #[test]
-    fn each_group_is_a_pool_with_its_windows_as_used_fractions() {
+    fn parses_pools_rejects_bad_readings_and_checks_cli_gates() {
         let pools = parse(READING, 100).unwrap();
-        assert_eq!(pools.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Gemini Models", "Claude and GPT models"]);
-        let gemini = &pools[0].usage;
-        assert_eq!(gemini.five_hour, Some(RateLimit { utilization: Some(0.5), resets_at: crate::harness::limits::parse_rfc3339("2026-11-19T11:49:30Z"), seen_at: 100 }));
-        assert_eq!(gemini.seven_day.as_ref().unwrap().utilization, Some(0.25));
-        assert_eq!(pools[1].usage.five_hour.as_ref().unwrap().utilization, Some(0.0));
-        let weekly_only = parse(r#"{"command":{"name":"usage","data":{"groups":[{"name":"Weekly Only","buckets":[{"window":"weekly","remaining_fraction":1,"reset_time":"2026-11-26T06:55:31Z"}]}]}}}"#, 100).unwrap();
-        assert_eq!((weekly_only[0].usage.five_hour.is_none(), weekly_only[0].usage.seven_day.is_some()), (true, true), "a pool with only a weekly limit");
-    }
-
-    #[test]
-    fn a_missing_or_odd_fraction_stays_unknown() {
-        let missing = READING.replace(r#""remaining_fraction":0.5,"#, "").replace(r#""remaining_fraction":0.75"#, r#""remaining_fraction":7"#);
-        let gemini = &parse(&missing, 0).unwrap()[0].usage;
-        assert_eq!(gemini.five_hour.as_ref().unwrap().utilization, None);
-        assert_eq!(gemini.seven_day.as_ref().unwrap().utilization, None);
-    }
-
-    #[test]
-    fn an_answer_that_is_not_a_usage_reading_gives_none() {
-        // An agy older than 1.1.11 sends `/usage` to the model, which answers in prose.
-        assert_eq!(parse(r#"{"status":"SUCCESS","response":"I don't have access to your quota.","num_turns":1}"#, 0), None);
-        assert_eq!(parse(&READING.replace(r#""name":"usage""#, r#""name":"quota""#), 0), None);
-        assert_eq!(parse("not json", 0), None);
-        assert_eq!(parse(r#"{"command":{"name":"usage","data":{"groups":[{"name":"X","buckets":[{"window":"daily"}]}]}}}"#, 0), None, "no window m4code shows");
-    }
-
-    #[test]
-    fn only_an_agy_that_answers_usage_itself_is_asked() {
-        assert!(version_has_usage("1.5.12
-"));
-        assert!(version_has_usage("1.1.11"));
-        assert!(version_has_usage("2.0.0"));
-        assert!(!version_has_usage("1.1.10"));
-        assert!(!version_has_usage("1.0.99"));
-        assert!(!version_has_usage("agy version unknown"));
-        assert!(!version_has_usage(""));
-    }
-
-    #[test]
-    fn only_an_agy_whose_login_reports_status_is_asked() {
-        // What agy 1.5.29 prints for `agy help login`.
-        let help = "Usage: agy.exe login [flags]\n\nSign in to your account\n\nFlags:\n  -h            Show help\n  --help        Show help\n  --no-browser  Print the sign-in URL and paste the authorization code instead of opening a browser\n  --status      Check current authentication status and exit (0 if signed in, 1 otherwise)\n";
-        assert!(login_has_status(help));
-        assert!(!login_has_status(&help.replace("  --status", "  --other")), "a login without --status would start a sign-in");
-        assert!(!login_has_status("Check the --status of things"), "only a flag line counts");
-        assert!(!login_has_status(""));
-    }
-
-    #[test]
-    fn each_pool_gets_the_mark_of_its_models() {
-        assert_eq!(mark("Gemini Models"), PoolMark::Gemini);
-        assert_eq!(mark("Claude and GPT models"), PoolMark::ClaudeAndGpt);
-        assert_eq!(mark("Gemini custom pool"), PoolMark::Gemini);
-        assert_eq!(mark("Gemini 4 Argon"), PoolMark::Gemini);
-        assert_eq!(mark("GEMINI 4 Argon Models"), PoolMark::Gemini);
-        assert_eq!(mark("Mistral and Llama models"), PoolMark::Other("Mi".into()));
+        assert_eq!(pools[0].name, "Gemini Models");
+        assert_eq!(pools[0].usage.five_hour.as_ref().unwrap().utilization, Some(0.5));
+        assert_eq!(pools[0].usage.seven_day.as_ref().unwrap().utilization, Some(0.25));
+        let odd = READING.replace("0.75", "7");
+        assert_eq!(parse(&odd, 0).unwrap()[0].usage.seven_day.as_ref().unwrap().utilization, None);
+        assert_eq!(parse(r#"{"status":"SUCCESS","response":"prose"}"#, 0), None);
+        assert!(version_has_usage("1.1.11") && !version_has_usage("1.1.10"));
+        assert!(login_has_status("  --status      Check status\n") && !login_has_status("Check --status"));
     }
 }

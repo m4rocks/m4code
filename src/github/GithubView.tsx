@@ -18,8 +18,8 @@ import { initialNewSession } from "@/composer/controls.logic";
 import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 import { usePlatform } from "@/platform/usePlatform";
-import type { GithubKind } from "@/protocol/GithubKind";
 import type { GithubItem } from "@/protocol/GithubItem";
+import type { GithubKind } from "@/protocol/GithubKind";
 import type { GithubPage } from "@/protocol/GithubPage";
 import { api } from "@/runtime/api";
 import { useSelection } from "@/runtime/selection";
@@ -45,48 +45,36 @@ import {
 } from "./pane.logic";
 import { EmptyState } from "./parts";
 
-/**
- * The GitHub pane: the repository of the selected session's folder, its issues and pull requests, and one item's
- * conversation. It fills the right sidebar, as it did in the old app: a bar naming the repository over the list
- * column, and the detail beside it when there is room, stacked behind a Back button when there is not.
- *
- * Everything is read through the user's `gh`, so the pane draws what `gh` says: a machine without it, a login that
- * expired and a folder that is not a repository are three different screens with three different fixes.
- */
-
 const WIDE = 860;
 
 export function GithubView() {
-  const closeGithub = useShellLayout((state) => state.closeSplit);
-  const split = useShellLayout((state) => (state.split?.kind === "github" ? state.split : null));
-  const openedFor = split?.cwd ?? null;
+  const closeGithub = useShellLayout((s) => s.closeSplit);
+  const split = useShellLayout((s) => (s.split?.kind === "github" ? s.split : null));
   const requestedItem = split?.item ?? null;
-  const threadId = useSelection((state) => state.threadId);
-  const threadCwd = useAppStore((state) => (threadId === null ? null : (state.threads[threadId]?.cwd ?? null)));
-  const projects = useAppStore((state) => state.projects);
-  const home = useAppStore((state) => state.welcome?.home ?? null);
-  const harnesses = useAppStore((state) => state.harnesses);
+  const threadId = useSelection((s) => s.threadId);
+  const threadCwd = useAppStore((s) => (threadId === null ? null : (s.threads[threadId]?.cwd ?? null)));
+  const projects = useAppStore((s) => s.projects);
+  const home = useAppStore((s) => s.welcome?.home ?? null);
+  const harnesses = useAppStore((s) => s.harnesses);
   const platform = usePlatform();
 
-  // The folder the pane was opened for wins: browsing issues in one repository stays there while another session is
-  // picked behind it.
-  const cwd = openedFor ?? preferredCwd({ threadCwd, projects, home });
-  const project = projects.find((candidate) => candidate.path === cwd) ?? null;
-  const projectName = project?.name ?? folderName(cwd) ?? "GitHub";
+  const cwd = split?.cwd ?? preferredCwd({ threadCwd, projects, home });
+  const project = projects.find((c) => c.path === cwd) ?? null;
+  const projectName = project?.name ?? cwd?.split(/[\\/]/).filter(Boolean).at(-1) ?? "GitHub";
 
   const [kind, setKind] = useState<GithubKind>(() => (requestedItem?.pull ? "pulls" : "issues"));
-  const [queries, setQueries] = useState<Record<GithubKind, ListQuery>>({ issues: initialQuery("issues"), pulls: initialQuery("pulls") });
-  // The item the detail column shows, with the folder it belongs to: a folder change is a different repository, so an
-  // item opened in the old one reads as closed rather than as another repository's issue 12.
+  const [queries, setQueries] = useState<Record<GithubKind, ListQuery>>({
+    issues: initialQuery("issues"),
+    pulls: initialQuery("pulls"),
+  });
   const [opened, setOpened] = useState<{ item: GithubItem; cwd: string | null } | null>(null);
-  // A direct jump from an attached item in the right sidebar asks for that number even before the list finishes.
   const [directNumber, setDirectNumber] = useState<{ number: number; cwd: string | null } | null>(() =>
-    requestedItem !== null ? { number: requestedItem.number, cwd } : null,
+    requestedItem ? { number: requestedItem.number, cwd } : null,
   );
   const [lastRequested, setLastRequested] = useState(requestedItem);
   if (lastRequested !== requestedItem) {
     setLastRequested(requestedItem);
-    if (requestedItem !== null) {
+    if (requestedItem) {
       setKind(requestedItem.pull ? "pulls" : "issues");
       setOpened(null);
       setDirectNumber({ number: requestedItem.number, cwd });
@@ -95,8 +83,6 @@ export function GithubView() {
 
   const root = useRef<HTMLDivElement | null>(null);
   const wide = useIsWide(root, WIDE);
-
-  // The pane takes the keyboard when it opens, so Escape works without a click first.
   useEffect(() => {
     root.current?.focus({ preventScroll: true });
   }, []);
@@ -119,14 +105,13 @@ export function GithubView() {
     enabled: cwd !== null && repoQuery.isSuccess,
     retry: false,
     staleTime: 30_000,
-    // A filter change keeps the rows that were there on screen instead of flashing the skeleton.
-    placeholderData: (previous) => previous,
+    placeholderData: (prev) => prev,
   });
 
-  const selected = opened !== null && opened.cwd === cwd ? opened.item : null;
-  const activeNumber = selected?.number ?? (directNumber !== null && directNumber.cwd === cwd ? directNumber.number : null);
+  const selected = opened?.cwd === cwd ? opened.item : null;
+  const activeNumber = selected?.number ?? (directNumber?.cwd === cwd ? directNumber.number : null);
   const setSelected = (item: GithubItem | null) => {
-    setOpened(item === null ? null : { item, cwd });
+    setOpened(item ? { item, cwd } : null);
     setDirectNumber(null);
   };
 
@@ -138,30 +123,22 @@ export function GithubView() {
     staleTime: 30_000,
   });
 
-  const page = listQueryResult.data;
-  // Both tab counts come from the pages already fetched, so a tab shows its count without asking GitHub again.
   const counts = countsOf(client, cwd, queries);
-  // Every age in the pane is measured from when its answer arrived, not from the clock at this render.
   const now = listQueryResult.dataUpdatedAt;
   const detailNow = detailQuery.dataUpdatedAt || now;
+  const item = detailQuery.data?.item ?? selected;
 
   const dispatch = (action: QueryAction) => {
     if (action.type === "kind") {
       setKind(action.kind);
       setSelected(null);
-      return;
+    } else {
+      setQueries((cur) => ({ ...cur, [kind]: listQuery(cur[kind], action) }));
     }
-    setQueries((current) => ({ ...current, [kind]: listQuery(current[kind], action) }));
   };
 
-  const item = detailQuery.data?.item ?? selected;
-
   const refresh = () =>
-    Promise.all([
-      repoQuery.refetch(),
-      listQueryResult.refetch(),
-      ...(activeNumber !== null ? [detailQuery.refetch()] : []),
-    ]);
+    Promise.all([repoQuery.refetch(), listQueryResult.refetch(), ...(activeNumber !== null ? [detailQuery.refetch()] : [])]);
 
   const openUrl = (url: string) => {
     void platform?.openExternal(url).catch((error: unknown) => {
@@ -185,25 +162,24 @@ export function GithubView() {
     try {
       const branch = await githubCheckout(cwd, item.number);
       toast.success(branch === "" ? `Checked out #${item.number}` : `Checked out ${branch}`);
-      refresh();
+      void refresh();
     } catch (error) {
       toast.error("Could not check it out", { description: messageOf(error) });
     }
   };
 
-  /** "Ask agent" starts a session in this folder with a prompt that names the item, then shows it. */
   const ask = async (action: AgentAction) => {
     if (cwd === null || item === null) return;
+    const store = useAppStore.getState();
     const target = initialNewSession({
       projects,
-      threads: Object.values(useAppStore.getState().threads),
+      threads: Object.values(store.threads),
       harnesses,
       preferredProjectId: project?.id ?? null,
-      permission: readSetting(useAppStore.getState().settings, "new_session.permission_mode"),
+      permission: readSetting(store.settings, "new_session.permission_mode"),
     });
     if (target.harness === null) {
-      toast.error("No harness can run", { description: "Enable one in Settings, or sign it in." });
-      return;
+      return void toast.error("No harness can run", { description: "Enable one in Settings, or sign it in." });
     }
     try {
       const created = await api.createThread({
@@ -225,26 +201,17 @@ export function GithubView() {
     }
   };
 
-  const openTerminal = () => {
-    if (cwd === null) return;
-    openTerminalIn(cwd);
-  };
-
   const newItem = () => {
     const url = repoQuery.data?.repo.url;
-    if (url === undefined || url === "") return;
-    openUrl(kind === "issues" ? `${url}/issues/new` : `${url}/compare`);
+    if (url) openUrl(kind === "issues" ? `${url}/issues/new` : `${url}/compare`);
   };
-
-  const phaseError = repoQuery.isError ? repoQuery.error : null;
 
   return (
     <div
       ref={root}
       tabIndex={-1}
-      onKeyDown={(event) => {
-        // Escape steps back one level: the open item first, then the pane itself.
-        if (event.key !== "Escape") return;
+      onKeyDown={(e) => {
+        if (e.key !== "Escape") return;
         if (activeNumber !== null) setSelected(null);
         else closeGithub();
       }}
@@ -254,7 +221,7 @@ export function GithubView() {
         <span className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
           {repoQuery.data?.info.private ? <Lock aria-hidden size={13} /> : <FolderGit2 aria-hidden size={13} />}
           <span className="truncate text-[13.5px] font-semibold text-foreground">
-            {repoQuery.data === undefined ? projectName : `${repoQuery.data.repo.owner}/${repoQuery.data.repo.name}`}
+            {repoQuery.data ? `${repoQuery.data.repo.owner}/${repoQuery.data.repo.name}` : projectName}
           </span>
         </span>
         <span aria-hidden className="h-4 w-px shrink-0 bg-border" />
@@ -281,13 +248,13 @@ export function GithubView() {
             busy={repoQuery.isFetching || listQueryResult.isFetching || detailQuery.isFetching}
             className="size-6 rounded-[5px]"
           />
-          <IconButton label="Open on GitHub" onClick={() => openUrl(repoQuery.data?.repo.url ?? "")} disabled={repoQuery.data === undefined}>
+          <IconButton label="Open on GitHub" onClick={() => openUrl(repoQuery.data?.repo.url ?? "")} disabled={!repoQuery.data}>
             <ExternalLink size={13.5} />
           </IconButton>
           <Button
             size="sm"
             onClick={newItem}
-            disabled={repoQuery.data === undefined}
+            disabled={!repoQuery.data}
             title={kind === "issues" ? "New issue on GitHub" : "New pull request on GitHub"}
             className="ml-0.5 h-6 gap-1 px-2 text-[12.5px]"
           >
@@ -301,40 +268,65 @@ export function GithubView() {
       </div>
 
       <div className="flex min-h-0 flex-1 flex-col">
-      {cwd === null ? (
-        <EmptyState
-          lead={<FolderGit2 size={17} />}
-          title="No folder yet"
-          text="Pick a session to see the issues and pull requests of its repository."
-        />
-      ) : repoQuery.isPending ? (
-        <EmptyState
-          lead={<Spinner className="size-[17px]" />}
-          title="Connecting to GitHub…"
-          text={`Looking up the repository of ${projectName}.`}
-        />
-      ) : phaseError !== null ? (
-        <PhaseState error={phaseError} project={projectName} onRetry={refresh} onOpenUrl={openUrl} onTerminal={openTerminal} />
-      ) : (
-        <div className="flex min-h-0 flex-1">
-          {wide || activeNumber === null ? (
-            <div className={cn("min-h-0 min-w-0", wide ? "shrink-0 border-r border-border" : "flex-1")} style={wide ? { width: LIST_WIDTH } : undefined}>
-              <GithubList
-                query={query}
-                page={page}
-                loading={listQueryResult.isPending}
-                error={listQueryResult.isError ? listQueryResult.error : null}
-                selected={activeNumber}
-                issuesEnabled={repoQuery.data?.info.issuesEnabled ?? null}
-                now={now}
-                onAction={dispatch}
-                onOpen={setSelected}
-              />
-            </div>
-          ) : null}
+        {cwd === null ? (
+          <EmptyState
+            lead={<FolderGit2 size={17} />}
+            title="No folder yet"
+            text="Pick a session to see the issues and pull requests of its repository."
+          />
+        ) : repoQuery.isPending ? (
+          <EmptyState
+            lead={<Spinner className="size-[17px]" />}
+            title="Connecting to GitHub…"
+            text={`Looking up the repository of ${projectName}.`}
+          />
+        ) : repoQuery.isError ? (
+          <PhaseState
+            error={repoQuery.error}
+            project={projectName}
+            onRetry={refresh}
+            onOpenUrl={openUrl}
+            onTerminal={() => openTerminalIn(cwd)}
+          />
+        ) : (
+          <div className="flex min-h-0 flex-1">
+            {(wide || activeNumber === null) && (
+              <div
+                className={cn("min-h-0 min-w-0", wide ? "shrink-0 border-r border-border" : "flex-1")}
+                style={wide ? { width: LIST_WIDTH } : undefined}
+              >
+                <GithubList
+                  query={query}
+                  page={listQueryResult.data}
+                  loading={listQueryResult.isPending}
+                  error={listQueryResult.isError ? listQueryResult.error : null}
+                  selected={activeNumber}
+                  issuesEnabled={repoQuery.data?.info.issuesEnabled ?? null}
+                  now={now}
+                  onAction={dispatch}
+                  onOpen={setSelected}
+                />
+              </div>
+            )}
 
-          {item === null ? (
-            activeNumber !== null && detailQuery.isPending ? (
+            {item !== null ? (
+              <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+                <GithubDetailColumn
+                  item={item}
+                  detail={detailQuery.data}
+                  repo={repoQuery.data ?? null}
+                  error={detailQuery.isError ? detailQuery.error : null}
+                  fetching={detailQuery.isFetching && detailQuery.data !== undefined}
+                  now={detailNow}
+                  stacked={!wide}
+                  onBack={() => setSelected(null)}
+                  onOpenUrl={openUrl}
+                  onComment={comment}
+                  onAsk={(action) => void ask(action)}
+                  onCheckout={() => void checkout()}
+                />
+              </div>
+            ) : activeNumber !== null && detailQuery.isPending ? (
               <div className="flex min-w-0 flex-1 items-center justify-center">
                 <EmptyState
                   lead={<Spinner className="size-[17px]" />}
@@ -368,43 +360,15 @@ export function GithubView() {
                   text="Search with GitHub syntax, e.g. is:open label:bug author:@me"
                 />
               </div>
-            ) : null
-          ) : (
-            <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-              <GithubDetailColumn
-                item={item}
-                detail={detailQuery.data}
-                repo={repoQuery.data ?? null}
-                error={detailQuery.isError ? detailQuery.error : null}
-                fetching={detailQuery.isFetching && detailQuery.data !== undefined}
-                now={detailNow}
-                stacked={!wide}
-                onBack={() => setSelected(null)}
-                onOpenUrl={openUrl}
-                onComment={comment}
-                onAsk={(action) => void ask(action)}
-                onCheckout={() => void checkout()}
-              />
-            </div>
-          )}
-        </div>
-      )}
+            ) : null}
+          </div>
+        )}
       </div>
     </div>
   );
 }
 
-function IconButton({
-  label,
-  onClick,
-  disabled,
-  children,
-}: {
-  label: string;
-  onClick: () => void;
-  disabled?: boolean;
-  children: ReactNode;
-}) {
+function IconButton({ label, onClick, disabled, children }: { label: string; onClick: () => void; disabled?: boolean; children: ReactNode }) {
   return (
     <Button
       type="button"
@@ -442,14 +406,12 @@ function KindTab({
       onClick={onClick}
       className={cn(
         "inline-flex h-6 items-center gap-1 rounded-[5px] border px-2 text-[13px] font-medium transition-colors",
-        active
-          ? "border-panel-border bg-secondary-hover text-foreground shadow-sm"
-          : "border-transparent text-muted-foreground hover:text-foreground",
+        active ? "border-panel-border bg-secondary-hover text-foreground shadow-sm" : "border-transparent text-muted-foreground hover:text-foreground",
       )}
     >
       {glyph}
       {kind === "issues" ? "Issues" : "Pull requests"}
-      {count === undefined ? null : (
+      {count !== undefined && (
         <span className="inline-flex h-4 min-w-[18px] items-center justify-center rounded-full bg-accent px-[5px] text-[11.5px] text-muted-foreground">
           {count}
         </span>
@@ -458,7 +420,6 @@ function KindTab({
   );
 }
 
-/** Why the repository could not be read, with the one thing that would fix it. */
 function PhaseState({
   error,
   project,
@@ -473,83 +434,65 @@ function PhaseState({
   onTerminal: () => void;
 }) {
   const phase = ghPhase(error);
+  const btnCls = "h-[26px] px-2.5 text-[13px]";
   const retry = (
-    <Button variant="outline" size="sm" onClick={onRetry} className="h-[26px] px-2.5 text-[13px]">
+    <Button variant={phase === "failed" ? "default" : "outline"} size="sm" onClick={onRetry} className={btnCls}>
       Try again
     </Button>
   );
-  if (phase === "no-cli") {
-    return (
-      <EmptyState
-        lead={<Terminal size={17} />}
-        title="GitHub CLI not found"
-        text="m4code talks to GitHub through the gh command-line tool, so it never handles your credentials. Install it from cli.github.com, then try again."
-        actions={
-          <>
-            <Button size="sm" onClick={() => onOpenUrl("https://cli.github.com")} className="h-[26px] px-2.5 text-[13px]">
-              Get GitHub CLI
-            </Button>
-            {retry}
-          </>
-        }
-      />
-    );
-  }
-  if (phase === "signed-out") {
-    return (
-      <EmptyState
-        lead={<Lock size={17} />}
-        title="Sign in to GitHub"
-        text="The GitHub CLI is installed but not signed in. Run gh auth login in a terminal tab, then come back and press Try again."
-        actions={
-          <>
-            <Button size="sm" onClick={onTerminal} className="h-[26px] px-2.5 text-[13px]">
-              Open a terminal
-            </Button>
-            {retry}
-          </>
-        }
-      />
-    );
-  }
-  if (phase === "not-github") {
-    return (
-      <EmptyState
-        lead={<FolderGit2 size={17} />}
-        title="No GitHub repository here"
-        text={`${project} has no remote that points to GitHub.`}
-        actions={retry}
-      />
-    );
-  }
+  const configs = {
+    "no-cli": {
+      lead: <Terminal size={17} />,
+      title: "GitHub CLI not found",
+      text: "m4code talks to GitHub through the gh command-line tool, so it never handles your credentials. Install it from cli.github.com, then try again.",
+      primary: { label: "Get GitHub CLI", onClick: () => onOpenUrl("https://cli.github.com") },
+    },
+    "signed-out": {
+      lead: <Lock size={17} />,
+      title: "Sign in to GitHub",
+      text: "The GitHub CLI is installed but not signed in. Run gh auth login in a terminal tab, then come back and press Try again.",
+      primary: { label: "Open a terminal", onClick: onTerminal },
+    },
+    "not-github": {
+      lead: <FolderGit2 size={17} />,
+      title: "No GitHub repository here",
+      text: `${project} has no remote that points to GitHub.`,
+      primary: null,
+    },
+    failed: {
+      lead: <CircleAlert size={17} />,
+      title: "Could not load GitHub",
+      text: messageOf(error),
+      primary: null,
+    },
+  } as const;
+  const cfg = configs[phase];
   return (
     <EmptyState
-      lead={<CircleAlert size={17} />}
-      title="Could not load GitHub"
-      text={messageOf(error)}
+      lead={cfg.lead}
+      title={cfg.title}
+      text={cfg.text}
       actions={
-        <Button size="sm" onClick={onRetry} className="h-[26px] px-2.5 text-[13px]">
-          Try again
-        </Button>
+        <>
+          {cfg.primary && (
+            <Button size="sm" onClick={cfg.primary.onClick} className={btnCls}>
+              {cfg.primary.label}
+            </Button>
+          )}
+          {retry}
+        </>
       }
     />
   );
 }
 
-/** Only flips when the pane crosses `threshold`, avoiding per-pixel React re-renders during drag resizes. */
 function useIsWide(ref: RefObject<HTMLDivElement | null>, threshold: number): boolean {
   const [wide, setWide] = useState(false);
   useEffect(() => {
     const node = ref.current;
-    if (node === null) return;
-    const check = (width: number) => {
-      const next = width >= threshold;
-      setWide((prev) => (prev === next ? prev : next));
-    };
-    const observer = new ResizeObserver((entries) => {
-      const entry = entries[0];
-      if (entry !== undefined) check(entry.contentRect.width);
-    });
+    if (!node) return;
+    const check = (w: number) => setWide((prev) => (prev === (w >= threshold) ? prev : w >= threshold));
+    const observer = new ResizeObserver((entries) => entries[0] && check(entries[0].contentRect.width));
     observer.observe(node);
     check(node.getBoundingClientRect().width);
     return () => observer.disconnect();
@@ -557,7 +500,6 @@ function useIsWide(ref: RefObject<HTMLDivElement | null>, threshold: number): bo
   return wide;
 }
 
-/** The open and closed counts of the pages this client already holds, per tab. */
 function countsOf(
   client: QueryClient,
   cwd: string | null,
@@ -566,13 +508,7 @@ function countsOf(
   const counts: Partial<Record<GithubKind, { open: number; closed: number }>> = {};
   for (const kind of ["issues", "pulls"] as const) {
     const page = client.getQueryData<GithubPage>(["github", "items", cwd, itemsParams(queries[kind])]);
-    if (page !== undefined) counts[kind] = { open: page.open, closed: page.closed };
+    if (page) counts[kind] = { open: page.open, closed: page.closed };
   }
   return counts;
-}
-
-function folderName(cwd: string | null): string | null {
-  if (cwd === null) return null;
-  const parts = cwd.split(/[\\/]/).filter((part) => part !== "");
-  return parts[parts.length - 1] ?? null;
 }
