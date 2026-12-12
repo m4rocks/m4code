@@ -51,6 +51,8 @@ import {
 
 /** Edited files named beside a settled block's summary before the rest fold into a count. */
 const MAX_FILE_CHIPS = 4;
+/** A step joining the live window slides in rather than popping. */
+const ARRIVE = "animate-in fade-in-0 slide-in-from-bottom-1 duration-200";
 const ACCORDION = "overflow-hidden duration-200 data-open:animate-accordion-down data-closed:animate-accordion-up";
 const KIND_ICONS = {
   execute: Terminal,
@@ -495,14 +497,14 @@ export const ActivityBlock = memo(function ActivityBlock({
           {rollingRows.map((step) => {
             if (step.kind === "commentary") {
               return (
-                <div key={step.key} className="py-0.5 text-[13.5px] leading-relaxed text-foreground/90">
+                <div key={step.key} className={cn("py-0.5 text-[13.5px] leading-relaxed text-foreground/90", ARRIVE)}>
                   <ChatMarkdown text={step.text} className="text-[13.5px]" />
                 </div>
               );
             }
             if (step.kind === "thought") {
               return (
-                <div key={step.key} className="flex min-h-6 items-center gap-2 text-[13px] text-muted-foreground">
+                <div key={step.key} className={cn("flex min-h-6 items-center gap-2 text-[13px] text-muted-foreground", ARRIVE)}>
                   <Brain className="size-3.5 shrink-0 text-subtle-foreground" aria-hidden />
                   <span className={cn("min-w-0 truncate", streaming && "shimmer")}>
                     {renderedPreview(step.text) || "Thinking…"}
@@ -513,7 +515,7 @@ export const ActivityBlock = memo(function ActivityBlock({
             const action = toolAction(step.call.kind);
             const tail = action === "execute" && toolCallIsLive(step.call) ? commandTailLines(step.call, 3) : [];
             return (
-              <div key={step.key} className="min-w-0">
+              <div key={step.key} className={cn("min-w-0", ARRIVE)}>
                 <div className="flex min-h-6 items-center gap-2 text-[13px] text-muted-foreground">
                   <KindIcon kind={step.call.kind} className="text-subtle-foreground" />
                   <span

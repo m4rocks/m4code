@@ -258,6 +258,10 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
     return folded;
   }, [rows, pendingRows, spans, entryTimestamps, busy, turnStartedAt, expand, finding, activityLayout]);
 
+  // Rows that arrive while the reader watches fade in; the ones already there when the session opened do not.
+  const [opened, setOpened] = useState(() => ({ threadId, keys: new Set(items.map((item) => item.key)) }));
+  if (opened.threadId !== threadId) setOpened({ threadId, keys: new Set(items.map((item) => item.key)) });
+
   // Matches are counted across both rows and activity blocks so Find in Session highlights and scrolls to either.
   const matchedRows = useMemo(
     () => (findOpen ? matchesForFolded(items, findQuery) : []),
@@ -403,6 +407,8 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
             {virtualizer.getVirtualItems().map((virtual) => {
               const item = items[virtual.index]!;
               const lastEntryRow = virtual.index === lastRowIndex;
+              // Only near the end, so scrolling back to an older new row does not replay it.
+              const arrived = !opened.keys.has(item.key) && virtual.index >= items.length - 3;
               const open = item.kind === "row" ? rowOpen(item.row, expand) : false;
               return (
                 <div
@@ -417,7 +423,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
                     // and redrawing those as a footer fades in under a quick pointer could leave a row blank.
                     top: virtual.start,
                   }}
-                  className={`px-6 ${lastEntryRow ? "pb-8" : "pb-4"}`}
+                  className={`px-6 ${lastEntryRow ? "pb-8" : "pb-4"}${arrived ? " animate-in fade-in-0 duration-300" : ""}`}
                 >
                   <div
                     className={

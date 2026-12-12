@@ -1,4 +1,4 @@
-import { CornerDownRight, MessageCircleQuestion, MessagesSquare, type LucideIcon } from "lucide-react";
+import { CornerDownRight, FolderGit2, MessageCircleQuestion, MessagesSquare, type LucideIcon } from "lucide-react";
 
 import type { EntryOrigin } from "@/protocol/EntryOrigin";
 import { useSelection } from "@/runtime/selection";
@@ -19,6 +19,7 @@ const NOTES: { [K in EntryOrigin["kind"]]: (origin: Extract<EntryOrigin, { kind:
   steer: () => ({ icon: CornerDownRight, label: "Steered" }),
   session: (origin) => ({ icon: MessagesSquare, label: "From", session: { id: origin.id, title: origin.title } }),
   answer: () => ({ icon: MessageCircleQuestion, label: "Answer to the agent's question" }),
+  worktree: (origin) => ({ icon: FolderGit2, label: `Continued in ${origin.label}` }),
 };
 
 function entryNote(origin: EntryOrigin): Note {

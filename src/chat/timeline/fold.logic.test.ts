@@ -78,15 +78,16 @@ describe("foldTurns", () => {
     expect(matchesForFolded(found, "hmm")).toEqual([1]);
   });
 
-  it("keeps the trailing streaming agent answer outside while live and appends a Waiting row", () => {
-    const live = foldTurns(buildTimeline(entries.slice(0, 5)), {
-      ...closed,
-      running: true,
-      turnStartedAt: 1_000,
-    });
-    expect(shape(live)).toEqual([
+  it("never moves an agent message into a block while live, and appends a Waiting row", () => {
+    const fold = (count: number) =>
+      shape(foldTurns(buildTimeline(entries.slice(0, count)), { ...closed, running: true, turnStartedAt: 1_000 }));
+    expect(fold(2)).toEqual(["user", "agent:Looking.", "waiting:Waiting…"]);
+    // The next tool call starts a block under the words, which stay where they were.
+    expect(fold(3)).toEqual(["user", "agent:Looking.", "activity:live[tool]"]);
+    expect(fold(5)).toEqual([
       "user",
-      "activity:done[commentary,tool,thought]",
+      "agent:Looking.",
+      "activity:done[tool,thought]",
       "agent:Fixed it.",
       "waiting:Waiting…",
     ]);
@@ -112,8 +113,8 @@ describe("foldTurns", () => {
       running: true,
       turnStartedAt: 1_000,
     });
-    expect(shape(live)).toEqual(["user", "activity:live[commentary,tool,thought]"]);
-    const block = live[1]!;
+    expect(shape(live)).toEqual(["user", "agent:Looking.", "activity:live[tool,thought]"]);
+    const block = live[2]!;
     expect(block.kind === "activity" && block.block.startedAt).toBe(1_000);
     expect(block.kind === "activity" && block.block.streaming).toBe(true);
   });
@@ -169,6 +170,30 @@ describe("foldTurns", () => {
       "user",
       "activity:live[tool]",
     ]);
+  });
+
+  it("folds the words before a steer once the run ends, when the agent answered after it", () => {
+    const steered: Entry[] = [
+      { User: "fix it" },
+      tool("a"),
+      { Agent: "On it." },
+      { User: "also the docs" },
+      tool("b"),
+      { Agent: "Both done." },
+    ];
+    const origins = [null, null, null, { kind: "steer" } as const, null, null];
+    const rows = buildTimeline(steered, undefined, origins);
+    expect(shape(foldTurns(rows, closed))).toEqual([
+      "user",
+      "activity:done[tool,commentary]",
+      "user",
+      "activity:done[tool]",
+      "agent:Both done.",
+    ]);
+    // Without anything said after the steer, the words before it are still the last answer.
+    const quiet = buildTimeline(steered.slice(0, 5), undefined, origins);
+    expect(shape(foldTurns(quiet, closed)).slice(0, 2)).toEqual(["user", "activity:done[tool]"]);
+    expect(shape(foldTurns(quiet, closed))[2]).toBe("agent:On it.");
   });
 
   it("keeps notices and subagent reports outside activity blocks in exact chronological order", () => {

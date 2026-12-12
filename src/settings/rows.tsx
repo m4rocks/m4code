@@ -58,13 +58,14 @@ export function SettingRow({
   return (
     <div
       className={cn(
-        "flex flex-col gap-2 px-6 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4",
+        "flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-6 py-3",
         className,
       )}
     >
       {/* The text takes what the control leaves, and a long word in it wraps or truncates: otherwise a long subtitle
-          widens the row and pushes the control out of the dialog. */}
-      <div className="min-w-0 sm:flex-1">
+          widens the row and pushes the control out of the dialog. A control that fits beside 14rem of text (a switch,
+          even on a phone) stays there; a wider one wraps under the text. */}
+      <div className="min-w-0 flex-[1_1_14rem]">
         <div className="text-[14px] leading-5 text-foreground">{label}</div>
         {description === undefined ? null : (
           <div className="mt-0.5 text-[12.5px] leading-relaxed wrap-anywhere text-subtle-foreground">{description}</div>

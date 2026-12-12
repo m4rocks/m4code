@@ -135,7 +135,7 @@ start_code_session creates a conversation for the user, not a worker for the mod
 name a model or effort only when the user did. Never ask the user to confirm a session they already requested. \
 list_worktrees shows the git worktrees of this session's project and which one this session is in. \
 switch_worktree moves this session into one of them, back to main, or into a new worktree; call it only when the user asks to work in a worktree \
-or to switch, and end your turn after it.";
+or to switch, and end your turn after it; m4code then continues the session in the new folder, so you carry on with the task there.";
 
 const SUBAGENT_INSTRUCTIONS: &str = " Subagents are model-owned workers for delegated work within the current session. \
 Use subagents when you need another agent to help with your task; their reports return here. Sessions are for the user, subagents are for the model. \
@@ -565,7 +565,7 @@ fn bridge_tools() -> Vec<Value> {
         ),
         tool(
             "switch_worktree",
-            "Move this session into another git worktree of its project: `main` for the main checkout, the name of a worktree the project has, or a new name to make one. m4code restarts this session in that folder once your turn ends and the conversation continues there, so end your turn after the call without more tool calls.".to_string(),
+            "Move this session into another git worktree of its project: `main` for the main checkout, the name of a worktree the project has, or a new name to make one. m4code restarts this session in that folder once your turn ends and sends you a message to continue the task there, so end your turn after the call without more tool calls.".to_string(),
             json!({
                 "worktree": { "type": "string", "description": "`main`, a worktree's name, or a new name (letters, digits, - and _)" },
                 "base": { "type": "string", "enum": ["main", "current"], "description": "For a new worktree: start from origin's default branch (main, the default) or from the commit the main checkout is on (current)" },

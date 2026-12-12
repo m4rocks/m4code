@@ -320,6 +320,10 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                 host.db.set_stamp(&id, Stamp::Position, None);
             }
             host.publish_row(&id);
+            if action == "settle" {
+                let (host, id) = (host.clone(), id.clone());
+                tokio::spawn(async move { super::worktrees::remove_if_merged(&host, &id).await });
+            }
             ok()
         }
         "threads.interrupt" => {

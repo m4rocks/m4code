@@ -42,6 +42,7 @@ pub const SHARED_SETTINGS: &[&str] = &[
     "notify_failed",
     "notify_limited",
     "notify_model_on_limit",
+    "remove_merged_worktrees",
     "scale",
     "chrome_default",
 ];

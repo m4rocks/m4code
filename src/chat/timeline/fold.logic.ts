@@ -12,8 +12,9 @@ import { toolCallIsLive, type TimelineRow } from "./timeline.logic";
  * What never hides inside an activity block:
  * - Notices (compaction, usage limits, errors, stops, handoffs, fresh sessions)
  * - Subagent report cards
- * - The agent's final answer (and any trailing agent message actively streaming)
- * - In `"split"` layout, every mid-turn agent message
+ * - The agent's final answer, unless the user steered after it and the agent wrote more since
+ * - While a run is going, and in `"split"` layout, every agent message: text that appeared outside never jumps into
+ *   a block mid-run; the turn folds once, when its run ends
  */
 
 export type ActivityLayout = "single" | "split";
@@ -109,20 +110,12 @@ function sumStepElapsedMs(steps: ActivityStep[]): number | null {
   return any ? sum : null;
 }
 
+const hasText = (row: TimelineRow) => row.kind === "agent" && row.text.trim().length > 0;
+
 /** Index of the agent row that stays outside the activity block as the turn's visible answer. */
-function terminalAgentIndex(body: TimelineRow[], live: boolean): number {
-  if (live) {
-    // While live, only keep an agent message outside if it is the very last non-boundary row (actively streaming).
-    for (let at = body.length - 1; at >= 0; at -= 1) {
-      const row = body[at]!;
-      if (row.kind === "boundary") continue;
-      return row.kind === "agent" && row.text.trim().length > 0 ? at : -1;
-    }
-    return -1;
-  }
+function terminalAgentIndex(body: TimelineRow[]): number {
   for (let at = body.length - 1; at >= 0; at -= 1) {
-    const row = body[at]!;
-    if (row.kind === "agent" && row.text.trim().length > 0) return at;
+    if (hasText(body[at]!)) return at;
   }
   return -1;
 }
@@ -177,9 +170,12 @@ export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
     }
 
     const stopped = wasStopped(body);
-    // In "split" mode (or for an earlier turn whose steered run is still open), every agent message stays outside.
-    const keepAllAgentOutside = layout === "split" || (!live && open);
-    const terminal = keepAllAgentOutside ? -1 : terminalAgentIndex(body, live);
+    // While a run is going (this turn's, or the one a steer landed in), every agent message stays where it appeared.
+    const keepAllAgentOutside = layout === "split" || live || open;
+    // Words written before a steer are not the turn's answer when the agent wrote more after it.
+    const steeredPast =
+      next !== undefined && next[0]!.kind === "user" && next[0]!.origin?.kind === "steer" && next.some(hasText);
+    const terminal = keepAllAgentOutside || steeredPast ? -1 : terminalAgentIndex(body);
 
     type RawItem =
       | { kind: "row"; row: TimelineRow }

@@ -126,6 +126,10 @@ pub struct Settings {
     pub notify_failed: bool,
     #[serde(default = "default_notify")]
     pub notify_limited: bool,
+    /// Marking a session done removes the worktree m4code made for it, without asking, once its changes are merged
+    /// (Settings → Sessions; `host::worktrees::remove_if_merged`).
+    #[serde(default)]
+    pub remove_merged_worktrees: bool,
     /// Prevent automatic idle sleep while the host is running (machine-local; display may still sleep).
     #[serde(default = "default_true")]
     pub wake_lock: bool,
@@ -174,6 +178,7 @@ impl Default for Settings {
             notify_needs_you: true,
             notify_failed: true,
             notify_limited: true,
+            remove_merged_worktrees: false,
             wake_lock: true,
             close_to_tray: true,
             tailscale_serve: true,

@@ -142,6 +142,7 @@ export function SessionsSection() {
   const threshold = settingCount(settings, "auto_compact_threshold", 90, { min: 50, max: 95 });
   const followUp = settingChoice(settings, "follow_up", ["queue", "steer"] as const, "queue");
   const notifyModelOnLimit = settingFlag(settings, "notify_model_on_limit", true);
+  const removeMerged = settingFlag(settings, "remove_merged_worktrees", false);
   const limit = (readSetting(settings, "limit_policy") as LimitPolicy | null) ?? { kind: "pause" };
   const pickLimit = (kind: LimitKind) => {
     const policy = toPolicy(kind, limit.kind === "handoff" ? limit : defaultHandoffTarget(infos));
@@ -234,6 +235,20 @@ export function SessionsSection() {
             }
           />
         ) : null}
+      </SettingsSection>
+
+      <SettingsSection title="When a session is done">
+        <SettingRow
+          label="Remove its worktree once merged"
+          description="Marking a session done deletes the worktree m4code made for it, without asking, when it has no changed files and its commits or its pull request are merged. Worktrees another open session uses stay."
+          control={
+            <Switch
+              aria-label="Remove its worktree once merged"
+              checked={removeMerged}
+              onCheckedChange={(next) => writeSetting("remove_merged_worktrees", next)}
+            />
+          }
+        />
       </SettingsSection>
 
       <SettingsSection title="Usage limits">

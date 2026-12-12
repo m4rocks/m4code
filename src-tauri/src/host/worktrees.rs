@@ -48,7 +48,7 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
             if let Some(main) = &main_checkout {
                 guard(host, main)?;
             }
-            let running = running_in(host, &folder);
+            let running = busy_in(host, &folder);
             let found = blocking(move || {
                 let main = main_of(&folder, main_checkout.as_deref())?;
                 let left = if folder.is_dir() { worktree::leftovers(&folder)? } else { worktree::Leftovers::default() };
@@ -87,9 +87,7 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
         "worktrees.deleteUnlisted" => {
             let Folder { folder, .. } = parse(params)?;
             guard(host, &folder)?;
-            if let Some(session) = running_in(host, &folder) {
-                return Err(RpcError::new(ErrorCode::Conflict, in_use(&session, &folder)));
-            }
+            vacate(host, &folder).await?;
             let message = blocking(move || worktree::delete_unlisted(&folder)).await?;
             Ok(Value::String(message))
         }
@@ -180,15 +178,32 @@ fn sessions_in(threads: &[ThreadSummary], folder: &Path, git: Option<&GitInfo>) 
         .collect()
 }
 
-/// A session with a live agent in `folder`, which has to leave (or stop) before the folder can go.
-fn running_in(host: &Host, folder: &Path) -> Option<WorktreeSession> {
+/// Sessions with a live agent in `folder`, busy or not.
+fn live_in(host: &Host, folder: &Path) -> Vec<ThreadSummary> {
     host.db
         .threads()
         .into_iter()
         .filter(|t| host.running_session(&t.id).is_some())
         .filter(|t| crate::platform::is_same_or_under(Path::new(&t.cwd), folder))
-        .max_by_key(|t| t.last_activity)
-        .map(|t| session_of(&t))
+        .collect()
+}
+
+/// A session mid-turn in `folder`, which has to finish, leave or stop before the folder can go. An idle agent (say,
+/// of a session marked done) does not count: removal stops it.
+fn busy_in(host: &Host, folder: &Path) -> Option<WorktreeSession> {
+    live_in(host, folder).into_iter().filter(|t| is_busy(t.status)).max_by_key(|t| t.last_activity).map(|t| session_of(&t))
+}
+
+/// Make `folder` free to delete: refused while a session works there, else every idle agent in it is stopped.
+async fn vacate(host: &Host, folder: &Path) -> Result<(), RpcError> {
+    if let Some(session) = busy_in(host, folder) {
+        return Err(RpcError::new(ErrorCode::Conflict, in_use(&session, folder)));
+    }
+    let idle: Vec<String> = live_in(host, folder).into_iter().map(|t| t.id).collect();
+    if !host.stop_sessions(&idle, Duration::from_secs(5)).await {
+        return Err(RpcError::new(ErrorCode::Conflict, "A session in this worktree did not stop. Try again in a moment."));
+    }
+    Ok(())
 }
 
 fn in_use(session: &WorktreeSession, folder: &Path) -> String {
@@ -409,14 +424,24 @@ pub async fn switch_after_turn(host: &Arc<Host>, id: &str, wanted: &str, base: W
         if !turn_ends(HANDOFF_PATIENCE, HANDOFF_POLL, status).await {
             return;
         }
-        if let Err(why) = switch(&host, &id, &target, base, true).await {
-            add_notice(&host, &id, format!("Couldn't switch worktrees: {}", why.message));
-            host.publish_row(&id);
+        match switch(&host, &id, &target, base, true).await {
+            // The agent ended its turn only so the move could happen; it carries on in the new folder.
+            Ok(WorktreeSwitch::Switched { folder, label }) => {
+                let text = format!("[m4code] This session now works in {label} ({folder}). Continue the task where you left off.");
+                let origin = Some(crate::protocol::EntryOrigin::Worktree { label });
+                let message = crate::protocol::QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text, attachments: vec![], created_at: crate::store::db::now_ms(), origin };
+                host.session(&id).send(super::session::Command::Send(message, false));
+            }
+            Ok(WorktreeSwitch::Uncommitted { .. }) => {}
+            Err(why) => {
+                add_notice(&host, &id, format!("Couldn't switch worktrees: {}", why.message));
+                host.publish_row(&id);
+            }
         }
     });
     let made = if plan.target.new { "makes the worktree and " } else { "" };
     Ok(format!(
-        "m4code {made}moves this session to {name} as soon as your turn ends, so end your turn now: reply in one line and make no more tool calls. The user's next message continues this conversation there."
+        "m4code {made}moves this session to {name} as soon as your turn ends, so end your turn now: reply in one line and make no more tool calls. m4code then restarts you there with a message to continue, so you keep working on the task in the new folder."
     ))
 }
 
@@ -453,9 +478,7 @@ pub async fn describe(host: &Arc<Host>, id: &str) -> Result<String, String> {
 // ---- removing ------------------------------------------------------------------------------------------------------
 
 async fn remove(host: &Arc<Host>, folder: PathBuf, main_checkout: Option<PathBuf>, discard: bool) -> Result<String, RpcError> {
-    if let Some(session) = running_in(host, &folder) {
-        return Err(RpcError::new(ErrorCode::Conflict, in_use(&session, &folder)));
-    }
+    vacate(host, &folder).await?;
     let (dir, named) = (folder.clone(), main_checkout.clone());
     let (main, message) = blocking(move || {
         let main = main_of(&dir, named.as_deref())?;
@@ -474,6 +497,43 @@ async fn remove(host: &Arc<Host>, folder: PathBuf, main_checkout: Option<PathBuf
         host.publish_row(&thread.id);
     }
     Ok(message)
+}
+
+/// A session just marked done, with `remove_merged_worktrees` on: the worktree m4code made for it goes, without asking,
+/// once no other open session is in it and nothing in it would be lost. That is: no changed files, and its commits
+/// are on the default branch, or a pull request attached to the session merged (a squash merge leaves no commits behind).
+pub async fn remove_if_merged(host: &Arc<Host>, id: &str) {
+    if !host.settings().remove_merged_worktrees {
+        return;
+    }
+    let Some(thread) = host.db.thread(id) else { return };
+    let cwd = PathBuf::from(&thread.cwd);
+    let open_elsewhere = |folder: &Path| {
+        host.db.threads().iter().any(|t| {
+            t.id != id && t.parent_id.is_none() && t.archived_at.is_none() && t.settled_at.is_none() && crate::platform::is_same_or_under(Path::new(&t.cwd), folder)
+        })
+    };
+    let pull_merged = host.db.attached_github(id).iter().any(|a| a.pull && a.repo.is_none() && a.state == Some(crate::protocol::github::GithubState::Merged));
+    let found = blocking(move || {
+        let Some(git) = detect(&cwd) else { return Ok(None) };
+        let (main, folder) = (git.main_checkout().to_path_buf(), git.folder_of(&cwd).unwrap_or(&cwd).to_path_buf());
+        if git.is_main(&folder) || !worktree::created_by_m4code(&main, &folder) || !worktree::merged(&main, &folder, pull_merged)? {
+            return Ok(None);
+        }
+        Ok(Some((main, folder)))
+    })
+    .await;
+    let Ok(Some((main, folder))) = found else { return };
+    if open_elsewhere(&folder) {
+        return;
+    }
+    // Only files under `.claude/` can be left (`merged` checked), and those are the agent's, not the user's.
+    let text = match remove(host, folder, Some(main), true).await {
+        Ok(message) => format!("Marked done with its changes merged. {message}"),
+        Err(why) => format!("Couldn't remove the merged worktree: {}", why.message),
+    };
+    add_notice(host, id, text);
+    host.publish_row(id);
 }
 
 #[cfg(test)]

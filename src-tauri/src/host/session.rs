@@ -475,8 +475,10 @@ impl Actor {
         if override_server.is_none() {
             (adapter.prepare)(&input, &mut plan)?;
         }
+        // Without its targets the MCP server leaves `spawn_subagent` out, whatever the harness.
+        let targets = super::subagents::targets(&settings, self.harness);
         let tools =
-            crate::mcp::session::SessionTools::new(&self.id, &self.cwd, None, &plan.off, &[]);
+            crate::mcp::session::SessionTools::new(&self.id, &self.cwd, None, &plan.off, &targets);
         if override_server.is_none()
             && let Ok(mut tools) = tools
         {

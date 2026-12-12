@@ -28,6 +28,7 @@ const SHARED_SETTING_PATHS = new Set<string>([
   "notify_failed",
   "notify_limited",
   "notify_model_on_limit",
+  "remove_merged_worktrees",
   "scale",
   "chrome_default",
 ]);

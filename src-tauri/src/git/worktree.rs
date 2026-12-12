@@ -257,6 +257,22 @@ pub fn uncommitted(folder: &Path) -> Result<usize, String> {
     Ok(status.lines().filter(|l| l.len() > 3 && !l[3..].trim_start_matches('"').starts_with(".claude/")).count())
 }
 
+/// Whether removing `folder` would lose nothing: no changed or new files (outside `.claude/`), and either
+/// `pull_merged` or every commit on it is on the default branch, at origin or in the main checkout. Blocking.
+pub fn merged(main_checkout: &Path, folder: &Path, pull_merged: bool) -> Result<bool, String> {
+    if uncommitted(folder)? > 0 {
+        return Ok(false);
+    }
+    if pull_merged {
+        return Ok(true);
+    }
+    let main_head = git(main_checkout, &["rev-parse", "HEAD"], None)?.trim().to_string();
+    let mut args = vec!["rev-list".to_string(), "--count".into(), "HEAD".into(), "--not".into(), main_head];
+    args.extend(origin_default_branch(main_checkout));
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    Ok(git(folder, &args, None)?.trim() == "0")
+}
+
 /// Blocking. Does not take `index.lock`, since Claude may be running git in the same folder.
 pub fn leftovers(folder: &Path) -> Result<Leftovers, String> {
     let files = git(folder, &["--no-optional-locks", "status", "--porcelain"], None)?.lines().filter(|l| !l.trim().is_empty()).count();
@@ -431,6 +447,26 @@ mod tests {
         assert!(!in_store(main, &ours.join("src")));
         assert!(!in_store(main, ours.parent().unwrap()));
         assert!(!in_store(Path::new("/q"), &ours));
+    }
+
+    #[test]
+    fn a_worktree_is_merged_only_with_no_changed_files_and_its_commits_on_main_or_its_pull_request_merged() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (main, folder) = repo_with_worktree(tmp.path());
+        assert!(merged(&main, &folder, false).unwrap());
+
+        git(&folder, &["commit", "-q", "--allow-empty", "-m", "work"], None).unwrap();
+        assert!(!merged(&main, &folder, false).unwrap());
+        assert!(merged(&main, &folder, true).unwrap());
+
+        git(&main, &["merge", "-q", "--ff-only", "worktree-fix"], None).unwrap();
+        assert!(merged(&main, &folder, false).unwrap());
+
+        std::fs::create_dir_all(folder.join(".claude")).unwrap();
+        std::fs::write(folder.join(".claude/settings.local.json"), "{}").unwrap();
+        assert!(merged(&main, &folder, false).unwrap());
+        std::fs::write(folder.join("new.txt"), "x").unwrap();
+        assert!(!merged(&main, &folder, true).unwrap());
     }
 
     #[test]

@@ -70,6 +70,7 @@ async fn handle(host: &Arc<Host>, request: &Request) -> Result<String, String> {
             let base = if args["base"].as_str() == Some("current") { crate::protocol::WorktreeBase::Current } else { crate::protocol::WorktreeBase::Main };
             super::worktrees::switch_after_turn(host, asking, wanted, base).await
         }
+        tool if crate::mcp::SUBAGENT_TOOLS.contains(&tool) => super::subagents::handle(host, asking, tool, args, request.deadline).await,
         "ask_user" => ask_user(host, asking, args, request.deadline).await,
         "ask_user_async" => ask_later(host, asking, args),
         // `ask_user` already turns its question into one answered by a message when it stops waiting.
@@ -192,7 +193,7 @@ fn model_lines(host: &Host, asking: &str) -> String {
 }
 
 /// The model `wanted` names, as `list_models` prints it. A bare id works when only one harness offers it.
-fn find_model(models: &[crate::harness::CatalogModel], wanted: &str) -> Result<crate::harness::CatalogModel, String> {
+pub(super) fn find_model(models: &[crate::harness::CatalogModel], wanted: &str) -> Result<crate::harness::CatalogModel, String> {
     let wanted = wanted.trim();
     let found: Vec<&crate::harness::CatalogModel> = models.iter().filter(|model| !model.id.is_empty()).filter(|model| match wanted.split_once(':') {
         Some((key, id)) if Harness::registered().any(|harness| harness.key() == key) => model.harness.key() == key && model.id == id,

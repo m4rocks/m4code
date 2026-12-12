@@ -252,6 +252,8 @@ pub enum EntryOrigin {
     Session { id: String, title: String },
     /// The user's answer to a question the agent asked without waiting for it; the message quotes the question.
     Answer,
+    /// m4code's word to carry on after `switch_worktree` moved the session into `label`.
+    Worktree { label: String },
 }
 
 /// One turn's run: where in the conversation it started and how long it took.

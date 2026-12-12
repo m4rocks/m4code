@@ -9,6 +9,7 @@ pub mod peers;
 pub mod rpc;
 pub mod server;
 pub mod session;
+pub mod subagents;
 pub mod terminals;
 pub mod usage;
 pub mod workers;

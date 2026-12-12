@@ -1,0 +1,266 @@
+//! m4code's subagent tools (`spawn_subagent` and the rest), answered for any harness. A subagent is a child thread
+//! (`parent_id`) on the harness the model picked, in the parent's folder. When a child's turn ends its last message goes
+//! back to the parent as a message, unless `wait_subagent` already returned it.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+
+use super::Host;
+use super::rpc::{HANDOFF_PATIENCE, HANDOFF_POLL, turn_ends};
+use super::session::Command;
+use crate::harness::thread::Entry;
+use crate::harness::Harness;
+use crate::harness::permission::Permission;
+use crate::protocol::{CreateThread, EntryOrigin, QueuedMessage, ThreadStatus, ThreadSummary};
+use crate::store::db::now_ms;
+
+/// The parent reads a report as a message starting with this, as the MCP instructions say.
+const REPORT: &str = "[m4code subagent report]";
+const MAX_PROMPT: usize = 20_000;
+/// How long a child may take to start its turn before its silence counts as the end of it.
+const START_PATIENCE: Duration = Duration::from_secs(60);
+
+/// Per child, the turn being watched: the entry count when its message went in, and whether its report was taken.
+static TURNS: Mutex<Option<HashMap<String, Turn>>> = Mutex::new(None);
+
+#[derive(Clone, Copy)]
+struct Turn {
+    since: usize,
+    claimed: bool,
+}
+
+fn with_turns<T>(f: impl FnOnce(&mut HashMap<String, Turn>) -> T) -> T {
+    let mut turns = TURNS.lock().unwrap_or_else(|e| e.into_inner());
+    f(turns.get_or_insert_with(HashMap::new))
+}
+
+/// The harnesses a session on `parent` may run as subagents: enabled, turned on, and allowed across harnesses.
+pub fn targets(settings: &crate::store::Settings, parent: Harness) -> Vec<&'static str> {
+    settings
+        .enabled_harnesses_list()
+        .into_iter()
+        .filter(|child| settings.subagent_access(*child).on && crate::harness::capabilities::subagent(settings, parent, *child).allowed())
+        .map(Harness::key)
+        .collect()
+}
+
+pub async fn handle(host: &Arc<Host>, asking: &str, tool: &str, args: &Value, deadline: i64) -> Result<String, String> {
+    match tool {
+        "spawn_subagent" => spawn(host, asking, args).await,
+        "list_subagents" => Ok(list(host, asking)),
+        "send_subagent_message" => send(host, asking, args),
+        "wait_subagent" => wait(host, asking, args, deadline).await,
+        "stop_subagent" => stop(host, asking, args),
+        other => Err(format!("m4code has no answer for {other}.")),
+    }
+}
+
+fn prompt_of(args: &Value) -> Result<String, String> {
+    let prompt = args["prompt"].as_str().map(str::trim).filter(|p| !p.is_empty()).ok_or("Write the task in `prompt`.")?;
+    if prompt.chars().count() > MAX_PROMPT {
+        return Err(format!("The prompt is too long ({MAX_PROMPT} characters at most). Write the details to a file and point to it."));
+    }
+    Ok(prompt.to_string())
+}
+
+/// A child of `asking`, by the id `spawn_subagent` returned.
+fn child(host: &Host, asking: &str, args: &Value) -> Result<ThreadSummary, String> {
+    let id = args["id"].as_str().map(str::trim).filter(|id| !id.is_empty()).ok_or("Pass the subagent's `id`.")?;
+    host.db.thread(id).filter(|t| t.parent_id.as_deref() == Some(asking)).ok_or_else(|| format!("This session has no subagent {id}; list_subagents shows them."))
+}
+
+async fn spawn(host: &Arc<Host>, asking: &str, args: &Value) -> Result<String, String> {
+    let parent = host.db.thread(asking).ok_or("m4code doesn't know this session.")?;
+    let settings = host.settings();
+    let key = args["harness"].as_str().unwrap_or_default();
+    let harness = Harness::registered().find(|h| h.key() == key).ok_or_else(|| format!("No harness {key}."))?;
+    if !targets(&settings, parent.harness).contains(&harness.key()) {
+        let why = crate::harness::capabilities::subagent(&settings, parent.harness, harness).refusal().unwrap_or("That harness is off, or its subagents are off, in Settings → Harnesses.");
+        return Err(why.into());
+    }
+    let prompt = prompt_of(args)?;
+    let model = match args["model"].as_str().map(str::trim).filter(|m| !m.is_empty()) {
+        Some(wanted) => {
+            let wanted = if wanted.contains(':') { wanted.to_string() } else { format!("{key}:{wanted}") };
+            let found = super::bridge::find_model(&settings.aggregated_models(), &wanted)?;
+            Some(found.id)
+        }
+        None => None,
+    };
+    let effort = args["effort"].as_str().map(str::trim).filter(|e| !e.is_empty()).map(String::from);
+    // A child never gets more than its parent, and edits only where the harness's subagents may make them.
+    let permission = match parent.permission {
+        _ if !settings.subagent_access(harness).edits => Permission::ReadOnly,
+        Some(permission) => permission,
+        None => settings.new_session.permission_mode.unwrap_or(Permission::ReadOnly),
+    };
+    let thread = super::rpc::create_thread(
+        host,
+        CreateThread {
+            cwd: parent.cwd.clone(),
+            harness: Some(harness),
+            model,
+            effort,
+            permission: Some(permission),
+            prompt: Some(prompt),
+            parent_id: Some(parent.id.clone()),
+            origin: Some(EntryOrigin::Session { id: parent.id.clone(), title: parent.title.clone() }),
+            ..Default::default()
+        },
+    )
+    .await
+    .map_err(|e| e.message)?;
+    watch(host, &thread.id, 0);
+    Ok(format!("Started subagent {} on {}. Its report arrives as a message when its turn ends.", thread.id, harness.name()))
+}
+
+fn list(host: &Host, asking: &str) -> String {
+    let lines: Vec<String> = host
+        .db
+        .threads()
+        .into_iter()
+        .filter(|t| t.parent_id.as_deref() == Some(asking))
+        .map(|t| {
+            let report = report(host, &t.id, 0).map_or(String::new(), |r| format!("\n  latest report: {}", r.chars().take(400).collect::<String>()));
+            format!("- {} · {} · {} · {:?}{report}", t.id, t.title, t.harness.name(), t.status)
+        })
+        .collect();
+    if lines.is_empty() { "This session has no subagents.".into() } else { lines.join("\n") }
+}
+
+fn send(host: &Arc<Host>, asking: &str, args: &Value) -> Result<String, String> {
+    let child = child(host, asking, args)?;
+    let prompt = prompt_of(args)?;
+    let parent = host.db.thread(asking);
+    let (host, id) = (host.clone(), child.id.clone());
+    // The follow-up goes in once the child's current turn is over, so its report is that of the follow-up.
+    tokio::spawn(async move {
+        let status = || host.db.thread(&id).map(|t| t.status);
+        if !turn_ends(HANDOFF_PATIENCE, HANDOFF_POLL, status).await {
+            return;
+        }
+        let since = host.db.entries(&id).len();
+        let origin = parent.map(|p| EntryOrigin::Session { id: p.id, title: p.title });
+        let message = QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text: prompt, attachments: vec![], created_at: now_ms(), origin };
+        host.session(&id).send(Command::Send(message, false));
+        watch(&host, &id, since);
+    });
+    Ok(format!("Sent to {}. Its report arrives as a message when its turn ends.", child.id))
+}
+
+async fn wait(host: &Arc<Host>, asking: &str, args: &Value, deadline: i64) -> Result<String, String> {
+    let child = child(host, asking, args)?;
+    let asked = args["timeout_seconds"].as_u64().unwrap_or(240).clamp(1, 240);
+    // The MCP helper stops waiting at its deadline; answer a little before it.
+    let left = u64::try_from(deadline - crate::store::now() - 2).unwrap_or(0);
+    let patience = Duration::from_secs(asked.min(left).max(1));
+    let since = with_turns(|turns| turns.get(&child.id).map_or(0, |t| t.since));
+    if !turn_done(host, &child.id, since, patience).await {
+        let status = host.db.thread(&child.id).map(|t| t.status);
+        return Ok(format!("{} is still working ({status:?}). Its report arrives as a message when its turn ends.", child.id));
+    }
+    with_turns(|turns| turns.entry(child.id.clone()).or_insert(Turn { since, claimed: false }).claimed = true);
+    Ok(report(host, &child.id, since).unwrap_or_else(|| "The subagent ended its turn without a report.".into()))
+}
+
+fn stop(host: &Host, asking: &str, args: &Value) -> Result<String, String> {
+    let child = child(host, asking, args)?;
+    let all = host.db.threads();
+    let mut tree = vec![child.id.clone()];
+    let mut at = 0;
+    while at < tree.len() {
+        let id = tree[at].clone();
+        tree.extend(all.iter().filter(|t| t.parent_id.as_deref() == Some(id.as_str())).map(|t| t.id.clone()));
+        at += 1;
+    }
+    for id in &tree {
+        if let Some(session) = host.running_session(id) {
+            session.send(Command::Interrupt);
+        }
+        // A stopped child sends no report: the parent asked for the stop.
+        with_turns(|turns| {
+            if let Some(turn) = turns.get_mut(id) {
+                turn.claimed = true;
+            }
+        });
+    }
+    Ok(format!("Stopped {} and {} under it. send_subagent_message resumes it.", child.id, tree.len() - 1))
+}
+
+/// Report the turn of `id` that began at entry `since` to its parent once it ends.
+fn watch(host: &Arc<Host>, id: &str, since: usize) {
+    with_turns(|turns| turns.insert(id.to_string(), Turn { since, claimed: false }));
+    let (host, id) = (host.clone(), id.to_string());
+    tokio::spawn(async move {
+        if !turn_done(&host, &id, since, HANDOFF_PATIENCE).await {
+            return;
+        }
+        let mine = with_turns(|turns| match turns.get_mut(&id) {
+            Some(turn) if turn.since == since && !turn.claimed => {
+                turn.claimed = true;
+                true
+            }
+            _ => false,
+        });
+        let Some(child) = host.db.thread(&id).filter(|_| mine) else { return };
+        let Some(parent) = child.parent_id.clone() else { return };
+        let body = report(&host, &id, since).unwrap_or_else(|| "The subagent ended its turn without a report.".into());
+        let text = format!("{REPORT} {} ({}, {})\n\n{body}", child.id, child.title, child.harness.name());
+        let origin = Some(EntryOrigin::Session { id: child.id.clone(), title: child.title.clone() });
+        let message = QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text, attachments: vec![], created_at: now_ms(), origin };
+        host.session(&parent).send(Command::Send(message, false));
+    });
+}
+
+fn busy(status: Option<ThreadStatus>) -> bool {
+    matches!(status, Some(ThreadStatus::Working | ThreadStatus::Starting | ThreadStatus::NeedsYou))
+}
+
+/// Whether the turn of `id` that began at entry `since` ended within `patience`. A message just sent may not have
+/// started its turn yet, so the turn counts as over only once it was seen running, or once the session answered.
+async fn turn_done(host: &Host, id: &str, since: usize, patience: Duration) -> bool {
+    let started = Instant::now();
+    let mut began = false;
+    loop {
+        let status = host.db.thread(id).map(|t| t.status);
+        let running = busy(status);
+        began |= running;
+        let answered = host.db.entries(id).iter().skip(since).any(|e| matches!(e, Entry::Agent(_) | Entry::Notice { .. }));
+        if status.is_none() || (!running && (began || answered || started.elapsed() >= START_PATIENCE)) {
+            return true;
+        }
+        if started.elapsed() >= patience {
+            return false;
+        }
+        tokio::time::sleep(HANDOFF_POLL).await;
+    }
+}
+
+/// The last thing the child wrote since entry `since`.
+fn report(host: &Host, id: &str, since: usize) -> Option<String> {
+    host.db.entries(id).into_iter().skip(since).rev().find_map(|entry| match entry {
+        Entry::Agent(text) if !text.trim().is_empty() => Some(text),
+        _ => None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_harness_can_delegate_to_every_harness_by_default_and_the_toggles_take_one_out() {
+        let mut settings = crate::store::Settings::default();
+        let all: Vec<&str> = Harness::registered().map(Harness::key).collect();
+        for parent in Harness::registered() {
+            assert_eq!(targets(&settings, parent), all, "{}", parent.key());
+        }
+        settings.custom_subagents.get_mut(crate::harness::subagents::Agent::Antigravity).cross_harness = false;
+        assert!(!targets(&settings, Harness::Claude).contains(&"antigravity"));
+        assert!(targets(&settings, Harness::Antigravity).contains(&"antigravity"));
+        assert!(!targets(&settings, Harness::Antigravity).contains(&"claude"));
+    }
+}

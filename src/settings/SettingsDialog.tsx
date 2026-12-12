@@ -1,6 +1,8 @@
 import {
   Bell,
   Bot,
+  ChevronLeft,
+  ChevronRight,
   FolderOpen,
   Info,
   LayoutGrid,
@@ -11,6 +13,7 @@ import {
   Settings2,
   Smartphone,
   Trash2,
+  X,
   type LucideIcon,
 } from "lucide-react";
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
@@ -25,7 +28,6 @@ import { usePlatform } from "@/platform/usePlatform";
 import { api } from "@/runtime/api";
 import { useAppStore } from "@/runtime/store";
 import { registerCommands } from "@/shell/commands/registry";
-import { Badge } from "@/ui/badge";
 import { Button } from "@/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/ui/dialog";
 import { Input } from "@/ui/input";
@@ -172,7 +174,76 @@ function PageContent({ page, hostId }: { page: PageId; hostId: string | null }) 
   }
 }
 
-function SettingsDialogBody({ page, onSelectPage }: { page: PageId; onSelectPage: (page: PageId) => void }) {
+interface Env {
+  id: string;
+  name: string;
+  isLocal: boolean;
+}
+
+/**
+ * Where the page's settings live, in one footprint on every page so switching pages never moves the header: the
+ * device a per-device page edits, or a quiet note that a shared page syncs everywhere.
+ */
+function Scope({
+  page,
+  envs,
+  hostId,
+  onPickHost,
+  className,
+}: {
+  page: Page;
+  envs: Env[];
+  hostId: string | null;
+  onPickHost: (id: string) => void;
+  className?: string;
+}) {
+  if (page.perDevice && hostId !== null) {
+    return (
+      <Select value={hostId} onValueChange={onPickHost}>
+        <SelectTrigger size="sm" aria-label="Settings device scope" className={cn("h-8 w-full bg-card text-[13px]", className)}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent align="end">
+          {envs.map((env) => (
+            <SelectItem key={env.id} value={env.id} className="text-xs">
+              <span className="flex items-center gap-1.5">
+                <DeviceIcon name={env.name} isLocal={env.isLocal} className="size-[13px] shrink-0" />
+                <span className="truncate">{env.name}</span>
+              </span>
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    );
+  }
+  return (
+    <div
+      title="These settings are the same on every connected device"
+      className={cn(
+        "flex h-8 w-full items-center gap-1.5 rounded-md border border-dashed border-border px-2.5 text-[13px] text-muted-foreground",
+        className,
+      )}
+    >
+      <RefreshCw aria-hidden className="size-3.5 shrink-0 text-subtle-foreground" />
+      <span className="truncate">Synced to {envs.length} devices</span>
+    </div>
+  );
+}
+
+function SettingsDialogBody({
+  page,
+  browsing,
+  onSelectPage,
+  onBrowse,
+  onClose,
+}: {
+  page: PageId;
+  /** On a narrow screen, the list of pages shows instead of one page. */
+  browsing: boolean;
+  onSelectPage: (page: PageId) => void;
+  onBrowse: () => void;
+  onClose: () => void;
+}) {
   const narrow = useNarrow();
   const settings = useAppStore((s) => s.settings);
   const hostVersion = useAppStore((s) => s.welcome?.host.version ?? "");
@@ -194,100 +265,125 @@ function SettingsDialogBody({ page, onSelectPage }: { page: PageId; onSelectPage
   }, [theme]);
 
   const current = PAGES.find((c) => c.id === page) ?? PAGES[0]!;
+  const content = (
+    <PageContent page={page} hostId={selectedHostId} />
+  );
+
+  if (narrow) {
+    // A full-screen sheet with one plain scroller, as a phone's own settings are: a list of pages, then the page.
+    return (
+      <div className="flex h-dvh min-h-0 flex-col pt-[env(safe-area-inset-top)]">
+        <header className="flex h-13 shrink-0 items-center gap-1 border-b border-border px-2">
+          {browsing ? (
+            <h2 className="px-2 text-[17px] font-semibold tracking-tight text-foreground">Settings</h2>
+          ) : (
+            <>
+              <Button variant="ghost" size="icon" aria-label="All settings" onClick={onBrowse}>
+                <ChevronLeft aria-hidden className="size-5" />
+              </Button>
+              <h2 className="min-w-0 truncate text-[17px] font-semibold tracking-tight text-foreground">{current.label}</h2>
+            </>
+          )}
+          <Button variant="ghost" size="icon" aria-label="Close settings" onClick={onClose} className="ms-auto">
+            <X aria-hidden className="size-5" />
+          </Button>
+        </header>
+        <div
+          className={cn(
+            "min-h-0 flex-1 overflow-y-auto overscroll-contain [touch-action:pan-y] pb-[calc(env(safe-area-inset-bottom)+1.5rem)]",
+            !browsing && page === "devices" && "flex flex-col",
+          )}
+        >
+          {browsing ? (
+            <nav aria-label="Settings pages" className="p-4">
+              <div className="overflow-hidden rounded-xl border border-border bg-card">
+                {PAGES.map((entry) => (
+                  <button
+                    key={entry.id}
+                    type="button"
+                    onClick={() => onSelectPage(entry.id)}
+                    className="flex min-h-13 w-full items-center gap-3 border-b border-border px-3.5 text-left last:border-b-0 active:bg-row-active"
+                  >
+                    <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted">
+                      <entry.icon aria-hidden className="size-4 text-muted-foreground" />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-[15px] text-foreground">{entry.label}</span>
+                      {multiDevice && (
+                        <span className="block text-[12px] text-subtle-foreground">
+                          {entry.perDevice ? "Per device" : "Synced to every device"}
+                        </span>
+                      )}
+                    </span>
+                    <ChevronRight aria-hidden className="size-4 shrink-0 text-subtle-foreground" />
+                  </button>
+                ))}
+              </div>
+              <p className="mt-4 text-center text-[12px] text-subtle-foreground">m4code {hostVersion}</p>
+            </nav>
+          ) : (
+            <>
+              <div className="flex flex-col gap-3 px-6 pt-4 pb-2">
+                <p className="text-[13px] leading-relaxed text-muted-foreground">{current.blurb}</p>
+                {multiDevice && <Scope page={current} envs={orderedEnvs} hostId={selectedHostId} onPickHost={setPickedHostId} />}
+              </div>
+              {content}
+            </>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
-    <div className={cn("flex min-h-0 min-w-0", narrow ? "h-[calc(100dvh-2rem)]" : "h-[min(620px,calc(100dvh-6rem))]")}>
-      {!narrow && (
-        <nav aria-label="Settings pages" className="flex w-[220px] shrink-0 flex-col border-r border-border bg-inset p-3.5">
-          <p className="px-2.5 pb-3 text-[15px] font-semibold tracking-tight text-foreground">Settings</p>
-          <div className="flex flex-col gap-1">
-            {PAGES.map((entry) => {
-              const active = entry.id === page;
-              return (
-                <button
-                  key={entry.id}
-                  type="button"
-                  aria-current={active ? "page" : undefined}
-                  onClick={() => onSelectPage(entry.id)}
-                  className={cn(
-                    "flex h-8 cursor-pointer items-center gap-2.5 rounded-md px-3 text-left text-[14px] outline-none transition-colors",
-                    active ? "bg-row-active text-foreground" : "text-muted-foreground hover:bg-row-hover hover:text-foreground",
-                  )}
-                >
-                  <entry.icon aria-hidden className={cn("size-4 shrink-0", active ? "text-primary" : "text-subtle-foreground")} />
-                  {entry.label}
-                </button>
-              );
-            })}
-          </div>
-          <div className="mt-auto border-t border-border px-2.5 pt-2 text-[12px] font-medium text-subtle-foreground">
-            m4code {hostVersion}
-          </div>
-        </nav>
-      )}
+    <div className="flex h-[min(620px,calc(100dvh-6rem))] min-h-0 min-w-0">
+      <nav aria-label="Settings pages" className="flex w-[220px] shrink-0 flex-col border-r border-border bg-inset p-3.5">
+        <p className="px-2.5 pb-3 text-[15px] font-semibold tracking-tight text-foreground">Settings</p>
+        <div className="flex flex-col gap-1">
+          {PAGES.map((entry) => {
+            const active = entry.id === page;
+            return (
+              <button
+                key={entry.id}
+                type="button"
+                aria-current={active ? "page" : undefined}
+                onClick={() => onSelectPage(entry.id)}
+                className={cn(
+                  "flex h-8 cursor-pointer items-center gap-2.5 rounded-md px-3 text-left text-[14px] outline-none transition-colors",
+                  active ? "bg-row-active text-foreground" : "text-muted-foreground hover:bg-row-hover hover:text-foreground",
+                )}
+              >
+                <entry.icon aria-hidden className={cn("size-4 shrink-0", active ? "text-primary" : "text-subtle-foreground")} />
+                {entry.label}
+              </button>
+            );
+          })}
+        </div>
+        <div className="mt-auto border-t border-border px-2.5 pt-2 text-[12px] font-medium text-subtle-foreground">
+          m4code {hostVersion}
+        </div>
+      </nav>
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <header className="flex shrink-0 flex-col gap-1 px-6 pt-5 pb-1">
-          <div className="flex flex-wrap items-center justify-between gap-2 pr-6">
-            <h2 className="text-[18px] font-medium tracking-tight text-foreground">{current.label}</h2>
-            {multiDevice &&
-              (current.perDevice && selectedHostId !== null ? (
-                <Select value={selectedHostId} onValueChange={setPickedHostId}>
-                  <SelectTrigger size="sm" aria-label="Settings device scope" className="h-8 min-w-[160px] max-w-[220px] bg-card text-[13px]">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent align="end">
-                    {orderedEnvs.map((env) => (
-                      <SelectItem key={env.id} value={env.id} className="text-xs">
-                        <span className="flex items-center gap-1.5">
-                          <DeviceIcon name={env.name} isLocal={env.isLocal} className="size-[13px] shrink-0" />
-                          <span className="truncate">{env.name}</span>
-                        </span>
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              ) : (
-                <Badge variant="secondary" className="h-6 gap-1 px-2 text-[12px] font-normal text-muted-foreground">
-                  <RefreshCw aria-hidden className="size-[11px]" />
-                  Synced across {orderedEnvs.length} devices
-                </Badge>
-              ))}
+          <div className="flex items-center justify-between gap-3 pr-6">
+            <h2 className="min-w-0 truncate text-[18px] font-medium tracking-tight text-foreground">{current.label}</h2>
+            {multiDevice && (
+              <Scope page={current} envs={orderedEnvs} hostId={selectedHostId} onPickHost={setPickedHostId} className="w-[200px] shrink-0" />
+            )}
           </div>
           <p className="text-[12.5px] text-muted-foreground">{current.blurb}</p>
-          {narrow && (
-            <div className="-mx-6 mt-2 flex gap-1 overflow-x-auto px-6 pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-              {PAGES.map((entry) => (
-                <button
-                  key={entry.id}
-                  type="button"
-                  data-touch="off"
-                  aria-current={entry.id === page ? "page" : undefined}
-                  onClick={() => onSelectPage(entry.id)}
-                  className={cn(
-                    "flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-[13px] whitespace-nowrap",
-                    entry.id === page ? "bg-row-active text-foreground" : "text-muted-foreground",
-                  )}
-                >
-                  <entry.icon aria-hidden className="size-3 shrink-0" />
-                  {entry.label}
-                </button>
-              ))}
-            </div>
-          )}
         </header>
 
-        <div className={cn("min-h-0 flex-1 overflow-y-auto pt-1 pb-5", page === "devices" && "flex flex-col")}>
-          <PageContent page={page} hostId={selectedHostId} />
+        <div key={page} className={cn("min-h-0 flex-1 overflow-y-auto pt-1 pb-5 animate-in fade-in-0 duration-150", page === "devices" && "flex flex-col")}>
+          {content}
         </div>
 
         <footer className="flex shrink-0 items-center gap-3 border-t border-border px-6 py-3 text-[12px] text-subtle-foreground">
-          {!narrow && (
-            <span className="inline-flex items-center gap-1">
-              <kbd className="rounded border border-border bg-muted px-1 py-px font-mono text-[11px]">Esc</kbd>
-              close
-            </span>
-          )}
+          <span className="inline-flex items-center gap-1">
+            <kbd className="rounded border border-border bg-muted px-1 py-px font-mono text-[11px]">Esc</kbd>
+            close
+          </span>
           <span className="ms-auto">
             {multiDevice ? "Shared settings sync across connected devices" : "Changes save as you make them"}
           </span>
@@ -298,19 +394,31 @@ function SettingsDialogBody({ page, onSelectPage }: { page: PageId; onSelectPage
 }
 
 export function SettingsDialog() {
+  const narrow = useNarrow();
   const [open, setOpen] = useState(false);
   const [page, setPage] = useState<PageId>("general");
+  const [browsing, setBrowsing] = useState(true);
 
   useEffect(
     () =>
       registerCommands([
-        { id: "settings.open", title: "Settings", group: "General", shortcut: "mod+,", run: () => setOpen(true) },
+        {
+          id: "settings.open",
+          title: "Settings",
+          group: "General",
+          shortcut: "mod+,",
+          run: () => {
+            setBrowsing(true);
+            setOpen(true);
+          },
+        },
         {
           id: "settings.devices",
           title: "Connect a machine",
           group: "Host",
           run: () => {
             setPage("devices");
+            setBrowsing(false);
             setOpen(true);
           },
         },
@@ -320,10 +428,28 @@ export function SettingsDialog() {
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogContent className="max-w-[min(880px,calc(100vw-2rem))] gap-0 overflow-hidden rounded-[12px] border-panel-border bg-background p-0 sm:max-w-[min(880px,calc(100vw-2rem))]">
+      <DialogContent
+        showCloseButton={!narrow}
+        className={
+          narrow
+            ? "inset-0 top-0 left-0 h-dvh w-full max-w-none translate-x-0 translate-y-0 gap-0 overflow-hidden rounded-none border-0 bg-background p-0 sm:max-w-none data-[state=open]:zoom-in-100 data-[state=open]:slide-in-from-bottom-6"
+            : "max-w-[min(880px,calc(100vw-2rem))] gap-0 overflow-hidden rounded-[12px] border-panel-border bg-background p-0 sm:max-w-[min(880px,calc(100vw-2rem))]"
+        }
+      >
         <DialogTitle className="sr-only">Settings</DialogTitle>
         <DialogDescription className="sr-only">Preferences for your connected hosts and this window.</DialogDescription>
-        {open && <SettingsDialogBody page={page} onSelectPage={setPage} />}
+        {open && (
+          <SettingsDialogBody
+            page={page}
+            browsing={browsing}
+            onSelectPage={(next) => {
+              setPage(next);
+              setBrowsing(false);
+            }}
+            onBrowse={() => setBrowsing(true)}
+            onClose={() => setOpen(false)}
+          />
+        )}
       </DialogContent>
     </Dialog>
   );
