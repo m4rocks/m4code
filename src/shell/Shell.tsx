@@ -211,7 +211,10 @@ export function Shell() {
 
   return (
     <div
-      className="relative flex h-full min-h-0 flex-col bg-background"
+      className={cn(
+        "flex h-full min-h-0 flex-col bg-background",
+        narrow && viewport.height !== null ? "fixed inset-x-0 top-0" : "relative",
+      )}
       style={{
         ...(narrow && viewport.height !== null ? { height: `${viewport.height}px` } : undefined),
         ...(narrow && viewport.offsetTop > 0 ? { transform: `translateY(${viewport.offsetTop}px)` } : undefined),
