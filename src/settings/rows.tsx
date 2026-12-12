@@ -28,7 +28,7 @@ export function SettingsSection({
 }) {
   return (
     <section className="mt-5 first:mt-1">
-      <div className="flex items-center justify-between gap-2 px-6 pb-2">
+      <div className="flex items-center justify-between gap-2 px-4 pb-2 md:px-6">
         <h3 className="text-[11.5px] font-semibold tracking-[0.08em] text-subtle-foreground uppercase">
           {title}
         </h3>
@@ -36,7 +36,7 @@ export function SettingsSection({
       </div>
       <div className="divide-y divide-border">{children}</div>
       {footnote === undefined ? null : (
-        <p className="mt-2 px-6 text-[12.5px] text-subtle-foreground">{footnote}</p>
+        <p className="mt-2 px-4 text-[12.5px] text-subtle-foreground md:px-6">{footnote}</p>
       )}
     </section>
   );
@@ -58,7 +58,7 @@ export function SettingRow({
   return (
     <div
       className={cn(
-        "flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-6 py-3",
+        "flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5 px-4 py-4 md:gap-y-2 md:px-6 md:py-3",
         className,
       )}
     >

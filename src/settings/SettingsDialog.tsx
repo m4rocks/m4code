@@ -273,7 +273,7 @@ function SettingsDialogBody({
     // A full-screen sheet with one plain scroller, as a phone's own settings are: a list of pages, then the page.
     return (
       <div className="flex h-dvh min-h-0 flex-col pt-[env(safe-area-inset-top)]">
-        <header className="flex h-13 shrink-0 items-center gap-1 border-b border-border px-2">
+        <header className="flex min-h-14 shrink-0 items-center gap-1.5 border-b border-border px-2.5 py-1.5">
           {browsing ? (
             <h2 className="px-2 text-[17px] font-semibold tracking-tight text-foreground">Settings</h2>
           ) : (
@@ -302,15 +302,15 @@ function SettingsDialogBody({
                     key={entry.id}
                     type="button"
                     onClick={() => onSelectPage(entry.id)}
-                    className="flex min-h-13 w-full items-center gap-3 border-b border-border px-3.5 text-left last:border-b-0 active:bg-row-active"
+                    className="flex min-h-[60px] w-full items-center gap-3.5 border-b border-border px-4 py-3.5 text-left transition-colors last:border-b-0 active:bg-row-active"
                   >
-                    <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted">
-                      <entry.icon aria-hidden className="size-4 text-muted-foreground" />
+                    <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted">
+                      <entry.icon aria-hidden className="size-[18px] text-muted-foreground" />
                     </span>
                     <span className="min-w-0 flex-1">
-                      <span className="block text-[15px] text-foreground">{entry.label}</span>
+                      <span className="block text-[15px] font-medium leading-snug text-foreground">{entry.label}</span>
                       {multiDevice && (
-                        <span className="block text-[12px] text-subtle-foreground">
+                        <span className="mt-0.5 block text-[12.5px] leading-snug text-subtle-foreground">
                           {entry.perDevice ? "Per device" : "Synced to every device"}
                         </span>
                       )}
@@ -323,7 +323,7 @@ function SettingsDialogBody({
             </nav>
           ) : (
             <>
-              <div className="flex flex-col gap-3 px-6 pt-4 pb-2">
+              <div className="flex flex-col gap-3 px-4 pt-4 pb-2">
                 <p className="text-[13px] leading-relaxed text-muted-foreground">{current.blurb}</p>
                 {multiDevice && <Scope page={current} envs={orderedEnvs} hostId={selectedHostId} onPickHost={setPickedHostId} />}
               </div>
