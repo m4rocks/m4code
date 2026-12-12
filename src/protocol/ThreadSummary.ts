@@ -25,4 +25,8 @@ position: number | null,
 /**
  * What a running session is doing right now (e.g. its active tool title or `"Thinking…"`), cleared once idle.
  */
-currentStep?: string, };
+currentStep?: string, 
+/**
+ * True when this child thread is projected from a provider-native subagent rather than spawned by m4code.
+ */
+native: boolean, };

@@ -144,6 +144,8 @@ export function subagentsForThread(
   for (const entry of parentEntries) {
     if (!("Tool" in entry) || entry.Tool.subagent === null) continue;
     const call = entry.Tool;
+    // Projected native subagents already appear above as real child threads (`child_thread_id`).
+    if (call.child_thread_id) continue;
     const phase = nativeToolPhase(call, parentWorking);
     const title = call.title.trim().length > 0 ? titleInCwd(call, parent?.cwd ?? null) : (call.subagent ?? "Subagent");
     items.push({

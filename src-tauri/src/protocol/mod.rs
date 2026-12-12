@@ -132,6 +132,9 @@ pub struct ThreadSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub current_step: Option<String>,
+    /// True when this child thread is projected from a provider-native subagent rather than spawned by m4code.
+    #[serde(default)]
+    pub native: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, TS)]

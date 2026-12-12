@@ -2,7 +2,7 @@
 //! with a running agent has one actor task: it owns the ACP connection and the conversation model, takes commands
 //! from the RPC layer, and publishes entry, state and summary events.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -250,6 +250,18 @@ impl Hold {
     }
 }
 
+/// A provider-native subagent projected into a real child thread (`native = true`) so it renders identically to a
+/// cross-harness child session in the sidebar and split pane.
+struct NativeSubagent {
+    thread_id: String,
+    thread: Thread,
+    status: ThreadStatus,
+    dirty: Option<usize>,
+    pub_dirty: BTreeSet<usize>,
+    published_len: usize,
+    background: bool,
+}
+
 struct Actor {
     host: Arc<Host>,
     id: String,
@@ -302,6 +314,8 @@ struct Actor {
     chosen_permission: Option<Permission>,
     /// The usage windows this session has watched, so the model is nudged once per window as it nears the limit.
     runway: crate::harness::limits::RunwayTracker,
+    /// Native subagents projected as real child threads, keyed by their parent tool call id.
+    native_subagents: HashMap<String, NativeSubagent>,
 }
 
 pub fn spawn(host: Arc<Host>, id: String) -> Handle {
@@ -373,6 +387,7 @@ async fn run(
         seed_history: false,
         chosen_permission: None,
         runway: Default::default(),
+        native_subagents: HashMap::new(),
     };
     let seeded = host.db.thread_meta(&id)["seedHistory"].as_bool() == Some(true);
     actor.seed_history = seeded;
@@ -458,12 +473,16 @@ impl Actor {
         // The setting is only an override: with nothing set, the harness's own discovery finds its CLI, which is how
         // a machine with `claude` in `~/.local/bin` starts a session without configuring anything.
         let discovered = (adapter.discover)(settings.executable_path(self.harness));
+        let child_edits = (summary.parent_id.is_some() && !summary.side).then(|| {
+            summary.permission != Some(Permission::ReadOnly)
+                && settings.subagent_access(self.harness).edits
+        });
         let input = crate::harness::SessionInput {
             record: &self.id,
             cwd: &self.cwd,
             session_id: self.session_id.as_deref(),
             name: Some(summary.title.clone()),
-            child_edits: None,
+            child_edits,
             settings: &settings,
             executable_override: discovered.as_deref(),
             chrome: settings.chrome_default,
@@ -1356,10 +1375,23 @@ impl Actor {
                     return;
                 }
                 self.heard(&update);
+                if let Some(subagent_call_id) = update
+                    .pointer("/_meta/m4code/subagentCallId")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                {
+                    self.apply_native_subagent_update(&subagent_call_id, &update);
+                    return;
+                }
                 let title = self.thread.title.clone();
                 let context = self.thread.context;
                 if let Some(at) = self.thread.apply(&update) {
                     self.changed(at);
+                    if matches!(self.thread.entries.get(at), Some(Entry::Tool(call)) if call.subagent.is_some())
+                    {
+                        self.sync_native_subagent_call(at, &update);
+                    }
                 } else if self.thread.entries.len() < self.published_len {
                     // A hand-off echo that turned out to carry nothing was taken back after it went out.
                     self.schedule_publish();
@@ -1865,6 +1897,207 @@ impl Actor {
             self.schedule_publish();
             self.dirty = Some(self.dirty.map_or(at, |d| d.min(at)));
         }
+        let cwd = self.cwd.to_string_lossy().into_owned();
+        for child in self.native_subagents.values_mut() {
+            if child.background {
+                continue;
+            }
+            let mut child_first = None;
+            for (at, entry) in child.thread.entries.iter_mut().enumerate() {
+                if let Entry::Tool(call) = entry
+                    && matches!(call.status, ToolStatus::Pending | ToolStatus::Running)
+                {
+                    call.status = ToolStatus::Ended;
+                    child_first.get_or_insert(at);
+                }
+            }
+            if let Some(at) = child_first {
+                for (index, entry) in child.thread.entries.iter().enumerate().skip(at) {
+                    if matches!(entry, Entry::Tool(_)) && index < child.published_len {
+                        child.pub_dirty.insert(index);
+                    }
+                }
+                child.dirty = Some(child.dirty.map_or(at, |d| d.min(at)));
+            }
+            if matches!(child.status, ThreadStatus::Starting | ThreadStatus::Working) {
+                child.status = ThreadStatus::Closed;
+                self.host.db.set_status(&child.thread_id, ThreadStatus::Closed, None, false);
+                self.host.set_current_step(&child.thread_id, None);
+                self.host.publish_row(&child.thread_id);
+            }
+        }
+        let _ = cwd;
+    }
+
+    fn ensure_native_subagent(&mut self, call_id: &str, title: Option<&str>, model: Option<&str>) -> String {
+        if let Some(existing) = self.native_subagents.get(call_id) {
+            return existing.thread_id.clone();
+        }
+        let parent = self.host.db.thread(&self.id);
+        let thread_id = uuid::Uuid::now_v7().to_string();
+        let now = now_ms();
+        let summary = crate::protocol::ThreadSummary {
+            id: thread_id.clone(),
+            project_id: parent.as_ref().and_then(|p| p.project_id.clone()),
+            cwd: self.cwd.to_string_lossy().into_owned(),
+            title: title
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .unwrap_or("Subagent")
+                .chars()
+                .take(120)
+                .collect(),
+            harness: self.harness,
+            model: model
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+                .map(String::from)
+                .or_else(|| parent.as_ref().and_then(|p| p.model.clone())),
+            effort: parent.as_ref().and_then(|p| p.effort.clone()),
+            permission: parent.as_ref().and_then(|p| p.permission),
+            status: ThreadStatus::Working,
+            created_at: now,
+            last_activity: now,
+            parent_id: Some(self.id.clone()),
+            side: false,
+            worktree: parent.as_ref().and_then(|p| p.worktree.clone()),
+            native: true,
+            ..Default::default()
+        };
+        let _ = self.host.db.insert_thread(&summary);
+        self.host.publish(Event::Thread {
+            seq: self.host.next_seq(),
+            thread: summary,
+        });
+        self.native_subagents.insert(
+            call_id.to_string(),
+            NativeSubagent {
+                thread_id: thread_id.clone(),
+                thread: Thread::default(),
+                status: ThreadStatus::Working,
+                dirty: None,
+                pub_dirty: BTreeSet::new(),
+                published_len: 0,
+                background: false,
+            },
+        );
+        thread_id
+    }
+
+    fn apply_native_subagent_update(&mut self, call_id: &str, update: &Value) {
+        let title = update.pointer("/_meta/m4code/subagentTitle").and_then(Value::as_str);
+        self.ensure_native_subagent(call_id, title, None);
+        if let Some(child) = self.native_subagents.get_mut(call_id)
+            && let Some(at) = child.thread.apply(update)
+        {
+            if at < child.published_len {
+                child.pub_dirty.insert(at);
+            }
+            child.dirty = Some(child.dirty.map_or(at, |d| d.min(at)));
+            self.schedule_publish();
+        }
+    }
+
+    fn sync_native_subagent_call(&mut self, at: usize, update: &Value) {
+        let Some(Entry::Tool(call)) = self.thread.entries.get(at) else { return };
+        let call_id = call.id.clone();
+        let title = call.title.clone();
+        let subagent_label = call.subagent.clone();
+        let status = call.status;
+        let background = call.background;
+        let result_text = {
+            let mut parts: Vec<String> = call
+                .content
+                .iter()
+                .filter_map(|c| match c {
+                    crate::harness::thread::ToolContent::Text(t) if !t.trim().is_empty() => Some(t.clone()),
+                    _ => None,
+                })
+                .collect();
+            if parts.is_empty()
+                && let Some(out) = call.details.output.as_deref().filter(|t| !t.trim().is_empty())
+            {
+                parts.push(out.to_string());
+            }
+            parts.join("\n\n")
+        };
+        let raw_input = &update["rawInput"];
+        let prompt = raw_input["prompt"]
+            .as_str()
+            .or_else(|| raw_input["Prompt"].as_str())
+            .or_else(|| raw_input["brief"].as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let model = raw_input["model"].as_str();
+        let generic_title = matches!(title.as_str(), "" | "Agent" | "Task" | "spawnAgent" | "Subagent");
+        let display_title = if !generic_title {
+            Some(title.as_str())
+        } else {
+            subagent_label.as_deref()
+        };
+
+        let child_id = self.ensure_native_subagent(&call_id, display_title, model);
+        if let Some(Entry::Tool(call)) = self.thread.entries.get_mut(at)
+            && call.child_thread_id.as_deref() != Some(child_id.as_str())
+        {
+            call.child_thread_id = Some(child_id.clone());
+            self.changed(at);
+        }
+
+        if let Some(display_title) = display_title.filter(|t| !t.trim().is_empty()) {
+            let short: String = display_title.trim().chars().take(120).collect();
+            if self.host.db.set_title(&child_id, &short) {
+                self.host.publish_row(&child_id);
+            }
+        }
+
+        let new_status = match status {
+            ToolStatus::Pending | ToolStatus::Running => ThreadStatus::Working,
+            ToolStatus::Done => ThreadStatus::Idle,
+            ToolStatus::Failed => ThreadStatus::Failed,
+            ToolStatus::Ended => ThreadStatus::Closed,
+        };
+        let mut status_changed = false;
+        let mut schedule = false;
+        if let Some(child) = self.native_subagents.get_mut(&call_id) {
+            child.background = background;
+            if child.thread.entries.is_empty()
+                && let Some(prompt) = prompt
+            {
+                child.thread.entries.push(Entry::User(prompt));
+                child.dirty = Some(0);
+                schedule = true;
+            }
+            if matches!(status, ToolStatus::Done | ToolStatus::Failed) && !result_text.is_empty() {
+                let has_agent_reply = child.thread.entries.iter().any(|e| matches!(e, Entry::Agent(t) if !t.trim().is_empty()));
+                if !has_agent_reply {
+                    let entry = if status == ToolStatus::Failed {
+                        Entry::notice(result_text, true)
+                    } else {
+                        Entry::Agent(result_text)
+                    };
+                    let idx = child.thread.entries.len();
+                    child.thread.entries.push(entry);
+                    child.dirty = Some(child.dirty.map_or(idx, |d| d.min(idx)));
+                    schedule = true;
+                }
+            }
+            if child.status != new_status {
+                child.status = new_status;
+                status_changed = true;
+            }
+        }
+        if schedule {
+            self.schedule_publish();
+        }
+        if status_changed {
+            self.host.db.set_status(&child_id, new_status, None, false);
+            if !matches!(new_status, ThreadStatus::Starting | ThreadStatus::Working) {
+                self.host.set_current_step(&child_id, None);
+            }
+            self.host.publish_row(&child_id);
+        }
     }
 
     fn ended(&mut self, why: Option<String>) {
@@ -1954,6 +2187,59 @@ impl Actor {
         self.published_len = len;
         let step = current_step_of(&self.thread.entries, &self.cwd.to_string_lossy(), self.turn.is_some());
         self.host.set_current_step(&self.id, step);
+        self.flush_native_subagents();
+    }
+
+    fn flush_native_subagents(&mut self) {
+        let cwd = self.cwd.to_string_lossy().into_owned();
+        for child in self.native_subagents.values_mut() {
+            let len = child.thread.entries.len();
+            if len == child.published_len && child.pub_dirty.is_empty() {
+                continue;
+            }
+            if len < child.published_len {
+                self.host.publish_thread(
+                    Event::Truncate {
+                        thread_id: child.thread_id.clone(),
+                        len: len as u32,
+                    },
+                    &child.thread_id,
+                );
+                child.published_len = len;
+            }
+            for index in std::mem::take(&mut child.pub_dirty) {
+                if index < child.published_len
+                    && let Some(entry) = child.thread.entries.get(index)
+                {
+                    self.host.publish_thread(
+                        Event::Entry {
+                            thread_id: child.thread_id.clone(),
+                            index: index as u32,
+                            entry: entry.clone(),
+                            origin: None,
+                        },
+                        &child.thread_id,
+                    );
+                }
+            }
+            for index in child.published_len..len {
+                if let Some(entry) = child.thread.entries.get(index) {
+                    self.host.publish_thread(
+                        Event::Entry {
+                            thread_id: child.thread_id.clone(),
+                            index: index as u32,
+                            entry: entry.clone(),
+                            origin: None,
+                        },
+                        &child.thread_id,
+                    );
+                }
+            }
+            child.published_len = len;
+            let working = matches!(child.status, ThreadStatus::Starting | ThreadStatus::Working);
+            let step = current_step_of(&child.thread.entries, &cwd, working);
+            self.host.set_current_step(&child.thread_id, step);
+        }
     }
 
     /// A user message joins the conversation, saying how it arrived when that was not the composer's usual send.
@@ -1989,16 +2275,27 @@ impl Actor {
 
     fn save(&mut self) {
         self.touch_activity();
-        let Some(from) = self.dirty.take() else {
-            return;
-        };
-        let changed: Vec<_> = self.thread.entries.iter().enumerate().skip(from).collect();
-        self.host.db.save_entries_with_origins(
-            &self.id,
-            &changed,
-            self.thread.entries.len(),
-            &self.origins,
-        );
+        if let Some(from) = self.dirty.take() {
+            let changed: Vec<_> = self.thread.entries.iter().enumerate().skip(from).collect();
+            self.host.db.save_entries_with_origins(
+                &self.id,
+                &changed,
+                self.thread.entries.len(),
+                &self.origins,
+            );
+        }
+        let empty_origins = BTreeMap::new();
+        for child in self.native_subagents.values_mut() {
+            let Some(from) = child.dirty.take() else { continue };
+            let changed: Vec<_> = child.thread.entries.iter().enumerate().skip(from).collect();
+            self.host.db.save_entries_with_origins(
+                &child.thread_id,
+                &changed,
+                child.thread.entries.len(),
+                &empty_origins,
+            );
+            self.host.db.touch_activity(&child.thread_id, now_ms());
+        }
     }
 
     /// The row's `last_activity`, written at most once a save rather than once a chunk.
@@ -2290,6 +2587,7 @@ mod tests {
             seed_history: false,
             chosen_permission: None,
             runway: Default::default(),
+            native_subagents: HashMap::new(),
         }
     }
 
@@ -2558,5 +2856,93 @@ mod tests {
             "a forced steer emitted a Stopped. notice"
         );
         assert_eq!(actor.origins.get(&0), Some(&EntryOrigin::Steer));
+    }
+
+    #[tokio::test]
+    async fn native_subagent_is_projected_as_a_child_thread_with_live_entries() {
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::Claude);
+        let mut actor = actor(&host, &summary);
+        actor.session_id = Some("s1".into());
+
+        // 1. Parent launches a native Agent subagent.
+        actor
+            .on_event(AcpEvent::Update {
+                session_id: Some("s1".into()),
+                update: json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "call_sub_1",
+                    "title": "Audit MCP wiring",
+                    "kind": "think",
+                    "status": "in_progress",
+                    "rawInput": {
+                        "subagent_type": "Explore",
+                        "description": "Audit MCP wiring",
+                        "prompt": "Find where MCP tools are configured."
+                    },
+                    "_meta": { "m4code": { "subagent": "Explore" } }
+                }),
+            })
+            .await;
+
+        let child_id = match actor.thread.entries.first() {
+            Some(Entry::Tool(call)) => call.child_thread_id.clone().expect("parent call links to child thread"),
+            other => panic!("expected parent tool call, got {other:?}"),
+        };
+        let child_row = host.db.thread(&child_id).expect("child thread persisted");
+        assert_eq!(child_row.parent_id.as_deref(), Some(summary.id.as_str()));
+        assert!(child_row.native);
+        assert!(!child_row.side);
+        assert_eq!(child_row.title, "Audit MCP wiring");
+        assert_eq!(child_row.status, ThreadStatus::Working);
+
+        // 2. Child streams an internal tool call and assistant reply routed via `_meta.m4code.subagentCallId`.
+        actor
+            .on_event(AcpEvent::Update {
+                session_id: Some("s1".into()),
+                update: json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "child_read_1",
+                    "title": "Read src/mcp/mod.rs",
+                    "kind": "read",
+                    "status": "completed",
+                    "_meta": { "m4code": { "subagentCallId": "call_sub_1" } }
+                }),
+            })
+            .await;
+        actor
+            .on_event(AcpEvent::Update {
+                session_id: Some("s1".into()),
+                update: json!({
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": { "type": "text", "text": "MCP tools are configured in session.rs." },
+                    "_meta": { "m4code": { "subagentCallId": "call_sub_1" } }
+                }),
+            })
+            .await;
+
+        // 3. Parent tool call completes.
+        actor
+            .on_event(AcpEvent::Update {
+                session_id: Some("s1".into()),
+                update: json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "call_sub_1",
+                    "status": "completed"
+                }),
+            })
+            .await;
+        actor.flush_publish();
+        actor.save();
+
+        // Parent timeline stays clean (only the single subagent tool call).
+        assert_eq!(actor.thread.entries.len(), 1);
+        // Child thread holds prompt + child's internal tool call + child's assistant reply, and settled to Idle.
+        let child_row = host.db.thread(&child_id).unwrap();
+        assert_eq!(child_row.status, ThreadStatus::Idle);
+        let child_entries = host.db.entries(&child_id);
+        assert!(matches!(child_entries.first(), Some(Entry::User(p)) if p == "Find where MCP tools are configured."));
+        assert!(child_entries.iter().any(|e| matches!(e, Entry::Tool(t) if t.id == "child_read_1")));
+        assert!(child_entries.iter().any(|e| matches!(e, Entry::Agent(t) if t.contains("session.rs"))));
     }
 }

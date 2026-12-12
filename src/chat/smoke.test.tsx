@@ -46,6 +46,7 @@ const detail: ThreadDetail = {
     tokens: 10,
     costUsd: null,
     context: { used: 12_300, size: 200_000 },
+    native: false,
   },
   entries: [
     { User: "Fix the parser" },

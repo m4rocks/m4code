@@ -73,6 +73,7 @@ function detail(entries: Entry[]): ThreadDetail {
       tokens: 0,
       costUsd: null,
       context: null,
+      native: false,
     },
     entries,
     state: state(),

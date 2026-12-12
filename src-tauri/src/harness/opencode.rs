@@ -43,9 +43,8 @@ fn client_meta() -> Value {
     json!({ CHILD_UPDATES: true })
 }
 
-/// A child's update as the conversation's own: OpenCode already gives its tool calls ids and titles of their own
-/// (`<child id>:<call id>`, `<child title>: …`). A child's start and end show as a call of its own that runs in the
-/// background until the child ends, so the session reads as working while it does.
+/// A child's update routed to its projected child thread (`_meta.m4code.subagentCallId`), plus a parent background
+/// call tracking the child's lifecycle so the parent shows as working until the child settles.
 fn child_update(method: &str, params: &Value) -> Vec<Value> {
     // ACP's SDK sends an extension under its name with a leading underscore.
     if method.strip_prefix('_').unwrap_or(method) != CHILD_UPDATE {
@@ -56,13 +55,28 @@ fn child_update(method: &str, params: &Value) -> Vec<Value> {
     let title = params["title"].as_str().filter(|t| !t.trim().is_empty()).unwrap_or("Subagent");
     match (params["type"].as_str(), params["status"].as_str()) {
         (Some("update"), _) if params["update"].is_object() => {
-            let update = &params["update"];
-            // A child's own message would read as the parent's; its tool calls carry what it does.
-            if matches!(update["sessionUpdate"].as_str(), Some("tool_call" | "tool_call_update" | "plan")) { vec![update.clone()] } else { Vec::new() }
+            let mut update = params["update"].clone();
+            if matches!(
+                update["sessionUpdate"].as_str(),
+                Some("agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "tool_call_update" | "plan")
+            ) {
+                if !update["_meta"].is_object() {
+                    update["_meta"] = json!({});
+                }
+                if !update["_meta"]["m4code"].is_object() {
+                    update["_meta"]["m4code"] = json!({});
+                }
+                update["_meta"]["m4code"]["subagentCallId"] = json!(id);
+                update["_meta"]["m4code"]["subagentTitle"] = json!(title);
+                vec![update]
+            } else {
+                Vec::new()
+            }
         }
         (Some("status"), Some("created" | "running")) => vec![json!({
             "sessionUpdate": "tool_call", "toolCallId": id, "title": title, "kind": "think", "status": "in_progress",
-            "_meta": { "m4code": { "background": true } },
+            "rawInput": { "subagent_type": "opencode" },
+            "_meta": { "m4code": { "background": true, "subagent": "opencode" } },
         })],
         (Some("status"), Some(status @ ("completed" | "failed" | "interrupted"))) => {
             let error = params.pointer("/error/message").and_then(Value::as_str);
@@ -75,7 +89,7 @@ fn child_update(method: &str, params: &Value) -> Vec<Value> {
                 "sessionUpdate": "tool_call_update", "toolCallId": id, "title": title,
                 "status": if status == "completed" { "completed" } else { "failed" },
                 "content": [{ "type": "content", "content": { "type": "text", "text": text } }],
-                "_meta": { "m4code": { "background": false } },
+                "_meta": { "m4code": { "background": false, "subagent": "opencode" } },
             })]
         }
         _ => Vec::new(),
@@ -226,7 +240,7 @@ mod tests {
 
     // The shapes OpenCode 2.3.2 sends (`packages/cli/src/acp/child.ts`).
     #[test]
-    fn a_childs_run_and_steps_show_in_the_parent_conversation() {
+    fn a_childs_run_and_steps_route_to_its_projected_child_thread() {
         assert_eq!(client_meta()[CHILD_UPDATES], true);
         let base = json!({"rootSessionId": "root", "childSessionId": "ses_child", "parentSessionId": "root", "depth": 1, "title": "Explore"});
         let with = |extra: Value| { let mut p = base.clone(); p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone()); p };
@@ -234,11 +248,17 @@ mod tests {
         let started = child_update(CHILD_UPDATE, &with(json!({"type": "status", "status": "running"})));
         assert_eq!(started[0]["toolCallId"], "ses_child:run");
         assert_eq!(started[0]["_meta"]["m4code"]["background"], true);
+        assert_eq!(started[0]["_meta"]["m4code"]["subagent"], "opencode");
 
         let step = json!({"sessionUpdate": "tool_call", "toolCallId": "ses_child:call_1", "title": "Explore: Read a.rs", "kind": "read"});
-        assert_eq!(child_update(CHILD_UPDATE, &with(json!({"type": "update", "update": step.clone()}))), [step]);
+        let routed_step = child_update(CHILD_UPDATE, &with(json!({"type": "update", "update": step})));
+        assert_eq!(routed_step.len(), 1);
+        assert_eq!(routed_step[0]["_meta"]["m4code"]["subagentCallId"], "ses_child:run");
+
         let said = json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "I found it"}});
-        assert!(child_update(CHILD_UPDATE, &with(json!({"type": "update", "update": said}))).is_empty(), "the child's words are not the parent's");
+        let routed_said = child_update(CHILD_UPDATE, &with(json!({"type": "update", "update": said})));
+        assert_eq!(routed_said.len(), 1);
+        assert_eq!(routed_said[0]["_meta"]["m4code"]["subagentCallId"], "ses_child:run");
 
         let failed = child_update(CHILD_UPDATE, &with(json!({"type": "status", "status": "failed", "error": {"type": "x", "message": "Rate limited"}})));
         assert_eq!((failed[0]["status"].as_str(), failed[0]["_meta"]["m4code"]["background"].as_bool()), (Some("failed"), Some(false)));

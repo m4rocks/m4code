@@ -86,6 +86,9 @@ pub struct ToolCall {
     /// The agent type, when the call runs one of the harness's own subagents (`subagent_type`).
     #[serde(default)]
     pub subagent: Option<String>,
+    /// The child thread projected for this native subagent call, so the UI opens it the same way as a cross-harness child.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_thread_id: Option<String>,
     /// The adapter says the call runs on after its turn ends, until an update says it ended
     /// (`_meta.m4code.background`), as a subagent started in the background does. The turn ending doesn't settle it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -672,13 +675,23 @@ fn merge_tool(call: &mut ToolCall, update: &Value) {
     }
 }
 
-/// The agent type a tool call starts, when it starts one of the harness's own subagents: Claude Code's Agent tool and
-/// OpenCode's task tool name it in `subagent_type`. Claude Code leaves it out for its general-purpose agent; ACP reports
-/// that tool with the `think` kind together with a description and a prompt.
+/// The agent type a tool call starts, when it starts one of the harness's own subagents: Claude Code's Agent tool,
+/// OpenCode's task tool, Codex's `spawnAgent`, or Antigravity's `invoke_subagent`.
 fn subagent_type(update: &Value) -> Option<String> {
+    if let Some(agent_type) = update.pointer("/_meta/m4code/subagent").and_then(Value::as_str).filter(|t| !t.is_empty()) {
+        return Some(agent_type.to_string());
+    }
     let input = &update["rawInput"];
     if let Some(agent_type) = input["subagent_type"].as_str().filter(|t| !t.is_empty()) {
         return Some(agent_type.to_string());
+    }
+    if let Some(role) = input["Role"].as_str().filter(|t| !t.is_empty())
+        && input["Prompt"].is_string()
+    {
+        return Some(role.to_string());
+    }
+    if input["Subagents"].is_array() {
+        return Some("antigravity".to_string());
     }
     (update["kind"] == "think" && input["description"].is_string() && input["prompt"].is_string()).then(|| "general-purpose".to_string())
 }

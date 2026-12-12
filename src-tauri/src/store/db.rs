@@ -213,6 +213,7 @@ const MIGRATIONS: &[(&str, &str)] = &[
         CREATE INDEX thread_github_order ON thread_github(thread_id, position);
         "#,
     ),
+    ("0008_thread_native", "ALTER TABLE threads ADD COLUMN native INTEGER NOT NULL DEFAULT 0;"),
 ];
 
 pub struct Db(Mutex<Connection>);
@@ -426,7 +427,7 @@ impl Db {
 
     const THREAD_COLUMNS: &'static str = "id, project_id, cwd, title, harness, model, effort, permission, status, status_reason, created_at, \
         last_activity, last_visited_at, settled_at, snoozed_until, pinned_at, archived_at, parent_id, side, worktree, tokens, cost_usd, \
-        context_used, context_size, position";
+        context_used, context_size, position, native";
 
     fn thread_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ThreadSummary> {
         let text = |value: Option<String>| value.map(Value::String);
@@ -459,6 +460,7 @@ impl Db {
             },
             position: r.get(24)?,
             current_step: None,
+            native: r.get::<_, i64>(25)? != 0,
         })
     }
 
@@ -479,15 +481,15 @@ impl Db {
         let connection = self.lock();
         let enum_text = |value: Value| value.as_str().map(String::from);
         connection.execute(
-            "INSERT INTO threads (id, project_id, cwd, title, harness, model, effort, permission, status, created_at, last_activity, parent_id, side, worktree)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            "INSERT INTO threads (id, project_id, cwd, title, harness, model, effort, permission, status, created_at, last_activity, parent_id, side, worktree, native)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 thread.id, thread.project_id, thread.cwd, thread.title,
                 enum_text(serde_json::to_value(thread.harness).unwrap()),
                 thread.model, thread.effort,
                 thread.permission.and_then(|p| enum_text(serde_json::to_value(p).unwrap())),
                 enum_text(serde_json::to_value(thread.status).unwrap()),
-                thread.created_at, thread.last_activity, thread.parent_id, thread.side as i64, thread.worktree,
+                thread.created_at, thread.last_activity, thread.parent_id, thread.side as i64, thread.worktree, thread.native as i64,
             ],
         ).map_err(|e| e.to_string())?;
         Ok(())

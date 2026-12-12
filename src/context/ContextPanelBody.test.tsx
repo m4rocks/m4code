@@ -56,6 +56,7 @@ function thread(overrides: Partial<ThreadSummary> = {}): ThreadSummary {
     tokens: 12_400,
     costUsd: 0.42,
     context: { used: 50_000, size: 200_000 },
+    native: false,
     ...overrides,
   };
 }
@@ -187,6 +188,68 @@ describe("ContextPanelBody", () => {
     expect(useShellLayout.getState().split).toEqual({
       kind: "subagent",
       threadId: "sub-1",
+      toolCallId: null,
+    });
+  });
+
+  it("shows projected native subagents identically to cross-harness subagents without duplicating the tool call", () => {
+    useSelection.setState({ threadId: "t1" });
+    useAppStore.setState({
+      threads: {
+        t1: thread({ id: "t1", status: "working" }),
+        "native-sub-1": thread({
+          id: "native-sub-1",
+          parentId: "t1",
+          native: true,
+          harness: "claude",
+          title: "Explore codebase",
+          status: "working",
+          currentStep: "Grep subagent",
+        }),
+      },
+      details: {
+        t1: {
+          entries: [
+            {
+              Tool: {
+                id: "call-1",
+                title: "Explore codebase",
+                kind: "think",
+                status: "Running",
+                content: [],
+                locations: [],
+                subagent: "Explore",
+                child_thread_id: "native-sub-1",
+                background: false,
+                details: {
+                  command: null,
+                  stdout: null,
+                  stderr: null,
+                  output: null,
+                  elapsed_ms: null,
+                  exit_code: null,
+                  terminal_running: false,
+                  end_line: null,
+                  server: null,
+                  request: null,
+                  response: null,
+                },
+              },
+            },
+          ],
+          state: state(),
+        },
+      },
+    });
+    draw();
+
+    expect(screen.getAllByText("Explore codebase")).toHaveLength(1);
+    expect(screen.getByText("Grep subagent")).toBeTruthy();
+
+    fireEvent.click(screen.getByText("Explore codebase"));
+    expect(useShellLayout.getState().split).toEqual({
+      kind: "subagent",
+      threadId: "native-sub-1",
       toolCallId: null,
     });
   });

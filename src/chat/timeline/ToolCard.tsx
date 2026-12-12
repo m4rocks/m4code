@@ -157,16 +157,22 @@ export function ToolCard({
       ) : null}
     </TraceLine>
   );
+  const subagentTarget =
+    call.child_thread_id
+      ? { kind: "subagent" as const, threadId: call.child_thread_id }
+      : call.subagent !== null && threadId !== undefined
+        ? { kind: "subagent" as const, threadId, toolCallId: call.id }
+        : null;
   const chips =
-    locations.length > 0 || (call.subagent !== null && threadId !== undefined) ? (
+    locations.length > 0 || subagentTarget !== null ? (
       <span className="flex min-w-0 shrink-0 items-center gap-[4px]">
-        {call.subagent !== null && threadId !== undefined ? (
+        {subagentTarget !== null ? (
           <button
             type="button"
             title="Inspect subagent in split pane"
             onClick={(event) => {
               event.stopPropagation();
-              useShellLayout.getState().openSplit({ kind: "subagent", threadId, toolCallId: call.id });
+              useShellLayout.getState().openSplit(subagentTarget);
             }}
             className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-[12px] text-subtle-foreground transition-colors hover:text-foreground"
           >

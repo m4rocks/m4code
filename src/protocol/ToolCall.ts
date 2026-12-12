@@ -17,6 +17,10 @@ locations: Array<[string, number | null]>,
  */
 subagent: string | null, 
 /**
+ * The child thread projected for this native subagent call, so the UI opens it the same way as a cross-harness child.
+ */
+child_thread_id?: string | null, 
+/**
  * The adapter says the call runs on after its turn ends, until an update says it ended
  * (`_meta.m4code.background`), as a subagent started in the background does. The turn ending doesn't settle it.
  */

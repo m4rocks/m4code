@@ -122,7 +122,7 @@ fn list(host: &Host, asking: &str) -> String {
         .db
         .threads()
         .into_iter()
-        .filter(|t| t.parent_id.as_deref() == Some(asking))
+        .filter(|t| t.parent_id.as_deref() == Some(asking) && !t.side)
         .map(|t| {
             let report = report(host, &t.id, 0).map_or(String::new(), |r| format!("\n  latest report: {}", r.chars().take(400).collect::<String>()));
             format!("- {} · {} · {} · {:?}{report}", t.id, t.title, t.harness.name(), t.status)
@@ -133,6 +133,9 @@ fn list(host: &Host, asking: &str) -> String {
 
 fn send(host: &Arc<Host>, asking: &str, args: &Value) -> Result<String, String> {
     let child = child(host, asking, args)?;
+    if child.native {
+        return Err("That subagent is managed natively by its harness and cannot receive follow-up messages.".into());
+    }
     let prompt = prompt_of(args)?;
     let parent = host.db.thread(asking);
     let (host, id) = (host.clone(), child.id.clone());
@@ -168,6 +171,9 @@ async fn wait(host: &Arc<Host>, asking: &str, args: &Value, deadline: i64) -> Re
 
 fn stop(host: &Host, asking: &str, args: &Value) -> Result<String, String> {
     let child = child(host, asking, args)?;
+    if child.native {
+        return Err("That subagent is managed natively by its harness and cannot be stopped individually.".into());
+    }
     let all = host.db.threads();
     let mut tree = vec![child.id.clone()];
     let mut at = 0;

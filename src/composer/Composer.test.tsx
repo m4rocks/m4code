@@ -70,6 +70,7 @@ function summary(overrides: Partial<ThreadSummary> = {}): ThreadSummary {
     tokens: 0,
     costUsd: null,
     context: { used: 42_000, size: 200_000 },
+    native: false,
     ...overrides,
   };
 }

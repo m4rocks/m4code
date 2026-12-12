@@ -34,6 +34,7 @@ function thread(overrides: Partial<ThreadSummary> = {}): ThreadSummary {
     tokens: 0,
     costUsd: null,
     context: null,
+    native: false,
     ...overrides,
   };
 }

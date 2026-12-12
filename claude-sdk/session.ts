@@ -155,6 +155,15 @@ export class ClaudeSession {
   private streamedText = false;
   private streamedThinking = false;
   private readonly streamingTools = new Map<number, StreamingTool>();
+  private readonly childStreams = new Map<
+    string,
+    {
+      messageId?: string;
+      streamedText: boolean;
+      streamedThinking: boolean;
+      streamingTools: Map<number, StreamingTool>;
+    }
+  >();
   private readonly toolNames = new Map<string, string>();
   /** Active non-ambient background tasks (`task_id` -> `toolCallId`) that outlive the turn's `result`. */
   private readonly backgroundTasks = new Map<string, string>();
@@ -363,6 +372,31 @@ export class ClaudeSession {
     });
   }
 
+  private emitSubagentUpdate(parentToolUseId: string, update: Record<string, unknown>): void {
+    const existingMeta = (update._meta && typeof update._meta === "object"
+      ? update._meta
+      : {}) as Record<string, unknown>;
+    const existingM4code = (existingMeta.m4code && typeof existingMeta.m4code === "object"
+      ? existingMeta.m4code
+      : {}) as Record<string, unknown>;
+    this.emitUpdate({
+      ...update,
+      _meta: {
+        ...existingMeta,
+        m4code: { ...existingM4code, subagentCallId: parentToolUseId },
+      },
+    });
+  }
+
+  private childStream(parentToolUseId: string) {
+    let state = this.childStreams.get(parentToolUseId);
+    if (!state) {
+      state = { streamedText: false, streamedThinking: false, streamingTools: new Map() };
+      this.childStreams.set(parentToolUseId, state);
+    }
+    return state;
+  }
+
   private startReaderLoop(): void {
     void (async () => {
       try {
@@ -469,13 +503,49 @@ export class ClaudeSession {
       }
 
       case "stream_event": {
-        if (msg.parent_tool_use_id) break;
+        const parentId = msg.parent_tool_use_id;
+        if (parentId) {
+          this.handleChildStreamEvent(parentId, msg.event as unknown as Record<string, unknown>);
+          break;
+        }
         this.handleStreamEvent(msg.event as unknown as Record<string, unknown>);
         break;
       }
 
       case "assistant": {
-        if (msg.parent_tool_use_id) break;
+        const parentId = msg.parent_tool_use_id;
+        if (parentId) {
+          const child = this.childStream(parentId);
+          const content = (msg.message as { id?: string; content?: unknown[] })?.content;
+          const messageId = (msg.message as { id?: string })?.id ?? child.messageId;
+          if (Array.isArray(content)) {
+            for (const raw of content) {
+              if (!raw || typeof raw !== "object") continue;
+              const block = raw as Record<string, unknown>;
+              if (block.type === "text" && typeof block.text === "string" && !child.streamedText) {
+                this.emitSubagentUpdate(parentId, {
+                  sessionUpdate: "agent_message_chunk",
+                  content: { type: "text", text: block.text },
+                  ...(messageId ? { messageId } : {}),
+                });
+              } else if (block.type === "thinking" && typeof block.thinking === "string" && !child.streamedThinking) {
+                this.emitSubagentUpdate(parentId, {
+                  sessionUpdate: "agent_thought_chunk",
+                  content: { type: "text", text: block.thinking },
+                });
+              } else if (block.type === "tool_use" && typeof block.id === "string" && typeof block.name === "string") {
+                const input = (block.input && typeof block.input === "object"
+                  ? block.input
+                  : {}) as Record<string, unknown>;
+                this.emitToolUse(block.id, block.name, input, parentId);
+              }
+            }
+          }
+          child.streamedText = false;
+          child.streamedThinking = false;
+          child.streamingTools.clear();
+          break;
+        }
         const content = (msg.message as { id?: string; content?: unknown[] })?.content;
         const messageId = (msg.message as { id?: string })?.id ?? this.currentMessageId;
         if (Array.isArray(content)) {
@@ -508,7 +578,7 @@ export class ClaudeSession {
       }
 
       case "user": {
-        if (msg.parent_tool_use_id) break;
+        const parentId = msg.parent_tool_use_id;
         const content = (msg.message as { content?: unknown[] })?.content;
         if (Array.isArray(content)) {
           for (const raw of content) {
@@ -518,9 +588,12 @@ export class ClaudeSession {
               const toolCallId = block.tool_use_id;
               const name = this.toolNames.get(toolCallId) ?? "";
               const isError = block.is_error === true;
-              const isBackground = this.backgroundToolIds.has(toolCallId);
+              const isBackground = !parentId && this.backgroundToolIds.has(toolCallId);
               if (isError && isBackground) {
                 this.backgroundToolIds.delete(toolCallId);
+              }
+              if (!parentId && !isBackground) {
+                this.childStreams.delete(toolCallId);
               }
               const parsed = toolResultContent(block.content);
               const update: Record<string, unknown> = {
@@ -536,7 +609,11 @@ export class ClaudeSession {
               } else if (parsed.text !== undefined) {
                 update.rawOutput = parsed.text;
               }
-              this.emitUpdate(update);
+              if (parentId) {
+                this.emitSubagentUpdate(parentId, update);
+              } else {
+                this.emitUpdate(update);
+              }
             }
           }
         }
@@ -653,15 +730,76 @@ export class ClaudeSession {
     }
   }
 
-  private emitToolUse(id: string, name: string, input: Record<string, unknown>): void {
+  private handleChildStreamEvent(parentId: string, event: Record<string, unknown>): void {
+    const child = this.childStream(parentId);
+    const type = event.type;
+    if (type === "message_start") {
+      const msg = event.message as { id?: string } | undefined;
+      child.messageId = typeof msg?.id === "string" ? msg.id : undefined;
+      child.streamedText = false;
+      child.streamedThinking = false;
+      child.streamingTools.clear();
+    } else if (type === "content_block_start") {
+      const index = typeof event.index === "number" ? event.index : -1;
+      const block = event.content_block as Record<string, unknown> | undefined;
+      if (block?.type === "tool_use" && typeof block.id === "string" && typeof block.name === "string") {
+        this.toolNames.set(block.id, block.name);
+        child.streamingTools.set(index, { id: block.id, name: block.name, inputJson: "" });
+        this.emitSubagentUpdate(parentId, {
+          sessionUpdate: "tool_call",
+          toolCallId: block.id,
+          title: block.name,
+          kind: toolKind(block.name),
+          status: "pending",
+        });
+      }
+    } else if (type === "content_block_delta") {
+      const index = typeof event.index === "number" ? event.index : -1;
+      const delta = event.delta as Record<string, unknown> | undefined;
+      if (!delta) return;
+      if (delta.type === "text_delta" && typeof delta.text === "string" && delta.text.length > 0) {
+        child.streamedText = true;
+        this.emitSubagentUpdate(parentId, {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: delta.text },
+          ...(child.messageId ? { messageId: child.messageId } : {}),
+        });
+      } else if (delta.type === "thinking_delta" && typeof delta.thinking === "string" && delta.thinking.length > 0) {
+        child.streamedThinking = true;
+        this.emitSubagentUpdate(parentId, {
+          sessionUpdate: "agent_thought_chunk",
+          content: { type: "text", text: delta.thinking },
+        });
+      } else if (delta.type === "input_json_delta" && typeof delta.partial_json === "string") {
+        const tool = child.streamingTools.get(index);
+        if (tool) {
+          tool.inputJson += delta.partial_json;
+        }
+      }
+    } else if (type === "content_block_stop") {
+      const index = typeof event.index === "number" ? event.index : -1;
+      const tool = child.streamingTools.get(index);
+      if (tool) {
+        child.streamingTools.delete(index);
+        try {
+          const parsed = tool.inputJson ? (JSON.parse(tool.inputJson) as Record<string, unknown>) : {};
+          this.emitToolUse(tool.id, tool.name, parsed, parentId);
+        } catch {
+          // Wait for the complete `assistant` message to deliver the parsed input.
+        }
+      }
+    }
+  }
+
+  private emitToolUse(id: string, name: string, input: Record<string, unknown>, parentToolUseId?: string): void {
     this.toolNames.set(id, name);
-    if (input.run_in_background === true) {
+    if (!parentToolUseId && input.run_in_background === true) {
       this.backgroundToolIds.add(id);
     }
     const locations = toolLocations(name, input);
     const diffs = toolDiffContent(name, input);
     const meta = toolMeta(name, input);
-    this.emitUpdate({
+    const payload: Record<string, unknown> = {
       sessionUpdate: "tool_call",
       toolCallId: id,
       title: toolTitle(name, input),
@@ -671,10 +809,21 @@ export class ClaudeSession {
       ...(locations.length > 0 ? { locations } : {}),
       ...(diffs.length > 0 ? { content: diffs } : {}),
       ...(meta ? { _meta: meta } : {}),
-    });
+    };
+    if (parentToolUseId) {
+      this.emitSubagentUpdate(parentToolUseId, payload);
+    } else {
+      this.emitUpdate(payload);
+    }
     if (name === "TodoWrite") {
       const plan = todoWriteToPlan(input);
-      if (plan) this.emitUpdate(plan);
+      if (plan) {
+        if (parentToolUseId) {
+          this.emitSubagentUpdate(parentToolUseId, plan);
+        } else {
+          this.emitUpdate(plan);
+        }
+      }
     }
   }
 
