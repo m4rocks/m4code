@@ -1,6 +1,6 @@
 [package]
 name = "m4code"
-version = "1.0.0-alpha.7"
+version = "1.0.0-alpha.8"
 edition = "2024"
 description = "A local-first workspace for coding agents: Claude Code, Codex, OpenCode and Antigravity sessions over one host"
 repository = "https://github.com/m4rocks/m4code"
