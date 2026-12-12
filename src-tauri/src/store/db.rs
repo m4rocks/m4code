@@ -292,6 +292,12 @@ pub struct StoredWindow {
 }
 
 impl Db {
+    pub const FILE_NAME: &str = "state.sqlite";
+
+    pub fn path(data_dir: &Path) -> std::path::PathBuf {
+        data_dir.join(Self::FILE_NAME)
+    }
+
     pub fn open(path: &Path) -> Result<Self, String> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("Could not create {}: {e}", parent.display()))?;

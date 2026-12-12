@@ -18,6 +18,9 @@ use super::Host;
 
 const SYNC_SCOPE: &str = "sync";
 const SKILLS_SYNC_SCOPE: &str = "skills_sync";
+/// Timestamp assigned to pre-existing non-default shared settings that have no `sync` row yet, so they propagate
+/// to newly paired peers while still yielding to any explicit edit (`now_ms()`).
+const BASELINE_SYNC_TS: i64 = 1;
 const MAX_SKILL_MD_BYTES: usize = 256 * 1024;
 const SYNC_INTERVAL: Duration = Duration::from_secs(15);
 const MAX_INVITE_HOPS: u8 = 3;
@@ -277,6 +280,13 @@ pub fn record_skill_remove(host: &Host, name: &str) {
     }
 }
 
+fn get_path<'a>(mut value: &'a Value, path: &str) -> Option<&'a Value> {
+    for segment in path.split('.') {
+        value = value.get(segment)?;
+    }
+    Some(value)
+}
+
 pub fn build_sync_payload(host: &Host) -> SyncPayload {
     let mut settings = BTreeMap::new();
     for (path, raw) in host.db.settings_in_scope(SYNC_SCOPE) {
@@ -284,6 +294,29 @@ pub fn build_sync_payload(host: &Host) -> SyncPayload {
             && let Ok(entry) = serde_json::from_value::<SyncSettingEntry>(raw)
         {
             settings.insert(path, entry);
+        }
+    }
+    // Backfill any shared setting already configured on this host (e.g. before peer sync existed) that does not yet
+    // have an explicit `sync` row, so a newly paired peer receives it instead of staying on defaults.
+    let current = host.settings_value();
+    let defaults = serde_json::to_value(crate::store::Settings::default()).unwrap_or(Value::Null);
+    for &path in SHARED_SETTINGS {
+        if settings.contains_key(path) {
+            continue;
+        }
+        let cur = get_path(&current, path).filter(|v| !v.is_null());
+        let def = get_path(&defaults, path).filter(|v| !v.is_null());
+        if let Some(value) = cur
+            && cur != def
+        {
+            settings.insert(
+                path.to_string(),
+                SyncSettingEntry {
+                    value: value.clone(),
+                    updated_at: BASELINE_SYNC_TS,
+                    origin: host.environment_id.clone(),
+                },
+            );
         }
     }
     let mut skills = BTreeMap::new();
@@ -974,6 +1007,46 @@ mod tests {
         let (_reply_a, changed_a) = apply_sync_payload(&a, payload_b).await;
         assert!(changed_a);
         assert_eq!(a.settings_value()["client"]["theme"], json!("light"));
+    }
+
+    #[tokio::test]
+    async fn preexisting_non_default_settings_sync_without_prior_sync_rows() {
+        let (_da, a) = test_host("a");
+        let (_db, b) = test_host("b");
+
+        // Simulate settings persisted before peer sync existed: stored in `environment`, nothing in `sync`.
+        let mut legacy = crate::store::Settings {
+            follow_up: crate::store::FollowUp::Steer,
+            auto_compact_threshold: 50,
+            shell: Some("/bin/zsh".into()),
+            ..crate::store::Settings::default()
+        };
+        legacy.new_session.model = Some("opus".into());
+        a.db.set_setting("environment", "settings", &serde_json::to_value(&legacy).unwrap());
+        a.db.set_setting("environment", "client", &json!({ "theme": "dark" }));
+        assert!(a.db.settings_in_scope(SYNC_SCOPE).is_empty());
+
+        let payload_a = build_sync_payload(&a);
+        assert_eq!(payload_a.settings.get("follow_up").map(|e| (&e.value, e.updated_at)), Some((&json!("steer"), BASELINE_SYNC_TS)));
+        assert_eq!(payload_a.settings.get("auto_compact_threshold").map(|e| e.value.clone()), Some(json!(50)));
+        assert_eq!(payload_a.settings.get("new_session.model").map(|e| e.value.clone()), Some(json!("opus")));
+        assert_eq!(payload_a.settings.get("client.theme").map(|e| e.value.clone()), Some(json!("dark")));
+        assert!(!payload_a.settings.contains_key("harness"), "default shared settings are not seeded");
+        assert!(!payload_a.settings.contains_key("shell"), "machine-local settings are never synced");
+
+        // An explicit edit on B wins over A's baseline entry, while untouched keys adopt A's values.
+        b.set_setting("auto_compact_threshold", json!(75)).unwrap();
+        let (_reply, changed) = apply_sync_payload(&b, payload_a.clone()).await;
+        assert!(changed);
+        assert_eq!(b.settings().follow_up, crate::store::FollowUp::Steer);
+        assert_eq!(b.settings().new_session.model.as_deref(), Some("opus"));
+        assert_eq!(b.settings_value()["client"]["theme"], json!("dark"));
+        assert_eq!(b.settings().auto_compact_threshold, 75, "explicit edit on B beats A's baseline");
+        assert_eq!(b.settings().shell, None);
+
+        // Re-applying A's payload is a no-op.
+        let (_reply2, changed2) = apply_sync_payload(&b, payload_a).await;
+        assert!(!changed2);
     }
 
     #[tokio::test]

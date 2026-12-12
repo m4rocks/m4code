@@ -80,7 +80,7 @@ impl Host {
     /// interrupted, and their threads reopen on demand.
     pub fn open(data: PathBuf) -> Result<Arc<Self>, String> {
         std::fs::create_dir_all(data.join("blobs")).map_err(|e| format!("Could not create {}: {e}", data.display()))?;
-        let db = Db::open(&data.join("state.sqlite"))?;
+        let db = Db::open(&Db::path(&data))?;
         let environment_id = match db.setting("host", "environmentId").and_then(|v| v.as_str().map(String::from)) {
             Some(id) => id,
             None => {

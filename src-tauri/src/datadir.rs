@@ -10,10 +10,21 @@ pub fn data_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("M4CODE_DATA_DIR") {
         return PathBuf::from(dir);
     }
+    default_data_dir_for(DEV)
+}
+
+/// Persisted data directory for release (`dev = false`) and debug (`dev = true`) builds:
+/// - Windows: `%LOCALAPPDATA%\m4rocks\<m4code|m4code Dev>\data\v1`
+/// - macOS: `~/Library/Application Support/<m4code|m4code-Dev>/v1`
+/// - Linux: `$XDG_DATA_HOME/<m4code|m4codedev>/v1` (default `~/.local/share/...`)
+///
+/// Changing this path without migrating orphans every existing user's `state.sqlite`.
+fn default_data_dir_for(dev: bool) -> PathBuf {
     let org = if cfg!(windows) { "m4rocks" } else { "" };
-    let app = if DEV { "m4code Dev" } else { "m4code" };
+    let app = if dev { "m4code Dev" } else { "m4code" };
     directories::ProjectDirs::from("", org, app)
-        .map(|dirs| dirs.data_local_dir().to_path_buf())
+        // The 1.0 host keeps everything in `v1/`, so it never shares request files or a lock with the legacy app.
+        .map(|dirs| dirs.data_local_dir().join("v1"))
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
@@ -110,5 +121,23 @@ mod tests {
     fn session_ids_cannot_escape_the_directory() {
         assert_eq!(safe_file_stem("../../evil"), "______evil");
         assert_eq!(safe_file_stem("6829d7a1-9e3d_47ca"), "6829d7a1-9e3d_47ca");
+    }
+
+    #[test]
+    fn default_data_dir_matches_persisted_layout() {
+        let local = directories::BaseDirs::new().expect("platform base dirs").data_local_dir().to_path_buf();
+        let release = default_data_dir_for(false);
+        let dev = default_data_dir_for(true);
+        assert_ne!(release, dev, "dev builds must stay separate from installed m4code");
+        if cfg!(target_os = "windows") {
+            assert_eq!(release, local.join("m4rocks").join("m4code").join("data").join("v1"));
+            assert_eq!(dev, local.join("m4rocks").join("m4code Dev").join("data").join("v1"));
+        } else if cfg!(target_os = "macos") {
+            assert_eq!(release, local.join("m4code").join("v1"));
+            assert_eq!(dev, local.join("m4code-Dev").join("v1"));
+        } else {
+            assert_eq!(release, local.join("m4code").join("v1"));
+            assert_eq!(dev, local.join("m4codedev").join("v1"));
+        }
     }
 }

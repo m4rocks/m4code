@@ -40,7 +40,7 @@ pub struct Attached {
 
 /// Reads the current `Settings` from the SQLite database in `data_dir`, or returns defaults if absent.
 pub fn read_settings(data_dir: &std::path::Path) -> Settings {
-    let path = data_dir.join("m4code.db");
+    let path = db::Db::path(data_dir);
     if !path.is_file() {
         return Settings::default();
     }
@@ -56,4 +56,20 @@ pub(crate) fn keep_picked<T>(models: Vec<T>, picked: &[String], id: impl Fn(&T) 
         return models;
     }
     models.into_iter().filter(|m| picked.iter().any(|p| p == id(m))).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_settings_reads_the_host_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = db::Db::open(&db::Db::path(dir.path())).unwrap();
+        let saved = Settings { chrome_default: true, auto_compact_threshold: 75, ..Settings::default() };
+        db.set_setting("environment", "settings", &serde_json::to_value(&saved).unwrap());
+        let loaded = read_settings(dir.path());
+        assert!(loaded.chrome_default);
+        assert_eq!(loaded.auto_compact_threshold, 75);
+    }
 }
