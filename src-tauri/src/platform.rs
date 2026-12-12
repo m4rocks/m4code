@@ -90,10 +90,6 @@ pub fn find_executable(name: &str) -> Option<PathBuf> {
 #[cfg(unix)]
 pub(crate) static LOGIN_PATH: std::sync::Mutex<Option<std::ffi::OsString>> = std::sync::Mutex::new(None);
 
-/// Tests that put a directory in `LOGIN_PATH` hold this, so two of them don't overwrite each other's.
-#[cfg(all(unix, test))]
-pub(crate) static LOGIN_PATH_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 /// The first caller reads the login shell's PATH and every other waits for that read, so a lookup that runs before the
 /// startup read is done gets its answer instead of a miss. Tests skip it: they set `LOGIN_PATH` themselves, and a
 /// real login shell would overwrite it.
