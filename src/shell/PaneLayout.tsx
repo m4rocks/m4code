@@ -115,6 +115,8 @@ export function PaneLayout({
   const showSplit = !narrow && splitActive && split != null;
   const showTerminal = terminalOpen && bottom != null;
   // A collapsed pane is still in the tree (see above), so it is made inert: Tab and screen readers skip what is hidden.
+  // It and its separator are also `disabled`: the library offers a drag target at every edge between two panels,
+  // hidden separator or not, so a hidden pane could otherwise be pulled open from the edge of the conversation.
 
   const leftExpanded = useRef(showLeft);
   const rightExpanded = useRef(showRight);
@@ -203,6 +205,7 @@ export function PaneLayout({
         <ResizablePanel
           id="left"
           panelRef={leftPanel}
+          disabled={!showLeft}
           collapsible
           collapsedSize={0}
           defaultSize={showLeft ? loadWidth("left") : 0}
@@ -213,7 +216,7 @@ export function PaneLayout({
         >
           <div inert={!showLeft} className="h-full min-h-0 overflow-hidden bg-background">{left}</div>
         </ResizablePanel>
-        <ResizableHandle withHandle className={cn(line, !showLeft && "hidden")} />
+        <ResizableHandle withHandle disabled={!showLeft} className={cn(line, !showLeft && "hidden")} />
 
         <ResizablePanel id="center" minSize="30" className="min-w-0">
           {/* The session list runs the window's full height; the top bar and everything under it sit beside it. */}
@@ -245,10 +248,11 @@ export function PaneLayout({
                         <ResizablePanel id="main" minSize="35" className="min-w-0">
                           <div className="h-full min-h-0 overflow-hidden bg-background">{main}</div>
                         </ResizablePanel>
-                        <ResizableHandle withHandle className={cn(line, !showSplit && "hidden")} />
+                        <ResizableHandle withHandle disabled={!showSplit} className={cn(line, !showSplit && "hidden")} />
                         <ResizablePanel
                           id="split"
                           panelRef={splitPanel}
+                          disabled={!showSplit}
                           collapsible
                           collapsedSize={0}
                           // Chat keeps most of the row; the split pane extends beside it like editor mode.
@@ -262,10 +266,11 @@ export function PaneLayout({
                       </ResizablePanelGroup>
                     </ResizablePanel>
 
-                    <ResizableHandle withHandle className={cn(rightHandle, !showRight && "hidden")} />
+                    <ResizableHandle withHandle disabled={!showRight} className={cn(rightHandle, !showRight && "hidden")} />
                     <ResizablePanel
                       id="right"
                       panelRef={rightPanel}
+                      disabled={!showRight}
                       collapsible
                       collapsedSize={0}
                       defaultSize={showRight ? loadWidth("cards") : 0}
@@ -278,10 +283,11 @@ export function PaneLayout({
                     </ResizablePanel>
                   </ResizablePanelGroup>
                 </ResizablePanel>
-                <ResizableHandle withHandle className={cn(line, !showTerminal && "hidden")} />
+                <ResizableHandle withHandle disabled={!showTerminal} className={cn(line, !showTerminal && "hidden")} />
                 <ResizablePanel
                   id="terminal"
                   panelRef={terminalPanel}
+                  disabled={!showTerminal}
                   collapsible
                   collapsedSize={0}
                   defaultSize={showTerminal ? "30" : 0}

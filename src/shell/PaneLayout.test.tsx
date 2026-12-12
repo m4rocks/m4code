@@ -100,6 +100,22 @@ describe("PaneLayout", () => {
     expect(screen.getByText("context")).toBeDefined();
   });
 
+  it("locks a hidden pane and its separator, so its edge cannot be dragged open", () => {
+    renderLayout();
+    const locked = () =>
+      ["left", "split", "right", "terminal"].filter((id) => document.getElementById(id)?.hasAttribute("data-disabled"));
+    const lockedSeparators = () => document.querySelectorAll('[data-separator][aria-disabled="true"]').length;
+
+    expect(locked()).toEqual(["split", "terminal"]);
+    expect(lockedSeparators()).toBe(2);
+
+    act(() => toggleTerminal());
+    act(() => useShellLayout.getState().toggleLeft());
+
+    expect(locked()).toEqual(["left", "split"]);
+    expect(lockedSeparators()).toBe(2);
+  });
+
   it("animates only the outer columns group when the left sidebar toggles, leaving the right column untouched", () => {
     renderLayout();
     const columns = document.getElementById("columns");
