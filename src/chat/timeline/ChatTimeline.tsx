@@ -3,6 +3,7 @@ import { ArrowDownToLine } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 
 import { effortLabel } from "@/composer/controls.logic";
+import { useNarrow } from "@/hooks/useMediaQuery";
 import type { Checkpoint } from "@/protocol/Checkpoint";
 import type { ConfigOption } from "@/protocol/ConfigOption";
 import type { Entry } from "@/protocol/Entry";
@@ -170,6 +171,7 @@ function rowOpen(row: TimelineRow, expand: ExpandState): boolean {
 }
 
 export function ChatTimeline({ threadId, readOnly = false }: { threadId: string; readOnly?: boolean }) {
+  const narrow = useNarrow();
   const entries = useAppStore((state) => state.details[threadId]?.entries) ?? EMPTY_ENTRIES;
   const entryTimestamps = useAppStore((state) => state.details[threadId]?.entryTimestamps);
   const entryOrigins = useAppStore((state) => state.details[threadId]?.entryOrigins);
@@ -374,10 +376,11 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
           onPointerDown={markReaderScroll}
           onKeyDown={markReaderScroll}
           aria-label={readOnly ? "Subagent conversation" : "Conversation"}
-          // A click anywhere in the conversation puts the caret back in the message box, unless it was a click on a
-          // control or the end of a text selection — the old app did the same before a typed word.
+          // On desktop, a click anywhere in the conversation puts the caret back in the message box, unless it was a
+          // click on a control or the end of a text selection. Disabled on mobile so tapping to read never opens the
+          // soft keyboard.
           onClick={
-            readOnly
+            readOnly || narrow
               ? undefined
               : (event) => {
                   const target = event.target as HTMLElement | null;

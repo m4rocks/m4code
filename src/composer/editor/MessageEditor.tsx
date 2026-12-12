@@ -5,6 +5,7 @@ import Placeholder from "@tiptap/extension-placeholder";
 import { useEffect, useImperativeHandle, useRef, type Ref } from "react";
 
 import type { ComposerInsert } from "@/composer/composerDraft";
+import { NARROW_QUERY } from "@/hooks/useMediaQuery";
 import type { Attachment } from "@/protocol/Attachment";
 
 import { detectTrigger, type MenuInsert, type TriggerKind } from "../composer.logic";
@@ -197,7 +198,7 @@ export function MessageEditor({
       ...REFERENCE_NODES,
     ],
     content: initial,
-    autofocus: "end",
+    autofocus: typeof window !== "undefined" && window.matchMedia(NARROW_QUERY).matches ? false : "end",
     editorProps: {
       attributes: {
         "aria-label": label,
