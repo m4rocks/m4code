@@ -4,6 +4,7 @@ import { ChatView } from "@/chat/ChatView";
 import { ContextPanel } from "@/context/ContextPanel";
 import { Home } from "@/home/Home";
 import { useNarrow, useWindowMinWidth } from "@/hooks/useMediaQuery";
+import { useVisualViewport } from "@/hooks/useVisualViewport";
 import { cn } from "@/lib/utils";
 import { currentRuntime } from "@/runtime/boot";
 import { useSelection } from "@/runtime/selection";
@@ -40,6 +41,7 @@ const TerminalPane = lazy(() => import("@/terminal/TerminalPane").then((m) => ({
  */
 export function Shell() {
   const narrow = useNarrow();
+  const viewport = useVisualViewport(narrow);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const split = useShellLayout((state) => state.split);
   const threadId = useSelection((state) => state.threadId);
@@ -209,10 +211,15 @@ export function Shell() {
 
   return (
     <div
-      className="relative flex h-full min-h-0 flex-col bg-background"
+      className={cn(
+        "flex h-full min-h-0 flex-col bg-background",
+        narrow && viewport.height !== null ? "fixed inset-x-0 top-0" : "relative",
+      )}
       style={{
+        ...(narrow && viewport.height !== null ? { height: `${viewport.height}px` } : undefined),
+        ...(narrow && viewport.offsetTop > 0 ? { transform: `translateY(${viewport.offsetTop}px)` } : undefined),
         paddingTop: "env(safe-area-inset-top)",
-        paddingBottom: "env(safe-area-inset-bottom)",
+        paddingBottom: narrow && viewport.keyboardOpen ? "0px" : "env(safe-area-inset-bottom)",
         paddingLeft: "env(safe-area-inset-left)",
         paddingRight: "env(safe-area-inset-right)",
       }}

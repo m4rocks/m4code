@@ -7,6 +7,7 @@ import { HarnessLogo } from "@/components/HarnessLogo";
 import { ModelPicker } from "@/components/ModelPicker";
 import { NEW_SESSION_DRAFT, useComposerDraft } from "@/composer/composerDraft";
 import { rememberSentImages } from "@/composer/sentImages";
+import { useNarrow } from "@/hooks/useMediaQuery";
 import { useModifierHeld } from "@/hooks/useModifierHeld";
 import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
@@ -121,7 +122,9 @@ export function Composer({
     symbols: [],
   });
   const [dragging, setDragging] = useState(false);
+  const [focused, setFocused] = useState(false);
   const [picked, setPicked] = useState<Partial<NewSessionDraft>>({});
+  const narrow = useNarrow();
 
   const editorRef = useRef<MessageEditorHandle>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -529,9 +532,11 @@ export function Composer({
           ? `Enter steers · ${modLabel}Enter queues`
           : `Enter queues · ${modLabel}Enter steers`;
 
+  const hideContextStrip = narrow && focused;
+
   return (
     <TooltipProvider delayDuration={200}>
-      <div className="w-full px-4 pb-4">
+      <div className={cn("w-full px-3 pb-2.5 md:px-4 md:pb-4", hideContextStrip && "px-2.5 pb-1.5")}>
         <div className="mx-auto w-full max-w-3xl">
           <div
             onDragOver={(e) => {
@@ -602,11 +607,26 @@ export function Composer({
               }
               onKeyDown={onKeyDown}
               onFiles={addFiles}
-              onFocus={drainPending}
-              onBlur={flushDraft}
+              onFocus={() => {
+                // Only the text editor counts as "focused": a chip that gets focus back after its drawer closes
+                // must not keep the context strip hidden.
+                setFocused(true);
+                drainPending();
+              }}
+              onBlur={() => {
+                setFocused(false);
+                flushDraft();
+              }}
             />
 
-            <div className="flex flex-wrap items-center gap-2 px-3 py-2.5">
+            <div
+              onMouseDown={(e) => {
+                // Keep focus inside the composer when tapping toolbar controls so hiding/showing the context strip
+                // never shifts the button out from under the pointer before `click` fires.
+                e.preventDefault();
+              }}
+              className="flex flex-wrap items-center gap-2 px-2.5 py-1.5 md:px-3 md:py-2.5"
+            >
               <ModelPicker picker={picker} appearance="composer" />
               <PermissionChip
                 value={threadId === null ? newSession.permission : (summary?.permission ?? null)}
@@ -680,6 +700,8 @@ export function Composer({
               ref={fileInputRef}
               type="file"
               multiple
+              tabIndex={-1}
+              aria-hidden="true"
               className="hidden"
               onChange={(e) => {
                 const files = Array.from(e.target.files ?? []);
@@ -689,43 +711,45 @@ export function Composer({
             />
           </div>
 
-          <div className="mt-2 flex flex-wrap items-center gap-1.5 px-1">
-            <DeviceChip
-              environments={orderedEnvironments}
-              value={targetHostId}
-              locked={threadId !== null}
-              onPick={pickDevice}
-            />
-            {threadId === null && (
-              <ProjectChip
-                projects={projects}
-                value={newSession.projectId}
-                hostId={targetHostId}
-                onPick={(projectId) => pick({ projectId, worktree: false, worktreeName: null })}
+          {!hideContextStrip && (
+            <div className="mt-2 flex flex-wrap items-center gap-1.5 px-1">
+              <DeviceChip
+                environments={orderedEnvironments}
+                value={targetHostId}
+                locked={threadId !== null}
+                onPick={pickDevice}
               />
-            )}
-            <GitChip
-              cwd={cwd}
-              hostId={targetHostId}
-              threadId={threadId}
-              worktree={summary?.worktree ?? null}
-              choice={
-                newSession.worktreeName === null
-                  ? null
-                  : { name: newSession.worktreeName, isNew: newSession.worktree, base: newSession.worktreeBase }
-              }
-              onChoose={
-                threadId === null
-                  ? (choice) =>
-                      pick(
-                        choice === null
-                          ? { worktree: false, worktreeName: null }
-                          : { worktree: choice.isNew, worktreeName: choice.name, worktreeBase: choice.base },
-                      )
-                  : undefined
-              }
-            />
-          </div>
+              {threadId === null && (
+                <ProjectChip
+                  projects={projects}
+                  value={newSession.projectId}
+                  hostId={targetHostId}
+                  onPick={(projectId) => pick({ projectId, worktree: false, worktreeName: null })}
+                />
+              )}
+              <GitChip
+                cwd={cwd}
+                hostId={targetHostId}
+                threadId={threadId}
+                worktree={summary?.worktree ?? null}
+                choice={
+                  newSession.worktreeName === null
+                    ? null
+                    : { name: newSession.worktreeName, isNew: newSession.worktree, base: newSession.worktreeBase }
+                }
+                onChoose={
+                  threadId === null
+                    ? (choice) =>
+                        pick(
+                          choice === null
+                            ? { worktree: false, worktreeName: null }
+                            : { worktree: choice.isNew, worktreeName: choice.name, worktreeBase: choice.base },
+                        )
+                    : undefined
+                }
+              />
+            </div>
+          )}
         </div>
       </div>
     </TooltipProvider>
