@@ -644,7 +644,7 @@ export const ActivityBlock = memo(function ActivityBlock({
                 <button
                   type="button"
                   onClick={() => onFocusStep(block.foldKey, stepExpandKey(cmd))}
-                  className="flex min-w-0 cursor-pointer items-center gap-2 text-left text-[12.5px] text-destructive hover:underline"
+                  className="flex max-w-full min-w-0 cursor-pointer items-center gap-2 text-left text-[12.5px] text-destructive hover:underline"
                 >
                   <Terminal className="size-3.5 shrink-0" aria-hidden />
                   <span className="truncate font-mono">{callTitle(cmd.call, cwd)}</span>

@@ -147,7 +147,19 @@ mod tests {
         let out = if cfg!(windows) {
             std::process::Command::new("cmd").arg("/c").arg(gemini.join("config").join("read-only-hook.cmd")).stdin(std::process::Stdio::null()).output().unwrap()
         } else {
-            std::process::Command::new(gemini.join("config").join("read-only-hook.sh")).stdin(std::process::Stdio::null()).output().unwrap()
+            // A process another test forks before it execs holds an inherited copy of the script's write handle, and
+            // Linux refuses to run a file open for writing until that child has exec'd.
+            let script = gemini.join("config").join("read-only-hook.sh");
+            let mut tries = 0;
+            loop {
+                match std::process::Command::new(&script).stdin(std::process::Stdio::null()).output() {
+                    Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 50 => {
+                        tries += 1;
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    run => break run.unwrap(),
+                }
+            }
         };
         let answer: Value = serde_json::from_str(String::from_utf8_lossy(&out.stdout).trim()).unwrap();
         assert_eq!(answer["decision"], "deny");
