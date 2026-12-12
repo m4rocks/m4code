@@ -2,7 +2,9 @@ import { defineConfig, lazyPlugins } from "vite-plus";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
-const root = new URL(".", import.meta.url).pathname;
+// Decoded, or a space in the checkout's path (m4code's worktrees sit under "Application Support") stays `%20` and
+// every `@/` import fails to resolve.
+const root = decodeURIComponent(new URL(".", import.meta.url).pathname);
 
 /** The host's HTTP port, when `vp run dev` runs beside a `cargo run` host. */
 function hostPort(): string {

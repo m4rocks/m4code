@@ -1,7 +1,6 @@
 import {
   Brackets,
   Brain,
-  Check,
   ChevronRight,
   Clock,
   FileText,
@@ -11,7 +10,6 @@ import {
   Search,
   Square,
   Terminal,
-  X,
 } from "lucide-react";
 import { memo, useEffect, useMemo, useState } from "react";
 
@@ -19,10 +17,8 @@ import { cn } from "@/lib/utils";
 import type { ToolCall } from "@/protocol/ToolCall";
 import type { ToolContent } from "@/protocol/ToolContent";
 import { useShellLayout } from "@/shell/layout";
-import { Badge } from "@/ui/badge";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/ui/collapsible";
 import { Dialog, DialogContent, DialogTitle } from "@/ui/dialog";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/ui/tooltip";
 
 import { openFile } from "../actions";
 import { ChatMarkdown } from "../markdown/ChatMarkdown";
@@ -30,14 +26,12 @@ import { CodeBlock, outputBlock } from "../markdown/CodeBlock";
 import { DiffView } from "../markdown/DiffView";
 import { renderedPreview } from "../markdown/markdown.logic";
 import {
-  callPrimaryPath,
   commandTailLines,
   diffStatsForCall,
+  editedFiles,
   groupExpandedSteps,
   isFailedCommand,
-  isMutationStep,
   liveHeadline,
-  mutationChipLabel,
   rollingLiveSteps,
   settledHeadline,
   shortFileName,
@@ -55,6 +49,8 @@ import {
   toolTextContent,
 } from "./timeline.logic";
 
+/** Edited files named beside a settled block's summary before the rest fold into a count. */
+const MAX_FILE_CHIPS = 4;
 const ACCORDION = "overflow-hidden duration-200 data-open:animate-accordion-down data-closed:animate-accordion-up";
 const KIND_ICONS = {
   execute: Terminal,
@@ -80,15 +76,6 @@ function LiveElapsed({ startedAt }: { startedAt: number | null }) {
   return startedAt === null ? null : <span>{formatDuration(Math.max(0, now - startedAt))}</span>;
 }
 
-function LiveDot() {
-  return (
-    <span className="relative flex size-2 shrink-0 items-center justify-center" aria-hidden>
-      <span className="absolute inline-flex size-full animate-ping rounded-full bg-foreground/40 motion-reduce:hidden" />
-      <span className="relative inline-flex size-1.5 rounded-full bg-foreground/80" />
-    </span>
-  );
-}
-
 function KindIcon({ kind, className }: { kind: string; className?: string }) {
   const action = toolAction(kind);
   const Icon = action in KIND_ICONS ? KIND_ICONS[action as keyof typeof KIND_ICONS] : Brackets;
@@ -105,15 +92,10 @@ function DiffStat({ stats }: { stats: { added: number; removed: number } | null 
   );
 }
 
-function CommandTail({ lines, failed }: { lines: string[]; failed: boolean }) {
+function CommandTail({ lines }: { lines: string[] }) {
   if (lines.length === 0) return null;
   return (
-    <div
-      className={cn(
-        "mt-1.5 overflow-hidden rounded-[6px] border bg-inset px-2.5 py-1.5 font-mono text-[12px] leading-relaxed",
-        failed ? "border-destructive-subtle-border text-destructive-foreground/90" : "border-panel-border text-muted-foreground",
-      )}
-    >
+    <div className="mt-0.5 ml-5.5 overflow-hidden font-mono text-[12px] leading-relaxed text-subtle-foreground">
       {lines.map((line, i) => (
         <div key={i} className="truncate whitespace-pre">{line}</div>
       ))}
@@ -143,7 +125,8 @@ function ExpandedToolRow({
   const details = call.details;
   const stats = useMemo(() => (action === "edit" ? diffStatsForCall(call) : null), [action, call]);
   const running = toolCallIsLive(call);
-  const failed = call.status === "Failed" || (details?.exit_code != null && details.exit_code !== 0);
+  const exitFailed = details?.exit_code != null && details.exit_code !== 0;
+  const failed = call.status === "Failed" || exitFailed;
   const locations = call.locations.slice(0, 2);
   const outputs = open && expandable ? labeledOutput(call) : [];
   const texts = open && expandable ? toolTextContent(call) : [];
@@ -153,35 +136,16 @@ function ExpandedToolRow({
       className={cn(
         "flex min-h-7 w-full min-w-0 items-center gap-2 rounded-md px-1.5 text-[13.5px] transition-colors",
         expandable && "cursor-pointer hover:bg-row-hover",
-        failed ? "text-destructive" : "text-muted-foreground",
+        "text-muted-foreground",
       )}
     >
-      <KindIcon kind={call.kind} className={cn(action === "edit" && "text-foreground/80", failed && "text-destructive")} />
-      <span
-        className={cn(
-          "min-w-0 truncate",
-          action === "execute" && "font-mono text-[12.5px] text-foreground/90",
-          action === "edit" && "text-foreground",
-          running && "shimmer",
-        )}
-      >
+      <KindIcon kind={call.kind} className="text-subtle-foreground" />
+      <span className={cn("min-w-0 truncate", action === "execute" && "font-mono text-[12.5px]", running && "shimmer")}>
         {callTitle(call, cwd)}
       </span>
       <DiffStat stats={stats} />
       <span className="ml-auto flex shrink-0 items-center gap-1.5 tabular-nums">
-        {details?.exit_code != null && (
-          <Badge
-            variant="outline"
-            className={cn(
-              "h-5 rounded-md px-1.5 font-mono text-[11px] font-normal",
-              details.exit_code === 0
-                ? "border-success/30 bg-success-subtle text-success"
-                : "border-destructive-subtle-border bg-destructive-subtle text-destructive",
-            )}
-          >
-            {`Exit ${details.exit_code}`}
-          </Badge>
-        )}
+        {failed && <span className="text-[12px] text-destructive">{exitFailed ? `exit ${details.exit_code}` : "failed"}</span>}
         {details?.elapsed_ms != null && !running && (
           <span className="text-[12px] text-subtle-foreground">{formatDuration(details.elapsed_ms)}</span>
         )}
@@ -219,7 +183,7 @@ function ExpandedToolRow({
                   e.stopPropagation();
                   useShellLayout.getState().openSplit({ kind: "subagent", threadId, toolCallId: call.id });
                 }}
-                className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-panel-border bg-card px-2 text-[12px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-[12px] text-subtle-foreground transition-colors hover:bg-row-hover hover:text-foreground"
               >
                 <PanelRightOpen className="size-[12px]" aria-hidden />
                 Inspect
@@ -234,7 +198,7 @@ function ExpandedToolRow({
                   e.stopPropagation();
                   openFile(path);
                 }}
-                className="h-6 max-w-[200px] shrink-0 cursor-pointer truncate rounded-md border border-panel-border bg-card px-2 font-mono text-[12px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                className="h-6 max-w-[200px] shrink-0 cursor-pointer truncate rounded-md px-1.5 font-mono text-[12px] text-subtle-foreground transition-colors hover:bg-row-hover hover:text-foreground"
               >
                 {locationLabel(path, lineAt, i === 0 ? (details?.end_line ?? null) : null, cwd)}
               </button>
@@ -307,7 +271,7 @@ function ExpandedThoughtRow({
   const line = (
     <div className="flex min-h-7 w-full min-w-0 items-center gap-2 rounded-md px-1.5 text-[13px] text-muted-foreground transition-colors hover:bg-row-hover">
       <Brain className="size-3.5 shrink-0 text-subtle-foreground" aria-hidden />
-      <span className={cn("shrink-0", streaming && "shimmer text-foreground/90")}>
+      <span className={cn("shrink-0", streaming && "shimmer")}>
         {streaming ? "Thinking" : "Thought"}
       </span>
       {preview.length > 0 && <span className="min-w-0 flex-1 truncate text-subtle-foreground">{preview}</span>}
@@ -369,16 +333,6 @@ function ExplorationGroupRow({
     .filter(Boolean)
     .join(", ");
 
-  const fileChips: { key: string; path: string; label: string }[] = [];
-  const seen = new Set<string>();
-  for (const step of reads) {
-    const path = callPrimaryPath(step.call);
-    if (path !== null && !seen.has(path)) {
-      seen.add(path);
-      fileChips.push({ key: step.key, path, label: shortFileName(path) });
-    }
-  }
-
   return (
     <Collapsible open={open} onOpenChange={setOpen}>
       <div className="flex min-h-7 items-center gap-2 rounded-md px-1.5 text-[13px] text-muted-foreground">
@@ -392,27 +346,6 @@ function ExplorationGroupRow({
             <ChevronRight aria-hidden className={cn("size-3 text-subtle-foreground transition-transform", open && "rotate-90")} />
           </button>
         </CollapsibleTrigger>
-        {!open && fileChips.length > 0 && (
-          <div className="flex min-w-0 flex-wrap items-center gap-1 overflow-hidden">
-            {fileChips.slice(0, 3).map((chip) => (
-              <Tooltip key={chip.key}>
-                <TooltipTrigger asChild>
-                  <button
-                    type="button"
-                    onClick={() => openFile(chip.path)}
-                    className="max-w-[160px] cursor-pointer truncate rounded border border-panel-border bg-card px-1.5 py-0.5 font-mono text-[11.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                  >
-                    {chip.label}
-                  </button>
-                </TooltipTrigger>
-                <TooltipContent>{chip.path}</TooltipContent>
-              </Tooltip>
-            ))}
-            {fileChips.length > 3 && (
-              <span className="text-[11.5px] text-subtle-foreground">{`+${fileChips.length - 3}`}</span>
-            )}
-          </div>
-        )}
       </div>
       <CollapsibleContent className={ACCORDION}>
         <div className="mt-1 mb-1 ml-5 flex flex-col gap-0.5 border-l border-border/70 pl-2.5">
@@ -459,15 +392,20 @@ export const ActivityBlock = memo(function ActivityBlock({
   const { steps, live, expanded, stopped, streaming } = block;
   const collapsible = steps.length > 0;
 
-  const mutations = useMemo(() => steps.filter(isMutationStep), [steps]);
-  const failedCommands = useMemo(() => steps.filter(isFailedCommand), [steps]);
-  const hasFailure = failedCommands.length > 0 || steps.some((s) => s.kind === "tool" && s.call.status === "Failed");
+  const edited = useMemo(() => editedFiles(steps), [steps]);
+  const failures = useMemo(
+    () => steps.filter((s) => s.kind === "tool" && (s.call.status === "Failed" || isFailedCommand(s))).length,
+    [steps],
+  );
   const rollingRows = useMemo(() => (live ? rollingLiveSteps(steps) : []), [live, steps]);
   const grouped = useMemo(() => (expanded ? groupExpandedSteps(steps) : []), [expanded, steps]);
   const tuckedCount = Math.max(0, steps.length - rollingRows.length);
   const headline = live ? liveHeadline(steps, cwd, streaming) : settledHeadline(steps, stopped);
   const headlineText = (
-    <span className={cn("truncate", live && "shimmer text-foreground/90 motion-reduce:shimmer-none")}>{headline}</span>
+    <>
+      <span className={cn("truncate", live && "shimmer")}>{headline}</span>
+      {!live && failures > 0 && <span className="shrink-0 text-destructive">{`· ${failures} failed`}</span>}
+    </>
   );
 
   return (
@@ -478,86 +416,47 @@ export const ActivityBlock = memo(function ActivityBlock({
       aria-live={live ? "polite" : undefined}
       className="w-full min-w-0"
     >
-      <div className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1.5 py-1">
+      <div className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1 py-1">
         {collapsible ? (
           <CollapsibleTrigger asChild>
             <button
               type="button"
-              className={cn(
-                "group/act -ml-1 flex min-w-0 cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-left text-[13.5px] transition-colors",
-                "hover:bg-row-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-                hasFailure && !live ? "text-destructive" : "text-muted-foreground hover:text-foreground",
-              )}
+              className="-ml-1 flex min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-[13.5px] text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             >
-              {live ? (
-                <LiveDot />
-              ) : (
-                <ChevronRight
-                  aria-hidden
-                  className={cn("size-3.5 shrink-0 text-subtle-foreground transition-transform", expanded && "rotate-90")}
-                />
-              )}
+              <ChevronRight
+                aria-hidden
+                className={cn("size-3.5 shrink-0 text-subtle-foreground transition-transform", expanded && "rotate-90")}
+              />
               {headlineText}
             </button>
           </CollapsibleTrigger>
         ) : (
-          <span className="-ml-1 flex min-w-0 items-center gap-2 px-1.5 py-1 text-[13.5px] text-muted-foreground">
-            {live && <LiveDot />}
+          <span className="-ml-1 flex min-w-0 items-center gap-1.5 px-1.5 py-1 text-[13.5px] text-muted-foreground">
             {headlineText}
           </span>
         )}
 
-        {!live && !expanded && mutations.length > 0 && (
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-            {mutations.slice(0, 6).map((step) => {
-              const isEdit = toolAction(step.call.kind) === "edit";
-              const label = mutationChipLabel(step.call, cwd);
-              const failed = !isEdit && isFailedCommand(step);
-              const tip = isEdit
-                ? `Inspect diff for ${callPrimaryPath(step.call) ?? label}`
-                : `Inspect output of ${step.call.details?.command ?? label}`;
-              return (
-                <Tooltip key={step.key}>
-                  <TooltipTrigger asChild>
-                    <button
-                      type="button"
-                      onClick={() => onFocusStep(block.foldKey, stepExpandKey(step))}
-                      className={cn(
-                        "inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-md border px-2 font-mono text-[12px] transition-colors",
-                        failed
-                          ? "border-destructive-subtle-border bg-destructive-subtle text-destructive hover:border-destructive/60"
-                          : cn(
-                              "border-panel-border bg-card hover:border-ring hover:bg-accent",
-                              isEdit ? "text-foreground/90" : "text-muted-foreground hover:text-foreground",
-                            ),
-                      )}
-                    >
-                      {isEdit ? (
-                        <Pencil className="size-3 shrink-0 text-subtle-foreground" aria-hidden />
-                      ) : (
-                        <Terminal className="size-3 shrink-0" aria-hidden />
-                      )}
-                      <span className="max-w-[160px] truncate">{label}</span>
-                      {isEdit ? (
-                        <DiffStat stats={diffStatsForCall(step.call)} />
-                      ) : failed ? (
-                        <X className="size-3 shrink-0 text-destructive" aria-hidden />
-                      ) : (
-                        <Check className="size-3 shrink-0 text-success" aria-hidden />
-                      )}
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent>{tip}</TooltipContent>
-                </Tooltip>
-              );
-            })}
-            {mutations.length > 6 && (
+        {!live && !expanded && edited.length > 0 && (
+          <div className="flex min-w-0 flex-wrap items-center gap-1">
+            {edited.slice(0, MAX_FILE_CHIPS).map((file) => (
+              <button
+                key={file.path}
+                type="button"
+                onClick={() => onFocusStep(block.foldKey, file.stepKey)}
+                className="inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-md px-1.5 font-mono text-[12px] text-muted-foreground transition-colors hover:bg-row-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              >
+                <span className="max-w-[160px] truncate">{shortFileName(file.path)}</span>
+                <DiffStat stats={file.stats} />
+              </button>
+            ))}
+            {edited.length > MAX_FILE_CHIPS && (
               <button
                 type="button"
+                aria-label={`Show ${edited.length - MAX_FILE_CHIPS} more edited files`}
                 onClick={() => onToggleBlock(block.foldKey)}
-                className="cursor-pointer rounded px-1.5 py-0.5 text-[12px] text-subtle-foreground hover:bg-row-hover hover:text-foreground"
+                className="cursor-pointer rounded px-1 text-[12px] text-subtle-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
               >
-                {`+${mutations.length - 6} more`}
+                {`+${edited.length - MAX_FILE_CHIPS}`}
               </button>
             )}
           </div>
@@ -568,7 +467,7 @@ export const ActivityBlock = memo(function ActivityBlock({
             <button
               type="button"
               onClick={() => onToggleBlock(block.foldKey)}
-              className="cursor-pointer rounded px-1 py-0.5 transition-colors hover:bg-row-hover hover:text-foreground"
+              className="cursor-pointer rounded px-1 py-0.5 transition-colors hover:text-foreground"
             >
               {expanded ? "Hide earlier" : `${steps.length} steps`}
             </button>
@@ -582,7 +481,7 @@ export const ActivityBlock = memo(function ActivityBlock({
             <button
               type="button"
               onClick={onStop}
-              className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border border-panel-border bg-card px-2 text-[12px] text-muted-foreground transition-colors hover:border-destructive/40 hover:bg-destructive-subtle hover:text-destructive focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-1.5 text-[12px] transition-colors hover:bg-destructive-subtle hover:text-destructive focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             >
               <Square className="size-2.5 fill-current" aria-hidden />
               Stop
@@ -592,7 +491,7 @@ export const ActivityBlock = memo(function ActivityBlock({
       </div>
 
       {live && !expanded && rollingRows.length > 0 && (
-        <div className="mt-0.5 ml-[7px] flex flex-col gap-1 border-l border-border pl-3.5 pb-1">
+        <div className="ml-[7px] flex flex-col gap-1 border-l border-border pl-3.5 pb-1">
           {rollingRows.map((step) => {
             if (step.kind === "commentary") {
               return (
@@ -605,14 +504,14 @@ export const ActivityBlock = memo(function ActivityBlock({
               return (
                 <div key={step.key} className="flex min-h-6 items-center gap-2 text-[13px] text-muted-foreground">
                   <Brain className="size-3.5 shrink-0 text-subtle-foreground" aria-hidden />
-                  <span className={cn("min-w-0 truncate", streaming && "shimmer text-foreground/90")}>
+                  <span className={cn("min-w-0 truncate", streaming && "shimmer")}>
                     {renderedPreview(step.text) || "Thinking…"}
                   </span>
                 </div>
               );
             }
             const action = toolAction(step.call.kind);
-            const tail = action === "execute" ? commandTailLines(step.call, 3) : [];
+            const tail = action === "execute" && toolCallIsLive(step.call) ? commandTailLines(step.call, 3) : [];
             return (
               <div key={step.key} className="min-w-0">
                 <div className="flex min-h-6 items-center gap-2 text-[13px] text-muted-foreground">
@@ -621,43 +520,19 @@ export const ActivityBlock = memo(function ActivityBlock({
                     className={cn(
                       "min-w-0 truncate",
                       action === "execute" && "font-mono text-[12.5px]",
-                      toolCallIsLive(step.call) && "shimmer text-foreground/90",
+                      toolCallIsLive(step.call) && "shimmer",
                     )}
                   >
                     {callTitle(step.call, cwd)}
                   </span>
                   <DiffStat stats={action === "edit" ? diffStatsForCall(step.call) : null} />
-                </div>
-                {tail.length > 0 && <CommandTail lines={tail} failed={isFailedCommand(step)} />}
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      {!live && !expanded && failedCommands.length > 0 && (
-        <div className="mt-1 ml-[7px] flex flex-col gap-2 border-l border-destructive-subtle-border pl-3.5 pb-1">
-          {failedCommands.map((cmd) => {
-            const code = cmd.call.details?.exit_code;
-            return (
-              <div key={cmd.key} className="min-w-0">
-                <button
-                  type="button"
-                  onClick={() => onFocusStep(block.foldKey, stepExpandKey(cmd))}
-                  className="flex max-w-full min-w-0 cursor-pointer items-center gap-2 text-left text-[12.5px] text-destructive hover:underline"
-                >
-                  <Terminal className="size-3.5 shrink-0" aria-hidden />
-                  <span className="truncate font-mono">{callTitle(cmd.call, cwd)}</span>
-                  {code != null && (
-                    <Badge
-                      variant="outline"
-                      className="h-4.5 rounded border-destructive-subtle-border bg-destructive-subtle px-1.5 font-mono text-[10.5px] text-destructive"
-                    >
-                      {`Exit ${code}`}
-                    </Badge>
+                  {isFailedCommand(step) && (
+                    <span className="shrink-0 text-[12px] text-destructive">
+                      {step.call.details?.exit_code ? `exit ${step.call.details.exit_code}` : "failed"}
+                    </span>
                   )}
-                </button>
-                <CommandTail lines={commandTailLines(cmd.call, 3)} failed />
+                </div>
+                <CommandTail lines={tail} />
               </div>
             );
           })}
