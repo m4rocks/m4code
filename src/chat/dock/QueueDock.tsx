@@ -1,32 +1,37 @@
-import { Clock, Pencil, Send, X } from "lucide-react";
+import { ChevronDown, Clock, Paperclip, Pencil, Send, X } from "lucide-react";
 import { useState } from "react";
 
+import { cn } from "@/lib/utils";
 import type { QueuedMessage } from "@/protocol/QueuedMessage";
 import { api } from "@/runtime/api";
 import { useAppStore, patchThreadStateOptimistic } from "@/runtime/store";
+import { Badge } from "@/ui/badge";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/ui/collapsible";
 
 import { editQueuedInComposer, notifyFailure, sendQueuedNow } from "../actions";
 import { firstLine } from "../markdown/markdown.logic";
-import { DockChip } from "../parts";
 
 /**
- * Messages waiting for the running turn, ported from the old app's queue dock: one "2 queued" chip above the
- * message box, and a tray of rows with Send now / Edit / Remove. Edit moves the message, files and all, back into the
- * message box. The tray opens itself when a message joins the queue so a send that was queued is never silent, and
- * closes on the chip.
+ * Messages waiting for the running turn, rendered as a single compact collapsible card right above the composer.
+ * Shows the queue count and next message preview when collapsed; when open, lists each queued message with
+ * always-legible Send now (steer), Edit, and Remove controls plus attachment counts.
  */
 
-const rowAction =
-  "flex size-[20px] shrink-0 items-center justify-center rounded-[5px] text-subtle-foreground opacity-0 transition-opacity outline-none group-hover/queued:opacity-100 focus-visible:opacity-100 hover:text-foreground";
+const iconAction =
+  "flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-subtle-foreground transition-colors outline-none hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40";
 
 function QueueRow({
   threadId,
   message,
+  order,
+  showOrder,
   canSteer,
   steeringReason,
 }: {
   threadId: string;
   message: QueuedMessage;
+  order: number;
+  showOrder: boolean;
   canSteer: boolean;
   steeringReason: string | null;
 }) {
@@ -53,24 +58,45 @@ function QueueRow({
     }
   };
 
+  const trimmed = message.text.trim();
+  const attachmentCount = message.attachments.length;
+
   return (
-    <div className="group/queued flex h-[26px] items-center gap-[8px] rounded-[5px] px-[8px] hover:bg-row-hover">
-      <span className="flex w-[14px] shrink-0 justify-center text-muted-foreground">
-        <Clock className="size-[13px]" aria-hidden />
+    <div className="group/queued flex items-start gap-2.5 px-3 py-2 transition-colors hover:bg-row-hover/70">
+      <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center text-[11.5px] font-medium text-subtle-foreground tabular-nums">
+        {showOrder ? order : <Clock className="size-3.5" aria-hidden />}
       </span>
-      <span className="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-[13.5px] text-muted-foreground">
-        {firstLine(message.text)}
-      </span>
-      <span className="flex shrink-0 items-center gap-[2px]">
+
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <span className="line-clamp-2 break-words text-[13.5px] leading-snug text-foreground/90">
+          {trimmed.length > 0 ? trimmed : firstLine(message.text)}
+        </span>
+        {attachmentCount > 0 ? (
+          <Badge
+            variant="outline"
+            className="h-5 w-fit gap-1 rounded-md border-panel-border bg-card px-1.5 text-[11px] font-normal text-muted-foreground"
+          >
+            <Paperclip className="size-2.5" aria-hidden />
+            {`${attachmentCount} ${attachmentCount === 1 ? "attachment" : "attachments"}`}
+          </Badge>
+        ) : null}
+      </div>
+
+      <span className="flex shrink-0 items-center gap-1">
         <button
           type="button"
           aria-label="Send the queued message now"
           title={canSteer ? "Send now" : (steeringReason ?? "Steering is unavailable for this harness")}
           disabled={busy || !canSteer}
           onClick={() => void sendQueuedNow(threadId, message.id, message.text, message.attachments)}
-          className={rowAction}
+          className={cn(
+            "inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-panel-border bg-card px-2 text-[12px] text-muted-foreground transition-colors outline-none",
+            "hover:border-ring hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring",
+            "disabled:pointer-events-none disabled:opacity-40",
+          )}
         >
-          <Send className="size-[13.5px]" aria-hidden />
+          <Send className="size-3" aria-hidden />
+          <span className="hidden sm:inline">Send now</span>
         </button>
         <button
           type="button"
@@ -78,9 +104,9 @@ function QueueRow({
           title="Edit in the message box"
           disabled={busy}
           onClick={() => void edit()}
-          className={rowAction}
+          className={iconAction}
         >
-          <Pencil className="size-[13.5px]" aria-hidden />
+          <Pencil className="size-3.5" aria-hidden />
         </button>
         <button
           type="button"
@@ -88,9 +114,9 @@ function QueueRow({
           title="Remove"
           disabled={busy}
           onClick={() => void remove()}
-          className={rowAction}
+          className={cn(iconAction, "hover:text-destructive")}
         >
-          <X className="size-[13.5px]" aria-hidden />
+          <X className="size-3.5" aria-hidden />
         </button>
       </span>
     </div>
@@ -122,32 +148,40 @@ export function QueueDock({
   const open = tray.open;
 
   return (
-    <div className="flex w-full flex-col gap-[6px]">
-      <div className="flex flex-wrap items-center gap-[6px]">
-        <DockChip
-          lead={<Clock className="size-[13px]" aria-hidden />}
-          open={open}
-          onClick={() => setTray({ count: queued.length, open: !open })}
+    <Collapsible
+      open={open}
+      onOpenChange={(next) => setTray({ count: queued.length, open: next })}
+      className="w-full overflow-hidden rounded-[10px] border border-panel-border bg-card/60"
+    >
+      <CollapsibleTrigger asChild>
+        <button
+          type="button"
+          className="flex h-8 w-full min-w-0 cursor-pointer items-center gap-2 px-3 text-left text-[12.5px] text-muted-foreground transition-colors hover:bg-row-hover/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
         >
-          {`${queued.length} queued`}
-        </DockChip>
-      </div>
-      {open ? (
-        <div className="flex max-h-[200px] w-full flex-col overflow-y-auto rounded-[6px] border border-panel-border bg-background p-[4px] text-[13.5px]">
-          <div className="px-[8px] pt-[3px] pb-[1px] text-[12px] text-subtle-foreground">
-            Queued for after this turn
-          </div>
-          {queued.map((message) => (
+          <Clock className="size-3.5 shrink-0 text-subtle-foreground" aria-hidden />
+          <span className="shrink-0 font-medium text-foreground/90 tabular-nums">{`${queued.length} queued`}</span>
+          <span className="min-w-0 flex-1 truncate text-subtle-foreground">Queued for after this turn</span>
+          <ChevronDown
+            aria-hidden
+            className={cn("size-3.5 shrink-0 text-subtle-foreground transition-transform", open && "rotate-180")}
+          />
+        </button>
+      </CollapsibleTrigger>
+      <CollapsibleContent className="overflow-hidden duration-200 data-open:animate-accordion-down data-closed:animate-accordion-up">
+        <div className="max-h-[210px] divide-y divide-border/50 overflow-y-auto border-t border-border/60 bg-background/80">
+          {queued.map((message, index) => (
             <QueueRow
               key={message.id}
               threadId={threadId}
               message={message}
+              order={index + 1}
+              showOrder={queued.length > 1}
               canSteer={canSteer}
               steeringReason={steeringReason}
             />
           ))}
         </div>
-      ) : null}
-    </div>
+      </CollapsibleContent>
+    </Collapsible>
   );
 }

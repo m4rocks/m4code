@@ -18,6 +18,12 @@ export function GeneralSection({ hostId }: { hostId?: string | null } = {}) {
 
   const theme = themeSetting(sharedSettings);
   const usageDisplay = settingChoice(sharedSettings, "usage_display", ["used", "left"] as const, "used");
+  const activityLayout = settingChoice(
+    sharedSettings,
+    "client.activityLayout",
+    ["single", "split"] as const,
+    "single",
+  );
   const wakeLock = settingFlag(hostSettings, "wake_lock", true);
   const closeToTray = settingFlag(hostSettings, "close_to_tray", true);
   const tailscaleServe = settingFlag(hostSettings, "tailscale_serve", true);
@@ -51,6 +57,21 @@ export function GeneralSection({ hostId }: { hostId?: string | null } = {}) {
                 { value: "left", label: "Left" },
               ]}
               onPick={(next) => writeSetting("usage_display", next)}
+            />
+          }
+        />
+        <SettingRow
+          label="Turn activity"
+          description="Keep a turn's steps and mid-turn commentary in one block, or split into separate strips whenever the agent speaks."
+          control={
+            <SettingSelect
+              label="Turn activity"
+              value={activityLayout}
+              choices={[
+                { value: "single", label: "Single block" },
+                { value: "split", label: "Split on talk" },
+              ]}
+              onPick={(next) => writeSetting("client.activityLayout", next)}
             />
           }
         />

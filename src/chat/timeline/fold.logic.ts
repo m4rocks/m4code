@@ -1,43 +1,54 @@
+import type { ToolCall } from "@/protocol/ToolCall";
 import type { TurnSpan } from "@/protocol/TurnSpan";
 
-import type { TimelineRow } from "./timeline.logic";
+import { toolCallIsLive, type TimelineRow } from "./timeline.logic";
 
 /**
- * Turns, folded the way t3code folds them. Every message of the user's opens a turn, and the turn gets a header row
- * right under the message: "Working for 12s" while the agent works, with everything it does shown below, then
- * "Worked for 1m 3s" once it is done, folded so only the agent's last words stay in view. The header's chevron (or
- * Ctrl+O) opens the turn again.
+ * Turns, organized into single-layer Activity Blocks.
  *
- * What a fold never hides: notices (an error, a stop, a compaction) and a subagent's report. A turn that was
- * stopped or failed is not folded at all, since what it did before it ended is what explains it. A finished turn with
- * nothing to fold (an answer alone) still gets its header, without a chevron, so it says how long it took, unless it
- * is older than the record of its runs and has no time to say.
+ * Every user message opens a turn. Tool calls and thoughts (plus mid-turn agent commentary in `"single"` layout)
+ * belong to an `ActivityBlockData` item rather than nested `TurnHeader → RunRow → ToolCard` wrappers.
+ *
+ * What never hides inside an activity block:
+ * - Notices (compaction, usage limits, errors, stops, handoffs, fresh sessions)
+ * - Subagent report cards
+ * - The agent's final answer (and any trailing agent message actively streaming)
+ * - In `"split"` layout, every mid-turn agent message
  */
 
-export interface TurnHeader {
+export type ActivityLayout = "single" | "split";
+
+export type ActivityStep =
+  | { kind: "tool"; key: string; index: number; call: ToolCall }
+  | { kind: "thought"; key: string; index: number; text: string }
+  | { kind: "commentary"; key: string; index: number; text: string };
+
+export interface ActivityBlockData {
   key: string;
-  /** The expand key for the fold (`foldKey`). */
+  /** Expand key in `ExpandState` (`fold:<turnStart>` or `fold:<turnStart>:<segment>`). */
   foldKey: string;
-  /** The turn is still running: the header counts up and nothing is folded. */
-  working: boolean;
-  /** When the turn started, for the live count; null when the host never said. */
+  steps: ActivityStep[];
+  /** Still actively running: shows pulsing indicator, rolling live window, and ticking elapsed clock. */
+  live: boolean;
+  /** When the turn started, for the live elapsed clock; null when the host never sent one. */
   startedAt: number | null;
-  /** What the finished turn took; null when its runs predate the record of them. */
+  /** Settled duration in ms; null when unknown or for older turns predating `TurnSpan`. */
   durationMs: number | null;
-  /** The fold is open: everything the turn did is shown. */
+  /** The block is open, showing its flat step list. */
   expanded: boolean;
-  /** The turn has something to fold, so the header opens and closes it. */
-  collapsible: boolean;
   /** The user stopped the turn. */
   stopped: boolean;
+  /** The block's last step is a thought currently streaming. */
+  streaming: boolean;
 }
 
 export type FoldedItem =
   | { kind: "row"; key: string; row: TimelineRow }
-  | { kind: "turn"; key: string; header: TurnHeader };
+  | { kind: "activity"; key: string; block: ActivityBlockData }
+  | { kind: "waiting"; key: string; startedAt: number | null; label: string };
 
-export function foldKey(start: number): string {
-  return `fold:${start}`;
+export function foldKey(start: number, segment = 0): string {
+  return segment === 0 ? `fold:${start}` : `fold:${start}:${segment}`;
 }
 
 export interface FoldInput {
@@ -48,47 +59,16 @@ export interface FoldInput {
   running: boolean;
   /** The host's start for the running turn. */
   turnStartedAt: number | null;
-  /** Whether a turn's fold is open. */
+  /** Whether an activity block is open. */
   isOpen: (key: string) => boolean;
-  /** Show every turn whole (find in session is looking through them). */
+  /** Show every activity block expanded (find in session is looking through them). */
   unfoldAll?: boolean;
+  /** `"single"` folds mid-turn commentary into the turn's block; `"split"` keeps every agent message outside. */
+  layout?: ActivityLayout;
 }
 
 function wasStopped(rows: TimelineRow[]): boolean {
   return rows.some((row) => row.kind === "notice" && !row.error && row.text.trim() === "Stopped.");
-}
-
-/** A turn ended early: the agent was stopped, or failed. */
-function endedEarly(rows: TimelineRow[]): boolean {
-  return wasStopped(rows) || rows.some((row) => row.kind === "notice" && row.error);
-}
-
-/** Steps that failed stay in view after the answer: they are what a reader would look for. */
-function failedWork(row: TimelineRow): boolean {
-  return row.kind === "work" && (row.failed || row.live);
-}
-
-/** The rows a closed fold hides: everything before the agent's last words except notices and reports, and the
- *  settled steps after them. */
-export function hiddenRows(rows: TimelineRow[]): Set<string> {
-  let terminal = -1;
-  for (let at = rows.length - 1; at >= 0; at -= 1) {
-    const row = rows[at]!;
-    if (row.kind === "agent" && row.text.trim().length > 0) {
-      terminal = at;
-      break;
-    }
-  }
-  const hidden = new Set<string>();
-  rows.forEach((row, at) => {
-    if (at === terminal) return;
-    if (row.kind === "notice" || row.kind === "report" || row.kind === "user") return;
-    if (terminal !== -1 && at > terminal && (row.kind !== "work" || failedWork(row))) return;
-    hidden.add(row.key);
-  });
-  // Only a boundary (which draws nothing) is not worth a header.
-  const worth = rows.some((row) => hidden.has(row.key) && row.kind !== "boundary");
-  return worth ? hidden : new Set();
 }
 
 /** When the turn covering entries `[start, end)` ran: its own runs, or for a steer, from the steer to the end of the
@@ -117,7 +97,39 @@ export function turnTiming(
   return { startedAt: steeredAt, endedAt, durationMs: endedAt === null ? null : Math.max(0, endedAt - steeredAt) };
 }
 
+function sumStepElapsedMs(steps: ActivityStep[]): number | null {
+  let sum = 0;
+  let any = false;
+  for (const step of steps) {
+    if (step.kind === "tool" && step.call.details?.elapsed_ms !== null && step.call.details?.elapsed_ms !== undefined) {
+      sum += Math.max(0, step.call.details.elapsed_ms);
+      any = true;
+    }
+  }
+  return any ? sum : null;
+}
+
+/** Index of the agent row that stays outside the activity block as the turn's visible answer. */
+function terminalAgentIndex(body: TimelineRow[], live: boolean): number {
+  if (live) {
+    // While live, only keep an agent message outside if it is the very last non-boundary row (actively streaming).
+    for (let at = body.length - 1; at >= 0; at -= 1) {
+      const row = body[at]!;
+      if (row.kind === "boundary") continue;
+      return row.kind === "agent" && row.text.trim().length > 0 ? at : -1;
+    }
+    return -1;
+  }
+  for (let at = body.length - 1; at >= 0; at -= 1) {
+    const row = body[at]!;
+    if (row.kind === "agent" && row.text.trim().length > 0) return at;
+  }
+  return -1;
+}
+
 export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
+  const layout: ActivityLayout = input.layout ?? "single";
+
   // Each user message starts a turn; whatever comes before the first one is a turn of its own.
   const turns: TimelineRow[][] = [];
   for (const row of rows) {
@@ -138,60 +150,161 @@ export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
     // The last turn is the live one only once the host has started it: a session that is still starting, with the
     // message waiting in its queue, has not reopened the turn before it.
     const live = input.running && at === turns.length - 1 && (input.turnStartedAt !== null || open);
-    const pushRows = (list: TimelineRow[]) => {
-      for (const row of list) out.push({ kind: "row", key: row.key, row });
-    };
-    if (opener !== null) pushRows([opener]);
+    const liveStartedAt = input.turnStartedAt ?? (open ? timing.startedAt : null);
 
-    const key = foldKey(start);
-    if (live) {
-      // A live turn counts up from when the host started it, or else from its open run; never from one that ended.
-      out.push({
-        kind: "turn",
-        key: `turn-${start}`,
-        header: {
+    if (opener !== null) out.push({ kind: "row", key: opener.key, row: opener });
+
+    if (body.length === 0) {
+      if (live) {
+        const fk = foldKey(start);
+        out.push({
+          kind: "activity",
           key: `turn-${start}`,
-          foldKey: key,
-          working: true,
-          startedAt: input.turnStartedAt ?? (open ? timing.startedAt : null),
-          durationMs: null,
-          expanded: true,
-          collapsible: false,
-          stopped: false,
-        },
-      });
-      pushRows(body);
+          block: {
+            key: `turn-${start}`,
+            foldKey: fk,
+            steps: [],
+            live: true,
+            startedAt: liveStartedAt,
+            durationMs: null,
+            expanded: false,
+            stopped: false,
+            streaming: false,
+          },
+        });
+      }
       return;
     }
 
-    // The words before a steer belong to a run that is still going: nothing of it folds until the run is over.
-    if (body.length === 0 || open) {
-      pushRows(body);
-      return;
-    }
-    const hidden = endedEarly(body) ? new Set<string>() : hiddenRows(body);
-    const collapsible = hidden.size > 0;
-    // A turn from before runs were placed has no time to say, and with nothing to fold no header is worth drawing.
-    if (!collapsible && timing.durationMs === null) {
-      pushRows(body);
-      return;
-    }
-    const expanded = !collapsible || input.unfoldAll === true || input.isOpen(key);
-    out.push({
-      kind: "turn",
-      key: `turn-${start}`,
-      header: {
-        key: `turn-${start}`,
-        foldKey: key,
-        working: false,
-        startedAt: timing.startedAt,
-        durationMs: timing.durationMs,
-        expanded,
-        collapsible,
-        stopped: wasStopped(body),
-      },
+    const stopped = wasStopped(body);
+    // In "split" mode (or for an earlier turn whose steered run is still open), every agent message stays outside.
+    const keepAllAgentOutside = layout === "split" || (!live && open);
+    const terminal = keepAllAgentOutside ? -1 : terminalAgentIndex(body, live);
+
+    type RawItem =
+      | { kind: "row"; row: TimelineRow }
+      | { kind: "steps"; steps: ActivityStep[] };
+
+    const segments: RawItem[] = [];
+    let pendingSteps: ActivityStep[] = [];
+
+    const flushSteps = () => {
+      if (pendingSteps.length === 0) return;
+      segments.push({ kind: "steps", steps: pendingSteps });
+      pendingSteps = [];
+    };
+
+    body.forEach((row, idx) => {
+      if (row.kind === "notice" || row.kind === "report" || row.kind === "boundary" || row.kind === "user") {
+        flushSteps();
+        segments.push({ kind: "row", row });
+        return;
+      }
+      if (row.kind === "agent") {
+        if (keepAllAgentOutside || idx === terminal) {
+          flushSteps();
+          segments.push({ kind: "row", row });
+          return;
+        }
+        if (row.text.trim().length > 0) {
+          pendingSteps.push({
+            kind: "commentary",
+            key: row.key,
+            index: row.index,
+            text: row.text,
+          });
+        }
+        return;
+      }
+      // `row.kind === "work"`: flatten its items directly into the activity segment (no RunRow layer).
+      for (const item of row.items) {
+        if (item.kind === "tool") {
+          pendingSteps.push({
+            kind: "tool",
+            key: `tool-${item.call.id}`,
+            index: item.index,
+            call: item.call,
+          });
+        } else {
+          pendingSteps.push({
+            kind: "thought",
+            key: `thought-${item.index}`,
+            index: item.index,
+            text: item.text,
+          });
+        }
+      }
     });
-    pushRows(expanded ? body : body.filter((row) => !hidden.has(row.key)));
+    flushSteps();
+
+    const activityCount = segments.filter((seg) => seg.kind === "steps").length;
+    let lastNonBoundarySeg = -1;
+    for (let i = segments.length - 1; i >= 0; i -= 1) {
+      const seg = segments[i]!;
+      if (seg.kind === "row" && seg.row.kind === "boundary") continue;
+      lastNonBoundarySeg = i;
+      break;
+    }
+
+    let activityOrdinal = 0;
+    segments.forEach((seg, segIdx) => {
+      if (seg.kind === "row") {
+        out.push({ kind: "row", key: seg.row.key, row: seg.row });
+        return;
+      }
+      const key = activityOrdinal === 0 ? `turn-${start}` : `turn-${start}-${activityOrdinal}`;
+      const fk = foldKey(start, activityOrdinal);
+      activityOrdinal += 1;
+
+      const hasLiveTool = seg.steps.some((step) => step.kind === "tool" && toolCallIsLive(step.call));
+      const segmentLive = live && (hasLiveTool || segIdx === lastNonBoundarySeg);
+      const lastStep = seg.steps[seg.steps.length - 1];
+      const streaming = segmentLive && lastStep?.kind === "thought";
+      const durationMs = segmentLive
+        ? null
+        : activityCount === 1
+          ? (timing.durationMs ?? sumStepElapsedMs(seg.steps))
+          : sumStepElapsedMs(seg.steps);
+      const expanded = input.unfoldAll === true || input.isOpen(fk);
+
+        out.push({
+          kind: "activity",
+          key,
+          block: {
+            key,
+            foldKey: fk,
+            steps: seg.steps,
+            live: segmentLive,
+            startedAt: segmentLive ? liveStartedAt : timing.startedAt,
+            durationMs,
+            expanded,
+            stopped,
+            streaming,
+          },
+        });
+      });
+
+    // If the turn is still live but its tail is a message/report (not a live ActivityBlock or active compaction
+    // notice), show a trailing shimmering Waiting row so the user sees the agent is still working or waiting.
+    if (live && lastNonBoundarySeg !== -1) {
+      const tail = out[out.length - 1];
+      const tailIsLiveActivity = tail?.kind === "activity" && tail.block.live;
+      const tailIsActiveNotice =
+        tail?.kind === "row" &&
+        tail.row.kind === "notice" &&
+        (tail.row.event?.kind === "Compaction" || tail.row.event?.kind === "Handoff") &&
+        tail.row.event.active;
+      if (!tailIsLiveActivity && !tailIsActiveNotice) {
+        const label = tail?.kind === "row" && tail.row.kind === "report" ? "Waiting on subagent…" : "Waiting…";
+        out.push({
+          kind: "waiting",
+          key: `waiting-${start}`,
+          startedAt: liveStartedAt,
+          label,
+        });
+      }
+    }
   });
+
   return out;
 }

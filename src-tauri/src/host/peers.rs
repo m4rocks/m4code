@@ -26,6 +26,7 @@ const MAX_INVITE_HOPS: u8 = 3;
 /// Machine-local paths (`shell`, `editor`, `claude_path`, `enabled_harnesses`, etc.) stay on their own host.
 pub const SHARED_SETTINGS: &[&str] = &[
     "client.theme",
+    "client.activityLayout",
     "usage_display",
     "harness",
     "new_session.model",

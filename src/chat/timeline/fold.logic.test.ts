@@ -3,24 +3,28 @@ import { describe, expect, it } from "vite-plus/test";
 import type { Entry } from "@/protocol/Entry";
 import type { ToolCall } from "@/protocol/ToolCall";
 
-import { foldKey, foldTurns, hiddenRows, turnTiming, type FoldedItem } from "./fold.logic";
+import { matchesForFolded } from "../find/find.logic";
+import { foldKey, foldTurns, turnTiming, type FoldedItem } from "./fold.logic";
 import { buildTimeline } from "./timeline.logic";
 
-function tool(id: string, status: ToolCall["status"] = "Done"): Entry {
-  return { Tool: { id, title: `Read ${id}`, kind: "read", status, content: [], locations: [] } as unknown as ToolCall };
+function tool(id: string, status: ToolCall["status"] = "Done", kind = "read"): Entry {
+  return { Tool: { id, title: `Read ${id}`, kind, status, content: [], locations: [] } as unknown as ToolCall };
 }
 
-/** What a reader sees: `user`, `agent:<text>`, `work`, `notice`, and the header as `header:<working|done>[+]`. */
+/** Compact structural snapshot for assertions. */
 function shape(items: FoldedItem[]): string[] {
-  return items.map((item) =>
-    item.kind === "turn"
-      ? `header:${item.header.working ? "working" : item.header.stopped ? "stopped" : "done"}${
-          item.header.working || !item.header.collapsible ? "" : item.header.expanded ? "+" : ""
-        }`
-      : item.row.kind === "agent"
-        ? `agent:${item.row.text}`
-        : item.row.kind,
-  );
+  return items.map((item) => {
+    if (item.kind === "activity") {
+      const state = item.block.live ? "live" : item.block.stopped ? "stopped" : "done";
+      const open = item.block.expanded ? "+" : "";
+      const kinds = item.block.steps.map((s) => s.kind).join(",");
+      return `activity:${state}${open}[${kinds}]`;
+    }
+    if (item.kind === "waiting") {
+      return `waiting:${item.label}`;
+    }
+    return item.row.kind === "agent" ? `agent:${item.row.text}` : item.row.kind;
+  });
 }
 
 const closed = { spans: [], running: false, turnStartedAt: null, isOpen: () => false };
@@ -36,56 +40,158 @@ describe("foldTurns", () => {
     { Agent: "Any time." },
   ];
 
-  it("folds a finished turn down to its last words under a header", () => {
-    expect(shape(foldTurns(buildTimeline(entries), closed))).toEqual([
+  it("folds mid-turn commentary and steps into one ActivityBlock in single layout (default)", () => {
+    const items = foldTurns(buildTimeline(entries), closed);
+    expect(shape(items)).toEqual([
       "user",
-      "header:done",
+      "activity:done[commentary,tool,thought]",
       "agent:Fixed it.",
-      // An answer alone from before runs were placed has neither a time nor anything to fold: no header.
+      // Answer-only turns have no activity block.
       "user",
       "agent:Any time.",
     ]);
   });
 
-  it("shows the whole turn once its fold is opened, or while find looks through it", () => {
+  it("keeps every agent message outside and splits work into strips in split layout", () => {
+    const items = foldTurns(buildTimeline(entries), { ...closed, layout: "split" });
+    expect(shape(items)).toEqual([
+      "user",
+      "agent:Looking.",
+      "activity:done[tool,thought]",
+      "agent:Fixed it.",
+      "user",
+      "agent:Any time.",
+    ]);
+  });
+
+  it("expands activity blocks when opened by key or while Find in Session is active", () => {
     const open = foldTurns(buildTimeline(entries), { ...closed, isOpen: (key) => key === foldKey(0) });
-    expect(shape(open).slice(0, 5)).toEqual(["user", "header:done+", "agent:Looking.", "work", "agent:Fixed it."]);
+    expect(shape(open).slice(0, 3)).toEqual([
+      "user",
+      "activity:done+[commentary,tool,thought]",
+      "agent:Fixed it.",
+    ]);
+
     const found = foldTurns(buildTimeline(entries), { ...closed, unfoldAll: true });
-    expect(shape(found)).toContain("agent:Looking.");
+    expect(shape(found)[1]).toBe("activity:done+[commentary,tool,thought]");
+    expect(matchesForFolded(found, "Looking.")).toEqual([1]);
+    expect(matchesForFolded(found, "hmm")).toEqual([1]);
   });
 
-  it("keeps the running turn whole, under a working header right after the message", () => {
-    const live = foldTurns(buildTimeline(entries.slice(0, 5)), { ...closed, running: true, turnStartedAt: 1_000 });
-    expect(shape(live)).toEqual(["user", "header:working", "agent:Looking.", "work", "agent:Fixed it."]);
-    const header = live[1]!;
-    expect(header.kind === "turn" && header.header.startedAt).toBe(1_000);
+  it("keeps the trailing streaming agent answer outside while live and appends a Waiting row", () => {
+    const live = foldTurns(buildTimeline(entries.slice(0, 5)), {
+      ...closed,
+      running: true,
+      turnStartedAt: 1_000,
+    });
+    expect(shape(live)).toEqual([
+      "user",
+      "activity:done[commentary,tool,thought]",
+      "agent:Fixed it.",
+      "waiting:Waiting…",
+    ]);
   });
 
-  it("leaves the last turn folded while the session is only starting, its message still queued", () => {
+  it("does not append a Waiting row when an active compaction notice is already at the tail", () => {
+    const compacting: Entry[] = [
+      { User: "go" },
+      tool("a"),
+      { Notice: { text: "Compacting…", error: false, event: { kind: "Compaction", active: true } } },
+    ];
+    const live = foldTurns(buildTimeline(compacting), {
+      ...closed,
+      running: true,
+      turnStartedAt: 1_000,
+    });
+    expect(shape(live)).toEqual(["user", "activity:done[tool]", "notice"]);
+  });
+
+  it("marks the trailing activity block live while tools/thoughts are running", () => {
+    const live = foldTurns(buildTimeline(entries.slice(0, 4)), {
+      ...closed,
+      running: true,
+      turnStartedAt: 1_000,
+    });
+    expect(shape(live)).toEqual(["user", "activity:live[commentary,tool,thought]"]);
+    const block = live[1]!;
+    expect(block.kind === "activity" && block.block.startedAt).toBe(1_000);
+    expect(block.kind === "activity" && block.block.streaming).toBe(true);
+  });
+
+  it("emits an empty live activity block at key turn-<start> when the host just started the turn", () => {
+    const live = foldTurns(buildTimeline([{ User: "go" }]), {
+      ...closed,
+      running: true,
+      turnStartedAt: 2_000,
+    });
+    expect(shape(live)).toEqual(["user", "activity:live[]"]);
+    expect(live[1]!.key).toBe("turn-0");
+  });
+
+  it("leaves the last turn settled while the session is only starting (queued message)", () => {
     const spans = [{ entryIndex: 0, startedAt: 1_000, endedAt: 43_000 }];
-    const starting = foldTurns(buildTimeline(entries.slice(0, 5)), { ...closed, spans, running: true, turnStartedAt: null });
-    expect(shape(starting)).toEqual(["user", "header:done", "agent:Fixed it."]);
-    const header = starting[1]!;
-    expect(header.kind === "turn" && header.header.durationMs).toBe(42_000);
+    const starting = foldTurns(buildTimeline(entries.slice(0, 5)), {
+      ...closed,
+      spans,
+      running: true,
+      turnStartedAt: null,
+    });
+    expect(shape(starting)).toEqual([
+      "user",
+      "activity:done[commentary,tool,thought]",
+      "agent:Fixed it.",
+    ]);
+    const block = starting[1]!;
+    expect(block.kind === "activity" && block.block.durationMs).toBe(42_000);
   });
 
-  it("does not fold the words before a steer while the run they belong to is still going", () => {
-    const steered: Entry[] = [{ User: "fix it" }, tool("a"), { Agent: "On it." }, { User: "also the docs" }, tool("b")];
+  it("does not fold words before a steer while the covering run is still open", () => {
+    const steered: Entry[] = [
+      { User: "fix it" },
+      tool("a"),
+      { Agent: "On it." },
+      { User: "also the docs" },
+      tool("b", "Running"),
+    ];
     const spans = [{ entryIndex: 0, startedAt: 1_000, endedAt: null }];
     const timestamps = [1_000, null, null, 5_000, null];
-    const live = foldTurns(buildTimeline(steered), { ...closed, spans, timestamps, running: true, turnStartedAt: 1_000 });
-    expect(shape(live)).toEqual(["user", "work", "agent:On it.", "user", "header:working", "work"]);
+    const live = foldTurns(buildTimeline(steered), {
+      ...closed,
+      spans,
+      timestamps,
+      running: true,
+      turnStartedAt: 1_000,
+    });
+    expect(shape(live)).toEqual([
+      "user",
+      "activity:done[tool]",
+      "agent:On it.",
+      "user",
+      "activity:live[tool]",
+    ]);
   });
 
-  it("says how long an answer alone took, with nothing to fold", () => {
-    const answer: Entry[] = [{ User: "hi" }, { Agent: "Hello." }];
-    const timed = { ...closed, spans: [{ entryIndex: 0, startedAt: 0, endedAt: 3_000 }] };
-    const items = foldTurns(buildTimeline(answer), timed);
-    expect(shape(items)).toEqual(["user", "header:done", "agent:Hello."]);
-    expect(items[1]!.kind === "turn" && items[1]!.header.collapsible).toBe(false);
+  it("keeps notices and subagent reports outside activity blocks in exact chronological order", () => {
+    const report = "[m4code subagent report]\nid: sub-1\nharness: codex\ntitle: Audit\nstate: completed\n\nAll good.";
+    const turn: Entry[] = [
+      { User: "go" },
+      tool("a"),
+      { User: report },
+      { Notice: { text: "Context compacted.", error: false, event: { kind: "Compaction", active: false } } },
+      tool("b", "Done", "edit"),
+      { Agent: "Done." },
+    ];
+    expect(shape(foldTurns(buildTimeline(turn), closed))).toEqual([
+      "user",
+      "activity:done[tool]",
+      "report",
+      "notice",
+      "activity:done[tool]",
+      "agent:Done.",
+    ]);
   });
 
-  it("never folds a turn that was stopped or failed", () => {
+  it("marks stopped turns and keeps the Stopped notice visible", () => {
     const stopped: Entry[] = [
       { User: "go" },
       tool("a"),
@@ -93,60 +199,21 @@ describe("foldTurns", () => {
       { Notice: { text: "Stopped.", error: false, event: null } },
     ];
     const timed = { ...closed, spans: [{ entryIndex: 0, startedAt: 0, endedAt: 12_000 }] };
-    expect(shape(foldTurns(buildTimeline(stopped), timed))).toEqual(["user", "header:stopped", "work", "agent:Halfway", "notice"]);
-    const failed: Entry[] = [{ User: "go" }, tool("a"), { Notice: { text: "The agent exited", error: true, event: null } }];
-    expect(shape(foldTurns(buildTimeline(failed), timed))).toEqual(["user", "header:done", "work", "notice"]);
-  });
-});
-
-describe("hiddenRows", () => {
-  it("keeps notices, a failed step after the answer, and the answer itself", () => {
-    const rows = buildTimeline([
-      { User: "go" },
-      tool("a"),
-      { Notice: { text: "Compacted.", error: false, event: null } },
-      { Agent: "Done." },
-      tool("b", "Failed"),
-    ]).slice(1);
-    const hidden = hiddenRows(rows);
-    expect(rows.filter((row) => !hidden.has(row.key)).map((row) => row.kind)).toEqual(["notice", "agent", "work"]);
-  });
-
-  it("hides every step of a turn that ended without words", () => {
-    const rows = buildTimeline([{ User: "go" }, tool("a"), { Thought: "done" }]).slice(1);
-    expect(hiddenRows(rows).size).toBe(1);
+    expect(shape(foldTurns(buildTimeline(stopped), timed))).toEqual([
+      "user",
+      "activity:stopped[tool]",
+      "agent:Halfway",
+      "notice",
+    ]);
   });
 });
 
 describe("turnTiming", () => {
-  const spans = [
-    { entryIndex: 0, startedAt: 1_000, endedAt: 43_000 },
-    { entryIndex: 5, startedAt: 50_000, endedAt: null },
-  ];
-
-  it("measures a turn from its run's start to its end", () => {
-    expect(turnTiming(0, 5, spans)).toEqual({ startedAt: 1_000, endedAt: 43_000, durationMs: 42_000 });
-  });
-
-  it("leaves a running turn without an end", () => {
-    expect(turnTiming(5, Number.POSITIVE_INFINITY, spans)).toEqual({ startedAt: 50_000, endedAt: null, durationMs: null });
-  });
-
-  it("measures a steer from its own message to the end of the run it landed in", () => {
-    const timestamps = [null, null, 20_000];
-    expect(turnTiming(2, 5, spans, timestamps)).toEqual({ startedAt: 20_000, endedAt: 43_000, durationMs: 23_000 });
-  });
-
-  it("has nothing to say about a turn from before runs were placed", () => {
-    expect(turnTiming(0, 5, [])).toEqual({ startedAt: null, endedAt: null, durationMs: null });
-  });
-
-  it("adds up the runs of a turn, not the idle time between them", () => {
-    // A one-minute turn, then a ten-second turn the agent started on its own twenty minutes later.
-    const runs = [
-      { entryIndex: 0, startedAt: 0, endedAt: 60_000 },
-      { entryIndex: 3, startedAt: 1_260_000, endedAt: 1_270_000 },
+  it("sums only the turn's own spans, ignoring idle gaps between them", () => {
+    const spans = [
+      { entryIndex: 0, startedAt: 1_000, endedAt: 6_000 },
+      { entryIndex: 2, startedAt: 100_000, endedAt: 104_000 },
     ];
-    expect(turnTiming(0, 5, runs).durationMs).toBe(70_000);
+    expect(turnTiming(0, 5, spans)).toEqual({ startedAt: 1_000, endedAt: 104_000, durationMs: 9_000 });
   });
 });

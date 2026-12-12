@@ -2,6 +2,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDownToLine } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 
+import { effortLabel } from "@/composer/controls.logic";
 import type { Checkpoint } from "@/protocol/Checkpoint";
 import type { ConfigOption } from "@/protocol/ConfigOption";
 import type { Entry } from "@/protocol/Entry";
@@ -9,24 +10,25 @@ import type { QueuedMessage } from "@/protocol/QueuedMessage";
 import type { TurnSpan } from "@/protocol/TurnSpan";
 import { pendingFor, settledSends, usePendingSends } from "@/runtime/pendingSends";
 import { useAppStore } from "@/runtime/store";
+import { settingChoice } from "@/settings/settings.logic";
 
 import { focusComposer, interruptThread } from "../actions";
-import { matchesFor } from "../find/find.logic";
+import { matchesForFolded } from "../find/find.logic";
 import { useFind } from "../find/useFind";
 import { FindBar } from "../find/FindBar";
+import { withHarnessOptions } from "../message/retry.logic";
+import { SelectionQuote } from "../message/SelectionQuote";
+import { DockChip } from "../parts";
+import { ActivityBlock } from "./ActivityBlock";
 import {
   INITIAL_EXPAND,
   expandReducer,
   isExpanded,
   reportKey,
-  runKey,
-  thoughtKey,
-  toolKey,
   type ExpandAction,
   type ExpandState,
 } from "./expand.logic";
-import { RunRow } from "./RunRow";
-import { SelectionQuote } from "../message/SelectionQuote";
+import { foldTurns, type ActivityBlockData } from "./fold.logic";
 import { turnIsRunning } from "./status.logic";
 import {
   AgentMessageRow,
@@ -35,13 +37,8 @@ import {
   SubagentReportRow,
   UserMessageRow,
 } from "./TimelineRows";
-import { effortLabel } from "@/composer/controls.logic";
-
-import { withHarnessOptions } from "../message/retry.logic";
-import { buildTimeline, type TimelineRow, type WorkItem } from "./timeline.logic";
-import { foldTurns, type TurnHeader } from "./fold.logic";
-import { StartingRow, TurnHeaderRow } from "./TurnHeader";
-import { DockChip } from "../parts";
+import { buildTimeline, type TimelineRow } from "./timeline.logic";
+import { StartingRow, WaitingRow } from "./TurnHeader";
 
 /**
  * The conversation, virtualized so a long session stays smooth.
@@ -63,7 +60,8 @@ const EMPTY_QUEUED: QueuedMessage[] = [];
 
 type TimelineItem =
   | { kind: "row"; key: string; row: TimelineRow }
-  | { kind: "turn"; key: string; header: TurnHeader }
+  | { kind: "activity"; key: string; block: ActivityBlockData }
+  | { kind: "waiting"; key: string; startedAt: number | null; label: string }
   | { kind: "starting"; key: string };
 
 function sameTimelineRow(a: TimelineRow, b: TimelineRow): boolean {
@@ -112,23 +110,15 @@ interface StepRowProps {
   row: TimelineRow;
   checkpoints: Checkpoint[];
   config: ConfigOption[];
-  full: boolean;
   open: boolean;
-  expand: ExpandState | null;
   dispatch: (action: ExpandAction) => void;
-  cwd: string | null;
-  streaming: boolean;
   readOnly: boolean;
 }
 
 function areStepRowPropsEqual(prev: StepRowProps, next: StepRowProps): boolean {
   return (
     prev.threadId === next.threadId &&
-    prev.full === next.full &&
     prev.open === next.open &&
-    prev.expand === next.expand &&
-    prev.cwd === next.cwd &&
-    prev.streaming === next.streaming &&
     prev.readOnly === next.readOnly &&
     prev.dispatch === next.dispatch &&
     prev.checkpoints === next.checkpoints &&
@@ -142,12 +132,8 @@ const StepRow = memo(function StepRow({
   row,
   checkpoints,
   config,
-  full,
   open,
-  expand,
   dispatch,
-  cwd,
-  streaming,
   readOnly,
 }: StepRowProps) {
   switch (row.kind) {
@@ -175,37 +161,14 @@ const StepRow = memo(function StepRow({
           onToggle={() => dispatch({ type: "toggle", key: reportKey(row.index) })}
         />
       );
-    case "work": {
-      const key = runKey(row.index);
-      const only = row.items.length === 1 ? row.items[0] : null;
-      // A run of one step *is* that step, so it is keyed — and opens — as the step rather than as the run.
-      const keyOf = (item: WorkItem) =>
-        item.kind === "tool" ? toolKey(item.call.id) : thoughtKey(item.index);
-      const stepOpen = (item: WorkItem) => (expand !== null ? isExpanded(expand, keyOf(item)) : false);
-      return (
-        <RunRow
-          row={row}
-          open={open}
-          full={full}
-          cwd={cwd}
-          threadId={readOnly ? undefined : threadId}
-          streaming={streaming && (only === null || only.kind === "thought")}
-          stepOpen={stepOpen}
-          onToggle={() => dispatch({ type: "toggle", key: only === null ? key : keyOf(only) })}
-          onToggleStep={(item) => dispatch({ type: "toggle", key: keyOf(item) })}
-        />
-      );
-    }
+    case "work":
+      // `foldTurns` converts every work row into an `ActivityBlockData`.
+      return null;
   }
 }, areStepRowPropsEqual);
 
 function rowOpen(row: TimelineRow, expand: ExpandState): boolean {
   if (row.kind === "report") return isExpanded(expand, reportKey(row.index));
-  if (row.kind === "work") {
-    const only = row.items.length === 1 ? row.items[0] : null;
-    if (only === null) return isExpanded(expand, runKey(row.index));
-    return isExpanded(expand, only.kind === "tool" ? toolKey(only.call.id) : thoughtKey(only.index));
-  }
   return false;
 }
 
@@ -217,6 +180,8 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
   const thread = useAppStore((store) => store.threads[threadId]);
   // A turn waiting on the user is still running: only the host clearing its start says it is over.
   const busy = turnIsRunning(thread?.status, state?.turnStartedAt);
+  const settings = useAppStore((store) => store.settings);
+  const activityLayout = settingChoice(settings, "client.activityLayout", ["single", "split"] as const, "single");
   const cwd = thread?.cwd ?? null;
 
   const [expand, dispatch] = useReducer(expandReducer, INITIAL_EXPAND);
@@ -284,28 +249,21 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
       turnStartedAt,
       isOpen: (key) => isExpanded(expand, key),
       unfoldAll: finding,
+      layout: activityLayout,
     });
     for (const row of pendingRows) folded.push({ kind: "row", key: row.key, row });
     // Until the host starts the turn (which can take seconds while the agent's CLI loads), say that something is
-    // happening; the turn's own "Working for" header takes over once it starts.
-    // Keyed as the turn header that replaces it (`fold.logic`), for the same reason as the pending rows.
+    // happening; the turn's live Activity Block takes over at the exact same key once it starts.
     const lastPending = pendingRows[pendingRows.length - 1];
     if (lastPending !== undefined && turnStartedAt === null) folded.push({ kind: "starting", key: `turn-${lastPending.index}` });
     return folded;
-  }, [rows, pendingRows, spans, entryTimestamps, busy, turnStartedAt, expand, finding]);
+  }, [rows, pendingRows, spans, entryTimestamps, busy, turnStartedAt, expand, finding, activityLayout]);
 
-  // Matches are counted over the conversation's rows and placed by where those rows sit among the items.
-  const matchedRows = useMemo(() => {
-    if (!findOpen) return [];
-    const shown: TimelineRow[] = [];
-    const at: number[] = [];
-    items.forEach((item, index) => {
-      if (item.kind !== "row") return;
-      shown.push(item.row);
-      at.push(index);
-    });
-    return matchesFor(shown, findQuery).map((found) => at[found]!);
-  }, [findOpen, items, findQuery]);
+  // Matches are counted across both rows and activity blocks so Find in Session highlights and scrolls to either.
+  const matchedRows = useMemo(
+    () => (findOpen ? matchesForFolded(items, findQuery) : []),
+    [findOpen, items, findQuery],
+  );
   const matchedSet = useMemo(() => (matchedRows.length === 0 ? null : new Set(matchedRows)), [matchedRows]);
   const matchKey = matchedRows.join(",");
   const matchCount = matchedRows.length;
@@ -313,14 +271,13 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
     if (readOnly) return;
     useFind.getState().setCount(matchCount);
   }, [matchCount, readOnly]);
-  // The last *entry* is the one that gets the wider bottom gap, whatever the status row under it draws.
+  // The last content item gets the wider bottom gap.
   const lastRowIndex = useMemo(() => {
     for (let at = items.length - 1; at >= 0; at -= 1) {
-      if (items[at]!.kind === "row") return at;
+      if (items[at]!.kind !== "starting") return at;
     }
     return -1;
   }, [items]);
-  const lastRow = lastRowIndex === -1 ? undefined : items[lastRowIndex];
 
   const virtualizer = useVirtualizer({
     count: items.length,
@@ -368,6 +325,14 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
   });
 
   const onToggleFold = useCallback((key: string) => dispatch({ type: "toggle", key }), []);
+  const onFocusStep = useCallback((foldKey: string, stepKey: string) => {
+    dispatch({ type: "open", key: foldKey });
+    dispatch({ type: "open", key: stepKey });
+  }, []);
+  const onStopTurn = useCallback(() => {
+    void interruptThread(threadId);
+  }, [threadId]);
+  const isStepOpen = useCallback((key: string) => isExpanded(expand, key), [expand]);
 
   // Ctrl+O opens every step (and every folded output); Esc stops the turn, as the old app's chat scope did.
   useEffect(() => {
@@ -438,12 +403,8 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
           <div ref={contentRef} className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
             {virtualizer.getVirtualItems().map((virtual) => {
               const item = items[virtual.index]!;
-              const lastEntryRow = item.kind === "row" && virtual.index === lastRowIndex;
+              const lastEntryRow = virtual.index === lastRowIndex;
               const open = item.kind === "row" ? rowOpen(item.row, expand) : false;
-              const rowExpand =
-                item.kind === "row" && item.row.kind === "work" && open && item.row.items.length > 1
-                  ? expand
-                  : null;
               return (
                 <div
                   key={item.key}
@@ -461,13 +422,29 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
                 >
                   <div
                     className={
-                      item.kind === "row" && matchedSet !== null && matchedSet.has(virtual.index)
+                      matchedSet !== null && matchedSet.has(virtual.index)
                         ? `${COLUMN} rounded-[5px] bg-card`
                         : COLUMN
                     }
                   >
-                    {item.kind === "turn" ? (
-                      <TurnHeaderRow header={item.header} onToggle={onToggleFold} />
+                    {item.kind === "activity" ? (
+                      <ActivityBlock
+                        block={item.block}
+                        cwd={cwd}
+                        threadId={readOnly ? undefined : threadId}
+                        full={expand.detail}
+                        stepOpen={isStepOpen}
+                        onToggleBlock={onToggleFold}
+                        onToggleStep={onToggleFold}
+                        onFocusStep={onFocusStep}
+                        onStop={readOnly ? undefined : onStopTurn}
+                      />
+                    ) : item.kind === "waiting" ? (
+                      <WaitingRow
+                        startedAt={item.startedAt}
+                        label={item.label}
+                        onStop={readOnly ? undefined : onStopTurn}
+                      />
                     ) : item.kind === "starting" ? (
                       thread ? (
                         <StartingRow
@@ -482,17 +459,8 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
                         row={item.row}
                         checkpoints={item.row.kind === "user" ? checkpoints : EMPTY_CHECKPOINTS}
                         config={item.row.kind === "user" ? config : EMPTY_CONFIG}
-                        full={expand.detail}
                         open={open}
-                        expand={rowExpand}
                         dispatch={dispatch}
-                        cwd={item.row.kind === "work" ? cwd : null}
-                        streaming={
-                          busy &&
-                          lastRow?.kind === "row" &&
-                          lastRow.row.kind === "work" &&
-                          lastRow.row.key === item.row.key
-                        }
                         readOnly={readOnly}
                       />
                     )}

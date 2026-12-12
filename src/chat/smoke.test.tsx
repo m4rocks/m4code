@@ -190,7 +190,9 @@ describe("ChatTimeline", () => {
     renderChat();
 
     expect(screen.queryByText("the file's first line")).toBeNull();
+    // Clicking the activity block opens it to the flat step list, and clicking the tool opens its output.
     fireEvent.click(screen.getByRole("button", { name: /Read tokenizer\.rs/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Read tokenizer\.rs, show details/ }));
     expect(screen.getByText("the file's first line")).toBeTruthy();
   });
 
@@ -220,15 +222,15 @@ describe("ChatTimeline", () => {
     expect(screen.queryByLabelText("Find in session")).toBeNull();
   });
 
-  it("says under the message how long the turn has been working", () => {
+  it("shows live elapsed time while a turn is actively working", () => {
     useAppStore.getState().setDetails("t1", {
       ...detail,
-      entries: [{ User: "Fix the parser" }, { Agent: "Reading the grammar." }],
+      entries: [{ User: "Fix the parser" }, { Thought: "Checking the grammar" }],
       state: { ...detail.state!, pending: [], queued: [], turnStartedAt: Date.now() - 42_000 },
     });
     renderChat();
-    expect(screen.getByText("Working for 42s")).toBeTruthy();
-    expect(screen.getByText("Reading the grammar.")).toBeTruthy();
+    expect(screen.getByText("42s")).toBeTruthy();
+    expect(screen.getByText(/Checking the grammar/)).toBeTruthy();
   });
 
   it("shows a sent message at once, then the host's own in its place", () => {
@@ -253,7 +255,7 @@ describe("ChatTimeline", () => {
     expect(usePendingSends.getState().byThread.t1).toBeUndefined();
   });
 
-  it("folds a finished turn to its last words under how long it worked", () => {
+  it("folds a finished turn to its last words under an outcome receipt", () => {
     useAppStore.getState().setDetails("t1", {
       ...detail,
       summary: { ...detail.summary, status: "idle" },
@@ -268,8 +270,9 @@ describe("ChatTimeline", () => {
     });
     renderChat();
     expect(screen.getByText("Fixed.")).toBeTruthy();
+    expect(screen.getByText("1m 3s")).toBeTruthy();
     expect(screen.queryByText("Reading the grammar.")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Worked for 1m 3s" }));
+    fireEvent.click(screen.getByRole("button", { name: "Thought" }));
     expect(screen.getByText("Reading the grammar.")).toBeTruthy();
   });
 });

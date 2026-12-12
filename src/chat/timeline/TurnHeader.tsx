@@ -1,112 +1,85 @@
-import { ChevronRight } from "lucide-react";
-import { memo, useEffect, useState } from "react";
+import { Square } from "lucide-react";
+import { useEffect, useState } from "react";
 
 import { HarnessLogo } from "@/components/HarnessLogo";
-import { cn } from "@/lib/utils";
 import type { Harness } from "@/protocol/Harness";
-import { TraceIcon, TraceLine, TraceTitle } from "@/ui/trace";
 
-import type { TurnHeader } from "./fold.logic";
 import { formatDuration } from "./status.logic";
 
-/**
- * The line under a message that says how its turn went, as t3code draws it: `Working for 12s` while the agent works,
- * counting up, and `Worked for 1m 3s ›` once it is done, a toggle for the steps and words the fold hides (with no
- * chevron when there is nothing to fold, and `Stopped after 12s` for a turn the user stopped). No spinner:
- * the count shimmers while it moves, as a running line does in shadcn's AI Elements.
- */
-
-/** Seconds since `startedAt`, ticking once a second while the turn runs. */
-function useElapsed(startedAt: number | null, live: boolean): number | null {
+function useElapsed(startedAt: number | null): number | null {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    if (!live || startedAt === null) return undefined;
+    if (startedAt === null) return undefined;
     const id = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(id);
-  }, [live, startedAt]);
+  }, [startedAt]);
   return startedAt === null ? null : Math.max(0, now - startedAt);
 }
 
-function WorkingLabel({ startedAt }: { startedAt: number | null }) {
-  const elapsed = useElapsed(startedAt, true);
-  return <>{elapsed === null ? "Working…" : `Working for ${formatDuration(elapsed)}`}</>;
-}
-
 /**
- * Stands where the turn's header will be, from the moment a message is sent until the host starts its turn: the
- * agent's CLI can take seconds to load, and the screen must not sit still meanwhile.
+ * Stands where the turn's Activity Block will be, from the moment a message is sent until the host starts its turn:
+ * the agent's CLI can take seconds to load, and the screen must not sit still meanwhile.
+ *
+ * Uses the exact same row height, padding, and text styling as `ActivityBlock`'s live header (and no bottom rule),
+ * so handing off to the live block at the same virtualizer key never jumps.
  */
 export function StartingRow({ harness, name, starting }: { harness: Harness; name: string; starting: boolean }) {
   return (
-    <div data-turn="starting" aria-live="polite" className="flex h-8 items-center border-b border-border/50 pb-2">
-      <TraceLine status="running" className="gap-1.5">
+    <div
+      data-turn="starting"
+      aria-live="polite"
+      className="flex min-h-8 items-center gap-2 py-1 text-[13.5px] text-muted-foreground"
+    >
+      <span className="-ml-1 flex min-w-0 items-center gap-2 px-1.5 py-1">
         <HarnessLogo harness={harness} size={13} className="shrink-0 text-muted-foreground" />
-        <TraceTitle>{starting ? `Starting ${name}…` : "Working…"}</TraceTitle>
-      </TraceLine>
+        <span className="truncate shimmer text-foreground/90 motion-reduce:shimmer-none">
+          {starting ? `Starting ${name}…` : "Working…"}
+        </span>
+      </span>
     </div>
   );
 }
 
-export const TurnHeaderRow = memo(function TurnHeaderRow({
-  header,
-  onToggle,
+/**
+ * Sits below trailing agent text (or a subagent card) while the turn is still running — e.g. when the model announced
+ * a background check and is waiting for it to finish. Uses the same live header geometry as `ActivityBlock`.
+ */
+export function WaitingRow({
+  startedAt,
+  label,
+  onStop,
 }: {
-  header: TurnHeader;
-  onToggle: (foldKey: string) => void;
+  startedAt: number | null;
+  label: string;
+  onStop?: () => void;
 }) {
-  if (header.working) {
-    return (
-      <div
-        data-turn="working"
-        aria-live="polite"
-        className="flex h-8 items-center border-b border-border/50 pb-2 tabular-nums"
-      >
-        <TraceLine status="running">
-          <TraceTitle>
-            <WorkingLabel startedAt={header.startedAt} />
-          </TraceTitle>
-        </TraceLine>
-      </div>
-    );
-  }
-  const label = header.stopped
-    ? header.durationMs === null
-      ? "Stopped"
-      : `Stopped after ${formatDuration(header.durationMs)}`
-    : header.durationMs === null
-      ? "Worked"
-      : `Worked for ${formatDuration(header.durationMs)}`;
-  if (!header.collapsible) {
-    // Nothing to fold: the line still says what the turn took.
-    return (
-      <div
-        data-turn="done"
-        className="flex h-8 items-center border-b border-border/50 pb-2 tabular-nums"
-      >
-        <TraceLine>
-          <TraceTitle>{label}</TraceTitle>
-        </TraceLine>
-      </div>
-    );
-  }
+  const elapsed = useElapsed(startedAt);
   return (
-    <div data-turn="done" className="flex h-8 items-center border-b border-border/50 pb-2">
-      <button
-        type="button"
-        aria-expanded={header.expanded}
-        onClick={() => onToggle(header.foldKey)}
-        className={cn(
-          "group/turn -mx-1 flex h-7 cursor-pointer items-center rounded-md px-1 tabular-nums select-none",
-          "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-        )}
-      >
-        <TraceLine className="gap-1">
-          <TraceTitle>{label}</TraceTitle>
-          <TraceIcon className={cn("transition-transform", header.expanded && "rotate-90")}>
-            <ChevronRight />
-          </TraceIcon>
-        </TraceLine>
-      </button>
+    <div
+      data-turn="waiting"
+      aria-live="polite"
+      className="flex min-h-8 items-center gap-2 py-1 text-[13.5px] text-muted-foreground"
+    >
+      <span className="-ml-1 flex min-w-0 items-center gap-2 px-1.5 py-1">
+        <span className="relative flex size-2 shrink-0 items-center justify-center" aria-hidden>
+          <span className="absolute inline-flex size-full animate-ping rounded-full bg-foreground/40 motion-reduce:hidden" />
+          <span className="relative inline-flex size-1.5 rounded-full bg-foreground/80" />
+        </span>
+        <span className="truncate shimmer text-foreground/90 motion-reduce:shimmer-none">{label}</span>
+      </span>
+      <span className="ml-auto flex shrink-0 items-center gap-2 text-[12px] text-subtle-foreground tabular-nums">
+        {elapsed !== null ? <span>{formatDuration(elapsed)}</span> : null}
+        {onStop ? (
+          <button
+            type="button"
+            onClick={onStop}
+            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border border-panel-border bg-card px-2 text-[12px] text-muted-foreground transition-colors hover:border-destructive/40 hover:bg-destructive-subtle hover:text-destructive focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          >
+            <Square className="size-2.5 fill-current" aria-hidden />
+            Stop
+          </button>
+        ) : null}
+      </span>
     </div>
   );
-});
+}
