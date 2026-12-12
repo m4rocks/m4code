@@ -27,6 +27,7 @@ import { Spinner } from "@/ui/spinner";
 import { ChatMarkdown } from "../markdown/ChatMarkdown";
 import { EntryNote } from "./EntryNote";
 import { AgentMessageActions, UserMessageActions } from "../message/MessageActions";
+import { shownText } from "../message/retry.logic";
 import { extractCitations, keepLineBreaks } from "../markdown/markdown.logic";
 import { NoticeCard } from "./NoticeCard";
 import { classifyNotice, harnessOf, type NoticeKindKey } from "./notice.logic";
@@ -122,7 +123,8 @@ export function UserMessageRow({
   config: ConfigOption[];
   readOnly?: boolean;
 }) {
-  const text = row.text.trim();
+  const shown = shownText(row.text, row.origin);
+  const text = shown.trim();
   return (
     <Message align="end" className="group">
       <MessageContent className="gap-2">
@@ -134,7 +136,7 @@ export function UserMessageRow({
         {text.length === 0 ? null : (
           <Bubble align="end" variant="muted">
             <BubbleContent className="rounded-2xl px-4 py-2.5">
-              <ChatMarkdown text={keepLineBreaks(row.text)} sentIn={threadId} />
+              <ChatMarkdown text={keepLineBreaks(shown)} sentIn={threadId} />
             </BubbleContent>
           </Bubble>
         )}
@@ -143,7 +145,7 @@ export function UserMessageRow({
         <UserMessageActions
           threadId={threadId}
           entryIndex={row.index}
-          text={row.text}
+          text={shown}
           checkpoints={checkpoints}
           config={config}
         />

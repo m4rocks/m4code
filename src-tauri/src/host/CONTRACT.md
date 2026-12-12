@@ -28,7 +28,7 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `threads.detachGithub` | `{ id, repo?, pull: boolean, number: number }` removes an attached GitHub issue or pull request | `null` |
 | `threads.rewind` | `{ id, ordinal, files: boolean }` cuts the conversation back to before turn `ordinal`, and restores files when `files` | `null` |
 | `threads.fork` | `{ id, entryIndex }` | `ThreadSummary` |
-| `message.send` | `SendMessage` (with optional `handoff` to move to another harness on send) | `{ queued: boolean }` |
+| `message.send` | `SendMessage` (with optional `handoff` to move to another harness on send, and optional `origin`, of which only `retry` is kept) | `{ queued: boolean }` |
 | `queue.remove` | `{ threadId, id }` | `null` |
 | `approval.respond` | `{ threadId, requestId, optionId: string \| null }` (null rejects) | `null` |
 | `question.respond` | `{ threadId, requestId, answers: Record<string, string \| string[] \| boolean> \| null }` | `null` |

@@ -1,11 +1,21 @@
-import { CornerDownRight, FolderGit2, MessageCircleQuestion, MessagesSquare, type LucideIcon } from "lucide-react";
+import {
+  ArrowLeftRight,
+  CornerDownRight,
+  FolderGit2,
+  MessageCircleQuestion,
+  MessagesSquare,
+  Play,
+  RefreshCw,
+  type LucideIcon,
+} from "lucide-react";
 
 import type { EntryOrigin } from "@/protocol/EntryOrigin";
 import { useSelection } from "@/runtime/selection";
 
 /**
  * The quiet line above a user message that did not come from the composer the usual way: steered into a running
- * turn, sent by another session, or answering a question the agent asked without waiting. Each kind of origin is one entry in `NOTES`, so a new one is a line there.
+ * turn, sent by another session or by m4code itself, a retry, or answering a question the agent asked without waiting.
+ * Each kind of origin is one entry in `NOTES`, so a new one is a line there.
  */
 
 interface Note {
@@ -20,9 +30,15 @@ const NOTES: { [K in EntryOrigin["kind"]]: (origin: Extract<EntryOrigin, { kind:
   session: (origin) => ({ icon: MessagesSquare, label: "From", session: { id: origin.id, title: origin.title } }),
   answer: () => ({ icon: MessageCircleQuestion, label: "Answer to the agent's question" }),
   worktree: (origin) => ({ icon: FolderGit2, label: `Continued in ${origin.label}` }),
+  limitHandoff: (origin) => ({ icon: ArrowLeftRight, label: `Handed off to ${origin.harness} after the usage limit` }),
+  limitResume: () => ({ icon: Play, label: "Resumed after the usage window reset" }),
+  retry: (origin) => {
+    const changes = [origin.model, origin.thinking ? `${origin.thinking} thinking` : null].filter(Boolean);
+    return { icon: RefreshCw, label: changes.length > 0 ? `Retry with ${changes.join(" and ")}` : "Retry" };
+  },
 };
 
-function entryNote(origin: EntryOrigin): Note {
+export function entryNote(origin: EntryOrigin): Note {
   return (NOTES[origin.kind] as (origin: EntryOrigin) => Note)(origin);
 }
 

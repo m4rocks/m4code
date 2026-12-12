@@ -451,6 +451,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             let busy = matches!(thread.status, ThreadStatus::Working | ThreadStatus::NeedsYou | ThreadStatus::Starting);
             // A slash command is never steered into a running turn: it queues behind it for every harness.
             let steer = p.steer && !p.text.trim_start().starts_with('/');
+            let origin = p.origin.filter(crate::protocol::EntryOrigin::from_client);
             if let Some(target) = p.handoff {
                 if target.harness != thread.harness {
                     if let Some(reason) = capabilities::handoff(thread.harness, target.harness, Initiator::User).refusal() {
@@ -461,7 +462,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                         text: p.text,
                         attachments: p.attachments,
                         created_at: now_ms(),
-                        origin: None,
+                        origin: origin.clone(),
                     };
                     if busy && !steer {
                         // Queued handoff: let the running turn finish before stopping the old harness and moving over.
@@ -506,7 +507,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                 "sent"
             };
             let queued = outcome == "queued";
-            let message = QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text: p.text, attachments: p.attachments, created_at: now_ms(), origin: None };
+            let message = QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text: p.text, attachments: p.attachments, created_at: now_ms(), origin };
             host.session(&p.thread_id).send(Command::Send(message, steer));
             Ok(json!({"queued": queued, "outcome": outcome}))
         }

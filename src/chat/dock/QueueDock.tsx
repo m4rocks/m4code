@@ -10,6 +10,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/ui/collap
 
 import { editQueuedInComposer, notifyFailure, sendQueuedNow } from "../actions";
 import { firstLine } from "../markdown/markdown.logic";
+import { shownText } from "../message/retry.logic";
 
 /**
  * Messages waiting for the running turn, rendered as a single compact collapsible card right above the composer.
@@ -58,7 +59,7 @@ function QueueRow({
     }
   };
 
-  const trimmed = message.text.trim();
+  const trimmed = shownText(message.text, message.origin).trim();
   const attachmentCount = message.attachments.length;
 
   return (
@@ -88,7 +89,7 @@ function QueueRow({
           aria-label="Send the queued message now"
           title={canSteer ? "Send now" : (steeringReason ?? "Steering is unavailable for this harness")}
           disabled={busy || !canSteer}
-          onClick={() => void sendQueuedNow(threadId, message.id, message.text, message.attachments)}
+          onClick={() => void sendQueuedNow(threadId, message)}
           className={cn(
             "inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-panel-border bg-card px-2 text-[12px] text-muted-foreground transition-colors outline-none",
             "hover:border-ring hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring",
