@@ -130,13 +130,24 @@ export function WorktreesSection({ hostId }: { hostId?: string | null }) {
               </span>
             }
             description={
-              <span className="block truncate">
-                {row.branch ? `${row.branch} · ` : ""}
-                {row.sessions.length > 0
-                  ? `${row.sessions.length} session${row.sessions.length === 1 ? "" : "s"} · `
-                  : ""}
-                <span className="font-mono">{row.folder}</span>
-              </span>
+              <>
+                {row.branch || row.sessions.length > 0 ? (
+                  <span className="block truncate">
+                    {[
+                      row.branch,
+                      row.sessions.length > 0
+                        ? `${row.sessions.length} session${row.sessions.length === 1 ? "" : "s"}`
+                        : null,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </span>
+                ) : null}
+                <span title={row.folder} className="block truncate font-mono text-[11.5px] [direction:rtl] text-left">
+                  {/* Truncates from the start, so the worktree's own folder name stays visible. */}
+                  <bdi>{row.folder}</bdi>
+                </span>
+              </>
             }
             control={
               <Button

@@ -1,6 +1,17 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, ChevronDown, FolderGit2, GitBranch, House, Plus, RefreshCw, Trash2 } from "lucide-react";
-import { useState } from "react";
+import {
+  Check,
+  ChevronDown,
+  FolderGit2,
+  GitBranch,
+  House,
+  MessageSquare,
+  Plus,
+  RefreshCw,
+  Trash2,
+  TriangleAlert,
+} from "lucide-react";
+import { useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { messageOf } from "@/lib/errors";
@@ -27,8 +38,9 @@ import {
   CommandInput,
   CommandItem,
   CommandList,
-  CommandSeparator,
 } from "@/ui/command";
+import { Button } from "@/ui/button";
+import { Input } from "@/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
 import { Spinner } from "@/ui/spinner";
 
@@ -50,6 +62,8 @@ interface Asking extends Question {
 }
 
 const BASE_LABEL: Record<WorktreeBase, string> = { main: "Default branch", current: "Current commit" };
+
+type Tab = "worktrees" | "branches";
 
 /**
  * The branch & worktree chip, as the GPUI composer had it: the folder's branch and, in a worktree, the worktree's
@@ -81,6 +95,10 @@ export function GitChip({
   const [open, setOpen] = useState(false);
   const [switching, setSwitching] = useState(false);
   const [query, setQuery] = useState("");
+  const [tab, setTab] = useState<Tab>("worktrees");
+  /** The name typed into the new-worktree field; empty means the suggested (or already chosen) name. */
+  const [draft, setDraft] = useState("");
+  const searchRef = useRef<HTMLInputElement>(null);
   const [base, setBase] = useState<WorktreeBase>(choice?.base ?? "main");
   const [asking, setAsking] = useState<Asking | null>(null);
   const client = useQueryClient();
@@ -160,12 +178,13 @@ export function GitChip({
     onChoose?.(row.main ? null : { name: row.folder, isNew: false, base });
   };
 
-  const typed = query.trim();
+  const typed = draft.trim();
   const typedProblem = nameProblem(typed);
   const newName = typed || (choice?.isNew ? choice.name : worktrees.data?.suggestedName) || "";
+  const canCreate = worktrees.data?.cannotCreate === null && typedProblem === null && newName !== "";
   const createNew = () => {
-    if (typedProblem !== null || newName === "") return;
-    setQuery("");
+    if (!canCreate) return;
+    setDraft("");
     if (threadId !== null) {
       void moveSession(newName, newName);
       return;
@@ -204,13 +223,31 @@ export function GitChip({
   const isChosen = (row: WorktreeInfo) =>
     threadId !== null ? row.current : choice ? !choice.isNew && choice.name === row.folder : row.main;
 
+  const rows = worktrees.data?.worktrees ?? [];
+  const chosenRow = rows.find(isChosen) ?? null;
+  /** Branches that another worktree has checked out: git won't switch to them here, so their row opens that worktree. */
+  const elsewhere = new Map(rows.filter((row) => !row.current && row.branch).map((row) => [row.branch, row]));
+  const here = rows.find((row) => row.current);
+  const hereLabel = here ? (here.main ? "the main checkout" : here.label) : "this folder";
+  const repo = !branches.isError;
+  const showing: Tab = repo ? tab : "branches";
+  const fetching = branches.isFetching || worktrees.isFetching;
+
+  const tabs: { id: Tab; label: string; count: number | null }[] = [
+    { id: "worktrees", label: "Worktrees", count: worktrees.data ? rows.length : null },
+    { id: "branches", label: "Branches", count: branches.data ? branches.data.local.length : null },
+  ];
+
   return (
     <>
       <Popover
         open={open}
         onOpenChange={(next) => {
           setOpen(next);
-          if (!next) setQuery("");
+          if (!next) {
+            setQuery("");
+            setDraft("");
+          }
         }}
       >
         <PopoverTrigger asChild disabled={disabled || cwd === null}>
@@ -234,19 +271,87 @@ export function GitChip({
             <ChevronDown aria-hidden className="size-[11px] opacity-70" />
           </ComposerChip>
         </PopoverTrigger>
-        <PopoverContent align="start" side="top" collisionPadding={8} className="w-[340px] p-0">
-          <Command defaultValue={current === null ? undefined : `branch ${current}`}>
+        <PopoverContent
+          align="start"
+          side="top"
+          collisionPadding={8}
+          className="flex w-[360px] flex-col overflow-hidden p-0"
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            searchRef.current?.focus();
+          }}
+        >
+          <div className="flex items-center gap-1.5 px-2 pt-2">
+            {repo ? (
+              <div role="tablist" aria-label="Show" className="flex flex-1 gap-0.5 rounded-lg bg-muted p-0.5">
+                {tabs.map(({ id, label, count }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    role="tab"
+                    aria-selected={showing === id}
+                    onClick={() => {
+                      setTab(id);
+                      setQuery("");
+                      searchRef.current?.focus();
+                    }}
+                    className={cn(
+                      "flex h-7 flex-1 items-center justify-center gap-1.5 rounded-md text-xs font-medium outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                      showing === id
+                        ? "bg-popover text-foreground shadow-sm"
+                        : "text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    {id === "worktrees" ? (
+                      <FolderGit2 aria-hidden className="size-[13px]" />
+                    ) : (
+                      <GitBranch aria-hidden className="size-[13px]" />
+                    )}
+                    {label}
+                    {count !== null ? <span className="text-[11px] tabular-nums opacity-60">{count}</span> : null}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <span className="flex-1 px-1 text-xs font-medium text-muted-foreground">Branches</span>
+            )}
+            <button
+              type="button"
+              aria-label="Refresh"
+              title="Refresh"
+              onClick={refresh}
+              className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-row-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+            >
+              <RefreshCw aria-hidden className={cn("size-[13px]", fetching && "animate-spin")} />
+            </button>
+          </div>
+
+          <Command
+            key={showing}
+            defaultValue={
+              showing === "worktrees"
+                ? chosenRow
+                  ? `worktree ${chosenRow.folder}`
+                  : undefined
+                : current === null
+                  ? undefined
+                  : `branch ${current}`
+            }
+            className="rounded-none"
+          >
             <CommandInput
-              placeholder="Search branches & worktrees"
-              aria-label="Search branches and worktrees"
+              ref={searchRef}
+              placeholder={showing === "worktrees" ? "Search worktrees" : "Search branches"}
+              aria-label={showing === "worktrees" ? "Search worktrees" : "Search branches"}
               value={query}
               onValueChange={setQuery}
             />
-            <CommandList className="max-h-[360px]">
-              <CommandEmpty className="py-3 text-center text-xs text-subtle-foreground">Nothing matches.</CommandEmpty>
-              {/* A worktree needs a repository; offering one in a plain folder would only fail. */}
-              {!branches.isError ? (
-                <CommandGroup heading="Worktrees">
+            <CommandList className="max-h-[300px]">
+              <CommandEmpty className="py-6 text-center text-xs text-subtle-foreground">
+                {showing === "worktrees" ? "No worktree matches." : "No branch matches."}
+              </CommandEmpty>
+              {showing === "worktrees" ? (
+                <CommandGroup>
                   {worktrees.isPending ? (
                     <CommandItem disabled value="loading worktrees" className="text-xs text-subtle-foreground">
                       <Spinner className="size-[13px]" /> Looking at the worktrees…
@@ -257,118 +362,186 @@ export function GitChip({
                       {messageOf(worktrees.error)}
                     </CommandItem>
                   ) : null}
-                  {(worktrees.data?.worktrees ?? []).map((row) => (
-                    <CommandItem
-                      key={row.folder}
-                      value={`worktree ${row.label} ${row.branch ?? ""} ${row.folder}`}
-                      onSelect={() => pickWorktree(row)}
-                      className={cn("group/worktree", row.missing && "opacity-60")}
-                    >
-                      {row.main ? (
-                        <House aria-hidden className="size-[15px]" />
-                      ) : (
-                        <FolderGit2 aria-hidden className="size-[15px]" />
-                      )}
-                      <span className="flex min-w-0 flex-1 flex-col">
-                        <span className="truncate">{row.main ? "Main checkout" : row.label}</span>
-                        <span className="truncate text-[11px] text-subtle-foreground">
-                          {row.missing ? "folder missing" : (row.branch ?? "detached")}
-                          {row.sessions.length > 0
-                            ? ` · ${row.sessions.length} session${row.sessions.length === 1 ? "" : "s"}`
-                            : ""}
-                        </span>
-                      </span>
-                      {!row.main && !row.current ? (
-                        <button
-                          type="button"
-                          aria-label={`Remove worktree ${row.label}`}
-                          title="Remove worktree"
-                          onPointerDown={(event) => event.stopPropagation()}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            void askRemove(row);
-                          }}
-                          className="hidden size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-row-hover hover:text-destructive group-hover/worktree:flex group-data-[selected=true]/worktree:flex"
-                        >
-                          <Trash2 aria-hidden className="size-[13px]" />
-                        </button>
-                      ) : null}
-                      {isChosen(row) ? <Check aria-hidden className="size-[15px]" /> : null}
-                    </CommandItem>
-                  ))}
-                  {worktrees.data ? (
-                    <CommandItem
-                      forceMount
-                      value={`new worktree ${typed}`}
-                      disabled={worktrees.data.cannotCreate !== null || typedProblem !== null}
-                      onSelect={createNew}
-                    >
-                      <Plus aria-hidden className="size-[15px]" />
-                      <span className="flex min-w-0 flex-1 flex-col">
-                        <span className="truncate">
-                          {threadId === null ? "Start in new worktree " : "Move to new worktree "}
-                          <span className="font-medium">{newName}</span>
-                        </span>
-                        <span className="truncate text-[11px] whitespace-normal text-subtle-foreground">
-                          {worktrees.data.cannotCreate ??
-                            typedProblem ??
-                            (typed ? `from ${BASE_LABEL[base].toLowerCase()}` : "Type to name it")}
-                        </span>
-                      </span>
-                      {choice?.isNew ? <Check aria-hidden className="size-[15px]" /> : null}
-                    </CommandItem>
-                  ) : null}
-                  {worktrees.data && worktrees.data.cannotCreate === null ? (
-                    <div className="flex items-center gap-1 px-2 pt-1 pb-1.5 text-[11px] text-subtle-foreground">
-                      <span className="me-auto">New worktrees branch from</span>
-                      {(["main", "current"] as const).map((value) => (
-                        <button
-                          key={value}
-                          type="button"
-                          aria-pressed={base === value}
-                          onClick={() => {
-                            setBase(value);
-                            if (choice?.isNew) onChoose?.({ ...choice, base: value });
-                          }}
+                  {rows.map((row) => {
+                    const chosen = isChosen(row);
+                    return (
+                      <CommandItem
+                        key={row.folder}
+                        value={`worktree ${row.folder}`}
+                        keywords={[row.label, row.branch ?? "", row.main ? "main checkout" : ""]}
+                        onSelect={() => pickWorktree(row)}
+                        className="group/worktree gap-2.5"
+                      >
+                        <span
                           className={cn(
-                            "rounded-md px-1.5 py-0.5 outline-none focus-visible:ring-1 focus-visible:ring-ring",
-                            base === value ? "bg-row-active text-foreground" : "hover:text-foreground",
+                            "flex size-7 shrink-0 items-center justify-center rounded-md border",
+                            chosen ? "border-ring/40 bg-row-active text-foreground" : "bg-muted/50 text-muted-foreground",
+                            row.missing && "border-destructive/40 text-destructive",
                           )}
                         >
-                          {BASE_LABEL[value]}
-                        </button>
-                      ))}
-                    </div>
-                  ) : null}
+                          {row.missing ? (
+                            <TriangleAlert aria-hidden className="size-[14px] text-current" />
+                          ) : row.main ? (
+                            <House aria-hidden className="size-[14px] text-current" />
+                          ) : (
+                            <FolderGit2 aria-hidden className="size-[14px] text-current" />
+                          )}
+                        </span>
+                        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                          <span className="flex min-w-0 items-center gap-1.5">
+                            <span className={cn("truncate", chosen && "font-medium", row.missing && "line-through opacity-70")}>
+                              {row.main ? "Main checkout" : row.label}
+                            </span>
+                            {row.sessions.length > 0 ? (
+                              <span
+                                title={row.sessions.map((session) => session.title).join("\n")}
+                                className="inline-flex shrink-0 items-center gap-1 rounded-full bg-muted px-1.5 text-[10.5px] text-muted-foreground"
+                              >
+                                <MessageSquare aria-hidden className="size-[10px] text-current" />
+                                {row.sessions.length}
+                              </span>
+                            ) : null}
+                          </span>
+                          <span className="flex min-w-0 items-center gap-1 text-[11px] text-subtle-foreground">
+                            {row.missing ? (
+                              <span className="text-destructive">Folder missing</span>
+                            ) : (
+                              <>
+                                <GitBranch aria-hidden className="size-[11px] text-current" />
+                                <span className="truncate font-mono">{row.branch ?? "detached HEAD"}</span>
+                              </>
+                            )}
+                          </span>
+                        </span>
+                        {!row.main && !row.current ? (
+                          <button
+                            type="button"
+                            aria-label={`Remove worktree ${row.label}`}
+                            title="Remove worktree"
+                            onPointerDown={(event) => event.stopPropagation()}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              void askRemove(row);
+                            }}
+                            className="hidden size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive group-hover/worktree:flex group-data-[selected=true]/worktree:flex"
+                          >
+                            <Trash2 aria-hidden className="size-[13px] text-current" />
+                          </button>
+                        ) : null}
+                        {chosen ? <Check aria-hidden className="size-[15px] text-foreground" /> : null}
+                      </CommandItem>
+                    );
+                  })}
                 </CommandGroup>
-              ) : null}
-              <CommandSeparator />
-              <CommandGroup heading="Branches">
-                {branches.isError ? (
-                  <CommandItem disabled value="no repository" className="text-xs whitespace-normal text-subtle-foreground">
-                    {messageOf(branches.error)}
-                  </CommandItem>
-                ) : null}
-                {(branches.data?.local ?? []).map((name) => (
-                  <CommandItem key={name} value={`branch ${name}`} onSelect={() => void switchTo(name)}>
-                    <GitBranch aria-hidden className="size-[15px]" />
-                    <span className="min-w-0 flex-1 truncate">{name}</span>
-                    {name === current ? <Check aria-hidden className="size-[15px]" /> : null}
-                  </CommandItem>
-                ))}
-              </CommandGroup>
-              <CommandSeparator />
-              <CommandGroup>
-                <CommandItem value="refresh branches worktrees" onSelect={refresh}>
-                  <RefreshCw
-                    aria-hidden
-                    className={cn("size-[15px]", (branches.isFetching || worktrees.isFetching) && "animate-spin")}
-                  />
-                  Refresh
-                </CommandItem>
-              </CommandGroup>
+              ) : (
+                <CommandGroup>
+                  {branches.isError ? (
+                    <CommandItem disabled value="no repository" className="text-xs whitespace-normal text-subtle-foreground">
+                      {messageOf(branches.error)}
+                    </CommandItem>
+                  ) : null}
+                  {(branches.data?.local ?? []).map((name) => {
+                    const other = elsewhere.get(name);
+                    return (
+                      <CommandItem
+                        key={name}
+                        value={`branch ${name}`}
+                        onSelect={() => (other ? pickWorktree(other) : void switchTo(name))}
+                      >
+                        <GitBranch aria-hidden className="size-[14px]" />
+                        <span className={cn("min-w-0 flex-1 truncate font-mono text-[12.5px]", name === current && "font-medium")}>
+                          {name}
+                        </span>
+                        {other ? (
+                          <span
+                            title={`Checked out in ${other.main ? "the main checkout" : other.label}; picking it opens that worktree`}
+                            className="inline-flex max-w-32 shrink-0 items-center gap-1 rounded-full bg-muted px-1.5 text-[10.5px] text-muted-foreground"
+                          >
+                            <FolderGit2 aria-hidden className="size-[10px] text-current" />
+                            <span className="truncate">{other.main ? "main checkout" : other.label}</span>
+                          </span>
+                        ) : null}
+                        {name === current ? <Check aria-hidden className="size-[15px] text-foreground" /> : null}
+                      </CommandItem>
+                    );
+                  })}
+                </CommandGroup>
+              )}
             </CommandList>
           </Command>
+
+          {showing === "branches" && repo ? (
+            <p className="border-t px-3 py-2 text-[11px] text-subtle-foreground">
+              Picking a branch checks it out in {hereLabel}.
+            </p>
+          ) : null}
+
+          {showing === "worktrees" && worktrees.data ? (
+            <div className="flex flex-col gap-2 border-t bg-muted/30 p-2.5">
+              <div className="flex items-center gap-1.5 text-xs font-medium">
+                <Plus aria-hidden className="size-[13px] text-muted-foreground" />
+                New worktree
+              </div>
+              {worktrees.data.cannotCreate !== null ? (
+                <p className="text-[11px] text-subtle-foreground">{worktrees.data.cannotCreate}</p>
+              ) : (
+                <>
+                  <form
+                    className="flex items-center gap-1.5"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      createNew();
+                    }}
+                  >
+                    <Input
+                      value={draft}
+                      onChange={(event) => setDraft(event.target.value)}
+                      placeholder={(choice?.isNew ? choice.name : worktrees.data.suggestedName) || "name"}
+                      aria-label="New worktree name"
+                      aria-invalid={typedProblem !== null || undefined}
+                      spellCheck={false}
+                      autoComplete="off"
+                      className="h-7 flex-1 px-2 font-mono text-[12.5px] md:text-[12.5px]"
+                    />
+                    <Button type="submit" size="sm" disabled={!canCreate} className="h-7 px-2.5 text-xs">
+                      {threadId === null ? "Use" : "Move here"}
+                    </Button>
+                  </form>
+                  <div className="flex items-center gap-1.5 text-[11px] text-subtle-foreground">
+                    <span className="me-auto">
+                      {typedProblem !== null ? (
+                        <span className="text-destructive">{typedProblem}</span>
+                      ) : (
+                        "Branch from"
+                      )}
+                    </span>
+                    {typedProblem === null ? (
+                      <div role="radiogroup" aria-label="Branch from" className="flex gap-0.5 rounded-md bg-muted p-0.5">
+                        {(["main", "current"] as const).map((value) => (
+                          <button
+                            key={value}
+                            type="button"
+                            role="radio"
+                            aria-checked={base === value}
+                            onClick={() => {
+                              setBase(value);
+                              if (choice?.isNew) onChoose?.({ ...choice, base: value });
+                            }}
+                            className={cn(
+                              "rounded px-1.5 py-0.5 outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                              base === value ? "bg-popover text-foreground shadow-sm" : "hover:text-foreground",
+                            )}
+                          >
+                            {BASE_LABEL[value]}
+                          </button>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                </>
+              )}
+            </div>
+          ) : null}
         </PopoverContent>
       </Popover>
 
