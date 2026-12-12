@@ -257,6 +257,22 @@ pub enum EntryOrigin {
     Answer,
     /// m4code's word to carry on after `switch_worktree` moved the session into `label`.
     Worktree { label: String },
+    /// m4code's word to carry on after it handed the conversation to `harness` (its display name) because the usage
+    /// limit ran out.
+    LimitHandoff { harness: String },
+    /// m4code's word to carry on once the usage window that ran out reset.
+    LimitResume,
+    /// The user's retry of an earlier turn, on another `model` or at a higher `thinking` level when set (display names).
+    /// The message keeps the retry prefix the agent reads; the client hides it behind this note.
+    Retry { model: Option<String>, thinking: Option<String> },
+}
+
+impl EntryOrigin {
+    /// Whether a client may claim this origin in `message.send`. The others name sessions or things m4code did, which
+    /// only the host may say.
+    pub fn from_client(&self) -> bool {
+        matches!(self, Self::Retry { .. })
+    }
 }
 
 /// One turn's run: where in the conversation it started and how long it took.
@@ -481,6 +497,11 @@ pub struct SendMessage {
     #[serde(default)]
     #[ts(optional)]
     pub handoff: Option<HandoffTarget>,
+    /// How the message came about when the user did not type it, such as a retry. Only origins a client may claim
+    /// (`EntryOrigin::from_client`) are kept.
+    #[serde(default)]
+    #[ts(optional)]
+    pub origin: Option<EntryOrigin>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]

@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 use crate::harness::Harness;
 use crate::host::session::Command;
 use crate::host::{Host, rpc};
-use crate::protocol::{LimitPolicy, NotifyKind, QueuedMessage, ThreadStatus};
+use crate::protocol::{EntryOrigin, LimitPolicy, NotifyKind, QueuedMessage, ThreadStatus};
 use crate::store::db::now_ms;
 
 /// How often the host looks at snoozes and threads that ran out of usage.
@@ -44,7 +44,7 @@ pub fn apply_limit_policy(host: &Arc<Host>, id: &str) {
                     tracing::warn!(thread = %id, "handoff after a limit failed: {}", why.message);
                     return;
                 }
-                send_prompt(&host, &id, CONTINUE);
+                send_prompt(&host, &id, CONTINUE, EntryOrigin::LimitHandoff { harness: harness.name().to_string() });
             });
         }
     }
@@ -80,14 +80,15 @@ fn wake_snoozed(host: &Host) {
     }
 }
 
-/// The `message.send` path: hand the prompt to the thread's session, which starts the agent when none runs.
-fn send_prompt(host: &Arc<Host>, id: &str, text: &str) {
+/// The `message.send` path: hand the prompt to the thread's session, which starts the agent when none runs. `origin`
+/// tells the chat that m4code sent it, not the user.
+fn send_prompt(host: &Arc<Host>, id: &str, text: &str, origin: EntryOrigin) {
     let message = QueuedMessage {
         id: uuid::Uuid::now_v7().to_string(),
         text: text.to_string(),
         attachments: vec![],
         created_at: now_ms(),
-        origin: None,
+        origin: Some(origin),
     };
     host.session(id).send(Command::Send(message, false));
 }
@@ -104,7 +105,7 @@ fn resume_limited(host: &Arc<Host>) {
         if !window_reset_passed(host, thread.harness) {
             continue;
         }
-        send_prompt(host, &thread.id, CONTINUE);
+        send_prompt(host, &thread.id, CONTINUE, EntryOrigin::LimitResume);
         leave_limited(host, &thread.id);
         host.notify(Some(&thread.id), "Carrying on", "The usage window reset, so the turn continues.", NotifyKind::Info);
     }

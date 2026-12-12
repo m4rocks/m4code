@@ -1,5 +1,6 @@
 import type { ConfigOption } from "@/protocol/ConfigOption";
 import type { Effort } from "@/protocol/Effort";
+import type { EntryOrigin } from "@/protocol/EntryOrigin";
 import type { ModelInfo } from "@/protocol/ModelInfo";
 
 /**
@@ -118,6 +119,11 @@ export function stripRetryPrefix(text: string): string {
     if (!prefix) return rest;
     rest = body.slice(prefix.length).trim();
   }
+}
+
+/** What a user message shows: a retry's note says it was one, so the prefix meant for the agent is left out. */
+export function shownText(text: string, origin: EntryOrigin | null | undefined): string {
+  return origin?.kind === "retry" ? stripRetryPrefix(text) : text;
 }
 
 /** The message a retry sends: the user's own words, framed so the agent treats it as a second attempt. */

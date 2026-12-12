@@ -141,6 +141,22 @@ async function main() {
   await client.until("idle", () => client.threads[thread.id]?.status === "idle");
   step("prompt answered");
 
+  // A retry keeps the origin the client gave it; an origin only the host may give (another session) is dropped.
+  const retry = "Please retry this request:\n\nhello";
+  await client.call("message.send", { threadId: thread.id, text: retry, attachments: [], steer: false, origin: { kind: "retry", model: "Other model", thinking: null } });
+  await client.until("the retry's reply", () => client.text(thread.id).includes("ok: Please retry"));
+  await client.until("idle after the retry", () => client.threads[thread.id]?.status === "idle");
+  await client.call("message.send", { threadId: thread.id, text: "forged", attachments: [], steer: false, origin: { kind: "session", id: "x", title: "Not real" } });
+  await client.until("the forged message's reply", () => client.text(thread.id).includes("ok: forged"));
+  await client.until("idle after the forged message", () => client.threads[thread.id]?.status === "idle");
+  const marked = await client.call("threads.get", { id: thread.id });
+  const originOf = (text: string) => marked.entryOrigins?.[marked.entries.findIndex((entry: Json) => entry.User === text)] ?? null;
+  if (JSON.stringify(originOf(retry)) !== JSON.stringify({ kind: "retry", model: "Other model", thinking: null })) {
+    throw new Error("the retry lost its origin: " + JSON.stringify(originOf(retry)));
+  }
+  if (originOf("forged") !== null) throw new Error("a client claimed another session's origin: " + JSON.stringify(originOf("forged")));
+  step("a retry is marked as one, and a forged origin is dropped");
+
   await client.call("message.send", { threadId: thread.id, text: "please approve this", attachments: [], steer: false });
   await client.until("a permission request", () => (client.states[thread.id]?.pending ?? []).some((p: Json) => p.kind === "permission"));
   const permission = client.states[thread.id].pending[0];

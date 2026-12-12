@@ -89,8 +89,19 @@ export function quoteMessage(threadId: string, text: string): void {
   focusComposer();
 }
 
-async function send(threadId: string, text: string): Promise<void> {
-  await api.sendMessage({ threadId, text, attachments: [], steer: false });
+/** Sends a retry, tagged so the chat says it was a retry rather than showing the prefix the agent reads. */
+async function sendRetry(
+  threadId: string,
+  text: string,
+  origin: { model?: string; thinking?: string } = {},
+): Promise<void> {
+  await api.sendMessage({
+    threadId,
+    text,
+    attachments: [],
+    steer: false,
+    origin: { kind: "retry", model: origin.model ?? null, thinking: origin.thinking ?? null },
+  });
 }
 
 /** Stops the running turn. The contract's `threads.interrupt`, which the composer's Stop uses too. */
@@ -102,19 +113,18 @@ export async function interruptThread(threadId: string): Promise<void> {
   }
 }
 
-/** Sends a queued message into the running turn now, as a steering message, and drops it from the queue. */
-export async function sendQueuedNow(
-  threadId: string,
-  id: string,
-  text: string,
-  attachments: string[],
-): Promise<void> {
+/**
+ * Sends a queued message into the running turn now, as a steering message, and drops it from the queue. Its origin
+ * goes with it, so a queued retry still reads as one (the host keeps only origins a client may give).
+ */
+export async function sendQueuedNow(threadId: string, message: QueuedMessage): Promise<void> {
+  const { id, text, attachments, origin } = message;
   const rollback = patchThreadStateOptimistic(threadId, (state) => ({
     ...state,
     queued: state.queued.filter((item) => item.id !== id),
   }));
   try {
-    await api.sendMessage({ threadId, text, attachments, steer: true });
+    await api.sendMessage({ threadId, text, attachments, steer: true, origin });
     await api.removeQueued(threadId, id);
   } catch (error) {
     rollback?.();
@@ -139,11 +149,11 @@ export async function retryWithModel(
   threadId: string,
   prompt: string,
   category: string,
-  value: string,
+  model: { value: string; label: string },
 ): Promise<void> {
   try {
-    await api.setThreadOption(threadId, category, value);
-    await send(threadId, buildRetryPrompt(prompt, false));
+    await api.setThreadOption(threadId, category, model.value);
+    await sendRetry(threadId, buildRetryPrompt(prompt, false), { model: model.label });
   } catch (error) {
     notifyFailure("Could not retry with that model", error);
   }
@@ -152,7 +162,7 @@ export async function retryWithModel(
 /** Sends the turn's prompt again, framed so the agent knows it is a second attempt. */
 export async function retryTurn(threadId: string, prompt: string): Promise<void> {
   try {
-    await send(threadId, buildRetryPrompt(prompt, false));
+    await sendRetry(threadId, buildRetryPrompt(prompt, false));
   } catch (error) {
     notifyFailure("Could not retry the turn", error);
   }
@@ -175,7 +185,7 @@ export async function retryWithHigherThinking(
   }
   try {
     await api.setThreadOption(threadId, next.level.category, next.level.value);
-    await send(threadId, buildRetryPrompt(prompt, true));
+    await sendRetry(threadId, buildRetryPrompt(prompt, true), { thinking: next.level.label });
     toast.success(`Resent with ${next.level.label} thinking`);
   } catch (error) {
     notifyFailure("Could not raise the thinking level", error);

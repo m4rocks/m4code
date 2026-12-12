@@ -102,7 +102,7 @@ function RetryModelAction({
           <DropdownMenuItem
             key={model.value}
             className="text-[13.5px]"
-            onSelect={() => void retryWithModel(threadId, prompt, category, model.value)}
+            onSelect={() => void retryWithModel(threadId, prompt, category, model)}
           >
             <span className="min-w-0 truncate">{model.label}</span>
           </DropdownMenuItem>
