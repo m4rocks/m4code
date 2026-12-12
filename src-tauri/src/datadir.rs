@@ -100,7 +100,10 @@ mod tests {
         let other = tempfile::tempdir().unwrap();
         assert!(lock(other.path(), none).unwrap().is_some(), "another data folder is free");
         drop(first);
-        assert!(lock(dir.path(), none).unwrap().is_some(), "free again once the first app is gone");
+        // A process another test is spawning may still hold an inherited copy of the lock between fork and exec, so
+        // wait as the host does rather than expect it free at once.
+        let host_patience = std::time::Duration::from_millis(500);
+        assert!(lock(dir.path(), host_patience).unwrap().is_some(), "free again once the first app is gone");
     }
 
     #[test]
