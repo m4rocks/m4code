@@ -18,6 +18,9 @@ use super::{Adapter, Reopen};
 
 /// Where the SDK finds the user's Claude Code. Without it, it would look for a copy of its own.
 pub const EXECUTABLE_ENV: &str = "CLAUDE_CODE_EXECUTABLE";
+/// Identifies the caller to Claude Code (`User-Agent` / `cc_entrypoint`).
+pub const ENTRYPOINT_ENV: &str = "CLAUDE_CODE_ENTRYPOINT";
+const DEFAULT_ENTRYPOINT: &str = "m4code";
 
 const CLAUDE_TERMS: super::capabilities::Terms = super::capabilities::Terms::Allowed {
     url: "https://code.claude.com/docs/en/legal-and-compliance",
@@ -173,10 +176,32 @@ fn thinking_display(user_set: bool) -> Option<(String, String)> {
     (!user_set).then(|| ("CLAUDE_CODE_THINKING_DISPLAY".into(), "summarized".into()))
 }
 
+/// Entrypoint identifier for Claude Code processes started by m4code.
+///
+/// Honors `env.CLAUDE_CODE_ENTRYPOINT` from Claude's `settings.json` when present (Claude Code reads it only from the
+/// process env), and otherwise defaults to `"m4code"` so sessions do not inherit a host value or fall back to `sdk-ts`.
+pub fn entrypoint() -> String {
+    entrypoint_from(claude_home().as_deref())
+}
+
+fn entrypoint_from(claude_home: Option<&Path>) -> String {
+    claude_home
+        .and_then(|home| {
+            costly::read_file_env(&home.join("settings.json"))
+                .get(ENTRYPOINT_ENV)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+        })
+        .unwrap_or_else(|| DEFAULT_ENTRYPOINT.to_owned())
+}
+
 pub fn probe_env(claude: &Path) -> Vec<(String, String)> {
     let mut env = environment(claude);
     env.push(("CLAUDE_CODE_AUTO_CONNECT_IDE".into(), "false".into()));
     env.push(("CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL".into(), "1".into()));
+    env.push((ENTRYPOINT_ENV.into(), entrypoint()));
     env
 }
 
@@ -439,5 +464,25 @@ mod tests {
         assert_eq!(worktree_session_state(&path).unwrap(), Some(WorktreeState::Exited));
         fs::write(&path, "{\"type\":\"user\"}\n").unwrap();
         assert!(!worktree_recorded(&path).unwrap());
+    }
+
+    #[test]
+    fn entrypoint_defaults_to_m4code_and_honors_settings_json() {
+        assert_eq!(entrypoint_from(None), "m4code");
+
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(entrypoint_from(Some(home.path())), "m4code");
+
+        fs::write(home.path().join("settings.json"), r#"{"env":{"CLAUDE_CODE_ENTRYPOINT":"   "}}"#).unwrap();
+        assert_eq!(entrypoint_from(Some(home.path())), "m4code");
+
+        fs::write(home.path().join("settings.json"), r#"{"env":{"CLAUDE_CODE_ENTRYPOINT":"custom-entry"}}"#).unwrap();
+        assert_eq!(entrypoint_from(Some(home.path())), "custom-entry");
+    }
+
+    #[test]
+    fn probe_env_sets_entrypoint() {
+        let env = probe_env(Path::new("/usr/local/bin/claude"));
+        assert!(env.iter().any(|(k, v)| k == ENTRYPOINT_ENV && !v.is_empty()));
     }
 }

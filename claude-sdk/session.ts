@@ -189,6 +189,9 @@ export class ClaudeSession {
     if (!env.CLAUDE_CODE_THINKING_DISPLAY) {
       env.CLAUDE_CODE_THINKING_DISPLAY = "summarized";
     }
+    if (!env.CLAUDE_CODE_ENTRYPOINT) {
+      env.CLAUDE_CODE_ENTRYPOINT = "m4code";
+    }
 
     const assignedSessionId = params.resumeSessionId ?? crypto.randomUUID();
     const queue = new MessageQueue();

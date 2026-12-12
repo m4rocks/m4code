@@ -91,6 +91,9 @@ async fn complete_claude(
         .stderr(std::process::Stdio::piped());
     crate::platform::no_window(&mut std_cmd);
     crate::platform::with_login_path(&mut std_cmd);
+    if !env.iter().any(|(k, _)| k == super::claude::ENTRYPOINT_ENV) {
+        std_cmd.env(super::claude::ENTRYPOINT_ENV, super::claude::entrypoint());
+    }
     for (k, v) in env {
         std_cmd.env(k, v);
     }
