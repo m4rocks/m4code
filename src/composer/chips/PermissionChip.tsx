@@ -46,10 +46,18 @@ export function PermissionChip({
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild disabled={disabled}>
-        <ComposerChip aria-label="Permission mode">
-          <Icon aria-hidden className={cn("size-[15px]", value === null ? "text-muted-foreground" : TONES[value])} />
-          <span className="truncate">{value === null ? "Harness default" : permissionLabel(value)}</span>
-          <ChevronDown aria-hidden className="size-[13px] text-subtle-foreground" />
+        <ComposerChip tone="ghost" aria-label="Permission mode" className="max-md:px-0">
+          <Icon
+            aria-hidden
+            className={cn(
+              "size-[15px] max-md:size-[18px]",
+              value === null ? "text-muted-foreground" : TONES[value],
+            )}
+          />
+          <span className="truncate max-md:hidden">
+            {value === null ? "Harness default" : permissionLabel(value)}
+          </span>
+          <ChevronDown aria-hidden className="size-[13px] text-subtle-foreground max-md:hidden" />
         </ComposerChip>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-48">

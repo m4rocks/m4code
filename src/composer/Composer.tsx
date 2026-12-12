@@ -607,7 +607,7 @@ export function Composer({
             />
 
             <div className="flex flex-wrap items-center gap-2 px-3 py-2.5">
-              <ModelPicker picker={picker} />
+              <ModelPicker picker={picker} appearance="composer" />
               <PermissionChip
                 value={threadId === null ? newSession.permission : (summary?.permission ?? null)}
                 allowed={activeHarnessInfo?.permissions}

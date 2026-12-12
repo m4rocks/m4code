@@ -430,6 +430,7 @@ export function SettingsDialog() {
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogContent
         showCloseButton={!narrow}
+        mobileDrawer={false}
         className={
           narrow
             ? "inset-0 top-0 left-0 h-dvh w-full max-w-none translate-x-0 translate-y-0 gap-0 overflow-hidden rounded-none border-0 bg-background p-0 sm:max-w-none data-[state=open]:zoom-in-100 data-[state=open]:slide-in-from-bottom-6"

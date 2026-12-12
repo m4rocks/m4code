@@ -1,23 +1,94 @@
 import * as React from "react"
-import { cn } from "@/lib/utils"
-import { backdropClassName } from "@/ui/backdrop"
 import { AlertDialog as AlertDialogPrimitive } from "radix-ui"
 
+import { useNarrow } from "@/hooks/useMediaQuery"
+import { cn } from "@/lib/utils"
+import { backdropClassName } from "@/ui/backdrop"
 import { Button } from "@/ui/button"
+import { DrawerHandle, drawerSurfaceClassName, useSwipeToDismiss } from "@/ui/drawer"
+
+const AlertDialogDismissContext = React.createContext<(() => void) | null>(null)
 
 function AlertDialog({
+  open: controlledOpen,
+  defaultOpen = false,
+  onOpenChange,
+  children,
   ...props
 }: React.ComponentProps<typeof AlertDialogPrimitive.Root>) {
-  return <AlertDialogPrimitive.Root data-slot="alert-dialog" {...props} />
+  const [uncontrolledOpen, setUncontrolledOpen] = React.useState(defaultOpen)
+  const open = controlledOpen ?? uncontrolledOpen
+
+  const setOpen = React.useCallback(
+    (next: boolean) => {
+      if (controlledOpen === undefined) setUncontrolledOpen(next)
+      onOpenChange?.(next)
+    },
+    [controlledOpen, onOpenChange],
+  )
+
+  const dismiss = React.useCallback(() => setOpen(false), [setOpen])
+
+  return (
+    <AlertDialogDismissContext.Provider value={dismiss}>
+      <AlertDialogPrimitive.Root
+        data-slot="alert-dialog"
+        open={open}
+        onOpenChange={setOpen}
+        {...props}
+      >
+        {children}
+      </AlertDialogPrimitive.Root>
+    </AlertDialogDismissContext.Provider>
+  )
 }
 
 function AlertDialogContent({
   className,
   size = "default",
+  children,
+  style,
   ...props
 }: React.ComponentProps<typeof AlertDialogPrimitive.Content> & {
   size?: "default" | "sm"
 }) {
+  const narrow = useNarrow()
+  const dismiss = React.useContext(AlertDialogDismissContext)
+  const { dragY, handleProps } = useSwipeToDismiss(() => dismiss?.())
+
+  if (narrow) {
+    return (
+      <AlertDialogPrimitive.Portal data-slot="alert-dialog-portal">
+        <AlertDialogPrimitive.Overlay
+          data-slot="alert-dialog-overlay"
+          className={cn("fixed inset-0 z-50", backdropClassName)}
+        />
+        <AlertDialogPrimitive.Content
+          data-slot="alert-dialog-content"
+          data-drawer="true"
+          data-size={size}
+          style={{
+            ...style,
+            ...(dragY > 0 ? { transform: `translateY(${dragY}px)`, transition: "none" } : undefined),
+          }}
+          className={cn("group/alert-dialog-content", drawerSurfaceClassName, "bg-background")}
+          {...props}
+        >
+          <DrawerHandle dragHandleProps={handleProps} />
+          <div
+            className={cn(
+              "grid min-h-0 flex-1 gap-4 overflow-x-hidden overflow-y-auto overscroll-contain p-6 pt-3",
+              className,
+              "w-full max-w-none max-h-none",
+            )}
+          >
+            {children}
+          </div>
+        </AlertDialogPrimitive.Content>
+      </AlertDialogPrimitive.Portal>
+    )
+  }
+
   return (
     <AlertDialogPrimitive.Portal data-slot="alert-dialog-portal">
       <AlertDialogPrimitive.Overlay
@@ -27,12 +98,15 @@ function AlertDialogContent({
       <AlertDialogPrimitive.Content
         data-slot="alert-dialog-content"
         data-size={size}
+        style={style}
         className={cn(
           "group/alert-dialog-content fixed top-[50%] left-[50%] z-50 grid w-full max-w-[calc(100%-2rem)] translate-x-[-50%] translate-y-[-50%] gap-4 rounded-lg border bg-background p-6 shadow-lg duration-200 data-[size=sm]:max-w-xs data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[size=default]:sm:max-w-lg",
           className
         )}
         {...props}
-      />
+      >
+        {children}
+      </AlertDialogPrimitive.Content>
     </AlertDialogPrimitive.Portal>
   )
 }

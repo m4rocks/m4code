@@ -82,8 +82,9 @@ function MessageTimestamp({ timestamp }: { timestamp?: number | null }) {
 }
 
 /**
- * The time and the actions under a message, shown only while the message is hovered or focused (or one of its menus
- * is open). An answer keeps them at its bottom left, time first; the user's own message mirrors that at the right.
+ * The time and the actions under a message: always visible on mobile (where there is no hover), and on desktop shown
+ * while the message is hovered or focused (or one of its menus is open). An answer keeps them at its bottom left, time
+ * first; the user's own message mirrors that at the right.
  */
 function MessageFooter({
   timestamp,
@@ -98,7 +99,7 @@ function MessageFooter({
     <MessageFoot
       className={cn(
         // No fade: an opacity transition under a fast pointer is what WebKitGTK redrew wrongly, blanking the row.
-        "gap-[8px] px-[2px] font-normal opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 has-[[data-state=open]]:opacity-100",
+        "flex-wrap gap-[8px] px-[2px] font-normal opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 md:has-[[data-state=open]]:opacity-100",
         side === "end" ? "flex-row-reverse" : "flex-row",
       )}
     >

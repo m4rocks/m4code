@@ -26,10 +26,9 @@ import { PaneLayout } from "./PaneLayout";
 import { RightOverlay } from "./RightOverlay";
 import { SplitPaneRoot } from "./SplitPane";
 import { TopBar } from "./TopBar";
+import { useMobileNavigation, type MobilePage } from "./useMobileNavigation";
 
 const TerminalPane = lazy(() => import("@/terminal/TerminalPane").then((m) => ({ default: m.TerminalPane })));
-
-type MobilePage = "sessions" | "thread";
 
 /**
  * The window: top bar, connection state, the desktop panes, the palette, and on mobile a two-page flow (`sessions` →
@@ -178,6 +177,18 @@ export function Shell() {
   );
 
   const hideThread = narrow && mobilePage !== "thread";
+  const hasMobileOverlay = narrow && ((splitActive && !splitFits) || (!splitActive && !rightFits && overlayOpen));
+  const closeMobileOverlay = () => {
+    if (splitActive && !splitFits) useShellLayout.getState().closeSplit();
+    else setOverlayOpen(false);
+  };
+  const { swipeX, goToSessions, dismissOverlay, swipeHandlers } = useMobileNavigation({
+    narrow,
+    mobilePage,
+    setMobilePage,
+    hasOverlay: hasMobileOverlay,
+    closeOverlay: closeMobileOverlay,
+  });
 
   const splitNode = <SplitPaneRoot />;
   const terminalNode = terminalMounted ? (
@@ -187,11 +198,11 @@ export function Shell() {
   ) : null;
   const overlay =
     splitActive && !splitFits ? (
-      <RightOverlay size="full" onClose={() => useShellLayout.getState().closeSplit()}>
+      <RightOverlay size="full" onClose={dismissOverlay}>
         {splitNode}
       </RightOverlay>
     ) : !splitActive && !rightFits && overlayOpen ? (
-      <RightOverlay size="cards" onClose={() => setOverlayOpen(false)}>
+      <RightOverlay size="cards" onClose={dismissOverlay}>
         <ContextPanel />
       </RightOverlay>
     ) : null;
@@ -210,13 +221,22 @@ export function Shell() {
           size under the sessions page rather than `display: none`: a panel group measured at zero defers its layout and
           later lays out from its default sizes, dropping the collapses made meanwhile, so the desktop sidebar came
           back beside the conversation. */}
-      <div inert={hideThread} className={cn("flex min-h-0 flex-1 flex-col", hideThread && "invisible")}>
+      <div
+        inert={hideThread}
+        {...(narrow && mobilePage === "thread" ? swipeHandlers : undefined)}
+        style={swipeX > 0 ? { transform: `translateX(${swipeX}px)` } : undefined}
+        className={cn(
+          "flex min-h-0 flex-1 flex-col bg-background",
+          hideThread && "invisible",
+          swipeX > 0 && "relative z-20 shadow-2xl will-change-transform",
+        )}
+      >
         <PaneLayout
           top={
             <>
               <TopBar
                 narrow={narrow}
-                onOpenLeft={() => (narrow ? setMobilePage("sessions") : useShellLayout.getState().toggleLeft())}
+                onOpenLeft={() => (narrow ? goToSessions() : useShellLayout.getState().toggleLeft())}
                 onOpenRight={toggleRight}
               />
               <ConnectionBanner />
@@ -231,8 +251,14 @@ export function Shell() {
         />
       </div>
 
-      {narrow && mobilePage === "sessions" ? (
-        <div className="absolute inset-0 z-10 flex min-h-0 flex-col bg-background">
+      {narrow && (mobilePage === "sessions" || swipeX > 0) ? (
+        <div
+          aria-hidden={swipeX > 0 && mobilePage !== "sessions" ? true : undefined}
+          className={cn(
+            "absolute inset-0 flex min-h-0 flex-col bg-background",
+            swipeX > 0 && mobilePage !== "sessions" ? "z-10 pointer-events-none" : "z-10",
+          )}
+        >
           <ConnectionBanner />
           <div className="min-h-0 flex-1">
             <SessionsPanel onOpenSession={() => setMobilePage("thread")} />

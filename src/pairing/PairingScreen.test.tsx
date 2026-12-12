@@ -5,8 +5,8 @@ import { PairingScreen } from "./PairingScreen";
 
 const URL = "ws://127.0.0.1:8734/ws";
 
-function pairButton(): HTMLButtonElement {
-  return screen.getByRole("button", { name: "Pair" }) as HTMLButtonElement;
+function connectButton(): HTMLButtonElement {
+  return screen.getByRole("button", { name: "Connect" }) as HTMLButtonElement;
 }
 
 function respond(status: number, body: unknown): Response {
@@ -30,8 +30,9 @@ describe("PairingScreen", () => {
 
     render(<PairingScreen url={URL} onPaired={onPaired} />);
     fireEvent.change(screen.getByLabelText("Pairing code"), { target: { value: "123 456" } });
+    fireEvent.click(screen.getByRole("button", { name: "Rename" }));
     fireEvent.change(screen.getByLabelText("Device name"), { target: { value: "Desk phone" } });
-    fireEvent.click(screen.getByRole("button", { name: "Pair" }));
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
 
     await waitFor(() => {
       expect(onPaired).toHaveBeenCalled();
@@ -70,7 +71,7 @@ describe("PairingScreen", () => {
 
     render(<PairingScreen url={URL} onPaired={onPaired} />);
     fireEvent.change(screen.getByLabelText("Pairing code"), { target: { value: "000000" } });
-    fireEvent.click(screen.getByRole("button", { name: "Pair" }));
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
 
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("Wrong code. 4 attempts left.");
@@ -79,12 +80,12 @@ describe("PairingScreen", () => {
 
   it("keeps the button shut until six digits are typed", () => {
     render(<PairingScreen url={URL} onPaired={() => undefined} />);
-    expect(pairButton().disabled).toBe(true);
+    expect(connectButton().disabled).toBe(true);
 
     fireEvent.change(screen.getByLabelText("Pairing code"), { target: { value: "12345" } });
-    expect(pairButton().disabled).toBe(true);
+    expect(connectButton().disabled).toBe(true);
 
     fireEvent.change(screen.getByLabelText("Pairing code"), { target: { value: "123456" } });
-    expect(pairButton().disabled).toBe(false);
+    expect(connectButton().disabled).toBe(false);
   });
 });

@@ -1,4 +1,4 @@
-import { Check, ChevronDown } from "lucide-react";
+import { Bot, Check, ChevronDown } from "lucide-react";
 import { useState } from "react";
 
 import { ComposerChip } from "@/components/ComposerChip";
@@ -138,6 +138,7 @@ export function ModelPicker({
   side = "top",
   align = "start",
   modal = false,
+  appearance = "field",
   ariaLabel,
   className,
 }: {
@@ -147,6 +148,8 @@ export function ModelPicker({
   align?: "start" | "end";
   /** Pass true when rendered inside a modal Dialog so wheel scrolling inside the list isn't blocked by the dialog. */
   modal?: boolean;
+  /** `composer` renders a borderless ghost button that shrinks to icon-only on mobile; `field` keeps the outline. */
+  appearance?: "field" | "composer";
   ariaLabel?: string;
   className?: string;
 }) {
@@ -155,26 +158,44 @@ export function ModelPicker({
     ? DEFAULT_VALUE
     : `${picker.selected.harness}:${picker.selected.model}`;
   const hasFooter = picker.thinking !== null;
+  const isComposer = appearance === "composer";
 
   return (
     <Popover open={open} onOpenChange={setOpen} modal={modal}>
       <PopoverTrigger asChild disabled={disabled}>
         <ComposerChip
+          tone={isComposer ? "ghost" : "card"}
           aria-label={
             ariaLabel ?? `Model: ${picker.modelName}${picker.effortName ? `, ${picker.effortName} thinking` : ""}`
           }
-          className={className}
+          className={cn(isComposer && "max-md:px-0", className)}
         >
           {picker.selected.harness ? (
-            <HarnessLogo harness={picker.selected.harness} className="size-3 shrink-0 text-muted-foreground" />
+            <HarnessLogo
+              harness={picker.selected.harness}
+              className={cn(
+                "size-3.5 shrink-0 text-muted-foreground",
+                isComposer && "max-md:size-[18px]",
+              )}
+            />
+          ) : isComposer ? (
+            <Bot className="size-3.5 shrink-0 text-muted-foreground max-md:size-[18px]" aria-hidden="true" />
           ) : null}
-          <span className="max-w-44 truncate">{picker.modelName}</span>
+          <span className={cn("max-w-44 truncate", isComposer && "max-md:hidden")}>{picker.modelName}</span>
           {picker.effortName ? (
-            <span className="shrink-0 rounded-sm bg-muted px-1 text-[11px] text-muted-foreground">
+            <span
+              className={cn(
+                "shrink-0 rounded-sm bg-muted px-1 text-[11px] text-muted-foreground",
+                isComposer && "max-md:hidden",
+              )}
+            >
               {picker.effortName}
             </span>
           ) : null}
-          <ChevronDown className="ms-auto size-[13px] shrink-0 text-subtle-foreground" aria-hidden="true" />
+          <ChevronDown
+            className={cn("ms-auto size-[13px] shrink-0 text-subtle-foreground", isComposer && "max-md:hidden")}
+            aria-hidden="true"
+          />
         </ComposerChip>
       </PopoverTrigger>
       <PopoverContent
