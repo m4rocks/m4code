@@ -182,7 +182,7 @@ export function Shell() {
     if (splitActive && !splitFits) useShellLayout.getState().closeSplit();
     else setOverlayOpen(false);
   };
-  const { swipeX, goToSessions, dismissOverlay, swipeHandlers } = useMobileNavigation({
+  const { goToSessions, dismissOverlay } = useMobileNavigation({
     narrow,
     mobilePage,
     setMobilePage,
@@ -221,16 +221,7 @@ export function Shell() {
           size under the sessions page rather than `display: none`: a panel group measured at zero defers its layout and
           later lays out from its default sizes, dropping the collapses made meanwhile, so the desktop sidebar came
           back beside the conversation. */}
-      <div
-        inert={hideThread}
-        {...(narrow && mobilePage === "thread" ? swipeHandlers : undefined)}
-        style={swipeX > 0 ? { transform: `translateX(${swipeX}px)` } : undefined}
-        className={cn(
-          "flex min-h-0 flex-1 flex-col bg-background",
-          hideThread && "invisible",
-          swipeX > 0 && "relative z-20 shadow-2xl will-change-transform",
-        )}
-      >
+      <div inert={hideThread} className={cn("flex min-h-0 flex-1 flex-col", hideThread && "invisible")}>
         <PaneLayout
           top={
             <>
@@ -251,14 +242,8 @@ export function Shell() {
         />
       </div>
 
-      {narrow && (mobilePage === "sessions" || swipeX > 0) ? (
-        <div
-          aria-hidden={swipeX > 0 && mobilePage !== "sessions" ? true : undefined}
-          className={cn(
-            "absolute inset-0 flex min-h-0 flex-col bg-background",
-            swipeX > 0 && mobilePage !== "sessions" ? "z-10 pointer-events-none" : "z-10",
-          )}
-        >
+      {narrow && mobilePage === "sessions" ? (
+        <div className="absolute inset-0 z-10 flex min-h-0 flex-col bg-background">
           <ConnectionBanner />
           <div className="min-h-0 flex-1">
             <SessionsPanel onOpenSession={() => setMobilePage("thread")} />

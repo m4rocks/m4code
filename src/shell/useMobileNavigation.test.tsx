@@ -7,7 +7,7 @@ import { useMobileNavigation, type MobilePage } from "./useMobileNavigation";
 function Harness({ initialPage = "thread", initialOverlay = false }: { initialPage?: MobilePage; initialOverlay?: boolean }) {
   const [page, setPage] = useState<MobilePage>(initialPage);
   const [overlay, setOverlay] = useState(initialOverlay);
-  const { swipeX, goToSessions, dismissOverlay, swipeHandlers } = useMobileNavigation({
+  const { goToSessions, dismissOverlay } = useMobileNavigation({
     narrow: true,
     mobilePage: page,
     setMobilePage: setPage,
@@ -16,7 +16,7 @@ function Harness({ initialPage = "thread", initialOverlay = false }: { initialPa
   });
 
   return (
-    <div data-testid="surface" data-page={page} data-overlay={String(overlay)} data-swipe={swipeX} {...swipeHandlers}>
+    <div data-testid="surface" data-page={page} data-overlay={String(overlay)}>
       <button type="button" onClick={() => setPage("thread")}>
         open-thread
       </button>
@@ -55,30 +55,6 @@ describe("useMobileNavigation", () => {
     // Second back press returns to the session list.
     fireEvent(window, new PopStateEvent("popstate"));
     expect(surface.dataset.page).toBe("sessions");
-  });
-
-  it("navigates back to sessions on a left-edge horizontal swipe", () => {
-    render(<Harness initialPage="thread" />);
-    const surface = screen.getByTestId("surface");
-
-    fireEvent.touchStart(surface, { touches: [{ clientX: 12, clientY: 200 }] });
-    fireEvent.touchMove(surface, { touches: [{ clientX: 110, clientY: 204 }] });
-    expect(Number(surface.dataset.swipe)).toBeGreaterThan(0);
-    fireEvent.touchEnd(surface, { changedTouches: [{ clientX: 110, clientY: 204 }] });
-
-    expect(surface.dataset.page).toBe("sessions");
-    expect(surface.dataset.swipe).toBe("0");
-  });
-
-  it("ignores swipes that do not start near the left edge", () => {
-    render(<Harness initialPage="thread" />);
-    const surface = screen.getByTestId("surface");
-
-    fireEvent.touchStart(surface, { touches: [{ clientX: 140, clientY: 200 }] });
-    fireEvent.touchMove(surface, { touches: [{ clientX: 260, clientY: 200 }] });
-    fireEvent.touchEnd(surface, { changedTouches: [{ clientX: 260, clientY: 200 }] });
-
-    expect(surface.dataset.page).toBe("thread");
   });
 
   it("keeps the thread open when dismissing an overlay triggers an async popstate", () => {
