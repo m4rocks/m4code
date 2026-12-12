@@ -67,6 +67,17 @@
   }
 }
 
+/* The live tail under a working trace moves up one line when a step arrives (`ActivityBlock`). Outside `@theme`, which
+   only emits keyframes an `--animate-*` utility names, and this one is set inline. */
+@keyframes trace-tail-scroll {
+  from {
+    transform: translateY(0);
+  }
+  to {
+    transform: translateY(-1.5rem);
+  }
+}
+
 @property --shimmer-image {
   syntax: "*";
   inherits: false;

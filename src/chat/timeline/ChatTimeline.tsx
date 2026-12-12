@@ -10,7 +10,6 @@ import type { QueuedMessage } from "@/protocol/QueuedMessage";
 import type { TurnSpan } from "@/protocol/TurnSpan";
 import { pendingFor, settledSends, usePendingSends } from "@/runtime/pendingSends";
 import { useAppStore } from "@/runtime/store";
-import { settingChoice } from "@/settings/settings.logic";
 
 import { focusComposer, interruptThread } from "../actions";
 import { matchesForFolded } from "../find/find.logic";
@@ -37,7 +36,7 @@ import {
   UserMessageRow,
 } from "./TimelineRows";
 import { buildTimeline, type TimelineRow } from "./timeline.logic";
-import { StartingRow, WaitingRow } from "./TurnHeader";
+import { StartingRow } from "./TurnHeader";
 
 /**
  * The conversation, virtualized so a long session stays smooth.
@@ -60,7 +59,6 @@ const EMPTY_QUEUED: QueuedMessage[] = [];
 type TimelineItem =
   | { kind: "row"; key: string; row: TimelineRow }
   | { kind: "activity"; key: string; block: ActivityBlockData }
-  | { kind: "waiting"; key: string; startedAt: number | null; label: string }
   | { kind: "starting"; key: string };
 
 function sameTimelineRow(a: TimelineRow, b: TimelineRow): boolean {
@@ -179,8 +177,6 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
   const thread = useAppStore((store) => store.threads[threadId]);
   // A turn waiting on the user is still running: only the host clearing its start says it is over.
   const busy = turnIsRunning(thread?.status, state?.turnStartedAt);
-  const settings = useAppStore((store) => store.settings);
-  const activityLayout = settingChoice(settings, "client.activityLayout", ["single", "split"] as const, "single");
   const cwd = thread?.cwd ?? null;
 
   const [expand, dispatch] = useReducer(expandReducer, INITIAL_EXPAND);
@@ -248,7 +244,6 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
       turnStartedAt,
       isOpen: (key) => isExpanded(expand, key),
       unfoldAll: finding,
-      layout: activityLayout,
     });
     for (const row of pendingRows) folded.push({ kind: "row", key: row.key, row });
     // Until the host starts the turn (which can take seconds while the agent's CLI loads), say that something is
@@ -256,11 +251,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
     const lastPending = pendingRows[pendingRows.length - 1];
     if (lastPending !== undefined && turnStartedAt === null) folded.push({ kind: "starting", key: `turn-${lastPending.index}` });
     return folded;
-  }, [rows, pendingRows, spans, entryTimestamps, busy, turnStartedAt, expand, finding, activityLayout]);
-
-  // Rows that arrive while the reader watches fade in; the ones already there when the session opened do not.
-  const [opened, setOpened] = useState(() => ({ threadId, keys: new Set(items.map((item) => item.key)) }));
-  if (opened.threadId !== threadId) setOpened({ threadId, keys: new Set(items.map((item) => item.key)) });
+  }, [rows, pendingRows, spans, entryTimestamps, busy, turnStartedAt, expand, finding]);
 
   // Matches are counted across both rows and activity blocks so Find in Session highlights and scrolls to either.
   const matchedRows = useMemo(
@@ -328,10 +319,6 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
   });
 
   const onToggleFold = useCallback((key: string) => dispatch({ type: "toggle", key }), []);
-  const onFocusStep = useCallback((foldKey: string, stepKey: string) => {
-    dispatch({ type: "open", key: foldKey });
-    dispatch({ type: "open", key: stepKey });
-  }, []);
   const onStopTurn = useCallback(() => {
     void interruptThread(threadId);
   }, [threadId]);
@@ -394,7 +381,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
               ? undefined
               : (event) => {
                   const target = event.target as HTMLElement | null;
-                  if (target?.closest("button, a, input, textarea, select, [role=menu]") !== null) return;
+                  if (target?.closest("button, a, input, textarea, select, [role=button], [role=menu]") !== null) return;
                   if ((window.getSelection()?.toString() ?? "").length > 0) return;
                   focusComposer();
                 }
@@ -407,8 +394,6 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
             {virtualizer.getVirtualItems().map((virtual) => {
               const item = items[virtual.index]!;
               const lastEntryRow = virtual.index === lastRowIndex;
-              // Only near the end, so scrolling back to an older new row does not replay it.
-              const arrived = !opened.keys.has(item.key) && virtual.index >= items.length - 3;
               const open = item.kind === "row" ? rowOpen(item.row, expand) : false;
               return (
                 <div
@@ -423,7 +408,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
                     // and redrawing those as a footer fades in under a quick pointer could leave a row blank.
                     top: virtual.start,
                   }}
-                  className={`px-6 ${lastEntryRow ? "pb-8" : "pb-4"}${arrived ? " animate-in fade-in-0 duration-300" : ""}`}
+                  className={`px-6 ${lastEntryRow ? "pb-8" : "pb-4"}`}
                 >
                   <div
                     className={
@@ -441,13 +426,6 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
                         stepOpen={isStepOpen}
                         onToggleBlock={onToggleFold}
                         onToggleStep={onToggleFold}
-                        onFocusStep={onFocusStep}
-                        onStop={readOnly ? undefined : onStopTurn}
-                      />
-                    ) : item.kind === "waiting" ? (
-                      <WaitingRow
-                        startedAt={item.startedAt}
-                        label={item.label}
                         onStop={readOnly ? undefined : onStopTurn}
                       />
                     ) : item.kind === "starting" ? (

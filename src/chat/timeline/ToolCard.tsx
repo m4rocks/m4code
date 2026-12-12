@@ -36,7 +36,7 @@ import {
  * under the trace's rail, folded to six lines until Ctrl+O.
  */
 
-function KindIcon({ kind, className }: { kind: string; className?: string }) {
+export function KindIcon({ kind, className }: { kind: string; className?: string }) {
   switch (kind) {
     case "execute":
       return <Terminal className={className} aria-hidden />;
@@ -75,7 +75,7 @@ function LocationChip({
         event.stopPropagation();
         onOpen();
       }}
-      className="max-w-[240px] shrink-0 overflow-hidden text-ellipsis whitespace-nowrap h-6 rounded-md border border-panel-border bg-card px-2 text-[12.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+      className="h-6 max-w-[240px] shrink-0 overflow-hidden rounded-md px-1.5 font-mono text-[12px] text-ellipsis whitespace-nowrap text-subtle-foreground transition-colors hover:text-foreground"
     >
       {label}
     </button>
@@ -168,7 +168,7 @@ export function ToolCard({
               event.stopPropagation();
               useShellLayout.getState().openSplit({ kind: "subagent", threadId, toolCallId: call.id });
             }}
-            className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-panel-border bg-card px-2 text-[12px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-[12px] text-subtle-foreground transition-colors hover:text-foreground"
           >
             <PanelRightOpen className="size-[12px]" aria-hidden />
             Inspect

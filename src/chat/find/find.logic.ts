@@ -67,7 +67,7 @@ export function matchesForFolded(
   if (words.length === 0) return [];
   const found: number[] = [];
   items.forEach((item, index) => {
-    if (item.kind === "starting" || item.kind === "waiting") return;
+    if (item.kind === "starting") return;
     const text =
       item.kind === "row"
         ? rowText(item.row).toLowerCase()

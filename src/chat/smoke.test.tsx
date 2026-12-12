@@ -190,9 +190,11 @@ describe("ChatTimeline", () => {
     renderChat();
 
     expect(screen.queryByText("the file's first line")).toBeNull();
-    // Clicking the activity block opens it to the flat step list, and clicking the tool opens its output.
-    fireEvent.click(screen.getByRole("button", { name: /Read tokenizer\.rs/ }));
-    fireEvent.click(screen.getByRole("button", { name: /Read tokenizer\.rs, show details/ }));
+    // The live block's header says it is working, not the step its window already shows. Clicking it opens the flat
+    // step list, and clicking the tool opens its output.
+    expect(screen.queryByRole("button", { name: /Read tokenizer\.rs/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^Working/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Read tokenizer\.rs, show the details/ }));
     expect(screen.getByText("the file's first line")).toBeTruthy();
   });
 
@@ -229,7 +231,9 @@ describe("ChatTimeline", () => {
       state: { ...detail.state!, pending: [], queued: [], turnStartedAt: Date.now() - 42_000 },
     });
     renderChat();
+    // The live line says it is thinking and for how long; the tail under it shows the thought at a glance.
     expect(screen.getByText("42s")).toBeTruthy();
+    expect(screen.getByText("Thinking")).toBeTruthy();
     expect(screen.getByText(/Checking the grammar/)).toBeTruthy();
   });
 
@@ -270,9 +274,9 @@ describe("ChatTimeline", () => {
     });
     renderChat();
     expect(screen.getByText("Fixed.")).toBeTruthy();
-    expect(screen.getByText("1m 3s")).toBeTruthy();
+    expect(screen.getByText("Worked for 1m 3s")).toBeTruthy();
     expect(screen.queryByText("Reading the grammar.")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Thought" }));
+    fireEvent.click(screen.getByRole("button", { name: /Worked for 1m 3s/ }));
     expect(screen.getByText("Reading the grammar.")).toBeTruthy();
   });
 });

@@ -1,72 +1,75 @@
+import { Brain, CircleCheck, CircleStop, FileText, MessageSquare, Square } from "lucide-react";
+import { memo, useEffect, useState } from "react";
+
+import { Button } from "@/ui/button";
+import { Spinner } from "@/ui/spinner";
 import {
-  Brackets,
-  Brain,
-  ChevronRight,
-  Clock,
-  FileText,
-  Globe,
-  PanelRightOpen,
-  Pencil,
-  Search,
-  Square,
-  Terminal,
-} from "lucide-react";
-import { memo, useEffect, useMemo, useState } from "react";
+  Trace,
+  TraceCollapsible,
+  TraceCollapsibleContent,
+  TraceCollapsibleTrigger,
+  TraceDescription,
+  TraceIcon,
+  TraceLine,
+  TraceTitle,
+} from "@/ui/trace";
 
-import { cn } from "@/lib/utils";
-import type { ToolCall } from "@/protocol/ToolCall";
-import type { ToolContent } from "@/protocol/ToolContent";
-import { useShellLayout } from "@/shell/layout";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/ui/collapsible";
-import { Dialog, DialogContent, DialogTitle } from "@/ui/dialog";
-
-import { openFile } from "../actions";
 import { ChatMarkdown } from "../markdown/ChatMarkdown";
-import { CodeBlock, outputBlock } from "../markdown/CodeBlock";
-import { DiffView } from "../markdown/DiffView";
 import { renderedPreview } from "../markdown/markdown.logic";
-import {
-  commandTailLines,
-  diffStatsForCall,
-  editedFiles,
-  groupExpandedSteps,
-  isFailedCommand,
-  liveHeadline,
-  rollingLiveSteps,
-  settledHeadline,
-  shortFileName,
-  stepExpandKey,
-} from "./activity.logic";
+import { explorationSummary, failedSteps, groupExpandedSteps, stepExpandKey, stepLine, workSummary } from "./activity.logic";
 import type { ActivityBlockData, ActivityStep } from "./fold.logic";
 import { formatDuration } from "./status.logic";
-import {
-  hasToolDetails,
-  labeledOutput,
-  locationLabel,
-  titleInCwd,
-  toolAction,
-  toolCallIsLive,
-  toolTextContent,
-} from "./timeline.logic";
+import { KindIcon, ToolCard } from "./ToolCard";
+import { toolCallIsLive } from "./timeline.logic";
 
-/** Edited files named beside a settled block's summary before the rest fold into a count. */
-const MAX_FILE_CHIPS = 4;
-/** A step joining the live window slides in rather than popping. */
-const ARRIVE = "animate-in fade-in-0 slide-in-from-bottom-1 duration-200";
-const ACCORDION = "overflow-hidden duration-200 data-open:animate-accordion-down data-closed:animate-accordion-up";
-const KIND_ICONS = {
-  execute: Terminal,
-  read: FileText,
-  edit: Pencil,
-  search: Search,
-  fetch: Globe,
-  think: Clock,
-} as const;
+/**
+ * A turn's work as one line, on AI Elements' trace (their chain of thought): `Worked for 1m 3s · edited 2 files` once
+ * it is done, `Working` with its last two steps under it while it works, and every step under it when opened. The
+ * agent's last message sits under the trace, so the line is all a finished turn shows of how it got there.
+ */
 
-const callTitle = (call: ToolCall, cwd: string | null) =>
-  toolAction(call.kind) === "execute" && call.details?.command
-    ? call.details.command.split(/\r?\n/)[0]
-    : titleInCwd(call, cwd);
+/** One row of the live tail; its height is the 1.5rem the tail scrolls by (`trace-tail-scroll` in theme.css). */
+const TAIL_ROW = "flex h-6 min-w-0 items-center gap-2 text-[13px] text-muted-foreground";
+
+function TailRow({ step, cwd, streaming }: { step: ActivityStep; cwd: string | null; streaming: boolean }) {
+  const running = (step.kind === "tool" && toolCallIsLive(step.call)) || (step.kind === "thought" && streaming);
+  return (
+    <div className={TAIL_ROW}>
+      <span aria-hidden className="flex size-4 shrink-0 items-center justify-center text-subtle-foreground [&_svg]:size-3.5">
+        {step.kind === "tool" ? <KindIcon kind={step.call.kind} /> : step.kind === "thought" ? <Brain /> : <MessageSquare />}
+      </span>
+      <span className={running ? "min-w-0 truncate shimmer" : "min-w-0 truncate"}>{stepLine(step, cwd)}</span>
+    </div>
+  );
+}
+
+/**
+ * The last two steps of a working turn, small, under its line: a glance at what the agent is doing without opening
+ * the trace. A step that arrives while the reader watches scrolls the two up by one; the ones there when the session
+ * opened just sit there.
+ */
+function LiveTail({ steps, cwd, streaming }: { steps: ActivityStep[]; cwd: string | null; streaming: boolean }) {
+  const rows = steps.slice(-3);
+  const newest = rows[rows.length - 1]?.key;
+  const [opened] = useState(newest);
+  const scrolls = rows.length === 3;
+  return (
+    <div className="mt-0.5 ml-[calc(--spacing(2)-1px)] overflow-hidden border-l pl-4" style={{ height: `${Math.min(rows.length, 2) * 1.5}rem` }}>
+      <div
+        key={newest}
+        style={
+          scrolls
+            ? { transform: "translateY(-1.5rem)", animation: newest === opened ? undefined : "trace-tail-scroll 220ms ease-out" }
+            : undefined
+        }
+      >
+        {rows.map((step) => (
+          <TailRow key={step.key} step={step} cwd={cwd} streaming={streaming && step.key === newest} />
+        ))}
+      </div>
+    </div>
+  );
+}
 
 function LiveElapsed({ startedAt }: { startedAt: number | null }) {
   const [now, setNow] = useState(() => Date.now());
@@ -75,297 +78,58 @@ function LiveElapsed({ startedAt }: { startedAt: number | null }) {
     const id = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(id);
   }, [startedAt]);
-  return startedAt === null ? null : <span>{formatDuration(Math.max(0, now - startedAt))}</span>;
+  return startedAt === null ? null : <>{formatDuration(Math.max(0, now - startedAt))}</>;
 }
 
-function KindIcon({ kind, className }: { kind: string; className?: string }) {
-  const action = toolAction(kind);
-  const Icon = action in KIND_ICONS ? KIND_ICONS[action as keyof typeof KIND_ICONS] : Brackets;
-  return <Icon className={cn("size-3.5 shrink-0", className)} aria-hidden />;
-}
-
-function DiffStat({ stats }: { stats: { added: number; removed: number } | null }) {
-  if (!stats || (stats.added === 0 && stats.removed === 0)) return null;
-  return (
-    <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[11.5px] tabular-nums">
-      {stats.added > 0 && <span className="text-success">{`+${stats.added}`}</span>}
-      {stats.removed > 0 && <span className="text-destructive">{`-${stats.removed}`}</span>}
-    </span>
-  );
-}
-
-function CommandTail({ lines }: { lines: string[] }) {
-  if (lines.length === 0) return null;
-  return (
-    <div className="mt-0.5 ml-5.5 overflow-hidden font-mono text-[12px] leading-relaxed text-subtle-foreground">
-      {lines.map((line, i) => (
-        <div key={i} className="truncate whitespace-pre">{line}</div>
-      ))}
-    </div>
-  );
-}
-
-function ExpandedToolRow({
-  call,
-  open,
-  full,
-  cwd,
-  threadId,
-  onToggle,
-}: {
-  call: ToolCall;
-  open: boolean;
-  full: boolean;
-  cwd: string | null;
-  threadId?: string;
-  onToggle: () => void;
-}) {
-  const [lightbox, setLightbox] = useState<{ mime: string; data: string } | null>(null);
-  const expandable = hasToolDetails(call);
-  const title = titleInCwd(call, cwd);
-  const action = toolAction(call.kind);
-  const details = call.details;
-  const stats = useMemo(() => (action === "edit" ? diffStatsForCall(call) : null), [action, call]);
-  const running = toolCallIsLive(call);
-  const exitFailed = details?.exit_code != null && details.exit_code !== 0;
-  const failed = call.status === "Failed" || exitFailed;
-  const locations = call.locations.slice(0, 2);
-  const outputs = open && expandable ? labeledOutput(call) : [];
-  const texts = open && expandable ? toolTextContent(call) : [];
-
-  const rowBody = (
-    <div
-      className={cn(
-        "flex min-h-7 w-full min-w-0 items-center gap-2 rounded-md px-1.5 text-[13.5px] transition-colors",
-        expandable && "cursor-pointer hover:bg-row-hover",
-        "text-muted-foreground",
-      )}
-    >
-      <KindIcon kind={call.kind} className="text-subtle-foreground" />
-      <span className={cn("min-w-0 truncate", action === "execute" && "font-mono text-[12.5px]", running && "shimmer")}>
-        {callTitle(call, cwd)}
-      </span>
-      <DiffStat stats={stats} />
-      <span className="ml-auto flex shrink-0 items-center gap-1.5 tabular-nums">
-        {failed && <span className="text-[12px] text-destructive">{exitFailed ? `exit ${details.exit_code}` : "failed"}</span>}
-        {details?.elapsed_ms != null && !running && (
-          <span className="text-[12px] text-subtle-foreground">{formatDuration(details.elapsed_ms)}</span>
-        )}
-        {call.status === "Ended" && <span className="text-[12px] text-subtle-foreground">ended</span>}
-        {expandable && (
-          <ChevronRight aria-hidden className={cn("size-3.5 text-subtle-foreground transition-transform", open && "rotate-90")} />
-        )}
-      </span>
-    </div>
-  );
-
-  return (
-    <Collapsible open={open && expandable} onOpenChange={() => expandable && onToggle()}>
-      <div className="flex min-w-0 items-center gap-1.5">
-        {expandable ? (
-          <CollapsibleTrigger asChild>
-            <button
-              type="button"
-              aria-label={`${title}${open ? ", hide details" : ", show details"}`}
-              className="min-w-0 flex-1 rounded-md text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-            >
-              {rowBody}
-            </button>
-          </CollapsibleTrigger>
-        ) : (
-          <div className="min-w-0 flex-1">{rowBody}</div>
-        )}
-        {(locations.length > 0 || (call.subagent !== null && threadId !== undefined)) && (
-          <span className="flex shrink-0 items-center gap-1">
-            {call.subagent !== null && threadId !== undefined && (
-              <button
-                type="button"
-                title="Inspect subagent in split pane"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  useShellLayout.getState().openSplit({ kind: "subagent", threadId, toolCallId: call.id });
-                }}
-                className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-[12px] text-subtle-foreground transition-colors hover:bg-row-hover hover:text-foreground"
-              >
-                <PanelRightOpen className="size-[12px]" aria-hidden />
-                Inspect
-              </button>
-            )}
-            {locations.map(([path, lineAt], i) => (
-              <button
-                key={`${path}:${lineAt ?? ""}:${i}`}
-                type="button"
-                title={`Open ${path}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  openFile(path);
-                }}
-                className="h-6 max-w-[200px] shrink-0 cursor-pointer truncate rounded-md px-1.5 font-mono text-[12px] text-subtle-foreground transition-colors hover:bg-row-hover hover:text-foreground"
-              >
-                {locationLabel(path, lineAt, i === 0 ? (details?.end_line ?? null) : null, cwd)}
-              </button>
-            ))}
-          </span>
-        )}
-      </div>
-
-      {expandable && (
-        <CollapsibleContent className={ACCORDION}>
-          <div className="mt-1 mb-1.5 ml-5 flex flex-col gap-2 pr-1">
-            {details?.command && <CodeBlock lines={outputBlock(null, details.command, full).lines} />}
-            {outputs.map(([label, text]) => {
-              const block = outputBlock(label, text, full);
-              return <CodeBlock key={label} label={block.label} lines={block.lines} hidden={block.hidden} />;
-            })}
-            {texts.map((text, i) => {
-              const block = outputBlock(null, text, full);
-              return <CodeBlock key={i} lines={block.lines} hidden={block.hidden} />;
-            })}
-            {call.content.map((part: ToolContent, i) =>
-              "Diff" in part ? (
-                <DiffView key={i} path={part.Diff.path} before={part.Diff.old} after={part.Diff.new} />
-              ) : "Image" in part && /^image\/(png|jpeg|webp)$/.test(part.Image.mime) ? (
-                <button
-                  key={i}
-                  type="button"
-                  onClick={() => setLightbox({ mime: part.Image.mime, data: part.Image.data })}
-                  className="w-[240px] max-w-full overflow-hidden rounded-[6px] border border-panel-border"
-                >
-                  <img
-                    src={`data:${part.Image.mime};base64,${part.Image.data}`}
-                    alt=""
-                    className="h-[140px] w-full object-contain"
-                  />
-                </button>
-              ) : null,
-            )}
-          </div>
-        </CollapsibleContent>
-      )}
-
-      {lightbox && (
-        <Dialog open onOpenChange={(o) => !o && setLightbox(null)}>
-          <DialogContent className="flex h-[calc(100vh-80px)] max-w-[calc(100vw-80px)] items-center justify-center p-[6px] sm:max-w-[calc(100vw-80px)]">
-            <DialogTitle className="sr-only">Screenshot</DialogTitle>
-            <img src={`data:${lightbox.mime};base64,${lightbox.data}`} alt="" className="max-h-full max-w-full object-contain" />
-          </DialogContent>
-        </Dialog>
-      )}
-    </Collapsible>
-  );
-}
-
-function ExpandedThoughtRow({
-  text,
-  open,
-  streaming,
-  onToggle,
-}: {
-  text: string;
-  open: boolean;
-  streaming: boolean;
-  onToggle: () => void;
-}) {
-  const collapsible = text.trim().length > 0;
-  const shown = open || streaming;
-  const preview = shown ? "" : renderedPreview(text);
-
+function ThoughtStep({ text, open, streaming, onToggle }: { text: string; open: boolean; streaming: boolean; onToggle: () => void }) {
   const line = (
-    <div className="flex min-h-7 w-full min-w-0 items-center gap-2 rounded-md px-1.5 text-[13px] text-muted-foreground transition-colors hover:bg-row-hover">
-      <Brain className="size-3.5 shrink-0 text-subtle-foreground" aria-hidden />
-      <span className={cn("shrink-0", streaming && "shimmer")}>
-        {streaming ? "Thinking" : "Thought"}
-      </span>
-      {preview.length > 0 && <span className="min-w-0 flex-1 truncate text-subtle-foreground">{preview}</span>}
-      {collapsible && (
-        <ChevronRight
-          aria-hidden
-          className={cn("ml-auto size-3.5 shrink-0 text-subtle-foreground transition-transform", shown && "rotate-90")}
-        />
-      )}
-    </div>
+    <TraceLine status={streaming ? "running" : undefined}>
+      <TraceIcon>
+        <Brain />
+      </TraceIcon>
+      <TraceTitle>{streaming ? "Thinking" : "Thought"}</TraceTitle>
+      {open || streaming ? null : <TraceDescription className="min-w-0 shrink truncate">{renderedPreview(text)}</TraceDescription>}
+    </TraceLine>
   );
-
-  if (!collapsible) return line;
+  if (text.trim().length === 0) return <div className="py-1">{line}</div>;
   return (
-    <Collapsible open={shown} onOpenChange={onToggle}>
-      <CollapsibleTrigger asChild>
-        <button
-          type="button"
-          aria-label={shown ? "Hide thought" : "Show thought"}
-          className="w-full cursor-pointer rounded-md text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-        >
-          {line}
-        </button>
-      </CollapsibleTrigger>
-      <CollapsibleContent className={ACCORDION}>
-        <div className="mt-1 mb-1.5 ml-5 rounded-md border border-border/70 bg-inset px-3 py-2 pr-2">
-          <ChatMarkdown text={text} className="text-[13px] text-muted-foreground" />
-        </div>
-      </CollapsibleContent>
-    </Collapsible>
+    <TraceCollapsible open={open || streaming} onOpenChange={onToggle} className="py-1">
+      <TraceCollapsibleTrigger className="min-w-0">{line}</TraceCollapsibleTrigger>
+      <TraceCollapsibleContent>
+        <ChatMarkdown text={text} className="text-[13px] text-muted-foreground" />
+      </TraceCollapsibleContent>
+    </TraceCollapsible>
   );
 }
 
-function ExplorationGroupRow({
-  steps,
+function Step({
+  step,
+  last,
+  streaming,
   cwd,
-  full,
   threadId,
+  full,
   stepOpen,
   onToggleStep,
 }: {
-  steps: Extract<ActivityStep, { kind: "tool" }>[];
+  step: ActivityStep;
+  last: boolean;
+  streaming: boolean;
   cwd: string | null;
-  full: boolean;
   threadId?: string;
-  stepOpen: (step: ActivityStep) => boolean;
-  onToggleStep: (step: ActivityStep) => void;
+  full: boolean;
+  stepOpen: (key: string) => boolean;
+  onToggleStep: (key: string) => void;
 }) {
-  const [open, setOpen] = useState(false);
-  const reads = steps.filter((s) => toolAction(s.call.kind) === "read");
-  const searches = steps.filter((s) => toolAction(s.call.kind) === "search").length;
-  const fetches = steps.filter((s) => toolAction(s.call.kind) === "fetch").length;
-
-  const summary = [
-    reads.length > 0 && `Read ${reads.length} ${reads.length === 1 ? "file" : "files"}`,
-    searches > 0 && `${searches} ${searches === 1 ? "search" : "searches"}`,
-    fetches > 0 && `${fetches} ${fetches === 1 ? "fetch" : "fetches"}`,
-  ]
-    .filter(Boolean)
-    .join(", ");
-
-  return (
-    <Collapsible open={open} onOpenChange={setOpen}>
-      <div className="flex min-h-7 items-center gap-2 rounded-md px-1.5 text-[13px] text-muted-foreground">
-        <CollapsibleTrigger asChild>
-          <button
-            type="button"
-            className="flex min-w-0 shrink-0 cursor-pointer items-center gap-1.5 rounded-md py-0.5 text-left transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-          >
-            <FileText className="size-3.5 shrink-0 text-subtle-foreground" aria-hidden />
-            <span>{summary}</span>
-            <ChevronRight aria-hidden className={cn("size-3 text-subtle-foreground transition-transform", open && "rotate-90")} />
-          </button>
-        </CollapsibleTrigger>
-      </div>
-      <CollapsibleContent className={ACCORDION}>
-        <div className="mt-1 mb-1 ml-5 flex flex-col gap-0.5 border-l border-border/70 pl-2.5">
-          {steps.map((step) => (
-            <ExpandedToolRow
-              key={step.key}
-              call={step.call}
-              open={stepOpen(step)}
-              full={full}
-              cwd={cwd}
-              threadId={threadId}
-              onToggle={() => onToggleStep(step)}
-            />
-          ))}
-        </div>
-      </CollapsibleContent>
-    </Collapsible>
-  );
+  const key = stepExpandKey(step);
+  switch (step.kind) {
+    case "commentary":
+      return <ChatMarkdown text={step.text} className="py-1.5 text-[13.5px] text-foreground/85" />;
+    case "thought":
+      return <ThoughtStep text={step.text} open={stepOpen(key)} streaming={streaming && last} onToggle={() => onToggleStep(key)} />;
+    case "tool":
+      return <ToolCard call={step.call} open={stepOpen(key)} full={full} cwd={cwd} threadId={threadId} onToggle={() => onToggleStep(key)} />;
+  }
 }
 
 export interface ActivityBlockProps {
@@ -376,7 +140,6 @@ export interface ActivityBlockProps {
   stepOpen: (key: string) => boolean;
   onToggleBlock: (foldKey: string) => void;
   onToggleStep: (stepKey: string) => void;
-  onFocusStep: (foldKey: string, stepKey: string) => void;
   onStop?: () => void;
 }
 
@@ -388,210 +151,104 @@ export const ActivityBlock = memo(function ActivityBlock({
   stepOpen,
   onToggleBlock,
   onToggleStep,
-  onFocusStep,
   onStop,
 }: ActivityBlockProps) {
   const { steps, live, expanded, stopped, streaming } = block;
-  const collapsible = steps.length > 0;
+  const failures = failedSteps(steps);
+  const duration = block.durationMs === null ? null : formatDuration(block.durationMs);
+  const title = live
+    ? streaming ? "Thinking" : "Working"
+    : stopped
+      ? duration === null ? "Stopped" : `Stopped after ${duration}`
+      : duration === null ? "Worked" : `Worked for ${duration}`;
+  const summary = live ? null : workSummary(steps);
 
-  const edited = useMemo(() => editedFiles(steps), [steps]);
-  const failures = useMemo(
-    () => steps.filter((s) => s.kind === "tool" && (s.call.status === "Failed" || isFailedCommand(s))).length,
-    [steps],
-  );
-  const rollingRows = useMemo(() => (live ? rollingLiveSteps(steps) : []), [live, steps]);
-  const grouped = useMemo(() => (expanded ? groupExpandedSteps(steps) : []), [expanded, steps]);
-  const tuckedCount = Math.max(0, steps.length - rollingRows.length);
-  const headline = live ? liveHeadline(steps, cwd, streaming) : settledHeadline(steps, stopped);
-  const headlineText = (
-    <>
-      <span className={cn("truncate", live && "shimmer")}>{headline}</span>
-      {!live && failures > 0 && <span className="shrink-0 text-destructive">{`· ${failures} failed`}</span>}
-    </>
+  const line = (
+    <TraceLine status={live ? "running" : undefined}>
+      <TraceIcon>{live ? <Spinner className="size-3.5" /> : stopped ? <CircleStop /> : <CircleCheck />}</TraceIcon>
+      <TraceTitle>{title}</TraceTitle>
+      {live ? (
+        <TraceDescription>
+          <LiveElapsed startedAt={block.startedAt} />
+        </TraceDescription>
+      ) : summary === null ? null : (
+        <TraceDescription className="min-w-0 shrink truncate">{summary}</TraceDescription>
+      )}
+      {failures > 0 ? <TraceDescription className="text-destructive">{`${failures} failed`}</TraceDescription> : null}
+    </TraceLine>
   );
 
   return (
-    <Collapsible
-      open={expanded && collapsible}
-      onOpenChange={() => collapsible && onToggleBlock(block.foldKey)}
+    <TraceCollapsible
+      open={expanded && steps.length > 0}
+      onOpenChange={() => {
+        if (steps.length > 0) onToggleBlock(block.foldKey);
+      }}
       data-turn={live ? "working" : "done"}
       aria-live={live ? "polite" : undefined}
-      className="w-full min-w-0"
+      className="py-1"
     >
-      <div className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1 py-1">
-        {collapsible ? (
-          <CollapsibleTrigger asChild>
-            <button
-              type="button"
-              className="-ml-1 flex min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-[13.5px] text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-            >
-              <ChevronRight
-                aria-hidden
-                className={cn("size-3.5 shrink-0 text-subtle-foreground transition-transform", expanded && "rotate-90")}
-              />
-              {headlineText}
-            </button>
-          </CollapsibleTrigger>
+      <div className="flex min-h-7 min-w-0 items-center gap-2">
+        {steps.length > 0 ? (
+          <TraceCollapsibleTrigger className="min-w-0">{line}</TraceCollapsibleTrigger>
         ) : (
-          <span className="-ml-1 flex min-w-0 items-center gap-1.5 px-1.5 py-1 text-[13.5px] text-muted-foreground">
-            {headlineText}
-          </span>
+          <div className="flex min-w-0">{line}</div>
         )}
-
-        {!live && !expanded && edited.length > 0 && (
-          <div className="flex min-w-0 flex-wrap items-center gap-1">
-            {edited.slice(0, MAX_FILE_CHIPS).map((file) => (
-              <button
-                key={file.path}
-                type="button"
-                onClick={() => onFocusStep(block.foldKey, file.stepKey)}
-                className="inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-md px-1.5 font-mono text-[12px] text-muted-foreground transition-colors hover:bg-row-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-              >
-                <span className="max-w-[160px] truncate">{shortFileName(file.path)}</span>
-                <DiffStat stats={file.stats} />
-              </button>
-            ))}
-            {edited.length > MAX_FILE_CHIPS && (
-              <button
-                type="button"
-                aria-label={`Show ${edited.length - MAX_FILE_CHIPS} more edited files`}
-                onClick={() => onToggleBlock(block.foldKey)}
-                className="cursor-pointer rounded px-1 text-[12px] text-subtle-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-              >
-                {`+${edited.length - MAX_FILE_CHIPS}`}
-              </button>
-            )}
-          </div>
-        )}
-
-        <div className="ml-auto flex shrink-0 items-center gap-2 text-[12px] text-subtle-foreground tabular-nums">
-          {live && tuckedCount > 0 && (
-            <button
-              type="button"
-              onClick={() => onToggleBlock(block.foldKey)}
-              className="cursor-pointer rounded px-1 py-0.5 transition-colors hover:text-foreground"
-            >
-              {expanded ? "Hide earlier" : `${steps.length} steps`}
-            </button>
-          )}
-          {live ? (
-            <LiveElapsed startedAt={block.startedAt} />
-          ) : block.durationMs !== null ? (
-            <span>{formatDuration(block.durationMs)}</span>
-          ) : null}
-          {live && onStop && (
-            <button
-              type="button"
-              onClick={onStop}
-              className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-1.5 text-[12px] transition-colors hover:bg-destructive-subtle hover:text-destructive focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-            >
-              <Square className="size-2.5 fill-current" aria-hidden />
-              Stop
-            </button>
-          )}
-        </div>
+        {live && onStop ? (
+          <Button variant="ghost" size="xs" onClick={onStop} className="ms-auto text-muted-foreground hover:text-destructive">
+            <Square className="fill-current" aria-hidden />
+            Stop
+          </Button>
+        ) : null}
       </div>
-
-      {live && !expanded && rollingRows.length > 0 && (
-        <div className="ml-[7px] flex flex-col gap-1 border-l border-border pl-3.5 pb-1">
-          {rollingRows.map((step) => {
-            if (step.kind === "commentary") {
-              return (
-                <div key={step.key} className={cn("py-0.5 text-[13.5px] leading-relaxed text-foreground/90", ARRIVE)}>
-                  <ChatMarkdown text={step.text} className="text-[13.5px]" />
-                </div>
-              );
-            }
-            if (step.kind === "thought") {
-              return (
-                <div key={step.key} className={cn("flex min-h-6 items-center gap-2 text-[13px] text-muted-foreground", ARRIVE)}>
-                  <Brain className="size-3.5 shrink-0 text-subtle-foreground" aria-hidden />
-                  <span className={cn("min-w-0 truncate", streaming && "shimmer")}>
-                    {renderedPreview(step.text) || "Thinking…"}
-                  </span>
-                </div>
-              );
-            }
-            const action = toolAction(step.call.kind);
-            const tail = action === "execute" && toolCallIsLive(step.call) ? commandTailLines(step.call, 3) : [];
-            return (
-              <div key={step.key} className={cn("min-w-0", ARRIVE)}>
-                <div className="flex min-h-6 items-center gap-2 text-[13px] text-muted-foreground">
-                  <KindIcon kind={step.call.kind} className="text-subtle-foreground" />
-                  <span
-                    className={cn(
-                      "min-w-0 truncate",
-                      action === "execute" && "font-mono text-[12.5px]",
-                      toolCallIsLive(step.call) && "shimmer",
-                    )}
-                  >
-                    {callTitle(step.call, cwd)}
-                  </span>
-                  <DiffStat stats={action === "edit" ? diffStatsForCall(step.call) : null} />
-                  {isFailedCommand(step) && (
-                    <span className="shrink-0 text-[12px] text-destructive">
-                      {step.call.details?.exit_code ? `exit ${step.call.details.exit_code}` : "failed"}
-                    </span>
-                  )}
-                </div>
-                <CommandTail lines={tail} />
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      {collapsible && (
-        <CollapsibleContent className={ACCORDION}>
-          <div className="mt-1 ml-[7px] flex flex-col gap-0.5 border-l border-border pl-3 pb-1.5">
-            {grouped.map((entry) => {
-              if (entry.kind === "exploration") {
-                return (
-                  <ExplorationGroupRow
-                    key={entry.key}
-                    steps={entry.steps}
-                    cwd={cwd}
-                    full={full}
-                    threadId={threadId}
-                    stepOpen={(s) => stepOpen(stepExpandKey(s))}
-                    onToggleStep={(s) => onToggleStep(stepExpandKey(s))}
-                  />
-                );
-              }
-              const { step } = entry;
-              if (step.kind === "commentary") {
-                return (
-                  <div key={step.key} className="px-1.5 py-1.5 text-[13.5px] leading-relaxed text-foreground/90">
-                    <ChatMarkdown text={step.text} className="text-[13.5px]" />
-                  </div>
-                );
-              }
-              if (step.kind === "thought") {
-                return (
-                  <ExpandedThoughtRow
-                    key={step.key}
-                    text={step.text}
-                    open={stepOpen(stepExpandKey(step))}
-                    streaming={streaming && step.key === steps[steps.length - 1]?.key}
-                    onToggle={() => onToggleStep(stepExpandKey(step))}
-                  />
-                );
-              }
-              return (
-                <ExpandedToolRow
-                  key={step.key}
-                  call={step.call}
-                  open={stepOpen(stepExpandKey(step))}
-                  full={full}
+      {live && !expanded && steps.length > 0 ? <LiveTail steps={steps} cwd={cwd} streaming={streaming} /> : null}
+      {steps.length > 0 ? (
+        <TraceCollapsibleContent>
+          <Trace className="gap-0">
+            {groupExpandedSteps(steps).map((entry) =>
+              entry.kind === "exploration" ? (
+                <TraceCollapsible key={entry.key} className="py-1">
+                  <TraceCollapsibleTrigger className="min-w-0">
+                    <TraceLine>
+                      <TraceIcon>
+                        <FileText />
+                      </TraceIcon>
+                      <TraceTitle>{explorationSummary(entry.steps)}</TraceTitle>
+                    </TraceLine>
+                  </TraceCollapsibleTrigger>
+                  <TraceCollapsibleContent>
+                    <Trace className="gap-0">
+                      {entry.steps.map((step) => (
+                        <ToolCard
+                          key={step.key}
+                          call={step.call}
+                          open={stepOpen(stepExpandKey(step))}
+                          full={full}
+                          cwd={cwd}
+                          threadId={threadId}
+                          onToggle={() => onToggleStep(stepExpandKey(step))}
+                        />
+                      ))}
+                    </Trace>
+                  </TraceCollapsibleContent>
+                </TraceCollapsible>
+              ) : (
+                <Step
+                  key={entry.key}
+                  step={entry.step}
+                  last={entry.step.key === steps[steps.length - 1]?.key}
+                  streaming={streaming}
                   cwd={cwd}
                   threadId={threadId}
-                  onToggle={() => onToggleStep(stepExpandKey(step))}
+                  full={full}
+                  stepOpen={stepOpen}
+                  onToggleStep={onToggleStep}
                 />
-              );
-            })}
-          </div>
-        </CollapsibleContent>
-      )}
-    </Collapsible>
+              ),
+            )}
+          </Trace>
+        </TraceCollapsibleContent>
+      ) : null}
+    </TraceCollapsible>
   );
 });
