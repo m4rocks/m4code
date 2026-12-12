@@ -539,10 +539,6 @@ export function Composer({
       <div className={cn("w-full px-3 pb-2.5 md:px-4 md:pb-4", hideContextStrip && "px-2.5 pb-1.5")}>
         <div className="mx-auto w-full max-w-3xl">
           <div
-            onFocus={() => setFocused(true)}
-            onBlur={(e) => {
-              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocused(false);
-            }}
             onDragOver={(e) => {
               if (!Array.from(e.dataTransfer.types).includes("Files")) return;
               e.preventDefault();
@@ -611,8 +607,16 @@ export function Composer({
               }
               onKeyDown={onKeyDown}
               onFiles={addFiles}
-              onFocus={drainPending}
-              onBlur={flushDraft}
+              onFocus={() => {
+                // Only the text editor counts as "focused": a chip that gets focus back after its drawer closes
+                // must not keep the context strip hidden.
+                setFocused(true);
+                drainPending();
+              }}
+              onBlur={() => {
+                setFocused(false);
+                flushDraft();
+              }}
             />
 
             <div
