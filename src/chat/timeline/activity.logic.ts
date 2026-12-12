@@ -10,7 +10,7 @@ export function isExplorationStep(step: ActivityStep): step is Extract<ActivityS
   return action === "read" || action === "search" || action === "fetch";
 }
 
-export function isMutationStep(step: ActivityStep): step is Extract<ActivityStep, { kind: "tool" }> {
+function isMutationStep(step: ActivityStep): step is Extract<ActivityStep, { kind: "tool" }> {
   if (step.kind !== "tool") return false;
   const action = toolAction(step.call.kind);
   return action === "edit" || action === "execute";
@@ -42,7 +42,7 @@ export function shortFileName(path: string): string {
 }
 
 /** Primary file path associated with an edit or read tool call, if any. */
-export function callPrimaryPath(call: ToolCall): string | null {
+function callPrimaryPath(call: ToolCall): string | null {
   for (const part of call.content) {
     if ("Diff" in part && part.Diff.path) return part.Diff.path;
   }
@@ -155,6 +155,8 @@ export function liveHeadline(steps: ActivityStep[], cwd: string | null, streamin
 export function settledHeadline(steps: ActivityStep[], stopped: boolean): string {
   if (steps.length === 0) return stopped ? "Stopped" : "Worked";
 
+  // Files, not edits: three edits to one file are one file, as the chips beside the summary show it.
+  const editedPaths = new Set<string>();
   let edits = 0;
   let commands = 0;
   let explored = 0;
@@ -168,7 +170,11 @@ export function settledHeadline(steps: ActivityStep[], stopped: boolean): string
     }
     if (step.kind === "commentary") continue;
     const action = toolAction(step.call.kind);
-    if (action === "edit") edits += 1;
+    if (action === "edit") {
+      const path = callPrimaryPath(step.call);
+      if (path === null) edits += 1;
+      else editedPaths.add(path);
+    }
     else if (action === "execute") {
       commands += 1;
     } else if (action === "read" || action === "search" || action === "fetch") {
@@ -178,6 +184,7 @@ export function settledHeadline(steps: ActivityStep[], stopped: boolean): string
     }
   }
 
+  edits += editedPaths.size;
   const parts: string[] = [];
   if (edits > 0) parts.push(`edited ${edits} ${edits === 1 ? "file" : "files"}`);
   if (commands > 0) parts.push(`ran ${commands} ${commands === 1 ? "command" : "commands"}`);

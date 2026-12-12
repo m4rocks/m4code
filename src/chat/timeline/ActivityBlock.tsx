@@ -125,8 +125,8 @@ function ExpandedToolRow({
   const details = call.details;
   const stats = useMemo(() => (action === "edit" ? diffStatsForCall(call) : null), [action, call]);
   const running = toolCallIsLive(call);
-  const failed = call.status === "Failed" || (details?.exit_code != null && details.exit_code !== 0);
-  const failure = details?.exit_code != null && details.exit_code !== 0 ? `exit ${details.exit_code}` : "failed";
+  const exitFailed = details?.exit_code != null && details.exit_code !== 0;
+  const failed = call.status === "Failed" || exitFailed;
   const locations = call.locations.slice(0, 2);
   const outputs = open && expandable ? labeledOutput(call) : [];
   const texts = open && expandable ? toolTextContent(call) : [];
@@ -145,7 +145,7 @@ function ExpandedToolRow({
       </span>
       <DiffStat stats={stats} />
       <span className="ml-auto flex shrink-0 items-center gap-1.5 tabular-nums">
-        {failed && <span className="text-[12px] text-destructive">{failure}</span>}
+        {failed && <span className="text-[12px] text-destructive">{exitFailed ? `exit ${details.exit_code}` : "failed"}</span>}
         {details?.elapsed_ms != null && !running && (
           <span className="text-[12px] text-subtle-foreground">{formatDuration(details.elapsed_ms)}</span>
         )}
@@ -404,7 +404,7 @@ export const ActivityBlock = memo(function ActivityBlock({
   const headlineText = (
     <>
       <span className={cn("truncate", live && "shimmer")}>{headline}</span>
-      {!live && failures > 0 && <span className="shrink-0 text-destructive/80">{`· ${failures} failed`}</span>}
+      {!live && failures > 0 && <span className="shrink-0 text-destructive">{`· ${failures} failed`}</span>}
     </>
   );
 
@@ -442,16 +442,22 @@ export const ActivityBlock = memo(function ActivityBlock({
               <button
                 key={file.path}
                 type="button"
-                aria-label={`Show the diff for ${file.path}`}
                 onClick={() => onFocusStep(block.foldKey, file.stepKey)}
-                className="inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-md px-1.5 font-mono text-[12px] text-muted-foreground transition-colors hover:bg-row-hover hover:text-foreground"
+                className="inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-md px-1.5 font-mono text-[12px] text-muted-foreground transition-colors hover:bg-row-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
               >
                 <span className="max-w-[160px] truncate">{shortFileName(file.path)}</span>
                 <DiffStat stats={file.stats} />
               </button>
             ))}
             {edited.length > MAX_FILE_CHIPS && (
-              <span className="px-1 text-[12px] text-subtle-foreground">{`+${edited.length - MAX_FILE_CHIPS}`}</span>
+              <button
+                type="button"
+                aria-label={`Show ${edited.length - MAX_FILE_CHIPS} more edited files`}
+                onClick={() => onToggleBlock(block.foldKey)}
+                className="cursor-pointer rounded px-1 text-[12px] text-subtle-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              >
+                {`+${edited.length - MAX_FILE_CHIPS}`}
+              </button>
             )}
           </div>
         )}
@@ -520,6 +526,11 @@ export const ActivityBlock = memo(function ActivityBlock({
                     {callTitle(step.call, cwd)}
                   </span>
                   <DiffStat stats={action === "edit" ? diffStatsForCall(step.call) : null} />
+                  {isFailedCommand(step) && (
+                    <span className="shrink-0 text-[12px] text-destructive">
+                      {step.call.details?.exit_code ? `exit ${step.call.details.exit_code}` : "failed"}
+                    </span>
+                  )}
                 </div>
                 <CommandTail lines={tail} />
               </div>
