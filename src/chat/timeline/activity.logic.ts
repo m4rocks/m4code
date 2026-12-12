@@ -50,20 +50,6 @@ export function callPrimaryPath(call: ToolCall): string | null {
   return firstLoc ?? null;
 }
 
-/** Compact label for a settled chip: filename for edits, command text for executes. */
-export function mutationChipLabel(call: ToolCall, cwd: string | null): string {
-  const action = toolAction(call.kind);
-  if (action === "edit") {
-    const path = callPrimaryPath(call);
-    if (path !== null) return shortFileName(path);
-  }
-  if (action === "execute" && call.details?.command) {
-    const firstLine = call.details.command.split(/\r?\n/)[0]?.trim() ?? "";
-    if (firstLine.length > 0) return firstLine;
-  }
-  return titleInCwd(call, cwd);
-}
-
 /** Fast line-level addition/removal counts across all `Diff` parts of a tool call. */
 export function diffStatsForCall(call: ToolCall): { added: number; removed: number } | null {
   let added = 0;
@@ -105,6 +91,29 @@ export function diffStatsForCall(call: ToolCall): { added: number; removed: numb
   return hasDiff ? { added, removed } : null;
 }
 
+/** The files a block edited, once each in the order first touched, with their diff stats summed. */
+export function editedFiles(
+  steps: ActivityStep[],
+): { path: string; stepKey: string; stats: { added: number; removed: number } | null }[] {
+  const byPath = new Map<string, { path: string; stepKey: string; stats: { added: number; removed: number } | null }>();
+  for (const step of steps) {
+    if (step.kind !== "tool" || toolAction(step.call.kind) !== "edit") continue;
+    const path = callPrimaryPath(step.call);
+    if (path === null) continue;
+    const stats = diffStatsForCall(step.call);
+    const seen = byPath.get(path);
+    if (seen === undefined) {
+      byPath.set(path, { path, stepKey: stepExpandKey(step), stats });
+    } else if (stats !== null) {
+      seen.stats = {
+        added: (seen.stats?.added ?? 0) + stats.added,
+        removed: (seen.stats?.removed ?? 0) + stats.removed,
+      };
+    }
+  }
+  return [...byPath.values()];
+}
+
 /** Last `max` non-empty lines of a command's output (prefers stderr when failed). */
 export function commandTailLines(call: ToolCall, max = 3): string[] {
   const failed = call.status === "Failed" || (call.details?.exit_code !== null && call.details?.exit_code !== undefined && call.details.exit_code !== 0);
@@ -142,13 +151,12 @@ export function liveHeadline(steps: ActivityStep[], cwd: string | null, streamin
   return title;
 }
 
-/** Outcome-first summary once a block settles. */
+/** Outcome-first summary once a block settles. Failures are counted apart, so one failed command does not color it. */
 export function settledHeadline(steps: ActivityStep[], stopped: boolean): string {
   if (steps.length === 0) return stopped ? "Stopped" : "Worked";
 
   let edits = 0;
   let commands = 0;
-  let failedCommands = 0;
   let explored = 0;
   let otherTools = 0;
   let thoughts = 0;
@@ -163,7 +171,6 @@ export function settledHeadline(steps: ActivityStep[], stopped: boolean): string
     if (action === "edit") edits += 1;
     else if (action === "execute") {
       commands += 1;
-      if (isFailedCommand(step)) failedCommands += 1;
     } else if (action === "read" || action === "search" || action === "fetch") {
       explored += 1;
     } else {
@@ -173,11 +180,7 @@ export function settledHeadline(steps: ActivityStep[], stopped: boolean): string
 
   const parts: string[] = [];
   if (edits > 0) parts.push(`edited ${edits} ${edits === 1 ? "file" : "files"}`);
-  if (failedCommands > 0) {
-    parts.push(`${failedCommands} ${failedCommands === 1 ? "command" : "commands"} failed`);
-  } else if (commands > 0) {
-    parts.push(`ran ${commands} ${commands === 1 ? "command" : "commands"}`);
-  }
+  if (commands > 0) parts.push(`ran ${commands} ${commands === 1 ? "command" : "commands"}`);
   if (parts.length === 0) {
     if (explored > 0) parts.push(`explored ${explored} ${explored === 1 ? "item" : "items"}`);
     else if (otherTools > 0) parts.push(`used ${otherTools} ${otherTools === 1 ? "tool" : "tools"}`);

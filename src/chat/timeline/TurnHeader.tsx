@@ -32,7 +32,7 @@ export function StartingRow({ harness, name, starting }: { harness: Harness; nam
     >
       <span className="-ml-1 flex min-w-0 items-center gap-2 px-1.5 py-1">
         <HarnessLogo harness={harness} size={13} className="shrink-0 text-muted-foreground" />
-        <span className="truncate shimmer text-foreground/90 motion-reduce:shimmer-none">
+        <span className="truncate shimmer">
           {starting ? `Starting ${name}…` : "Working…"}
         </span>
       </span>
@@ -61,11 +61,7 @@ export function WaitingRow({
       className="flex min-h-8 items-center gap-2 py-1 text-[13.5px] text-muted-foreground"
     >
       <span className="-ml-1 flex min-w-0 items-center gap-2 px-1.5 py-1">
-        <span className="relative flex size-2 shrink-0 items-center justify-center" aria-hidden>
-          <span className="absolute inline-flex size-full animate-ping rounded-full bg-foreground/40 motion-reduce:hidden" />
-          <span className="relative inline-flex size-1.5 rounded-full bg-foreground/80" />
-        </span>
-        <span className="truncate shimmer text-foreground/90 motion-reduce:shimmer-none">{label}</span>
+        <span className="truncate shimmer">{label}</span>
       </span>
       <span className="ml-auto flex shrink-0 items-center gap-2 text-[12px] text-subtle-foreground tabular-nums">
         {elapsed !== null ? <span>{formatDuration(elapsed)}</span> : null}
@@ -73,7 +69,7 @@ export function WaitingRow({
           <button
             type="button"
             onClick={onStop}
-            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border border-panel-border bg-card px-2 text-[12px] text-muted-foreground transition-colors hover:border-destructive/40 hover:bg-destructive-subtle hover:text-destructive focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-1.5 text-[12px] transition-colors hover:bg-destructive-subtle hover:text-destructive focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           >
             <Square className="size-2.5 fill-current" aria-hidden />
             Stop
