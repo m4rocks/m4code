@@ -289,18 +289,18 @@ impl Settings {
         self.aggregated_models_for(&self.enabled_harnesses_list())
     }
 
-    /// All selectable models across `enabled`, aggregated into one flat list.
+    /// All selectable models across `enabled`, aggregated into one flat list. Harnesses that have not reported a live
+    /// catalog yet contribute no models.
     pub fn aggregated_models_for(&self, enabled: &[crate::harness::Harness]) -> Vec<crate::harness::CatalogModel> {
         use crate::harness::{CatalogModel, Harness};
         let mut out = Vec::new();
         for harness in Harness::registered().filter(|h| enabled.contains(h)) {
             let catalog = self.harness_models(harness);
             if catalog.is_empty() {
-                out.extend(keep_picked((harness.adapter().default_models)(), self.picked_models(harness), |model| &model.id));
-            } else {
-                let all = catalog.iter().map(|m| CatalogModel { harness, id: m.id.clone(), name: m.name.clone() }).collect();
-                out.extend(keep_picked(all, self.picked_models(harness), |m| &m.id));
+                continue;
             }
+            let all = catalog.iter().map(|m| CatalogModel { harness, id: m.id.clone(), name: m.name.clone() }).collect();
+            out.extend(keep_picked(all, self.picked_models(harness), |m| &m.id));
         }
         out
     }
@@ -402,5 +402,12 @@ mod tests {
         assert_eq!(older.follow_up, FollowUp::Queue, "the default Enter action queues while a turn is running");
         let queue: super::Settings = serde_json::from_str(r#"{"follow_up":"queue"}"#).unwrap();
         assert_eq!(queue.follow_up, FollowUp::Queue);
+    }
+
+    #[test]
+    fn uninitialized_harnesses_offer_no_fallback_models() {
+        use crate::harness::Harness;
+        let settings = super::Settings::default();
+        assert!(settings.aggregated_models_for(&Harness::ALL).is_empty());
     }
 }

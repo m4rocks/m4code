@@ -1,5 +1,5 @@
 import { createInterface } from "node:readline";
-import { ClaudeSession, type RpcBridge } from "./session.ts";
+import { ClaudeSession, RpcError, type RpcBridge } from "./session.ts";
 
 interface JsonRpcMessage {
   jsonrpc?: string;
@@ -101,11 +101,12 @@ class StdioServer implements RpcBridge {
       }
     } catch (err) {
       if (id !== undefined && id !== null) {
+        const code = err instanceof RpcError ? err.code : -32001;
         const message = err instanceof Error ? err.message : String(err);
         this.write({
           jsonrpc: "2.0",
           id,
-          error: { code: -32001, message },
+          error: { code, message },
         });
       }
     }

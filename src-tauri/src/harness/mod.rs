@@ -65,16 +65,6 @@ pub struct CatalogModel {
     pub name: String,
 }
 
-impl CatalogModel {
-    /// Built-in Claude Code aliases used before a Claude Code session reports its live model list.
-    pub fn default_claude_models() -> Vec<Self> {
-        [("opus", "Claude Opus"), ("sonnet", "Claude Sonnet"), ("haiku", "Claude Haiku")]
-            .into_iter()
-            .map(|(id, name)| Self { harness: Harness::Claude, id: id.into(), name: name.into() })
-            .collect()
-    }
-}
-
 /// How a harness takes a message sent while a turn is running.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
@@ -100,8 +90,6 @@ pub struct Adapter {
     /// Whether the empty session opened only to read `configOptions[category == "model"]` should be deleted again.
     pub delete_model_session: bool,
     pub compact_command: Option<&'static str>,
-    /// Fallback model entries shown before the adapter's ACP server reports its live catalog.
-    pub default_models: fn() -> Vec<CatalogModel>,
     pub prepare: fn(&SessionInput<'_>, &mut SessionPlan) -> Result<(), String>,
     pub configure_mcp: fn(&SessionTools, &mut SessionPlan) -> Result<(), String>,
     pub launch_args: fn(Option<&str>) -> Vec<String>,
@@ -408,7 +396,6 @@ static UNAVAILABLE_ADAPTER: Adapter = Adapter {
     reopen: Reopen::Load,
     delete_model_session: false,
     compact_command: None,
-    default_models: Vec::new,
     prepare: |_, _| Err("This adapter is unavailable in this build.".into()),
     configure_mcp: stdio_mcp,
     launch_args: no_launch_args,
@@ -451,11 +438,6 @@ static UNAVAILABLE_ADAPTER: Adapter = Adapter {
     tidy: || {},
 };
 
-/// Default single placeholder model for an adapter before its ACP server reports a live catalog.
-pub(crate) fn default_model_entry(harness: Harness) -> Vec<CatalogModel> {
-    vec![CatalogModel { harness, id: String::new(), name: format!("{} (default)", harness.name()) }]
-}
-
 /// One value per harness, indexed exhaustively without hashing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HarnessMap<T> {
@@ -495,7 +477,10 @@ pub struct HarnessCatalog {
 /// Ask `harness`'s ACP adapter for the models and permission modes it offers, using the same
 /// `initialize` -> `session/new` handshake for every harness (Claude Code, Codex, OpenCode, and Antigravity).
 pub fn probe(harness: Harness, cwd: &Path, env: &[(String, String)]) -> Result<HarnessCatalog, String> {
-    let (program, args) = (harness.adapter().server)()?;
+    let (program, args) = match std::env::var("M4CODE_ACP_SERVER").ok().filter(|s| !s.is_empty()) {
+        Some(server) => (PathBuf::from(server), Vec::new()),
+        None => (harness.adapter().server)()?,
+    };
     runner::probe_server(harness, program, args, cwd, env)
 }
 

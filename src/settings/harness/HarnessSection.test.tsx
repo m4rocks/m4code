@@ -206,4 +206,24 @@ describe("HarnessSection", () => {
     fireEvent.click(screen.getByRole("button", { name: "Sign out of Claude Code" }));
     await waitFor(() => expect(signOutHarness).toHaveBeenCalledWith("claude", undefined));
   });
+
+  it("disables the models picker when a harness failed to initialize or has no models loaded", async () => {
+    setup([
+      { ...claude, models: [], picked: ["opus", "sonnet", "haiku"], problem: "Sign in to Claude Code first." },
+      { ...codex, models: [], picked: ["gpt"], problem: null },
+    ]);
+    await screen.findByText("Enabled · couldn't load models (Sign in to Claude Code first.)");
+    expect(screen.queryByText("opus · sonnet · haiku")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Configure Claude Code" }));
+    const claudePicker = screen.getByRole("button", { name: "Choose Claude Code's models" });
+    expect(claudePicker).toHaveProperty("disabled", true);
+    expect(claudePicker.textContent).toContain("Couldn't load");
+
+    fireEvent.click(screen.getByRole("button", { name: "Back to Harnesses" }));
+    fireEvent.click(screen.getByRole("button", { name: "Configure Codex" }));
+    const codexPicker = screen.getByRole("button", { name: "Choose Codex's models" });
+    expect(codexPicker).toHaveProperty("disabled", true);
+    expect(codexPicker.textContent).toContain("None loaded");
+  });
 });

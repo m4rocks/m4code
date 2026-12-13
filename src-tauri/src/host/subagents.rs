@@ -85,7 +85,7 @@ async fn spawn(host: &Arc<Host>, asking: &str, args: &Value) -> Result<String, S
     let model = match args["model"].as_str().map(str::trim).filter(|m| !m.is_empty()) {
         Some(wanted) => {
             let wanted = if wanted.contains(':') { wanted.to_string() } else { format!("{key}:{wanted}") };
-            let found = super::bridge::find_model(&settings.aggregated_models(), &wanted)?;
+            let found = super::bridge::find_model(&host.available_models(), &wanted)?;
             Some(found.id)
         }
         None => None,

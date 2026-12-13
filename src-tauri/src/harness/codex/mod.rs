@@ -213,7 +213,6 @@ pub const ADAPTER: Adapter = Adapter {
     reopen: Reopen::Load,
     delete_model_session: false,
     compact_command: Some("compact"),
-    default_models: || super::default_model_entry(super::Harness::Codex),
     prepare: |input, plan| {
         if let Some(edits) = input.child_edits {
             let request = super::child_request(Agent::Codex, input, edits);
