@@ -26,6 +26,7 @@ use super::{Host, new_thread};
 
 /// One socket's view: who it is and which threads it watches.
 pub struct Client {
+    pub connection: String,
     pub identity: Identity,
     pub subscriptions: HashSet<String>,
 }
@@ -47,6 +48,7 @@ fn ok() -> Result<Value, RpcError> {
 /// and `platform.editors` reads while `platform.openEditor` runs something.
 const READS: &[&str] = &[
     "host.hello",
+    "host.visibility",
     "devices.list",
     "peers.list",
     "settings.get",
@@ -318,8 +320,6 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             }
             let now = now_ms();
             let stamp = match action.as_str() {
-                "settle" => (Stamp::Settled, Some(now)),
-                "unsettle" => (Stamp::Settled, None),
                 "pin" => (Stamp::Pinned, Some(now)),
                 "unpin" => (Stamp::Pinned, None),
                 "archive" => (Stamp::Archived, Some(now)),
@@ -332,12 +332,18 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                 other => return Err(RpcError::new(ErrorCode::BadRequest, format!("Unknown triage action {other}."))),
             };
             host.db.set_stamp(&id, stamp.0, stamp.1);
+            // Archived and snoozed are mutually exclusive tucked-away states.
+            if action == "archive" {
+                host.db.set_stamp(&id, Stamp::Snoozed, None);
+            } else if action == "snooze" {
+                host.db.set_stamp(&id, Stamp::Archived, None);
+            }
             // A pin moves the session between the pinned and the rest, so a place dragged to in the other group goes.
             if matches!(action.as_str(), "pin" | "unpin") {
                 host.db.set_stamp(&id, Stamp::Position, None);
             }
             host.publish_row(&id);
-            if action == "settle" {
+            if action == "archive" {
                 let (host, id) = (host.clone(), id.clone());
                 tokio::spawn(async move { super::worktrees::remove_if_merged(&host, &id).await });
             }
@@ -649,6 +655,13 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             host.db.remove_push_subscription_of(&device, &endpoint);
             ok()
         }
+        "host.visibility" => {
+            #[derive(Deserialize)]
+            struct P { visible: bool }
+            let P { visible } = parse(params)?;
+            host.set_connection_visible(&client.connection, visible);
+            ok()
+        }
         "devices.revoke" => {
             let id = id_param(params)?;
             host.db.revoke_device(&id);
@@ -910,7 +923,7 @@ mod tests {
     }
 
     fn client(scopes: &[&str]) -> Client {
-        Client { identity: Identity { device: None, scopes: scopes.iter().map(|s| s.to_string()).collect() }, subscriptions: Default::default() }
+        Client { connection: String::new(), identity: Identity { device: None, scopes: scopes.iter().map(|s| s.to_string()).collect() }, subscriptions: Default::default() }
     }
 
     fn thread(host: &Host, id: &str, parent: Option<&str>) {

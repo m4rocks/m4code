@@ -6,7 +6,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 mod extras;
-mod files;
+pub(super) mod files;
 mod git;
 mod github_pane;
 mod harnesses;

@@ -1,25 +1,35 @@
-import { Archive, ArchiveRestore, Check, Undo2 } from "lucide-react";
+import { AlarmClock, AlarmClockOff, Archive, ArchiveRestore } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
 
 import { runSessionMenuAction } from "./sessionActions";
-import { isArchived, type SessionThread } from "./sessionList.logic";
+import { isArchived, isSnoozed, snoozePresets, type SessionThread } from "./sessionList.logic";
+import { snoozeEntryId } from "./sessionMenu.logic";
+import { clockNow } from "./useClock";
 
 /** How far a row travels before letting go runs its action. */
 const COMMIT_PX = 88;
 /** Movement that counts as a swipe rather than a tap or a scroll. */
 const START_PX = 10;
 
-/** Swipe right to mark the session done (or not), swipe left to archive it (or not): the menu's own two triage items. */
+/** Swipe right to archive the session (or not), swipe left to snooze it for an hour (or wake it). */
 function actionsFor(thread: SessionThread) {
+  const now = clockNow();
+  const snoozed = isSnoozed(thread, now);
+  const firstPreset = snoozePresets(now)[0];
   return {
-    right: thread.settledAt === null
-      ? { id: "settle", label: "Done", icon: Check, tone: "bg-success text-success-foreground" }
-      : { id: "unsettle", label: "Not done", icon: Undo2, tone: "bg-muted text-foreground" },
-    left: isArchived(thread)
+    right: isArchived(thread)
       ? { id: "unarchive", label: "Unarchive", icon: ArchiveRestore, tone: "bg-muted text-foreground" }
       : { id: "archive", label: "Archive", icon: Archive, tone: "bg-warning text-warning-foreground" },
+    left: snoozed
+      ? { id: "unsnooze", label: "Unsnooze", icon: AlarmClockOff, tone: "bg-muted text-foreground" }
+      : {
+          id: firstPreset ? snoozeEntryId(firstPreset) : "unsnooze",
+          label: firstPreset ? firstPreset.label : "Snooze",
+          icon: AlarmClock,
+          tone: "bg-info text-info-foreground",
+        },
   };
 }
 
@@ -57,6 +67,7 @@ export function SwipeActions({
       {dx !== 0 ? (
         <div
           aria-hidden
+          data-swipe-backdrop=""
           className={cn(
             "absolute inset-0 flex items-center px-4 text-[13px] font-medium transition-opacity",
             dx > 0 ? "justify-start" : "justify-end",
@@ -71,6 +82,7 @@ export function SwipeActions({
         </div>
       ) : null}
       <div
+        data-swipe-content=""
         className={cn("relative bg-sidebar [touch-action:pan-y]", settling && "transition-transform duration-200 ease-out")}
         style={dx !== 0 ? { transform: `translateX(${dx}px)` } : undefined}
         onTransitionEnd={() => setSettling(false)}

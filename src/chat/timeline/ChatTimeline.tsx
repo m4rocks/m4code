@@ -25,16 +25,12 @@ import {
   INITIAL_EXPAND,
   expandReducer,
   isExpanded,
-  reportKey,
-  type ExpandAction,
-  type ExpandState,
 } from "./expand.logic";
 import { foldTurns, type ActivityBlockData } from "./fold.logic";
 import { turnIsRunning } from "./status.logic";
 import {
   AgentMessageRow,
   NoticeRow,
-  SubagentReportRow,
   UserMessageRow,
 } from "./TimelineRows";
 import { buildTimeline, type TimelineRow } from "./timeline.logic";
@@ -82,14 +78,6 @@ function sameTimelineRow(a: TimelineRow, b: TimelineRow): boolean {
       return b.kind === "notice" && a.text === b.text && a.error === b.error && a.event === b.event;
     case "boundary":
       return b.kind === "boundary" && a.text === b.text;
-    case "report":
-      return (
-        b.kind === "report" &&
-        a.report.id === b.report.id &&
-        a.report.state === b.report.state &&
-        a.report.title === b.report.title &&
-        a.report.body === b.report.body
-      );
     case "work": {
       if (b.kind !== "work" || a.items.length !== b.items.length) return false;
       for (let i = 0; i < a.items.length; i++) {
@@ -109,17 +97,13 @@ interface StepRowProps {
   row: TimelineRow;
   checkpoints: Checkpoint[];
   config: ConfigOption[];
-  open: boolean;
-  dispatch: (action: ExpandAction) => void;
   readOnly: boolean;
 }
 
 function areStepRowPropsEqual(prev: StepRowProps, next: StepRowProps): boolean {
   return (
     prev.threadId === next.threadId &&
-    prev.open === next.open &&
     prev.readOnly === next.readOnly &&
-    prev.dispatch === next.dispatch &&
     prev.checkpoints === next.checkpoints &&
     prev.config === next.config &&
     sameTimelineRow(prev.row, next.row)
@@ -131,8 +115,6 @@ const StepRow = memo(function StepRow({
   row,
   checkpoints,
   config,
-  open,
-  dispatch,
   readOnly,
 }: StepRowProps) {
   switch (row.kind) {
@@ -152,24 +134,11 @@ const StepRow = memo(function StepRow({
       return <NoticeRow row={row} />;
     case "boundary":
       return null;
-    case "report":
-      return (
-        <SubagentReportRow
-          row={row}
-          open={open}
-          onToggle={() => dispatch({ type: "toggle", key: reportKey(row.index) })}
-        />
-      );
     case "work":
       // `foldTurns` converts every work row into an `ActivityBlockData`.
       return null;
   }
 }, areStepRowPropsEqual);
-
-function rowOpen(row: TimelineRow, expand: ExpandState): boolean {
-  if (row.kind === "report") return isExpanded(expand, reportKey(row.index));
-  return false;
-}
 
 export function ChatTimeline({ threadId, readOnly = false }: { threadId: string; readOnly?: boolean }) {
   const narrow = useNarrow();
@@ -419,7 +388,6 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
             {virtualizer.getVirtualItems().map((virtual) => {
               const item = items[virtual.index]!;
               const lastEntryRow = virtual.index === lastRowIndex;
-              const open = item.kind === "row" ? rowOpen(item.row, expand) : false;
               return (
                 <div
                   key={item.key}
@@ -467,8 +435,6 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
                         row={item.row}
                         checkpoints={item.row.kind === "user" ? checkpoints : EMPTY_CHECKPOINTS}
                         config={item.row.kind === "user" ? config : EMPTY_CONFIG}
-                        open={open}
-                        dispatch={dispatch}
                         readOnly={readOnly}
                       />
                     )}

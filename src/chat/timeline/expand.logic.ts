@@ -37,10 +37,6 @@ export function runKey(start: number): string {
   return `run:${start}`;
 }
 
-export function reportKey(index: number): string {
-  return `report:${index}`;
-}
-
 function without(keys: string[], key: string): string[] {
   return keys.filter((candidate) => candidate !== key);
 }

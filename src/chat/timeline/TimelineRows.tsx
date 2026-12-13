@@ -1,7 +1,6 @@
 import {
   ArrowLeftRight,
   Bot,
-  ChevronDown,
   CircleAlert,
   CircleStop,
   CornerDownRight,
@@ -12,14 +11,10 @@ import {
 } from "lucide-react";
 import type { ReactNode } from "react";
 
-import { HarnessLogo } from "@/components/HarnessLogo";
 import { cn } from "@/lib/utils";
 import { getPlatform } from "@/platform";
 import type { Checkpoint } from "@/protocol/Checkpoint";
 import type { ConfigOption } from "@/protocol/ConfigOption";
-import { useAppStore } from "@/runtime/store";
-import { useShellLayout } from "@/shell/layout";
-import { subagentCurrentStep } from "@/subagent/subagent.logic";
 import { Bubble, BubbleContent } from "@/ui/bubble";
 import { Message, MessageContent, MessageFooter as MessageFoot, MessageHeader } from "@/ui/message";
 import { Spinner } from "@/ui/spinner";
@@ -30,8 +25,7 @@ import { AgentMessageActions, UserMessageActions } from "../message/MessageActio
 import { shownText } from "../message/retry.logic";
 import { extractCitations, keepLineBreaks } from "../markdown/markdown.logic";
 import { NoticeCard } from "./NoticeCard";
-import { classifyNotice, harnessOf, type NoticeKindKey } from "./notice.logic";
-import { reportLine, reportState } from "./report.logic";
+import { classifyNotice, type NoticeKindKey } from "./notice.logic";
 import type { TimelineRow } from "./timeline.logic";
 
 /**
@@ -232,6 +226,8 @@ function NoticeIcon({ kind, active }: { kind: NoticeKindKey; active: boolean }) 
       return <Gauge className="size-3.5" />;
     case "stopped":
       return <CircleStop className="size-3.5" />;
+    case "subagent":
+      return <Bot className="size-3.5" />;
     case "info":
       return <Info className="size-3.5" />;
   }
@@ -245,59 +241,5 @@ export function NoticeRow({ row }: { row: Extract<TimelineRow, { kind: "notice" 
       tone={appearance.tone}
       description={row.text}
     />
-  );
-}
-
-/** The harness a report came from, drawn with its real provider mark. */
-function HarnessMark({ harness }: { harness: string }) {
-  const known = harnessOf(harness);
-  if (known !== null) return <HarnessLogo harness={known} size={14} />;
-  return <Bot className="size-3.5" aria-hidden />;
-}
-
-/**
- * A subagent's report, drawn as a visual notice card carrying its harness mark and status badge. Clicking the card
- * opens the read-only subagent split pane beside the conversation; the chevron reveals the report body inline.
- */
-export function SubagentReportRow({
-  row,
-  open,
-  onToggle,
-}: {
-  row: Extract<TimelineRow, { kind: "report" }>;
-  open: boolean;
-  onToggle: () => void;
-}) {
-  const childThread = useAppStore((store) => store.threads[row.report.id]);
-  const childDetail = useAppStore((store) => store.details[row.report.id]);
-  const state = reportState(row.report.state);
-  const step = childThread ? subagentCurrentStep(childThread, childDetail) : state.label;
-  const knownHarness = harnessOf(row.report.harness);
-  const tone = state.tone === "failed" ? "error" : (knownHarness ?? "info");
-  const openPane = () => useShellLayout.getState().openSplit({ kind: "subagent", threadId: row.report.id });
-
-  return (
-    <NoticeCard
-      icon={<HarnessMark harness={row.report.harness} />}
-      tone={tone}
-      title={row.report.title}
-      description={step}
-      onClick={openPane}
-      clickLabel={`Inspect ${row.report.title} in subagent pane`}
-      action={
-        <button
-          type="button"
-          aria-expanded={open}
-          aria-label={`${reportLine(row.report)}, ${open ? "hide" : "show"} the report`}
-          title={open ? "Hide report" : "Show report"}
-          onClick={onToggle}
-          className="grid size-5 shrink-0 cursor-pointer place-items-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-        >
-          <ChevronDown aria-hidden className={cn("size-3.5 transition-transform", open && "rotate-180")} />
-        </button>
-      }
-    >
-      {open ? <ChatMarkdown text={row.report.body} className="text-[13px]" /> : null}
-    </NoticeCard>
   );
 }

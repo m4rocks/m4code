@@ -56,7 +56,7 @@ async fn run<T: Send + 'static>(work: impl FnOnce() -> Result<T, RpcError> + Sen
 
 /// A client's path, resolved and then checked against the host's guard. Links and `..` are resolved first, so a path
 /// cannot pass the check as one folder and be used as another.
-fn guarded(host: &Host, raw: &str) -> Result<PathBuf, RpcError> {
+pub(crate) fn guarded(host: &Host, raw: &str) -> Result<PathBuf, RpcError> {
     let asked = std::path::absolute(raw).map_err(|_| RpcError::new(ErrorCode::BadRequest, format!("{raw} is not a path.")))?;
     let path = match dunce::canonicalize(&asked) {
         Ok(path) => path,

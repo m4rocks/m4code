@@ -31,7 +31,7 @@ import type { WorktreeSwitch } from "@/protocol/WorktreeSwitch";
 
 import type { Connection } from "./rpc";
 import { useAppStore } from "./store";
-import { downloadAttachment, uploadAttachment } from "./upload";
+import { downloadAttachment, downloadImageFile, uploadAttachment } from "./upload";
 
 /**
  * Every host method, typed, with automatic session-level host routing.
@@ -214,8 +214,6 @@ export interface ClientIdentity {
 }
 
 export type TriageAction =
-  | "settle"
-  | "unsettle"
   | "pin"
   | "unpin"
   | "archive"
@@ -238,6 +236,8 @@ export function registerTerminalHost(id: string, hostId?: string | null): void {
 export const api = {
   hello: (identity: ClientIdentity, hostId?: string | null) =>
     call<Welcome>("host.hello", { ...identity }, hostId),
+  setVisibility: (visible: boolean, hostId?: string | null) =>
+    call<null>("host.visibility", { visible }, hostId),
 
   getThread: (id: string) => call<ThreadDetail>("threads.get", { id }, hostForThread(id)),
   unsubscribeThread: (id: string) => call<null>("threads.unsubscribe", { id }, hostForThread(id)),
@@ -458,4 +458,7 @@ export const api = {
   uploadAttachment,
   /** An attachment of one of `threadId`'s messages, fetched from the host that owns the session. */
   downloadAttachment: (threadId: string, id: string) => downloadAttachment(id, hostForThread(threadId)),
+  /** A local image file referenced in a Markdown message, fetched from the active session's host. */
+  downloadImageFile: (path: string, hostId?: string | null) =>
+    downloadImageFile(path, hostId ?? activeSessionHostId()),
 };

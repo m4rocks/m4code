@@ -8,6 +8,12 @@ fn merged_subagent_access<'de, D: serde::Deserializer<'de>>(deserializer: D) -> 
     Ok(access)
 }
 
+/// Ignore removed features (such as `"visual"`) saved in older `settings.json` files.
+fn deserialize_features<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<crate::mcp::Feature>, D::Error> {
+    let values = Vec::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(values.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TextGenerationModel {
     pub harness: crate::harness::Harness,
@@ -68,7 +74,7 @@ pub struct Settings {
     pub text_generation_model: Option<TextGenerationModel>,
     /// Parts of m4code's own MCP server switched off for new sessions (`mcp/mod.rs`). Empty means everything is on,
     /// which is also what a state file from before this setting loads as.
-    #[serde(default, alias = "claudiu_tools_off")]
+    #[serde(default, alias = "claudiu_tools_off", deserialize_with = "deserialize_features")]
     pub m4code_tools_off: Vec<crate::mcp::Feature>,
     /// The trims an earlier version wrote into Claude Code's own `settings.json`, kept only until
     /// `take_back_global_trims` has taken them out again; sessions now get `trim::FLUFF` themselves.
@@ -126,7 +132,7 @@ pub struct Settings {
     pub notify_failed: bool,
     #[serde(default = "default_notify")]
     pub notify_limited: bool,
-    /// Marking a session done removes the worktree m4code made for it, without asking, once its changes are merged
+    /// Archiving a session removes the worktree m4code made for it, without asking, once its changes are merged
     /// (Settings → Sessions; `host::worktrees::remove_if_merged`).
     #[serde(default)]
     pub remove_merged_worktrees: bool,
@@ -462,5 +468,11 @@ mod tests {
         use crate::harness::Harness;
         let settings = super::Settings::default();
         assert!(settings.aggregated_models_for(&Harness::ALL).is_empty());
+    }
+
+    #[test]
+    fn legacy_visual_feature_in_tools_off_is_ignored() {
+        let parsed: super::Settings = serde_json::from_str(r#"{"m4code_tools_off":["visual","github"]}"#).unwrap();
+        assert_eq!(parsed.m4code_tools_off, vec![crate::mcp::Feature::Github]);
     }
 }

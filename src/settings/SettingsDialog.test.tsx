@@ -125,4 +125,26 @@ describe("SettingsDialog", () => {
     expect(singleSpy).toHaveBeenCalledWith("new_session.model", null, undefined);
     expect(trigger.textContent).toContain("Harness default");
   });
+
+  it("supports browser history back and forward navigation across settings pages", async () => {
+    renderDialog();
+    runCommand("settings.open");
+    await screen.findByRole("heading", { name: "General" });
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Sessions" })[0] as HTMLElement);
+    await screen.findByRole("heading", { name: "Sessions" });
+
+    fireEvent.click(screen.getAllByRole("button", { name: "About" })[0] as HTMLElement);
+    await screen.findByRole("heading", { name: "About" });
+
+    // Simulate stepping back in browser history to Sessions.
+    window.history.replaceState({ m4codeSettings: { page: "sessions", browsing: false, depth: 2 } }, "");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    await screen.findByRole("heading", { name: "Sessions" });
+
+    // Stepping back past settings closes the dialog.
+    window.history.replaceState({}, "");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "Sessions" })).toBeNull());
+  });
 });

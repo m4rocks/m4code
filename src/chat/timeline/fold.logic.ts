@@ -131,7 +131,7 @@ export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
     const steps: ActivityStep[] = [];
     const outside: TimelineRow[] = [];
     body.forEach((row, idx) => {
-      if (row.kind === "notice" || row.kind === "report" || row.kind === "boundary" || row.kind === "user" || idx === answer) {
+      if (row.kind === "notice" || row.kind === "boundary" || row.kind === "user" || idx === answer) {
         outside.push(row);
       } else if (row.kind === "agent") {
         if (hasText(row)) steps.push({ kind: "commentary", key: row.key, index: row.index, text: row.text });

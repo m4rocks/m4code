@@ -3,11 +3,13 @@ import { Children, createContext, memo, useContext, useEffect, useState, type Mo
 import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
+import { ImageViewer } from "@/components/ImageViewer";
 import { QuoteCard, ReferenceBadge } from "@/components/InlineBadge";
 import { referenceFromHref, referenceLinks, type InlineReference } from "@/composer/editor/references.logic";
 import { sentImage } from "@/composer/sentImages";
 import { cn } from "@/lib/utils";
 import { getPlatform } from "@/platform";
+import { api } from "@/runtime/api";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
 
@@ -164,10 +166,86 @@ const components: Components = {
     <th {...props} className="border border-border bg-card px-2 py-1 text-left font-medium text-foreground" />
   ),
   td: ({ node: _node, ...props }) => <td {...props} className="border border-border px-2 py-1 align-top" />,
-  img: ({ node: _node, ...props }) => {
-    return <img {...props} alt={props.alt ?? ""} className="my-4 max-w-full rounded-[6px]" />;
-  },
+  img: ({ node: _node, src, alt }) => <MarkdownImage src={src} alt={alt ?? ""} />,
 };
+
+function localImagePathOf(src: string | undefined): string | null {
+  if (!src) return null;
+  if (/^file:\/\//i.test(src)) {
+    try {
+      const parsed = new URL(src);
+      let decoded = decodeURIComponent(parsed.pathname);
+      if (/^\/[A-Za-z]:\//.test(decoded)) decoded = decoded.slice(1);
+      return decoded;
+    } catch {
+      return null;
+    }
+  }
+  const target = linkTarget(src, selectedCwd());
+  return target.kind === "file" ? target.path : null;
+}
+
+function isDirectImageUrl(src: string | undefined): boolean {
+  if (!src) return false;
+  return /^https?:\/\//i.test(src) || /^data:image\/(?:png|jpe?g|gif|webp|bmp|ico|avif|svg\+xml);/i.test(src);
+}
+
+function MarkdownImage({ src, alt }: { src?: string; alt: string }) {
+  const [open, setOpen] = useState(false);
+  const localPath = localImagePathOf(src);
+  const [loaded, setLoaded] = useState<{ path: string; url: string } | null>(null);
+
+  useEffect(() => {
+    if (localPath === null) return;
+    let cancelled = false;
+    let objectUrl: string | null = null;
+    void api
+      .downloadImageFile(localPath)
+      .then((blob) => {
+        if (cancelled) return;
+        objectUrl = URL.createObjectURL(blob);
+        setLoaded({ path: localPath, url: objectUrl });
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+      if (objectUrl !== null) URL.revokeObjectURL(objectUrl);
+    };
+  }, [localPath]);
+
+  const resolvedSrc =
+    localPath !== null ? (loaded?.path === localPath ? loaded.url : null) : isDirectImageUrl(src) ? src! : null;
+  if (!resolvedSrc) {
+    return alt ? <span className="text-[13px] text-muted-foreground">{alt}</span> : null;
+  }
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        aria-label={alt ? `View image: ${alt}` : "View image"}
+        className="my-2 inline-flex max-w-[200px] cursor-pointer items-center overflow-hidden rounded-[6px] border border-border bg-card align-middle transition-colors hover:border-ring focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+      >
+        <img
+          src={resolvedSrc}
+          alt={alt}
+          loading="lazy"
+          draggable={false}
+          className="max-h-[120px] max-w-[200px] object-contain"
+        />
+      </button>
+      <ImageViewer
+        open={open}
+        onOpenChange={setOpen}
+        src={resolvedSrc}
+        alt={alt}
+        className="w-auto max-w-[90vw] p-2 sm:max-w-[90vw]"
+        imageClassName="max-h-[85vh] max-w-full rounded-[6px] object-contain"
+      />
+    </>
+  );
+}
 
 /**
  * A message the user sent: the references the composer drew as badges come back as badges (`referenceLinks` carries
@@ -205,9 +283,16 @@ const sentComponents: Components = {
   },
 };
 
+/** Allow inline `data:image/` and local `file://` URLs alongside standard web URLs so models can embed images. */
+function markdownUrlTransform(url: string): string {
+  if (/^data:image\/(?:png|jpe?g|gif|webp|bmp|ico|avif|svg\+xml);/i.test(url)) return url;
+  if (/^file:\/\//i.test(url)) return url;
+  return defaultUrlTransform(url);
+}
+
 /** The reference links of a sent message survive; every other address is checked as react-markdown always does. */
 function sentUrlTransform(url: string): string {
-  return referenceFromHref(url) === null ? defaultUrlTransform(url) : url;
+  return referenceFromHref(url) === null ? markdownUrlTransform(url) : url;
 }
 
 /**
@@ -253,7 +338,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   if (inline) {
     return (
       <span onClick={handleLinkClick} className={cn("min-w-0 select-text [&>p]:inline", className)}>
-        <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={components}>
+        <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={components} urlTransform={markdownUrlTransform}>
           {text}
         </ReactMarkdown>
       </span>
@@ -282,7 +367,7 @@ const MarkdownBlock = memo(function MarkdownBlock({ text, sent }: { text: string
     <ReactMarkdown
       remarkPlugins={REMARK_PLUGINS}
       components={sent ? sentComponents : components}
-      urlTransform={sent ? sentUrlTransform : defaultUrlTransform}
+      urlTransform={sent ? sentUrlTransform : markdownUrlTransform}
     >
       {text}
     </ReactMarkdown>

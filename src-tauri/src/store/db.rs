@@ -234,6 +234,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
     // What a paired client says it is in `host.hello`: its kind, and the id it keeps across every host it pairs with,
     // so a map of the whole network draws it once.
     ("0010_device_client", "ALTER TABLE devices ADD COLUMN client_kind TEXT; ALTER TABLE devices ADD COLUMN client_id TEXT;"),
+    (
+        "0011_merge_settled_into_archived",
+        "UPDATE threads SET archived_at = COALESCE(archived_at, settled_at), settled_at = NULL WHERE settled_at IS NOT NULL;",
+    ),
 ];
 
 pub struct Db(Mutex<Connection>);
@@ -254,6 +258,7 @@ pub fn now_ms() -> i64 {
 #[derive(Clone, Debug)]
 pub struct PushSubscription {
     pub endpoint: String,
+    pub device_id: String,
     pub p256dh: Vec<u8>,
     pub auth: Vec<u8>,
     pub vapid_private: Vec<u8>,
@@ -271,7 +276,6 @@ pub struct Tokens {
 /// A triage stamp, each its own column so two of them never fight over one row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stamp {
-    Settled,
     Pinned,
     Archived,
     Snoozed,
@@ -283,7 +287,6 @@ pub enum Stamp {
 impl Stamp {
     fn column(self) -> &'static str {
         match self {
-            Self::Settled => "settled_at",
             Self::Pinned => "pinned_at",
             Self::Archived => "archived_at",
             Self::Snoozed => "snoozed_until",
@@ -462,7 +465,7 @@ impl Db {
     // ---- threads ------------------------------------------------------------------------------------------------
 
     const THREAD_COLUMNS: &'static str = "id, project_id, cwd, title, harness, model, effort, permission, status, status_reason, created_at, \
-        last_activity, last_visited_at, settled_at, snoozed_until, pinned_at, archived_at, parent_id, side, worktree, tokens, cost_usd, \
+        last_activity, last_visited_at, snoozed_until, pinned_at, archived_at, parent_id, side, worktree, tokens, cost_usd, \
         context_used, context_size, position, native";
 
     fn thread_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ThreadSummary> {
@@ -481,22 +484,21 @@ impl Db {
             created_at: r.get(10)?,
             last_activity: r.get(11)?,
             last_visited_at: r.get(12)?,
-            settled_at: r.get(13)?,
-            snoozed_until: r.get(14)?,
-            pinned_at: r.get(15)?,
-            archived_at: r.get(16)?,
-            parent_id: r.get(17)?,
-            side: r.get::<_, i64>(18)? != 0,
-            worktree: r.get(19)?,
-            tokens: r.get::<_, i64>(20)? as u64,
-            cost_usd: r.get(21)?,
-            context: match (r.get::<_, Option<i64>>(22)?, r.get::<_, Option<i64>>(23)?) {
+            snoozed_until: r.get(13)?,
+            pinned_at: r.get(14)?,
+            archived_at: r.get(15)?,
+            parent_id: r.get(16)?,
+            side: r.get::<_, i64>(17)? != 0,
+            worktree: r.get(18)?,
+            tokens: r.get::<_, i64>(19)? as u64,
+            cost_usd: r.get(20)?,
+            context: match (r.get::<_, Option<i64>>(21)?, r.get::<_, Option<i64>>(22)?) {
                 (Some(used), Some(size)) => Some(ContextUse { used: used as u64, size: size as u64 }),
                 _ => None,
             },
-            position: r.get(24)?,
+            position: r.get(23)?,
             current_step: None,
-            native: r.get::<_, i64>(25)? != 0,
+            native: r.get::<_, i64>(24)? != 0,
         })
     }
 
@@ -549,8 +551,8 @@ impl Db {
         let enum_text = |value: Value| value.as_str().map(String::from);
         let _ = connection.execute(
             "UPDATE threads SET project_id = ?2, cwd = ?3, title = ?4, harness = ?5, model = ?6, effort = ?7, permission = ?8, status = ?9,
-             status_reason = ?10, last_activity = ?11, last_visited_at = ?12, settled_at = ?13, snoozed_until = ?14, pinned_at = ?15,
-             archived_at = ?16, worktree = ?17, tokens = ?18, cost_usd = ?19, context_used = ?20, context_size = ?21
+             status_reason = ?10, last_activity = ?11, last_visited_at = ?12, snoozed_until = ?13, pinned_at = ?14,
+             archived_at = ?15, worktree = ?16, tokens = ?17, cost_usd = ?18, context_used = ?19, context_size = ?20
              WHERE id = ?1",
             params![
                 thread.id, thread.project_id, thread.cwd, thread.title,
@@ -558,21 +560,21 @@ impl Db {
                 thread.model, thread.effort,
                 thread.permission.and_then(|p| enum_text(serde_json::to_value(p).unwrap())),
                 enum_text(serde_json::to_value(thread.status).unwrap()),
-                thread.status_reason, thread.last_activity, thread.last_visited_at, thread.settled_at, thread.snoozed_until,
+                thread.status_reason, thread.last_activity, thread.last_visited_at, thread.snoozed_until,
                 thread.pinned_at, thread.archived_at, thread.worktree, thread.tokens as i64, thread.cost_usd,
                 thread.context.map(|c| c.used as i64), thread.context.map(|c| c.size as i64),
             ],
         );
     }
 
-    /// A thread's status and why, the columns a session owns. `wake` drops a snooze and a settle too, since a turn
+    /// A thread's status and why, the columns a session owns. `wake` drops a snooze and an archive too, since a turn
     /// starting is neither.
     pub fn set_status(&self, id: &str, status: ThreadStatus, reason: Option<&str>, wake: bool) -> bool {
         let Some(status) = serde_json::to_value(status).ok().and_then(|value| value.as_str().map(String::from)) else { return false };
         self.lock().execute(
             "UPDATE threads SET status = ?2, status_reason = ?3,
              snoozed_until = CASE WHEN ?4 THEN NULL ELSE snoozed_until END,
-             settled_at = CASE WHEN ?4 THEN NULL ELSE settled_at END
+             archived_at = CASE WHEN ?4 THEN NULL ELSE archived_at END
              WHERE id = ?1",
             params![id, status, reason, wake],
         ).map(|rows| rows > 0).unwrap_or(false)
@@ -1162,7 +1164,7 @@ impl Db {
     /// Keeps where a device hears notices. A paired browser has one subscription, so a new one replaces the device's last;
     /// and an endpoint already kept for another device stays that device's, so nobody takes over someone else's notices.
     pub fn save_push_subscription(&self, device_id: &str, subscription: &PushSubscription) {
-        let PushSubscription { endpoint, p256dh, auth, vapid_private, vapid_public } = subscription;
+        let PushSubscription { endpoint, device_id: _, p256dh, auth, vapid_private, vapid_public } = subscription;
         let conn = self.lock();
         let _ = conn.execute("DELETE FROM push_subscriptions WHERE device_id = ?1 AND endpoint != ?2", [device_id, endpoint]);
         let _ = conn.execute(
@@ -1186,12 +1188,12 @@ impl Db {
 
     pub fn push_subscriptions(&self) -> Vec<PushSubscription> {
         let conn = self.lock();
-        let Ok(mut statement) = conn.prepare("SELECT endpoint, p256dh, auth, vapid_private, vapid_public FROM push_subscriptions") else {
+        let Ok(mut statement) = conn.prepare("SELECT endpoint, device_id, p256dh, auth, vapid_private, vapid_public FROM push_subscriptions") else {
             return Vec::new();
         };
         statement
             .query_map([], |r| {
-                Ok(PushSubscription { endpoint: r.get(0)?, p256dh: r.get(1)?, auth: r.get(2)?, vapid_private: r.get(3)?, vapid_public: r.get(4)? })
+                Ok(PushSubscription { endpoint: r.get(0)?, device_id: r.get(1)?, p256dh: r.get(2)?, auth: r.get(3)?, vapid_private: r.get(4)?, vapid_public: r.get(5)? })
             })
             .map(|rows| rows.filter_map(Result::ok).collect())
             .unwrap_or_default()
@@ -1273,6 +1275,7 @@ mod tests {
         let db = Db::open(&dir.path().join("state.sqlite")).unwrap();
         let subscription = |endpoint: &str| PushSubscription {
             endpoint: endpoint.into(),
+            device_id: String::new(),
             p256dh: vec![4; 65],
             auth: vec![1; 16],
             vapid_private: vec![2; 32],
@@ -1377,15 +1380,15 @@ mod tests {
     }
 
     #[test]
-    fn starting_a_turn_wakes_a_snoozed_settled_thread() {
+    fn starting_a_turn_wakes_a_snoozed_archived_thread() {
         let db = Db::in_memory();
         let thread = ThreadSummary { id: "t".into(), cwd: "/w".into(), title: "x".into(), ..Default::default() };
         db.insert_thread(&thread).unwrap();
         db.set_stamp("t", Stamp::Snoozed, Some(5_000));
-        db.set_stamp("t", Stamp::Settled, Some(4_000));
+        db.set_stamp("t", Stamp::Archived, Some(4_000));
         db.set_status("t", ThreadStatus::Working, None, true);
         let row = db.thread("t").unwrap();
-        assert_eq!((row.snoozed_until, row.settled_at), (None, None));
+        assert_eq!((row.snoozed_until, row.archived_at), (None, None));
     }
 
     #[test]

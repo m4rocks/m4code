@@ -209,7 +209,7 @@ function ModelsRow({
               <ChevronDown aria-hidden className="text-muted-foreground" />
             </Button>
           </PopoverTrigger>
-          <PopoverContent align="end" className="w-[348px] p-0">
+          <PopoverContent align="end" className="w-[348px] max-w-[calc(100vw-2rem)] p-0">
             <HarnessModelsPicker
               harness={config.harness}
               name={name}

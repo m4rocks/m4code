@@ -415,7 +415,7 @@ export function DevicesMap({ snapshot, isDesktop, selfLabel, selected, onSelect,
           collisionPadding={12}
           // Opened by a click on the map: focus stays put rather than ringing the first button inside.
           onOpenAutoFocus={(event) => event.preventDefault()}
-          className="w-[340px] p-3.5"
+          className="w-[340px] max-w-[calc(100vw-1.5rem)] p-3.5"
         >
           {details}
         </PopoverContent>

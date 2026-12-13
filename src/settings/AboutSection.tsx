@@ -23,13 +23,13 @@ export function AboutSection({ hostId }: { hostId?: string | null } = {}) {
   return (
     <div>
       <SettingsSection title="This host">
-        <SettingRow label="Name" control={<span className="text-sm">{host.hostName}</span>} />
+        <SettingRow label="Name" control={<span className="min-w-0 break-all text-sm">{host.hostName}</span>} />
         {host.address ? (
-          <SettingRow label="Address" control={<span className="font-mono text-xs">{host.address}</span>} />
+          <SettingRow label="Address" control={<span className="min-w-0 break-all font-mono text-xs">{host.address}</span>} />
         ) : null}
         <SettingRow
           label="Version"
-          control={<span className="font-mono text-xs">{host.version}</span>}
+          control={<span className="min-w-0 break-all font-mono text-xs">{host.version}</span>}
         />
         <SettingRow
           label="Protocol"
@@ -37,9 +37,9 @@ export function AboutSection({ hostId }: { hostId?: string | null } = {}) {
         />
         <SettingRow
           label="Environment"
-          control={<span className="font-mono text-xs">{host.environmentId}</span>}
+          control={<span className="min-w-0 break-all font-mono text-xs">{host.environmentId}</span>}
         />
-        <SettingRow label="Home" control={<span className="font-mono text-xs">{welcome.home}</span>} />
+        <SettingRow label="Home" control={<span className="min-w-0 break-all font-mono text-xs">{welcome.home}</span>} />
         <SettingRow
           label="Pairing"
           description="Whether this host lets another device pair with it."

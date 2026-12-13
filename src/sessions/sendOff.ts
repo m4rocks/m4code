@@ -8,18 +8,18 @@
  * happens at once.
  */
 
-export type SendOffKind = "done" | "snoozed";
+export type SendOffKind = "archived" | "snoozed";
 
 /** Sessions mid-flight; a second click on the same row does nothing until it lands. */
 const flying = new Set<string>();
 
-const CHECK =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>';
+const ARCHIVE =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>';
 const CLOCK =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>';
 
 const LOOK: Record<SendOffKind, { wash: string; ink: string; icon: string }> = {
-  done: { wash: "var(--success-subtle)", ink: "var(--success)", icon: CHECK },
+  archived: { wash: "color-mix(in oklab, var(--warning) 14%, transparent)", ink: "var(--warning)", icon: ARCHIVE },
   snoozed: { wash: "color-mix(in oklab, var(--info) 14%, transparent)", ink: "var(--info)", icon: CLOCK },
 };
 
@@ -31,25 +31,41 @@ function reducedMotion(): boolean {
   return typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
+/** The visible live session list (ignoring the collapsed desktop sidebar kept inert on narrow screens). */
+function visibleList(): HTMLElement | null {
+  const lists = document.querySelectorAll<HTMLElement>('[aria-label="Sessions"]');
+  for (const list of lists) {
+    if (list.closest("[inert]") !== null) continue;
+    const box = list.getBoundingClientRect();
+    if (box.width > 0 && box.height > 0) return list;
+  }
+  return lists[0] ?? null;
+}
+
+/** The panel holding `list` and its shelves, so landing/nod stay in the same desktop or mobile view. */
+function panelOf(list: HTMLElement): ParentNode {
+  return list.parentElement ?? document;
+}
+
 /** The live list's element for session `id`: its whole group (with any subagent rows) when it is a root. */
-function leaving(id: string): HTMLElement | null {
-  const list = document.querySelector<HTMLElement>('[aria-label="Sessions"]');
+function leaving(id: string): { source: HTMLElement; list: HTMLElement } | null {
+  const list = visibleList();
   const row = list?.querySelector<HTMLElement>(`[data-session-id="${id.replace(/["\\]/g, "\\$&")}"]`) ?? null;
-  if (row === null) return null;
+  if (list === null || row === null) return null;
   const group = row.closest<HTMLElement>("[data-session-group]");
-  return group !== null && group.firstElementChild === row ? group : row;
+  const source = group !== null && group.firstElementChild?.contains(row) ? group : row;
+  return { source, list };
 }
 
 /** Where the copy drops: its shelf's header, else the shelves, else the foot of the list. */
 type Box = { left: number; top: number; width: number; height: number };
 
-function landing(kind: SendOffKind): { element: HTMLElement | null; rect: Box } | null {
-  const shelf = document.querySelector<HTMLElement>(`[data-shelf="${kind}"]`);
+function landing(kind: SendOffKind, list: HTMLElement): { element: HTMLElement | null; rect: Box } | null {
+  const scope = panelOf(list);
+  const shelf = scope.querySelector<HTMLElement>(`[data-shelf="${kind}"]`);
   if (shelf !== null) return { element: shelf, rect: shelf.getBoundingClientRect() };
-  const shelves = document.querySelector<HTMLElement>('[aria-label="Shelves"]');
+  const shelves = scope.querySelector<HTMLElement>('[aria-label="Shelves"]');
   if (shelves !== null) return { element: shelves, rect: shelves.getBoundingClientRect() };
-  const list = document.querySelector<HTMLElement>('[aria-label="Sessions"]');
-  if (list === null) return null;
   const box = list.getBoundingClientRect();
   return { element: null, rect: { left: box.left, top: box.bottom - 24, width: box.width, height: 24 } };
 }
@@ -60,9 +76,11 @@ function landing(kind: SendOffKind): { element: HTMLElement | null; rect: Box } 
  */
 export function sendOff(id: string, kind: SendOffKind, commit: () => void): void {
   if (flying.has(id)) return;
-  const source = typeof document === "undefined" ? null : leaving(id);
-  const target = source === null ? null : landing(kind);
-  if (source === null || target === null || typeof source.animate !== "function" || reducedMotion()) {
+  const found = typeof document === "undefined" ? null : leaving(id);
+  const source = found?.source ?? null;
+  const list = found?.list ?? null;
+  const target = list === null ? null : landing(kind, list);
+  if (source === null || list === null || target === null || typeof source.animate !== "function" || reducedMotion()) {
     commit();
     return;
   }
@@ -77,6 +95,12 @@ export function sendOff(id: string, kind: SendOffKind, commit: () => void): void
 
   // The copy flies above everything, where the row was; the row stays behind as an empty slot that folds shut.
   const ghost = source.cloneNode(true) as HTMLElement;
+  for (const backdrop of ghost.querySelectorAll<HTMLElement>("[data-swipe-backdrop]")) {
+    backdrop.remove();
+  }
+  for (const content of ghost.querySelectorAll<HTMLElement>("[data-swipe-content]")) {
+    content.style.transform = "";
+  }
   for (const marked of [ghost, ...ghost.querySelectorAll<HTMLElement>("[data-session-id],[data-session-group]")]) {
     marked.removeAttribute("data-session-id");
     marked.removeAttribute("data-session-group");
@@ -132,9 +156,9 @@ export function sendOff(id: string, kind: SendOffKind, commit: () => void): void
     ],
     { duration: total, fill: "forwards" },
   );
-  // Done drops briskly with a small tilt; snooze lifts a little, then drifts down and blurs, as if dozing off.
+  // Archive drops briskly with a small tilt; snooze lifts a little, then drifts down and blurs, as if dozing off.
   const flight: Keyframe[] =
-    kind === "done"
+    kind === "archived"
       ? [
           { transform: "translate(0, 0) scale(1) rotate(0deg)", opacity: 1, offset: 0 },
           { transform: "translate(0, 0) scale(1.02) rotate(0deg)", opacity: 1, offset: marked },
@@ -148,7 +172,7 @@ export function sendOff(id: string, kind: SendOffKind, commit: () => void): void
         ];
   const drop = ghost.animate(flight, {
     duration: total,
-    easing: kind === "done" ? "cubic-bezier(0.45, 0, 0.7, 0.2)" : "cubic-bezier(0.4, 0, 0.6, 1)",
+    easing: kind === "archived" ? "cubic-bezier(0.45, 0, 0.7, 0.2)" : "cubic-bezier(0.4, 0, 0.6, 1)",
     fill: "forwards",
   });
 
@@ -175,7 +199,7 @@ export function sendOff(id: string, kind: SendOffKind, commit: () => void): void
       source.style.visibility = "";
       source.style.overflow = "";
     });
-    nod(kind, look.ink);
+    nod(kind, look.ink, list);
   };
   void Promise.all([drop.finished, fold.finished]).then(land, land);
   // A tab in the background may hold the animations back; the write must not wait on them.
@@ -183,9 +207,9 @@ export function sendOff(id: string, kind: SendOffKind, commit: () => void): void
 }
 
 /** The shelf header bumps its count and glows briefly as the session lands in it. */
-function nod(kind: SendOffKind, ink: string): void {
+function nod(kind: SendOffKind, ink: string, list: HTMLElement): void {
   requestAnimationFrame(() => {
-    const shelf = document.querySelector<HTMLElement>(`[data-shelf="${kind}"]`);
+    const shelf = panelOf(list).querySelector<HTMLElement>(`[data-shelf="${kind}"]`);
     if (shelf === null || typeof shelf.animate !== "function") return;
     const rest = getComputedStyle(shelf).color;
     shelf.animate(

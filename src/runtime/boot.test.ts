@@ -138,7 +138,6 @@ function detail(id: string, entries: Entry[]): ThreadDetail {
       createdAt: 1,
       lastActivity: 2,
       lastVisitedAt: null,
-      settledAt: null,
       snoozedUntil: null,
       pinnedAt: null,
       archivedAt: null,
@@ -238,16 +237,28 @@ describe("runtime wiring", () => {
     agent.mockRestore();
   });
 
-  it("shows a notification itself in a browser, where nothing else does", async () => {
+  it("shows a notification itself in a browser only while the app is hidden", async () => {
     const { socket, stop } = attach("browser");
     socket.open();
+    const visibility = vi.spyOn(document, "visibilityState", "get");
+
+    visibility.mockReturnValue("visible");
     socket.receive({
       jsonrpc: "2.0",
       method: "event",
       params: { type: "notify", threadId: "t1", title: "Done", body: "The turn finished", kind: "done" },
     });
+    expect(mocks.notify).not.toHaveBeenCalled();
 
+    visibility.mockReturnValue("hidden");
+    socket.receive({
+      jsonrpc: "2.0",
+      method: "event",
+      params: { type: "notify", threadId: "t1", title: "Done", body: "The turn finished", kind: "done" },
+    });
     expect(mocks.notify).toHaveBeenCalledWith("Done", "The turn finished");
+
+    visibility.mockRestore();
     stop();
   });
 

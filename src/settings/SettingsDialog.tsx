@@ -16,7 +16,7 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { AddProjectDialog } from "@/components/AddProjectDialog";
@@ -28,6 +28,7 @@ import { usePlatform } from "@/platform/usePlatform";
 import { api } from "@/runtime/api";
 import { useAppStore } from "@/runtime/store";
 import { registerCommands } from "@/shell/commands/registry";
+import { ignoreNextNavPop, setSettingsHistoryActive } from "@/shell/useMobileNavigation";
 import { Button } from "@/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/ui/dialog";
 import { Input } from "@/ui/input";
@@ -143,7 +144,7 @@ function ProjectsPage({ hostId }: { hostId?: string | null }) {
             }
           />
         ))}
-        <div className="px-6 py-3">
+        <div className="px-4 py-3 md:px-6">
           <Button variant="outline" size="sm" onClick={addProject} className="gap-1.5">
             <Plus aria-hidden className="size-3.5" />
             Add project…
@@ -272,7 +273,10 @@ function SettingsDialogBody({
   if (narrow) {
     // A full-screen sheet with one plain scroller, as a phone's own settings are: a list of pages, then the page.
     return (
-      <div className="flex h-dvh min-h-0 flex-col pt-[env(safe-area-inset-top)]">
+      <div
+        className="flex min-h-0 min-w-0 flex-col pt-[env(safe-area-inset-top)]"
+        style={{ height: "var(--vvh, 100dvh)" }}
+      >
         <header className="flex min-h-14 shrink-0 items-center gap-1.5 border-b border-border px-2.5 py-1.5">
           {browsing ? (
             <h2 className="px-2 text-[17px] font-semibold tracking-tight text-foreground">Settings</h2>
@@ -290,7 +294,7 @@ function SettingsDialogBody({
         </header>
         <div
           className={cn(
-            "min-h-0 flex-1 overflow-y-auto overscroll-contain [touch-action:pan-y] pb-[calc(env(safe-area-inset-bottom)+1.5rem)]",
+            "min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain [touch-action:pan-y] pb-[calc(env(safe-area-inset-bottom)+1.5rem)]",
             !browsing && page === "devices" && "flex flex-col",
           )}
         >
@@ -386,7 +390,13 @@ function SettingsDialogBody({
           <p className="text-[12.5px] text-muted-foreground">{current.blurb}</p>
         </header>
 
-        <div key={page} className={cn("min-h-0 flex-1 overflow-y-auto pt-3 pb-5 animate-in fade-in-0 duration-150", page === "devices" && "flex flex-col pt-0")}>
+        <div
+          key={page}
+          className={cn(
+            "min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto pt-3 pb-5 animate-in fade-in-0 duration-150",
+            page === "devices" && "flex flex-col pt-0",
+          )}
+        >
           {content}
         </div>
 
@@ -404,11 +414,118 @@ function SettingsDialogBody({
   );
 }
 
+interface SettingsHistoryEntry {
+  page: PageId;
+  browsing: boolean;
+  depth: number;
+}
+
+function readSettingsHistory(): SettingsHistoryEntry | null {
+  try {
+    const raw = (window.history.state as { m4codeSettings?: unknown } | null)?.m4codeSettings;
+    if (!raw || typeof raw !== "object") return null;
+    const entry = raw as Partial<SettingsHistoryEntry>;
+    if (typeof entry.page === "string" && PAGES.some((p) => p.id === entry.page)) {
+      return {
+        page: entry.page as PageId,
+        browsing: Boolean(entry.browsing),
+        depth: typeof entry.depth === "number" && entry.depth >= 1 ? entry.depth : 1,
+      };
+    }
+  } catch {
+    // Restricted history environment.
+  }
+  return null;
+}
+
+function pushSettingsHistory(entry: SettingsHistoryEntry): void {
+  try {
+    const base =
+      window.history.state && typeof window.history.state === "object"
+        ? (window.history.state as Record<string, unknown>)
+        : {};
+    window.history.pushState({ ...base, m4codeSettings: entry }, "");
+  } catch {
+    // Restricted history environment.
+  }
+}
+
 export function SettingsDialog() {
   const narrow = useNarrow();
   const [open, setOpen] = useState(false);
   const [page, setPage] = useState<PageId>("general");
   const [browsing, setBrowsing] = useState(true);
+  const ignoringPopsRef = useRef(0);
+
+  useEffect(() => {
+    setSettingsHistoryActive(open);
+    return () => setSettingsHistoryActive(false);
+  }, [open]);
+
+  const openSettings = useCallback((nextPage: PageId, nextBrowsing: boolean) => {
+    const current = readSettingsHistory();
+    const depth = current ? current.depth + 1 : 1;
+    pushSettingsHistory({ page: nextPage, browsing: nextBrowsing, depth });
+    setPage(nextPage);
+    setBrowsing(nextBrowsing);
+    setOpen(true);
+  }, []);
+
+  const closeSettings = useCallback(() => {
+    setOpen(false);
+    const current = readSettingsHistory();
+    if (current) {
+      try {
+        ignoringPopsRef.current += 1;
+        ignoreNextNavPop();
+        window.history.go(-current.depth);
+      } catch {
+        // Restricted history environment.
+      }
+    }
+  }, []);
+
+  const selectPage = useCallback((next: PageId) => {
+    const current = readSettingsHistory();
+    if (!current || current.page !== next || current.browsing) {
+      pushSettingsHistory({ page: next, browsing: false, depth: (current?.depth ?? 0) + 1 });
+    }
+    setPage(next);
+    setBrowsing(false);
+  }, []);
+
+  const browsePages = useCallback(() => {
+    const current = readSettingsHistory();
+    if (current && current.depth > 1) {
+      try {
+        window.history.back();
+        return;
+      } catch {
+        // Fall back to direct state update.
+      }
+    }
+    pushSettingsHistory({ page, browsing: true, depth: (current?.depth ?? 0) + 1 });
+    setBrowsing(true);
+  }, [page]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      if (ignoringPopsRef.current > 0) {
+        ignoringPopsRef.current -= 1;
+        return;
+      }
+      const entry = readSettingsHistory();
+      if (entry) {
+        setPage(entry.page);
+        setBrowsing(entry.browsing);
+        setOpen(true);
+      } else {
+        setOpen(false);
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
 
   useEffect(
     () =>
@@ -418,34 +535,34 @@ export function SettingsDialog() {
           title: "Settings",
           group: "General",
           shortcut: "mod+,",
-          run: () => {
-            setBrowsing(true);
-            setOpen(true);
-          },
+          run: () => openSettings(page, true),
         },
         {
           id: "settings.devices",
           title: "Connect a machine",
           group: "Host",
-          run: () => {
-            setPage("devices");
-            setBrowsing(false);
-            setOpen(true);
-          },
+          run: () => openSettings("devices", false),
         },
       ]),
-    [],
+    [openSettings, page],
   );
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (next) openSettings(page, true);
+        else closeSettings();
+      }}
+    >
       <DialogContent
         showCloseButton={false}
         mobileDrawer={false}
+        style={narrow ? { top: "var(--vv-top, 0px)" } : undefined}
         className={
           narrow
-            ? "inset-0 top-0 left-0 h-dvh w-full max-w-none translate-x-0 translate-y-0 gap-0 overflow-hidden rounded-none border-0 bg-background p-0 sm:max-w-none data-[state=open]:zoom-in-100 data-[state=open]:slide-in-from-bottom-6"
-            : "max-w-[min(880px,calc(100vw-2rem))] gap-0 overflow-hidden rounded-[12px] border-panel-border bg-background p-0 sm:max-w-[min(880px,calc(100vw-2rem))]"
+            ? "inset-0 top-0 left-0 h-[var(--vvh,100dvh)] w-full min-w-0 max-w-none translate-x-0 translate-y-0 gap-0 overflow-hidden rounded-none border-0 bg-background p-0 sm:max-w-none data-[state=open]:zoom-in-100 data-[state=open]:slide-in-from-bottom-6"
+            : "min-w-0 max-w-[min(880px,calc(100vw-2rem))] gap-0 overflow-hidden rounded-[12px] border-panel-border bg-background p-0 sm:max-w-[min(880px,calc(100vw-2rem))]"
         }
       >
         <DialogTitle className="sr-only">Settings</DialogTitle>
@@ -454,12 +571,9 @@ export function SettingsDialog() {
           <SettingsDialogBody
             page={page}
             browsing={browsing}
-            onSelectPage={(next) => {
-              setPage(next);
-              setBrowsing(false);
-            }}
-            onBrowse={() => setBrowsing(true)}
-            onClose={() => setOpen(false)}
+            onSelectPage={selectPage}
+            onBrowse={browsePages}
+            onClose={closeSettings}
           />
         )}
       </DialogContent>

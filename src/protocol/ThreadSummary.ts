@@ -8,7 +8,7 @@ export type ThreadSummary = { id: string, projectId: string | null, cwd: string,
 /**
  * Why the status is `failed` or `limited`, in a sentence.
  */
-statusReason: string | null, createdAt: number, lastActivity: number, lastVisitedAt: number | null, settledAt: number | null, snoozedUntil: number | null, pinnedAt: number | null, archivedAt: number | null, 
+statusReason: string | null, createdAt: number, lastActivity: number, lastVisitedAt: number | null, snoozedUntil: number | null, pinnedAt: number | null, archivedAt: number | null, 
 /**
  * A child session (a subagent or one an agent started) shows as a card in this thread, never in the list (D46).
  */

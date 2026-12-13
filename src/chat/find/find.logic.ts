@@ -37,8 +37,6 @@ function rowText(row: TimelineRow): string {
     case "notice":
     case "boundary":
       return row.text;
-    case "report":
-      return [row.report.title, row.report.body].join("\n");
     case "work":
       return row.items
         .map((item) => (item.kind === "thought" ? item.text : toolText(item.call)))

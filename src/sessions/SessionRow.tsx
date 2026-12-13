@@ -1,10 +1,10 @@
 import {
   AlarmClock,
-  Check,
+  Archive,
+  ArchiveRestore,
   ChevronRight,
   CircleAlert,
   CircleDashed,
-  CircleDashedCheck,
   CircleDotDashed,
   CircleQuestionMark,
   Clock,
@@ -34,7 +34,7 @@ import type { HostAway } from "@/runtime/store";
 import { Button } from "@/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/ui/dropdown-menu";
 
-import { renameSession, setSettled, setSnoozed } from "./sessionActions";
+import { renameSession, setArchived, setSnoozed } from "./sessionActions";
 import {
   isSnoozed,
   relativeTime,
@@ -86,10 +86,6 @@ const HARNESS_NAME: Record<Harness, string> = {
  */
 function statusMark(thread: SessionThread): { icon: LucideIcon; className: string } {
   const status = sessionStatus(thread);
-  // Done is the user's word on the session, so it shows over a quiet status; work or trouble still shows first.
-  if (thread.settledAt !== null && (status === "idle" || status === "closed")) {
-    return { icon: CircleDashedCheck, className: "text-muted-foreground" };
-  }
   switch (status) {
     case "working":
       // A full turn in three seconds: the default second-long spin reads as busy rather than at work.
@@ -259,6 +255,8 @@ export const SessionRow = memo(function SessionRow({
   onSelect,
 }: SessionRowProps) {
   const selected = useSelection((state) => state.threadId === thread.id);
+  // On narrow screens the session list is its own page, so highlighting the last-opened session looks like a stuck tap.
+  const showSelected = selected && onSelect === undefined;
   const status = sessionStatus(thread);
   // The session on screen is being read as it changes.
   // Each reading of the clock is a primitive, so a tick that changes none of them does not render the row.
@@ -302,7 +300,7 @@ export const SessionRow = memo(function SessionRow({
       style={{ paddingLeft: `${10 + depth * 14}px` }}
       className={cn(
         "group/session relative flex min-w-0 flex-col justify-center gap-1 rounded-lg py-2 pr-2.5 text-left outline-none select-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset",
-        selected ? "bg-row-active" : "hover:bg-row-hover",
+        showSelected ? "bg-row-active" : "[@media(hover:hover)]:hover:bg-row-hover",
       )}
     >
       <div className="flex min-w-0 items-center gap-1.5 ps-1">
@@ -337,20 +335,22 @@ export const SessionRow = memo(function SessionRow({
         )}
         {/* Under the pointer the top line ends in the two triage actions a row is most often given. The box keeps
             the line's height, so the row does not grow when they appear. */}
-        <span
-          className="ml-auto hidden h-4 shrink-0 items-center gap-0.5 group-hover/session:flex group-focus-within/session:flex has-[[data-state=open]]:flex"
-          onClick={(event) => event.stopPropagation()}
-          onKeyDown={(event) => event.stopPropagation()}
-        >
-          <SnoozeButton thread={thread} snoozed={snoozed} />
-          <RowAction
-            label={thread.settledAt === null ? "Mark done" : "Mark not done"}
-            pressed={thread.settledAt !== null}
-            onClick={() => setSettled(thread.id, thread.settledAt === null)}
+        {onSelect === undefined && (
+          <span
+            className="ml-auto hidden h-4 shrink-0 items-center gap-0.5 group-hover/session:flex group-focus-within/session:flex has-[[data-state=open]]:flex"
+            onClick={(event) => event.stopPropagation()}
+            onKeyDown={(event) => event.stopPropagation()}
           >
-            <Check aria-hidden />
-          </RowAction>
-        </span>
+            <SnoozeButton thread={thread} snoozed={snoozed} />
+            <RowAction
+              label={thread.archivedAt === null ? "Archive" : "Unarchive"}
+              pressed={thread.archivedAt !== null}
+              onClick={() => setArchived(thread.id, thread.archivedAt === null)}
+            >
+              {thread.archivedAt === null ? <Archive aria-hidden /> : <ArchiveRestore aria-hidden />}
+            </RowAction>
+          </span>
+        )}
       </div>
 
       {/* Under the title of the line above: the status mark (14px), its gap and its inset. */}
@@ -368,7 +368,7 @@ export const SessionRow = memo(function SessionRow({
           <span
             className={cn(
               "min-w-0 flex-1 truncate text-[14px] leading-5",
-              selected || unread ? "font-medium text-foreground" : "text-foreground",
+              showSelected || unread ? "font-medium text-foreground" : "text-foreground",
             )}
           >
             {thread.title}

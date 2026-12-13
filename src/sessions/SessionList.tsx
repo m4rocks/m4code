@@ -169,7 +169,6 @@ export function SessionList({
 
   const [childrenOpen, setChildrenOpen] = useState<Record<string, boolean>>({});
   const [shelves, setShelves] = useState<Record<SessionShelf, boolean>>({
-    done: false,
     snoozed: false,
     archived: false,
   });
@@ -293,9 +292,9 @@ export function SessionList({
   };
 
   const toggleChildren = useCallback((id: string) => {
-    // A parent with no explicit state follows the default: open while it is still going, folded once settled.
-    const settled = useAppStore.getState().threads[id]?.settledAt != null;
-    setChildrenOpen((previous) => ({ ...previous, [id]: !(previous[id] ?? !settled) }));
+    // A parent with no explicit state follows the default: open while active, folded once archived.
+    const archived = useAppStore.getState().threads[id]?.archivedAt != null;
+    setChildrenOpen((previous) => ({ ...previous, [id]: !(previous[id] ?? !archived) }));
   }, []);
 
   const handleStartRename = useCallback((thread: SessionThread) => setRenamingThreadId(thread.id), []);
@@ -306,7 +305,7 @@ export function SessionList({
   );
   const handleToggleShelf = useCallback(
     (shelf: SessionShelf) =>
-      setShelves((previous) => ({ done: false, snoozed: false, archived: false, [shelf]: !previous[shelf] })),
+      setShelves((previous) => ({ snoozed: false, archived: false, [shelf]: !previous[shelf] })),
     [],
   );
 

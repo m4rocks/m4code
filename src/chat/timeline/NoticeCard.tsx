@@ -61,6 +61,13 @@ const TONE_STYLES: Record<NoticeTone, ToneStyle> = {
     title: "text-foreground",
     description: "text-muted-foreground",
   },
+  subagent: {
+    border: "border-border/50",
+    interactive: "hover:border-border hover:bg-card/30",
+    icon: "text-info",
+    title: "text-foreground",
+    description: "text-muted-foreground",
+  },
   info: {
     border: "border-border/50",
     interactive: "hover:border-border hover:bg-card/30",

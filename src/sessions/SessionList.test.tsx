@@ -49,7 +49,6 @@ function thread(overrides: Partial<ThreadSummary> = {}): ThreadSummary {
     createdAt: NOW - HOUR,
     lastActivity: NOW - MINUTE,
     lastVisitedAt: NOW,
-    settledAt: null,
     snoozedUntil: null,
     pinnedAt: null,
     archivedAt: null,
@@ -161,17 +160,17 @@ describe("the session list", () => {
     expect(listedIds()).toEqual(["live", "gone"]);
   });
 
-  it("draws only the rows in view of a long Done shelf", () => {
+  it("draws only the rows in view of a long Archived shelf", () => {
     seed(
       Array.from({ length: 300 }, (_, index) =>
-        thread({ id: `done${index}`, title: `Done ${index}`, settledAt: NOW - index * MINUTE }),
+        thread({ id: `archived${index}`, title: `Archived ${index}`, archivedAt: NOW - index * MINUTE }),
       ),
     );
     render(<SessionList />);
 
-    fireEvent.click(screen.getByRole("button", { name: /Done/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Archived/ }));
     const drawn = listedIds();
-    expect(drawn[0]).toBe("done0");
+    expect(drawn[0]).toBe("archived0");
     expect(drawn.length).toBeGreaterThan(0);
     expect(drawn.length).toBeLessThan(50);
   });
@@ -184,24 +183,24 @@ describe("the session list", () => {
     expect(useSelection.getState().threadId).toBe("t1");
   });
 
-  it("tucks done sessions under a folded Done shelf, each with a check", () => {
-    seed([thread({ id: "live", title: "Live" }), thread({ id: "finished", title: "Finished", settledAt: NOW - HOUR })]);
+  it("tucks archived sessions under a folded Archived shelf", () => {
+    seed([thread({ id: "live", title: "Live" }), thread({ id: "finished", title: "Finished", archivedAt: NOW - HOUR })]);
     render(<SessionList />);
 
     expect(listedIds()).toEqual(["live"]);
-    fireEvent.click(screen.getByRole("button", { name: /Done/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Archived/ }));
     expect(listedIds()).toEqual(["live", "finished"]);
   });
 
-  it("marks a session done from its row, once its send-off lands", async () => {
+  it("archives a session from its row, once its send-off lands", async () => {
     seed([thread({ id: "live", title: "Live" })]);
     render(<SessionList />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Mark done" }));
-    // A second click while it flies (its row hidden under the flying copy) does not settle it twice.
-    fireEvent.click(screen.getByRole("button", { name: "Mark done", hidden: true }));
-    // The row drops into the Done shelf first; the write follows, so the list rearranges once, under the animation.
-    await waitFor(() => expect(host.triageThread).toHaveBeenCalledWith("live", "settle"), { timeout: 3000 });
+    fireEvent.click(screen.getByRole("button", { name: "Archive" }));
+    // A second click while it flies (its row hidden under the flying copy) does not archive it twice.
+    fireEvent.click(screen.getByRole("button", { name: "Archive", hidden: true }));
+    // The row drops into the Archived shelf first; the write follows, so the list rearranges once, under the animation.
+    await waitFor(() => expect(host.triageThread).toHaveBeenCalledWith("live", "archive"), { timeout: 3000 });
     expect(host.triageThread).toHaveBeenCalledTimes(1);
   });
 
@@ -221,7 +220,7 @@ describe("the session list", () => {
 
     expect(screen.queryByRole("button", { name: /^Session actions/ })).toBeNull();
     expect(screen.getByRole("button", { name: "Snooze" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Mark done" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Archive" })).toBeTruthy();
   });
 
   it("opens the right-click menu for the row under the pointer", async () => {
@@ -310,16 +309,16 @@ describe("the session list", () => {
     expect(useAppStore.getState().threads.t2?.position).toBe(100);
   });
 
-  it("groups the session menu by naming, triage, conversation, and delete, with regenerate title and without mark read", async () => {
+  it("groups the session menu with archive and snooze at the top, followed by naming, pin, conversation, and delete", async () => {
     const entries = buildSessionMenu(thread({ id: "t1", title: "Old title" }), NOW);
     expect(entries.map((entry) => (entry.kind === "separator" ? "---" : entry.id))).toEqual([
+      "archive",
+      "snooze",
+      "---",
       "rename",
       "regenerateTitle",
       "---",
       "pin",
-      "snooze",
-      "settle",
-      "archive",
       "---",
       "fork",
       "compact",
@@ -337,6 +336,15 @@ describe("the session list", () => {
 
     await waitFor(() => expect(host.regenerateThreadTitle).toHaveBeenCalledWith("t1"));
     await waitFor(() => expect(useAppStore.getState().threads.t1?.title).toBe("Generated title"));
+  });
+
+  it("does not highlight the selected session row on mobile full-page session lists", () => {
+    seed([thread({ id: "t1", title: "Mobile row" })]);
+    useSelection.setState({ threadId: "t1" });
+    render(<SessionList onOpenSession={() => {}} />);
+
+    const row = document.querySelector<HTMLElement>('[data-session-id="t1"]')!;
+    expect(row.className).not.toContain("bg-row-active");
   });
 });
 

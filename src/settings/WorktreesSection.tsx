@@ -112,12 +112,12 @@ export function WorktreesSection({ hostId }: { hostId?: string | null }) {
         }
       >
         {stored.isPending ? (
-          <div className="flex items-center gap-2 px-6 py-3 text-[13px] text-subtle-foreground">
+          <div className="flex items-center gap-2 px-4 py-3 text-[13px] text-subtle-foreground md:px-6">
             <Spinner className="size-3.5" /> Looking at the disk…
           </div>
         ) : null}
         {stored.isError ? (
-          <p className="px-6 py-3 text-[13px] text-subtle-foreground">{messageOf(stored.error)}</p>
+          <p className="px-4 py-3 text-[13px] text-subtle-foreground md:px-6">{messageOf(stored.error)}</p>
         ) : null}
         {rows.map((row) => (
           <SettingRow

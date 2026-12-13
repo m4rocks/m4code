@@ -24,7 +24,6 @@ function thread(overrides: Partial<ThreadSummary> = {}): ThreadSummary {
     createdAt: 1,
     lastActivity: 2,
     lastVisitedAt: null,
-    settledAt: null,
     snoozedUntil: null,
     pinnedAt: null,
     archivedAt: null,

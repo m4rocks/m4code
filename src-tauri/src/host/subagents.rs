@@ -17,8 +17,6 @@ use crate::harness::permission::Permission;
 use crate::protocol::{CreateThread, EntryOrigin, QueuedMessage, ThreadStatus, ThreadSummary};
 use crate::store::db::now_ms;
 
-/// The parent reads a report as a message starting with this, as the MCP instructions say.
-const REPORT: &str = "[m4code subagent report]";
 const MAX_PROMPT: usize = 20_000;
 /// How long a child may take to start its turn before its silence counts as the end of it.
 const START_PATIENCE: Duration = Duration::from_secs(60);
@@ -113,8 +111,9 @@ async fn spawn(host: &Arc<Host>, asking: &str, args: &Value) -> Result<String, S
     )
     .await
     .map_err(|e| e.message)?;
+    host.session(&parent.id).send(Command::Notice(format!("Spawned subagent {} ({}).", thread.title, harness.name())));
     watch(host, &thread.id, 0);
-    Ok(format!("Started subagent {} on {}. Its report arrives as a message when its turn ends.", thread.id, harness.name()))
+    Ok(format!("Started subagent {} on {}. Its report arrives automatically when its turn ends.", thread.id, harness.name()))
 }
 
 fn list(host: &Host, asking: &str) -> String {
@@ -213,10 +212,10 @@ fn watch(host: &Arc<Host>, id: &str, since: usize) {
         });
         let Some(child) = host.db.thread(&id).filter(|_| mine) else { return };
         let Some(parent) = child.parent_id.clone() else { return };
+        host.session(&parent).send(Command::Notice(format!("Subagent {} ({}) reported back.", child.title, child.harness.name())));
         let body = report(&host, &id, since).unwrap_or_else(|| "The subagent ended its turn without a report.".into());
-        let text = format!("{REPORT} {} ({}, {})\n\n{body}", child.id, child.title, child.harness.name());
-        let origin = Some(EntryOrigin::Session { id: child.id.clone(), title: child.title.clone() });
-        let message = QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text, attachments: vec![], created_at: now_ms(), origin };
+        let text = format!("[m4code notice] Subagent {} ({}, {}) reported back:\n\n{body}", child.id, child.title, child.harness.name());
+        let message = QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text, attachments: vec![], created_at: now_ms(), origin: None };
         host.session(&parent).send(Command::Send(message, false));
     });
 }

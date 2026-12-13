@@ -29,7 +29,7 @@ export function SettingsSection({
   return (
     <section className="mt-5 first:mt-1">
       <div className="flex items-center justify-between gap-2 px-4 pb-2 md:px-6">
-        <h3 className="text-[11.5px] font-semibold tracking-[0.08em] text-subtle-foreground uppercase">
+        <h3 className="min-w-0 truncate text-[11.5px] font-semibold tracking-[0.08em] text-subtle-foreground uppercase">
           {title}
         </h3>
         {action === undefined ? null : <div className="flex shrink-0 items-center gap-1.5">{action}</div>}
@@ -66,14 +66,14 @@ export function SettingRow({
           widens the row and pushes the control out of the dialog. A control that fits beside 14rem of text (a switch,
           even on a phone) stays there; a wider one wraps under the text. */}
       <div className="min-w-0 flex-[1_1_14rem]">
-        <div className="text-[14px] leading-5 text-foreground">{label}</div>
+        <div className="text-[14px] leading-5 wrap-anywhere text-foreground">{label}</div>
         {description === undefined ? null : (
           <div className="mt-0.5 text-[12.5px] leading-relaxed wrap-anywhere text-subtle-foreground">{description}</div>
         )}
         {children}
       </div>
       {control === undefined ? null : (
-        <div className="flex shrink-0 items-center gap-2">{control}</div>
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">{control}</div>
       )}
     </div>
   );
@@ -102,7 +102,7 @@ export function SettingSelect<T extends string = string>({
 }) {
   return (
     <Select value={value} onValueChange={(next) => onPick(next as T)} disabled={disabled}>
-      <SelectTrigger size="sm" aria-label={label} className={cn("min-w-40 border-border bg-card", className)}>
+      <SelectTrigger size="sm" aria-label={label} className={cn("min-w-40 max-w-full border-border bg-card", className)}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
@@ -144,7 +144,7 @@ export function SettingText({
   return (
     <Input
       aria-label={label}
-      className={cn("h-8 w-56 font-mono text-[13px]", className)}
+      className={cn("h-8 w-56 max-w-full font-mono text-[13px]", className)}
       placeholder={placeholder}
       value={shown}
       onChange={(event) => setDraft({ base: value, text: event.target.value })}

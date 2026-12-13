@@ -190,7 +190,7 @@ fn run_task(request: &Request, emit: &mut impl FnMut(Event)) -> Result<String, S
     // This child cannot represent itself as its parent's desktop thread. Give it the shared
     // workspace tool independently of tools that require a registered m4code thread.
     let adapter = harness.adapter();
-    let off: Vec<&str> = ["github", "sessions", "model", "ask_user", "visual"].into_iter().chain(adapter.mcp_off.iter().copied()).collect();
+    let off: Vec<&str> = ["github", "sessions", "model", "ask_user"].into_iter().chain(adapter.mcp_off.iter().copied()).collect();
     let mut tools = crate::mcp::session::SessionTools::new("", &request.cwd, None, &off, &[])?;
     tools.load_workspace();
     (adapter.configure_mcp)(&tools, &mut plan)?;

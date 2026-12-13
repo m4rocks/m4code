@@ -205,7 +205,7 @@ export function ModelPicker({
         collisionPadding={8}
         // Never taller than the room the popover has, so the slider under the list stays on screen; the list gives way.
         className={cn(
-          "flex max-h-[min(78vh,520px,var(--radix-popover-content-available-height))] w-[340px] flex-col gap-3 p-0",
+          "flex max-h-[min(78vh,520px,var(--radix-popover-content-available-height))] w-[340px] max-w-[calc(100vw-1rem)] flex-col gap-3 p-0",
           hasFooter && "pb-3",
         )}
       >
