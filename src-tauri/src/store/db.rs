@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
 use crate::protocol::github::{AttachedGithub, GithubState};
-use crate::protocol::{Checkpoint, ContextUse, Device, Entry, EntryOrigin, Permission, Project, QueuedMessage, ThreadStatus, ThreadSummary};
+use crate::protocol::{Checkpoint, ClientKind, ContextUse, Device, Entry, EntryOrigin, Permission, Project, QueuedMessage, ThreadStatus, ThreadSummary};
 
 /// Each entry runs once, in order, inside the transaction that records it. Never edit or reorder one.
 const MIGRATIONS: &[(&str, &str)] = &[
@@ -231,6 +231,9 @@ const MIGRATIONS: &[(&str, &str)] = &[
         CREATE INDEX push_subscriptions_device ON push_subscriptions(device_id);
         "#,
     ),
+    // What a paired client says it is in `host.hello`: its kind, and the id it keeps across every host it pairs with,
+    // so a map of the whole network draws it once.
+    ("0010_device_client", "ALTER TABLE devices ADD COLUMN client_kind TEXT; ALTER TABLE devices ADD COLUMN client_id TEXT;"),
 ];
 
 pub struct Db(Mutex<Connection>);
@@ -502,6 +505,17 @@ impl Db {
         let sql = format!("SELECT {} FROM threads ORDER BY last_activity DESC", Self::THREAD_COLUMNS);
         let mut statement = connection.prepare(&sql).unwrap();
         statement.query_map([], Self::thread_row).unwrap().filter_map(Result::ok).collect()
+    }
+
+    /// The most recent unarchived top-level sessions: what a sidebar lists, without the subagents under them.
+    pub fn recent_threads(&self, limit: usize) -> Vec<ThreadSummary> {
+        let connection = self.lock();
+        let sql = format!(
+            "SELECT {} FROM threads WHERE archived_at IS NULL AND parent_id IS NULL ORDER BY last_activity DESC LIMIT ?1",
+            Self::THREAD_COLUMNS
+        );
+        let mut statement = connection.prepare(&sql).unwrap();
+        statement.query_map([limit as i64], Self::thread_row).unwrap().filter_map(Result::ok).collect()
     }
 
     pub fn thread(&self, id: &str) -> Option<ThreadSummary> {
@@ -1105,7 +1119,8 @@ impl Db {
     /// Paired devices; `current` is false here, since only the caller knows which device it is.
     pub fn devices(&self) -> Vec<Device> {
         let connection = self.lock();
-        let mut statement = connection.prepare("SELECT id, name, scopes, paired_at, last_seen_at FROM devices ORDER BY paired_at").unwrap();
+        let mut statement =
+            connection.prepare("SELECT id, name, scopes, paired_at, last_seen_at, client_kind, client_id FROM devices ORDER BY paired_at").unwrap();
         statement.query_map([], |r| Ok(Device {
             id: r.get(0)?,
             name: r.get(1)?,
@@ -1114,9 +1129,19 @@ impl Db {
             last_seen_at: r.get(4)?,
             current: false,
             online: false,
-            client_kind: None,
+            client_kind: r.get::<_, Option<String>>(5)?.and_then(|kind| serde_json::from_value(Value::String(kind)).ok()),
+            client_id: r.get(6)?,
         }))
             .unwrap().filter_map(Result::ok).collect()
+    }
+
+    /// What a device said it is in its last `host.hello`.
+    pub fn set_device_client(&self, id: &str, kind: Option<ClientKind>, client_id: Option<&str>) {
+        let kind = kind.and_then(|kind| serde_json::to_value(kind).ok()).and_then(|v| v.as_str().map(String::from));
+        let _ = self.lock().execute(
+            "UPDATE devices SET client_kind = COALESCE(?2, client_kind), client_id = COALESCE(?3, client_id) WHERE id = ?1",
+            params![id, kind, client_id],
+        );
     }
 
     pub fn revoke_device(&self, id: &str) {
@@ -1436,5 +1461,17 @@ mod tests {
 
         db.delete_thread("t");
         assert!(db.attached_github("t").is_empty());
+    }
+
+    #[test]
+    fn a_device_keeps_what_its_client_said_it_is() {
+        let db = Db::in_memory();
+        db.add_device("d", "Safari on iPhone", "hash", &[]);
+        db.set_device_client("d", Some(ClientKind::Mobile), Some("client-1"));
+        // A hello that names neither leaves both alone.
+        db.set_device_client("d", None, None);
+        let device = db.devices().pop().unwrap();
+        assert_eq!(device.client_kind, Some(ClientKind::Mobile));
+        assert_eq!(device.client_id.as_deref(), Some("client-1"));
     }
 }

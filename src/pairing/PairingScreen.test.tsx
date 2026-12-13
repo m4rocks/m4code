@@ -54,6 +54,8 @@ describe("PairingScreen", () => {
     const onPaired = vi.fn();
 
     render(<PairingScreen onPaired={onPaired} />);
+    // Named the way the rest of the app names it, not by its full address.
+    expect(screen.getByText("Connecting to viglen")).toBeTruthy();
 
     await waitFor(() => {
       expect(onPaired).toHaveBeenCalledWith(

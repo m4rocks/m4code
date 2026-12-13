@@ -12,7 +12,7 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 
 | Method | Params | Result |
 | --- | --- | --- |
-| `host.hello` | `{ clientKind: ClientKind, deviceName: string }` | `Welcome` |
+| `host.hello` | `{ clientKind: ClientKind, clientId: string, deviceName: string }` | `Welcome`. The paired device keeps `clientKind` and `clientId`, the id the client gives every host it pairs with |
 | `threads.get` | `{ id }` | `ThreadDetail`; also subscribes this socket to the thread's `entry`/`truncate`/`state` events |
 | `threads.unsubscribe` | `{ id }` | `null` |
 | `threads.create` | `CreateThread` | `ThreadSummary`. `worktreeName` starts it in an existing worktree of the project, or makes a new one from `worktreeBase` |
@@ -82,7 +82,7 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `devices.revoke` | `{ id }` | `null` |
 | `push.subscribe` | `{ endpoint, p256dh, auth, vapidPrivate, vapidPublic }`: a paired browser's push subscription and the P-256 VAPID key it made for itself, base64url. The host then sends every notice that is not `info` to it as Web Push, until the device is revoked or the push service drops it | `null` |
 | `push.unsubscribe` | `{ endpoint }` | `null` |
-| `peers.list` | `{}` | `PeerSummary[]`: directly linked peers and peers discovered transitively through them |
+| `peers.list` | `{}` | `PeerSummary[]`: directly linked peers and peers discovered transitively through them, each with its clients and its 100 most recent top-level sessions as of the last sync, so any paired client sees the sessions of every desktop in the mesh |
 | `peers.link` | `{ address, code }` | `PeerSummary`; links bi-directionally with another host over LAN/Tailscale and syncs shared settings and skills |
 | `peers.unlink` | `{ hostId }` | `null`; removes the peer link, revokes its return token, and notifies the peer best-effort |
 | `peers.sync` | `{}` | `PeerSummary[]`; triggers an immediate bi-directional settings and skills sync with every linked peer |

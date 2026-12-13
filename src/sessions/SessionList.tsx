@@ -7,7 +7,7 @@ import { memo, useCallback, useDeferredValue, useMemo, useRef, useState, type Re
 
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { cn } from "@/lib/utils";
-import { useAppStore } from "@/runtime/store";
+import { hostOffline, useAppStore, type HostAway } from "@/runtime/store";
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/ui/context-menu";
 import {
   AlertDialog,
@@ -155,9 +155,14 @@ export function SessionList({
     (state) => state.welcome !== null || Object.keys(state.threads).length > 0 || state.projects.length > 0,
   );
   const envSignature = useAppStore((state) => {
-    const entries = Object.values(state.environments);
-    if (entries.length === 0) return "";
-    return entries.map((e) => `${e.id}\u0000${e.name}\u0000${e.isLocal ? "1" : "0"}`).join("\u0001");
+    const entries = Object.values(state.environments).map(
+      (e) => `${e.id}\u0000${e.name}\u0000${e.isLocal ? "1" : "0"}\u0000${hostOffline(e.status) ? "offline" : ""}`,
+    );
+    // Desktops this client is not connected to, whose sessions it lists anyway.
+    for (const [id, host] of Object.entries(state.remoteHosts)) {
+      entries.push(`${id}\u0000${host.name}\u00000\u0000${host.away}`);
+    }
+    return entries.join("\u0001");
   });
   // Typing in the search box stays responsive while the list filters behind it.
   const query = useDeferredValue(typedQuery);
@@ -191,11 +196,13 @@ export function SessionList({
   }, [projects]);
 
   const envMeta = useMemo(() => {
-    const map = new Map<string, { name: string; isLocal: boolean }>();
+    const map = new Map<string, { name: string; isLocal: boolean; away: HostAway | null }>();
     if (envSignature !== "") {
       for (const part of envSignature.split("\u0001")) {
-        const [id, name, isLocal] = part.split("\u0000");
-        if (id !== undefined) map.set(id, { name: name ?? "", isLocal: isLocal === "1" });
+        const [id, name, isLocal, away] = part.split("\u0000");
+        if (id !== undefined) {
+          map.set(id, { name: name ?? "", isLocal: isLocal === "1", away: away ? (away as HostAway) : null });
+        }
       }
     }
     return map;
@@ -342,6 +349,7 @@ export function SessionList({
         projectName={projectName}
         hostName={owner?.name ?? welcomeHostName}
         isLocalHost={owner?.isLocal ?? false}
+        hostAway={owner?.away ?? null}
         onToggleChildren={toggleChildren}
         onEndRename={handleEndRename}
         onSelect={onOpenSession}

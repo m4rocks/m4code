@@ -10,9 +10,21 @@ import type { PeerSummary } from "@/protocol/PeerSummary";
 import { api, registerConnection, rekeyConnection, unregisterConnection } from "./api";
 import { loadThread, routeEvent } from "./details";
 import { createEventBatcher } from "./eventBatch";
-import { desktopLinkName, displayHostAddress, normalizeHostUrl, savedHostToken, useHosts, type SavedHost } from "./hosts";
+import {
+  clientId,
+  desktopLinkName,
+  displayHostAddress,
+  isLoopbackHost,
+  normalizeHostUrl,
+  pageCanReach,
+  reachableSocketUrl,
+  savedHostToken,
+  useHosts,
+  type SavedHost,
+} from "./hosts";
 import { Connection } from "./rpc";
 import { tryRestoreSelection, useSelection } from "./selection";
+import { forgetHost, rememberedHosts, rememberHost } from "./sessionCache";
 import { installAppBadge } from "./appBadge";
 import { pushEnabled, registerPush } from "./push";
 import { useAppStore } from "./store";
@@ -93,6 +105,9 @@ function findMounted(hostId: string): MountedHost | undefined {
   return undefined;
 }
 
+/** The window's own host until its `host.hello` answer says its real id. */
+const LOCAL_SLOT = "local";
+
 function localEnvironmentId(): string | null {
   for (const entry of mounted.values()) {
     if (entry.isLocal) return entry.realId;
@@ -104,6 +119,7 @@ async function reloadHost(entry: MountedHost, platform: Platform): Promise<void>
   const welcome = await api.hello(
     {
       clientKind: platform.kind,
+      clientId: clientId(),
       deviceName: deviceName(platform),
     },
     entry.realId,
@@ -111,7 +127,18 @@ async function reloadHost(entry: MountedHost, platform: Platform): Promise<void>
   // What the host sent before this answer lands first, under the id it came in on, as it did before events waited
   // for a frame; the welcome then replaces it and moves the host to its real id.
   hostEvents.flush();
+  // Disconnected while the answer was on its way: mounting it again would bring back a host the user just removed.
+  if (findMounted(entry.realId) !== entry) return;
   const newId = welcome.host.environmentId || entry.realId;
+  // A desktop that once paired with its own host as a remote one, or a host saved twice under two addresses: the same
+  // host mounted twice is listed twice. The window's own host stays; otherwise this answer replaces the older one.
+  const twin = findMounted(newId);
+  if (twin !== undefined && twin !== entry) {
+    const drop = twin.isLocal ? entry : twin;
+    unmountHost(drop);
+    useHosts.getState().removeHost(drop.slotId);
+    if (drop === entry) return;
+  }
   if (newId !== entry.realId) {
     const oldId = entry.realId;
     mounted.delete(oldId);
@@ -151,6 +178,12 @@ async function reloadHost(entry: MountedHost, platform: Platform): Promise<void>
   if (welcome.peers && welcome.peers.length > 0) {
     void autoConnectPeers(entry.realId, welcome.peers);
   }
+  // Until the window's own host answered, its id was unknown and every peer list was set aside (`autoConnectPeers`).
+  if (entry.isLocal) {
+    for (const env of Object.values(useAppStore.getState().environments)) {
+      if (env.id !== entry.realId) void autoConnectPeers(env.id, env.peers);
+    }
+  }
 }
 
 function resyncHost(entry: MountedHost, platform: Platform): Promise<void> {
@@ -166,16 +199,42 @@ function resyncHost(entry: MountedHost, platform: Platform): Promise<void> {
  */
 async function autoConnectPeers(viaHostId: string, peers: readonly PeerSummary[]): Promise<void> {
   const localId = localEnvironmentId();
+  // The window's own host has not said its id yet, so a peer list naming it could not be told apart from another host:
+  // pairing with it would save this desktop as a remote host of its own.
+  if (localId === LOCAL_SLOT) return;
   const dismissed = new Set(useHosts.getState().dismissedPeerIds);
 
   for (const peer of peers) {
     if (!peer.hostId || !peer.reachable) continue;
     if (peer.hostId === localId) continue;
     if (dismissed.has(peer.hostId)) continue;
-    if (findMounted(peer.hostId) || connectingPeers.has(peer.hostId)) continue;
-    if (useHosts.getState().hasHost(peer.hostId)) {
-      const saved = useHosts.getState().hosts.find((h) => h.id === peer.hostId);
-      if (saved) connectSavedHost(saved);
+    if (connectingPeers.has(peer.hostId)) continue;
+    // An HTTPS page cannot open a plain address (mixed content): trying would only spend an invite every sync. Its
+    // sessions still come through the peer list.
+    const address = reachableSocketUrl(peer.address);
+    if (address === null) continue;
+    const entry = findMounted(peer.hostId);
+    const saved = useHosts.getState().hosts.find((h) => h.id === peer.hostId);
+    // A desktop that moved (another port, or Tailscale HTTPS turned on) is where its peer says it is now, and the token
+    // this client holds there still holds; the old address would be retried forever. Only once its socket gave up, only
+    // on the word of a desktop linked to it (one further away may not have heard of the move), and never onto loopback,
+    // which on this device is not that desktop.
+    if (
+      saved !== undefined &&
+      saved.url !== address &&
+      peer.linked &&
+      !isLoopbackHost(new URL(address).hostname) &&
+      (entry === undefined || entry.connection.getStatus() === "offline")
+    ) {
+      if (entry !== undefined) unmountHost(entry);
+      const moved = { ...saved, url: address };
+      useHosts.getState().addHost(moved);
+      connectSavedHost(moved);
+      continue;
+    }
+    if (entry !== undefined) continue;
+    if (saved !== undefined) {
+      connectSavedHost(saved);
       continue;
     }
     void connectDiscoveredPeer(peer.hostId, viaHostId, true);
@@ -208,6 +267,9 @@ export async function connectDiscoveredPeer(
     const invite = await api.invitePeer(peerHostId, viaHostId);
     const normalized = normalizeHostUrl(invite.address);
     if (!normalized) return fail(`Invalid address for ${invite.hostName}`, invite.address);
+    if (!pageCanReach(normalized.wsUrl)) {
+      return fail(`Cannot reach ${invite.hostName} from this page`, "Turn on Tailscale HTTPS on that desktop to connect from a browser.");
+    }
     const label =
       platform.kind === "desktop"
         ? desktopLinkName(useAppStore.getState().environments[localEnvironmentId() ?? ""]?.name ?? platform.platformName)
@@ -363,14 +425,43 @@ function unmountHost(entry: MountedHost): void {
  */
 export async function disconnectHost(hostId: string): Promise<void> {
   const entry = findMounted(hostId);
-  if (entry && !entry.isLocal) {
-    if (entry.connection.getStatus() === "open") {
-      const self = await api.devices(entry.realId).then((devices) => devices.find((device) => device.current), () => undefined);
-      if (self) await api.revokeDevice(self.id, entry.realId).catch(() => undefined);
-    }
-    unmountHost(entry);
+  if (entry && !entry.isLocal && entry.connection.getStatus() === "open") {
+    const self = await api.devices(entry.realId).then((devices) => devices.find((device) => device.current), () => undefined);
+    if (self) await api.revokeDevice(self.id, entry.realId).catch(() => undefined);
   }
-  useHosts.getState().removeHost(hostId, true);
+  // Forgotten and dismissed before it goes, so the list it leaves behind is drawn without its sessions, which a linked
+  // desktop or this client's memory would otherwise list again.
+  forgetHost(entry?.realId ?? hostId);
+  useHosts.getState().removeHost(entry?.realId ?? hostId, true);
+  if (entry && !entry.isLocal) unmountHost(entry);
+}
+
+/**
+ * Keeps each remote desktop's sessions as this client last saw them (`sessionCache`), so they stay listed while it is
+ * away. Written a moment after the lists settle, not on every event.
+ */
+function rememberSessions(): () => void {
+  let timer: number | undefined;
+  const save = () => {
+    timer = undefined;
+    const environments = Object.values(useAppStore.getState().environments);
+    for (const env of environments) {
+      if (!env.isLocal && env.welcome !== null) rememberHost(env.id, env.name, Object.values(env.threads));
+    }
+    // A desktop nothing names any more (removed, or back under a new id) would stay listed as offline for good.
+    const known = new Set([
+      ...useHosts.getState().hosts.map((host) => host.id),
+      ...environments.flatMap((env) => [env.id, ...env.peers.map((peer) => peer.hostId)]),
+    ]);
+    for (const id of Object.keys(rememberedHosts())) if (!known.has(id)) forgetHost(id);
+  };
+  const unsubscribe = useAppStore.subscribe((state, previous) => {
+    if (state.environments !== previous.environments) timer ??= window.setTimeout(save, 2000);
+  });
+  return () => {
+    unsubscribe();
+    window.clearTimeout(timer);
+  };
 }
 
 /** Starts the multi-host runtime once; later calls (React StrictMode mounts twice) return the same instance. */
@@ -388,7 +479,7 @@ async function start(): Promise<Runtime> {
   if (platform.kind === "desktop") {
     const local = await platform.connection();
     const localEntry = mountHost(platform, {
-      id: "local",
+      id: LOCAL_SLOT,
       name: "This computer",
       url: local.url,
       token: local.token,
@@ -425,6 +516,7 @@ async function start(): Promise<Runtime> {
   window.addEventListener("pageshow", restored);
   window.addEventListener("online", resume);
   const detachBadge = platform.kind === "desktop" ? () => {} : installAppBadge();
+  const detachMemory = rememberSessions();
 
   const fallbackConnection = primaryConnection ?? new Connection({ url: "", token: null });
   const runtime: Runtime = {
@@ -440,6 +532,7 @@ async function start(): Promise<Runtime> {
       window.removeEventListener("pageshow", restored);
       window.removeEventListener("online", resume);
       detachBadge();
+      detachMemory();
       for (const entry of [...mounted.values()]) {
         unmountHost(entry);
       }
@@ -460,6 +553,7 @@ export function attachRuntime(platform: Platform, connection: Connection): () =>
     resyncing ??= (async () => {
       const welcome = await api.hello({
         clientKind: platform.kind,
+        clientId: clientId(),
         deviceName: deviceName(platform),
       });
       useAppStore.getState().applyWelcome(welcome);

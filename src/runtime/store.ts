@@ -14,6 +14,8 @@ import type { UsageWindow } from "@/protocol/UsageWindow";
 import type { Welcome } from "@/protocol/Welcome";
 
 import type { ConnectionStatus } from "./rpc";
+import { reachableSocketUrl, useHosts } from "./hosts";
+import { rememberedHosts } from "./sessionCache";
 
 /**
  * The workspace across every connected host. Each host fills its own `EnvironmentState` via `host.hello` and live
@@ -45,6 +47,21 @@ export interface EnvironmentState {
   peers: PeerSummary[];
 }
 
+/**
+ * Why a session's desktop cannot be reached from here: it is down; it is up but this page cannot open its address (an
+ * HTTPS page and a desktop without Tailscale HTTPS); or it is up and reachable, but this client is not connected to it.
+ */
+export type HostAway = "offline" | "needsHttps" | "notConnected";
+
+/** A desktop that owns listed sessions but that this client is not connected to. */
+export interface RemoteHost {
+  name: string;
+  away: HostAway;
+}
+
+/** What a turn in flight looks like when its desktop cannot say otherwise: no agent running, for all this client knows. */
+const STALE_BUSY = new Set<ThreadSummary["status"]>(["starting", "working", "needsYou"]);
+
 export interface AppState {
   status: ConnectionStatus;
   welcome: Welcome | null;
@@ -66,6 +83,11 @@ export interface AppState {
   activeSessionHostId: string | null;
   /** Owning host id for every thread in `threads`. */
   threadHosts: Record<string, string>;
+  /**
+   * Names of the hosts that own listed sessions but are not in `environments`: desktops this client is not connected
+   * to, whose sessions a linked desktop passed on or this client remembers.
+   */
+  remoteHosts: Record<string, RemoteHost>;
   /** Owning host id for every project in `projects`. */
   projectHosts: Record<string, string>;
 
@@ -88,6 +110,11 @@ export interface AppState {
   applyEnvironmentEvent: (hostId: string, event: Event) => void;
   setPrimaryHost: (hostId: string | null) => void;
   setActiveSessionHost: (hostId: string | null) => void;
+}
+
+/** Whether a host's sessions cannot be reached from here: its socket dropped, or never opened after the first try. */
+export function hostOffline(status: ConnectionStatus): boolean {
+  return status === "reconnecting" || status === "offline";
 }
 
 const DEFAULT_ENV_ID = "local";
@@ -124,11 +151,21 @@ function emptyEnvironment(id: string): EnvironmentState {
 function projectEnvironments(
   environments: Record<string, EnvironmentState>,
   primaryHostId: string | null,
-  prev?: Pick<AppState, "projects" | "threads" | "threadHosts" | "projectHosts">,
+  prev?: Pick<AppState, "projects" | "threads" | "threadHosts" | "projectHosts" | "remoteHosts">,
   rebuild: { threads?: boolean; projects?: boolean } = { threads: true, projects: true },
 ): Pick<
   AppState,
-  "status" | "welcome" | "projects" | "threads" | "harnesses" | "usage" | "settings" | "threadHosts" | "projectHosts" | "primaryHostId"
+  | "status"
+  | "welcome"
+  | "projects"
+  | "threads"
+  | "harnesses"
+  | "usage"
+  | "settings"
+  | "threadHosts"
+  | "projectHosts"
+  | "remoteHosts"
+  | "primaryHostId"
 > {
   const list = Object.values(environments);
   const kept = primaryHostId !== null ? environments[primaryHostId] : undefined;
@@ -155,6 +192,7 @@ function projectEnvironments(
 
   let threads = prev?.threads ?? {};
   let threadHosts = prev?.threadHosts ?? {};
+  let remoteHosts = prev?.remoteHosts ?? {};
   let projects = prev?.projects ?? [];
   let projectHosts = prev?.projectHosts ?? {};
 
@@ -171,6 +209,33 @@ function projectEnvironments(
         for (const thread of Object.values(env.threads)) {
           threads[thread.id] = thread;
           threadHosts[thread.id] = env.id;
+        }
+      }
+      // A host with no live list of its own, being away or out of this client's reach, keeps its sessions listed: as a
+      // linked desktop last heard them, else as this client last saw them.
+      remoteHosts = {};
+      // A desktop this client disconnected from stays out, as it does from auto-connect.
+      const filled = new Set<string>(useHosts.getState().dismissedPeerIds);
+      const fill = (hostId: string, name: string, list: readonly ThreadSummary[]) => {
+        if (environments[hostId]?.welcome != null || filled.has(hostId) || list.length === 0) return;
+        filled.add(hostId);
+        if (environments[hostId] === undefined) remoteHosts[hostId] = { name, away: "offline" };
+        for (const thread of list) {
+          if (threads[thread.id] !== undefined) continue;
+          threads[thread.id] = STALE_BUSY.has(thread.status) ? { ...thread, status: "closed" } : thread;
+          threadHosts[thread.id] = hostId;
+        }
+      };
+      for (const env of ordered) {
+        for (const peer of env.peers) fill(peer.hostId, peer.hostName, peer.threads ?? []);
+      }
+      for (const [id, host] of Object.entries(rememberedHosts())) fill(id, host.name, host.threads);
+      for (const env of ordered) {
+        for (const peer of env.peers) {
+          const remote = remoteHosts[peer.hostId];
+          if (remote === undefined || !peer.reachable) continue;
+          if (reachableSocketUrl(peer.address) !== null) remote.away = "notConnected";
+          else if (remote.away === "offline") remote.away = "needsHttps";
         }
       }
     }
@@ -199,6 +264,7 @@ function projectEnvironments(
     settings: primary?.settings ?? null,
     threadHosts,
     projectHosts,
+    remoteHosts,
     primaryHostId: resolvedPrimaryId,
   };
 }
@@ -235,6 +301,7 @@ export function createAppStore() {
     activeSessionHostId: null,
     threadHosts: {},
     projectHosts: {},
+    remoteHosts: {},
 
     setStatus: (status) =>
       set((state) => {
@@ -314,12 +381,14 @@ export function createAppStore() {
 
     setEnvironmentStatus: (hostId, status) =>
       set((state) => {
+        const added = state.environments[hostId] === undefined;
         const current = state.environments[hostId] ?? emptyEnvironment(hostId);
-        if (current.status === status && state.environments[hostId] !== undefined) return {};
+        if (current.status === status && !added) return {};
         const environments = { ...state.environments, [hostId]: { ...current, status } };
         return {
           environments,
-          ...projectEnvironments(environments, state.primaryHostId, state, { threads: false, projects: false }),
+          // A host now among the environments is no longer a remote one.
+          ...projectEnvironments(environments, state.primaryHostId, state, { threads: added, projects: false }),
         };
       }),
 
@@ -598,7 +667,8 @@ function reduceEvent(state: AppState, hostId: string, event: Event): Partial<App
   return {
     environments,
     ...extra,
-    ...projectEnvironments(environments, state.primaryHostId, state, { threads: false, projects: false }),
+    // A peer list carries the sessions of the hosts it names.
+    ...projectEnvironments(environments, state.primaryHostId, state, { threads: event.type === "peers", projects: false }),
   };
 }
 

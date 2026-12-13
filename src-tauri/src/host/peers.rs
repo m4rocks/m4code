@@ -10,7 +10,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::protocol::{Device, ErrorCode, Event, HostDescriptor, PeerInvite, PeerSummary, RpcError};
+use crate::protocol::{Device, ErrorCode, Event, HostDescriptor, PeerInvite, PeerSummary, RpcError, ThreadSummary};
 use crate::skills::{self, InstalledSkill, registry};
 use crate::store::db::{StoredPeer, now_ms};
 
@@ -78,7 +78,7 @@ pub struct SyncSkillEntry {
     pub skill_md: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AdvertisedPeer {
     pub host_id: String,
@@ -86,6 +86,8 @@ pub struct AdvertisedPeer {
     pub address: String,
     #[serde(default)]
     pub clients: Vec<Device>,
+    #[serde(default)]
+    pub threads: Vec<ThreadSummary>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,6 +123,25 @@ pub struct SyncPayload {
     pub peers: Vec<AdvertisedPeer>,
     #[serde(default)]
     pub devices: Vec<Device>,
+    /// The sender's own recent sessions (`shared_threads`).
+    #[serde(default)]
+    pub threads: Vec<ThreadSummary>,
+}
+
+/// How many of its sessions a host hands its peers: the most recent ones a sidebar shows, not its whole history.
+const SHARED_THREADS: usize = 100;
+
+/// This host's most recent sessions, as peers pass them on to clients that cannot reach it. Without what changes on
+/// every step of a turn, so a working session does not make every peer announce a new list each sync.
+fn shared_threads(host: &Host) -> Vec<ThreadSummary> {
+    let mut threads = host.decorate_summaries(host.db.recent_threads(SHARED_THREADS));
+    for thread in &mut threads {
+        thread.current_step = None;
+        thread.context = None;
+        thread.tokens = 0;
+        thread.cost_usd = None;
+    }
+    threads
 }
 
 fn http_agent() -> &'static ureq::Agent {
@@ -333,6 +354,7 @@ pub fn build_sync_payload(host: &Host) -> SyncPayload {
         .into_iter()
         .map(|peer| AdvertisedPeer {
             clients: host.peer_clients_for(&peer.host_id),
+            threads: host.peer_threads_for(&peer.host_id),
             host_id: peer.host_id,
             host_name: peer.host_name,
             address: peer.address,
@@ -346,6 +368,7 @@ pub fn build_sync_payload(host: &Host) -> SyncPayload {
         skills,
         peers,
         devices: host.devices_with_status(None),
+        threads: shared_threads(host),
     }
 }
 
@@ -356,6 +379,7 @@ pub fn list_peers(host: &Host) -> Vec<PeerSummary> {
         .into_iter()
         .map(|peer| PeerSummary {
             clients: host.peer_clients_for(&peer.host_id),
+            threads: host.peer_threads_for(&peer.host_id),
             host_id: peer.host_id,
             host_name: peer.host_name,
             address: peer.address,
@@ -372,6 +396,7 @@ pub fn list_peers(host: &Host) -> Vec<PeerSummary> {
         }
         out.push(PeerSummary {
             clients: host.peer_clients_for(&discovered.host_id),
+            threads: host.peer_threads_for(&discovered.host_id),
             host_id: discovered.host_id,
             host_name: discovered.host_name,
             address: discovered.address,
@@ -421,6 +446,9 @@ pub async fn apply_sync_payload(host: &Arc<Host>, incoming: SyncPayload) -> (Syn
         if host.record_peer_clients(&sender, incoming.devices.clone()) {
             peers_changed = true;
         }
+        if host.record_peer_threads(&sender, incoming.threads.clone()) {
+            peers_changed = true;
+        }
         // The sender's list is the whole truth about what we know through it: what it no longer names goes.
         let mut advertised_ids = HashSet::new();
         for advertised in &incoming.peers {
@@ -433,6 +461,10 @@ pub async fn apply_sync_payload(host: &Arc<Host>, incoming: SyncPayload) -> (Syn
             let Ok(address) = normalize_peer_origin(&advertised.address) else { continue };
             advertised_ids.insert(advertised.host_id.clone());
             if !advertised.clients.is_empty() && host.record_peer_clients(&advertised.host_id, advertised.clients.clone()) {
+                peers_changed = true;
+            }
+            // An empty list is news too: its last session was archived.
+            if host.record_peer_threads(&advertised.host_id, advertised.threads.clone()) {
                 peers_changed = true;
             }
             if host.record_discovered_peer(DiscoveredPeer {
@@ -627,7 +659,7 @@ pub fn accept_backlink(host: &Arc<Host>, backlink: PeerBacklink, device_id: Stri
         return;
     };
     replace_return_device(host, &backlink.environment_id, &device_id);
-    host.db.upsert_peer(&StoredPeer {
+    store_peer(host, &StoredPeer {
         host_id: backlink.environment_id.clone(),
         host_name: if backlink.host_name.is_empty() { backlink.environment_id.clone() } else { backlink.host_name },
         address,
@@ -827,7 +859,7 @@ pub async fn link_peer(host: &Arc<Host>, address: &str, code: &str) -> Result<Pe
         last_reached_at: Some(now_ms()),
         last_error: None,
     };
-    host.db.upsert_peer(&peer);
+    store_peer(host, &peer);
     host.remove_discovered_peer(&peer_id);
     publish_peers(host);
 
@@ -847,7 +879,24 @@ pub async fn link_peer(host: &Arc<Host>, address: &str, code: &str) -> Result<Pe
             last_error: None,
             via_host_id: None,
             clients: Vec::new(),
+            threads: Vec::new(),
         }))
+}
+
+/// Records a newly linked peer. A host that answers at an address another peer row holds is that machine come back
+/// with a new id (its data folder was reset): the old row would list it twice, once for good offline, so it goes, with
+/// the token it called with.
+fn store_peer(host: &Host, peer: &StoredPeer) {
+    for stale in host.db.peers() {
+        if stale.host_id != peer.host_id && stale.address == peer.address {
+            if let Some(device) = stale.return_device_id.as_deref() {
+                host.db.revoke_device(device);
+            }
+            host.db.remove_peer(&stale.host_id);
+            host.forget_peer(&stale.host_id);
+        }
+    }
+    host.db.upsert_peer(peer);
 }
 
 /// A linked peer paired again without a backlink, giving up `old`: `new` is now the device its link calls with, so an
@@ -1127,6 +1176,12 @@ mod tests {
         assert!(b.db.peer(&c.environment_id).is_some(), "B linked C");
         assert!(c.db.peer(&b.environment_id).is_some(), "C automatically back-linked B");
 
+        // A's sessions reach C through B, so a client of C lists them even when it cannot reach A; an archived one stays home.
+        a.db.insert_thread(&ThreadSummary { id: "a-1".into(), cwd: "/w".into(), title: "On A".into(), ..Default::default() }).unwrap();
+        let archived = ThreadSummary { id: "a-2".into(), cwd: "/w".into(), title: "Archived".into(), archived_at: Some(1), ..Default::default() };
+        a.db.insert_thread(&archived).unwrap();
+        a.db.update_thread(&archived);
+
         // Changing a shared setting on A propagates A -> B -> C (even though A and C aren't directly linked).
         a.set_setting("client.theme", json!("dark")).unwrap();
         a.set_setting("auto_compact_threshold", json!(77)).unwrap();
@@ -1160,6 +1215,13 @@ mod tests {
         // Verify the invite code actually works on C.
         let (_, redeemed) = c.auth.redeem(&c.db, &invite_c.code, "Web Client", None).unwrap();
         assert!(c.auth.check(&c.db, &redeemed).is_some());
+
+        let titles = |peers: Vec<PeerSummary>, id: &str| -> Vec<String> {
+            peers.into_iter().find(|p| p.host_id == id).map(|p| p.threads.into_iter().map(|t| t.title).collect()).unwrap_or_default()
+        };
+        assert_eq!(titles(list_peers(&b), &a.environment_id), vec!["On A".to_string()], "B lists A's sessions");
+        push_to_peers(b.clone(), None).await;
+        assert_eq!(titles(list_peers(&c), &a.environment_id), vec!["On A".to_string()], "C lists A's sessions through B");
 
         // Also check A's address came through properly.
         assert_eq!(b.db.peer(&a.environment_id).unwrap().address, url_a);
@@ -1240,6 +1302,7 @@ mod tests {
                     host_name: id.to_string(),
                     address: "http://127.0.0.1:9".into(),
                     clients: Vec::new(),
+                    threads: Vec::new(),
                 })
                 .collect(),
             ..SyncPayload::default()
@@ -1294,5 +1357,25 @@ mod tests {
         handle_remote_unlink(&a, "b", Some(&b_device));
         assert!(a.db.peer("b").is_none());
         assert!(a.auth.check(&a.db, &b_token).is_none());
+    }
+
+    #[test]
+    fn a_host_back_at_an_address_with_a_new_id_replaces_its_old_row() {
+        let (_da, a) = test_host("a");
+        let (old_device, old_token) = a.auth.mint_device(&a.db, "Peer · b");
+        let peer = |id: &str, device: Option<String>| StoredPeer {
+            host_id: id.into(),
+            host_name: "b".into(),
+            address: "https://b.tail.ts.net:8734".into(),
+            token: "t".into(),
+            return_device_id: device,
+            last_reached_at: None,
+            last_error: None,
+        };
+        store_peer(&a, &peer("b-old", Some(old_device)));
+        store_peer(&a, &peer("b-new", None));
+        let ids: Vec<String> = a.db.peers().into_iter().map(|p| p.host_id).collect();
+        assert_eq!(ids, vec!["b-new".to_string()]);
+        assert!(a.auth.check(&a.db, &old_token).is_none(), "the old row's token went with it");
     }
 }

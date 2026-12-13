@@ -6,6 +6,7 @@ import type { ThreadState } from "@/protocol/ThreadState";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import type { Welcome } from "@/protocol/Welcome";
 
+import { forgetHost, rememberHost } from "./sessionCache";
 import { createAppStore, placeEntry } from "./store";
 
 function thread(overrides: Partial<ThreadSummary> = {}): ThreadSummary {
@@ -211,6 +212,45 @@ describe("workspace store", () => {
     store.getState().removeEnvironment("env-b");
     expect(Object.keys(store.getState().threads)).toEqual(["tA"]);
     expect(store.getState().threadHosts).toEqual({ tA: "env-a" });
+  });
+
+  it("lists the sessions of a desktop it is not connected to, as a peer passed them on or as remembered", () => {
+    const store = createAppStore();
+    const peer = {
+      hostId: "env-c",
+      hostName: "Gamma",
+      address: "https://gamma.tail.ts.net:8734",
+      linked: true,
+      reachable: false,
+      lastReachedAt: null,
+      lastError: null,
+      viaHostId: null,
+      clients: [],
+      threads: [thread({ id: "tC", title: "On Gamma", status: "working" })],
+    };
+    const wA = welcome();
+    wA.host.environmentId = "env-a";
+    wA.threads = [thread({ id: "tA" })];
+    wA.peers = [peer];
+    rememberHost("env-d", "Delta", [thread({ id: "tD" })]);
+    store.getState().applyEnvironmentWelcome("env-a", wA, { isLocal: false });
+
+    expect(store.getState().threadHosts).toEqual({ tA: "env-a", tC: "env-c", tD: "env-d" });
+    // A turn its desktop was in when last heard of is not running for all this client knows.
+    expect(store.getState().threads.tC?.status).toBe("closed");
+    expect(store.getState().remoteHosts).toEqual({
+      "env-c": { name: "Gamma", away: "offline" },
+      "env-d": { name: "Delta", away: "offline" },
+    });
+
+    // Once connected, a desktop's own list is the whole truth: what the peer last heard of it goes.
+    const wC = welcome();
+    wC.host.environmentId = "env-c";
+    wC.threads = [thread({ id: "tC2" })];
+    store.getState().applyEnvironmentWelcome("env-c", wC, { isLocal: false });
+    expect(store.getState().threadHosts).toEqual({ tA: "env-a", tC2: "env-c", tD: "env-d" });
+    expect(store.getState().remoteHosts).toEqual({ "env-d": { name: "Delta", away: "offline" } });
+    forgetHost("env-d");
   });
 
   it("reads limits and settings from a connected host when the first one paired never connects", () => {

@@ -220,7 +220,7 @@ function buildGraph(
   // Column 1: desktop hosts (all hosts on web, remote/discovered hosts on desktop)
   middleHosts.forEach((host, idx) => {
     const nodeId = `host:${host.id}`;
-    const clientCount = visibleClients.filter((c) => c.hostId === host.id).length;
+    const clientCount = visibleClients.filter((c) => c.pairings.some((p) => p.hostId === host.id)).length;
     nodes.push({
       id: nodeId,
       type: "deviceBadge",
@@ -309,8 +309,9 @@ function buildGraph(
         },
       });
 
-      const ownerNodeId = `host:${client.hostId}`;
-      if (nodes.some((n) => n.id === ownerNodeId)) {
+      for (const { hostId } of client.pairings) {
+        const ownerNodeId = `host:${hostId}`;
+        if (!nodes.some((n) => n.id === ownerNodeId)) continue;
         edges.push({
           id: `client:${ownerNodeId}->${nodeId}`,
           source: ownerNodeId,

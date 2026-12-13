@@ -132,7 +132,8 @@ export function activeSessionHostId(): string | null {
 
 function hostForThread(id: string): string | null {
   const owner = useAppStore.getState().threadHosts[id];
-  if (owner && connections.has(owner)) return owner;
+  // A session of a desktop this client is not connected to belongs to no connection here, never to whichever is open.
+  if (owner) return owner;
   return activeSessionHostId();
 }
 
@@ -146,6 +147,7 @@ function resolveTarget(hostId?: string | null): ConnectionEntry | null {
   if (hostId) {
     const exact = connections.get(hostId);
     if (exact) return exact;
+    if (hostId in useAppStore.getState().remoteHosts) return null;
   }
   const primaryId = useAppStore.getState().primaryHostId;
   const fallback =
@@ -206,6 +208,8 @@ export interface Branches {
 
 export interface ClientIdentity {
   clientKind: "desktop" | "browser" | "mobile";
+  /** The same on every host this client pairs with (`clientId` in `hosts.ts`). */
+  clientId: string;
   deviceName: string;
 }
 

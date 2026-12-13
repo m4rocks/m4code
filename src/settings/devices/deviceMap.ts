@@ -24,12 +24,22 @@ export interface ScannedHost {
   lastError: string | null;
 }
 
-export interface ScannedClient {
-  /** Composite key `<hostId>:<deviceId>` so the same client paired on two hosts gets distinct edges/revoke targets. */
-  key: string;
-  deviceId: string;
+/** One host a client is paired with, as the device that host lists it under. */
+export interface ClientPairing {
   hostId: string;
   hostName: string;
+  deviceId: string;
+  /** Whether we have a direct connection to `hostId` and can revoke this device there. */
+  canRevoke: boolean;
+}
+
+export interface ScannedClient {
+  /** The client's own id when it gave one (the same on every host), else `<hostId>:<deviceId>`. */
+  key: string;
+  /** The first host it is listed on; `pairings` holds them all. */
+  hostId: string;
+  hostName: string;
+  pairings: ClientPairing[];
   name: string;
   kind: ClientKind;
   online: boolean;
@@ -37,8 +47,6 @@ export interface ScannedClient {
   pairedAt: number;
   lastSeenAt: number | null;
   scopes: string[];
-  /** Whether we have a direct connection to `hostId` and can revoke this client directly. */
-  canRevoke: boolean;
 }
 
 export interface ScannedPeerLink {
@@ -56,7 +64,8 @@ export interface NetworkScanSnapshot {
   peerLinks: ScannedPeerLink[];
 }
 
-const CACHE_KEY = "m4code:device-map-cache:v1";
+// v2: a client lists every host it is paired with (`pairings`).
+const CACHE_KEY = "m4code:device-map-cache:v2";
 const CACHE_TTL_MS = 1000 * 60 * 60 * 24;
 
 export function classifyTransport(address: string | null, isLocal = false): TransportKind {
@@ -158,7 +167,8 @@ export function buildNetworkSnapshot(
   const directConnectedIds = new Set<string>();
 
   for (const { env } of inputs) {
-    directConnectedIds.add(env.id);
+    // Only an open socket lists a host's clients first-hand; for one that dropped, its peers' report stands in.
+    if (env.status === "open") directConnectedIds.add(env.id);
     const addr = cleanAddress(env.welcome?.host.address ?? env.address, env.url);
     hostMap.set(env.id, {
       id: env.id,
@@ -226,31 +236,42 @@ export function buildNetworkSnapshot(
   }
 
   const clients: ScannedClient[] = [];
-  const seenClients = new Set<string>();
+  const byKey = new Map<string, ScannedClient>();
 
   const pushClient = (hostId: string, hostName: string, device: Device, canRevoke: boolean) => {
-    const kind = inferClientKind(device);
     // Linking two desktops leaves each host holding the other's callback token and the other's window, and this
     // window holds one on the peer too (`current` there). All of them are the host-to-host link the map already draws.
     const linked = linkedHostName(device.name);
-    if (kind === "desktop" && linked !== null && hostNamesLower.has(linked.toLowerCase())) return;
-    const key = `${hostId}:${device.id}`;
-    if (seenClients.has(key)) return;
-    seenClients.add(key);
-    clients.push({
+    if (linked !== null && hostNamesLower.has(linked.toLowerCase())) return;
+    // A client that pairs with several hosts gives each the same id, so it is one client with several pairings.
+    const key = device.clientId ?? `${hostId}:${device.id}`;
+    const lastSeenAt = device.lastSeenAt === null ? null : Number(device.lastSeenAt);
+    const pairing: ClientPairing = { hostId, hostName, deviceId: device.id, canRevoke };
+    const known = byKey.get(key);
+    if (known !== undefined) {
+      if (known.pairings.some((p) => p.hostId === hostId)) return;
+      known.pairings.push(pairing);
+      known.online ||= Boolean(device.online || device.current);
+      known.current ||= Boolean(device.current);
+      known.pairedAt = Math.min(known.pairedAt, Number(device.pairedAt));
+      if (lastSeenAt !== null && (known.lastSeenAt === null || lastSeenAt > known.lastSeenAt)) known.lastSeenAt = lastSeenAt;
+      return;
+    }
+    const client: ScannedClient = {
       key,
-      deviceId: device.id,
       hostId,
       hostName,
+      pairings: [pairing],
       name: device.name,
-      kind,
+      kind: inferClientKind(device),
       online: Boolean(device.online || device.current),
       current: Boolean(device.current),
       pairedAt: Number(device.pairedAt),
-      lastSeenAt: device.lastSeenAt === null ? null : Number(device.lastSeenAt),
+      lastSeenAt,
       scopes: device.scopes ?? [],
-      canRevoke,
-    });
+    };
+    byKey.set(key, client);
+    clients.push(client);
   };
 
   for (const { env, devices } of inputs) {
@@ -261,10 +282,10 @@ export function buildNetworkSnapshot(
     } else if (cachedFallback) {
       // Keep previously cached clients for an temporarily unreachable host so the map stays stable.
       for (const cached of cachedFallback.clients) {
-        if (cached.hostId !== env.id) continue;
-        if (seenClients.has(cached.key)) continue;
-        seenClients.add(cached.key);
-        clients.push({ ...cached, online: false });
+        if (!cached.pairings?.some((p) => p.hostId === env.id) || byKey.has(cached.key)) continue;
+        const client = { ...cached, online: false };
+        byKey.set(cached.key, client);
+        clients.push(client);
       }
     }
   }

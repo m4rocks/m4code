@@ -3,9 +3,9 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { useNarrow } from "@/hooks/useMediaQuery";
 import {
-  displayHostAddress,
-  isLoopbackHost,
+  machineLabel,
   normalizeHostUrl,
+  pageCanReach,
   readHostedPairingParams,
   savedHostToken,
   tailnetOf,
@@ -34,9 +34,14 @@ interface Props {
 export function PairingScreen({ url = null, savedHosts = [], onSelectSaved, onPaired }: Props) {
   const narrow = useNarrow();
   const [initialParams] = useState(() => readHostedPairingParams());
-  const [hostInput, setHostInput] = useState(() =>
-    url ? displayHostAddress(url) : (initialParams?.host ?? ""),
-  );
+  // The tailnet of any desktop this page already knows, so a bare machine name is enough to type and to show.
+  const tailnet =
+    [...savedHosts.map((host) => host.url), url, initialParams?.host].map((address) => tailnetOf(address)).find(Boolean) ??
+    null;
+  const [hostInput, setHostInput] = useState(() => {
+    const address = url ?? initialParams?.host;
+    return address ? (tailnet ? machineLabel(address) : (normalizeHostUrl(address)?.displayHost ?? address)) : "";
+  });
   const [code, setCode] = useState(() => initialParams?.code ?? "");
   const [name, setName] = useState(() => deviceNameFromUserAgent(navigator.userAgent));
   const [editingName, setEditingName] = useState(false);
@@ -51,7 +56,6 @@ export function PairingScreen({ url = null, savedHosts = [], onSelectSaved, onPa
   const [autoPairing, setAutoPairing] = useState(linkTarget !== null);
   const [busy, setBusy] = useState(linkTarget !== null);
   const [error, setError] = useState<string | null>(null);
-  const tailnet = savedHosts.map((host) => tailnetOf(host.url)).find(Boolean) ?? null;
 
   // Strip `?host=` / `?code=` from the address bar once read so a pairing code does not sit in browser history.
   useEffect(() => {
@@ -82,12 +86,7 @@ export function PairingScreen({ url = null, savedHosts = [], onSelectSaved, onPa
   const normalized = normalizeHostUrl(hostInput, tailnet);
   const hostTrimmed = hostInput.trim();
   const nonTailscaleInput = hostTrimmed.length > 0 && normalized === null;
-  const mixedContentBlocked =
-    typeof location !== "undefined" &&
-    location.protocol === "https:" &&
-    normalized !== null &&
-    normalized.httpBaseUrl.startsWith("http://") &&
-    !isLoopbackHost(new URL(normalized.httpBaseUrl).hostname);
+  const mixedContentBlocked = normalized !== null && !pageCanReach(normalized.wsUrl);
   const canSubmit = !busy && normalized !== null && !mixedContentBlocked && isCompleteCode(code);
 
   const run = (target: NonNullable<typeof normalized>) =>
@@ -97,7 +96,7 @@ export function PairingScreen({ url = null, savedHosts = [], onSelectSaved, onPa
       if (outcome.ok) {
         onPaired({
           id: outcome.environmentId ?? target.wsUrl,
-          name: outcome.hostName ?? target.displayHost,
+          name: outcome.hostName ?? machineLabel(target.displayHost),
           url: target.wsUrl,
           token: outcome.token,
         });
@@ -130,7 +129,7 @@ export function PairingScreen({ url = null, savedHosts = [], onSelectSaved, onPa
             <Spinner className="size-5 text-foreground" />
           </div>
           <h1 className="text-base font-medium tracking-tight text-foreground">
-            Connecting to {linkTarget.displayHost}
+            Connecting to {machineLabel(linkTarget.displayHost)}
           </h1>
           <p className="text-sm text-muted-foreground">
             Finishing pairing with your desktop…
@@ -198,7 +197,7 @@ export function PairingScreen({ url = null, savedHosts = [], onSelectSaved, onPa
               </p>
             ) : normalized ? (
               <p className="truncate text-xs text-subtle-foreground">
-                Connects to <span className="font-mono text-muted-foreground">{normalized.displayHost}</span>
+                Connects to <span className="font-mono text-muted-foreground">{machineLabel(normalized.displayHost)}</span>
               </p>
             ) : (
               <p className="text-xs text-subtle-foreground">
@@ -281,9 +280,11 @@ export function PairingScreen({ url = null, savedHosts = [], onSelectSaved, onPa
               >
                 <Monitor aria-hidden className="size-[15px] text-muted-foreground" />
                 <span className="truncate">{host.name}</span>
-                <span className="ml-auto truncate font-mono text-[12px] text-subtle-foreground">
-                  {displayHostAddress(host.url)}
-                </span>
+                {machineLabel(host.url) === host.name ? null : (
+                  <span className="ml-auto truncate font-mono text-[12px] text-subtle-foreground">
+                    {machineLabel(host.url)}
+                  </span>
+                )}
               </Button>
             ))}
           </div>

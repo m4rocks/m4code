@@ -29,31 +29,38 @@ export function DeviceChip({
   environments,
   value,
   locked,
+  remoteName,
   disabled,
   onPick,
 }: {
   environments: readonly EnvironmentState[];
   value: string | null;
   locked: boolean;
+  /** The owning device's name when it is not among `environments`: a desktop this client is not connected to. */
+  remoteName?: string | null;
   disabled?: boolean;
   onPick?: (hostId: string) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const chosen = environments.find((env) => env.id === value) ?? environments[0] ?? null;
-  if (chosen === null) return null;
+  const owner = environments.find((env) => env.id === value);
 
   if (locked) {
+    const name = owner?.name ?? remoteName;
+    if (!name) return null;
     return (
       <span
-        aria-label={`Running on ${chosen.name}`}
-        title={`Running on ${chosen.name}`}
+        aria-label={`Running on ${name}`}
+        title={`Running on ${name}`}
         className="inline-flex h-6 max-w-44 items-center gap-1 rounded-md px-1.5 text-[12.5px] text-subtle-foreground"
       >
-        <DeviceIcon name={chosen.name} isLocal={chosen.isLocal} className="size-[13px] shrink-0" />
-        <span className="truncate">{chosen.name}</span>
+        <DeviceIcon name={name} isLocal={owner?.isLocal ?? false} className="size-[13px] shrink-0" />
+        <span className="truncate">{name}</span>
       </span>
     );
   }
+
+  const chosen = owner ?? environments[0] ?? null;
+  if (chosen === null) return null;
 
   return (
     <Popover open={open} onOpenChange={setOpen}>

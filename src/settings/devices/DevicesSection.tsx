@@ -24,7 +24,7 @@ import { usePlatform } from "@/platform/usePlatform";
 import type { Pairing } from "@/protocol/Pairing";
 import { api } from "@/runtime/api";
 import { connectDiscoveredPeer, connectSavedHost, disconnectHost } from "@/runtime/boot";
-import { normalizeHostUrl, readHostedPairingParams, savedHostToken, TAILNET_PORT, tailnetOf, useHosts } from "@/runtime/hosts";
+import { machineLabel, normalizeHostUrl, readHostedPairingParams, savedHostToken, tailnetOf, useHosts } from "@/runtime/hosts";
 import { useAppStore } from "@/runtime/store";
 import { Badge } from "@/ui/badge";
 import { Button } from "@/ui/button";
@@ -108,14 +108,7 @@ function hostStatusText(host: ScannedHost): string {
 
 function PairingPanel({ pairing }: { pairing: Pairing }) {
   const phoneLink = pairingLink(pairing.url, pairing.code);
-  let machine: string | null = null;
-  try {
-    const host = new URL(pairing.url);
-    const port = host.port && Number(host.port) !== TAILNET_PORT ? `:${host.port}` : "";
-    if (host.protocol.startsWith("http")) machine = tailnetOf(pairing.url) ? host.hostname.split(".")[0]! + port : host.host;
-  } catch {
-    // No address yet.
-  }
+  const machine = /^https?:\/\//.test(pairing.url) ? machineLabel(pairing.url) : null;
 
   return (
     <div className="flex flex-col gap-4 sm:flex-row sm:items-stretch">
@@ -260,7 +253,7 @@ export function DevicesSection() {
         if (!outcome.ok) return setRemoteError(outcome.message);
         const saved = {
           id: outcome.environmentId ?? normalizedRemote.wsUrl,
-          name: outcome.hostName ?? normalizedRemote.displayHost,
+          name: outcome.hostName ?? machineLabel(normalizedRemote.displayHost),
           url: normalizedRemote.wsUrl,
           token: outcome.token,
         };
@@ -315,13 +308,20 @@ export function DevicesSection() {
 
   const handleRevokeClient = (client: ScannedClient) => {
     setBusy(`revoke:${client.key}`);
-    void api
-      .revokeDevice(client.deviceId, client.hostId)
-      .then(() => {
+    // On every host this window reaches; the others keep theirs until it reaches them too.
+    const revocable = client.pairings.filter((p) => p.canRevoke);
+    const kept = client.pairings.filter((p) => !p.canRevoke);
+    void Promise.allSettled(revocable.map((p) => api.revokeDevice(p.deviceId, p.hostId)))
+      .then((results) => {
+        const failed = results.flatMap((result, i) => (result.status === "rejected" ? [revocable[i]!] : []));
+        if (failed.length === revocable.length) throw (results[0] as PromiseRejectedResult).reason;
+        // What is left is still paired: the hosts this window does not reach, and any that refused.
+        const left = [...kept, ...failed];
+        const rest = left.length === 0 ? [] : [{ ...client, hostId: left[0]!.hostId, hostName: left[0]!.hostName, pairings: left }];
         const next: NetworkScanSnapshot = {
           ...snapshot,
           scannedAt: Date.now(),
-          clients: snapshot.clients.filter((c) => c.key !== client.key),
+          clients: snapshot.clients.flatMap((c) => (c.key === client.key ? rest : [c])),
         };
         saveDeviceMapCache(next);
         queryClient.setQueryData(["network-device-map", envSignature], next);
@@ -365,7 +365,7 @@ export function DevicesSection() {
               </>
             )}
             <span className="text-subtle-foreground">
-              · {snapshot.clients.filter((c) => c.hostId === selectedHost.id && (isDesktop || !c.current)).length} paired clients
+              · {snapshot.clients.filter((c) => c.pairings.some((p) => p.hostId === selectedHost.id) && (isDesktop || !c.current)).length} paired clients
             </span>
           </div>
         </>
@@ -439,14 +439,14 @@ export function DevicesSection() {
             <span className="text-[12px] text-subtle-foreground">{selectedClient.online ? "Online" : "Offline"}</span>
           </div>
           <p className="mt-0.5 text-[12.5px] text-muted-foreground">
-            Paired on <span className="font-medium text-foreground">{selectedClient.hostName}</span> · Paired{" "}
+            Paired on <span className="font-medium text-foreground">{selectedClient.pairings.map((p) => p.hostName).join(", ")}</span> · Paired{" "}
             {momentLabel(selectedClient.pairedAt)}
             {selectedClient.lastSeenAt !== null && ` · last seen ${momentLabel(selectedClient.lastSeenAt)}`}
           </p>
         </>
       }
       actions={
-        selectedClient.current ? null : selectedClient.canRevoke ? (
+        selectedClient.current ? null : selectedClient.pairings.some((p) => p.canRevoke) ? (
           <Button
             type="button"
             size="sm"
@@ -561,7 +561,7 @@ export function DevicesSection() {
               />
               <p className="min-h-4 truncate text-[12px] text-subtle-foreground">
                 {normalizedRemote ? (
-                  <>Connects to <span className="font-mono">{normalizedRemote.displayHost}</span></>
+                  <>Connects to <span className="font-mono">{machineLabel(normalizedRemote.displayHost)}</span></>
                 ) : remoteHost.trim() ? (
                   tailnet ? "Use the name Tailscale shows for that machine." : "Use its full .ts.net name or its 100.x Tailscale address."
                 ) : (
