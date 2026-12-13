@@ -1,9 +1,9 @@
 import { ArrowLeft, Check, ChevronDown, Download, LogIn, LogOut, RefreshCw, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { toast } from "sonner";
 
 import { HarnessLogo } from "@/components/HarnessLogo";
-import { HarnessTerminalDialog, type HarnessTerminalAction } from "@/components/HarnessTerminalDialog";
+import type { HarnessTerminalAction } from "@/components/HarnessTerminalDialog";
 import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 import type { Harness } from "@/protocol/Harness";
@@ -29,6 +29,11 @@ import {
 import { readHarness, refreshHarnesses, signOutHarness, writeHarness } from "./harnessApi";
 import { SettingRow, SettingsSection, SettingText } from "../rows";
 import { HARNESSES, harnessLabel } from "../settings.logic";
+
+// xterm comes with it, so it loads when an install or sign-in first opens a terminal, not with the app.
+const HarnessTerminalDialog = lazy(() =>
+  import("@/components/HarnessTerminalDialog").then((m) => ({ default: m.HarnessTerminalDialog })),
+);
 
 const TONE: Record<RowTone, string> = {
   subtle: "text-subtle-foreground",
@@ -631,12 +636,16 @@ export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
           )}
         </div>
       )}
-      <HarnessTerminalDialog
-        action={terminalAction}
-        hostId={hostId}
-        onClose={() => setTerminalAction(null)}
-        onFinished={reload}
-      />
+      {terminalAction === null ? null : (
+        <Suspense fallback={null}>
+          <HarnessTerminalDialog
+            action={terminalAction}
+            hostId={hostId}
+            onClose={() => setTerminalAction(null)}
+            onFinished={reload}
+          />
+        </Suspense>
+      )}
     </>
   );
 }

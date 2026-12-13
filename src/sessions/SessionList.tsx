@@ -5,6 +5,8 @@ import { CSS } from "@dnd-kit/utilities";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { memo, useCallback, useDeferredValue, useMemo, useRef, useState, type ReactNode } from "react";
 
+import { useMediaQuery } from "@/hooks/useMediaQuery";
+import { haptic } from "@/lib/haptics";
 import { cn } from "@/lib/utils";
 import { useAppStore } from "@/runtime/store";
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/ui/context-menu";
@@ -33,6 +35,7 @@ import {
 } from "./sessionList.logic";
 import { SessionRow } from "./SessionRow";
 import { SessionShelfRow } from "./SessionShelfRow";
+import { SwipeActions } from "./SwipeActions";
 import { clockNow, useClock } from "./useClock";
 
 type Confirmation = { id: string; title: string };
@@ -170,7 +173,17 @@ export function SessionList({
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   /** The row the right-click menu is open for. One menu serves the whole list rather than one per row. */
   const [menuFor, setMenuFor] = useState<string | null>(null);
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
+  /** A row being moved does not also swipe. */
+  const [dragging, setDragging] = useState(false);
+  // Under a finger a row lifts to be dragged only after a short hold, so a swipe always scrolls the list; held still a
+  // little longer, its menu opens over it (`ContextMenuTrigger`), as a native list lifts an item and then shows its
+  // menu, and letting go without moving drops it where it was. A mouse drags as soon as it moves.
+  const coarse = useMediaQuery("(pointer: coarse)");
+  const sensors = useSensors(
+    useSensor(PointerSensor, {
+      activationConstraint: coarse ? { delay: 250, tolerance: 8 } : { distance: 6 },
+    }),
+  );
 
   const projectNames = useMemo(() => {
     const map = new Map<string, string>();
@@ -319,7 +332,7 @@ export function SessionList({
     const ownerId = threadHosts[row.thread.id];
     const owner = ownerId ? envMeta.get(ownerId) : undefined;
     const projectName = row.thread.projectId === null ? "" : (projectNames.get(row.thread.projectId) ?? "");
-    return (
+    const sessionRow = (
       <SessionRow
         key={`thread:${row.thread.id}`}
         thread={row.thread}
@@ -335,7 +348,17 @@ export function SessionList({
         onSelect={onOpenSession}
       />
     );
+    // Under a finger a row also swipes sideways to triage it; not while its title is being edited.
+    return coarse && renamingThreadId !== row.thread.id ? (
+      <SwipeActions key={`thread:${row.thread.id}`} thread={row.thread} disabled={dragging}>
+        {sessionRow}
+      </SwipeActions>
+    ) : (
+      sessionRow
+    );
   }, [
+    coarse,
+    dragging,
     envMeta,
     handleEndRename,
     handleToggleShelf,
@@ -385,7 +408,15 @@ export function SessionList({
                 sensors={sensors}
                 collisionDetection={closestCenter}
                 modifiers={DND_MODIFIERS}
-                onDragEnd={handleDragEnd}
+                onDragStart={() => {
+                  haptic("selection");
+                  setDragging(true);
+                }}
+                onDragEnd={(event) => {
+                  setDragging(false);
+                  handleDragEnd(event);
+                }}
+                onDragCancel={() => setDragging(false)}
               >
                 <SortableContext items={sortableIds} strategy={verticalListSortingStrategy}>
                   <div className="flex flex-col gap-1">

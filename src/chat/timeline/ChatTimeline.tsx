@@ -11,6 +11,7 @@ import type { QueuedMessage } from "@/protocol/QueuedMessage";
 import type { TurnSpan } from "@/protocol/TurnSpan";
 import { pendingFor, settledSends, usePendingSends } from "@/runtime/pendingSends";
 import { useAppStore } from "@/runtime/store";
+import { registerCommands } from "@/shell/commands/registry";
 
 import { focusComposer, interruptThread } from "../actions";
 import { matchesForFolded } from "../find/find.logic";
@@ -299,6 +300,27 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
   const contentRef = useRef<HTMLDivElement>(null);
   /** When the reader last did something that scrolls: a wheel, a touch, a key, or a drag on the scrollbar. */
   const readerScrolledAt = useRef(Number.NEGATIVE_INFINITY);
+  // The way to the top of a long conversation, which a phone reaches by tapping its title. Counted as the reader's own
+  // scroll, so the view stops following the work instead of snapping back to the end.
+  useEffect(
+    () =>
+      readOnly
+        ? undefined
+        : registerCommands([
+            {
+              id: "conversation.top",
+              title: "Go to the top of the conversation",
+              group: "View",
+              run: () => {
+                stickRef.current = false;
+                readerScrolledAt.current = performance.now();
+                setAtEnd(false);
+                scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+              },
+            },
+          ]),
+    [readOnly],
+  );
   const markReaderScroll = useCallback(() => {
     readerScrolledAt.current = performance.now();
   }, []);

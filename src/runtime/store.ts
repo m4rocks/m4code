@@ -131,10 +131,16 @@ function projectEnvironments(
   "status" | "welcome" | "projects" | "threads" | "harnesses" | "usage" | "settings" | "threadHosts" | "projectHosts" | "primaryHostId"
 > {
   const list = Object.values(environments);
+  const kept = primaryHostId !== null ? environments[primaryHostId] : undefined;
+  // The desktop's own host always leads. Without one (a phone, a browser), the host chosen stays while it has ever
+  // connected and is not offline, so a reconnect does not move new sessions elsewhere; but settling on the first one
+  // listed while it was still connecting kept a desktop that never came up as the source of the usage limits, the
+  // harnesses and the settings, and every one of them stayed empty, so a connected host takes over from that one.
   const resolvedPrimaryId =
-    (primaryHostId !== null && environments[primaryHostId] !== undefined ? primaryHostId : null) ??
     list.find((env) => env.isLocal)?.id ??
+    (kept !== undefined && kept.welcome !== null && kept.status !== "offline" ? kept.id : undefined) ??
     list.find((env) => env.status === "open")?.id ??
+    kept?.id ??
     list[0]?.id ??
     null;
   const primary = resolvedPrimaryId === null ? null : (environments[resolvedPrimaryId] ?? null);

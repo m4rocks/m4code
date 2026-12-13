@@ -96,6 +96,44 @@
   }
 }
 
+/* The phone's two pages (`Shell`): a session pushes in from the right over the list, which drifts left beneath it, and
+   the back button reverses both, as a native navigation stack moves. */
+@keyframes page-push-in {
+  from {
+    transform: translateX(100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+@keyframes page-push-under {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-28%);
+  }
+}
+
+@keyframes page-pop-out {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes page-pop-under {
+  from {
+    transform: translateX(-28%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
 @property --shimmer-image {
   syntax: "*";
   inherits: false;
@@ -599,13 +637,18 @@
        with `select-text` (ChatMarkdown); Monaco and the terminal keep their own selection. */
     user-select: none;
     -webkit-user-select: none;
+    /* Nor does a long press on a button or link raise iOS's preview and share sheet; the app's own long-press menus
+       take that gesture. */
+    -webkit-touch-callout: none;
   }
 
   input,
   textarea,
-  [contenteditable="true"] {
+  [contenteditable="true"],
+  .select-text {
     user-select: text;
     -webkit-user-select: text;
+    -webkit-touch-callout: default;
   }
 
   ::selection {
@@ -665,6 +708,19 @@
     --topbar-h: calc(var(--touch-target) + 0.25rem);
   }
 
+  /* iOS paints the status bar from what lies under it, and blurs it when that is not one solid colour. The page and
+     the strip `App` pins there are the top bar's colour, not the desktop's gutter. */
+  html,
+  body {
+    background-color: var(--background);
+  }
+
+  /* A press shows under the finger, as a native control dims while held: touch screens have no hover to show it. */
+  :is(button, [role="button"], a[href]):not(:disabled, [aria-disabled="true"], [data-touch="off"]):active {
+    opacity: 0.6;
+    transition: opacity 0ms;
+  }
+
   /* Prevent iOS Safari from auto-zooming when focusing inputs, and remove 300ms double-tap delay on touch devices. */
   button,
   a,
@@ -714,6 +770,21 @@
       [data-touch="off"]
     ) {
     min-width: var(--touch-target);
+  }
+}
+
+/* The shell keeps clear of the home indicator, except while the soft keyboard is up: the indicator is under the
+   keyboard then, and the room left for it floated the composer above the keys. `data-keyboard` is the measured
+   keyboard (`useVisualViewport`); a focused field is the same fact where that measure misses it, as in a Home Screen
+   app on iOS, whose layout shrinks with the keyboard. */
+[data-shell] {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+@media (max-width: 767px) {
+  [data-shell][data-keyboard],
+  [data-shell]:has(:is(input:not([type="checkbox"], [type="radio"], [type="range"]), textarea, [contenteditable="true"]):focus) {
+    padding-bottom: 0;
   }
 }
 

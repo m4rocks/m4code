@@ -214,6 +214,23 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "#,
     ),
     ("0008_thread_native", "ALTER TABLE threads ADD COLUMN native INTEGER NOT NULL DEFAULT 0;"),
+    // Where each paired browser hears notices while it is closed (`host::push`). The VAPID key is the browser's own,
+    // shared with every host it pairs with, so it lives beside the subscription it signs for.
+    (
+        "0009_push_subscriptions",
+        r#"
+        CREATE TABLE push_subscriptions (
+            endpoint TEXT PRIMARY KEY,
+            device_id TEXT NOT NULL,
+            p256dh BLOB NOT NULL,
+            auth BLOB NOT NULL,
+            vapid_private BLOB NOT NULL,
+            vapid_public BLOB NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+        CREATE INDEX push_subscriptions_device ON push_subscriptions(device_id);
+        "#,
+    ),
 ];
 
 pub struct Db(Mutex<Connection>);
@@ -228,6 +245,16 @@ pub fn devices_epoch() -> u64 {
 
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+/// A browser's push subscription, with the keys to encrypt for it and to sign for its push service.
+#[derive(Clone, Debug)]
+pub struct PushSubscription {
+    pub endpoint: String,
+    pub p256dh: Vec<u8>,
+    pub auth: Vec<u8>,
+    pub vapid_private: Vec<u8>,
+    pub vapid_public: Vec<u8>,
 }
 
 /// Token counts for one turn's usage sample.
@@ -1093,12 +1120,56 @@ impl Db {
     }
 
     pub fn revoke_device(&self, id: &str) {
-        let removed = self.lock().execute("DELETE FROM devices WHERE id = ?1", [id]).unwrap_or(0);
+        let conn = self.lock();
+        // A revoked phone hears nothing more, not even while it is closed.
+        let _ = conn.execute("DELETE FROM push_subscriptions WHERE device_id = ?1", [id]);
+        let removed = conn.execute("DELETE FROM devices WHERE id = ?1", [id]).unwrap_or(0);
+        drop(conn);
         // After the row is gone, so a check that sees the new epoch also sees the revoke. Nothing removed, nothing for
         // an open socket to check again.
         if removed > 0 {
             DEVICES_EPOCH.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
+    }
+
+    // ---- push subscriptions ---------------------------------------------------------------------------------------
+
+    /// Keeps where a device hears notices. A paired browser has one subscription, so a new one replaces the device's last;
+    /// and an endpoint already kept for another device stays that device's, so nobody takes over someone else's notices.
+    pub fn save_push_subscription(&self, device_id: &str, subscription: &PushSubscription) {
+        let PushSubscription { endpoint, p256dh, auth, vapid_private, vapid_public } = subscription;
+        let conn = self.lock();
+        let _ = conn.execute("DELETE FROM push_subscriptions WHERE device_id = ?1 AND endpoint != ?2", [device_id, endpoint]);
+        let _ = conn.execute(
+            "INSERT INTO push_subscriptions (endpoint, device_id, p256dh, auth, vapid_private, vapid_public, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth,
+             vapid_private = excluded.vapid_private, vapid_public = excluded.vapid_public
+             WHERE push_subscriptions.device_id = excluded.device_id",
+            params![endpoint, device_id, p256dh, auth, vapid_private, vapid_public, now_ms()],
+        );
+    }
+
+    /// Forgets a subscription; with a device, only if it is that device's.
+    pub fn remove_push_subscription_of(&self, device_id: &str, endpoint: &str) {
+        let _ = self.lock().execute("DELETE FROM push_subscriptions WHERE endpoint = ?1 AND device_id = ?2", [endpoint, device_id]);
+    }
+
+    pub fn remove_push_subscription(&self, endpoint: &str) {
+        let _ = self.lock().execute("DELETE FROM push_subscriptions WHERE endpoint = ?1", [endpoint]);
+    }
+
+    pub fn push_subscriptions(&self) -> Vec<PushSubscription> {
+        let conn = self.lock();
+        let Ok(mut statement) = conn.prepare("SELECT endpoint, p256dh, auth, vapid_private, vapid_public FROM push_subscriptions") else {
+            return Vec::new();
+        };
+        statement
+            .query_map([], |r| {
+                Ok(PushSubscription { endpoint: r.get(0)?, p256dh: r.get(1)?, auth: r.get(2)?, vapid_private: r.get(3)?, vapid_public: r.get(4)? })
+            })
+            .map(|rows| rows.filter_map(Result::ok).collect())
+            .unwrap_or_default()
     }
 
     // ---- usage windows ------------------------------------------------------------------------------------------
@@ -1169,6 +1240,36 @@ mod tests {
         db.unplace_runs_from("t", 4);
         assert_eq!(db.turn_spans("t").len(), 1, "a turn past the cut kept its place");
         db.end_run(second, "cancelled", None, None);
+    }
+
+    #[test]
+    fn a_revoked_device_stops_hearing_push_notices() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("state.sqlite")).unwrap();
+        let subscription = |endpoint: &str| PushSubscription {
+            endpoint: endpoint.into(),
+            p256dh: vec![4; 65],
+            auth: vec![1; 16],
+            vapid_private: vec![2; 32],
+            vapid_public: vec![4; 65],
+        };
+        db.add_device("phone", "Phone", "hash-a", &[]);
+        db.add_device("tablet", "Tablet", "hash-b", &[]);
+        db.save_push_subscription("phone", &subscription("https://push.example/phone"));
+        db.save_push_subscription("tablet", &subscription("https://push.example/tablet"));
+        // Another device cannot drop a subscription that is not its own, nor claim it.
+        db.remove_push_subscription_of("tablet", "https://push.example/phone");
+        db.save_push_subscription("tablet", &subscription("https://push.example/phone"));
+        assert_eq!(db.push_subscriptions().len(), 1, "the tablet's claim replaced its own subscription");
+        db.save_push_subscription("tablet", &subscription("https://push.example/tablet"));
+        // A device keeps one subscription: a new one replaces its last.
+        db.save_push_subscription("phone", &subscription("https://push.example/phone-2"));
+        db.save_push_subscription("phone", &subscription("https://push.example/phone"));
+        assert_eq!(db.push_subscriptions().len(), 2);
+
+        db.revoke_device("phone");
+        let left: Vec<_> = db.push_subscriptions().into_iter().map(|s| s.endpoint).collect();
+        assert_eq!(left, vec!["https://push.example/tablet".to_string()]);
     }
 
     #[test]

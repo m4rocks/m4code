@@ -15,6 +15,15 @@ document.addEventListener("contextmenu", (event) => {
   event.preventDefault();
 });
 
+// A part of the app loaded on demand (a diff, the palette) can be gone after a release while an installed app stays open.
+// One reload brings the new release; a second failure within the minute is left to the error screen rather than looped.
+window.addEventListener("vite:preloadError", () => {
+  const last = Number(sessionStorage.getItem("m4code.reloadedForRelease") ?? 0);
+  if (Date.now() - last < 60_000) return;
+  sessionStorage.setItem("m4code.reloadedForRelease", String(Date.now()));
+  location.reload();
+});
+
 const root = document.getElementById("root");
 if (!root) throw new Error("index.html has no #root");
 

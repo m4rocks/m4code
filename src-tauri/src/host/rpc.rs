@@ -76,6 +76,9 @@ const READS: &[&str] = &[
     "threads.get",
     "threads.unsubscribe",
     "usage.windows",
+    // A device says where its own notices go: what reaches it is what it may read already.
+    "push.subscribe",
+    "push.unsubscribe",
 ];
 
 /// The methods that make the host run a program the caller pointed at, or write the setting that decides which one it
@@ -629,6 +632,25 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                 .unwrap_or_else(|| format!("m4code://pair?host={}&code={code}", host.environment_id));
             Ok(serde_json::to_value(crate::protocol::Pairing { code, expires_at, url })?)
         }
+        "push.subscribe" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct P { endpoint: String, p256dh: String, auth: String, vapid_private: String, vapid_public: String }
+            let device = paired_device(client)?;
+            let P { endpoint, p256dh, auth, vapid_private, vapid_public } = parse(params)?;
+            let subscription = super::push::parse_subscription(&endpoint, &p256dh, &auth, &vapid_private, &vapid_public)
+                .map_err(|why| RpcError::new(ErrorCode::BadRequest, why))?;
+            host.db.save_push_subscription(&device, &subscription);
+            ok()
+        }
+        "push.unsubscribe" => {
+            #[derive(Deserialize)]
+            struct P { endpoint: String }
+            let device = paired_device(client)?;
+            let P { endpoint } = parse(params)?;
+            host.db.remove_push_subscription_of(&device, &endpoint);
+            ok()
+        }
         "devices.revoke" => {
             let id = id_param(params)?;
             host.db.revoke_device(&id);
@@ -674,6 +696,15 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
         m if m.starts_with("platform.") => super::workers::platform(host, m, params).await,
         other => Err(RpcError::new(ErrorCode::Unsupported, format!("Unknown method {other}."))),
     }
+}
+
+/// The paired device behind this socket. The desktop's own window has none: it shows notices natively.
+fn paired_device(client: &Client) -> Result<String, RpcError> {
+    client
+        .identity
+        .device
+        .clone()
+        .ok_or_else(|| RpcError::new(ErrorCode::Unsupported, "Only a paired device subscribes to push notices."))
 }
 
 fn id_param(params: Value) -> Result<String, RpcError> {

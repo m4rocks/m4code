@@ -213,6 +213,42 @@ describe("workspace store", () => {
     expect(store.getState().threadHosts).toEqual({ tA: "env-a" });
   });
 
+  it("reads limits and settings from a connected host when the first one paired never connects", () => {
+    // A phone has no local host: it mounts each saved desktop, and the first listed may be off.
+    const store = createAppStore();
+    store.getState().upsertEnvironment({ id: "env-off", name: "Asleep", isLocal: false, status: "connecting" });
+    store.getState().upsertEnvironment({ id: "env-on", name: "Awake", isLocal: false, status: "connecting" });
+    store.getState().setEnvironmentStatus("env-off", "offline");
+
+    const awake = welcome();
+    awake.host.environmentId = "env-on";
+    awake.harnesses = [{ harness: "claude" } as Welcome["harnesses"][number]];
+    awake.usage = [{ harness: "claude" } as Welcome["usage"][number]];
+    store.getState().applyEnvironmentWelcome("env-on", awake, { isLocal: false });
+    store.getState().setEnvironmentStatus("env-on", "open");
+
+    expect(store.getState().primaryHostId).toBe("env-on");
+    expect(store.getState().harnesses).toHaveLength(1);
+    expect(store.getState().usage).toHaveLength(1);
+  });
+
+  it("keeps the chosen host through a reconnect", () => {
+    const store = createAppStore();
+    for (const id of ["env-a", "env-b"]) {
+      const w = welcome();
+      w.host.environmentId = id;
+      store.getState().upsertEnvironment({ id, name: id, isLocal: false, status: "connecting" });
+      store.getState().applyEnvironmentWelcome(id, w, { isLocal: false });
+      store.getState().setEnvironmentStatus(id, "open");
+    }
+    expect(store.getState().primaryHostId).toBe("env-a");
+
+    store.getState().setEnvironmentStatus("env-a", "reconnecting");
+    expect(store.getState().primaryHostId).toBe("env-a");
+    store.getState().setEnvironmentStatus("env-a", "offline");
+    expect(store.getState().primaryHostId).toBe("env-b");
+  });
+
   it("preserves unrelated collection references on usage, settings, and single-thread events", () => {
     const store = createAppStore();
     store.getState().applyWelcome(welcome());

@@ -68,11 +68,14 @@ export function needsCommandId(method: string): boolean {
   return isMutating(method) && !UNREPEATABLE.has(method);
 }
 
+const CONNECTING = 0;
 const OPEN = 1;
 const BACKOFF_START = 250;
 const BACKOFF_MAX = 8_000;
 const PING_EVERY = 20_000;
 const SILENCE_LIMIT = 45_000;
+/** How long a socket has to answer the ping `check()` sends before it is replaced. */
+const RESUME_DEADLINE = 3_000;
 /** Failed attempts after which the status reads `offline` instead of `reconnecting`. Still retrying. */
 const OFFLINE_AFTER = 3;
 
@@ -120,6 +123,7 @@ export class Connection {
   private lastMessageAt = 0;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private checkTimer: ReturnType<typeof setTimeout> | null = null;
 
   private readonly inFlight = new Map<number, InFlight>();
   /** Ids sent on the current socket, in send order, so a drop can requeue them. */
@@ -190,6 +194,30 @@ export class Connection {
     });
   }
 
+  /**
+   * Checks the connection after the page comes back (a phone unlocked, the app switched back to, the network
+   * returned). A mobile browser freezes a backgrounded socket and may still call it open, and the silence check alone
+   * takes up to `silenceLimit` to notice; so an open socket must answer a ping within `deadline`, and one that is down
+   * retries now instead of waiting out its backoff.
+   */
+  check(deadline = RESUME_DEADLINE): void {
+    if (this.closed) return;
+    const socket = this.socket;
+    // Already opening: replacing it would only restart the handshake.
+    if (socket !== null && socket.readyState === CONNECTING) return;
+    if (socket === null || socket.readyState !== OPEN || this.status !== "open") {
+      this.connect();
+      return;
+    }
+    this.send(JSON.stringify({ jsonrpc: "2.0", method: "ping" }));
+    if (this.checkTimer !== null) clearTimeout(this.checkTimer);
+    // Any frame from the host clears this timer (`onmessage`), so it only fires on a socket that stayed silent.
+    this.checkTimer = setTimeout(() => {
+      this.checkTimer = null;
+      if (this.socket === socket) this.connect();
+    }, deadline);
+  }
+
   close(): void {
     this.closed = true;
     this.clearTimers();
@@ -255,6 +283,8 @@ export class Connection {
     socket.onmessage = (event) => {
       if (this.socket !== socket) return;
       this.lastMessageAt = this.now();
+      if (this.checkTimer !== null) clearTimeout(this.checkTimer);
+      this.checkTimer = null;
       this.receive(event.data);
     };
     socket.onerror = () => {
@@ -391,6 +421,8 @@ export class Connection {
 
   private clearTimers(): void {
     this.stopPing();
+    if (this.checkTimer !== null) clearTimeout(this.checkTimer);
+    this.checkTimer = null;
     if (this.retryTimer !== null) clearTimeout(this.retryTimer);
     this.retryTimer = null;
   }

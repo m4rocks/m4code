@@ -6,6 +6,7 @@ pub mod auth;
 pub mod bridge;
 pub mod fresh;
 pub mod peers;
+pub mod push;
 pub mod rpc;
 pub mod server;
 pub mod session;
@@ -644,7 +645,7 @@ impl Host {
         Ok(title)
     }
 
-    pub fn notify(&self, thread_id: Option<&str>, title: &str, body: &str, kind: NotifyKind) {
+    pub fn notify(self: &Arc<Self>, thread_id: Option<&str>, title: &str, body: &str, kind: NotifyKind) {
         // The Notifications page decides which kinds leave the host at all: a switch that is off sends nothing.
         let settings = self.settings();
         let wanted = match kind {
@@ -658,6 +659,10 @@ impl Host {
             return;
         }
         self.publish(Event::Notify { thread_id: thread_id.map(String::from), title: title.into(), body: body.into(), kind });
+        // Paired browsers hear it even while closed; an `Info` notice is only for a window that is open.
+        if kind != NotifyKind::Info {
+            push::deliver(self, thread_id, title, body, kind);
+        }
     }
 
     /// A usage window ran out mid-turn: apply the thread's limit policy (D48).

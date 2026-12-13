@@ -1,4 +1,5 @@
 import { Composer } from "@/composer/Composer";
+import { useScreenAwake } from "@/hooks/useScreenAwake";
 import { useAppStore } from "@/runtime/store";
 
 import { ChatTimeline } from "./timeline/ChatTimeline";
@@ -17,6 +18,8 @@ export function ChatView({ threadId }: { threadId: string }) {
   const pending = state?.pending ?? [];
   const queued = state?.queued ?? [];
   const dock = pending.length > 0 || queued.length > 0;
+  // A phone stays lit while the open session works, so its turn can be watched through.
+  useScreenAwake(useAppStore((store) => store.threads[threadId]?.status === "working"));
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">

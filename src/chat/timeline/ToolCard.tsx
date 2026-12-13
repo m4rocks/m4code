@@ -1,9 +1,9 @@
 import { Brackets, Clock, FileText, Globe, PanelRightOpen, Pencil, Search, Terminal } from "lucide-react";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 
+import { ImageViewer } from "@/components/ImageViewer";
 import { cn } from "@/lib/utils";
 import { useShellLayout } from "@/shell/layout";
-import { Dialog, DialogContent, DialogTitle } from "@/ui/dialog";
 import type { ToolCall } from "@/protocol/ToolCall";
 import type { ToolContent } from "@/protocol/ToolContent";
 import {
@@ -19,7 +19,6 @@ import {
 import { openFile } from "../actions";
 import { formatDuration } from "./status.logic";
 import { CodeBlock, outputBlock } from "../markdown/CodeBlock";
-import { DiffView } from "../markdown/DiffView";
 import {
   hasToolDetails,
   labeledOutput,
@@ -82,6 +81,9 @@ function LocationChip({
   );
 }
 
+// The diff renderer is the largest library the conversation uses; it loads with the first edit shown, not the app.
+const DiffView = lazy(() => import("../markdown/DiffView").then((m) => ({ default: m.DiffView })));
+
 /** A tool screenshot at its display size; clicking it opens the pane-sized lightbox the old app had. */
 function ToolImage({ part, onOpen }: { part: { mime: string; data: string }; onOpen: () => void }) {
   if (!/^image\/(png|jpeg|webp)$/.test(part.mime)) return null;
@@ -102,12 +104,14 @@ function ToolImage({ part, onOpen }: { part: { mime: string; data: string }; onO
 
 function Lightbox({ part, onClose }: { part: { mime: string; data: string }; onClose: () => void }) {
   return (
-    <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
-      <DialogContent className="flex h-[calc(100vh-80px)] max-w-[calc(100vw-80px)] items-center justify-center p-[6px] sm:max-w-[calc(100vw-80px)]">
-        <DialogTitle className="sr-only">Screenshot</DialogTitle>
-        <img src={`data:${part.mime};base64,${part.data}`} alt="" className="max-h-full max-w-full object-contain" />
-      </DialogContent>
-    </Dialog>
+    <ImageViewer
+      open
+      onOpenChange={(open) => (open ? undefined : onClose())}
+      src={`data:${part.mime};base64,${part.data}`}
+      alt="Screenshot"
+      className="flex h-[calc(100vh-80px)] max-w-[calc(100vw-80px)] items-center justify-center p-[6px] sm:max-w-[calc(100vw-80px)]"
+      imageClassName="max-h-full max-w-full object-contain"
+    />
   );
 }
 
@@ -226,7 +230,9 @@ export function ToolCard({
             })}
             {call.content.map((part: ToolContent, index) =>
               "Diff" in part ? (
-                <DiffView key={index} path={part.Diff.path} before={part.Diff.old} after={part.Diff.new} />
+                <Suspense key={index} fallback={null}>
+                  <DiffView path={part.Diff.path} before={part.Diff.old} after={part.Diff.new} />
+                </Suspense>
               ) : "Image" in part ? (
                 <ToolImage
                   key={index}

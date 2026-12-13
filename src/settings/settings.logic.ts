@@ -63,23 +63,17 @@ export function themeSetting(settings: JsonValue | null): Theme {
   return settingChoice(settings, "client.theme", THEMES, "system");
 }
 
+/** The top bar's colour in each scheme (`--background`), which the browser paints the status bar with. */
+const THEME_COLORS = { dark: "#121212", light: "#ffffff" } as const;
+
 export function applyTheme(theme: Theme): void {
   document.documentElement.dataset.theme = theme;
-  const existing = document.querySelector<HTMLMetaElement>('meta[name="theme-color"][data-dynamic]');
-  if (theme === "system") {
-    existing?.remove();
-    return;
+  // index.html carries one tag per scheme, and a browser uses the first that matches, so a chosen theme rewrites both
+  // rather than adding a third that would never win.
+  for (const meta of document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')) {
+    const scheme = meta.getAttribute("media")?.includes("light") ? "light" : "dark";
+    meta.content = THEME_COLORS[theme === "system" ? scheme : theme];
   }
-  const color = theme === "light" ? "#ffffff" : "#121212";
-  if (existing) {
-    existing.content = color;
-    return;
-  }
-  const meta = document.createElement("meta");
-  meta.name = "theme-color";
-  meta.dataset.dynamic = "true";
-  meta.content = color;
-  document.head.append(meta);
 }
 
 export const PERMISSIONS: readonly Permission[] = ["read-only", "auto", "full-access"];

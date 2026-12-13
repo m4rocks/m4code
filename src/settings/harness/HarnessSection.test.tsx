@@ -195,13 +195,13 @@ describe("HarnessSection", () => {
 
     // Uninstalled harness offers Install from the list.
     fireEvent.click(await screen.findByRole("button", { name: "Install Codex" }));
-    expect(screen.getByTestId("harness-terminal-dialog").textContent).toBe("codex:install");
+    expect((await screen.findByTestId("harness-terminal-dialog")).textContent).toBe("codex:install");
 
     // Signed-in harness detail offers Switch account and Sign out.
     fireEvent.click(screen.getByRole("button", { name: "Configure Claude Code" }));
     expect(screen.getByText("Signed in as dev@example.com.")).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "Switch Claude Code account" }));
-    expect(screen.getByTestId("harness-terminal-dialog").textContent).toBe("claude:switchAccount");
+    expect((await screen.findByTestId("harness-terminal-dialog")).textContent).toBe("claude:switchAccount");
 
     fireEvent.click(screen.getByRole("button", { name: "Sign out of Claude Code" }));
     await waitFor(() => expect(signOutHarness).toHaveBeenCalledWith("claude", undefined));
