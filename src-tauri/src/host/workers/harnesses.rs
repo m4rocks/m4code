@@ -1,8 +1,12 @@
 //! `harness.*` beyond `harness.doctor`: the models a harness offers and the switches its settings page writes
 //! (CONTRACT.md). Every rule the old Settings → Harnesses page held lives here, so a client only draws it.
 
+use std::collections::{HashMap, HashSet};
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -13,7 +17,8 @@ use crate::harness::subagents::{Agent, AgentModel};
 use crate::harness::{Harness, SubagentAccess};
 use crate::host::Host;
 use crate::protocol::harness_config::{
-    AdapterFeature, ClaudeHarnessConfig, CostlySetting, HarnessConfig, HarnessDelegation, HarnessModelRow,
+    AdapterFeature, ClaudeHarnessConfig, CostlySetting, HarnessActionTerminal, HarnessConfig, HarnessDelegation,
+    HarnessModelRow, HarnessSetup,
 };
 use crate::protocol::{ErrorCode, ModelInfo, RpcError};
 use crate::store::Settings;
@@ -41,6 +46,9 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
         }
         "harness.models" => models(host, params),
         "harness.setModels" => set_models(host, params),
+        "harness.install" => install(host, params).await,
+        "harness.signIn" => sign_in(host, params).await,
+        "harness.signOut" => sign_out(host, params).await,
         other => Err(super::unsupported(other)),
     }
 }
@@ -91,6 +99,7 @@ fn config_of(settings: &Settings, harness: Harness, problem: Option<String>) -> 
             costly: costly(),
         }),
         features: features(harness),
+        setup: setup_of(settings, harness),
     }
 }
 
@@ -331,6 +340,494 @@ fn store_picked(settings: &mut Settings, harness: Harness, picked: Vec<String>) 
     }
 }
 
+// ---- install & authentication --------------------------------------------------------------------------------------
+
+const AUTH_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+const AUTH_CACHE_TTL: Duration = Duration::from_secs(60);
+
+type AuthReading = (Option<bool>, Option<String>);
+type AuthCacheEntry = (Option<PathBuf>, Instant, AuthReading);
+
+fn auth_cache() -> &'static Mutex<HashMap<Harness, AuthCacheEntry>> {
+    static CACHE: OnceLock<Mutex<HashMap<Harness, AuthCacheEntry>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn in_flight() -> &'static Mutex<HashSet<Harness>> {
+    static SET: OnceLock<Mutex<HashSet<Harness>>> = OnceLock::new();
+    SET.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+/// Drops cached auth readings so the next `harness.config` probes fresh (called on Recheck, install, sign-in, sign-out).
+pub(super) fn invalidate_auth_cache(harness: Option<Harness>) {
+    let mut cache = auth_cache().lock().unwrap();
+    match harness {
+        Some(h) => {
+            cache.remove(&h);
+        }
+        None => cache.clear(),
+    }
+}
+
+fn claim_in_flight(harness: Harness) -> Result<(), RpcError> {
+    if !in_flight().lock().unwrap().insert(harness) {
+        return Err(RpcError::new(
+            ErrorCode::Conflict,
+            format!("An install or sign-in for {} is already running.", harness.name()),
+        ));
+    }
+    Ok(())
+}
+
+fn release_in_flight(harness: Harness) {
+    in_flight().lock().unwrap().remove(&harness);
+}
+
+fn setup_of(settings: &Settings, harness: Harness) -> HarnessSetup {
+    let adapter = harness.adapter();
+    let configured = settings.executable_path(harness);
+    let sign_in_exe = (adapter.sign_in.locate)(configured);
+    let discovered = sign_in_exe.clone().or_else(|| (adapter.discover)(configured));
+    let (authenticated, account) = match sign_in_exe.as_deref() {
+        Some(_) if std::env::var("M4CODE_ACP_SERVER").is_ok_and(|s| !s.is_empty()) => (None, None),
+        Some(exe) => cached_probe_auth(harness, exe),
+        None => (None, None),
+    };
+    HarnessSetup {
+        installed: discovered.is_some(),
+        executable: discovered.map(|path| path.to_string_lossy().into_owned()),
+        authenticated,
+        account,
+        install_command: Some(install_display(harness).to_string()),
+        can_sign_out: !adapter.sign_in.logout_args.is_empty(),
+    }
+}
+
+fn cached_probe_auth(harness: Harness, executable: &Path) -> AuthReading {
+    {
+        let cache = auth_cache().lock().unwrap();
+        if let Some((path, at, reading)) = cache.get(&harness)
+            && path.as_deref() == Some(executable)
+            && at.elapsed() < AUTH_CACHE_TTL
+        {
+            return reading.clone();
+        }
+    }
+    let reading = probe_auth(harness, executable);
+    auth_cache()
+        .lock()
+        .unwrap()
+        .insert(harness, (Some(executable.to_path_buf()), Instant::now(), reading.clone()));
+    reading
+}
+
+fn install_display(harness: Harness) -> &'static str {
+    match harness {
+        Harness::Claude => {
+            if cfg!(windows) {
+                "irm https://claude.ai/install.ps1 | iex"
+            } else {
+                "curl -fsSL https://claude.ai/install.sh | bash"
+            }
+        }
+        Harness::Codex => "npm install -g @openai/codex",
+        Harness::OpenCode => "npm install -g opencode-ai",
+        Harness::Antigravity => {
+            if cfg!(windows) {
+                "irm https://antigravity.google/cli/install.ps1 | iex"
+            } else {
+                "curl -fsSL https://antigravity.google/cli/install.sh | bash"
+            }
+        }
+    }
+}
+
+fn find_npm() -> Option<PathBuf> {
+    let candidate = if cfg!(windows) { "npm.cmd" } else { "npm" };
+    crate::platform::find_executable(candidate).or_else(|| {
+        crate::platform::reload_path();
+        crate::platform::find_executable(candidate)
+    })
+}
+
+fn install_plan(harness: Harness) -> Result<(String, Vec<String>, String), RpcError> {
+    let display = install_display(harness).to_string();
+    match harness {
+        Harness::Claude | Harness::Antigravity => {
+            #[cfg(windows)]
+            {
+                let ps = crate::platform::find_executable("powershell.exe")
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "powershell.exe".into());
+                Ok((
+                    ps,
+                    vec!["-NoProfile".into(), "-ExecutionPolicy".into(), "Bypass".into(), "-Command".into(), display.clone()],
+                    display,
+                ))
+            }
+            #[cfg(not(windows))]
+            {
+                Ok(("/bin/bash".into(), vec!["-o".into(), "pipefail".into(), "-c".into(), display.clone()], display))
+            }
+        }
+        Harness::Codex => {
+            let npm = find_npm().ok_or_else(|| {
+                RpcError::new(
+                    ErrorCode::Unsupported,
+                    "Node.js (npm) is required to install Codex. Install Node.js first.",
+                )
+            })?;
+            Ok((
+                npm.to_string_lossy().into_owned(),
+                vec!["install".into(), "-g".into(), "@openai/codex".into()],
+                display,
+            ))
+        }
+        Harness::OpenCode => {
+            let npm = find_npm().ok_or_else(|| {
+                RpcError::new(
+                    ErrorCode::Unsupported,
+                    "Node.js (npm) is required to install OpenCode. Install Node.js first.",
+                )
+            })?;
+            Ok((
+                npm.to_string_lossy().into_owned(),
+                vec!["install".into(), "-g".into(), "opencode-ai".into()],
+                display,
+            ))
+        }
+    }
+}
+
+fn run_quiet(program: &Path, args: &[&str]) -> Option<(bool, String, String)> {
+    let mut cmd = Command::new(program);
+    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    crate::platform::with_login_path(&mut cmd);
+    crate::platform::no_window(&mut cmd);
+    let mut child = cmd.spawn().ok()?;
+    let mut stdout_pipe = child.stdout.take()?;
+    let mut stderr_pipe = child.stderr.take()?;
+    let out_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout_pipe.read_to_end(&mut buf);
+        buf
+    });
+    let err_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stderr_pipe.read_to_end(&mut buf);
+        buf
+    });
+    let deadline = Instant::now() + AUTH_PROBE_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    let status = status?;
+    let stdout = String::from_utf8_lossy(&out_reader.join().unwrap_or_default()).trim().to_string();
+    let stderr = String::from_utf8_lossy(&err_reader.join().unwrap_or_default()).trim().to_string();
+    Some((status.success(), stdout, stderr))
+}
+
+fn probe_auth(harness: Harness, executable: &Path) -> (Option<bool>, Option<String>) {
+    match harness {
+        Harness::Claude => {
+            let Some((_, stdout, _)) = run_quiet(executable, &["auth", "status"]) else {
+                return (None, None);
+            };
+            parse_claude_auth(&stdout)
+        }
+        Harness::Codex => {
+            let Some((ok, stdout, stderr)) = run_quiet(executable, &["login", "status"]) else {
+                return (None, None);
+            };
+            parse_codex_auth(ok, &stdout, &stderr)
+        }
+        Harness::Antigravity => {
+            let Some((ok, stdout, stderr)) = run_quiet(executable, &["login", "--status"]) else {
+                return (None, None);
+            };
+            parse_antigravity_auth(ok, &stdout, &stderr)
+        }
+        Harness::OpenCode => {
+            let Some((ok, stdout, _)) = run_quiet(executable, &["auth", "list"]) else {
+                return (None, None);
+            };
+            parse_opencode_auth(ok, &stdout)
+        }
+    }
+}
+
+fn parse_claude_auth(stdout: &str) -> (Option<bool>, Option<String>) {
+    let Ok(parsed) = serde_json::from_str::<Value>(stdout) else {
+        return (None, None);
+    };
+    let Some(logged_in) = parsed["loggedIn"].as_bool() else {
+        return (None, None);
+    };
+    if !logged_in {
+        return (Some(false), None);
+    }
+    let account = parsed["email"]
+        .as_str()
+        .or_else(|| parsed["subscriptionType"].as_str())
+        .or_else(|| parsed["authMethod"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"))
+        .map(String::from);
+    (Some(true), account)
+}
+
+fn parse_codex_auth(ok: bool, stdout: &str, stderr: &str) -> (Option<bool>, Option<String>) {
+    if !ok {
+        return (Some(false), None);
+    }
+    let line = stdout
+        .lines()
+        .chain(stderr.lines())
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("");
+    let account = line
+        .strip_prefix("Logged in using ")
+        .or_else(|| line.strip_prefix("Logged in as "))
+        .unwrap_or(line)
+        .trim();
+    (Some(true), (!account.is_empty()).then(|| account.to_string()))
+}
+
+fn parse_antigravity_auth(ok: bool, stdout: &str, stderr: &str) -> (Option<bool>, Option<String>) {
+    if !ok {
+        return (Some(false), None);
+    }
+    let line = stdout
+        .lines()
+        .chain(stderr.lines())
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("");
+    let rest = line.strip_prefix("Signed in as ").unwrap_or(line).trim();
+    let cleaned = rest.split(" (").next().unwrap_or(rest).trim().trim_end_matches('.');
+    (Some(true), (!cleaned.is_empty()).then(|| cleaned.to_string()))
+}
+
+fn parse_opencode_auth(ok: bool, stdout: &str) -> (Option<bool>, Option<String>) {
+    if !ok {
+        return (None, None);
+    }
+    let lower = stdout.to_ascii_lowercase();
+    if lower.contains("0 credentials") || lower.contains("no credentials") {
+        return (Some(false), None);
+    }
+    // `opencode auth list` prints a credentials tree with bullet/provider lines when configured.
+    let providers: Vec<&str> = stdout
+        .lines()
+        .map(|l| l.trim().trim_start_matches(['│', '├', '└', '●', '◆', '◇', '•', '-', ' ']))
+        .filter(|l| {
+            !l.is_empty()
+                && !l.to_ascii_lowercase().starts_with("credentials")
+                && !l.contains("auth.json")
+                && !l.to_ascii_lowercase().ends_with("credentials")
+                && !l.to_ascii_lowercase().ends_with("credential")
+        })
+        .collect();
+    if providers.is_empty() {
+        (Some(false), None)
+    } else {
+        (Some(true), Some(providers[0].to_string()))
+    }
+}
+
+fn home_cwd() -> PathBuf {
+    crate::platform::home_dir().unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
+}
+
+async fn install(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
+    #[derive(Deserialize)]
+    struct P {
+        harness: Harness,
+        #[serde(default)]
+        cols: Option<u16>,
+        #[serde(default)]
+        rows: Option<u16>,
+    }
+    let P { harness, cols, rows } = parse(params)?;
+    claim_in_flight(harness)?;
+    let plan = tokio::task::spawn_blocking(move || install_plan(harness))
+        .await
+        .map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()))
+        .and_then(|r| r);
+    let (program, args, command) = match plan {
+        Ok(plan) => plan,
+        Err(err) => {
+            release_in_flight(harness);
+            return Err(err);
+        }
+    };
+    let host_for_exit = host.clone();
+    let on_exit: Box<dyn FnOnce(Option<i32>) + Send> = Box::new(move |_code| {
+        release_in_flight(harness);
+        invalidate_auth_cache(Some(harness));
+        crate::platform::reload_path();
+        host_for_exit.refresh_harnesses();
+        host_for_exit.refresh_models();
+    });
+    let terminal_id = match crate::host::terminals::open_command(
+        host,
+        home_cwd(),
+        program,
+        args,
+        cols.unwrap_or(100),
+        rows.unwrap_or(28),
+        Some(on_exit),
+    )
+    .await
+    {
+        Ok(id) => id,
+        Err(err) => {
+            release_in_flight(harness);
+            return Err(err);
+        }
+    };
+    Ok(serde_json::to_value(HarnessActionTerminal { terminal_id, command })?)
+}
+
+async fn sign_in(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct P {
+        harness: Harness,
+        #[serde(default)]
+        switch_account: bool,
+        #[serde(default)]
+        cols: Option<u16>,
+        #[serde(default)]
+        rows: Option<u16>,
+    }
+    let P { harness, switch_account, cols, rows } = parse(params)?;
+    claim_in_flight(harness)?;
+    let adapter = harness.adapter();
+    let configured = host.settings().executable_path(harness).map(Path::to_path_buf);
+    let located = tokio::task::spawn_blocking(move || {
+        (adapter.sign_in.locate)(configured.as_deref()).or_else(|| {
+            crate::platform::reload_path();
+            (adapter.sign_in.locate)(configured.as_deref())
+        })
+    })
+    .await
+    .map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()));
+    let executable = match located {
+        Ok(Some(exe)) => exe,
+        Ok(None) => {
+            release_in_flight(harness);
+            return Err(RpcError::new(
+                ErrorCode::Unsupported,
+                format!("{} is not installed on this machine. Install it first.", adapter.name),
+            ));
+        }
+        Err(err) => {
+            release_in_flight(harness);
+            return Err(err);
+        }
+    };
+
+    // Clear saved credentials first when switching accounts on CLIs whose logout is non-interactive.
+    if switch_account && !adapter.sign_in.logout_args.is_empty() {
+        let exe = executable.clone();
+        let logout_args = adapter.sign_in.logout_args;
+        let logout = tokio::task::spawn_blocking(move || run_quiet(&exe, logout_args)).await;
+        if let Ok(Some((false, _, stderr))) = logout
+            && !stderr.is_empty()
+        {
+            tracing::warn!(harness = harness.key(), %stderr, "logout before account switch returned non-zero");
+        }
+        invalidate_auth_cache(Some(harness));
+    }
+
+    let args: Vec<String> = adapter.sign_in.args.iter().map(|s| (*s).to_string()).collect();
+    let command = if args.is_empty() {
+        adapter.sign_in.program.to_string()
+    } else {
+        format!("{} {}", adapter.sign_in.program, args.join(" "))
+    };
+    let host_for_exit = host.clone();
+    let on_exit: Box<dyn FnOnce(Option<i32>) + Send> = Box::new(move |_code| {
+        release_in_flight(harness);
+        invalidate_auth_cache(Some(harness));
+        host_for_exit.refresh_harnesses();
+        host_for_exit.refresh_models();
+    });
+    let terminal_id = match crate::host::terminals::open_command(
+        host,
+        home_cwd(),
+        executable.to_string_lossy().into_owned(),
+        args,
+        cols.unwrap_or(100),
+        rows.unwrap_or(28),
+        Some(on_exit),
+    )
+    .await
+    {
+        Ok(id) => id,
+        Err(err) => {
+            release_in_flight(harness);
+            return Err(err);
+        }
+    };
+    Ok(serde_json::to_value(HarnessActionTerminal { terminal_id, command })?)
+}
+
+async fn sign_out(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
+    let HarnessParam { harness } = parse(params)?;
+    let adapter = harness.adapter();
+    if adapter.sign_in.logout_args.is_empty() {
+        return Err(RpcError::new(
+            ErrorCode::Unsupported,
+            format!("{} does not support signing out from m4code.", adapter.name),
+        ));
+    }
+    let configured = host.settings().executable_path(harness).map(Path::to_path_buf);
+    let host_for_task = host.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let exe = (adapter.sign_in.locate)(configured.as_deref()).ok_or_else(|| {
+            RpcError::new(
+                ErrorCode::Unsupported,
+                format!("{} is not installed on this machine.", adapter.name),
+            )
+        })?;
+        match run_quiet(&exe, adapter.sign_in.logout_args) {
+            Some((true, _, _)) => {
+                invalidate_auth_cache(Some(harness));
+                host_for_task.refresh_harnesses();
+                host_for_task.refresh_models();
+                Ok(())
+            }
+            Some((false, stdout, stderr)) => {
+                let detail = if !stderr.is_empty() { stderr } else { stdout };
+                Err(RpcError::new(
+                    ErrorCode::Failed,
+                    if detail.is_empty() {
+                        format!("Could not sign out of {}.", adapter.name)
+                    } else {
+                        detail
+                    },
+                ))
+            }
+            None => Err(RpcError::new(ErrorCode::Failed, format!("Could not run {}.", adapter.sign_in.program))),
+        }
+    })
+    .await
+    .map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()))?;
+    result?;
+    Ok(Value::Null)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -374,5 +871,46 @@ mod tests {
         let err = apply(&mut settings, Harness::Claude, "limits", json!("not a skill!")).unwrap_err();
         assert!(err.contains("is not a skill name"), "{err}");
         assert_eq!(settings.limits.text(), "dataviz, claude-api");
+    }
+
+    #[test]
+    fn parses_auth_status_outputs_for_every_harness() {
+        assert_eq!(
+            parse_claude_auth(r#"{"loggedIn":true,"email":"dev@example.com","authMethod":"claudeai"}"#),
+            (Some(true), Some("dev@example.com".into()))
+        );
+        assert_eq!(
+            parse_claude_auth(r#"{"loggedIn":false,"authMethod":"none"}"#),
+            (Some(false), None)
+        );
+        assert_eq!(parse_claude_auth("not json"), (None, None));
+
+        assert_eq!(
+            parse_codex_auth(true, "Logged in using ChatGPT\n", ""),
+            (Some(true), Some("ChatGPT".into()))
+        );
+        assert_eq!(parse_codex_auth(false, "", "Not logged in"), (Some(false), None));
+
+        assert_eq!(
+            parse_antigravity_auth(true, "Signed in as dev@example.com (Google OAuth).\n", ""),
+            (Some(true), Some("dev@example.com".into()))
+        );
+        assert_eq!(parse_antigravity_auth(false, "Not signed in", ""), (Some(false), None));
+
+        assert_eq!(
+            parse_opencode_auth(true, "Credentials ~/.local/share/opencode/auth.json\n● Anthropic\n1 credential\n"),
+            (Some(true), Some("Anthropic".into()))
+        );
+        assert_eq!(
+            parse_opencode_auth(true, "Credentials ~/.local/share/opencode/auth.json\n0 credentials\n"),
+            (Some(false), None)
+        );
+    }
+
+    #[test]
+    fn every_harness_declares_an_install_command() {
+        for harness in Harness::registered() {
+            assert!(!install_display(harness).is_empty());
+        }
     }
 }

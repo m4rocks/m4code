@@ -6,28 +6,33 @@ import {
   CheckCircle2,
   CircleAlert,
   Copy,
+  Download,
   ExternalLink,
   Laptop,
   Lock,
+  LogIn,
   RefreshCw,
   Shield,
   Sparkles,
   Terminal,
   Wrench,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
+import { HarnessLogo } from "@/components/HarnessLogo";
+import { HarnessTerminalDialog, type HarnessTerminalAction } from "@/components/HarnessTerminalDialog";
 import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 import { usePlatform } from "@/platform/usePlatform";
 import type { Harness } from "@/protocol/Harness";
+import type { HarnessConfig } from "@/protocol/HarnessConfig";
 import type { SystemChecks } from "@/protocol/SystemChecks";
 import type { TailscaleCheck } from "@/protocol/TailscaleCheck";
 import { api } from "@/runtime/api";
 import { useAppStore } from "@/runtime/store";
 import { toggledHarnesses } from "@/settings/harness/harness.logic";
-import { refreshHarnesses, writeHarness } from "@/settings/harness/harnessApi";
+import { readHarness, refreshHarnesses, writeHarness } from "@/settings/harness/harnessApi";
 import { HARNESSES, harnessLabel } from "@/settings/settings.logic";
 import { Badge } from "@/ui/badge";
 import { Button } from "@/ui/button";
@@ -97,10 +102,28 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
   const [step, setStep] = useState(0);
   const [busyHarness, setBusyHarness] = useState<Harness | null>(null);
   const [recheckingHarnesses, setRecheckingHarnesses] = useState(false);
+  const [harnessConfigs, setHarnessConfigs] = useState<Partial<Record<Harness, HarnessConfig>>>({});
+  const [harnessReloads, setHarnessReloads] = useState(0);
+  const [terminalAction, setTerminalAction] = useState<HarnessTerminalAction | null>(null);
   const [enablingHttps, setEnablingHttps] = useState(false);
   const [tailscaleOverride, setTailscaleOverride] = useState<TailscaleCheck | null>(null);
   const [tailscaleError, setTailscaleError] = useState<string | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
+
+  useEffect(() => {
+    let live = true;
+    void Promise.all(HARNESSES.map((harnessId) => readHarness(harnessId, hostId).catch(() => null))).then((results) => {
+      if (!live) return;
+      const next: Partial<Record<Harness, HarnessConfig>> = {};
+      for (const config of results) {
+        if (config !== null) next[config.harness] = config;
+      }
+      setHarnessConfigs(next);
+    });
+    return () => {
+      live = false;
+    };
+  }, [hostId, harnessReloads, harnesses]);
 
   const checksQuery = useQuery<SystemChecks>({
     queryKey: ["platform", "checks", hostId],
@@ -129,8 +152,14 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
   const handleRecheckHarnesses = () => {
     setRecheckingHarnesses(true);
     void refreshHarnesses(hostId)
+      .then(() => setHarnessReloads((count) => count + 1))
       .catch((err: unknown) => toast.error("Could not recheck harnesses", { description: messageOf(err) }))
       .finally(() => setRecheckingHarnesses(false));
+  };
+
+  const handleHarnessActionFinished = () => {
+    setHarnessReloads((count) => count + 1);
+    void refreshHarnesses(hostId).catch(() => {});
   };
 
   const handleRecheckTools = () => {
@@ -241,37 +270,102 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
               <div className="flex flex-col divide-y divide-border rounded-lg border border-border bg-background/50">
                 {HARNESSES.map((harnessId) => {
                   const info = harnesses.find((item) => item.harness === harnessId);
+                  const config = harnessConfigs[harnessId];
+                  const setup = config?.setup;
+                  const label = harnessLabel(harnessId, info);
                   const enabled = info?.enabled ?? false;
                   const problem = info?.problem ?? null;
-                  const ready = info !== undefined && problem === null;
+                  const installed = setup ? setup.installed : info !== undefined && problem === null;
+                  const signedIn = setup?.authenticated === true;
+                  const needsSignIn = installed && setup?.authenticated === false;
+                  const ready = installed && !needsSignIn && problem === null;
                   const modelsCount = info?.models.length ?? 0;
+                  const badgeLabel =
+                    ready
+                      ? modelsCount > 0
+                        ? `Ready · ${modelsCount} ${modelsCount === 1 ? "model" : "models"}`
+                        : "Ready"
+                      : needsSignIn
+                        ? "Not signed in"
+                        : setup !== undefined && !setup.installed
+                          ? "Not installed"
+                          : info !== undefined
+                            ? "Not ready"
+                            : "Checking…";
+                  const subtitle =
+                    signedIn && setup?.account
+                      ? `Signed in as ${setup.account}`
+                      : problem
+                        ? problem
+                        : needsSignIn
+                          ? "CLI installed — sign in to start using it."
+                          : setup && !setup.installed && setup.installCommand
+                            ? setup.installCommand
+                            : null;
                   return (
                     <div key={harnessId} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
                       <div className="flex min-w-0 flex-col gap-0.5">
                         <div className="flex items-center gap-2">
-                          <span className="text-sm font-medium text-foreground">{harnessLabel(harnessId, info)}</span>
+                          <HarnessLogo harness={harnessId} size={14} className="shrink-0 text-primary" />
+                          <span className="text-sm font-medium text-foreground">{label}</span>
                           <StatusBadge
                             ok={ready}
-                            warn={info !== undefined && problem !== null && enabled}
-                            label={
-                              ready
-                                ? modelsCount > 0
-                                  ? `Ready · ${modelsCount} ${modelsCount === 1 ? "model" : "models"}`
-                                  : "Ready"
-                                : info !== undefined
-                                  ? "Not ready"
-                                  : "Checking…"
-                            }
+                            warn={needsSignIn || (info !== undefined && problem !== null && enabled)}
+                            label={badgeLabel}
                           />
                         </div>
-                        {problem && <span className="truncate text-xs text-muted-foreground" title={problem}>{problem}</span>}
+                        {subtitle && (
+                          <span className="truncate text-xs text-muted-foreground" title={subtitle}>
+                            {subtitle}
+                          </span>
+                        )}
                       </div>
-                      <Switch
-                        aria-label={`Enable ${harnessLabel(harnessId, info)}`}
-                        checked={enabled}
-                        disabled={busyHarness === harnessId}
-                        onCheckedChange={() => handleToggleHarness(harnessId)}
-                      />
+                      <div className="flex shrink-0 items-center gap-2">
+                        {setup !== undefined && !setup.installed ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            aria-label={`Install ${label}`}
+                            onClick={() => setTerminalAction({ harness: harnessId, name: label, kind: "install" })}
+                            className="gap-1"
+                          >
+                            <Download aria-hidden className="size-3" />
+                            Install
+                          </Button>
+                        ) : installed ? (
+                          signedIn ? (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="xs"
+                              aria-label={`Switch ${label} account`}
+                              onClick={() => setTerminalAction({ harness: harnessId, name: label, kind: "switchAccount" })}
+                              className="text-muted-foreground hover:text-foreground"
+                            >
+                              Switch account
+                            </Button>
+                          ) : (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="xs"
+                              aria-label={`Sign in to ${label}`}
+                              onClick={() => setTerminalAction({ harness: harnessId, name: label, kind: "signIn" })}
+                              className="gap-1"
+                            >
+                              <LogIn aria-hidden className="size-3" />
+                              Sign in
+                            </Button>
+                          )
+                        ) : null}
+                        <Switch
+                          aria-label={`Enable ${label}`}
+                          checked={enabled}
+                          disabled={busyHarness === harnessId}
+                          onCheckedChange={() => handleToggleHarness(harnessId)}
+                        />
+                      </div>
                     </div>
                   );
                 })}
@@ -466,6 +560,12 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
           </div>
         </div>
       </div>
+      <HarnessTerminalDialog
+        action={terminalAction}
+        hostId={hostId}
+        onClose={() => setTerminalAction(null)}
+        onFinished={handleHarnessActionFinished}
+      />
     </div>
   );
 }

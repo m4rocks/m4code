@@ -25,6 +25,34 @@ pub struct HarnessConfig {
     pub claude: Option<ClaudeHarnessConfig>,
     /// Every action the adapter declares, available or not (`capabilities.rs`).
     pub features: Vec<AdapterFeature>,
+    /// Installation and authentication status for this harness on the host.
+    pub setup: HarnessSetup,
+}
+
+/// Installation and authentication status for one harness, shown in Setup and Settings → Harnesses.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct HarnessSetup {
+    /// Whether the harness's CLI is installed and discoverable on this machine.
+    pub installed: bool,
+    /// Where the CLI was found, when installed.
+    pub executable: Option<String>,
+    /// Whether the user is signed in (`Some(true)` / `Some(false)`), or `None` when the CLI does not report it.
+    pub authenticated: Option<bool>,
+    /// Short human-readable account label when signed in (e.g. an email or "ChatGPT").
+    pub account: Option<String>,
+    /// The shell command m4code runs to install this CLI globally, shown to the user before or during install.
+    pub install_command: Option<String>,
+    /// Whether this harness supports signing out / switching accounts from m4code.
+    pub can_sign_out: bool,
+}
+
+/// Result of `harness.install` or `harness.signIn`: a PTY terminal streaming the install or sign-in flow.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct HarnessActionTerminal {
+    pub terminal_id: String,
+    pub command: String,
 }
 
 /// The one "Allow cross-harness subagents" switch: receiving delegated work and delegating out are the same choice.
@@ -93,6 +121,8 @@ pub struct HarnessModelRow {
 /// Writes this module's types to `src/protocol/` (`just protocol`).
 pub fn export_all() -> Result<(), ts_rs::ExportError> {
     HarnessConfig::export_all()?;
+    HarnessSetup::export_all()?;
+    HarnessActionTerminal::export_all()?;
     HarnessDelegation::export_all()?;
     ClaudeHarnessConfig::export_all()?;
     CostlySetting::export_all()?;

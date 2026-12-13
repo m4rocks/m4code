@@ -257,6 +257,7 @@ pub const ADAPTER: Adapter = Adapter {
         program: "codex",
         locate: |_| super::find("codex"),
         args: &["login"],
+        logout_args: &["logout"],
         session_hint: "Sign in with `codex login`, then retry the session.",
         run_hint: "Codex isn't signed in. Run `codex login`, then try again.",
     },

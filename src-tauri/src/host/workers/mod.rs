@@ -61,6 +61,10 @@ pub fn sync_skills(host: Arc<Host>, extra: Option<crate::harness::Harness>) {
     extras::sync_skills_background(host, extra);
 }
 
+pub fn invalidate_harness_auth(harness: Option<crate::harness::Harness>) {
+    harnesses::invalidate_auth_cache(harness);
+}
+
 /// Start the host's periodic jobs: snooze wake, limit recovery, attachment sweep, event pruning.
 pub fn start(host: Arc<Host>) {
     jobs::start(host)

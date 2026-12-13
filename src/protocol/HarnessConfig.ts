@@ -3,6 +3,7 @@ import type { AdapterFeature } from "./AdapterFeature";
 import type { ClaudeHarnessConfig } from "./ClaudeHarnessConfig";
 import type { Harness } from "./Harness";
 import type { HarnessDelegation } from "./HarnessDelegation";
+import type { HarnessSetup } from "./HarnessSetup";
 import type { ModelInfo } from "./ModelInfo";
 
 /**
@@ -32,4 +33,8 @@ claude: ClaudeHarnessConfig | null,
 /**
  * Every action the adapter declares, available or not (`capabilities.rs`).
  */
-features: Array<AdapterFeature>, };
+features: Array<AdapterFeature>, 
+/**
+ * Installation and authentication status for this harness on the host.
+ */
+setup: HarnessSetup, };
