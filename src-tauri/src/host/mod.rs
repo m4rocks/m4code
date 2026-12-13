@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
 use crate::protocol::github::{AttachedGithub, GithubState};
-use crate::protocol::{ClientKind, Device, ErrorCode, Event, HarnessInfo, HostDescriptor, ModelInfo, NotifyKind, RpcError, ThreadState, ThreadStatus, ThreadSummary, CAPABILITIES, PROTOCOL_VERSION};
+use crate::protocol::{Device, ErrorCode, Event, HarnessInfo, HostDescriptor, ModelInfo, NotifyKind, RpcError, ThreadState, ThreadStatus, ThreadSummary, CAPABILITIES, PROTOCOL_VERSION};
 use crate::store::db::{Db, now_ms};
 
 /// A published event and, for thread-scoped ones, the thread it belongs to so only subscribers receive it.
@@ -66,10 +66,10 @@ pub struct Host {
     discovered_peers: Mutex<HashMap<String, peers::DiscoveredPeer>>,
     /// Active WebSocket connections mapped to their paired device id.
     active_connections: Mutex<HashMap<String, String>>,
-    /// Last reported client kind per paired device id.
-    device_kinds: Mutex<HashMap<String, ClientKind>>,
     /// Paired clients reported by remote peers during sync.
     peer_clients: Mutex<HashMap<String, Vec<Device>>>,
+    /// Sessions reported by remote peers during sync, so a client that cannot reach a host still sees its sessions.
+    peer_threads: Mutex<HashMap<String, Vec<ThreadSummary>>>,
     /// Serializes read-modify-write updates to persisted settings so concurrent writes cannot clobber each other.
     settings_lock: Mutex<()>,
     /// Prevents automatic idle sleep while the host is running (display may still sleep), toggled via `wake_lock`.
@@ -118,8 +118,8 @@ impl Host {
             tailscale_https_error: Default::default(),
             discovered_peers: Default::default(),
             active_connections: Default::default(),
-            device_kinds: Default::default(),
             peer_clients: Default::default(),
+            peer_threads: Default::default(),
             settings_lock: Default::default(),
             wake_lock: Default::default(),
         });
@@ -195,9 +195,11 @@ impl Host {
         let gone: Vec<String> =
             map.values().filter(|p| p.via_host_id == via && !still_named.contains(&p.host_id)).map(|p| p.host_id.clone()).collect();
         let mut clients = self.peer_clients.lock().unwrap();
+        let mut threads = self.peer_threads.lock().unwrap();
         for id in &gone {
             map.remove(id);
             clients.remove(id);
+            threads.remove(id);
         }
         !gone.is_empty()
     }
@@ -207,6 +209,7 @@ impl Host {
         self.prune_discovered_via(host_id, &HashSet::new());
         self.discovered_peers.lock().unwrap().remove(host_id);
         self.peer_clients.lock().unwrap().remove(host_id);
+        self.peer_threads.lock().unwrap().remove(host_id);
     }
 
     pub fn register_device_connection(&self, connection_id: &str, device_id: &str) {
@@ -217,18 +220,12 @@ impl Host {
         self.active_connections.lock().unwrap().remove(connection_id);
     }
 
-    pub fn set_device_kind(&self, device_id: &str, kind: ClientKind) {
-        self.device_kinds.lock().unwrap().insert(device_id.to_string(), kind);
-    }
-
     pub fn devices_with_status(&self, current_device: Option<&str>) -> Vec<Device> {
         let active: HashSet<String> = self.active_connections.lock().unwrap().values().cloned().collect();
-        let kinds = self.device_kinds.lock().unwrap().clone();
         let mut devices = self.db.devices();
         for device in &mut devices {
             device.current = current_device == Some(device.id.as_str());
             device.online = active.contains(&device.id);
-            device.client_kind = kinds.get(&device.id).copied();
         }
         devices
     }
@@ -247,6 +244,19 @@ impl Host {
 
     pub fn peer_clients_for(&self, host_id: &str) -> Vec<Device> {
         self.peer_clients.lock().unwrap().get(host_id).cloned().unwrap_or_default()
+    }
+
+    pub fn record_peer_threads(&self, host_id: &str, threads: Vec<ThreadSummary>) -> bool {
+        let mut map = self.peer_threads.lock().unwrap();
+        let changed = map.get(host_id) != Some(&threads);
+        if changed {
+            map.insert(host_id.to_string(), threads);
+        }
+        changed
+    }
+
+    pub fn peer_threads_for(&self, host_id: &str) -> Vec<ThreadSummary> {
+        self.peer_threads.lock().unwrap().get(host_id).cloned().unwrap_or_default()
     }
 
     pub fn remove_discovered_peer(&self, host_id: &str) {
@@ -1035,6 +1045,8 @@ pub async fn start(options: Options) -> Result<Launch, String> {
                     Ok(url) => {
                         tracing::info!(%url, "serving m4code over Tailscale HTTPS");
                         ts_host.set_public_url(Some(url), None);
+                        // Peers recorded the plain address this host had until now, which an HTTPS page cannot reach.
+                        peers::schedule_push(ts_host.clone());
                     }
                     Err(err) => {
                         tracing::debug!(%err, "could not enable Tailscale HTTPS serve");

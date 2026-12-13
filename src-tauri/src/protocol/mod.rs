@@ -96,7 +96,7 @@ pub enum ThreadStatus {
     Limited,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadSummary {
     pub id: String,
@@ -661,6 +661,9 @@ pub struct Device {
     pub online: bool,
     #[serde(default)]
     pub client_kind: Option<ClientKind>,
+    /// The id the client keeps across every host it pairs with, so one browser paired with three desktops is one client.
+    #[serde(default)]
+    pub client_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
@@ -672,7 +675,7 @@ pub struct Pairing {
 }
 
 /// Another m4code host linked directly to this host or discovered through a linked peer.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct PeerSummary {
     pub host_id: String,
@@ -685,6 +688,9 @@ pub struct PeerSummary {
     pub via_host_id: Option<String>,
     #[serde(default)]
     pub clients: Vec<Device>,
+    /// Its recent sessions as of its last sync, for a client that cannot reach it to list them anyway.
+    #[serde(default)]
+    pub threads: Vec<ThreadSummary>,
 }
 
 /// A short-lived pairing invitation brokered by a linked peer so another client can connect directly.

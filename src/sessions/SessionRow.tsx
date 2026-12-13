@@ -30,6 +30,7 @@ import {
 import { cn } from "@/lib/utils";
 import type { Harness } from "@/protocol/Harness";
 import { useSelection } from "@/runtime/selection";
+import type { HostAway } from "@/runtime/store";
 import { Button } from "@/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/ui/dropdown-menu";
 
@@ -55,6 +56,8 @@ export interface SessionRowProps {
   projectName: string;
   hostName: string | null;
   isLocalHost: boolean;
+  /** Its device is down, or up but out of this client's reach: the session is listed as last heard. */
+  hostAway: HostAway | null;
   onToggleChildren: (id: string) => void;
   onEndRename: () => void;
   onSelect?: () => void;
@@ -250,6 +253,7 @@ export const SessionRow = memo(function SessionRow({
   projectName,
   hostName,
   isLocalHost,
+  hostAway,
   onToggleChildren,
   onEndRename,
   onSelect,
@@ -381,6 +385,9 @@ export const SessionRow = memo(function SessionRow({
         >
           <DeviceIcon name={hostName} isLocal={isLocalHost} className="size-[11px] shrink-0" />
           <span className="truncate">{hostName}</span>
+          {hostAway !== null && (
+            <span className="shrink-0 text-subtle-foreground/70">· {hostAway === "offline" ? "offline" : "not connected"}</span>
+          )}
         </div>
       )}
     </div>

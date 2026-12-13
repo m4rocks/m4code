@@ -172,13 +172,11 @@ fn receipt_thread(method: &str, params: &Value) -> Option<String> {
 async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value) -> Result<Value, RpcError> {
     match method {
         "host.hello" => {
-            if let Some(device_id) = client.identity.device.as_deref()
-                && let Some(kind) = params
-                    .get("client")
-                    .and_then(|c| c.get("kind"))
-                    .and_then(|k| serde_json::from_value::<crate::protocol::ClientKind>(k.clone()).ok())
-            {
-                host.set_device_kind(device_id, kind);
+            if let Some(device_id) = client.identity.device.as_deref() {
+                let kind = params.get("clientKind").and_then(|k| serde_json::from_value::<crate::protocol::ClientKind>(k.clone()).ok());
+                // Bounded, since it is stored and passed on to every peer.
+                let client_id = params.get("clientId").and_then(Value::as_str).filter(|id| !id.is_empty() && id.len() <= 64);
+                host.db.set_device_client(device_id, kind, client_id);
             }
             let welcome = Welcome {
                 host: host.descriptor(),

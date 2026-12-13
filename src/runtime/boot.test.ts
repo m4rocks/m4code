@@ -233,7 +233,7 @@ describe("runtime wiring", () => {
     socket.open();
     await settle();
 
-    expect(mocks.hello).toHaveBeenCalledWith({ clientKind: "mobile", deviceName: "Safari on iPhone" });
+    expect(mocks.hello).toHaveBeenCalledWith({ clientKind: "mobile", clientId: expect.any(String), deviceName: "Safari on iPhone" });
     stop();
     agent.mockRestore();
   });

@@ -116,12 +116,44 @@ export function linkedHostName(deviceName: string): string | null {
   return match ? match[1]!.trim() : null;
 }
 
+/** Whether this page may open a host's socket: an HTTPS page cannot open a plain one, except on loopback. */
+export function pageCanReach(wsUrl: string): boolean {
+  if (typeof location === "undefined" || location.protocol !== "https:") return true;
+  try {
+    const url = new URL(wsUrl);
+    return url.protocol === "wss:" || isLoopbackHost(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
+/** The socket URL of a host's advertised address, when this page may open it; else null. */
+export function reachableSocketUrl(address: string): string | null {
+  const wsUrl = normalizeHostUrl(address)?.wsUrl ?? null;
+  return wsUrl !== null && pageCanReach(wsUrl) ? wsUrl : null;
+}
+
 /** Formats a stored `ws://` / `wss://` URL as a concise `host:port` label. */
 export function displayHostAddress(wsUrl: string): string {
   try {
     return new URL(httpBase(wsUrl)).host;
   } catch {
     return wsUrl;
+  }
+}
+
+/**
+ * How the app names a desktop by its address: a MagicDNS address is its machine name (`buzzard`), with the port only
+ * when it is not `TAILNET_PORT`, since typing that name back reaches the same host. Any other address stays `host:port`.
+ */
+export function machineLabel(address: string): string {
+  try {
+    const url = new URL(/^[a-z][a-z\d+-]*:\/\//i.test(address) ? address : `https://${address}`);
+    if (!TAILSCALE_DNS.test(url.hostname)) return url.host;
+    const port = url.port && Number(url.port) !== TAILNET_PORT ? `:${url.port}` : "";
+    return `${url.hostname.split(".")[0]}${port}`;
+  } catch {
+    return address;
   }
 }
 
@@ -214,6 +246,28 @@ export const useHosts = create<HostsState>()((set, get) => {
     },
   };
 });
+
+const CLIENT_ID_KEY = "m4code.clientId";
+let memoryClientId: string | null = null;
+
+/**
+ * The id this client gives every host in `host.hello`, the same on each, so a map of the whole network draws a
+ * browser paired with three desktops once rather than three times.
+ */
+export function clientId(): string {
+  try {
+    let id = localStorage.getItem(CLIENT_ID_KEY);
+    if (!id) {
+      id = crypto.randomUUID();
+      localStorage.setItem(CLIENT_ID_KEY, id);
+    }
+    return id;
+  } catch {
+    // Blocked storage: one id for this page's life.
+    memoryClientId ??= crypto.randomUUID();
+    return memoryClientId;
+  }
+}
 
 /** The token this client already holds on a host, by its id or its socket URL, so pairing again can give it up. */
 export function savedHostToken(url: string, id?: string | null): string | undefined {

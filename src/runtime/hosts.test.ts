@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
-import { normalizeHostUrl, readHostedPairingParams, tailnetOf, useHosts } from "./hosts";
+import { machineLabel, normalizeHostUrl, readHostedPairingParams, tailnetOf, useHosts } from "./hosts";
 
 afterEach(() => {
   localStorage.clear();
@@ -53,6 +53,13 @@ describe("hosts", () => {
     expect(normalizeHostUrl("buzzard")).toBeNull();
     expect(normalizeHostUrl("localhost:1420", "vulture-anoles.ts.net")?.httpBaseUrl).toBe("http://localhost:1420");
     expect(normalizeHostUrl("100.64.0.5:8734", "vulture-anoles.ts.net")?.httpBaseUrl).toBe("http://100.64.0.5:8734");
+  });
+
+  it("names a MagicDNS desktop by its machine name, keeping only a port that is not the default", () => {
+    expect(machineLabel("viglen.vulture-anoles.ts.net:8734")).toBe("viglen");
+    expect(machineLabel("wss://viglen.vulture-anoles.ts.net:8734/ws")).toBe("viglen");
+    expect(machineLabel("https://viglen.vulture-anoles.ts.net:8735")).toBe("viglen:8735");
+    expect(machineLabel("ws://100.64.0.5:8734/ws")).toBe("100.64.0.5:8734");
   });
 
   it("reads the tailnet from a host address", () => {

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Editor, JSONContent } from "@tiptap/react";
-import { ArrowUp, Clock, CornerDownRight, Paperclip, Square } from "lucide-react";
+import { ArrowUp, Clock, CornerDownRight, Paperclip, Square, WifiOff } from "lucide-react";
 import { toast } from "sonner";
 
 import { HarnessLogo } from "@/components/HarnessLogo";
@@ -15,7 +15,7 @@ import type { CodeSymbol } from "@/protocol/CodeSymbol";
 import { api } from "@/runtime/api";
 import { usePendingSends } from "@/runtime/pendingSends";
 import { useSelection } from "@/runtime/selection";
-import { patchThreadOptimistic, useAppStore } from "@/runtime/store";
+import { hostOffline, patchThreadOptimistic, useAppStore } from "@/runtime/store";
 import { useNewSessionTarget } from "@/sessions/newSession";
 import { readSetting, settingChoice } from "@/settings/settings.logic";
 import { Spinner } from "@/ui/spinner";
@@ -101,6 +101,18 @@ export function Composer({
         ? targetHostPref
         : (primaryHostId ?? orderedEnvironments.find((e) => e.status === "open")?.id ?? orderedEnvironments[0]?.id ?? null);
   const targetEnv = targetHostId !== null ? environments[targetHostId] : undefined;
+  // A session on a desktop this client is not connected to is listed as last heard, with nowhere to send to; one on a
+  // connected desktop that dropped keeps what is sent until it is back.
+  const remoteHost = useAppStore((s) =>
+    threadId !== null && targetHostId !== null && targetEnv === undefined ? (s.remoteHosts[targetHostId] ?? null) : null,
+  );
+  const remoteHostName = remoteHost?.name ?? null;
+  const unreachable = threadId !== null && targetEnv === undefined;
+  const offlineHostName = unreachable
+    ? (remoteHostName ?? "Its desktop")
+    : threadId !== null && targetEnv !== undefined && hostOffline(targetEnv.status)
+      ? targetEnv.name
+      : null;
   const projects = targetEnv ? targetEnv.projects : allProjects;
   const harnesses = targetEnv ? targetEnv.harnesses : allHarnesses;
   const settings = useAppStore((s) => (targetHostId !== null ? s.environments[targetHostId]?.settings : null) ?? s.settings);
@@ -249,7 +261,8 @@ export function Composer({
   const highlighted = clampIndex(menu?.index ?? 0, rows.length);
   const canStart = threadId !== null || (newSession.projectId !== null && newSession.harness !== null);
   const stoppable = threadId !== null && (working || sentPending) && empty && attachmentCount === 0 && uploading === 0;
-  const canSend = (!empty || attachmentCount > 0) && uploading === 0 && (threadId !== null || !sending) && canStart;
+  const canSend =
+    (!empty || attachmentCount > 0) && uploading === 0 && (threadId !== null || !sending) && canStart && !unreachable;
   const modLabel = modifierLabel(typeof navigator === "undefined" ? "" : navigator.userAgent);
 
   useEffect(() => {
@@ -577,6 +590,27 @@ export function Composer({
 
             {threadId !== null && <SessionStatusNotice thread={summary} />}
 
+            {offlineHostName !== null && (
+              <ComposerNotice
+                icon={<WifiOff />}
+                tone="warning"
+                title={
+                  remoteHost?.away === "needsHttps"
+                    ? `${offlineHostName} is up, but a browser can only open it over Tailscale HTTPS, which it does not serve yet.`
+                    : undefined
+                }
+              >
+                <span className="font-medium text-foreground">{offlineHostName}</span>{" "}
+                {remoteHost?.away === "needsHttps"
+                  ? "needs Tailscale HTTPS to open here."
+                  : remoteHost?.away === "notConnected"
+                    ? "is not connected here yet."
+                    : unreachable
+                      ? "is offline. Its conversation opens when it is back."
+                      : "is offline. Messages send when it reconnects."}
+              </ComposerNotice>
+            )}
+
             {staged && threadId !== null && (
               <ComposerNotice
                 icon={<HarnessLogo harness={staged.harness} className="size-3" />}
@@ -727,6 +761,7 @@ export function Composer({
                 environments={orderedEnvironments}
                 value={targetHostId}
                 locked={threadId !== null}
+                remoteName={remoteHostName}
                 onPick={pickDevice}
               />
               {threadId === null && (
