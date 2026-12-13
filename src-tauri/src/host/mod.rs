@@ -289,7 +289,11 @@ impl Host {
 
     /// The environment settings, in the legacy `Settings` shape the harness adapters read.
     pub fn settings(&self) -> crate::store::Settings {
-        self.db.setting("environment", "settings").and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
+        self.stored_settings().settings
+    }
+
+    fn stored_settings(&self) -> crate::store::StoredSettings {
+        crate::store::StoredSettings::read(self.db.setting("environment", "settings"))
     }
 
     pub fn settings_value(&self) -> Value {
@@ -310,26 +314,27 @@ impl Host {
         let _guard = self.settings_lock.lock().unwrap();
         let mut client: Option<Value> = None;
         let mut current: Option<Value> = None;
+        let mut changed_keys = Vec::new();
         for (path, value) in updates {
             if let Some(rest) = path.strip_prefix("client.") {
                 let target = client.get_or_insert_with(|| self.db.setting("environment", "client").unwrap_or_else(|| json!({})));
                 set_path(target, rest, (*value).clone());
             } else {
-                let target = match current.as_mut() {
-                    Some(v) => v,
-                    None => {
-                        let v = serde_json::to_value(self.settings()).map_err(|e| e.to_string())?;
-                        current.insert(v)
-                    }
-                };
+                // From the saved value, never from defaults: a key this build cannot read is still written back.
+                let target = current.get_or_insert_with(|| self.stored_settings().to_value());
                 set_path(target, path, (*value).clone());
+                changed_keys.push(path.split('.').next().unwrap_or(path));
             }
         }
         if let Some(current) = current {
-            let parsed: crate::store::Settings =
-                serde_json::from_value(current).map_err(|e| format!("That setting is not valid: {e}"))?;
-            let wake_lock = parsed.wake_lock;
-            self.db.set_setting("environment", "settings", &serde_json::to_value(parsed).map_err(|e| e.to_string())?);
+            let stored = crate::store::StoredSettings::read(Some(current));
+            if let Some(key) = changed_keys.iter().find(|key| stored.unreadable.contains_key(**key)) {
+                let alone = json!({ *key: stored.unreadable[*key] });
+                let why = serde_json::from_value::<crate::store::Settings>(alone).err().map(|e| e.to_string()).unwrap_or_default();
+                return Err(format!("That setting is not valid: {why}"));
+            }
+            let wake_lock = stored.settings.wake_lock;
+            self.db.set_setting("environment", "settings", &stored.to_value());
             self.sync_wake_lock(wake_lock);
         }
         if let Some(client) = client {
@@ -1127,6 +1132,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let host = Host::open(dir.path().to_path_buf()).unwrap();
         (host, dir)
+    }
+
+    #[test]
+    fn saving_a_setting_never_resets_the_others_when_one_is_unreadable() {
+        let (host, _data) = host();
+        let saved = json!({ "follow_up": "steer", "auto_compact_threshold": 50, "limit_policy": { "kind": "from-another-version" } });
+        host.db.set_setting("environment", "settings", &saved);
+        assert_eq!(host.settings().follow_up, crate::store::FollowUp::Steer, "the readable settings still load");
+        host.set_setting("remove_merged_worktrees", json!(true)).unwrap();
+        let stored = host.db.setting("environment", "settings").unwrap();
+        assert_eq!(stored["follow_up"], json!("steer"));
+        assert_eq!(stored["auto_compact_threshold"], json!(50));
+        assert_eq!(stored["remove_merged_worktrees"], json!(true));
+        assert_eq!(stored["limit_policy"], json!({ "kind": "from-another-version" }), "the unreadable one is kept as saved");
+        assert!(host.set_setting("limit_policy.kind", json!("nonsense")).is_err(), "a bad value is still refused");
     }
 
     #[test]
