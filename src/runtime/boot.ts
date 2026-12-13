@@ -10,7 +10,7 @@ import type { PeerSummary } from "@/protocol/PeerSummary";
 import { api, registerConnection, rekeyConnection, unregisterConnection } from "./api";
 import { loadThread, routeEvent } from "./details";
 import { createEventBatcher } from "./eventBatch";
-import { desktopLinkName, displayHostAddress, normalizeHostUrl, useHosts, type SavedHost } from "./hosts";
+import { desktopLinkName, displayHostAddress, normalizeHostUrl, savedHostToken, useHosts, type SavedHost } from "./hosts";
 import { Connection } from "./rpc";
 import { tryRestoreSelection, useSelection } from "./selection";
 import { useAppStore } from "./store";
@@ -210,7 +210,7 @@ export async function connectDiscoveredPeer(
       platform.kind === "desktop"
         ? desktopLinkName(useAppStore.getState().environments[localEnvironmentId() ?? ""]?.name ?? platform.platformName)
         : deviceName(platform);
-    const outcome = await pair(normalized.wsUrl, invite.code, label);
+    const outcome = await pair(normalized.wsUrl, invite.code, label, savedHostToken(normalized.wsUrl, invite.hostId));
     if (!outcome.ok) return fail(`Could not connect to ${invite.hostName}`, outcome.message);
     const saved: SavedHost = {
       id: outcome.environmentId ?? invite.hostId,
@@ -278,7 +278,8 @@ function mountHost(
           toast.error(`Disconnected from ${entry.name}`, {
             description: "Pairing was revoked on that machine.",
           });
-          disconnectHost(entry.realId, false);
+          // Dismissed as well: re-pairing through a linked peer on the next peers event would undo the revoke.
+          void disconnectHost(entry.realId);
         })
         .finally(() => {
           entry.probingAuth = false;
@@ -350,13 +351,21 @@ function unmountHost(entry: MountedHost): void {
   useAppStore.getState().removeEnvironment(entry.realId);
 }
 
-/** Disconnects and removes a remote host without affecting the local host or other connected devices. */
-export function disconnectHost(hostId: string, dismiss = true): void {
+/**
+ * Disconnects and removes a remote host without affecting the local host or other connected devices, and dismisses it
+ * so a linked peer does not pair it again. While the socket is still open this client first revokes its own device
+ * there, so the host does not keep listing a client that no longer holds the token.
+ */
+export async function disconnectHost(hostId: string): Promise<void> {
   const entry = findMounted(hostId);
   if (entry && !entry.isLocal) {
+    if (entry.connection.getStatus() === "open") {
+      const self = await api.devices(entry.realId).then((devices) => devices.find((device) => device.current), () => undefined);
+      if (self) await api.revokeDevice(self.id, entry.realId).catch(() => undefined);
+    }
     unmountHost(entry);
   }
-  useHosts.getState().removeHost(hostId, dismiss);
+  useHosts.getState().removeHost(hostId, true);
 }
 
 /** Starts the multi-host runtime once; later calls (React StrictMode mounts twice) return the same instance. */

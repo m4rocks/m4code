@@ -563,16 +563,24 @@ struct PairBody {
     name: String,
     #[serde(default)]
     peer: Option<super::peers::PeerBacklink>,
+    /// The token this client held here before, if any.
+    #[serde(default)]
+    replaces: Option<String>,
 }
 
 /// Redeem a pairing code. Unauthenticated by design; the code is the credential. Returns the bearer token and host
 /// metadata so hosted web clients and remote desktops can connect cross-origin over the tailnet. If the caller sends a
-/// `peer` backlink, this host automatically links back to it so device-to-device pairing is bi-directional.
-async fn pair(State(host): State<Arc<Host>>, axum::Json(body): axum::Json<PairBody>) -> Response {
-    match host.auth.redeem(&host.db, &body.code, &body.name) {
+/// `peer` backlink, this host automatically links back to it so device-to-device pairing is bi-directional. A client
+/// pairing again gives up the device its old token (sent, or its cookie) named, so it is listed once.
+async fn pair(State(host): State<Arc<Host>>, headers: HeaderMap, axum::Json(body): axum::Json<PairBody>) -> Response {
+    let replaces = body.replaces.clone().or_else(|| cookie(&headers, "m4code_token"));
+    let replaced = replaces.as_deref().and_then(|token| host.auth.check(&host.db, token)).and_then(|identity| identity.device);
+    match host.auth.redeem(&host.db, &body.code, &body.name, replaces.as_deref()) {
         Ok((device_id, token)) => {
             if let Some(backlink) = body.peer {
                 super::peers::accept_backlink(&host, backlink, device_id);
+            } else if let Some(old) = replaced {
+                super::peers::move_return_device(&host, &old, &device_id);
             }
             let cookie = format!("m4code_token={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000");
             let mut response = axum::Json(json!({
@@ -653,10 +661,11 @@ async fn peer_unlink(
     headers: HeaderMap,
     axum::Json(body): axum::Json<PeerUnlinkBody>,
 ) -> Response {
-    if let Err((status, why)) = require_orchestrate(&host, &headers) {
-        return (status, axum::Json(json!({"error": why}))).into_response();
-    }
-    super::peers::handle_remote_unlink(&host, &body.environment_id);
+    let identity = match require_orchestrate(&host, &headers) {
+        Ok(identity) => identity,
+        Err((status, why)) => return (status, axum::Json(json!({"error": why}))).into_response(),
+    };
+    super::peers::handle_remote_unlink(&host, &body.environment_id, identity.device.as_deref());
     axum::Json(json!({"ok": true})).into_response()
 }
 
@@ -679,7 +688,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let host = Host::open(dir.path().to_path_buf()).unwrap();
         let (code, _) = host.auth.open_pairing();
-        let (_, token) = host.auth.redeem(&host.db, &code, "Hosted Web").unwrap();
+        let (_, token) = host.auth.redeem(&host.db, &code, "Hosted Web", None).unwrap();
 
         let mut bearer_headers = HeaderMap::new();
         bearer_headers.insert(header::ORIGIN, HeaderValue::from_static("https://app.m4code.dev"));
@@ -727,7 +736,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let host = crate::host::Host::open(dir.path().to_path_buf()).unwrap();
         let before = crate::store::db::devices_epoch();
-        host.db.revoke_device("nobody");
+        let (id, _) = host.auth.mint_device(&host.db, "phone");
+        host.db.revoke_device(&id);
         assert!(crate::store::db::devices_epoch() > before, "a revoke left open sockets trusting their tokens");
     }
 

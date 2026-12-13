@@ -92,13 +92,16 @@ export async function isUnpaired(wsUrl: string, token: string | null = null): Pr
   }
 }
 
-export async function pair(wsUrl: string, code: string, name: string): Promise<PairOutcome> {
+/** `replaces` is the token this client already holds on that host, if any (`savedHostToken`). */
+export async function pair(wsUrl: string, code: string, name: string, replaces?: string): Promise<PairOutcome> {
   let response: Response;
   try {
     response = await fetch(pairUrl(wsUrl), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ code: normalizeCode(code), name: name.trim() }),
+      // Pairing again with a host this client already holds a token for hands that token in, so the host drops the
+      // device it named instead of listing this client twice.
+      body: JSON.stringify({ code: normalizeCode(code), name: name.trim(), replaces }),
       signal: AbortSignal.timeout(PAIR_TIMEOUT_MS),
     });
   } catch {

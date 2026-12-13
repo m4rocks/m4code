@@ -214,3 +214,8 @@ export const useHosts = create<HostsState>()((set, get) => {
     },
   };
 });
+
+/** The token this client already holds on a host, by its id or its socket URL, so pairing again can give it up. */
+export function savedHostToken(url: string, id?: string | null): string | undefined {
+  return useHosts.getState().hosts.find((host) => host.url === url || (id != null && host.id === id))?.token;
+}

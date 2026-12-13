@@ -24,7 +24,7 @@ import { usePlatform } from "@/platform/usePlatform";
 import type { Pairing } from "@/protocol/Pairing";
 import { api } from "@/runtime/api";
 import { connectDiscoveredPeer, connectSavedHost, disconnectHost } from "@/runtime/boot";
-import { normalizeHostUrl, readHostedPairingParams, TAILNET_PORT, tailnetOf, useHosts } from "@/runtime/hosts";
+import { normalizeHostUrl, readHostedPairingParams, savedHostToken, TAILNET_PORT, tailnetOf, useHosts } from "@/runtime/hosts";
 import { useAppStore } from "@/runtime/store";
 import { Badge } from "@/ui/badge";
 import { Button } from "@/ui/button";
@@ -255,7 +255,7 @@ export function DevicesSection() {
       return;
     }
 
-    void pair(normalizedRemote.wsUrl, remoteCode, deviceNameFromUserAgent(navigator.userAgent))
+    void pair(normalizedRemote.wsUrl, remoteCode, deviceNameFromUserAgent(navigator.userAgent), savedHostToken(normalizedRemote.wsUrl))
       .then((outcome) => {
         if (!outcome.ok) return setRemoteError(outcome.message);
         const saved = {
@@ -277,8 +277,8 @@ export function DevicesSection() {
     setBusy(`disconnect:${host.id}`);
     const unlink = localEnv && localEnv.id !== host.id ? api.unlinkPeer(host.id, localEnv.id).catch(() => undefined) : Promise.resolve();
     void unlink
+      .then(() => disconnectHost(host.id))
       .then(() => {
-        disconnectHost(host.id, true);
         setSelected(null);
         toast.success(`Disconnected from ${host.name}`);
         window.setTimeout(rescanNetwork, 300);
