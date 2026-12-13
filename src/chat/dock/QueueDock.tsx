@@ -11,6 +11,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/ui/collap
 import { editQueuedInComposer, notifyFailure, sendQueuedNow } from "../actions";
 import { firstLine } from "../markdown/markdown.logic";
 import { shownText } from "../message/retry.logic";
+import { isHiddenPrompt } from "../timeline/report.logic";
 
 /**
  * Messages waiting for the running turn, rendered as a single compact collapsible card right above the composer.
@@ -126,11 +127,12 @@ function QueueRow({
 
 export function QueueDock({
   threadId,
-  queued,
+  queued: rawQueued,
 }: {
   threadId: string;
   queued: QueuedMessage[];
 }) {
+  const queued = rawQueued.filter((message) => !isHiddenPrompt(message.text));
   const [tray, setTray] = useState({ count: queued.length, open: queued.length > 0 });
   const harness = useAppStore((state) => state.threads[threadId]?.harness ?? null);
   const harnessInfo = useAppStore((state) =>

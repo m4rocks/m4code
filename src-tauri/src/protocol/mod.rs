@@ -21,7 +21,7 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// What this host can do. A client hides what a host lacks rather than failing on it.
 pub const CAPABILITIES: &[&str] = &[
     "threads", "turn-steering", "turn-steer-restart", "turn-queue", "approvals", "questions", "plans", "attachments", "compaction",
-    "thread.settle", "thread.snooze", "thread.pin", "thread.archive", "usage.windows", "usage.pace",
+    "thread.snooze", "thread.pin", "thread.archive", "usage.windows", "usage.pace",
     "git.status", "git.diff", "git.commit", "git.push", "git.checkpoints", "git.worktrees", "worktrees.switch", "files.read",
     "files.write", "files.search", "terminal", "skills", "github", "platform", "devices.pair", "peers", "handoff", "side-chat",
     "cards",
@@ -113,7 +113,6 @@ pub struct ThreadSummary {
     pub created_at: i64,
     pub last_activity: i64,
     pub last_visited_at: Option<i64>,
-    pub settled_at: Option<i64>,
     pub snoozed_until: Option<i64>,
     pub pinned_at: Option<i64>,
     pub archived_at: Option<i64>,

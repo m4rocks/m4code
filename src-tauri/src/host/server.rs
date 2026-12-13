@@ -236,6 +236,7 @@ pub fn router(host: Arc<Host>) -> Router {
         // ever sees it, and only attachments are that large.
         .route("/attachments", post(upload).layer(DefaultBodyLimit::max(MAX_UPLOAD)))
         .route("/attachments/{id}", get(download))
+        .route("/files/image", get(download_image))
         .route("/pair", post(pair))
         .route("/sync", post(peer_sync))
         .route("/peer-code", post(peer_code))
@@ -353,7 +354,7 @@ async fn connection(host: Arc<Host>, socket: WebSocket, identity: Identity, toke
         ConnectionGuard { host: host.clone(), connection: connection.clone() }
     });
     let scopes = identity.scopes.clone();
-    let client = Arc::new(tokio::sync::Mutex::new(Client { identity, subscriptions: Default::default() }));
+    let client = Arc::new(tokio::sync::Mutex::new(Client { connection: connection.clone(), identity, subscriptions: Default::default() }));
     let mut events = host.subscribe();
     let forward = {
         let client = client.clone();
@@ -462,7 +463,7 @@ async fn connection(host: Arc<Host>, socket: WebSocket, identity: Identity, toke
                 if method.starts_with("threads.get") || method.starts_with("threads.unsubscribe") || method == "host.hello" {
                     rpc::dispatch(&host, &mut client, &method, params).await
                 } else {
-                    let mut snapshot = Client { identity: client.identity.clone(), subscriptions: Default::default() };
+                    let mut snapshot = Client { connection: client.connection.clone(), identity: client.identity.clone(), subscriptions: Default::default() };
                     drop(client);
                     rpc::dispatch(&host, &mut snapshot, &method, params).await
                 }
@@ -554,6 +555,60 @@ async fn download(State(host): State<Arc<Host>>, headers: HeaderMap, Query(query
     match tokio::fs::read(host.blob_path(&sha)).await {
         Ok(bytes) => ([(header::CONTENT_TYPE, mime), (FILE_NAME, name)], bytes).into_response(),
         Err(_) => (StatusCode::GONE, "That attachment expired.").into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct ImageFileQuery {
+    path: String,
+    #[serde(default)]
+    token: Option<String>,
+}
+
+fn image_mime(path: &std::path::Path) -> Option<&'static str> {
+    match path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
+        Some("png") => Some("image/png"),
+        Some("jpg" | "jpeg") => Some("image/jpeg"),
+        Some("gif") => Some("image/gif"),
+        Some("webp") => Some("image/webp"),
+        Some("bmp") => Some("image/bmp"),
+        Some("ico") => Some("image/x-icon"),
+        Some("avif") => Some("image/avif"),
+        Some("svg") => Some("image/svg+xml"),
+        _ => None,
+    }
+}
+
+async fn download_image(State(host): State<Arc<Host>>, headers: HeaderMap, Query(query): Query<ImageFileQuery>) -> Response {
+    if let Err((status, why)) = identify(&host, &headers, query.token.as_deref()) {
+        return (status, why).into_response();
+    }
+    let path = match super::workers::files::guarded(&host, &query.path) {
+        Ok(path) => path,
+        Err(err) => return (StatusCode::FORBIDDEN, err.message).into_response(),
+    };
+    let Some(mime) = image_mime(&path) else {
+        return (StatusCode::UNSUPPORTED_MEDIA_TYPE, "Not a supported image file.").into_response();
+    };
+    let Ok(meta) = tokio::fs::metadata(&path).await else {
+        return (StatusCode::NOT_FOUND, "Image not found.").into_response();
+    };
+    if !meta.is_file() {
+        return (StatusCode::NOT_FOUND, "Image not found.").into_response();
+    }
+    if meta.len() > MAX_UPLOAD as u64 {
+        return (StatusCode::PAYLOAD_TOO_LARGE, "Image is too large.").into_response();
+    }
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => (
+            [
+                (header::CONTENT_TYPE, mime),
+                (header::HeaderName::from_static("content-security-policy"), "sandbox"),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Err(_) => (StatusCode::NOT_FOUND, "Image not found.").into_response(),
     }
 }
 

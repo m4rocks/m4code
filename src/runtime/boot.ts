@@ -147,6 +147,10 @@ async function reloadHost(entry: MountedHost, platform: Platform): Promise<void>
     rekeyConnection(oldId, newId);
   }
   entry.name = welcome.host.hostName || entry.name;
+  // Sync current page visibility immediately on (re)connect so a backgrounded mobile tab still receives web push.
+  if (typeof document !== "undefined") {
+    void api.setVisibility(document.visibilityState === "visible", entry.realId).catch(() => {});
+  }
 
   // Keep saved remote host metadata (display name / id) fresh in localStorage.
   if (!entry.isLocal && entry.token) {
@@ -504,17 +508,21 @@ async function start(): Promise<Runtime> {
   }
 
   // A phone freezes a backgrounded page's sockets; on its way back every host's socket proves it is alive or is
-  // replaced, instead of the conversation sitting stale until the silence check notices.
-  const resume = () => {
-    if (document.visibilityState !== "visible") return;
-    for (const entry of mounted.values()) entry.connection.check();
+  // replaced, instead of the conversation sitting stale until the silence check notices. Also tell every host
+  // whether the app is open so it skips web push while the user is already looking at it.
+  const reportVisibility = () => {
+    const visible = document.visibilityState === "visible";
+    for (const [hostId, entry] of mounted.entries()) {
+      void api.setVisibility(visible, hostId).catch(() => {});
+      if (visible) entry.connection.check();
+    }
   };
   const restored = (event: PageTransitionEvent) => {
-    if (event.persisted) resume();
+    if (event.persisted) reportVisibility();
   };
-  document.addEventListener("visibilitychange", resume);
+  document.addEventListener("visibilitychange", reportVisibility);
   window.addEventListener("pageshow", restored);
-  window.addEventListener("online", resume);
+  window.addEventListener("online", reportVisibility);
   const detachBadge = platform.kind === "desktop" ? () => {} : installAppBadge();
   const detachMemory = rememberSessions();
 
@@ -528,9 +536,9 @@ async function start(): Promise<Runtime> {
       }
     },
     stop: () => {
-      document.removeEventListener("visibilitychange", resume);
+      document.removeEventListener("visibilitychange", reportVisibility);
       window.removeEventListener("pageshow", restored);
-      window.removeEventListener("online", resume);
+      window.removeEventListener("online", reportVisibility);
       detachBadge();
       detachMemory();
       for (const entry of [...mounted.values()]) {
@@ -604,6 +612,8 @@ function notify(platform: Platform, title: string, body: string, kind: NotifyKin
   // The Tauri shell shows `notify` events itself while its window is unfocused; showing them here too doubles them.
   if (platform.kind === "desktop") return;
   if (kind === "info") return;
+  // Don't pop notifications on mobile/web while the app is open in the foreground.
+  if (typeof document !== "undefined" && document.visibilityState === "visible") return;
   // With push on, every host pushes this notice too, and the worker shows that one.
   if (pushEnabled()) return;
   platform.notify(title, body, threadId).catch(() => {

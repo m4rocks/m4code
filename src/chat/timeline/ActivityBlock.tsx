@@ -1,6 +1,7 @@
 import { Brain, CircleCheck, CircleStop, FileText, MessageSquare, Square } from "lucide-react";
 import { memo, useEffect, useState } from "react";
 
+import { cn } from "@/lib/utils";
 import { Button } from "@/ui/button";
 import { Spinner } from "@/ui/spinner";
 import {
@@ -188,7 +189,12 @@ export const ActivityBlock = memo(function ActivityBlock({
       aria-live={live ? "polite" : undefined}
       className="py-1"
     >
-      <div className="flex min-h-7 min-w-0 items-center gap-2">
+      <div
+        className={cn(
+          "flex min-h-7 min-w-0 items-center gap-2",
+          expanded && steps.length > 0 && "sticky top-0 z-10 -mx-1 bg-background/95 px-1 py-1 backdrop-blur-xs",
+        )}
+      >
         {steps.length > 0 ? (
           <TraceCollapsibleTrigger className="min-w-0">{line}</TraceCollapsibleTrigger>
         ) : (

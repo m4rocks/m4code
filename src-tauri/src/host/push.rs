@@ -38,6 +38,7 @@ pub fn parse_subscription(endpoint: &str, p256dh: &str, auth: &str, vapid_privat
     };
     let subscription = PushSubscription {
         endpoint: endpoint.to_string(),
+        device_id: String::new(),
         p256dh: decode("p256dh", p256dh, 65)?,
         auth: decode("auth", auth, 16)?,
         vapid_private: decode("vapidPrivate", vapid_private, 32)?,
@@ -70,7 +71,13 @@ fn clip(text: &str) -> &str {
 /// Sends a notice to every subscribed browser, off the caller's thread. A subscription the push service no longer
 /// knows (the browser unsubscribed, or the app was removed) is dropped.
 pub fn deliver(host: &Arc<Host>, thread_id: Option<&str>, title: &str, body: &str, kind: NotifyKind) {
-    let subscriptions = host.db.push_subscriptions();
+    let visible = host.visible_devices();
+    let subscriptions: Vec<_> = host
+        .db
+        .push_subscriptions()
+        .into_iter()
+        .filter(|s| !visible.contains(&s.device_id))
+        .collect();
     if subscriptions.is_empty() {
         return;
     }

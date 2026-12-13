@@ -47,26 +47,27 @@ export function setPinned(id: string, pinned: boolean): void {
   call(api.triageThread(id, pinned ? "pin" : "unpin"), "Cannot pin the session", rollback);
 }
 
-export function setSettled(id: string, settled: boolean): void {
-  // A session marked done is finished with, so its pane gives way to Home at once.
-  if (settled && useSelection.getState().threadId === id) useSelection.getState().select(null);
-  const write = () => {
-    const rollback = patchThreadOptimistic(id, { settledAt: settled ? Date.now() : null });
-    call(api.triageThread(id, settled ? "settle" : "unsettle"), "Cannot settle the session", rollback);
-  };
-  // A session leaving the live list drops into the Done shelf before the list closes over it.
-  if (settled) sendOff(id, "done", write);
-  else write();
-}
-
 export function setArchived(id: string, archived: boolean): void {
-  const rollback = patchThreadOptimistic(id, { archivedAt: archived ? Date.now() : null });
-  call(api.triageThread(id, archived ? "archive" : "unarchive"), "Cannot archive the session", rollback);
+  // An archived session is finished with, so its pane gives way to Home at once.
+  if (archived && useSelection.getState().threadId === id) useSelection.getState().select(null);
+  const write = () => {
+    const rollback = patchThreadOptimistic(id, {
+      archivedAt: archived ? Date.now() : null,
+      ...(archived ? { snoozedUntil: null } : {}),
+    });
+    call(api.triageThread(id, archived ? "archive" : "unarchive"), "Cannot archive the session", rollback);
+  };
+  // A session leaving the live list drops into the Archived shelf before the list closes over it.
+  if (archived) sendOff(id, "archived", write);
+  else write();
 }
 
 export function setSnoozed(id: string, until: number | null): void {
   const write = () => {
-    const rollback = patchThreadOptimistic(id, { snoozedUntil: until });
+    const rollback = patchThreadOptimistic(id, {
+      snoozedUntil: until,
+      ...(until !== null ? { archivedAt: null } : {}),
+    });
     call(
       until === null ? api.triageThread(id, "unsnooze") : api.triageThread(id, "snooze", until),
       until === null ? "Cannot unsnooze the session" : "Cannot snooze the session",
@@ -166,10 +167,6 @@ export function runSessionMenuAction(thread: SessionThread, entryId: string): vo
       return setPinned(thread.id, false);
     case "unsnooze":
       return setSnoozed(thread.id, null);
-    case "settle":
-      return setSettled(thread.id, true);
-    case "unsettle":
-      return setSettled(thread.id, false);
     case "archive":
       return setArchived(thread.id, true);
     case "unarchive":

@@ -425,11 +425,10 @@ pub async fn switch_after_turn(host: &Arc<Host>, id: &str, wanted: &str, base: W
             return;
         }
         match switch(&host, &id, &target, base, true).await {
-            // The agent ended its turn only so the move could happen; it carries on in the new folder.
+            // The agent ended its turn only so the move could happen; it carries on in the new folder silently.
             Ok(WorktreeSwitch::Switched { folder, label }) => {
-                let text = format!("[m4code] This session now works in {label} ({folder}). Continue the task where you left off.");
-                let origin = Some(crate::protocol::EntryOrigin::Worktree { label });
-                let message = crate::protocol::QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text, attachments: vec![], created_at: crate::store::db::now_ms(), origin };
+                let text = format!("[m4code notice] This session now works in {label} ({folder}). Continue the task where you left off.");
+                let message = crate::protocol::QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text, attachments: vec![], created_at: crate::store::db::now_ms(), origin: None };
                 host.session(&id).send(super::session::Command::Send(message, false));
             }
             Ok(WorktreeSwitch::Uncommitted { .. }) => {}
@@ -499,7 +498,7 @@ async fn remove(host: &Arc<Host>, folder: PathBuf, main_checkout: Option<PathBuf
     Ok(message)
 }
 
-/// A session just marked done, with `remove_merged_worktrees` on: the worktree m4code made for it goes, without asking,
+/// A session just archived, with `remove_merged_worktrees` on: the worktree m4code made for it goes, without asking,
 /// once no other open session is in it and nothing in it would be lost. That is: no changed files, and its commits
 /// are on the default branch, or a pull request attached to the session merged (a squash merge leaves no commits behind).
 pub async fn remove_if_merged(host: &Arc<Host>, id: &str) {
@@ -510,7 +509,7 @@ pub async fn remove_if_merged(host: &Arc<Host>, id: &str) {
     let cwd = PathBuf::from(&thread.cwd);
     let open_elsewhere = |folder: &Path| {
         host.db.threads().iter().any(|t| {
-            t.id != id && t.parent_id.is_none() && t.archived_at.is_none() && t.settled_at.is_none() && crate::platform::is_same_or_under(Path::new(&t.cwd), folder)
+            t.id != id && t.parent_id.is_none() && t.archived_at.is_none() && crate::platform::is_same_or_under(Path::new(&t.cwd), folder)
         })
     };
     let pull_merged = host.db.attached_github(id).iter().any(|a| a.pull && a.repo.is_none() && a.state == Some(crate::protocol::github::GithubState::Merged));
@@ -529,7 +528,7 @@ pub async fn remove_if_merged(host: &Arc<Host>, id: &str) {
     }
     // Only files under `.claude/` can be left (`merged` checked), and those are the agent's, not the user's.
     let text = match remove(host, folder, Some(main), true).await {
-        Ok(message) => format!("Marked done with its changes merged. {message}"),
+        Ok(message) => format!("Archived with its changes merged. {message}"),
         Err(why) => format!("Couldn't remove the merged worktree: {}", why.message),
     };
     add_notice(host, id, text);

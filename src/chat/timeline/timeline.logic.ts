@@ -5,7 +5,7 @@ import type { NoticeEvent } from "@/protocol/NoticeEvent";
 import type { ToolCall } from "@/protocol/ToolCall";
 
 import { classifyNotice } from "./notice.logic";
-import { isHiddenPrompt, parseSubagentReport, typedPart, type SubagentReport } from "./report.logic";
+import { isHiddenPrompt, typedPart } from "./report.logic";
 
 /**
  * Turns a conversation into timeline rows. Consecutive tool calls and thoughts fold into one work group, so a
@@ -119,7 +119,6 @@ export type TimelineRow =
       event: NoticeEvent | null;
     }
   | { kind: "boundary"; key: string; index: number; text: string }
-  | { kind: "report"; key: string; index: number; report: SubagentReport }
   | {
       kind: "work";
       key: string;
@@ -180,12 +179,8 @@ export function buildTimeline(
     if ("User" in entry) {
       const ordinal = seenUsers;
       seenUsers += 1;
-      // The three user entries that are not the user's words: a subagent's report, a hidden system prompt, and a
-      // hand-off whose transcript is already on screen.
-      const report = parseSubagentReport(entry.User);
-      if (report !== null) {
-        rows.push({ kind: "report", key: `report-${index}`, index, report });
-      } else if (!isHiddenPrompt(entry.User)) {
+      // Skip hidden system/subagent prompts and strip hand-off transcripts.
+      if (!isHiddenPrompt(entry.User)) {
         const typed = typedPart(entry.User);
         rows.push({
           kind: "user",
@@ -233,7 +228,7 @@ export function buildTimeline(
 export function userPromptText(entries: Entry[], index: number): string | null {
   for (let at = Math.min(index, entries.length - 1); at >= 0; at -= 1) {
     const entry = entries[at];
-    if ("User" in entry && !isHiddenPrompt(entry.User) && parseSubagentReport(entry.User) === null) {
+    if ("User" in entry && !isHiddenPrompt(entry.User)) {
       return entry.User;
     }
   }

@@ -1965,10 +1965,13 @@ impl Actor {
             ..Default::default()
         };
         let _ = self.host.db.insert_thread(&summary);
+        let notice_title = summary.title.clone();
         self.host.publish(Event::Thread {
             seq: self.host.next_seq(),
             thread: summary,
         });
+        let notice_at = self.thread.notice(format!("Spawned subagent {notice_title} ({}).", self.harness.name()), false);
+        self.changed(notice_at);
         self.native_subagents.insert(
             call_id.to_string(),
             NativeSubagent {
@@ -2935,8 +2938,9 @@ mod tests {
         actor.flush_publish();
         actor.save();
 
-        // Parent timeline stays clean (only the single subagent tool call).
-        assert_eq!(actor.thread.entries.len(), 1);
+        // Parent timeline holds the subagent tool call and its spawn notice (child's internal steps stay on the child).
+        assert_eq!(actor.thread.entries.len(), 2);
+        assert!(actor.thread.entries.iter().any(|e| matches!(e, Entry::Notice { text, error: false, .. } if text.starts_with("Spawned subagent "))));
         // Child thread holds prompt + child's internal tool call + child's assistant reply, and settled to Idle.
         let child_row = host.db.thread(&child_id).unwrap();
         assert_eq!(child_row.status, ThreadStatus::Idle);

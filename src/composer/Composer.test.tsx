@@ -59,7 +59,6 @@ function summary(overrides: Partial<ThreadSummary> = {}): ThreadSummary {
     createdAt: 0,
     lastActivity: 0,
     lastVisitedAt: null,
-    settledAt: null,
     snoozedUntil: null,
     pinnedAt: null,
     archivedAt: null,

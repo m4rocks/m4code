@@ -241,14 +241,14 @@ export function Shell() {
     <div
       className={cn(
         "flex h-full min-h-0 flex-col bg-background",
-        narrow && viewport.height !== null ? "fixed inset-x-0 top-0" : "relative",
+        narrow ? "fixed inset-x-0 top-0" : "relative",
       )}
       // The bottom inset is `[data-shell]` in theme.css: it gives way while the keyboard is up.
       data-shell=""
       data-keyboard={narrow && viewport.keyboardOpen ? "" : undefined}
       style={{
         ...(narrow && viewport.height !== null ? { height: `${viewport.height}px` } : undefined),
-        ...(narrow && viewport.offsetTop > 0 ? { transform: `translateY(${viewport.offsetTop}px)` } : undefined),
+        ...(narrow && viewport.offsetTop > 0 ? { transform: `translate3d(0, ${viewport.offsetTop}px, 0)` } : undefined),
         paddingTop: "env(safe-area-inset-top)",
         paddingLeft: "env(safe-area-inset-left)",
         paddingRight: "env(safe-area-inset-right)",

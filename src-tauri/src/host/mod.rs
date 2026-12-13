@@ -66,6 +66,8 @@ pub struct Host {
     discovered_peers: Mutex<HashMap<String, peers::DiscoveredPeer>>,
     /// Active WebSocket connections mapped to their paired device id.
     active_connections: Mutex<HashMap<String, String>>,
+    /// Active connections whose client page is currently hidden/backgrounded.
+    hidden_connections: Mutex<HashSet<String>>,
     /// Paired clients reported by remote peers during sync.
     peer_clients: Mutex<HashMap<String, Vec<Device>>>,
     /// Sessions reported by remote peers during sync, so a client that cannot reach a host still sees its sessions.
@@ -118,6 +120,7 @@ impl Host {
             tailscale_https_error: Default::default(),
             discovered_peers: Default::default(),
             active_connections: Default::default(),
+            hidden_connections: Default::default(),
             peer_clients: Default::default(),
             peer_threads: Default::default(),
             settings_lock: Default::default(),
@@ -218,6 +221,27 @@ impl Host {
 
     pub fn unregister_device_connection(&self, connection_id: &str) {
         self.active_connections.lock().unwrap().remove(connection_id);
+        self.hidden_connections.lock().unwrap().remove(connection_id);
+    }
+
+    pub fn set_connection_visible(&self, connection_id: &str, visible: bool) {
+        if visible {
+            self.hidden_connections.lock().unwrap().remove(connection_id);
+        } else if self.active_connections.lock().unwrap().contains_key(connection_id) {
+            self.hidden_connections.lock().unwrap().insert(connection_id.to_string());
+        }
+    }
+
+    /// Paired devices that currently have an open, visible client window connected to this host.
+    pub fn visible_devices(&self) -> HashSet<String> {
+        let hidden = self.hidden_connections.lock().unwrap();
+        self.active_connections
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(conn, _)| !hidden.contains(conn.as_str()))
+            .map(|(_, device)| device.clone())
+            .collect()
     }
 
     pub fn devices_with_status(&self, current_device: Option<&str>) -> Vec<Device> {

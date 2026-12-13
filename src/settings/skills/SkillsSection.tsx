@@ -236,7 +236,7 @@ export function SkillsSection() {
 
   return (
     <div className="flex flex-col">
-      <div className="flex flex-wrap items-end justify-between gap-2 border-b border-border px-6">
+      <div className="flex flex-wrap items-end justify-between gap-2 border-b border-border px-4 md:px-6">
         <div role="tablist" aria-label="Skills view" className="flex items-center gap-4">
           {(
             [
@@ -298,7 +298,7 @@ export function SkillsSection() {
             </SettingsSection>
           ) : (
             <>
-              <div className="mt-4 flex items-center gap-2 px-6">
+              <div className="mt-4 flex flex-wrap items-center gap-2 px-4 md:px-6">
                 <SearchInput
                   label="Filter installed skills"
                   placeholder="Filter installed skills…"
@@ -408,7 +408,7 @@ export function SkillsSection() {
               setTab("browse");
               setSearchQuery(trimmed === "" ? null : trimmed);
             }}
-            className="mt-4 flex items-center gap-2 px-6"
+            className="mt-4 flex flex-wrap items-center gap-2 px-4 md:px-6"
           >
             <SearchInput
               label="Search skills.sh or GitHub owner/repo"

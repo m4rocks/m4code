@@ -46,3 +46,13 @@ export async function uploadAttachment(file: File, hostId?: string | null): Prom
   if (!response.ok) throw new Error(`the host refused ${file.name} (${response.status})`);
   return (await response.json()) as Attachment;
 }
+
+/** `GET /files/image?path=<path>`: a workspace or local image referenced in Markdown. */
+export async function downloadImageFile(path: string, hostId?: string | null): Promise<Blob> {
+  const endpoint = getConnectionEndpoint(hostId) ?? (await (await getPlatform()).connection());
+  const headers: Record<string, string> = {};
+  if (endpoint.token) headers.Authorization = `Bearer ${endpoint.token}`;
+  const response = await fetch(`${httpBase(endpoint.url)}/files/image?path=${encodeURIComponent(path)}`, { headers });
+  if (!response.ok) throw new Error(`the host could not send image ${path} (${response.status})`);
+  return response.blob();
+}

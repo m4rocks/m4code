@@ -1,7 +1,7 @@
 //! m4code's built-in MCP server (`m4code --mcp-title`), wired into every harness session over stdio.
 //!
 //! Provides shared tools for GitHub attachment, session linking, model switching, subagents, and questions.
-//! Session-specific instructions describe the workspace and the app's inline UI.
+//! Session-specific instructions describe the workspace and m4code's tools.
 
 pub mod bridge;
 pub mod session;
@@ -25,7 +25,6 @@ pub const TOOLS_OFF_ENV: &str = "M4CODE_TOOLS_OFF";
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Feature {
-    Visual,
     Github,
     Sessions,
     Model,
@@ -33,11 +32,10 @@ pub enum Feature {
 
 impl Feature {
     /// In the order the page lists them.
-    pub const ALL: [Feature; 4] = [Self::Visual, Self::Github, Self::Sessions, Self::Model];
+    pub const ALL: [Feature; 3] = [Self::Github, Self::Sessions, Self::Model];
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Visual => "Inline UI",
             Self::Github => "GitHub sidebar",
             Self::Sessions => "Other sessions",
             Self::Model => "Model switch",
@@ -46,7 +44,6 @@ impl Feature {
 
     pub fn description(self) -> &'static str {
         match self {
-            Self::Visual => "Render interactive cards, charts, and diagrams directly in chat",
             Self::Github => "Attach GitHub issues and pull requests to the right sidebar",
             Self::Sessions => "Link and coordinate with other running m4code sessions",
             Self::Model => "Let the agent switch its own model or effort mid-conversation",
@@ -56,7 +53,6 @@ impl Feature {
     /// The name in `M4CODE_TOOLS_OFF`.
     fn name(self) -> &'static str {
         match self {
-            Self::Visual => "visual",
             Self::Github => "github",
             Self::Sessions => "sessions",
             Self::Model => "model",
@@ -141,30 +137,13 @@ const SUBAGENT_INSTRUCTIONS: &str = " Subagents are model-owned workers for dele
 Use subagents when you need another agent to help with your task; their reports return here. Sessions are for the user, subagents are for the model. \
 Subagents run through m4code on enabled adapters. Use spawn_subagent to delegate a task, list_subagents to inspect children, \
 send_subagent_message for a follow-up and stop_subagent to cancel. spawn_subagent returns at once; when a child's turn \
-ends, m4code sends you its report as a message starting with [m4code subagent report], so don't poll. Call \
+ends, m4code sends you its report automatically, so don't poll. Call \
 wait_subagent only when you must have the report before you can go on in this turn. \
 These tools use the subagent and edit permissions saved in Settings. Follow the user's and project's delegation rules.";
 
 const LINK_INSTRUCTIONS: &str = " m4code shows related sessions together. When this work continues or builds on another \
 m4code session (the user says so, or you recognise it), find it with search_sessions and call link_session once per pair; \
 call unlink_session when a link no longer fits. Both are silent.";
-
-/// What teaches the model to emit native inline ` ```ui ` generative UI blocks directly in chat. It comes right after
-/// the opening, because some harnesses cut long server instructions short, and it asks for visuals by default rather
-/// than only on request, since models otherwise fall back to Markdown tables and bullet lists.
-const VISUAL_INSTRUCTIONS: &str = " Visual: m4code renders closed ```ui fenced blocks inline in chat as interactive \
-dark-theme cards, charts, SVG diagrams, tables, tabs, progress bars and buttons, with no tool call. The user prefers them: \
-use one by default, without being asked, whenever your answer has structure, such as a plan or steps, options to choose between, \
-a comparison or trade-off, a status or progress summary, findings or changes, numbers, a timeline, or how parts connect. \
-Prefer a ```ui block over a Markdown table, a long bullet list or ASCII art. Mermaid, PlantUML and similar fences do NOT render \
-here: never emit them. Keep prose, code and short answers as text, and put the visual beside them, not instead of them. \
-Dialect: <chart type=\"bar|line\" labels=\"..\" values=\"..\"> (or <series name=\"..\" values=\"..\"/> children) for data; \
-inline <svg viewBox=\"...\" width=\"...\" height=\"...\"> for flowcharts, architecture and graphs; HTML with inline CSS plus \
-m4code shortcuts (<card>, <badge>, <callout>, <progress value=\"..\">, <row>, <col>, <grid cols=\"3\">, <tabs>, <details>, \
-<check label=\"..\" checked>, <button send=\"..\">, <button submit=\"..\">, <button open=\"path#L10-L20\">) and theme tokens \
-var(--text), var(--dim), var(--faint), var(--accent), var(--ok), var(--warn), var(--danger), var(--info), var(--bg), var(--surface), \
-var(--raised), var(--border). No scripts or <style> tags. Example:\n```ui\n<grid cols=\"2\"><card><badge>Option A</badge>Fast, \
-less safe</card><card><badge>Option B</badge>Slower, safe</card></grid>\n```\n";
 
 /// What makes the model call `attach_github`.
 const GITHUB_INSTRUCTIONS: &str = " GitHub: call attach_github (silent, free) for each issue or pull request you work on, \
@@ -201,9 +180,6 @@ switching to another one hands this conversation over. After set_model, end your
 fn instructions(off: &[&str]) -> String {
     let on = |name: &str| !off.contains(&name);
     let mut text = if on(PREFER_OWN_TOOLS) { INTRO } else { INTRO_KEEPING_NATIVE }.to_string();
-    if on("visual") {
-        text += VISUAL_INSTRUCTIONS;
-    }
     if on("model") {
         text += &model_instructions();
     }

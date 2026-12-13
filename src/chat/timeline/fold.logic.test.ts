@@ -104,17 +104,17 @@ describe("foldTurns", () => {
     expect(shape(quiet)).toEqual(["user", "activity:done[tool]", "agent:On it.", "user", "activity:done[tool]"]);
   });
 
-  it("keeps notices and subagent reports out of the trace, in the order they came", () => {
-    const report = "[m4code subagent report]\nid: sub-1\nharness: codex\ntitle: Audit\nstate: completed\n\nAll good.";
+  it("keeps notices out of the trace and hides internal subagent report prompts", () => {
     const turn: Entry[] = [
       { User: "go" },
       tool("a"),
-      { User: report },
+      { Notice: { text: "Subagent Audit (Codex) reported back.", error: false, event: null } },
+      { User: "[m4code notice] Subagent sub-1 (Audit, Codex) reported back:\n\nAll good." },
       { Notice: { text: "Context compacted.", error: false, event: { kind: "Compaction", active: false } } },
       tool("b", "Done", "edit"),
       { Agent: "Done." },
     ];
-    expect(shape(foldTurns(buildTimeline(turn), closed))).toEqual(["user", "activity:done[tool,tool]", "report", "notice", "agent:Done."]);
+    expect(shape(foldTurns(buildTimeline(turn), closed))).toEqual(["user", "activity:done[tool,tool]", "notice", "notice", "agent:Done."]);
   });
 
   it("marks stopped turns and keeps the Stopped notice after the last words", () => {

@@ -3,7 +3,6 @@ import {
   ArchiveRestore,
   AlarmClock,
   AlarmClockOff,
-  CircleCheck,
   GitFork,
   Pin,
   PinOff,
@@ -11,7 +10,6 @@ import {
   Sparkles,
   SquarePen,
   Trash2,
-  Undo2,
 } from "lucide-react";
 import type { ComponentType, ReactNode } from "react";
 
@@ -84,8 +82,6 @@ const ICONS: Record<SessionMenuIcon, ComponentType<{ className?: string }>> = {
   unpin: PinOff,
   snooze: AlarmClock,
   unsnooze: AlarmClockOff,
-  settle: CircleCheck,
-  unsettle: Undo2,
   archive: Archive,
   unarchive: ArchiveRestore,
   fork: GitFork,

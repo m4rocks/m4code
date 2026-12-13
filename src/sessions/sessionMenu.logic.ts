@@ -18,8 +18,6 @@ export type SessionMenuIcon =
   | "unpin"
   | "snooze"
   | "unsnooze"
-  | "settle"
-  | "unsettle"
   | "archive"
   | "unarchive"
   | "fork"
@@ -82,19 +80,17 @@ export function buildSessionMenu(thread: SessionThread, now: number): SessionMen
       };
 
   return [
+    isArchived(thread)
+      ? { kind: "action", id: "unarchive", label: "Unarchive", icon: "unarchive" }
+      : { kind: "action", id: "archive", label: "Archive", icon: "archive" },
+    snooze,
+    { kind: "separator" },
     { kind: "action", id: "rename", label: "Rename", icon: "rename" },
     { kind: "action", id: "regenerateTitle", label: "Regenerate title", icon: "regenerateTitle" },
     { kind: "separator" },
     thread.pinnedAt === null
       ? { kind: "action", id: "pin", label: "Pin", icon: "pin" }
       : { kind: "action", id: "unpin", label: "Unpin", icon: "unpin" },
-    snooze,
-    thread.settledAt === null
-      ? { kind: "action", id: "settle", label: "Mark done", icon: "settle" }
-      : { kind: "action", id: "unsettle", label: "Mark not done", icon: "unsettle" },
-    isArchived(thread)
-      ? { kind: "action", id: "unarchive", label: "Unarchive", icon: "unarchive" }
-      : { kind: "action", id: "archive", label: "Archive", icon: "archive" },
     { kind: "separator" },
     { kind: "action", id: "fork", label: "Fork", icon: "fork" },
     { kind: "action", id: "compact", label: "Compact", icon: "compact" },

@@ -7,7 +7,7 @@ import type { NoticeEvent } from "@/protocol/NoticeEvent";
  * handoffs, compactions, fresh sessions, rate limits).
  */
 
-export type NoticeKindKey = "error" | "handoff" | "compaction" | "fresh" | "limit" | "stopped" | "info";
+export type NoticeKindKey = "error" | "handoff" | "compaction" | "fresh" | "limit" | "stopped" | "subagent" | "info";
 
 export type NoticeTone = NoticeKindKey | Harness;
 
@@ -58,23 +58,14 @@ export function classifyNotice(input: {
     return { kind: "stopped", tone: "stopped", eyebrow: null, active: false };
   }
 
+  if (/^(Spawned subagent\b|Subagent\b.*reported back)/i.test(trimmed)) {
+    return { kind: "subagent", tone: "info", eyebrow: null, active: false };
+  }
+
   return { kind: "info", tone: "info", eyebrow: null, active: false };
 }
 
 /** The words providers use for a spent usage window: "You've hit your 5-hour limit", "Individual quota reached". */
 function looksLikeLimit(text: string): boolean {
   return /(usage limit|rate limit|rate_limit_error|429 too many requests|http 429|resets at|resets in|limit reached|quota reached|quota exceeded|(?:hit|reached) your [\w-]+ limit)/i.test(text);
-}
-
-/** Narrows an arbitrary harness string from a serialized report to a known `Harness`, defaulting to `"claude"`. */
-export function harnessOf(raw: string): Harness | null {
-  switch (raw) {
-    case "claude":
-    case "codex":
-    case "opencode":
-    case "antigravity":
-      return raw;
-    default:
-      return null;
-  }
 }

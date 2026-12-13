@@ -4,6 +4,19 @@ export type MobilePage = "sessions" | "thread";
 
 type NavMarker = "thread" | "overlay";
 
+/** True while `SettingsDialog` owns the top of browser history so its closing `popstate` does not also pop the thread. */
+let settingsHistoryActive = false;
+/** Counts programmatic `history.go()` calls made outside this hook (e.g. closing Settings via X/Escape). */
+let externalIgnoredPops = 0;
+
+export function setSettingsHistoryActive(active: boolean): void {
+  settingsHistoryActive = active;
+}
+
+export function ignoreNextNavPop(): void {
+  externalIgnoredPops += 1;
+}
+
 function currentNavMarker(): NavMarker | null {
   try {
     const state = window.history.state as { m4codeNav?: unknown } | null;
@@ -75,9 +88,20 @@ export function useMobileNavigation({
 
   useEffect(() => {
     const onPopState = () => {
+      if (externalIgnoredPops > 0) {
+        externalIgnoredPops -= 1;
+        return;
+      }
       if (pendingPopsRef.current > 0) {
         pendingPopsRef.current -= 1;
         return;
+      }
+      if (settingsHistoryActive) return;
+      try {
+        const state = window.history.state as { m4codeSettings?: unknown } | null;
+        if (state?.m4codeSettings !== undefined) return;
+      } catch {
+        // Restricted history environment.
       }
       const current = stateRef.current;
       if (!current.narrow) return;

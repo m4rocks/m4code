@@ -237,10 +237,10 @@ export function SessionsSection() {
         ) : null}
       </SettingsSection>
 
-      <SettingsSection title="When a session is done">
+      <SettingsSection title="When a session is archived">
         <SettingRow
           label="Remove its worktree once merged"
-          description="Marking a session done deletes the worktree m4code made for it, without asking, when it has no changed files and its commits or its pull request are merged. Worktrees another open session uses stay."
+          description="Archiving a session deletes the worktree m4code made for it, without asking, when it has no changed files and its commits or its pull request are merged. Worktrees another open session uses stay."
           control={
             <Switch
               aria-label="Remove its worktree once merged"
