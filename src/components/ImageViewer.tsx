@@ -2,7 +2,6 @@ import { X } from "lucide-react";
 import { useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 
 import { useNarrow } from "@/hooks/useMediaQuery";
-import { haptic } from "@/lib/haptics";
 import { cn } from "@/lib/utils";
 import { Dialog, DialogContent, DialogTitle } from "@/ui/dialog";
 
@@ -149,7 +148,6 @@ function ZoomableImage({ src, alt, onDismiss }: { src: string; alt: string; onDi
         }
         start.current = null;
         if (view.scale === 1 && view.y > DISMISS_PX) {
-          haptic("light");
           onDismiss();
           return;
         }

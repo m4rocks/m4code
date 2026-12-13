@@ -6,7 +6,6 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { memo, useCallback, useDeferredValue, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { useMediaQuery } from "@/hooks/useMediaQuery";
-import { haptic } from "@/lib/haptics";
 import { cn } from "@/lib/utils";
 import { useAppStore } from "@/runtime/store";
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/ui/context-menu";
@@ -408,10 +407,7 @@ export function SessionList({
                 sensors={sensors}
                 collisionDetection={closestCenter}
                 modifiers={DND_MODIFIERS}
-                onDragStart={() => {
-                  haptic("selection");
-                  setDragging(true);
-                }}
+                onDragStart={() => setDragging(true)}
                 onDragEnd={(event) => {
                   setDragging(false);
                   handleDragEnd(event);
