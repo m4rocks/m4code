@@ -37,6 +37,8 @@ export interface KeyPress {
   composing: boolean;
   /** The slash or mention menu owns Enter, Tab and the arrows while it is open. */
   menu: boolean;
+  /** On mobile viewports there is no Shift+Enter, so bare Enter inserts a newline instead of sending. */
+  enterNewline?: boolean;
 }
 
 const MENU_KEYS = ["ArrowDown", "ArrowUp", "Tab", "Escape"];
@@ -51,11 +53,12 @@ export function resolveKeyIntent(press: KeyPress): KeyIntent {
   if (press.key !== "Enter") return "none";
   if (press.menu) return "menu";
   if (press.shiftKey) return "newline";
+  if (press.enterNewline && !press.modKey) return "newline";
   if (!press.working) return "send";
   if (press.isSlash || press.canSteer === false) return "queue";
   const primary: FollowUpBehavior = press.followUp ?? "queue";
   const opposite: FollowUpBehavior = primary === "steer" ? "queue" : "steer";
-  return press.modKey ? opposite : primary;
+  return press.modKey && !press.enterNewline ? opposite : primary;
 }
 
 /** `⌘` on a Mac, `Ctrl` elsewhere; the hint under the box names the steering chord. */

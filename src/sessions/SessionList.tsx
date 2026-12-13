@@ -370,7 +370,7 @@ export function SessionList({
           if (event.pointerType !== "mouse") setMenuFor(rowUnder(event.target));
         }}
       >
-        <div className="flex h-full min-h-0 flex-col">
+        <div className="flex h-full min-h-0 flex-1 flex-col">
           <div aria-label="Sessions" className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-2 pb-2">
             {rows.length === 0 ? (
               loaded ? (

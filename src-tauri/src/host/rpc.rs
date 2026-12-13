@@ -249,6 +249,13 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             }
             ok()
         }
+        "threads.regenerateTitle" => {
+            #[derive(Deserialize)]
+            struct P { id: String }
+            let P { id } = parse(params)?;
+            let title = host.regenerate_title(&id).await?;
+            Ok(serde_json::to_value(title)?)
+        }
         "threads.delete" => {
             #[derive(Deserialize)]
             struct P { id: String }

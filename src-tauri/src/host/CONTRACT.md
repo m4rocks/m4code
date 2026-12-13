@@ -17,6 +17,7 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `threads.unsubscribe` | `{ id }` | `null` |
 | `threads.create` | `CreateThread` | `ThreadSummary`. `worktreeName` starts it in an existing worktree of the project, or makes a new one from `worktreeBase` |
 | `threads.rename` | `{ id, title }` | `null` |
+| `threads.regenerateTitle` | `{ id }` | `string` (the generated title) |
 | `threads.delete` | `{ id }` | `null` |
 | `threads.setOption` | `{ id, category, value }` (category from `ConfigOption.category`: `model`, `thought_level`, …) | `null` |
 | `threads.setPermission` | `{ id, permission: Permission }` | `null` |

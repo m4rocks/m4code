@@ -33,6 +33,15 @@ export function renameSession(id: string, title: string): void {
   call(api.renameThread(id, title), "Cannot rename the session", rollback);
 }
 
+export function regenerateSessionTitle(id: string): void {
+  call(
+    api.regenerateThreadTitle(id).then((title) => {
+      patchThreadOptimistic(id, { title });
+    }),
+    "Cannot regenerate the title",
+  );
+}
+
 export function setPinned(id: string, pinned: boolean): void {
   const rollback = patchThreadOptimistic(id, { pinnedAt: pinned ? Date.now() : null, position: null });
   call(api.triageThread(id, pinned ? "pin" : "unpin"), "Cannot pin the session", rollback);
@@ -53,14 +62,6 @@ export function setSettled(id: string, settled: boolean): void {
 export function setArchived(id: string, archived: boolean): void {
   const rollback = patchThreadOptimistic(id, { archivedAt: archived ? Date.now() : null });
   call(api.triageThread(id, archived ? "archive" : "unarchive"), "Cannot archive the session", rollback);
-}
-
-export function setRead(id: string, read: boolean): void {
-  const rollback = patchThreadOptimistic(id, (current) => ({
-    ...current,
-    lastVisitedAt: read ? Math.max(Date.now(), current.lastActivity) : 0,
-  }));
-  call(api.triageThread(id, read ? "read" : "unread"), "Cannot mark the session read", rollback);
 }
 
 export function setSnoozed(id: string, until: number | null): void {
@@ -157,6 +158,8 @@ export function runSessionMenuAction(thread: SessionThread, entryId: string): vo
     return;
   }
   switch (entryId) {
+    case "regenerateTitle":
+      return regenerateSessionTitle(thread.id);
     case "pin":
       return setPinned(thread.id, true);
     case "unpin":
@@ -167,10 +170,6 @@ export function runSessionMenuAction(thread: SessionThread, entryId: string): vo
       return setSettled(thread.id, true);
     case "unsettle":
       return setSettled(thread.id, false);
-    case "read":
-      return setRead(thread.id, true);
-    case "unread":
-      return setRead(thread.id, false);
     case "archive":
       return setArchived(thread.id, true);
     case "unarchive":

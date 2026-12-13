@@ -240,6 +240,7 @@ export const api = {
   createThread: (thread: CreateThread, hostId?: string | null) =>
     call<ThreadSummary>("threads.create", { ...thread }, hostId ?? activeSessionHostId()),
   renameThread: (id: string, title: string) => call<null>("threads.rename", { id, title }, hostForThread(id)),
+  regenerateThreadTitle: (id: string) => call<string>("threads.regenerateTitle", { id }, hostForThread(id)),
   deleteThread: (id: string) => call<null>("threads.delete", { id }, hostForThread(id)),
   setThreadOption: (id: string, category: string, value: string) =>
     call<null>("threads.setOption", { id, category, value }, hostForThread(id)),

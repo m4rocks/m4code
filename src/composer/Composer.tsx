@@ -458,6 +458,7 @@ export function Composer({
       canSteer,
       composing,
       menu: menu !== null,
+      enterNewline: narrow,
     };
     let intent = resolveKeyIntent(keyPress);
     if (intent === "menu" && rows.length === 0) intent = resolveKeyIntent({ ...keyPress, menu: false });
@@ -525,15 +526,20 @@ export function Composer({
     : threadId === null
       ? "Start the session"
       : "Send message";
+  const sendKey = narrow ? `${modLabel}Enter` : "Enter";
   const sendTooltip = !working
-    ? "Send · Enter"
+    ? `Send · ${sendKey}`
     : !canSteer
-      ? `Enter queues · ${steeringReason ?? "Steering unavailable for this harness"}`
+      ? `${sendKey} queues · ${steeringReason ?? "Steering unavailable for this harness"}`
       : isSlash
-        ? "Slash commands always queue · Enter"
-        : primaryFollowUp === "steer"
-          ? `Enter steers · ${modLabel}Enter queues`
-          : `Enter queues · ${modLabel}Enter steers`;
+        ? `Slash commands always queue · ${sendKey}`
+        : narrow
+          ? primaryFollowUp === "steer"
+            ? `${sendKey} steers`
+            : `${sendKey} queues`
+          : primaryFollowUp === "steer"
+            ? `Enter steers · ${modLabel}Enter queues`
+            : `Enter queues · ${modLabel}Enter steers`;
 
   const hideContextStrip = narrow && focused;
 
@@ -594,6 +600,7 @@ export function Composer({
               ref={editorRef}
               label={threadId === null ? "First message" : "Message the agent"}
               placeholder="Ask anything…"
+              enterKeyHint={narrow ? "enter" : "send"}
               initial={initial}
               onChange={(isEmpty, attachments) => {
                 setEmpty(isEmpty);

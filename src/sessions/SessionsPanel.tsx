@@ -81,7 +81,7 @@ export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } 
   const addTargetHostId = activeDeviceFilter ?? primaryHostId ?? orderedEnvs[0]?.id ?? null;
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div className="flex h-full min-h-0 flex-1 flex-col">
       {/* The list reaches the window's top edge, so its first row is where the window is dragged from, as tall as the
           top bar beside it; on macOS it sits under the window buttons. */}
       <div
@@ -205,7 +205,7 @@ export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } 
         </button>
       </div>
 
-      <div className="min-h-0 flex-1">
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         <SessionList
           query={query}
           projectId={chosen?.id ?? null}

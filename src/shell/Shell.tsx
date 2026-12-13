@@ -228,35 +228,37 @@ export function Shell() {
           size under the sessions page rather than `display: none`: a panel group measured at zero defers its layout and
           later lays out from its default sizes, dropping the collapses made meanwhile, so the desktop sidebar came
           back beside the conversation. */}
-      <div inert={hideThread} className={cn("flex min-h-0 flex-1 flex-col", hideThread && "invisible")}>
-        <PaneLayout
-          top={
-            <>
-              <TopBar
-                narrow={narrow}
-                onOpenLeft={() => (narrow ? goToSessions() : useShellLayout.getState().toggleLeft())}
-                onOpenRight={toggleRight}
-              />
-              <ConnectionBanner />
-            </>
-          }
-          left={<SessionsPanel />}
-          main={threadId ? <ChatView key={threadId} threadId={threadId} /> : <Home />}
-          right={rightFits ? <ContextPanel /> : null}
-          split={splitFits ? splitNode : null}
-          overlay={overlay}
-          bottom={terminalNode}
-        />
-      </div>
-
-      {narrow && mobilePage === "sessions" ? (
-        <div className="absolute inset-0 z-10 flex min-h-0 flex-col bg-background">
-          <ConnectionBanner />
-          <div className="min-h-0 flex-1">
-            <SessionsPanel onOpenSession={() => setMobilePage("thread")} />
-          </div>
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        <div inert={hideThread} className={cn("flex min-h-0 flex-1 flex-col", hideThread && "invisible")}>
+          <PaneLayout
+            top={
+              <>
+                <TopBar
+                  narrow={narrow}
+                  onOpenLeft={() => (narrow ? goToSessions() : useShellLayout.getState().toggleLeft())}
+                  onOpenRight={toggleRight}
+                />
+                <ConnectionBanner />
+              </>
+            }
+            left={<SessionsPanel />}
+            main={threadId ? <ChatView key={threadId} threadId={threadId} /> : <Home />}
+            right={rightFits ? <ContextPanel /> : null}
+            split={splitFits ? splitNode : null}
+            overlay={overlay}
+            bottom={terminalNode}
+          />
         </div>
-      ) : null}
+
+        {narrow && mobilePage === "sessions" ? (
+          <div className="absolute inset-0 z-10 flex min-h-0 flex-col bg-background">
+            <ConnectionBanner />
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+              <SessionsPanel onOpenSession={() => setMobilePage("thread")} />
+            </div>
+          </div>
+        ) : null}
+      </div>
 
       <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
       <SettingsDialog />

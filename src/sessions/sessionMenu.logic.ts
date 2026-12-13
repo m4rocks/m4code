@@ -1,6 +1,5 @@
 import {
   isArchived,
-  isUnread,
   sessionStatus,
   snoozePresets,
   type SessionThread,
@@ -14,14 +13,13 @@ import {
 
 export type SessionMenuIcon =
   | "rename"
+  | "regenerateTitle"
   | "pin"
   | "unpin"
   | "snooze"
   | "unsnooze"
   | "settle"
   | "unsettle"
-  | "read"
-  | "unread"
   | "archive"
   | "unarchive"
   | "fork"
@@ -85,6 +83,8 @@ export function buildSessionMenu(thread: SessionThread, now: number): SessionMen
 
   return [
     { kind: "action", id: "rename", label: "Rename", icon: "rename" },
+    { kind: "action", id: "regenerateTitle", label: "Regenerate title", icon: "regenerateTitle" },
+    { kind: "separator" },
     thread.pinnedAt === null
       ? { kind: "action", id: "pin", label: "Pin", icon: "pin" }
       : { kind: "action", id: "unpin", label: "Unpin", icon: "unpin" },
@@ -92,13 +92,10 @@ export function buildSessionMenu(thread: SessionThread, now: number): SessionMen
     thread.settledAt === null
       ? { kind: "action", id: "settle", label: "Mark done", icon: "settle" }
       : { kind: "action", id: "unsettle", label: "Mark not done", icon: "unsettle" },
-    { kind: "separator" },
-    isUnread(thread)
-      ? { kind: "action", id: "read", label: "Mark read", icon: "read" }
-      : { kind: "action", id: "unread", label: "Mark unread", icon: "unread" },
     isArchived(thread)
       ? { kind: "action", id: "unarchive", label: "Unarchive", icon: "unarchive" }
       : { kind: "action", id: "archive", label: "Archive", icon: "archive" },
+    { kind: "separator" },
     { kind: "action", id: "fork", label: "Fork", icon: "fork" },
     { kind: "action", id: "compact", label: "Compact", icon: "compact" },
     { kind: "separator" },
