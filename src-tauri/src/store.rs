@@ -22,7 +22,7 @@ pub mod db;
 mod limits;
 pub use limits::{RateLimit, UsageLimits};
 mod settings;
-pub use settings::{FollowUp, Settings, TextGenerationModel, UsageDisplay};
+pub use settings::{FollowUp, Settings, StoredSettings, TextGenerationModel, UsageDisplay};
 
 /// A GitHub issue or pull request attached to a session.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

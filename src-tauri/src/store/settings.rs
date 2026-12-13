@@ -207,6 +207,48 @@ pub enum FollowUp {
     Steer,
 }
 
+/// Stored settings as this build reads them, with the keys it could not read kept aside as they were saved.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StoredSettings {
+    pub settings: Settings,
+    /// Keys whose saved value does not decode here (a type an older or newer build wrote). The rest of the settings
+    /// still load, and a save writes these back untouched, so one bad key never costs the user every other choice.
+    pub unreadable: serde_json::Map<String, serde_json::Value>,
+}
+
+impl StoredSettings {
+    pub fn read(stored: Option<serde_json::Value>) -> Self {
+        let Some(serde_json::Value::Object(saved)) = stored else { return Self::default() };
+        if let Ok(settings) = serde_json::from_value(serde_json::Value::Object(saved.clone())) {
+            return Self { settings, unreadable: Default::default() };
+        }
+        // Every field has a default, so the keys that decode one by one decode together.
+        let mut readable = serde_json::Map::new();
+        let mut unreadable = serde_json::Map::new();
+        for (key, value) in saved {
+            let alone = serde_json::Value::Object([(key.clone(), value.clone())].into_iter().collect());
+            if serde_json::from_value::<Settings>(alone).is_ok() {
+                readable.insert(key, value);
+            } else {
+                unreadable.insert(key, value);
+            }
+        }
+        let settings = serde_json::from_value(serde_json::Value::Object(readable)).unwrap_or_default();
+        Self { settings, unreadable }
+    }
+
+    /// What to save: the settings in this build's shape, plus the unreadable keys exactly as they were.
+    pub fn to_value(&self) -> serde_json::Value {
+        let mut value = serde_json::to_value(&self.settings).unwrap_or_else(|_| serde_json::json!({}));
+        if let Some(object) = value.as_object_mut() {
+            for (key, saved) in &self.unreadable {
+                object.insert(key.clone(), saved.clone());
+            }
+        }
+        value
+    }
+}
+
 impl Settings {
     /// The executable path set for `harness`. Only an adapter with `custom_path` has one; it is saved as
     /// `claude_path`, the key older versions read.
@@ -402,6 +444,17 @@ mod tests {
         assert_eq!(older.follow_up, FollowUp::Queue, "the default Enter action queues while a turn is running");
         let queue: super::Settings = serde_json::from_str(r#"{"follow_up":"queue"}"#).unwrap();
         assert_eq!(queue.follow_up, FollowUp::Queue);
+    }
+
+    #[test]
+    fn one_unreadable_key_keeps_every_other_setting_and_its_saved_value() {
+        let saved = serde_json::json!({ "follow_up": "steer", "auto_compact_threshold": 50, "limit_policy": { "kind": "from-the-future" } });
+        let stored = super::StoredSettings::read(Some(saved));
+        assert_eq!(stored.settings.follow_up, FollowUp::Steer);
+        assert_eq!(stored.settings.auto_compact_threshold, 50);
+        assert_eq!(stored.unreadable.keys().collect::<Vec<_>>(), ["limit_policy"]);
+        assert_eq!(stored.to_value()["limit_policy"], serde_json::json!({ "kind": "from-the-future" }), "a save writes it back as it was");
+        assert_eq!(stored.to_value()["follow_up"], serde_json::json!("steer"));
     }
 
     #[test]
