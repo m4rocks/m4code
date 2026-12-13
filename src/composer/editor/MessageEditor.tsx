@@ -163,6 +163,7 @@ export function MessageEditor({
   ref,
   label,
   placeholder,
+  enterKeyHint = "send",
   initial,
   onChange,
   onTrigger,
@@ -174,6 +175,7 @@ export function MessageEditor({
   ref: Ref<MessageEditorHandle>;
   label: string;
   placeholder: string;
+  enterKeyHint?: "send" | "enter";
   initial: JSONContent | undefined;
   /** After every edit: whether the editor is empty, and whether any attachment nodes exist. */
   onChange: (empty: boolean, attachmentCount: number) => void;
@@ -203,7 +205,7 @@ export function MessageEditor({
       attributes: {
         "aria-label": label,
         "aria-multiline": "true",
-        enterkeyhint: "send",
+        enterkeyhint: enterKeyHint,
         role: "textbox",
         class: "composer-editor",
       },
@@ -234,6 +236,9 @@ export function MessageEditor({
   useEffect(() => {
     editorRef.current = editor;
   }, [editor]);
+  useEffect(() => {
+    editor.view.dom.setAttribute("enterkeyhint", enterKeyHint);
+  }, [editor, enterKeyHint]);
 
   useImperativeHandle(
     ref,

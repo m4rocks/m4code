@@ -73,14 +73,17 @@ function DeviceBadgeNode({ data }: NodeProps<DeviceBadgeFlowNode>) {
     <div
       role="button"
       tabIndex={0}
+      data-touch="off"
       aria-label={data.label}
       className={cn(
-        "group relative flex cursor-pointer items-center gap-2 rounded-full border px-3 py-1.5 shadow-sm backdrop-blur-md transition-all select-none",
+        // Avoid `backdrop-filter` on transformed ReactFlow nodes: iOS Safari drops child text compositing until a click
+        // forces a repaint.
+        "group relative flex cursor-pointer items-center gap-2 rounded-full border px-3 py-1.5 shadow-sm transition-colors select-none",
         data.isSelf
-          ? "border-primary/45 bg-card/95 text-foreground"
+          ? "border-primary/45 bg-card text-foreground"
           : data.dotTone === "discovered"
-            ? "border-dashed border-border bg-card/75 text-muted-foreground hover:border-foreground/30 hover:text-foreground"
-            : "border-border bg-card/90 text-foreground hover:border-foreground/30",
+            ? "border-dashed border-border bg-card/85 text-muted-foreground hover:border-foreground/30 hover:text-foreground"
+            : "border-border bg-card text-foreground hover:border-foreground/30",
         data.selected && "border-primary ring-2 ring-primary/25",
       )}
     >
@@ -97,17 +100,17 @@ function DeviceBadgeNode({ data }: NodeProps<DeviceBadgeFlowNode>) {
         />
       </span>
 
-      <span className="flex min-w-0 flex-col leading-tight">
-        <span className="flex items-center gap-1.5">
-          <span className="max-w-[130px] truncate text-[13px] font-medium">{data.label}</span>
+      <div className="flex flex-col leading-tight">
+        <div className="flex items-center gap-1.5">
+          <span className="block max-w-[130px] truncate text-[13px] font-medium">{data.label}</span>
           {data.badge ? (
-            <span className="rounded-full bg-muted px-1.5 py-px text-[10.5px] font-medium text-muted-foreground">
+            <span className="shrink-0 rounded-full bg-muted px-1.5 py-px text-[10.5px] font-medium text-muted-foreground">
               {data.badge}
             </span>
           ) : null}
-        </span>
-        <span className="max-w-[150px] truncate text-[11px] text-subtle-foreground">{data.subtitle}</span>
-      </span>
+        </div>
+        <span className="block max-w-[150px] truncate text-[11px] text-subtle-foreground">{data.subtitle}</span>
+      </div>
     </div>
   );
 }

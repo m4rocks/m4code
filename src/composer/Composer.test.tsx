@@ -13,7 +13,7 @@ import { useAppStore } from "@/runtime/store";
 import { usePendingSends } from "@/runtime/pendingSends";
 
 import { Composer } from "./Composer";
-import { readDraft } from "./composer.logic";
+import { readDraft, resolveKeyIntent } from "./composer.logic";
 
 const sendMessage = vi.fn();
 const searchFiles = vi.fn();
@@ -534,5 +534,56 @@ describe("Composer", () => {
     expect(screen.queryByText(/Next message hands off to/)).toBeNull();
     expect(screen.getByRole("button", { name: /^Model: Opus/ })).toBeTruthy();
     expect(setThreadHarness).not.toHaveBeenCalled();
+  });
+
+  it("inserts a newline on bare Enter when enterNewline is enabled (mobile), while Mod+Enter still sends", () => {
+    expect(
+      resolveKeyIntent({
+        key: "Enter",
+        shiftKey: false,
+        modKey: false,
+        working: false,
+        composing: false,
+        menu: false,
+        enterNewline: true,
+      }),
+    ).toBe("newline");
+
+    expect(
+      resolveKeyIntent({
+        key: "Enter",
+        shiftKey: false,
+        modKey: true,
+        working: false,
+        composing: false,
+        menu: false,
+        enterNewline: true,
+      }),
+    ).toBe("send");
+
+    expect(
+      resolveKeyIntent({
+        key: "Enter",
+        shiftKey: false,
+        modKey: true,
+        working: true,
+        followUp: "queue",
+        composing: false,
+        menu: false,
+        enterNewline: true,
+      }),
+    ).toBe("queue");
+
+    expect(
+      resolveKeyIntent({
+        key: "Enter",
+        shiftKey: false,
+        modKey: false,
+        working: false,
+        composing: false,
+        menu: true,
+        enterNewline: true,
+      }),
+    ).toBe("menu");
   });
 });

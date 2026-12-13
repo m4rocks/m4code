@@ -7,6 +7,7 @@ import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
 
 import { moveSession } from "./sessionActions";
+import { buildSessionMenu } from "./sessionMenu.logic";
 import { SessionList } from "./SessionList";
 
 /**
@@ -18,6 +19,7 @@ const host = vi.hoisted(() => ({
   triageThread: vi.fn(async () => null),
   moveThread: vi.fn(async () => null),
   renameThread: vi.fn(async () => null),
+  regenerateThreadTitle: vi.fn(async () => "Generated title"),
   deleteThread: vi.fn(async () => null),
   updateProject: vi.fn(async () => null),
   removeProject: vi.fn(async () => null),
@@ -306,6 +308,35 @@ describe("the session list", () => {
     expect(useAppStore.getState().threads.t2?.position).toBe(250);
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(useAppStore.getState().threads.t2?.position).toBe(100);
+  });
+
+  it("groups the session menu by naming, triage, conversation, and delete, with regenerate title and without mark read", async () => {
+    const entries = buildSessionMenu(thread({ id: "t1", title: "Old title" }), NOW);
+    expect(entries.map((entry) => (entry.kind === "separator" ? "---" : entry.id))).toEqual([
+      "rename",
+      "regenerateTitle",
+      "---",
+      "pin",
+      "snooze",
+      "settle",
+      "archive",
+      "---",
+      "fork",
+      "compact",
+      "---",
+      "delete",
+    ]);
+
+    seed([thread({ id: "t1", title: "Old title" })]);
+    render(<SessionList />);
+    const row = document.querySelector<HTMLElement>('[data-session-id="t1"]')!;
+    fireEvent.contextMenu(row);
+
+    expect(screen.queryByRole("menuitem", { name: /Mark (read|unread)/ })).toBeNull();
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Regenerate title" }));
+
+    await waitFor(() => expect(host.regenerateThreadTitle).toHaveBeenCalledWith("t1"));
+    await waitFor(() => expect(useAppStore.getState().threads.t1?.title).toBe("Generated title"));
   });
 });
 

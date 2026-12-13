@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
 use crate::protocol::github::{AttachedGithub, GithubState};
-use crate::protocol::{ClientKind, Device, ErrorCode, Event, HarnessInfo, HostDescriptor, ModelInfo, NotifyKind, ThreadState, ThreadStatus, ThreadSummary, CAPABILITIES, PROTOCOL_VERSION};
+use crate::protocol::{ClientKind, Device, ErrorCode, Event, HarnessInfo, HostDescriptor, ModelInfo, NotifyKind, RpcError, ThreadState, ThreadStatus, ThreadSummary, CAPABILITIES, PROTOCOL_VERSION};
 use crate::store::db::{Db, now_ms};
 
 /// A published event and, for thread-scoped ones, the thread it belongs to so only subscribers receive it.
@@ -596,19 +596,52 @@ impl Host {
             let generated = crate::harness::text_generation::complete(
                 &model,
                 vec![],
-                "Write a title of at most six words for the coding task below. Reply with the title only, no quotes, no trailing period.",
+                TITLE_SYSTEM,
                 &prompt,
                 timeout,
             ).await;
-            if let Ok(title) = generated {
-                let title = title.trim().trim_matches('"').trim().to_string();
-                if !title.is_empty() && title.len() < 120
-                    && host.db.set_title_if(&id, &short, &title)
-                {
-                    host.publish_row(&id);
-                }
+            if let Ok(raw) = generated
+                && let Some(title) = clean_generated_title(&raw)
+                && host.db.set_title_if(&id, &short, &title)
+            {
+                host.publish_row(&id);
             }
         });
+    }
+
+    /// Generate a fresh title from the session's conversation and apply it.
+    pub async fn regenerate_title(self: &Arc<Self>, id: &str) -> Result<String, RpcError> {
+        let Some(thread) = self.db.thread(id) else {
+            return Err(RpcError::new(ErrorCode::NotFound, "No such session."));
+        };
+        let original_title = thread.title;
+        let entries = self.db.entries(id);
+        let excerpt = title_excerpt(&entries);
+        if excerpt.is_empty() {
+            return Err(RpcError::new(ErrorCode::BadRequest, "This session has no messages to title yet."));
+        }
+        let settings = self.settings();
+        let Some(model) = workers::side_job_model(&settings) else {
+            return Err(RpcError::new(ErrorCode::BadRequest, "No model is available to generate a title."));
+        };
+        let timeout = tokio::time::sleep(std::time::Duration::from_secs(45));
+        let raw = crate::harness::text_generation::complete(&model, vec![], TITLE_SYSTEM, &excerpt, timeout)
+            .await
+            .map_err(|err| RpcError::new(ErrorCode::Failed, err))?;
+        let Some(title) = clean_generated_title(&raw) else {
+            return Err(RpcError::new(ErrorCode::Failed, "The model returned an empty title."));
+        };
+        if !self.db.set_title_if(id, &original_title, &title) {
+            return match self.db.thread(id) {
+                Some(current) => Ok(current.title),
+                None => Err(RpcError::new(ErrorCode::NotFound, "No such session.")),
+            };
+        }
+        self.publish_row(id);
+        if let Some(session) = self.running_session(id) {
+            session.send(session::Command::Rename(title.clone()));
+        }
+        Ok(title)
     }
 
     pub fn notify(&self, thread_id: Option<&str>, title: &str, body: &str, kind: NotifyKind) {
@@ -1031,6 +1064,46 @@ fn changes_harnesses(key: &str) -> bool {
     matches!(key, "enabled_harnesses" | "claude_path" | "claude_models" | "claude_picked" | "harness_modes" | "harness_commands" | "custom_subagents")
 }
 
+const TITLE_SYSTEM: &str = "Write a title of at most six words for the coding task below. Reply with the title only, no quotes, no trailing period.";
+
+fn title_excerpt(entries: &[crate::harness::thread::Entry]) -> String {
+    use crate::harness::thread::Entry;
+    let mut parts = Vec::new();
+    let mut total = 0usize;
+    for entry in entries {
+        let line = match entry {
+            Entry::User(text) if !text.trim().is_empty() => format!("User: {}", text.trim()),
+            Entry::Agent(text) if !text.trim().is_empty() => format!("Assistant: {}", text.trim()),
+            _ => continue,
+        };
+        let remaining = 2000usize.saturating_sub(total);
+        if remaining == 0 {
+            break;
+        }
+        let clipped: String = line.chars().take(remaining).collect();
+        total += clipped.chars().count();
+        parts.push(clipped);
+    }
+    if !parts.is_empty() {
+        return parts.join("\n\n");
+    }
+    crate::harness::thread::transcript_of(entries, 0, 100).trim().chars().take(2000).collect()
+}
+
+fn clean_generated_title(raw: &str) -> Option<String> {
+    let first_line = raw.lines().find(|line| !line.trim().is_empty())?;
+    let trimmed = first_line
+        .trim()
+        .trim_matches(|c| matches!(c, '"' | '\'' | '“' | '”'))
+        .trim()
+        .trim_end_matches('.')
+        .trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(trimmed.chars().take(120).collect())
+}
+
 #[cfg(test)]
 pub(crate) fn path_under_home(path: &Path) -> bool {
     let Some(dirs) = directories::BaseDirs::new() else {
@@ -1119,5 +1192,24 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"token\":\"t\"}");
         let leftovers: Vec<_> = std::fs::read_dir(dir.path()).unwrap().filter_map(Result::ok).filter(|e| e.file_name() != "host.json").collect();
         assert!(leftovers.is_empty(), "no temporary file is left behind");
+    }
+
+    #[test]
+    fn clean_generated_title_strips_quotes_period_and_caps_length() {
+        assert_eq!(clean_generated_title("  \"Fix mobile footer.\" \n").as_deref(), Some("Fix mobile footer"));
+        assert_eq!(clean_generated_title("   \"\"   "), None);
+        let long = "a".repeat(150);
+        assert_eq!(clean_generated_title(&long).map(|s| s.chars().count()), Some(120));
+    }
+
+    #[tokio::test]
+    async fn regenerate_title_rejects_missing_and_empty_sessions() {
+        let (host, _data) = host();
+        let err = host.regenerate_title("missing").await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::NotFound);
+
+        host.db.insert_thread(&ThreadSummary { id: "t-empty".into(), cwd: "/w".into(), title: "New session".into(), ..Default::default() }).unwrap();
+        let err = host.regenerate_title("t-empty").await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::BadRequest);
     }
 }
