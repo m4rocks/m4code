@@ -159,10 +159,11 @@ export function ModelPicker({
     : `${picker.selected.harness}:${picker.selected.model}`;
   const hasFooter = picker.thinking !== null;
   const isComposer = appearance === "composer";
+  const isDisabled = disabled || (picker.models.length === 0 && !picker.defaultOption && picker.thinking === null);
 
   return (
-    <Popover open={open} onOpenChange={setOpen} modal={modal}>
-      <PopoverTrigger asChild disabled={disabled}>
+    <Popover open={!isDisabled && open} onOpenChange={setOpen} modal={modal}>
+      <PopoverTrigger asChild disabled={isDisabled}>
         <ComposerChip
           tone={isComposer ? "ghost" : "card"}
           aria-label={

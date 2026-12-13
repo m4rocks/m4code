@@ -18,6 +18,7 @@ import {
   elicitationReplyToAnswers,
   formatRateLimitEvent,
   formatUsageResponse,
+  isUnauthenticatedAccount,
   todoWriteToPlan,
   toolDiffContent,
   toolKind,
@@ -27,6 +28,18 @@ import {
   toolTitle,
   toPromptBlocks,
 } from "./translate.ts";
+
+/** JSON-RPC error code ACP uses for authentication required (`runner::AUTH_REQUIRED`). */
+export const AUTH_REQUIRED_CODE = -32000;
+
+export class RpcError extends Error {
+  readonly code: number;
+
+  constructor(code: number, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
 
 export interface RpcBridge {
   notify(method: string, params: Record<string, unknown>): void;
@@ -326,6 +339,10 @@ export class ClaudeSession {
     let supportedCommands: Awaited<ReturnType<Query["supportedCommands"]>>;
     try {
       initResult = await queryRuntime.initializationResult();
+      const initAccount = (initResult as Record<string, unknown> | undefined)?.account;
+      if (isUnauthenticatedAccount(initAccount)) {
+        throw new RpcError(AUTH_REQUIRED_CODE, "Sign in to Claude Code (`claude auth login`) first.");
+      }
       [supportedModels, supportedCommands] = await Promise.all([
         queryRuntime.supportedModels().catch(() => [] as ModelInfo[]),
         queryRuntime.supportedCommands().catch(() => []),

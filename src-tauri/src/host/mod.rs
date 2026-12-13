@@ -691,13 +691,16 @@ impl Host {
             } else {
                 (adapter.server)().err().or_else(|| self.lookup_errors.lock().unwrap().get(&harness).cloned())
             };
+            // Only expose models once the adapter initialized without a problem; never fall back to built-in placeholders.
             // A catalog saved before `default` was left out of it may still hold that entry.
-            let mut models: Vec<ModelInfo> = settings.aggregated_models_for(&[harness]).into_iter()
-                .filter(|m| m.id != "default")
-                .map(|m| ModelInfo { id: m.id, name: m.name }).collect();
-            if models.is_empty() {
-                models = (adapter.default_models)().into_iter().map(|m| ModelInfo { id: m.id, name: m.name }).collect();
-            }
+            let models: Vec<ModelInfo> = if problem.is_some() {
+                Vec::new()
+            } else {
+                settings.aggregated_models_for(&[harness]).into_iter()
+                    .filter(|m| m.id != "default")
+                    .map(|m| ModelInfo { id: m.id, name: m.name })
+                    .collect()
+            };
             let modes = settings.harness_modes.get(harness.key()).cloned().unwrap_or_default();
             let commands = settings.harness_commands.get(harness.key()).cloned().unwrap_or_default();
             let permissions = crate::harness::permission::offered(harness, &modes);
@@ -727,11 +730,9 @@ impl Host {
 
     /// Ask each enabled harness's adapter for the models and permission modes it offers this account, in the
     /// background, as the old app did at start: a session reports its catalog only once one runs, and the model
-    /// picker and the harness page need it before that. The fake agent stands in for every harness, so it is not asked.
+    /// picker and the harness page need it before that.
     pub fn refresh_models(self: &Arc<Self>) {
-        if std::env::var("M4CODE_ACP_SERVER").is_ok_and(|s| !s.is_empty()) {
-            return;
-        }
+        let override_server = std::env::var("M4CODE_ACP_SERVER").is_ok_and(|s| !s.is_empty());
         let settings = self.settings();
         for harness in settings.enabled_harnesses_list() {
             if !self.probing.lock().unwrap().insert(harness) {
@@ -741,8 +742,12 @@ impl Host {
             let configured = settings.executable_path(harness).map(Path::to_path_buf);
             std::thread::spawn(move || {
                 let adapter = harness.adapter();
-                let found = (adapter.probe_env)((adapter.discover)(configured.as_deref()).as_deref())
-                    .and_then(|env| crate::harness::probe(harness, &host.data, &env));
+                let found = if override_server {
+                    crate::harness::probe(harness, &host.data, &[])
+                } else {
+                    (adapter.probe_env)((adapter.discover)(configured.as_deref()).as_deref())
+                        .and_then(|env| crate::harness::probe(harness, &host.data, &env))
+                };
                 host.probing.lock().unwrap().remove(&harness);
                 match found {
                     Ok(catalog) => {
@@ -769,6 +774,15 @@ impl Host {
         let fresh = self.probe_harnesses();
         *self.harnesses.lock().unwrap() = fresh.clone();
         self.publish(Event::Harnesses { harnesses: fresh });
+    }
+
+    /// Models from enabled harnesses that have initialized without a problem.
+    pub fn available_models(&self) -> Vec<crate::harness::CatalogModel> {
+        let ready: Vec<_> = self.harnesses().into_iter()
+            .filter(|info| info.enabled && info.problem.is_none())
+            .map(|info| info.harness)
+            .collect();
+        self.settings().aggregated_models_for(&ready)
     }
 
     /// A client's path, resolved. Links and `..` are followed first, so a path cannot pass the guard as one folder and

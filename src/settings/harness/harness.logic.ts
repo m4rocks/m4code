@@ -34,7 +34,7 @@ export type RowTone = "subtle" | "muted" | "warning";
 /** "Disabled", "Enabled · couldn't load models (…)", or "Enabled · 12 models · cross-harness subagents on". */
 export function statusLine(config: HarnessConfig): { text: string; tone: RowTone } {
   if (!config.enabled) return { text: "Disabled", tone: "subtle" };
-  // The adapter could not be asked, so its models are the list it ships with rather than what it offers here.
+  // The adapter could not be initialized, so its models are unavailable.
   if (config.problem !== null) {
     return { text: `Enabled · couldn't load models (${config.problem})`, tone: "warning" };
   }
@@ -46,12 +46,13 @@ export function statusLine(config: HarnessConfig): { text: string; tone: RowTone
 
 /** How many models are on: the ones ticked, or every offered model when the harness was never configured. */
 export function pickedCount(config: HarnessConfig): number {
+  if (config.problem !== null || config.models.length === 0) return 0;
   return config.picked === null ? config.models.length : config.picked.length;
 }
 
 /** The names of the ticked models, in the order they were ticked; the id itself for one no longer offered. */
 export function pickedNames(config: HarnessConfig): string[] {
-  if (config.picked === null) return [];
+  if (config.problem !== null || config.models.length === 0 || config.picked === null) return [];
   return config.picked.map((id) => config.models.find((model) => model.id === id)?.name ?? id);
 }
 
@@ -62,8 +63,9 @@ export function modelsDetail(config: HarnessConfig): string {
 
 /** The models row's value: "2 of 107 on", or why there is nothing to count. */
 export function modelsValue(config: HarnessConfig): string {
+  if (config.problem !== null) return "Couldn't load";
   if (config.models.length > 0) return onCount(config.models, config.picked);
-  return config.problem === null ? "None loaded" : "Couldn't load";
+  return "None loaded";
 }
 
 /** "2 of 107 on": how many of the models the adapter offers are ticked. A dropped id is not one of them. */

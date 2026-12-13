@@ -54,7 +54,6 @@ pub const ADAPTER: Adapter = Adapter {
     reopen: Reopen::Resume,
     delete_model_session: false,
     compact_command: Some("compact"),
-    default_models: || super::default_model_entry(super::Harness::Antigravity),
     prepare: |input, plan| {
         if let Some(edits) = input.child_edits {
             plan.args = super::runner::antigravity_args(&super::child_request(Agent::Antigravity, input, edits))?;

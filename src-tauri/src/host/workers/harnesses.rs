@@ -82,8 +82,8 @@ fn config_of(settings: &Settings, harness: Harness, problem: Option<String>) -> 
     HarnessConfig {
         harness,
         enabled: settings.harness_enabled(harness),
+        models: catalog(settings, harness, problem.as_deref()).into_iter().map(|model| ModelInfo { id: model.id, name: model.name }).collect(),
         problem,
-        models: catalog(settings, harness).into_iter().map(|model| ModelInfo { id: model.id, name: model.name }).collect(),
         // No stored list is the old app's "every model is on", which the page shows as nothing ticked in particular.
         picked: (!picked.is_empty()).then(|| picked.to_vec()),
         delegation: HarnessDelegation {
@@ -103,14 +103,13 @@ fn config_of(settings: &Settings, harness: Harness, problem: Option<String>) -> 
     }
 }
 
-/// The models a harness offers: those its adapter last reported, else the list it ships with, so a harness that has
-/// not run yet can still be configured.
-fn catalog(settings: &Settings, harness: Harness) -> Vec<AgentModel> {
-    let reported = settings.harness_models(harness);
-    if !reported.is_empty() {
-        return reported.to_vec();
+/// The models a harness offers: only those its adapter reported when it has no problem. Uninitialized or errored
+/// adapters offer no models.
+fn catalog(settings: &Settings, harness: Harness, problem: Option<&str>) -> Vec<AgentModel> {
+    if problem.is_some() {
+        return Vec::new();
     }
-    (harness.adapter().default_models)().into_iter().map(|model| AgentModel { id: model.id, name: model.name }).collect()
+    settings.harness_models(harness).to_vec()
 }
 
 fn costly() -> Vec<CostlySetting> {
@@ -143,13 +142,17 @@ fn features(harness: Harness) -> Vec<AdapterFeature> {
 
 fn models(host: &Host, params: Value) -> Result<Value, RpcError> {
     let HarnessParam { harness } = parse(params)?;
-    Ok(serde_json::to_value(model_rows(&host.settings(), harness))?)
+    let problem = host.harnesses().into_iter().find(|info| info.harness == harness).and_then(|info| info.problem);
+    Ok(serde_json::to_value(model_rows(&host.settings(), harness, problem.as_deref()))?)
 }
 
 /// The picker's rows: what the adapter offers, then any ticked model it no longer offers so it can be unticked.
 /// Searching is the picker's own: it filters the rows it has, so the host has one fewer rule to keep in step.
-fn model_rows(settings: &Settings, harness: Harness) -> Vec<HarnessModelRow> {
-    let catalog = catalog(settings, harness);
+fn model_rows(settings: &Settings, harness: Harness, problem: Option<&str>) -> Vec<HarnessModelRow> {
+    let catalog = catalog(settings, harness, problem);
+    if catalog.is_empty() {
+        return Vec::new();
+    }
     let picked = settings.picked_models(harness);
     let mut rows: Vec<HarnessModelRow> = catalog
         .iter()
@@ -911,6 +914,23 @@ mod tests {
     fn every_harness_declares_an_install_command() {
         for harness in Harness::registered() {
             assert!(!install_display(harness).is_empty());
+        }
+    }
+
+    #[test]
+    fn uninitialized_or_errored_harnesses_expose_no_models() {
+        for harness in Harness::registered() {
+            let empty = Settings::default();
+            assert!(config_of(&empty, harness, None).models.is_empty());
+            assert!(model_rows(&empty, harness, None).is_empty());
+
+            let mut cached = Settings::default();
+            cached.set_harness_models(harness, vec![AgentModel { id: "m1".into(), name: "Model 1".into() }]);
+            store_picked(&mut cached, harness, vec!["m1".into()]);
+            assert_eq!(config_of(&cached, harness, None).models.len(), 1);
+            assert_eq!(model_rows(&cached, harness, None).len(), 1);
+            assert!(config_of(&cached, harness, Some("Sign in first.".into())).models.is_empty());
+            assert!(model_rows(&cached, harness, Some("Sign in first.")).is_empty());
         }
     }
 }

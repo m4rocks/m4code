@@ -6,6 +6,7 @@ import {
   elicitationReplyToAnswers,
   formatRateLimitEvent,
   formatUsageResponse,
+  isUnauthenticatedAccount,
   todoWriteToPlan,
   toolDiffContent,
   toolKind,
@@ -183,5 +184,25 @@ describe("claude-sdk translation helpers", () => {
       fiveHour: { utilization: 37, resetsAt: "2026-12-09T18:00:00Z" },
       sevenDay: { utilization: 81.5, resetsAt: null },
     });
+  });
+
+  it("detects signed-out first-party accounts while allowing API keys, OAuth and third-party providers", () => {
+    expect(isUnauthenticatedAccount({ tokenSource: "none", apiProvider: "firstParty" })).toBe(true);
+    expect(isUnauthenticatedAccount({ tokenSource: "none" })).toBe(true);
+    expect(isUnauthenticatedAccount({ tokenSource: "none", apiKeySource: "none", apiProvider: "firstParty" })).toBe(
+      true,
+    );
+    expect(
+      isUnauthenticatedAccount({
+        tokenSource: "claude.ai",
+        apiKeySource: "ANTHROPIC_API_KEY",
+        apiProvider: "firstParty",
+      }),
+    ).toBe(false);
+    expect(isUnauthenticatedAccount({ tokenSource: "none", apiKeySource: "ANTHROPIC_API_KEY" })).toBe(false);
+    expect(isUnauthenticatedAccount({ tokenSource: "none", email: "user@example.com" })).toBe(false);
+    expect(isUnauthenticatedAccount({ tokenSource: "none", apiProvider: "bedrock" })).toBe(false);
+    expect(isUnauthenticatedAccount({ tokenSource: "none", apiProvider: "vertex" })).toBe(false);
+    expect(isUnauthenticatedAccount(undefined)).toBe(false);
   });
 });

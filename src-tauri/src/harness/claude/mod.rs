@@ -56,7 +56,6 @@ pub const ADAPTER: Adapter = Adapter {
     reopen: Reopen::Load,
     delete_model_session: false,
     compact_command: Some("compact"),
-    default_models: super::CatalogModel::default_claude_models,
     prepare: prepare_launch,
     configure_mcp: super::stdio_mcp,
     launch_args: super::no_launch_args,

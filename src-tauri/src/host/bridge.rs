@@ -183,7 +183,7 @@ fn ago(time: i64, now: i64) -> String {
 // ---- this session -----------------------------------------------------------------------------------------------
 
 fn model_lines(host: &Host, asking: &str) -> String {
-    let models = host.settings().aggregated_models();
+    let models = host.available_models();
     let thread = host.db.thread(asking);
     let lines: Vec<String> = models.iter().filter(|model| !model.id.is_empty()).map(|model| {
         let here = thread.as_ref().is_some_and(|thread| thread.harness == model.harness && thread.model.as_deref() == Some(model.id.as_str()));
@@ -219,7 +219,7 @@ async fn set_model(host: &Arc<Host>, asking: &str, args: &Value) -> Result<Strin
         set_effort(host, asking, effort).await?;
         return Ok(format!("Effort is now {effort} from the next request."));
     };
-    let model = find_model(&host.settings().aggregated_models(), wanted)?;
+    let model = find_model(&host.available_models(), wanted)?;
     if model.harness == thread.harness {
         host.db.set_options(asking, Some(&model.id), effort.as_deref(), None);
         host.publish_row(asking);
@@ -302,11 +302,18 @@ async fn start_session(host: &Arc<Host>, asking: &str, args: &Value) -> Result<S
     if !host.allowed_path(&path) {
         return Err("That folder is outside the folders m4code may use.".into());
     }
+    let available = host.available_models();
     let chosen = match args["model"].as_str().map(str::trim).filter(|model| !model.is_empty()) {
-        Some(wanted) => Some(find_model(&settings.aggregated_models(), wanted)?),
+        Some(wanted) => Some(find_model(&available, wanted)?),
         None => None,
     };
-    let harness = chosen.as_ref().map_or_else(|| settings.default_model().harness, |model| model.harness);
+    let harness = chosen.as_ref().map(|model| model.harness).unwrap_or_else(|| {
+        available
+            .iter()
+            .find(|model| model.harness == settings.harness)
+            .or_else(|| available.first())
+            .map_or(settings.harness, |model| model.harness)
+    });
     if let Some(from) = host.db.thread(asking).map(|thread| thread.harness)
         && let Some(refusal) = crate::harness::capabilities::crossing(&settings, from, harness).refusal()
     {

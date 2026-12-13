@@ -190,11 +190,14 @@ export function Composer({
         })
       : EMPTY_NEW_SESSION;
   const knownTarget = threadId === null && projects.some((p) => p.id === targetProjectId) ? targetProjectId : null;
-  const pickedHarness = picked.harness ?? fallback.harness;
+  const pickedStillAvailable =
+    picked.harness != null &&
+    harnesses.some((info) => info.harness === picked.harness && info.enabled && info.problem === null && info.models.length > 0);
+  const pickedHarness = pickedStillAvailable ? (picked.harness ?? fallback.harness) : fallback.harness;
   const newSession: NewSessionDraft = {
     projectId: knownTarget ?? fallback.projectId,
     harness: pickedHarness,
-    model: picked.model ?? fallback.model,
+    model: pickedStillAvailable ? (picked.model ?? fallback.model) : fallback.model,
     effort:
       threadId !== null
         ? null

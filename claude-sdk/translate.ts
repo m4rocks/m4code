@@ -508,3 +508,23 @@ export function formatUsageResponse(response: SDKControlGetUsageResponse): {
     sevenDay: pick(rl?.seven_day),
   };
 }
+
+/**
+ * Whether `initializationResult().account` reports a signed-out first-party Claude Code CLI.
+ * Third-party providers (Bedrock, Vertex, Foundry, enterprise gateways) authenticate externally and leave these empty.
+ */
+export function isUnauthenticatedAccount(account: unknown): boolean {
+  if (!account || typeof account !== "object") return false;
+  const info = account as {
+    apiProvider?: unknown;
+    tokenSource?: unknown;
+    apiKeySource?: unknown;
+    email?: unknown;
+  };
+  if (info.apiProvider !== undefined && info.apiProvider !== "firstParty") return false;
+  if (typeof info.email === "string" && info.email.length > 0) return false;
+  if (typeof info.apiKeySource === "string" && info.apiKeySource.length > 0 && info.apiKeySource !== "none") {
+    return false;
+  }
+  return info.tokenSource === "none";
+}

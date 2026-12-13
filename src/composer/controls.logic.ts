@@ -56,9 +56,9 @@ export function choiceName(option: ConfigOption | null, value: string | null): s
   return found ? found[1] : value;
 }
 
-/** Harnesses that can actually run: enabled, and without a problem such as a missing CLI or sign-in. */
+/** Harnesses that can actually run: enabled, initialized with models, and without a problem. */
 export function availableHarnesses(harnesses: HarnessInfo[]): HarnessInfo[] {
-  return harnesses.filter((info) => info.enabled && info.problem === null);
+  return harnesses.filter((info) => info.enabled && info.problem === null && info.models.length > 0);
 }
 
 export function harnessInfo(harnesses: HarnessInfo[], harness: Harness | null): HarnessInfo | null {

@@ -176,6 +176,7 @@ function ModelsRow({
   onChanged: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  const unavailable = config.problem !== null || config.models.length === 0;
   return (
     <SettingRow
       label="Models"
@@ -190,11 +191,12 @@ function ModelsRow({
         </>
       }
       control={
-        <Popover open={open} onOpenChange={setOpen}>
+        <Popover open={!unavailable && open} onOpenChange={setOpen}>
           <PopoverTrigger asChild>
             <Button
               variant="outline"
               size="sm"
+              disabled={unavailable}
               aria-label={`Choose ${name}'s models`}
               className="min-w-40 justify-between bg-card font-normal"
             >
