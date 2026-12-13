@@ -105,11 +105,14 @@ folder, and a folder outside home becomes a trusted project.
 HTTP besides `/ws`:
 
 - `GET /.well-known/m4code/host` → `HostDescriptor` (no auth).
-- `POST /pair` with `{ "code": "<six digits>", "name": "<device name>", "peer"?: PeerBacklink }` → `{ "token", "hostName", "environmentId", "address" }`. Unauthenticated
-  by design: the code is the credential. If `peer` is included, this host automatically links back to it.
+- `POST /pair` with `{ "code": "<six digits>", "name": "<device name>", "peer"?: PeerBacklink, "replaces"?: "<old token>" }` → `{ "token", "hostName", "environmentId", "address" }`. Unauthenticated
+  by design: the code is the credential. If `peer` is included, this host automatically links back to it. The device that
+  `replaces` (or the `m4code_token` cookie) names is revoked, so a client pairing again is listed once. Several codes can
+  be open at once; a wrong guess spends an attempt from each.
 - `POST /sync` (orchestrate bearer auth) with `SyncPayload` → `SyncPayload`. Bi-directional LWW merge of shared settings, managed skills, and peer discovery.
+  Each host advertises only the peers it links to itself, and a host a sender stops naming is dropped.
 - `POST /peer-code` (orchestrate bearer auth) → `PeerInvite`. Issues a fresh pairing code for this host to an already-linked peer.
 - `POST /peer-invite` (orchestrate bearer auth) with `{ "hostId", "hops" }` → `PeerInvite`. Transitive peer invite relay (up to 3 hops).
-- `POST /peer-unlink` (orchestrate bearer auth) with `{ "environmentId" }` → `{ "ok": true }`. Removes a peer link when the other side unlinks.
+- `POST /peer-unlink` (orchestrate bearer auth) with `{ "environmentId" }` → `{ "ok": true }`. Revokes the caller's token, and removes the peer link when that token is the one the link gave the caller.
 - `POST /attachments` with the file as the raw body, headers `Content-Type` and `X-File-Name` → `Attachment` JSON. Auth as above.
 - `GET /attachments/<id>` → the bytes, with the file name form-encoded in `X-File-Name`.

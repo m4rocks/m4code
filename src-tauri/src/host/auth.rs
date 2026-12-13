@@ -1,6 +1,10 @@
 //! Who may talk to the host (issue §5, auth). The window gets a bootstrap token minted at start and held only in
 //! memory; other devices pair with a six-digit code and get a revocable token whose hash is stored. Codes come from
 //! the OS CSPRNG, allow five attempts, expire after five minutes, and compare in constant time.
+//!
+//! Several codes can be open at once: a peer's client asking for an invite must not void the code the user is reading
+//! off the screen. Every wrong guess spends an attempt from every open code, so more codes give no more guesses, though
+//! each guess can hit any of them; few may be open, to keep that small.
 
 use std::sync::Mutex;
 
@@ -30,14 +34,17 @@ struct PairingCode {
     attempts_left: u8,
 }
 
+/// How many codes may be open at once; the oldest goes first.
+const MAX_OPEN_CODES: usize = 4;
+
 pub struct Auth {
     bootstrap: String,
-    pairing: Mutex<Option<PairingCode>>,
+    pairing: Mutex<Vec<PairingCode>>,
 }
 
 impl Default for Auth {
     fn default() -> Self {
-        Self { bootstrap: random_token(), pairing: Mutex::new(None) }
+        Self { bootstrap: random_token(), pairing: Mutex::new(Vec::new()) }
     }
 }
 
@@ -67,31 +74,49 @@ impl Auth {
     }
 
     pub fn pairing_open(&self) -> bool {
-        self.pairing.lock().unwrap().as_ref().is_some_and(|p| p.expires_at > now_ms() && p.attempts_left > 0)
+        let now = now_ms();
+        self.pairing.lock().unwrap().iter().any(|p| p.expires_at > now && p.attempts_left > 0)
     }
 
-    /// Open pairing with a fresh code, replacing any earlier one.
+    /// Open pairing with a fresh code, beside any still open.
     pub fn open_pairing(&self) -> (String, i64) {
         let code = format!("{:06}", rand::rng().random_range(0..1_000_000));
-        let expires_at = now_ms() + 5 * 60 * 1000;
-        *self.pairing.lock().unwrap() = Some(PairingCode { code: code.clone(), expires_at, attempts_left: 5 });
+        let now = now_ms();
+        let expires_at = now + 5 * 60 * 1000;
+        let mut open = self.pairing.lock().unwrap();
+        open.retain(|p| p.expires_at > now && p.attempts_left > 0 && p.code != code);
+        if open.len() >= MAX_OPEN_CODES {
+            open.remove(0);
+        }
+        open.push(PairingCode { code: code.clone(), expires_at, attempts_left: 5 });
         (code, expires_at)
     }
 
-    /// Trade a code for a device token. One redemption closes pairing.
-    /// Trades a pairing code for a new device: its id and its bearer token.
-    pub fn redeem(&self, db: &Db, code: &str, name: &str) -> Result<(String, String), String> {
-        let mut pairing = self.pairing.lock().unwrap();
-        let Some(open) = pairing.as_mut() else { return Err("Pairing is not open on this host.".into()) };
-        if open.expires_at <= now_ms() || open.attempts_left == 0 {
-            *pairing = None;
-            return Err("That code expired. Open pairing on the host again.".into());
+    /// Trades a pairing code for a new device: its id and its bearer token. A code redeems once. `replaces` is a token
+    /// the caller held on this host before; the device it names is revoked, so pairing again leaves no orphan behind.
+    pub fn redeem(&self, db: &Db, code: &str, name: &str, replaces: Option<&str>) -> Result<(String, String), String> {
+        let mut open = self.pairing.lock().unwrap();
+        let now = now_ms();
+        open.retain(|p| p.expires_at > now && p.attempts_left > 0);
+        if open.is_empty() {
+            return Err("Pairing is not open on this host, or its code expired. Open pairing on the host again.".into());
         }
-        if !constant_time_eq(code.trim(), &open.code) {
-            open.attempts_left -= 1;
-            return Err(format!("Wrong code. {} attempts left.", open.attempts_left));
+        let code = code.trim();
+        // Compare against every code, so the time taken says nothing about which one was close.
+        let hit = open.iter().fold(None, |hit, p| if constant_time_eq(code, &p.code) { Some(p.code.clone()) } else { hit });
+        let Some(hit) = hit else {
+            for p in open.iter_mut() {
+                p.attempts_left -= 1;
+            }
+            let left = open.iter().map(|p| p.attempts_left).max().unwrap_or(0);
+            open.retain(|p| p.attempts_left > 0);
+            return Err(if left == 0 { "Wrong code. Open pairing on the host again.".into() } else { format!("Wrong code. {left} attempts left.") });
+        };
+        open.retain(|p| p.code != hit);
+        drop(open);
+        if let Some(Identity { device: Some(old), .. }) = replaces.and_then(|token| self.check(db, token)) {
+            db.revoke_device(&old);
         }
-        *pairing = None;
         Ok(self.mint_device(db, name))
     }
 
@@ -127,18 +152,45 @@ mod tests {
         let (code, _) = auth.open_pairing();
         let wrong = if code == "000000" { "000001" } else { "000000" };
         for left in (1..5).rev() {
-            assert_eq!(auth.redeem(&db, wrong, "phone").unwrap_err(), format!("Wrong code. {left} attempts left."));
+            assert_eq!(auth.redeem(&db, wrong, "phone", None).unwrap_err(), format!("Wrong code. {left} attempts left."));
         }
-        assert!(auth.redeem(&db, wrong, "phone").is_err());
-        assert!(auth.redeem(&db, &code, "phone").is_err(), "five misses close pairing");
+        assert!(auth.redeem(&db, wrong, "phone", None).is_err());
+        assert!(auth.redeem(&db, &code, "phone", None).is_err(), "five misses close pairing");
 
         let (code, _) = auth.open_pairing();
-        let (_, token) = auth.redeem(&db, &code, "phone").unwrap();
+        let (_, token) = auth.redeem(&db, &code, "phone", None).unwrap();
         let identity = auth.check(&db, &token).unwrap();
         assert!(identity.device.is_some());
         assert!(!identity.allows("session"));
-        assert!(auth.redeem(&db, &code, "again").is_err(), "a code redeems once");
+        assert!(auth.redeem(&db, &code, "again", None).is_err(), "a code redeems once");
         db.revoke_device(identity.device.as_deref().unwrap());
         assert!(auth.check(&db, &token).is_none());
+    }
+
+    #[test]
+    fn a_second_code_leaves_the_first_open_and_shares_its_attempts() {
+        let auth = Auth::default();
+        let db = Db::in_memory();
+        let (first, _) = auth.open_pairing();
+        let (second, _) = auth.open_pairing();
+        let wrong = (0..).map(|n| format!("{n:06}")).find(|c| *c != first && *c != second).unwrap();
+        assert_eq!(auth.redeem(&db, &wrong, "phone", None).unwrap_err(), "Wrong code. 4 attempts left.");
+        assert!(auth.redeem(&db, &second, "peer", None).is_ok());
+        assert!(auth.redeem(&db, &first, "phone", None).is_ok(), "a peer's invite did not void the user's code");
+        assert!(!auth.pairing_open());
+    }
+
+    #[test]
+    fn pairing_again_with_the_old_token_revokes_the_old_device() {
+        let auth = Auth::default();
+        let db = Db::in_memory();
+        let (_, old) = auth.redeem(&db, &auth.open_pairing().0, "phone", None).unwrap();
+        let (_, new) = auth.redeem(&db, &auth.open_pairing().0, "phone", Some(&old)).unwrap();
+        assert!(auth.check(&db, &old).is_none());
+        assert!(auth.check(&db, &new).is_some());
+        assert_eq!(db.devices().len(), 1, "the phone is listed once");
+        // The bootstrap token names no device, so passing it revokes nothing.
+        auth.redeem(&db, &auth.open_pairing().0, "tablet", Some(auth.bootstrap())).unwrap();
+        assert_eq!(db.devices().len(), 2);
     }
 }

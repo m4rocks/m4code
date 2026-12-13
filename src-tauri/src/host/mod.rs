@@ -171,13 +171,41 @@ impl Host {
         self.discovered_peers.lock().unwrap().values().cloned().collect()
     }
 
+    /// Records a host heard of through a linked one. A host two linked peers both name keeps what the first one said
+    /// while that one is still linked, so it does not flip between them, and announce a change, every sync.
     pub fn record_discovered_peer(&self, peer: peers::DiscoveredPeer) -> bool {
         let mut map = self.discovered_peers.lock().unwrap();
+        if let Some(old) = map.get(&peer.host_id)
+            && old.via_host_id != peer.via_host_id
+            && self.db.peer(&old.via_host_id).is_some()
+        {
+            return false;
+        }
         let changed = map.get(&peer.host_id) != Some(&peer);
         if changed {
             map.insert(peer.host_id.clone(), peer);
         }
         changed
+    }
+
+    /// Drops the hosts heard of through `via` that it no longer names. Whether any went.
+    pub fn prune_discovered_via(&self, via: &str, still_named: &HashSet<String>) -> bool {
+        let mut map = self.discovered_peers.lock().unwrap();
+        let gone: Vec<String> =
+            map.values().filter(|p| p.via_host_id == via && !still_named.contains(&p.host_id)).map(|p| p.host_id.clone()).collect();
+        let mut clients = self.peer_clients.lock().unwrap();
+        for id in &gone {
+            map.remove(id);
+            clients.remove(id);
+        }
+        !gone.is_empty()
+    }
+
+    /// Forgets an unlinked host: itself, its clients, and every host heard of only through it.
+    pub fn forget_peer(&self, host_id: &str) {
+        self.prune_discovered_via(host_id, &HashSet::new());
+        self.discovered_peers.lock().unwrap().remove(host_id);
+        self.peer_clients.lock().unwrap().remove(host_id);
     }
 
     pub fn register_device_connection(&self, connection_id: &str, device_id: &str) {

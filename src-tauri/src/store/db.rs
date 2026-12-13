@@ -1093,9 +1093,12 @@ impl Db {
     }
 
     pub fn revoke_device(&self, id: &str) {
-        let _ = self.lock().execute("DELETE FROM devices WHERE id = ?1", [id]);
-        // After the row is gone, so a check that sees the new epoch also sees the revoke.
-        DEVICES_EPOCH.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let removed = self.lock().execute("DELETE FROM devices WHERE id = ?1", [id]).unwrap_or(0);
+        // After the row is gone, so a check that sees the new epoch also sees the revoke. Nothing removed, nothing for
+        // an open socket to check again.
+        if removed > 0 {
+            DEVICES_EPOCH.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
     }
 
     // ---- usage windows ------------------------------------------------------------------------------------------

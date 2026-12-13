@@ -7,6 +7,7 @@ import {
   isLoopbackHost,
   normalizeHostUrl,
   readHostedPairingParams,
+  savedHostToken,
   tailnetOf,
   type SavedHost,
 } from "@/runtime/hosts";
@@ -90,7 +91,7 @@ export function PairingScreen({ url = null, savedHosts = [], onSelectSaved, onPa
   const canSubmit = !busy && normalized !== null && !mixedContentBlocked && isCompleteCode(code);
 
   const run = (target: NonNullable<typeof normalized>) =>
-    void pair(target.wsUrl, code, name).then((outcome) => {
+    void pair(target.wsUrl, code, name, savedHostToken(target.wsUrl)).then((outcome) => {
       setBusy(false);
       setAutoPairing(false);
       if (outcome.ok) {

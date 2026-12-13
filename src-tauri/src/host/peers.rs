@@ -1,7 +1,7 @@
 //! Host-to-host peer mesh: bi-directional pairing, transitive peer discovery, and timestamped LWW sync of shared
 //! settings and managed skills over Tailscale or local LAN.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashSet};
 use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -325,28 +325,19 @@ pub fn build_sync_payload(host: &Host) -> SyncPayload {
             skills.insert(name, entry);
         }
     }
-    let mut peers = Vec::new();
-    let mut seen = HashMap::new();
-    for peer in host.db.peers() {
-        seen.insert(peer.host_id.clone(), ());
-        peers.push(AdvertisedPeer {
+    // Only the hosts we link to ourselves. Passing on what we discovered would let a host that went away live on as
+    // each side keeps hearing it from the other; a client still reaches every host, one hop at a time.
+    let peers = host
+        .db
+        .peers()
+        .into_iter()
+        .map(|peer| AdvertisedPeer {
             clients: host.peer_clients_for(&peer.host_id),
             host_id: peer.host_id,
             host_name: peer.host_name,
             address: peer.address,
-        });
-    }
-    for discovered in host.discovered_peers() {
-        if !seen.contains_key(&discovered.host_id) {
-            seen.insert(discovered.host_id.clone(), ());
-            peers.push(AdvertisedPeer {
-                clients: host.peer_clients_for(&discovered.host_id),
-                host_id: discovered.host_id,
-                host_name: discovered.host_name,
-                address: discovered.address,
-            });
-        }
-    }
+        })
+        .collect();
     SyncPayload {
         from_environment_id: host.environment_id.clone(),
         from_host_name: host.host_name.clone(),
@@ -360,7 +351,7 @@ pub fn build_sync_payload(host: &Host) -> SyncPayload {
 
 pub fn list_peers(host: &Host) -> Vec<PeerSummary> {
     let linked = host.db.peers();
-    let linked_ids: HashMap<String, ()> = linked.iter().map(|p| (p.host_id.clone(), ())).collect();
+    let linked_ids: HashSet<String> = linked.iter().map(|p| p.host_id.clone()).collect();
     let mut out: Vec<PeerSummary> = linked
         .into_iter()
         .map(|peer| PeerSummary {
@@ -376,7 +367,7 @@ pub fn list_peers(host: &Host) -> Vec<PeerSummary> {
         })
         .collect();
     for discovered in host.discovered_peers() {
-        if discovered.host_id == host.environment_id || linked_ids.contains_key(&discovered.host_id) {
+        if discovered.host_id == host.environment_id || linked_ids.contains(&discovered.host_id) {
             continue;
         }
         out.push(PeerSummary {
@@ -430,30 +421,31 @@ pub async fn apply_sync_payload(host: &Arc<Host>, incoming: SyncPayload) -> (Syn
         if host.record_peer_clients(&sender, incoming.devices.clone()) {
             peers_changed = true;
         }
+        // The sender's list is the whole truth about what we know through it: what it no longer names goes.
+        let mut advertised_ids = HashSet::new();
         for advertised in &incoming.peers {
-            if advertised.host_id.is_empty() || advertised.host_id == host.environment_id {
+            if advertised.host_id.is_empty()
+                || advertised.host_id == host.environment_id
+                || host.db.peer(&advertised.host_id).is_some()
+            {
                 continue;
             }
-            if !advertised.clients.is_empty()
-                && host.db.peer(&advertised.host_id).is_none()
-                && host.record_peer_clients(&advertised.host_id, advertised.clients.clone())
-            {
+            let Ok(address) = normalize_peer_origin(&advertised.address) else { continue };
+            advertised_ids.insert(advertised.host_id.clone());
+            if !advertised.clients.is_empty() && host.record_peer_clients(&advertised.host_id, advertised.clients.clone()) {
                 peers_changed = true;
             }
-            if host.db.peer(&advertised.host_id).is_some() {
-                continue;
+            if host.record_discovered_peer(DiscoveredPeer {
+                host_id: advertised.host_id.clone(),
+                host_name: advertised.host_name.clone(),
+                address,
+                via_host_id: sender.clone(),
+            }) {
+                peers_changed = true;
             }
-            if let Ok(address) = normalize_peer_origin(&advertised.address) {
-                let inserted = host.record_discovered_peer(DiscoveredPeer {
-                    host_id: advertised.host_id.clone(),
-                    host_name: advertised.host_name.clone(),
-                    address,
-                    via_host_id: sender.clone(),
-                });
-                if inserted {
-                    peers_changed = true;
-                }
-            }
+        }
+        if host.prune_discovered_via(&sender, &advertised_ids) {
+            peers_changed = true;
         }
     }
 
@@ -798,6 +790,8 @@ pub async fn link_peer(host: &Arc<Host>, address: &str, code: &str) -> Result<Pe
         "code": digits,
         "name": format!("Peer · {}", host.host_name),
         "peer": backlink,
+        // Linking again gives up the device the last link made us there.
+        "replaces": host.db.peer(&remote.environment_id).map(|p| p.token),
     });
     let reply = tokio::task::spawn_blocking(move || post_json::<PairReply>(&pair_url, None, &body))
         .await
@@ -815,9 +809,15 @@ pub async fn link_peer(host: &Arc<Host>, address: &str, code: &str) -> Result<Pe
 
     let peer_id = reply.environment_id.unwrap_or(remote.environment_id);
     let peer_name = reply.host_name.unwrap_or(remote.host_name);
-    if let Some(dev_id) = &return_device_id {
-        replace_return_device(host, &peer_id, dev_id);
-    }
+    let return_device_id = match return_device_id {
+        Some(dev_id) => {
+            replace_return_device(host, &peer_id, &dev_id);
+            Some(dev_id)
+        }
+        // No backlink went out, so the peer still calls with the token an earlier link gave it: keep its device on
+        // record, or unlinking could no longer revoke it.
+        None => host.db.peer(&peer_id).and_then(|p| p.return_device_id),
+    };
     let peer = StoredPeer {
         host_id: peer_id.clone(),
         host_name: peer_name.clone(),
@@ -850,6 +850,15 @@ pub async fn link_peer(host: &Arc<Host>, address: &str, code: &str) -> Result<Pe
         }))
 }
 
+/// A linked peer paired again without a backlink, giving up `old`: `new` is now the device its link calls with, so an
+/// unlink from it still matches.
+pub fn move_return_device(host: &Host, old: &str, new: &str) {
+    if let Some(mut peer) = host.db.peers().into_iter().find(|p| p.return_device_id.as_deref() == Some(old)) {
+        peer.return_device_id = Some(new.to_string());
+        host.db.upsert_peer(&peer);
+    }
+}
+
 /// Revokes the device a peer was linked through before, when a new link replaces it: the old token would otherwise stay
 /// valid with nothing left that could revoke it.
 fn replace_return_device(host: &Host, peer_id: &str, new_device_id: &str) {
@@ -863,7 +872,7 @@ fn replace_return_device(host: &Host, peer_id: &str, new_device_id: &str) {
 /// Removes a linked peer locally, revokes its return token, and notifies the remote peer best-effort.
 pub async fn unlink_peer(host: &Arc<Host>, host_id: &str) -> Result<(), RpcError> {
     let removed = host.db.remove_peer(host_id);
-    host.remove_discovered_peer(host_id);
+    host.forget_peer(host_id);
     if let Some(peer) = removed {
         if let Some(dev_id) = peer.return_device_id {
             host.db.revoke_device(&dev_id);
@@ -879,14 +888,21 @@ pub async fn unlink_peer(host: &Arc<Host>, host_id: &str) -> Result<(), RpcError
     Ok(())
 }
 
-/// Removes the caller from our peer table when it tells us it unlinked.
-pub fn handle_remote_unlink(host: &Host, remote_environment_id: &str) {
-    if let Some(peer) = host.db.remove_peer(remote_environment_id)
-        && let Some(dev_id) = peer.return_device_id
-    {
-        host.db.revoke_device(&dev_id);
+/// Removes the caller from our peer table when it tells us it unlinked, and revokes the token it called with: that one
+/// is dead to it either way, even when no peer record names it (a link made without a backlink). Another device can
+/// only revoke itself here, never someone else's link.
+pub fn handle_remote_unlink(host: &Host, remote_environment_id: &str, caller_device: Option<&str>) {
+    let owns_link = host
+        .db
+        .peer(remote_environment_id)
+        .is_some_and(|peer| caller_device.is_none() || peer.return_device_id.is_none() || peer.return_device_id.as_deref() == caller_device);
+    if owns_link {
+        host.db.remove_peer(remote_environment_id);
+        host.forget_peer(remote_environment_id);
     }
-    host.remove_discovered_peer(remote_environment_id);
+    if let Some(device) = caller_device {
+        host.db.revoke_device(device);
+    }
     publish_peers(host);
 }
 
@@ -1142,7 +1158,7 @@ mod tests {
         assert_eq!(invite_c.code.len(), 6);
 
         // Verify the invite code actually works on C.
-        let (_, redeemed) = c.auth.redeem(&c.db, &invite_c.code, "Web Client").unwrap();
+        let (_, redeemed) = c.auth.redeem(&c.db, &invite_c.code, "Web Client", None).unwrap();
         assert!(c.auth.check(&c.db, &redeemed).is_some());
 
         // Also check A's address came through properly.
@@ -1190,5 +1206,93 @@ mod tests {
 
         ha.abort();
         hb.abort();
+    }
+
+    #[tokio::test]
+    async fn linking_again_without_a_backlink_replaces_the_old_token_and_still_unlinks() {
+        let (_da, a, _url_a, ha) = serve_test_host().await;
+        let (_db, b, url_b, hb) = serve_test_host().await;
+        link_peer(&a, &url_b, &b.auth.open_pairing().0).await.unwrap();
+        let (first_a_for_b, _) = link_tokens(&a, &b);
+
+        // A has no address to give, so no backlink goes out this time.
+        *a.listen_addr.lock().unwrap() = None;
+        link_peer(&a, &url_b, &b.auth.open_pairing().0).await.unwrap();
+        let (a_for_b, _) = link_tokens(&a, &b);
+        assert!(b.auth.check(&b.db, &first_a_for_b).is_none(), "B revoked A's first token");
+        assert_eq!(b.db.devices().iter().filter(|d| d.name.starts_with("Peer ·")).count(), 1, "A is listed on B once");
+
+        unlink_peer(&a, &b.environment_id).await.unwrap();
+        assert!(until_revoked(&b, &a_for_b).await, "B revoked A's token once A told it");
+        assert!(b.db.peer(&a.environment_id).is_none(), "B dropped the link A made");
+
+        ha.abort();
+        hb.abort();
+    }
+
+    fn advertising(from: &str, peers: &[&str]) -> SyncPayload {
+        SyncPayload {
+            from_environment_id: from.into(),
+            peers: peers
+                .iter()
+                .map(|id| AdvertisedPeer {
+                    host_id: id.to_string(),
+                    host_name: id.to_string(),
+                    address: "http://127.0.0.1:9".into(),
+                    clients: Vec::new(),
+                })
+                .collect(),
+            ..SyncPayload::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_host_its_peer_stops_naming_is_forgotten_and_never_passed_on() {
+        let (_da, a) = test_host("a");
+        for id in ["b", "d"] {
+            a.db.upsert_peer(&StoredPeer {
+                host_id: id.into(),
+                host_name: id.into(),
+                address: "http://127.0.0.1:9".into(),
+                token: "t".into(),
+                return_device_id: None,
+                last_reached_at: None,
+                last_error: None,
+            });
+        }
+        apply_sync_payload(&a, advertising("b", &["c"])).await;
+        assert!(list_peers(&a).iter().any(|p| p.host_id == "c"), "A heard of C through B");
+        assert!(!build_sync_payload(&a).peers.iter().any(|p| p.host_id == "c"), "A passes on only hosts it links to itself");
+
+        // D names C too, but C stays put under B rather than flipping on every sync.
+        apply_sync_payload(&a, advertising("d", &["c"])).await;
+        assert_eq!(a.discovered_peers()[0].via_host_id, "b");
+
+        apply_sync_payload(&a, advertising("b", &[])).await;
+        assert!(!list_peers(&a).iter().any(|p| p.host_id == "c"), "B unlinked C, so A forgot it");
+    }
+
+    #[test]
+    fn a_remote_unlink_revokes_the_callers_token_but_not_someone_elses_link() {
+        let (_da, a) = test_host("a");
+        let (b_device, b_token) = a.auth.mint_device(&a.db, "Peer · b");
+        let (phone, phone_token) = a.auth.mint_device(&a.db, "phone");
+        a.db.upsert_peer(&StoredPeer {
+            host_id: "b".into(),
+            host_name: "b".into(),
+            address: "http://127.0.0.1:9".into(),
+            token: "t".into(),
+            return_device_id: Some(b_device.clone()),
+            last_reached_at: None,
+            last_error: None,
+        });
+
+        handle_remote_unlink(&a, "b", Some(&phone));
+        assert!(a.db.peer("b").is_some(), "the phone cannot unlink B");
+        assert!(a.auth.check(&a.db, &phone_token).is_none(), "but it gave up its own token");
+
+        handle_remote_unlink(&a, "b", Some(&b_device));
+        assert!(a.db.peer("b").is_none());
+        assert!(a.auth.check(&a.db, &b_token).is_none());
     }
 }
