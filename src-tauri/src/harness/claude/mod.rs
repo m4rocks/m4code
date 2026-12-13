@@ -94,6 +94,7 @@ pub const ADAPTER: Adapter = Adapter {
         program: "claude",
         locate: |configured| configured.map(Path::to_path_buf).or_else(|| super::find("claude")),
         args: &["auth", "login"],
+        logout_args: &["auth", "logout"],
         session_hint: "Sign in with `claude auth login`, then retry the session.",
         run_hint: "Sign in to Claude Code (`claude auth login`) first.",
     },

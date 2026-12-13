@@ -223,6 +223,14 @@ export type TriageAction =
 
 export type QuestionAnswers = Record<string, string | string[] | boolean>;
 
+export function registerTerminalHost(id: string, hostId?: string | null): void {
+  const resolved = hostId ?? defaultHostId;
+  if (resolved) {
+    terminalHosts.set(id, resolved);
+    syncHot();
+  }
+}
+
 export const api = {
   hello: (identity: ClientIdentity, hostId?: string | null) =>
     call<Welcome>("host.hello", { ...identity }, hostId),

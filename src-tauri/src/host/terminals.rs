@@ -7,10 +7,11 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use portable_pty::{Child, CommandBuilder, MasterPty, PtyPair, PtySize, native_pty_system};
+use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtyPair, PtySize, native_pty_system};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -57,7 +58,8 @@ fn caller() -> Option<Caller> {
 struct Session {
     master: Box<dyn MasterPty + Send>,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
-    child: Box<dyn Child + Send + Sync>,
+    killer: Box<dyn ChildKiller + Send + Sync>,
+    closed: Arc<AtomicBool>,
 }
 
 /// What a new terminal runs, where, and at what size.
@@ -107,24 +109,38 @@ async fn open(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
         cols: u16,
         rows: u16,
     }
-    let caller = caller();
-    // `rpc::dispatch` refuses a device without the scope already; the check is repeated here because this is where
-    // the owner is recorded, and a terminal with no owner streams to every socket.
-    if caller.as_ref().is_some_and(|caller| !caller.opens_terminals()) {
-        return Err(RpcError::new(ErrorCode::Forbidden, "This device may not terminal.open (needs the terminal scope)."));
-    }
     let P { cwd, cols, rows } = parse(params)?;
     let cwd = guarded(host, &cwd)?;
     let (program, args) = shell(&host.settings());
+    let id = open_command(host, cwd, program, args, cols, rows, None).await?;
+    Ok(json!({ "id": id }))
+}
+
+/// Start a specific host command (such as a harness installer or CLI sign-in) in a PTY owned by the current RPC
+/// caller. When the process exits, `TerminalExit` is published immediately and `on_exit` runs on a background
+/// thread so slow PATH/harness refreshes never delay the exit notification.
+pub async fn open_command(
+    host: &Arc<Host>,
+    cwd: PathBuf,
+    program: String,
+    args: Vec<String>,
+    cols: u16,
+    rows: u16,
+    on_exit: Option<Box<dyn FnOnce(Option<i32>) + Send>>,
+) -> Result<String, RpcError> {
+    let caller = caller();
+    if caller.as_ref().is_some_and(|caller| !caller.opens_terminals()) {
+        return Err(RpcError::new(ErrorCode::Forbidden, "This device may not terminal.open (needs the terminal scope)."));
+    }
     let id = uuid::Uuid::now_v7().to_string();
     let owner = caller.map(|caller| caller.connection);
     let opening = Opening { cwd, program, args, cols, rows };
     let started = id.clone();
     let host = host.clone();
-    tokio::task::spawn_blocking(move || host.terminals.start(&host, started, owner, opening))
+    tokio::task::spawn_blocking(move || host.terminals.start(&host, started, owner, opening, on_exit))
         .await
         .map_err(stopped)??;
-    Ok(json!({ "id": id }))
+    Ok(id)
 }
 
 /// `terminal.input`: what the user typed, written to the child.
@@ -195,7 +211,14 @@ impl Terminals {
 
     /// Start `program` in a new PTY and read it on a thread of its own. Creating a process can take a moment, which is
     /// why every caller runs this off the async runtime.
-    fn start(&self, host: &Arc<Host>, id: String, owner: Option<String>, opening: Opening) -> Result<(), RpcError> {
+    fn start(
+        &self,
+        host: &Arc<Host>,
+        id: String,
+        owner: Option<String>,
+        opening: Opening,
+        on_exit: Option<Box<dyn FnOnce(Option<i32>) + Send>>,
+    ) -> Result<(), RpcError> {
         let Opening { cwd, program, args, cols, rows } = opening;
         let PtyPair { slave, master } = native_pty_system().openpty(size(cols, rows))
             .map_err(|e| RpcError::new(ErrorCode::Failed, format!("The terminal could not be opened: {e}")))?;
@@ -205,20 +228,41 @@ impl Terminals {
         command.args(&args);
         command.cwd(&cwd);
         command.env("TERM", "xterm-256color");
+        #[cfg(unix)]
+        if on_exit.is_some() {
+            crate::platform::ensure_login_path();
+            if let Some(path) = crate::platform::LOGIN_PATH.lock().ok().and_then(|path| path.clone()) {
+                command.env("PATH", path);
+            }
+        }
         // Git Bash's and MSYS2's login profile changes to the home folder unless this is set, which would drop the
         // folder the shell was opened in.
         command.env("CHERE_INVOKING", "1");
-        let child = slave.spawn_command(command).map_err(|e| RpcError::new(ErrorCode::Failed, format!("{program} could not be started: {e}")))?;
+        let mut child = slave.spawn_command(command).map_err(|e| RpcError::new(ErrorCode::Failed, format!("{program} could not be started: {e}")))?;
         // The slave must go, or the master never reads the end of the child's output.
         drop(slave);
+        let killer = child.clone_killer();
+        let closed = Arc::new(AtomicBool::new(false));
+        let exit_code: Arc<Mutex<Option<i32>>> = Arc::new(Mutex::new(None));
         let writer = Arc::new(Mutex::new(writer));
-        self.sessions.lock().unwrap().insert(id.clone(), Session { master, writer, child });
+        self.sessions.lock().unwrap().insert(id.clone(), Session { master, writer, killer, closed: closed.clone() });
         if let Some(owner) = owner {
             self.owners.lock().unwrap().insert(id.clone(), owner);
         }
+        let waiter_terminals = self.clone();
+        let waiter_id = id.clone();
+        let waiter_code = exit_code.clone();
+        std::thread::spawn(move || {
+            let code = child.wait().ok().map(|status| status.exit_code() as i32);
+            *waiter_code.lock().unwrap() = code;
+            // Drop `Session` (and its ConPTY `master` on Windows) outside the map mutex so `ClosePseudoConsole`
+            // never blocks other terminal operations while signaling EOF to `pump`.
+            let session = waiter_terminals.sessions.lock().unwrap().remove(&waiter_id);
+            drop(session);
+        });
         let terminals = self.clone();
         let host = host.clone();
-        std::thread::spawn(move || pump(host, terminals, id, reader));
+        std::thread::spawn(move || pump(host, terminals, id, reader, exit_code, closed, on_exit));
         Ok(())
     }
 }
@@ -240,10 +284,11 @@ async fn end(host: &Arc<Host>, id: &str) {
     let session = host.terminals.sessions.lock().unwrap().remove(id);
     host.terminals.owners.lock().unwrap().remove(id);
     if let Some(mut session) = session {
-        // Ending it off the runtime, and waiting so the child is reaped rather than left a zombie.
+        session.closed.store(true, Ordering::Release);
+        // Ending it off the runtime; the waiter thread reaps the child once killed.
         tokio::task::spawn_blocking(move || {
-            let _ = session.child.kill();
-            let _ = session.child.wait();
+            let _ = session.killer.kill();
+            drop(session.master);
         })
         .await
         .ok();
@@ -257,7 +302,15 @@ fn size(cols: u16, rows: u16) -> PtySize {
 /// Read the child's output until the PTY closes, publishing what the client draws; then report the exit and forget
 /// the terminal so a closed one holds nothing. The events carry the terminal id, which is how `server.rs` knows whose
 /// socket they belong to.
-fn pump(host: Arc<Host>, terminals: Terminals, id: String, mut reader: Box<dyn Read + Send>) {
+fn pump(
+    host: Arc<Host>,
+    terminals: Terminals,
+    id: String,
+    mut reader: Box<dyn Read + Send>,
+    exit_code: Arc<Mutex<Option<i32>>>,
+    closed: Arc<AtomicBool>,
+    on_exit: Option<Box<dyn FnOnce(Option<i32>) + Send>>,
+) {
     let mut pending: Vec<u8> = Vec::new();
     let mut chunk = [0u8; 8192];
     loop {
@@ -272,30 +325,35 @@ fn pump(host: Arc<Host>, terminals: Terminals, id: String, mut reader: Box<dyn R
             }
         }
     }
-    // A terminal a client closed is already gone from the map, and gets no event: the client knows it closed it.
     let session = terminals.sessions.lock().unwrap().remove(&id);
-    if let Some(mut session) = session {
-        let code = settle(&mut session);
+    drop(session);
+    // A terminal a client closed gets no event: the client knows it closed it.
+    if !closed.load(Ordering::Acquire) {
+        let code = wait_for_code(&exit_code);
         host.publish(Event::TerminalExit { id: id.clone(), code });
-        // The exit is the last word on this terminal. Its owner is dropped afterwards, so a socket that asks late
-        // sees the event rather than nobody seeing it.
-        terminals.owners.lock().unwrap().remove(&id);
+        if let Some(callback) = on_exit {
+            std::thread::spawn(move || callback(code));
+        }
+    } else if let Some(callback) = on_exit {
+        // Still run cleanup callbacks (e.g. releasing an in-flight guard) when cancelled.
+        std::thread::spawn(move || callback(None));
     }
+    // The exit is the last word on this terminal. Its owner is dropped afterwards, so a socket that asks late
+    // sees the event rather than nobody seeing it.
+    terminals.owners.lock().unwrap().remove(&id);
 }
 
-/// The finished child's code, waiting a moment for it: a shell can close its PTY before the process is reported gone.
-fn settle(session: &mut Session) -> Option<i32> {
+/// Wait briefly for the waiter thread to record the exit code when the PTY hits EOF right before `wait()` returns.
+fn wait_for_code(exit_code: &Mutex<Option<i32>>) -> Option<i32> {
     let began = Instant::now();
     loop {
-        match session.child.try_wait() {
-            Ok(Some(status)) => return Some(status.exit_code() as i32),
-            Ok(None) if began.elapsed() < SETTLE => std::thread::sleep(SETTLE_STEP),
-            _ => {
-                let _ = session.child.kill();
-                // Reaping too: a killed child nobody waits on stays a zombie for the host's whole life.
-                return session.child.wait().ok().map(|status| status.exit_code() as i32);
-            }
+        if let Some(code) = *exit_code.lock().unwrap() {
+            return Some(code);
         }
+        if began.elapsed() >= SETTLE {
+            return None;
+        }
+        std::thread::sleep(SETTLE_STEP);
     }
 }
 

@@ -1,7 +1,8 @@
 import type { Harness } from "@/protocol/Harness";
+import type { HarnessActionTerminal } from "@/protocol/HarnessActionTerminal";
 import type { HarnessConfig } from "@/protocol/HarnessConfig";
 import type { HarnessModelRow } from "@/protocol/HarnessModelRow";
-import { call } from "@/runtime/api";
+import { call, registerTerminalHost } from "@/runtime/api";
 
 /**
  * Settings → Harnesses. Strictly per-device: every method targets `hostId` (defaulting to the primary host) so
@@ -40,4 +41,31 @@ export function writeHarnessModels(
   hostId?: string | null,
 ): Promise<null> {
   return call<null>("harness.setModels", { harness, picked }, hostId);
+}
+
+/** Install a coding agent's CLI globally on the target host in a live PTY terminal. */
+export async function installHarness(
+  harness: Harness,
+  size: { cols?: number; rows?: number } = {},
+  hostId?: string | null,
+): Promise<HarnessActionTerminal> {
+  const res = await call<HarnessActionTerminal>("harness.install", { harness, ...size }, hostId);
+  registerTerminalHost(res.terminalId, hostId);
+  return res;
+}
+
+/** Start a coding agent's interactive sign-in flow in a live PTY terminal (optionally signing out first). */
+export async function signInHarness(
+  harness: Harness,
+  options: { switchAccount?: boolean; cols?: number; rows?: number } = {},
+  hostId?: string | null,
+): Promise<HarnessActionTerminal> {
+  const res = await call<HarnessActionTerminal>("harness.signIn", { harness, ...options }, hostId);
+  registerTerminalHost(res.terminalId, hostId);
+  return res;
+}
+
+/** Sign out of a coding agent's CLI on the target host. */
+export function signOutHarness(harness: Harness, hostId?: string | null): Promise<null> {
+  return call<null>("harness.signOut", { harness }, hostId);
 }

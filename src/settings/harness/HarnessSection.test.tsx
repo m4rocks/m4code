@@ -6,7 +6,7 @@ import type { HarnessInfo } from "@/protocol/HarnessInfo";
 import { useAppStore } from "@/runtime/store";
 
 import { HarnessSection } from "./HarnessSection";
-import { readHarness, refreshHarnesses, writeHarness } from "./harnessApi";
+import { readHarness, refreshHarnesses, signOutHarness, writeHarness } from "./harnessApi";
 
 vi.mock("./harnessApi", () => ({
   readHarness: vi.fn(),
@@ -14,6 +14,14 @@ vi.mock("./harnessApi", () => ({
   writeHarness: vi.fn(),
   readHarnessModels: vi.fn(),
   writeHarnessModels: vi.fn(),
+  installHarness: vi.fn(),
+  signInHarness: vi.fn(),
+  signOutHarness: vi.fn(),
+}));
+
+vi.mock("@/components/HarnessTerminalDialog", () => ({
+  HarnessTerminalDialog: ({ action }: { action: { harness: string; kind: string } | null }) =>
+    action ? <div data-testid="harness-terminal-dialog">{`${action.harness}:${action.kind}`}</div> : null,
 }));
 
 const claude: HarnessConfig = {
@@ -37,6 +45,14 @@ const claude: HarnessConfig = {
       termsUrl: "https://example.com/terms",
     },
   ],
+  setup: {
+    installed: true,
+    executable: "/usr/local/bin/claude",
+    authenticated: true,
+    account: "dev@example.com",
+    installCommand: "curl -fsSL https://claude.ai/install.sh | bash",
+    canSignOut: true,
+  },
 };
 
 const codex: HarnessConfig = {
@@ -51,6 +67,14 @@ const codex: HarnessConfig = {
   delegation: { on: false, crossHarness: false, refusal: "Codex cannot run as a subagent here." },
   claude: null,
   features: [{ label: "Rewind messages", available: true, status: "Supported", reason: null, termsUrl: null }],
+  setup: {
+    installed: true,
+    executable: "/usr/local/bin/codex",
+    authenticated: false,
+    account: null,
+    installCommand: "npm install -g @openai/codex",
+    canSignOut: true,
+  },
 };
 
 const infos: HarnessInfo[] = [
@@ -157,5 +181,29 @@ describe("HarnessSection", () => {
     await screen.findByRole("button", { name: "Configure Claude Code" });
     fireEvent.click(screen.getByRole("switch", { name: "Disable Claude Code" }));
     await waitFor(() => expect(writeHarness).toHaveBeenCalledWith("claude", "enabled_harnesses", ["codex"]));
+  });
+
+  it("offers install, sign in, switch account, and sign out actions", async () => {
+    vi.mocked(signOutHarness).mockResolvedValue(null);
+    setup([
+      claude,
+      {
+        ...codex,
+        setup: { ...codex.setup, installed: false, executable: null, authenticated: null },
+      },
+    ]);
+
+    // Uninstalled harness offers Install from the list.
+    fireEvent.click(await screen.findByRole("button", { name: "Install Codex" }));
+    expect(screen.getByTestId("harness-terminal-dialog").textContent).toBe("codex:install");
+
+    // Signed-in harness detail offers Switch account and Sign out.
+    fireEvent.click(screen.getByRole("button", { name: "Configure Claude Code" }));
+    expect(screen.getByText("Signed in as dev@example.com.")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Switch Claude Code account" }));
+    expect(screen.getByTestId("harness-terminal-dialog").textContent).toBe("claude:switchAccount");
+
+    fireEvent.click(screen.getByRole("button", { name: "Sign out of Claude Code" }));
+    await waitFor(() => expect(signOutHarness).toHaveBeenCalledWith("claude", undefined));
   });
 });

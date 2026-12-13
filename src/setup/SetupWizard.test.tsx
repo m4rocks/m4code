@@ -5,13 +5,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import type { SystemChecks } from "@/protocol/SystemChecks";
 import { api } from "@/runtime/api";
 import { useAppStore } from "@/runtime/store";
-import { writeHarness } from "@/settings/harness/harnessApi";
+import { readHarness, writeHarness } from "@/settings/harness/harnessApi";
 
 import { SetupWizard } from "./SetupWizard";
 
 vi.mock("@/settings/harness/harnessApi", () => ({
+  readHarness: vi.fn(),
   refreshHarnesses: vi.fn().mockResolvedValue(null),
   writeHarness: vi.fn().mockResolvedValue(null),
+  installHarness: vi.fn(),
+  signInHarness: vi.fn(),
+  signOutHarness: vi.fn(),
+}));
+
+vi.mock("@/components/HarnessTerminalDialog", () => ({
+  HarnessTerminalDialog: ({ action }: { action: { harness: string; kind: string } | null }) =>
+    action ? <div data-testid="setup-terminal-dialog">{`${action.harness}:${action.kind}`}</div> : null,
 }));
 
 const SAMPLE_CHECKS: SystemChecks = {
@@ -83,6 +92,34 @@ beforeEach(() => {
       },
     ],
   });
+  vi.mocked(readHarness).mockImplementation(async (harness) => ({
+    harness,
+    enabled: harness === "claude",
+    problem: harness === "codex" ? "codex not found on PATH" : null,
+    models: harness === "claude" ? [{ id: "sonnet", name: "Sonnet" }] : [],
+    picked: null,
+    delegation: { on: true, crossHarness: true, refusal: null },
+    claude: null,
+    features: [],
+    setup:
+      harness === "claude"
+        ? {
+            installed: true,
+            executable: "/usr/local/bin/claude",
+            authenticated: true,
+            account: "dev@example.com",
+            installCommand: "curl -fsSL https://claude.ai/install.sh | bash",
+            canSignOut: true,
+          }
+        : {
+            installed: false,
+            executable: null,
+            authenticated: null,
+            account: null,
+            installCommand: "npm install -g @openai/codex",
+            canSignOut: true,
+          },
+  }));
   vi.spyOn(api, "platformChecks").mockResolvedValue(SAMPLE_CHECKS);
 });
 
@@ -109,6 +146,10 @@ describe("SetupWizard", () => {
     expect(screen.getByText("Claude Code")).toBeTruthy();
     expect(screen.getByText("Ready · 1 model")).toBeTruthy();
     expect(screen.getByText("codex not found on PATH")).toBeTruthy();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Install Codex" })).toBeTruthy());
+    expect(screen.getByRole("button", { name: "Switch Claude Code account" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Install Codex" }));
+    expect(screen.getByTestId("setup-terminal-dialog").textContent).toBe("codex:install");
     fireEvent.click(screen.getByRole("switch", { name: "Enable Codex" }));
     await waitFor(() => expect(writeHarness).toHaveBeenCalledWith("codex", "enabled_harnesses", ["claude", "codex"], null));
     fireEvent.click(screen.getByRole("button", { name: /Continue/i }));

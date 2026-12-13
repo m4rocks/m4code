@@ -171,6 +171,7 @@ pub const ADAPTER: Adapter = Adapter {
         program: "opencode",
         locate: |_| super::find("opencode"),
         args: &["auth", "login"],
+        logout_args: &[],
         session_hint: "Sign in with `opencode auth login`, then retry the session.",
         run_hint: "OpenCode isn't signed in. Run `opencode auth login`, then try again.",
     },

@@ -337,8 +337,8 @@ function SettingsDialogBody({
 
   return (
     <div className="flex h-[min(620px,calc(100dvh-6rem))] min-h-0 min-w-0">
-      <nav aria-label="Settings pages" className="flex w-[220px] shrink-0 flex-col border-r border-border bg-inset p-3.5">
-        <p className="px-2.5 pb-3 text-[15px] font-semibold tracking-tight text-foreground">Settings</p>
+      <nav aria-label="Settings pages" className="flex w-[220px] shrink-0 flex-col border-r border-border bg-inset px-3.5 pt-4 pb-3.5">
+        <p className="mb-3 flex h-8 items-center px-2.5 text-[15px] font-semibold tracking-tight text-foreground">Settings</p>
         <div className="flex flex-col gap-1">
           {PAGES.map((entry) => {
             const active = entry.id === page;
@@ -365,17 +365,28 @@ function SettingsDialogBody({
       </nav>
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <header className="flex shrink-0 flex-col gap-1 px-6 pt-5 pb-1">
-          <div className="flex items-center justify-between gap-3 pr-6">
-            <h2 className="min-w-0 truncate text-[18px] font-medium tracking-tight text-foreground">{current.label}</h2>
-            {multiDevice && (
-              <Scope page={current} envs={orderedEnvs} hostId={selectedHostId} onPickHost={setPickedHostId} className="w-[200px] shrink-0" />
-            )}
+        <header className="flex shrink-0 flex-col gap-1 border-b border-border px-6 pt-4 pb-3.5">
+          <div className="flex h-8 items-center justify-between gap-3">
+            <h2 className="min-w-0 truncate text-[18px] font-semibold tracking-tight text-foreground">{current.label}</h2>
+            <div className="flex shrink-0 items-center gap-2">
+              {multiDevice && (
+                <Scope page={current} envs={orderedEnvs} hostId={selectedHostId} onPickHost={setPickedHostId} className="w-[180px] shrink-0" />
+              )}
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Close settings"
+                onClick={onClose}
+                className="text-muted-foreground hover:text-foreground"
+              >
+                <X aria-hidden className="size-4" />
+              </Button>
+            </div>
           </div>
           <p className="text-[12.5px] text-muted-foreground">{current.blurb}</p>
         </header>
 
-        <div key={page} className={cn("min-h-0 flex-1 overflow-y-auto pt-1 pb-5 animate-in fade-in-0 duration-150", page === "devices" && "flex flex-col")}>
+        <div key={page} className={cn("min-h-0 flex-1 overflow-y-auto pt-3 pb-5 animate-in fade-in-0 duration-150", page === "devices" && "flex flex-col pt-0")}>
           {content}
         </div>
 
@@ -429,7 +440,7 @@ export function SettingsDialog() {
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogContent
-        showCloseButton={!narrow}
+        showCloseButton={false}
         mobileDrawer={false}
         className={
           narrow

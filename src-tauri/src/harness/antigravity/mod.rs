@@ -88,9 +88,10 @@ pub const ADAPTER: Adapter = Adapter {
     sign_in: super::SignIn {
         program: "agy",
         locate: |_| super::find("agy"),
-        args: &[],
-        session_hint: "Run `agy` and sign in, then retry the session.",
-        run_hint: "Antigravity isn't signed in. Run `agy` and sign in, then try again.",
+        args: &["login"],
+        logout_args: &["logout"],
+        session_hint: "Run `agy login` and sign in, then retry the session.",
+        run_hint: "Antigravity isn't signed in. Run `agy login` and sign in, then try again.",
     },
     usage: Some(super::UsageSource {
         read: |_| limits::read(&super::runner::locate(Agent::Antigravity).ok_or("agy was not found")?, &crate::datadir::data_dir()),

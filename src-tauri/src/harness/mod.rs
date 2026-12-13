@@ -210,6 +210,8 @@ pub struct SignIn {
     /// The sign-in CLI, given the executable set in Settings.
     pub locate: fn(Option<&Path>) -> Option<PathBuf>,
     pub args: &'static [&'static str],
+    /// Arguments to clear saved credentials before switching accounts (empty if unsupported).
+    pub logout_args: &'static [&'static str],
     /// When an open session finds the agent signed out.
     pub session_hint: &'static str,
     /// When a one-shot run (listing models, a subagent's task) finds it signed out.
@@ -430,6 +432,7 @@ static UNAVAILABLE_ADAPTER: Adapter = Adapter {
         program: "unavailable",
         locate: |_| None,
         args: &[],
+        logout_args: &[],
         session_hint: "This adapter is unavailable in this build.",
         run_hint: "This adapter is unavailable in this build.",
     },

@@ -81,7 +81,16 @@ const READS: &[&str] = &[
 /// The methods that make the host run a program the caller pointed at, or write the setting that decides which one it
 /// runs: a device with only `write` may write files, and must not be able to turn one of them into something this
 /// machine executes at the next session start.
-const EXECUTES: &[&str] = &["harness.set", "harness.setModels", "platform.enableTailscaleHttps", "platform.openEditor", "platform.reveal"];
+const EXECUTES: &[&str] = &[
+    "harness.set",
+    "harness.setModels",
+    "harness.install",
+    "harness.signIn",
+    "harness.signOut",
+    "platform.enableTailscaleHttps",
+    "platform.openEditor",
+    "platform.reveal",
+];
 
 /// The scope a method needs. Reads need `read`; everything else `write`, except terminals, pairing, the settings that
 /// shape every session, and the ways to make the host run a program (`orchestrate`).
@@ -598,6 +607,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             ok()
         }
         "harness.doctor" => {
+            super::workers::invalidate_harness_auth(None);
             host.refresh_models();
             host.refresh_harnesses();
             Ok(serde_json::to_value(host.harnesses())?)

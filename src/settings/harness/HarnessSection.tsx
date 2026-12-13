@@ -1,18 +1,20 @@
-import { ArrowLeft, Check, ChevronDown, X } from "lucide-react";
+import { ArrowLeft, Check, ChevronDown, Download, LogIn, LogOut, RefreshCw, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
+import { HarnessLogo } from "@/components/HarnessLogo";
+import { HarnessTerminalDialog, type HarnessTerminalAction } from "@/components/HarnessTerminalDialog";
+import { messageOf } from "@/lib/errors";
+import { cn } from "@/lib/utils";
 import type { Harness } from "@/protocol/Harness";
 import type { HarnessConfig } from "@/protocol/HarnessConfig";
 import type { JsonValue } from "@/protocol/serde_json/JsonValue";
-import { cn } from "@/lib/utils";
 import { useAppStore } from "@/runtime/store";
 import { Button } from "@/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
 import { Spinner } from "@/ui/spinner";
 import { Switch } from "@/ui/switch";
 
-import { HarnessLogo } from "@/components/HarnessLogo";
 import { HarnessModelsPicker } from "./HarnessModelsPicker";
 import {
   delegationPath,
@@ -24,7 +26,7 @@ import {
   toggledHarnesses,
   type RowTone,
 } from "./harness.logic";
-import { readHarness, refreshHarnesses, writeHarness } from "./harnessApi";
+import { readHarness, refreshHarnesses, signOutHarness, writeHarness } from "./harnessApi";
 import { SettingRow, SettingsSection, SettingText } from "../rows";
 import { HARNESSES, harnessLabel } from "../settings.logic";
 
@@ -53,6 +55,7 @@ function HarnessRow({
   name,
   onOpen,
   onToggle,
+  onAction,
 }: {
   harness: Harness;
   /** Missing while its settings load: the row is named, with nothing to flip yet. */
@@ -60,6 +63,7 @@ function HarnessRow({
   name: string;
   onOpen: () => void;
   onToggle: () => void;
+  onAction: (action: HarnessTerminalAction) => void;
 }) {
   if (config === undefined) {
     return (
@@ -85,17 +89,64 @@ function HarnessRow({
   const status = statusLine(config);
   const names = pickedNames(config);
   const showPicked = config.enabled && config.delegation.on && names.length > 0;
+  // Older paired hosts may not include `setup` on `HarnessConfig`.
+  const setup = config.setup as HarnessConfig["setup"] | undefined;
+  const accountSummary =
+    setup === undefined
+      ? null
+      : !setup.installed
+        ? "Not installed on this machine"
+        : setup.authenticated === true
+          ? setup.account
+            ? `Signed in · ${setup.account}`
+            : "Signed in"
+          : setup.authenticated === false
+            ? "Not signed in"
+            : null;
   return (
     <SettingRow
       label={<HarnessName harness={harness} name={name} enabled={config.enabled} />}
       description={
         <>
           <span className={cn("block", TONE[status.tone])}>{status.text}</span>
+          {accountSummary !== null ? (
+            <span
+              className={cn(
+                "block truncate",
+                setup?.installed && setup.authenticated === false ? "text-warning" : "text-muted-foreground",
+              )}
+            >
+              {accountSummary}
+            </span>
+          ) : null}
           {showPicked ? <span className="block truncate">{names.join(" · ")}</span> : null}
         </>
       }
       control={
         <>
+          {setup !== undefined && !setup.installed ? (
+            <Button
+              variant="outline"
+              size="xs"
+              aria-label={`Install ${name}`}
+              onClick={() => onAction({ harness, name, kind: "install" })}
+              className="gap-1"
+            >
+              <Download aria-hidden className="size-3" />
+              Install
+            </Button>
+          ) : setup?.installed && setup.authenticated === false ? (
+            <Button
+              variant="outline"
+              size="xs"
+              aria-label={`Sign in to ${name}`}
+              onClick={() => onAction({ harness, name, kind: "signIn" })}
+              className="gap-1"
+            >
+              <LogIn aria-hidden className="size-3" />
+              Sign in
+            </Button>
+          ) : null}
           <Button variant="outline" size="xs" aria-label={`Configure ${name}`} onClick={onOpen}>
             Configure
           </Button>
@@ -210,6 +261,7 @@ function HarnessDetail({
   hostId,
   onBack,
   onChanged,
+  onAction,
 }: {
   config: HarnessConfig;
   name: string;
@@ -218,12 +270,26 @@ function HarnessDetail({
   hostId?: string | null;
   onBack: () => void;
   onChanged: () => void;
+  onAction: (action: HarnessTerminalAction) => void;
 }) {
   const [executableError, setExecutableError] = useState<string | null>(null);
   const [skillsError, setSkillsError] = useState<string | null>(null);
+  const [signingOut, setSigningOut] = useState(false);
   const harness = config.harness;
   const claude = config.claude;
+  const setup = config.setup as HarnessConfig["setup"] | undefined;
   const delegation = delegationView(config);
+
+  const handleSignOut = () => {
+    setSigningOut(true);
+    void signOutHarness(harness, hostId)
+      .then(() => {
+        toast.success(`Signed out of ${name}`);
+        onChanged();
+      })
+      .catch((error: unknown) => toast.error(`Could not sign out of ${name}`, { description: messageOf(error) }))
+      .finally(() => setSigningOut(false));
+  };
 
   const write = (path: string, value: JsonValue, title?: string) => {
     const req = hostId ? writeHarness(harness, path, value, hostId) : writeHarness(harness, path, value);
@@ -280,6 +346,91 @@ function HarnessDetail({
             />
           }
         />
+        {setup === undefined ? null : (
+          <SettingRow
+            label="CLI installation"
+            description={
+              setup.installed ? (
+                <span className="block truncate font-mono">{setup.executable ?? "Installed on PATH"}</span>
+              ) : (
+                <>
+                  <span className="block">Not installed globally on this machine.</span>
+                  {setup.installCommand !== null ? (
+                    <span className="block truncate font-mono text-[11.5px]">{setup.installCommand}</span>
+                  ) : null}
+                </>
+              )
+            }
+            control={
+              setup.installed ? undefined : (
+                <Button
+                  variant="default"
+                  size="xs"
+                  aria-label={`Install ${name}`}
+                  onClick={() => onAction({ harness, name, kind: "install" })}
+                  className="gap-1"
+                >
+                  <Download aria-hidden className="size-3" />
+                  Install
+                </Button>
+              )
+            }
+          />
+        )}
+        {setup?.installed ? (
+          <SettingRow
+            label="Account"
+            description={
+              setup.authenticated === true
+                ? setup.account
+                  ? `Signed in as ${setup.account}.`
+                  : "Signed in."
+                : setup.authenticated === false
+                  ? "Not signed in."
+                  : `Manage ${name}'s local CLI sign-in.`
+            }
+            control={
+              setup.authenticated === true ? (
+                <>
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    aria-label={`Switch ${name} account`}
+                    onClick={() => onAction({ harness, name, kind: "switchAccount" })}
+                    className="gap-1"
+                  >
+                    <RefreshCw aria-hidden className="size-3" />
+                    Switch account
+                  </Button>
+                  {setup.canSignOut ? (
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      aria-label={`Sign out of ${name}`}
+                      disabled={signingOut}
+                      onClick={handleSignOut}
+                      className="gap-1 text-muted-foreground hover:text-destructive"
+                    >
+                      {signingOut ? <Spinner className="size-3" /> : <LogOut aria-hidden className="size-3" />}
+                      Sign out
+                    </Button>
+                  ) : null}
+                </>
+              ) : (
+                <Button
+                  variant="default"
+                  size="xs"
+                  aria-label={`Sign in to ${name}`}
+                  onClick={() => onAction({ harness, name, kind: "signIn" })}
+                  className="gap-1"
+                >
+                  <LogIn aria-hidden className="size-3" />
+                  Sign in
+                </Button>
+              )
+            }
+          />
+        ) : null}
         {claude === null ? null : (
           <SettingRow
             label="Executable"
@@ -389,6 +540,7 @@ export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
     hostId && state.environments[hostId] ? state.environments[hostId].harnesses : state.harnesses,
   );
   const [open, setOpen] = useState<Harness | null>(null);
+  const [terminalAction, setTerminalAction] = useState<HarnessTerminalAction | null>(null);
   const [configs, setConfigs] = useState<Partial<Record<Harness, HarnessConfig>>>({});
   const [failure, setFailure] = useState<string | null>(null);
   const [reloads, setReloads] = useState(0);
@@ -442,39 +594,47 @@ export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
   };
 
   const detail = open === null ? undefined : configs[open];
-  if (open !== null && detail !== undefined) {
-    return (
-      <HarnessDetail
-        config={detail}
-        name={nameOf(open)}
-        enabled={enabled}
-        hostId={hostId}
-        onBack={() => setOpen(null)}
-        onChanged={reload}
-      />
-    );
-  }
-
   return (
-    <div>
-      <SettingsSection
-        title="Connected harnesses"
-        footnote="Configure a harness to choose its models and how it behaves."
-      >
-        {known.map((harness) => (
-          <HarnessRow
-            key={harness}
-            harness={harness}
-            config={configs[harness]}
-            name={nameOf(harness)}
-            onOpen={() => setOpen(harness)}
-            onToggle={() => flipEnabled(harness)}
-          />
-        ))}
-      </SettingsSection>
-      {failure === null ? null : (
-        <p className="mt-1.5 px-6 text-[12.5px] text-warning">Couldn't read the harness settings: {failure}</p>
+    <>
+      {open !== null && detail !== undefined ? (
+        <HarnessDetail
+          config={detail}
+          name={nameOf(open)}
+          enabled={enabled}
+          hostId={hostId}
+          onBack={() => setOpen(null)}
+          onChanged={reload}
+          onAction={setTerminalAction}
+        />
+      ) : (
+        <div>
+          <SettingsSection
+            title="Connected harnesses"
+            footnote="Install a coding agent globally, sign in or switch accounts, and configure its models."
+          >
+            {known.map((harness) => (
+              <HarnessRow
+                key={harness}
+                harness={harness}
+                config={configs[harness]}
+                name={nameOf(harness)}
+                onOpen={() => setOpen(harness)}
+                onToggle={() => flipEnabled(harness)}
+                onAction={setTerminalAction}
+              />
+            ))}
+          </SettingsSection>
+          {failure === null ? null : (
+            <p className="mt-1.5 px-6 text-[12.5px] text-warning">Couldn't read the harness settings: {failure}</p>
+          )}
+        </div>
       )}
-    </div>
+      <HarnessTerminalDialog
+        action={terminalAction}
+        hostId={hostId}
+        onClose={() => setTerminalAction(null)}
+        onFinished={reload}
+      />
+    </>
   );
 }

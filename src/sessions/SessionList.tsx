@@ -407,7 +407,7 @@ export function SessionList({
           </div>
 
           {rows.length === 0 || folded.length === 0 ? null : (
-            <div aria-label="Shelves" className="flex shrink-0 flex-col border-t border-border px-2 py-1">
+            <div aria-label="Shelves" className="flex shrink-0 flex-col px-2 py-1">
               {folded.map((group) => (
                 <div key={`shelf:${group.shelf.shelf}`} className="flex min-h-0 flex-col">
                   {draw(group.shelf)}
