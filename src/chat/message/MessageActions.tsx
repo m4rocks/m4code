@@ -5,6 +5,7 @@ import {
   GitBranch,
   MessageSquareQuote,
   RefreshCw,
+  Share,
   Undo2,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -38,7 +39,7 @@ import { MessageActionButton } from "../parts";
  * message, muted until hovered, each with a tooltip that says what it does — and, when it cannot be used, why.
  *
  * A user message carries copy, rewind, retry with higher thinking (when the model has a level above), retry with
- * another model (a small menu) and fork. An agent message carries copy, quote and fork.
+ * another model (a small menu) and fork. An agent message carries copy, share (on a phone), quote and fork.
  */
 
 const iconClass = "size-[15px]";
@@ -68,6 +69,25 @@ function CopyAction({ text, label }: { text: string; label: string }) {
       ) : (
         <Copy className={iconClass} aria-hidden />
       )}
+    </MessageActionButton>
+  );
+}
+
+/** The system share sheet, where there is one under a finger: a phone sends a message on to another app from here. */
+const canShare = typeof navigator !== "undefined" && "share" in navigator && matchMedia("(pointer: coarse)").matches;
+
+function ShareAction({ text }: { text: string }) {
+  if (!canShare) return null;
+  return (
+    <MessageActionButton
+      label="Share message"
+      onClick={() => {
+        navigator.share({ text }).catch(() => {
+          // Dismissing the sheet rejects too; there is nothing to report.
+        });
+      }}
+    >
+      <Share className={iconClass} aria-hidden />
     </MessageActionButton>
   );
 }
@@ -131,6 +151,7 @@ export function AgentMessageActions({
   return (
     <div className="flex items-center gap-[4px]">
       <CopyAction text={text} label="Copy message" />
+      <ShareAction text={text} />
       <MessageActionButton
         label="Quote in the composer"
         onClick={() => quoteMessage(threadId, text)}

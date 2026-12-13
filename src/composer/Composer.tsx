@@ -10,6 +10,7 @@ import { rememberSentImages } from "@/composer/sentImages";
 import { useNarrow } from "@/hooks/useMediaQuery";
 import { useModifierHeld } from "@/hooks/useModifierHeld";
 import { messageOf } from "@/lib/errors";
+import { haptic } from "@/lib/haptics";
 import { cn } from "@/lib/utils";
 import type { CodeSymbol } from "@/protocol/CodeSymbol";
 import { api } from "@/runtime/api";
@@ -387,6 +388,7 @@ export function Composer({
     const text = box.markdown();
     const ids = box.attachmentIds();
     if (!hasSendableContent(text, ids.length)) return;
+    haptic(intent === "steer" ? "medium" : "light");
     const sent = box.json();
     if (threadId === null) {
       sendingRef.current = true;
@@ -435,6 +437,7 @@ export function Composer({
       } else {
         writeDraft(drafts, threadId, addToDraft(readDraft(drafts, threadId), sent.content ?? [], true));
       }
+      haptic("error");
       toast.error(intent === "steer" ? "Could not steer the turn" : "Could not send the message", {
         description: messageOf(error),
       });
@@ -545,7 +548,7 @@ export function Composer({
 
   return (
     <TooltipProvider delayDuration={200}>
-      <div className={cn("w-full px-3 pb-2.5 md:px-4 md:pb-4", hideContextStrip && "px-2.5 pb-1.5")}>
+      <div className={cn("w-full px-3 pb-2.5 md:px-4 md:pb-4", hideContextStrip && "px-2 pb-1")}>
         <div className="mx-auto w-full max-w-3xl">
           <div
             onDragOver={(e) => {

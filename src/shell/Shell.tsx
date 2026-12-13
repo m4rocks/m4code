@@ -18,10 +18,11 @@ import { SettingsDialog } from "@/settings/SettingsDialog";
 import { chooseTheme } from "@/settings/writer";
 import { allTabs, toggleTerminal, useTerminalOpen, useTerminals } from "@/terminal/tabs.logic";
 
-import { CommandPalette } from "./commands/CommandPalette";
 import { APP_SHORTCUTS, installKeybindings } from "./commands/keybindings";
 import { registerCommands } from "./commands/registry";
 import { ConnectionBanner } from "./ConnectionBanner";
+import { offerInstall } from "./installHint";
+import { applyLaunchIntent, launchIntent, listenForOpenedNotices } from "./launchIntent";
 import { CHAT_MIN_WIDTH, hidesLeft, loadWidth, splitMinWidth, useShellLayout } from "./layout";
 import { PaneLayout } from "./PaneLayout";
 import { RightOverlay } from "./RightOverlay";
@@ -30,6 +31,9 @@ import { TopBar } from "./TopBar";
 import { useMobileNavigation, type MobilePage } from "./useMobileNavigation";
 
 const TerminalPane = lazy(() => import("@/terminal/TerminalPane").then((m) => ({ default: m.TerminalPane })));
+// Loaded after the first paint rather than before it: it is not on screen when the app opens, and its open state lives
+// here, so a shortcut pressed before it arrives still opens it. (Settings stays: its commands register as it mounts.)
+const CommandPalette = lazy(() => import("./commands/CommandPalette").then((m) => ({ default: m.CommandPalette })));
 
 /**
  * The window: top bar, connection state, the desktop panes, the palette, and on mobile a two-page flow (`sessions` →
@@ -46,11 +50,24 @@ export function Shell() {
   const split = useShellLayout((state) => state.split);
   const threadId = useSelection((state) => state.threadId);
 
-  const [mobilePage, setMobilePage] = useState<MobilePage>(() => (threadId === null ? "sessions" : "thread"));
+  // A launch from the "New session" shortcut or another app's share sheet lands on the new session's box.
+  const [mobilePage, setMobilePage] = useState<MobilePage>(() =>
+    threadId === null && launchIntent === null ? "sessions" : "thread",
+  );
   const narrowRef = useRef(narrow);
   useEffect(() => {
     narrowRef.current = narrow;
   }, [narrow]);
+  useEffect(() => applyLaunchIntent(), []);
+  useEffect(() => offerInstall(), []);
+  useEffect(
+    () =>
+      listenForOpenedNotices((id) => {
+        useSelection.getState().select(id);
+        if (narrowRef.current) setMobilePage("thread");
+      }),
+    [],
+  );
 
   // Whether each pane fits beside the conversation right now; a pane that does not opens over it.
   // Checking thresholds instead of pixel width avoids re-rendering the entire shell on every resize frame.
@@ -179,6 +196,17 @@ export function Shell() {
   );
 
   const hideThread = narrow && mobilePage !== "thread";
+
+  // The phone's page change, animated: opening a session pushes it over the list, and the back button pops it off. A
+  // back gesture or the Android back key (`popstate`) is not animated here: the system animates its own gesture.
+  const [pageMotion, setPageMotion] = useState<"push" | "pop" | null>(null);
+  const [pageBefore, setPageBefore] = useState(mobilePage);
+  if (pageBefore !== mobilePage) {
+    setPageBefore(mobilePage);
+    if (narrow && mobilePage === "thread") setPageMotion("push");
+    else if (pageMotion === "push") setPageMotion(null);
+  }
+  const showSessionsPage = narrow && (mobilePage === "sessions" || pageMotion === "push");
   const hasMobileOverlay = narrow && ((splitActive && !splitFits) || (!splitActive && !rightFits && overlayOpen));
   const closeMobileOverlay = () => {
     if (splitActive && !splitFits) useShellLayout.getState().closeSplit();
@@ -215,11 +243,13 @@ export function Shell() {
         "flex h-full min-h-0 flex-col bg-background",
         narrow && viewport.height !== null ? "fixed inset-x-0 top-0" : "relative",
       )}
+      // The bottom inset is `[data-shell]` in theme.css: it gives way while the keyboard is up.
+      data-shell=""
+      data-keyboard={narrow && viewport.keyboardOpen ? "" : undefined}
       style={{
         ...(narrow && viewport.height !== null ? { height: `${viewport.height}px` } : undefined),
         ...(narrow && viewport.offsetTop > 0 ? { transform: `translateY(${viewport.offsetTop}px)` } : undefined),
         paddingTop: "env(safe-area-inset-top)",
-        paddingBottom: narrow && viewport.keyboardOpen ? "0px" : "env(safe-area-inset-bottom)",
         paddingLeft: "env(safe-area-inset-left)",
         paddingRight: "env(safe-area-inset-right)",
       }}
@@ -228,14 +258,37 @@ export function Shell() {
           size under the sessions page rather than `display: none`: a panel group measured at zero defers its layout and
           later lays out from its default sizes, dropping the collapses made meanwhile, so the desktop sidebar came
           back beside the conversation. */}
-      <div className="relative flex min-h-0 flex-1 flex-col">
-        <div inert={hideThread} className={cn("flex min-h-0 flex-1 flex-col", hideThread && "invisible")}>
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        {/* Covered by the opaque sessions page and made inert, never `visibility: hidden`: every control with
+            `transition-all` (Button) animates visibility back in, so WebKit painted the top bar, the message actions
+            and the composer chips blank for the first frames each time a session opened. */}
+        <div
+          inert={hideThread}
+          className={cn(
+            // Its own stacking context, so a side panel left open over it (`RightOverlay`, z-30) stays under the
+            // sessions page rather than over it.
+            "isolate flex min-h-0 flex-1 flex-col",
+            pageMotion !== null && "relative z-20 bg-background shadow-[-8px_0_24px_rgb(0_0_0/0.28)]",
+            pageMotion === "push" && "animate-[page-push-in_280ms_cubic-bezier(0.32,0.72,0,1)_both]",
+            pageMotion === "pop" && "animate-[page-pop-out_240ms_cubic-bezier(0.32,0.72,0,1)_both]",
+          )}
+          onAnimationEnd={(event) => {
+            if (event.target === event.currentTarget) setPageMotion(null);
+          }}
+        >
           <PaneLayout
             top={
               <>
                 <TopBar
                   narrow={narrow}
-                  onOpenLeft={() => (narrow ? goToSessions() : useShellLayout.getState().toggleLeft())}
+                  onOpenLeft={() => {
+                    if (!narrow) {
+                      useShellLayout.getState().toggleLeft();
+                      return;
+                    }
+                    setPageMotion("pop");
+                    goToSessions();
+                  }}
                   onOpenRight={toggleRight}
                 />
                 <ConnectionBanner />
@@ -250,8 +303,15 @@ export function Shell() {
           />
         </div>
 
-        {narrow && mobilePage === "sessions" ? (
-          <div className="absolute inset-0 z-10 flex min-h-0 flex-col bg-background">
+        {showSessionsPage ? (
+          <div
+            inert={mobilePage !== "sessions"}
+            className={cn(
+              "absolute inset-0 z-10 flex min-h-0 flex-col bg-background",
+              pageMotion === "push" && "animate-[page-push-under_280ms_cubic-bezier(0.32,0.72,0,1)_both]",
+              pageMotion === "pop" && "animate-[page-pop-under_240ms_cubic-bezier(0.32,0.72,0,1)_both]",
+            )}
+          >
             <ConnectionBanner />
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
               <SessionsPanel onOpenSession={() => setMobilePage("thread")} />
@@ -260,7 +320,9 @@ export function Shell() {
         ) : null}
       </div>
 
-      <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
+      <Suspense fallback={null}>
+        <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
+      </Suspense>
       <SettingsDialog />
     </div>
   );

@@ -149,7 +149,7 @@ describe("SetupWizard", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Install Codex" })).toBeTruthy());
     expect(screen.getByRole("button", { name: "Switch Claude Code account" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Install Codex" }));
-    expect(screen.getByTestId("setup-terminal-dialog").textContent).toBe("codex:install");
+    expect((await screen.findByTestId("setup-terminal-dialog")).textContent).toBe("codex:install");
     fireEvent.click(screen.getByRole("switch", { name: "Enable Codex" }));
     await waitFor(() => expect(writeHarness).toHaveBeenCalledWith("codex", "enabled_harnesses", ["claude", "codex"], null));
     fireEvent.click(screen.getByRole("button", { name: /Continue/i }));

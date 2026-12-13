@@ -80,6 +80,8 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `devices.list` | `{}` | `Device[]` |
 | `devices.pair` | `{}` | `Pairing` |
 | `devices.revoke` | `{ id }` | `null` |
+| `push.subscribe` | `{ endpoint, p256dh, auth, vapidPrivate, vapidPublic }`: a paired browser's push subscription and the P-256 VAPID key it made for itself, base64url. The host then sends every notice that is not `info` to it as Web Push, until the device is revoked or the push service drops it | `null` |
+| `push.unsubscribe` | `{ endpoint }` | `null` |
 | `peers.list` | `{}` | `PeerSummary[]`: directly linked peers and peers discovered transitively through them |
 | `peers.link` | `{ address, code }` | `PeerSummary`; links bi-directionally with another host over LAN/Tailscale and syncs shared settings and skills |
 | `peers.unlink` | `{ hostId }` | `null`; removes the peer link, revokes its return token, and notifies the peer best-effort |

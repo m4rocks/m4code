@@ -11,7 +11,8 @@ import {
 } from "@/composer/editor/references.logic";
 import { cn } from "@/lib/utils";
 import { api } from "@/runtime/api";
-import { Dialog, DialogContent, DialogTitle } from "@/ui/dialog";
+
+import { ImageViewer } from "./ImageViewer";
 
 /**
  * What a message holds besides its words, drawn the same in the message box and in the sent message: a badge inside
@@ -140,12 +141,14 @@ export function ReferenceBadge({
         selected={selected}
         onOpen={() => setOpen(true)}
       />
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="w-auto max-w-[90vw] p-2 sm:max-w-[90vw]">
-          <DialogTitle className="sr-only">{badge.title}</DialogTitle>
-          <img src={src} alt={badge.title} className="max-h-[85vh] max-w-full rounded-[6px] object-contain" draggable={false} />
-        </DialogContent>
-      </Dialog>
+      <ImageViewer
+        open={open}
+        onOpenChange={setOpen}
+        src={src}
+        alt={badge.title}
+        className="w-auto max-w-[90vw] p-2 sm:max-w-[90vw]"
+        imageClassName="max-h-[85vh] max-w-full rounded-[6px] object-contain"
+      />
     </>
   );
 }

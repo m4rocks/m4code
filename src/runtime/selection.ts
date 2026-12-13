@@ -68,6 +68,14 @@ export function tryRestoreSelection(): void {
   }
 }
 
+/**
+ * Makes the startup restore open `id` instead of the last session, once a host has listed it: a session named before
+ * any host said hello cannot be routed to the host that has it.
+ */
+export function restoreToThread(id: string): void {
+  writeLastThreadId(id);
+}
+
 /** Resets the one-shot startup restore state, for unit tests. */
 export function resetSelectionRestore(): void {
   selectionRestored = false;

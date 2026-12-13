@@ -215,6 +215,51 @@ describe("Connection", () => {
     vi.useRealTimers();
   });
 
+  it("replaces a socket that stays silent after the page resumes", () => {
+    vi.useFakeTimers();
+    const { connection, sockets } = connect();
+    sockets[0].open();
+
+    connection.check(3_000);
+    expect(sockets[0].frames().at(-1)?.method).toBe("ping");
+    vi.advanceTimersByTime(2_999);
+    expect(sockets).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(sockets).toHaveLength(2);
+
+    connection.close();
+    vi.useRealTimers();
+  });
+
+  it("keeps a socket that answers the resume ping", () => {
+    vi.useFakeTimers();
+    const { connection, sockets } = connect();
+    sockets[0].open();
+
+    connection.check(3_000);
+    sockets[0].receive({ jsonrpc: "2.0", id: null, result: "pong" });
+    vi.advanceTimersByTime(10_000);
+    expect(sockets).toHaveLength(1);
+    expect(connection.getStatus()).toBe("open");
+
+    connection.close();
+    vi.useRealTimers();
+  });
+
+  it("retries at once on resume instead of waiting out the backoff", () => {
+    vi.useFakeTimers();
+    const { connection, sockets } = connect();
+    sockets[0].open();
+    sockets[0].close();
+    expect(sockets).toHaveLength(1);
+
+    connection.check();
+    expect(sockets).toHaveLength(2);
+
+    connection.close();
+    vi.useRealTimers();
+  });
+
   it("delivers host events to listeners", () => {
     const { connection, sockets } = connect();
     const socket = sockets[0];

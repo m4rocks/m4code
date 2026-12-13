@@ -29,6 +29,12 @@ function connectionUrl(): string {
   return `${scheme}://${location.host}/ws`;
 }
 
+// The installed app's worker (`public/sw.js`): offline start, notices and push. Not under the dev server, whose modules
+// it would cache over live reload.
+if (import.meta.env.PROD && "serviceWorker" in navigator) {
+  navigator.serviceWorker.register("/sw.js").catch((error: unknown) => console.warn("no service worker", error));
+}
+
 function kind(): PlatformKind {
   const coarse = matchMedia("(pointer: coarse)").matches;
   const narrow = matchMedia("(max-width: 767px)").matches;
@@ -46,10 +52,13 @@ export const platform: Platform = {
   openExternal: async (url: string) => {
     window.open(url, "_blank", "noopener,noreferrer");
   },
-  notify: async (title: string, body: string) => {
-    if (!("Notification" in window)) return;
-    if (Notification.permission === "default") await Notification.requestPermission();
-    if (Notification.permission === "granted") new Notification(title, { body });
+  // Permission is asked for from Settings, Notifications, in answer to a tap: iOS refuses to ask at any other time.
+  notify: async (title: string, body: string, threadId: string | null) => {
+    if (!("Notification" in window) || Notification.permission !== "granted") return;
+    const worker = (await navigator.serviceWorker?.getRegistration())?.active;
+    // Through the worker where there is one, which Android requires and which makes a tap open the session.
+    if (worker) worker.postMessage({ type: "notify", title, body, threadId });
+    else new Notification(title, { body });
   },
   pickFolder: null,
   window: null,

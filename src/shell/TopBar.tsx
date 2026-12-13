@@ -8,6 +8,7 @@ import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
 import { toggleTerminal, useTerminalOpen } from "@/terminal/tabs.logic";
 
+import { runCommand } from "./commands/registry";
 import { hidesLeft, useShellLayout } from "./layout";
 
 /**
@@ -100,7 +101,13 @@ export function TopBar({ narrow, onOpenLeft, onOpenRight }: TopBarProps) {
         </IconButton>
       )}
 
-      <div className="flex min-w-0 flex-1 items-center gap-2" data-tauri-drag-region>
+      {/* On a phone a tap on the title goes to the top of the conversation, as a tap on the status bar does in a native
+          app: the page itself never scrolls, so iOS has nothing to scroll there. */}
+      <div
+        className="flex min-w-0 flex-1 items-center gap-2"
+        data-tauri-drag-region
+        onClick={narrow ? () => runCommand("conversation.top") : undefined}
+      >
         <span className="min-w-0 shrink truncate text-[14px] font-medium text-foreground">{title}</span>
         {cwd === null ? null : (
           <span className="min-w-0 truncate text-[12.5px] text-subtle-foreground" title={cwd}>

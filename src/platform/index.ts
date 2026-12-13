@@ -29,7 +29,8 @@ export interface Platform {
   /** How to reach the host's WebSocket, and whether a token or the cookie authenticates it. */
   connection(): Promise<ConnectionInfo>;
   openExternal(url: string): Promise<void>;
-  notify(title: string, body: string): Promise<void>;
+  /** Shows a system notice; `threadId` is the session a tap on it opens. */
+  notify(title: string, body: string, threadId: string | null): Promise<void>;
   /**
    * The platform's own folder picker, resolving to the folder or null when cancelled; null where there is none (a
    * browser), so the UI browses the host's folders instead.

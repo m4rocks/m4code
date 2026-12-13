@@ -2,6 +2,7 @@ import * as React from "react"
 import { ChevronRightIcon } from "lucide-react"
 import { Dialog as DialogPrimitive } from "radix-ui"
 
+import { haptic } from "@/lib/haptics"
 import { cn } from "@/lib/utils"
 import { backdropClassName } from "@/ui/backdrop"
 
@@ -93,7 +94,10 @@ function useSwipeToDismiss(onDismiss: () => void) {
       const elapsed = Math.max(1, performance.now() - start.startTime)
       const velocity = delta / elapsed
       setDragY(0)
-      if (delta > 80 || (delta > 24 && velocity > 0.4)) onDismiss()
+      if (delta > 80 || (delta > 24 && velocity > 0.4)) {
+        haptic("light")
+        onDismiss()
+      }
     },
     onPointerCancel: () => {
       dragging.current = null
@@ -129,6 +133,8 @@ function DrawerContent({
   children,
   title = "Options",
   style,
+  // Taken out so a caller's own focusing (a picker's search field) does not run in a drawer: see below.
+  onOpenAutoFocus: _onOpenAutoFocus,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   /** Accessible title announced by screen readers for the drawer dialog. */
@@ -153,6 +159,12 @@ function DrawerContent({
         }}
         className={drawerSurfaceClassName}
         {...props}
+        // A drawer opens without focusing a field in it: on a phone that raises the keyboard over the list the user
+        // came to pick from. Focus rests on the drawer itself, so it is still announced and Escape still closes it.
+        onOpenAutoFocus={(event) => {
+          event.preventDefault()
+          ;(event.currentTarget as HTMLElement | null)?.focus({ preventScroll: true })
+        }}
       >
         <DialogPrimitive.Title className="sr-only">{title}</DialogPrimitive.Title>
         <DialogPrimitive.Description className="sr-only">{title}</DialogPrimitive.Description>

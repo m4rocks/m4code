@@ -13,6 +13,8 @@ import { createEventBatcher } from "./eventBatch";
 import { desktopLinkName, displayHostAddress, normalizeHostUrl, savedHostToken, useHosts, type SavedHost } from "./hosts";
 import { Connection } from "./rpc";
 import { tryRestoreSelection, useSelection } from "./selection";
+import { installAppBadge } from "./appBadge";
+import { pushEnabled, registerPush } from "./push";
 import { useAppStore } from "./store";
 
 /**
@@ -264,9 +266,12 @@ function mountHost(
     useAppStore.getState().setEnvironmentStatus(entry.realId, status);
     if (status === "open") {
       entry.probingAuth = false;
-      resyncHost(entry, platform).catch((error: unknown) => {
-        console.error("host.hello failed", error);
-      });
+      resyncHost(entry, platform)
+        // After the hello, which settles the host's real id: each paired host learns where this browser hears notices.
+        .then(() => (entry.isLocal ? undefined : registerPush(entry.realId)))
+        .catch((error: unknown) => {
+          console.error("host.hello failed", error);
+        });
       return;
     }
     // Check if a remote host revoked our pairing token so we don't spin forever on a 401.
@@ -407,6 +412,20 @@ async function start(): Promise<Runtime> {
     useAppStore.getState().setStatus("offline");
   }
 
+  // A phone freezes a backgrounded page's sockets; on its way back every host's socket proves it is alive or is
+  // replaced, instead of the conversation sitting stale until the silence check notices.
+  const resume = () => {
+    if (document.visibilityState !== "visible") return;
+    for (const entry of mounted.values()) entry.connection.check();
+  };
+  const restored = (event: PageTransitionEvent) => {
+    if (event.persisted) resume();
+  };
+  document.addEventListener("visibilitychange", resume);
+  window.addEventListener("pageshow", restored);
+  window.addEventListener("online", resume);
+  const detachBadge = platform.kind === "desktop" ? () => {} : installAppBadge();
+
   const fallbackConnection = primaryConnection ?? new Connection({ url: "", token: null });
   const runtime: Runtime = {
     connection: fallbackConnection,
@@ -417,6 +436,10 @@ async function start(): Promise<Runtime> {
       }
     },
     stop: () => {
+      document.removeEventListener("visibilitychange", resume);
+      window.removeEventListener("pageshow", restored);
+      window.removeEventListener("online", resume);
+      detachBadge();
       for (const entry of [...mounted.values()]) {
         unmountHost(entry);
       }
@@ -476,18 +499,20 @@ export function attachRuntime(platform: Platform, connection: Connection): () =>
 
 function receiveForHost(platform: Platform, hostId: string | undefined, event: Event): void {
   routeEvent(event, hostId);
-  if (event.type === "notify") notify(platform, event.title, event.body, event.kind);
+  if (event.type === "notify") notify(platform, event.title, event.body, event.kind, event.threadId);
   // Nothing is selected rather than a thread that no longer exists.
   if (event.type === "threadRemoved" && useSelection.getState().threadId === event.id) {
     useSelection.getState().select(null);
   }
 }
 
-function notify(platform: Platform, title: string, body: string, kind: NotifyKind): void {
+function notify(platform: Platform, title: string, body: string, kind: NotifyKind, threadId: string | null): void {
   // The Tauri shell shows `notify` events itself while its window is unfocused; showing them here too doubles them.
   if (platform.kind === "desktop") return;
   if (kind === "info") return;
-  platform.notify(title, body).catch(() => {
+  // With push on, every host pushes this notice too, and the worker shows that one.
+  if (pushEnabled()) return;
+  platform.notify(title, body, threadId).catch(() => {
     // A refused notification must never take the app down.
   });
 }
