@@ -1,7 +1,6 @@
 import { Archive, ArchiveRestore, Check, Undo2 } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
 
-import { haptic } from "@/lib/haptics";
 import { cn } from "@/lib/utils";
 
 import { runSessionMenuAction } from "./sessionActions";
@@ -104,10 +103,7 @@ export function SwipeActions({
           const start = press.current;
           if (start?.swiping) {
             swallowClick.current = true;
-            if (armed) {
-              haptic("success");
-              runSessionMenuAction(thread, shown.id);
-            }
+            if (armed) runSessionMenuAction(thread, shown.id);
           }
           reset();
         }}

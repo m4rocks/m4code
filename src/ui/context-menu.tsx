@@ -5,7 +5,6 @@ import { ChevronRightIcon } from "lucide-react"
 import { ContextMenu as ContextMenuPrimitive, Slot } from "radix-ui"
 
 import { useNarrow } from "@/hooks/useMediaQuery"
-import { haptic } from "@/lib/haptics"
 import { cn } from "@/lib/utils"
 import {
   Drawer,
@@ -87,9 +86,7 @@ function MobileContextMenuTrigger({
 
   const openIfAvailable = React.useCallback(() => {
     // Only open when a ContextMenuContent is mounted (e.g. SessionList only mounts content for an actual row).
-    if (!menuCtx?.hasContent()) return
-    haptic("medium")
-    drawer?.setOpen(true)
+    if (menuCtx?.hasContent()) drawer?.setOpen(true)
   }, [drawer, menuCtx])
 
   const cancelPress = React.useCallback(() => {

@@ -2,7 +2,6 @@ import * as React from "react"
 import { ChevronRightIcon } from "lucide-react"
 import { Dialog as DialogPrimitive } from "radix-ui"
 
-import { haptic } from "@/lib/haptics"
 import { cn } from "@/lib/utils"
 import { backdropClassName } from "@/ui/backdrop"
 
@@ -94,10 +93,7 @@ function useSwipeToDismiss(onDismiss: () => void) {
       const elapsed = Math.max(1, performance.now() - start.startTime)
       const velocity = delta / elapsed
       setDragY(0)
-      if (delta > 80 || (delta > 24 && velocity > 0.4)) {
-        haptic("light")
-        onDismiss()
-      }
+      if (delta > 80 || (delta > 24 && velocity > 0.4)) onDismiss()
     },
     onPointerCancel: () => {
       dragging.current = null
