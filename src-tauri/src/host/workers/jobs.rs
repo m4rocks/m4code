@@ -23,9 +23,12 @@ const EVENT_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 const CONTINUE: &str = "Continue where you left off.";
 
 /// Apply the limit policy (one setting for every session) after a thread hit a usage limit: pause, resume when the
-/// window resets, or hand off.
+/// window resets, or hand off. Subagents report back to their parent instead of handing off or resuming on their own.
 pub fn apply_limit_policy(host: &Arc<Host>, id: &str) {
-    if host.db.thread(id).is_none() {
+    let Some(thread) = host.db.thread(id) else {
+        return;
+    };
+    if thread.parent_id.is_some() && !thread.side {
         return;
     }
     match host.settings().limit_policy {
@@ -99,7 +102,7 @@ fn resume_limited(host: &Arc<Host>) {
         return;
     }
     for thread in host.db.threads() {
-        if thread.status != ThreadStatus::Limited {
+        if thread.status != ThreadStatus::Limited || (thread.parent_id.is_some() && !thread.side) {
             continue;
         }
         if !window_reset_passed(host, thread.harness) {

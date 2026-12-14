@@ -69,7 +69,9 @@ export function matchesForFolded(
     const text =
       item.kind === "row"
         ? rowText(item.row).toLowerCase()
-        : item.block.steps.map(stepText).join("\n").toLowerCase();
+        : item.kind === "subagents"
+          ? item.group.notices.map((notice) => notice.text).join("\n").toLowerCase()
+          : item.block.steps.map(stepText).join("\n").toLowerCase();
     if (words.every((word) => text.includes(word))) found.push(index);
   });
   return found;

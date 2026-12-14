@@ -1,4 +1,4 @@
-import { Check, CircleAlert, Eye, PauseCircle } from "lucide-react";
+import { Check, CircleAlert, Eye, Gauge, PauseCircle } from "lucide-react";
 import { useEffect } from "react";
 
 import { ChatMarkdown } from "@/chat/markdown/ChatMarkdown";
@@ -41,6 +41,13 @@ function StatusPill({ phase }: { phase: SubagentPhase }) {
         <span className="inline-flex h-5 items-center gap-1 rounded-full bg-success/15 px-2 text-[11.5px] font-medium text-success">
           <Check aria-hidden className="size-[11px]" />
           Done
+        </span>
+      );
+    case "limited":
+      return (
+        <span className="inline-flex h-5 items-center gap-1 rounded-full bg-warning/15 px-2 text-[11.5px] font-medium text-warning">
+          <Gauge aria-hidden className="size-[11px]" />
+          Usage limit
         </span>
       );
     case "failed":
@@ -200,20 +207,38 @@ export function SubagentPane({
         />
       }
     >
-      {hasEntries ? (
-        <ChatTimeline key={threadId} threadId={threadId} readOnly />
-      ) : (
-        <div className="flex flex-1 flex-col items-center justify-center gap-2.5 px-6 text-center">
-          <div className="grid size-9 place-items-center rounded-lg border border-panel-border bg-card">
-            <HarnessLogo harness={harness} size={18} className={harnessColorClass(harness)} />
+      <div className="flex min-h-0 flex-1 flex-col">
+        {hasEntries ? (
+          <ChatTimeline key={threadId} threadId={threadId} readOnly />
+        ) : (
+          <div className="flex flex-1 flex-col items-center justify-center gap-2.5 px-6 text-center">
+            <div className="grid size-9 place-items-center rounded-lg border border-panel-border bg-card">
+              <HarnessLogo harness={harness} size={18} className={harnessColorClass(harness)} />
+            </div>
+            <div className="text-[14px] font-medium text-foreground">{thread?.title ?? "Subagent"}</div>
+            <div className="flex items-center gap-1.5 text-[13px] text-subtle-foreground">
+              {phase === "running" ? <Spinner className="size-[13px]" /> : null}
+              <span>{step ?? "Waiting for activity…"}</span>
+            </div>
           </div>
-          <div className="text-[14px] font-medium text-foreground">{thread?.title ?? "Subagent"}</div>
-          <div className="flex items-center gap-1.5 text-[13px] text-subtle-foreground">
-            {phase === "running" ? <Spinner className="size-[13px]" /> : null}
-            <span>{step ?? "Waiting for activity…"}</span>
+        )}
+        {phase === "limited" ? (
+          <div className="shrink-0 border-t border-border/60 bg-background px-4 py-2.5">
+            <div
+              role="status"
+              className="flex items-start gap-2.5 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-[12.5px] leading-[1.4]"
+            >
+              <Gauge aria-hidden className="mt-0.5 size-3.5 shrink-0 text-warning" />
+              <div className="min-w-0 flex-1">
+                <div className="font-medium text-foreground">Usage limit reached</div>
+                <div className="text-muted-foreground">
+                  {thread?.statusReason ?? "This subagent ran out of usage and notified the parent session."}
+                </div>
+              </div>
+            </div>
           </div>
-        </div>
-      )}
+        ) : null}
+      </div>
     </SplitPaneFrame>
   );
 }

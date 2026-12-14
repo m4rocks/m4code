@@ -9,6 +9,7 @@ import {
   ExternalLink,
   FileCode,
   FolderOpen,
+  Gauge,
   GitCommitHorizontal,
   GitMerge,
   GitPullRequest,
@@ -285,6 +286,7 @@ function SubagentStatusIcon({ phase }: { phase: SubagentItem["phase"] }) {
     case "running": return <Spinner className="size-[12px] shrink-0 text-info" />;
     case "waiting": return <span aria-label="Needs input" className="size-[7px] shrink-0 rounded-full bg-warning" />;
     case "done": return <Check aria-hidden className="size-[13px] shrink-0 text-success" />;
+    case "limited": return <Gauge aria-hidden className="size-[13px] shrink-0 text-warning" />;
     case "failed": return <CircleAlert aria-hidden className="size-[13px] shrink-0 text-destructive" />;
     case "stopped": return <span aria-hidden className="size-[7px] shrink-0 rounded-full border border-subtle-foreground/60" />;
   }

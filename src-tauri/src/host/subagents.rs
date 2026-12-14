@@ -123,8 +123,12 @@ fn list(host: &Host, asking: &str) -> String {
         .into_iter()
         .filter(|t| t.parent_id.as_deref() == Some(asking) && !t.side)
         .map(|t| {
+            let reason = match (t.status, t.status_reason.as_deref()) {
+                (ThreadStatus::Limited | ThreadStatus::Failed, Some(why)) if !why.trim().is_empty() => format!(" ({why})"),
+                _ => String::new(),
+            };
             let report = report(host, &t.id, 0).map_or(String::new(), |r| format!("\n  latest report: {}", r.chars().take(400).collect::<String>()));
-            format!("- {} · {} · {} · {:?}{report}", t.id, t.title, t.harness.name(), t.status)
+            format!("- {} · {} · {} · {:?}{reason}{report}", t.id, t.title, t.harness.name(), t.status)
         })
         .collect();
     if lines.is_empty() { "This session has no subagents.".into() } else { lines.join("\n") }
@@ -165,7 +169,8 @@ async fn wait(host: &Arc<Host>, asking: &str, args: &Value, deadline: i64) -> Re
         return Ok(format!("{} is still working ({status:?}). Its report arrives as a message when its turn ends.", child.id));
     }
     with_turns(|turns| turns.entry(child.id.clone()).or_insert(Turn { since, claimed: false }).claimed = true);
-    Ok(report(host, &child.id, since).unwrap_or_else(|| "The subagent ended its turn without a report.".into()))
+    let latest = host.db.thread(&child.id).unwrap_or(child);
+    Ok(outcome_body(host, &latest, since))
 }
 
 fn stop(host: &Host, asking: &str, args: &Value) -> Result<String, String> {
@@ -212,12 +217,52 @@ fn watch(host: &Arc<Host>, id: &str, since: usize) {
         });
         let Some(child) = host.db.thread(&id).filter(|_| mine) else { return };
         let Some(parent) = child.parent_id.clone() else { return };
-        host.session(&parent).send(Command::Notice(format!("Subagent {} ({}) reported back.", child.title, child.harness.name())));
-        let body = report(&host, &id, since).unwrap_or_else(|| "The subagent ended its turn without a report.".into());
-        let text = format!("[m4code notice] Subagent {} ({}, {}) reported back:\n\n{body}", child.id, child.title, child.harness.name());
-        let message = QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text, attachments: vec![], created_at: now_ms(), origin: None };
+        let (notice, prompt) = parent_report(&host, &child, since);
+        host.session(&parent).send(Command::Notice(notice));
+        let message = QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text: prompt, attachments: vec![], created_at: now_ms(), origin: None };
         host.session(&parent).send(Command::Send(message, false));
     });
+}
+
+fn outcome_body(host: &Host, child: &ThreadSummary, since: usize) -> String {
+    let partial = report(host, &child.id, since);
+    match child.status {
+        ThreadStatus::Limited => {
+            let reason = child.status_reason.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or("Usage limit reached.");
+            match partial {
+                Some(body) => format!("Usage limit reached ({reason}). Partial output before hitting the limit:\n\n{body}"),
+                None => format!("Usage limit reached ({reason}). The subagent ran out of usage before producing a report."),
+            }
+        }
+        ThreadStatus::Failed => {
+            let reason = child.status_reason.as_deref().filter(|s| !s.trim().is_empty());
+            match (partial, reason) {
+                (Some(body), Some(why)) => format!("The subagent failed ({why}). Partial output:\n\n{body}"),
+                (Some(body), None) => body,
+                (None, Some(why)) => format!("The subagent failed: {why}"),
+                (None, None) => "The subagent ended its turn without a report.".into(),
+            }
+        }
+        _ => partial.unwrap_or_else(|| "The subagent ended its turn without a report.".into()),
+    }
+}
+
+/// Builds the timeline notice and the hidden prompt delivered to the parent agent when a subagent's turn ends.
+fn parent_report(host: &Host, child: &ThreadSummary, since: usize) -> (String, String) {
+    let body = outcome_body(host, child, since);
+    if child.status == ThreadStatus::Limited {
+        let notice = format!("Subagent {} ({}) hit a usage limit.", child.title, child.harness.name());
+        let prompt = format!(
+            "[m4code notice] Subagent {} ({}, {}) ran out of usage and could not finish:\n\n{body}",
+            child.id,
+            child.title,
+            child.harness.name()
+        );
+        return (notice, prompt);
+    }
+    let notice = format!("Subagent {} ({}) reported back.", child.title, child.harness.name());
+    let prompt = format!("[m4code notice] Subagent {} ({}, {}) reported back:\n\n{body}", child.id, child.title, child.harness.name());
+    (notice, prompt)
 }
 
 fn busy(status: Option<ThreadStatus>) -> bool {
@@ -233,8 +278,9 @@ pub(super) async fn turn_done(host: &Host, id: &str, since: usize, patience: Dur
         let status = host.db.thread(id).map(|t| t.status);
         let running = busy(status);
         began |= running;
+        let settled = matches!(status, Some(ThreadStatus::Limited | ThreadStatus::Failed));
         let answered = host.db.entries(id).iter().skip(since).any(|e| matches!(e, Entry::Agent(_) | Entry::Notice { .. }));
-        if status.is_none() || (!running && (began || answered || started.elapsed() >= START_PATIENCE)) {
+        if status.is_none() || (!running && (began || answered || settled || started.elapsed() >= START_PATIENCE)) {
             return true;
         }
         if started.elapsed() >= patience {
@@ -267,5 +313,22 @@ mod tests {
         assert!(!targets(&settings, Harness::Claude).contains(&"antigravity"));
         assert!(targets(&settings, Harness::Antigravity).contains(&"antigravity"));
         assert!(!targets(&settings, Harness::Antigravity).contains(&"claude"));
+    }
+
+    #[test]
+    fn limited_subagent_reports_usage_limit_to_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::open(dir.path().to_path_buf()).unwrap();
+        let mut child = crate::host::new_thread("/tmp", None, Harness::Codex);
+        child.title = "Audit auth".into();
+        child.status = ThreadStatus::Limited;
+        child.status_reason = Some("You've hit your 5-hour limit; resets at 6:00 PM.".into());
+        host.db.insert_thread(&child).unwrap();
+
+        let (notice, prompt) = parent_report(&host, &child, 0);
+        assert_eq!(notice, "Subagent Audit auth (Codex) hit a usage limit.");
+        assert!(prompt.starts_with("[m4code notice] Subagent "));
+        assert!(prompt.contains("ran out of usage and could not finish"));
+        assert!(prompt.contains("You've hit your 5-hour limit; resets at 6:00 PM."));
     }
 }

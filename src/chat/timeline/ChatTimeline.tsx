@@ -26,8 +26,9 @@ import {
   expandReducer,
   isExpanded,
 } from "./expand.logic";
-import { foldTurns, type ActivityBlockData } from "./fold.logic";
+import { foldTurns, type ActivityBlockData, type SubagentGroupData } from "./fold.logic";
 import { turnIsRunning } from "./status.logic";
+import { SubagentNoticeGroup } from "./SubagentNoticeGroup";
 import {
   AgentMessageRow,
   NoticeRow,
@@ -57,6 +58,7 @@ const EMPTY_QUEUED: QueuedMessage[] = [];
 type TimelineItem =
   | { kind: "row"; key: string; row: TimelineRow }
   | { kind: "activity"; key: string; block: ActivityBlockData }
+  | { kind: "subagents"; key: string; group: SubagentGroupData }
   | { kind: "starting"; key: string };
 
 function sameTimelineRow(a: TimelineRow, b: TimelineRow): boolean {
@@ -424,6 +426,8 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
                         onToggleStep={onToggleFold}
                         onStop={readOnly ? undefined : onStopTurn}
                       />
+                    ) : item.kind === "subagents" ? (
+                      <SubagentNoticeGroup threadId={threadId} group={item.group} forceOpen={finding} />
                     ) : item.kind === "starting" ? (
                       thread ? (
                         <StartingRow

@@ -1,0 +1,302 @@
+import type { Entry } from "@/protocol/Entry";
+import type { Harness } from "@/protocol/Harness";
+import type { ThreadSummary } from "@/protocol/ThreadSummary";
+import type { ToolCall } from "@/protocol/ToolCall";
+import type { ThreadDetails } from "@/runtime/store";
+import { subagentCurrentStep, subagentPhaseOfStatus, type SubagentPhase } from "@/subagent/subagent.logic";
+
+import { thoughtPreview, type TimelineRow } from "./timeline.logic";
+
+/**
+ * Pure parsing, matching, and summary helpers for subagent notices in the chat timeline.
+ * Turns plain host notices (`Spawned subagent Foo (Codex).`, `Subagent Foo (Codex) reported back.`)
+ * into rich, live-linked rows that group consecutive spawns into one collapsible stack.
+ */
+
+export type SubagentNoticeAction = "spawned" | "reported" | "limited";
+
+export interface ParsedSubagentNotice {
+  action: SubagentNoticeAction;
+  title: string;
+  harnessName: string;
+  harness: Harness | null;
+}
+
+export interface ResolvedSubagentNotice {
+  key: string;
+  index: number;
+  action: SubagentNoticeAction;
+  /** Child thread id when matched in the store (makes the row clickable to open the subagent pane). */
+  threadId: string | null;
+  harness: Harness;
+  title: string;
+  /** Live current step while working, report snippet when available, else model or terminal label. */
+  subtitle: string;
+  phase: SubagentPhase;
+  /** Timestamp for the right-aligned clock label (notice time, or child's last activity / creation). */
+  timestamp: number | null;
+  startedAt: number | null;
+  durationMs: number | null;
+}
+
+export interface SubagentGroupSummary {
+  heading: string;
+  breakdown: string;
+  tone: "running" | "failed" | "waiting" | "done";
+  anyRunning: boolean;
+  /** Earliest start among running subagents, for the live ticking elapsed clock. */
+  startedAt: number | null;
+  /** Settled wall-clock span (earliest start to latest activity) once no subagent is running. */
+  durationMs: number | null;
+}
+
+const SPAWNED_RE = /^Spawned subagent\s+(.+?)\s*\(([^()]+)\)\.?$/i;
+const REPORTED_RE = /^Subagent\s+(.+?)\s*\(([^()]+)\)\s+reported back\.?$/i;
+const LIMITED_RE = /^Subagent\s+(.+?)\s*\(([^()]+)\)\s+hit a usage limit\.?$/i;
+const HIDDEN_REPORT_RE = /^\[m4code notice\]\s+Subagent\s+(\S+)\s+\([^)]+\)\s+(?:reported back|ran out of usage and could not finish):\s*\n+([\s\S]+)$/i;
+
+export function harnessFromName(name: string): Harness | null {
+  const normalized = name.trim().toLowerCase();
+  if (normalized === "claude" || normalized === "claude code") return "claude";
+  if (normalized === "codex") return "codex";
+  if (normalized === "antigravity") return "antigravity";
+  if (normalized === "opencode") return "opencode";
+  return null;
+}
+
+export function parseSubagentNotice(text: string): ParsedSubagentNotice | null {
+  const trimmed = text.trim();
+  const spawned = SPAWNED_RE.exec(trimmed);
+  if (spawned !== null) {
+    const title = spawned[1]!.trim();
+    const harnessName = spawned[2]!.trim();
+    return { action: "spawned", title, harnessName, harness: harnessFromName(harnessName) };
+  }
+  const reported = REPORTED_RE.exec(trimmed);
+  if (reported !== null) {
+    const title = reported[1]!.trim();
+    const harnessName = reported[2]!.trim();
+    return { action: "reported", title, harnessName, harness: harnessFromName(harnessName) };
+  }
+  const limited = LIMITED_RE.exec(trimmed);
+  if (limited !== null) {
+    const title = limited[1]!.trim();
+    const harnessName = limited[2]!.trim();
+    return { action: "limited", title, harnessName, harness: harnessFromName(harnessName) };
+  }
+  return null;
+}
+
+/** True when a tool call only exists to spawn a subagent, so parallel spawns don't split a subagent group. */
+export function isSubagentSpawnTool(call: ToolCall): boolean {
+  if (Boolean(call.subagent) || Boolean(call.child_thread_id)) return true;
+  return /\bspawn_subagent\b/i.test(call.title);
+}
+
+/** Reads the hidden `[m4code notice]` report prompt right after a `reported back` notice, if present. */
+export function extractReportPreview(
+  entries: ReadonlyArray<Entry>,
+  noticeIndex: number,
+): { childId: string | null; preview: string | null } {
+  const next = entries[noticeIndex + 1];
+  if (next === undefined || !("User" in next)) return { childId: null, preview: null };
+  const match = HIDDEN_REPORT_RE.exec(next.User.trim());
+  if (match === null) return { childId: null, preview: null };
+  const preview = thoughtPreview(match[2]!, 96);
+  return { childId: match[1]!, preview: preview.length > 0 ? preview : null };
+}
+
+/** Latest non-empty agent reply preview from a loaded child thread, used as the finished row's subtitle. */
+function lastAgentPreview(detail: ThreadDetails | undefined): string | null {
+  if (detail === undefined) return null;
+  for (let i = detail.entries.length - 1; i >= 0; i -= 1) {
+    const entry = detail.entries[i]!;
+    if ("Agent" in entry && entry.Agent.trim().length > 0) {
+      const line = thoughtPreview(entry.Agent, 96);
+      if (line.length > 0) return line;
+    }
+  }
+  return null;
+}
+
+/** Resolves a list of subagent notices in a group to live child threads (avoiding duplicate matches when titles repeat). */
+export function resolveSubagentNotices(
+  notices: ReadonlyArray<Extract<TimelineRow, { kind: "notice" }>>,
+  parentId: string,
+  parentEntries: ReadonlyArray<Entry>,
+  threads: Record<string, ThreadSummary>,
+  details: Record<string, ThreadDetails>,
+): ResolvedSubagentNotice[] {
+  const parent = threads[parentId];
+  const children = Object.values(threads)
+    .filter((thread) => thread.parentId === parentId && !thread.side)
+    .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+
+  const claimed = new Set<string>();
+
+  return notices.map((notice) => {
+    const parsed = parseSubagentNotice(notice.text);
+    const report = extractReportPreview(parentEntries, notice.index);
+
+    let child: ThreadSummary | undefined;
+    if (report.childId !== null && threads[report.childId] !== undefined) {
+      child = threads[report.childId];
+      claimed.add(child.id);
+    } else if (parsed !== null) {
+      const normalizedTitle = parsed.title.toLowerCase();
+      const match =
+        children.find(
+          (candidate) =>
+            !claimed.has(candidate.id) &&
+            candidate.title.trim().toLowerCase() === normalizedTitle &&
+            (parsed.harness === null || candidate.harness === parsed.harness),
+        ) ??
+        children.find(
+          (candidate) =>
+            candidate.title.trim().toLowerCase() === normalizedTitle &&
+            (parsed.harness === null || candidate.harness === parsed.harness),
+        );
+      if (match !== undefined) {
+        child = match;
+        claimed.add(match.id);
+      }
+    }
+
+    const action: SubagentNoticeAction = parsed?.action ?? "spawned";
+    const harness: Harness = child?.harness ?? parsed?.harness ?? parent?.harness ?? "claude";
+    const title = child?.title ?? parsed?.title ?? notice.text;
+    const detail = child !== undefined ? details[child.id] : undefined;
+
+    const phase: SubagentPhase =
+      child !== undefined
+        ? subagentPhaseOfStatus(child.status)
+        : action === "limited"
+          ? "limited"
+          : "done";
+
+    let subtitle: string;
+    if (phase === "running" && child !== undefined) {
+      subtitle = subagentCurrentStep(child, detail);
+    } else if (phase === "limited") {
+      subtitle = child?.statusReason ?? report.preview ?? "Usage limit reached";
+    } else if (report.preview !== null) {
+      subtitle = report.preview;
+    } else {
+      const replyPreview = lastAgentPreview(detail);
+      if (replyPreview !== null) {
+        subtitle = replyPreview;
+      } else if (child !== undefined && phase !== "done") {
+        subtitle = subagentCurrentStep(child, detail);
+      } else if (child?.model) {
+        subtitle = child.model;
+      } else {
+        subtitle = parsed?.harnessName ?? (action === "reported" ? "Reported back" : "Completed");
+      }
+    }
+
+    const startedAt = child?.createdAt ?? notice.timestamp ?? null;
+    const endedAt =
+      phase === "running"
+        ? null
+        : child !== undefined && child.lastActivity >= child.createdAt
+          ? child.lastActivity
+          : notice.timestamp ?? null;
+    const durationMs =
+      startedAt !== null && endedAt !== null && endedAt >= startedAt ? endedAt - startedAt : null;
+
+    const timestamp =
+      phase === "running"
+        ? notice.timestamp ?? child?.createdAt ?? null
+        : notice.timestamp ?? child?.lastActivity ?? child?.createdAt ?? null;
+
+    return {
+      key: notice.key,
+      index: notice.index,
+      action,
+      threadId: child?.id ?? null,
+      harness,
+      title,
+      subtitle,
+      phase,
+      timestamp,
+      startedAt,
+      durationMs,
+    };
+  });
+}
+
+export function phaseLabel(phase: SubagentPhase, action: SubagentNoticeAction): string {
+  switch (phase) {
+    case "running":
+      return "Working";
+    case "waiting":
+      return "Needs input";
+    case "done":
+      return action === "reported" ? "Reported" : "Finished";
+    case "limited":
+      return "Usage limit";
+    case "failed":
+      return "Failed";
+    case "stopped":
+      return "Stopped";
+  }
+}
+
+export function summarizeSubagentGroup(items: ReadonlyArray<ResolvedSubagentNotice>): SubagentGroupSummary {
+  const count = items.length;
+  const allReported = count > 0 && items.every((item) => item.action === "reported");
+  const allLimited = count > 0 && items.every((item) => item.action === "limited");
+  const heading = allLimited
+    ? `${count} ${count === 1 ? "subagent" : "subagents"} hit usage limit`
+    : allReported
+      ? `${count} ${count === 1 ? "subagent" : "subagents"} reported`
+      : `${count} ${count === 1 ? "subagent" : "subagents"}`;
+
+  let running = 0;
+  let waiting = 0;
+  let limited = 0;
+  let done = 0;
+  let failed = 0;
+  let stopped = 0;
+  for (const item of items) {
+    if (item.phase === "running") running += 1;
+    else if (item.phase === "waiting") waiting += 1;
+    else if (item.phase === "limited") limited += 1;
+    else if (item.phase === "done") done += 1;
+    else if (item.phase === "failed") failed += 1;
+    else stopped += 1;
+  }
+
+  const parts: string[] = [];
+  if (running > 0) parts.push(`${running} working`);
+  if (waiting > 0) parts.push(`${waiting} waiting`);
+  if (limited > 0) parts.push(`${limited} limited`);
+  if (failed > 0) parts.push(`${failed} failed`);
+  if (done > 0) parts.push(`${done} done`);
+  if (stopped > 0) parts.push(`${stopped} stopped`);
+
+  const tone: SubagentGroupSummary["tone"] =
+    running > 0 ? "running" : waiting > 0 || limited > 0 ? "waiting" : failed > 0 ? "failed" : "done";
+
+  const starts = items.map((item) => item.startedAt).filter((value): value is number => value !== null);
+  const startedAt = starts.length > 0 ? Math.min(...starts) : null;
+
+  let durationMs: number | null = null;
+  if (running === 0 && startedAt !== null) {
+    const ends = items
+      .map((item) => (item.startedAt !== null && item.durationMs !== null ? item.startedAt + item.durationMs : null))
+      .filter((value): value is number => value !== null);
+    if (ends.length > 0) {
+      durationMs = Math.max(0, Math.max(...ends) - startedAt);
+    }
+  }
+
+  return {
+    heading,
+    breakdown: parts.join(" · "),
+    tone,
+    anyRunning: running > 0,
+    startedAt,
+    durationMs,
+  };
+}

@@ -1,0 +1,202 @@
+import { describe, expect, it } from "vite-plus/test";
+
+import type { Entry } from "@/protocol/Entry";
+import type { ThreadSummary } from "@/protocol/ThreadSummary";
+import type { ThreadDetails } from "@/runtime/store";
+
+import {
+  extractReportPreview,
+  parseSubagentNotice,
+  resolveSubagentNotices,
+  summarizeSubagentGroup,
+} from "./subagentNotice.logic";
+import type { TimelineRow } from "./timeline.logic";
+
+function thread(overrides: Partial<ThreadSummary> & { id: string; title: string }): ThreadSummary {
+  return {
+    projectId: null,
+    cwd: "/repo",
+    harness: "codex",
+    model: "gpt-5.4",
+    effort: null,
+    permission: null,
+    status: "idle",
+    statusReason: null,
+    createdAt: 10_000,
+    lastActivity: 18_000,
+    lastVisitedAt: null,
+    snoozedUntil: null,
+    pinnedAt: null,
+    archivedAt: null,
+    parentId: "parent-1",
+    side: false,
+    worktree: null,
+    tokens: 0,
+    costUsd: null,
+    context: null,
+    position: null,
+    native: false,
+    ...overrides,
+  };
+}
+
+function noticeRow(index: number, text: string, timestamp: number | null = 18_000): Extract<TimelineRow, { kind: "notice" }> {
+  return { kind: "notice", key: `notice-${index}`, index, text, error: false, event: null, timestamp };
+}
+
+describe("parseSubagentNotice", () => {
+  it("parses spawned and reported-back subagent notices", () => {
+    expect(parseSubagentNotice("Spawned subagent Ping: GPT-6.2 Astra (Codex).")).toEqual({
+      action: "spawned",
+      title: "Ping: GPT-6.2 Astra",
+      harnessName: "Codex",
+      harness: "codex",
+    });
+    expect(parseSubagentNotice("Subagent Audit auth (Claude Code) reported back.")).toEqual({
+      action: "reported",
+      title: "Audit auth",
+      harnessName: "Claude Code",
+      harness: "claude",
+    });
+    expect(parseSubagentNotice("Subagent Audit auth (Codex) hit a usage limit.")).toEqual({
+      action: "limited",
+      title: "Audit auth",
+      harnessName: "Codex",
+      harness: "codex",
+    });
+    expect(parseSubagentNotice("Context compacted.")).toBeNull();
+  });
+});
+
+describe("extractReportPreview", () => {
+  it("extracts child id and cleaned first-line preview from the hidden report prompt", () => {
+    const entries: Entry[] = [
+      { Notice: { text: "Subagent Audit (Codex) reported back.", error: false, event: null } },
+      { User: "[m4code notice] Subagent sub-42 (Audit, Codex) reported back:\n\n**OK** `gpt-6.2-astra` verified." },
+    ];
+    expect(extractReportPreview(entries, 0)).toEqual({
+      childId: "sub-42",
+      preview: "OK gpt-6.2-astra verified.",
+    });
+  });
+});
+
+describe("resolveSubagentNotices & summarizeSubagentGroup", () => {
+  it("resolves live status, previews, and summarizes a mixed running/done group", () => {
+    const threads: Record<string, ThreadSummary> = {
+      "parent-1": thread({ id: "parent-1", title: "Parent", parentId: null, harness: "claude" }),
+      "sub-1": thread({
+        id: "sub-1",
+        title: "Ping: GPT-6.2 Astra",
+        harness: "codex",
+        status: "idle",
+        createdAt: 10_000,
+        lastActivity: 18_000,
+      }),
+      "sub-2": thread({
+        id: "sub-2",
+        title: "Explore timeline",
+        harness: "antigravity",
+        status: "working",
+        currentStep: "Reading ChatTimeline.tsx",
+        createdAt: 11_000,
+        lastActivity: 15_000,
+      }),
+    };
+    const details: Record<string, ThreadDetails> = {
+      "sub-1": { entries: [{ Agent: "OK gpt-6.2-astra" }], entryTimestamps: [18_000], entryOrigins: [null], state: null },
+    };
+
+    const resolved = resolveSubagentNotices(
+      [
+        noticeRow(1, "Spawned subagent Ping: GPT-6.2 Astra (Codex).", 10_000),
+        noticeRow(2, "Spawned subagent Explore timeline (Antigravity).", 11_000),
+      ],
+      "parent-1",
+      [],
+      threads,
+      details,
+    );
+
+    expect(resolved).toHaveLength(2);
+    expect(resolved[0]).toMatchObject({
+      threadId: "sub-1",
+      harness: "codex",
+      phase: "done",
+      subtitle: "OK gpt-6.2-astra",
+      durationMs: 8_000,
+    });
+    expect(resolved[1]).toMatchObject({
+      threadId: "sub-2",
+      harness: "antigravity",
+      phase: "running",
+      subtitle: "Reading ChatTimeline.tsx",
+      durationMs: null,
+    });
+
+    const summary = summarizeSubagentGroup(resolved);
+    expect(summary).toEqual({
+      heading: "2 subagents",
+      breakdown: "1 working · 1 done",
+      tone: "running",
+      anyRunning: true,
+      startedAt: 10_000,
+      durationMs: null,
+    });
+  });
+
+  it("computes settled wall-clock duration once all subagents finish", () => {
+    const threads: Record<string, ThreadSummary> = {
+      "parent-1": thread({ id: "parent-1", title: "Parent", parentId: null }),
+      "sub-1": thread({ id: "sub-1", title: "A", createdAt: 10_000, lastActivity: 15_000, status: "idle" }),
+      "sub-2": thread({ id: "sub-2", title: "B", createdAt: 11_000, lastActivity: 18_000, status: "idle" }),
+    };
+    const resolved = resolveSubagentNotices(
+      [noticeRow(1, "Spawned subagent A (Codex).", 10_000), noticeRow(2, "Spawned subagent B (Codex).", 11_000)],
+      "parent-1",
+      [],
+      threads,
+      {},
+    );
+    expect(summarizeSubagentGroup(resolved)).toMatchObject({
+      heading: "2 subagents",
+      breakdown: "2 done",
+      tone: "done",
+      anyRunning: false,
+      durationMs: 8_000,
+    });
+  });
+
+  it("tracks limited subagents distinctly with their status reason", () => {
+    const threads: Record<string, ThreadSummary> = {
+      "parent-1": thread({ id: "parent-1", title: "Parent", parentId: null }),
+      "sub-1": thread({
+        id: "sub-1",
+        title: "Audit auth",
+        harness: "codex",
+        status: "limited",
+        statusReason: "You've hit your 5-hour limit; resets at 6:00 PM.",
+      }),
+      "sub-2": thread({ id: "sub-2", title: "Check CSS", harness: "antigravity", status: "idle" }),
+    };
+    const resolved = resolveSubagentNotices(
+      [
+        noticeRow(1, "Spawned subagent Audit auth (Codex).", 10_000),
+        noticeRow(2, "Spawned subagent Check CSS (Antigravity).", 10_000),
+      ],
+      "parent-1",
+      [],
+      threads,
+      {},
+    );
+    expect(resolved[0]).toMatchObject({
+      phase: "limited",
+      subtitle: "You've hit your 5-hour limit; resets at 6:00 PM.",
+    });
+    expect(summarizeSubagentGroup(resolved)).toMatchObject({
+      heading: "2 subagents",
+      breakdown: "1 limited · 1 done",
+      tone: "waiting",
+    });
+  });
+});

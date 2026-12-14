@@ -1,6 +1,7 @@
 import type { ToolCall } from "@/protocol/ToolCall";
 import type { TurnSpan } from "@/protocol/TurnSpan";
 
+import { isSubagentSpawnTool, parseSubagentNotice } from "./subagentNotice.logic";
 import type { TimelineRow } from "./timeline.logic";
 
 /**
@@ -38,9 +39,19 @@ export interface ActivityBlockData {
   streaming: boolean;
 }
 
+export type SubagentNoticeRow = Extract<TimelineRow, { kind: "notice" }>;
+
+export interface SubagentGroupData {
+  key: string;
+  /** Expand key in `ExpandState` (`subagents:<firstNoticeIndex>`). */
+  foldKey: string;
+  notices: SubagentNoticeRow[];
+}
+
 export type FoldedItem =
   | { kind: "row"; key: string; row: TimelineRow }
-  | { kind: "activity"; key: string; block: ActivityBlockData };
+  | { kind: "activity"; key: string; block: ActivityBlockData }
+  | { kind: "subagents"; key: string; group: SubagentGroupData };
 
 export function foldKey(start: number): string {
   return `fold:${start}`;
@@ -165,6 +176,39 @@ export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
 
     segments.forEach((seg, segIdx) => {
       const segLive = live && segIdx === segments.length - 1;
+      const parsedNotice =
+        seg.notice !== null && seg.notice.kind === "notice" && !seg.notice.error
+          ? parseSubagentNotice(seg.notice.text)
+          : null;
+
+      // Parallel subagent spawns often interleave `spawn_subagent` tool calls with their `Spawned subagent` notices.
+      // When nothing except spawn tool calls sits between two matching subagent notices, fold them into one group.
+      const prev = out[out.length - 1];
+      const prevAction =
+        prev?.kind === "subagents" ? parseSubagentNotice(prev.group.notices[0]!.text)?.action ?? null : null;
+      const onlySpawnTools =
+        seg.outside.length === 0 &&
+        seg.steps.every((step) => step.kind === "tool" && isSubagentSpawnTool(step.call));
+
+      if (
+        !segLive &&
+        parsedNotice !== null &&
+        seg.notice !== null &&
+        seg.notice.kind === "notice" &&
+        prev?.kind === "subagents" &&
+        prevAction === parsedNotice.action &&
+        onlySpawnTools
+      ) {
+        if (seg.steps.length > 0) {
+          const beforeGroup = out[out.length - 2];
+          if (beforeGroup?.kind === "activity") {
+            beforeGroup.block.steps.push(...seg.steps);
+          }
+        }
+        prev.group.notices.push(seg.notice);
+        return;
+      }
+
       if (segLive || seg.steps.length > 0) {
         const key = seg.afterNotice === null ? `turn-${start}` : `turn-${start}-${seg.afterNotice}`;
         const fk = seg.afterNotice === null ? foldKey(start) : `${foldKey(start)}-${seg.afterNotice}`;
@@ -186,7 +230,21 @@ export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
         });
       }
       for (const row of seg.outside) out.push({ kind: "row", key: row.key, row });
-      if (seg.notice !== null) out.push({ kind: "row", key: seg.notice.key, row: seg.notice });
+      if (seg.notice !== null) {
+        if (parsedNotice !== null && seg.notice.kind === "notice") {
+          out.push({
+            kind: "subagents",
+            key: `subagents-${seg.notice.index}`,
+            group: {
+              key: `subagents-${seg.notice.index}`,
+              foldKey: `subagents:${seg.notice.index}`,
+              notices: [seg.notice],
+            },
+          });
+        } else {
+          out.push({ kind: "row", key: seg.notice.key, row: seg.notice });
+        }
+      }
     });
   });
 

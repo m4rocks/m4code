@@ -117,6 +117,7 @@ export type TimelineRow =
       text: string;
       error: boolean;
       event: NoticeEvent | null;
+      timestamp?: number | null;
     }
   | { kind: "boundary"; key: string; index: number; text: string }
   | {
@@ -215,6 +216,7 @@ export function buildTimeline(
         text: entry.Notice.text,
         error: entry.Notice.error,
         event: entry.Notice.event ?? null,
+        timestamp: timestamps[index] ?? null,
       });
     } else {
       rows.push({ kind: "boundary", key: `boundary-${index}`, index, text: entry.WorkspaceBoundary });

@@ -10,7 +10,7 @@ import type { ThreadDetails } from "@/runtime/store";
  * Pure view-model helpers for subagents shown in the right sidebar and in the non-interactable subagent pane.
  */
 
-export type SubagentPhase = "running" | "waiting" | "done" | "failed" | "stopped";
+export type SubagentPhase = "running" | "waiting" | "done" | "limited" | "failed" | "stopped";
 
 export interface SubagentItem {
   key: string;
@@ -47,8 +47,9 @@ export function subagentPhaseOfStatus(status: ThreadStatus): SubagentPhase {
     case "needsYou":
       return "waiting";
     case "failed":
-    case "limited":
       return "failed";
+    case "limited":
+      return "limited";
     case "idle":
       return "done";
     case "closed":
@@ -87,7 +88,8 @@ export function subagentCurrentStep(thread: ThreadSummary, detail: ThreadDetails
     return thread.status === "starting" ? "Starting…" : "Working…";
   }
   if (phase === "waiting") return "Waiting for input";
-  if (phase === "failed") return thread.statusReason ?? (thread.status === "limited" ? "Usage limit reached" : "Failed");
+  if (phase === "limited") return thread.statusReason ?? "Usage limit reached";
+  if (phase === "failed") return thread.statusReason ?? "Failed";
   if (phase === "done") return "Completed";
   return "Stopped";
 }

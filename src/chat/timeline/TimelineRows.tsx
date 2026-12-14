@@ -48,7 +48,7 @@ const FULL_DATE_TIME = new Intl.DateTimeFormat(undefined, {
   timeStyle: "short",
 });
 
-function formatMessageTimestamp(timestamp: number): { label: string; full: string; iso: string } {
+export function formatMessageTimestamp(timestamp: number): { label: string; full: string; iso: string } {
   const date = new Date(timestamp);
   const now = new Date();
   const sameDay =

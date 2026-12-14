@@ -20,6 +20,9 @@ function shape(items: FoldedItem[]): string[] {
       const kinds = item.block.steps.map((s) => s.kind).join(",");
       return `activity:${state}${open}[${kinds}]`;
     }
+    if (item.kind === "subagents") {
+      return `subagents:${item.group.notices.length}`;
+    }
     return item.row.kind === "agent" ? `agent:${item.row.text}` : item.row.kind;
   });
 }
@@ -118,7 +121,7 @@ describe("foldTurns", () => {
     expect(shape(folded)).toEqual([
       "user",
       "activity:done[tool]",
-      "notice",
+      "subagents:1",
       "notice",
       "activity:done[tool]",
       "agent:Done.",
@@ -185,6 +188,42 @@ describe("foldTurns", () => {
       "activity:stopped[tool]",
       "notice",
     ]);
+  });
+
+  it("groups parallel subagent spawns together while keeping tool calls between spawns separate", () => {
+    const spawnTool = (id: string): Entry => ({
+      Tool: {
+        id,
+        title: "spawn_subagent",
+        kind: "other",
+        status: "Done",
+        content: [],
+        locations: [],
+        subagent: null,
+      } as unknown as ToolCall,
+    });
+    const turn: Entry[] = [
+      { User: "check everything" },
+      spawnTool("s1"),
+      { Notice: { text: "Spawned subagent Audit A (Codex).", error: false, event: null } },
+      spawnTool("s2"),
+      { Notice: { text: "Spawned subagent Audit B (Antigravity).", error: false, event: null } },
+      tool("read1", "Done", "read"),
+      spawnTool("s3"),
+      { Notice: { text: "Spawned subagent Follow-up (Claude Code).", error: false, event: null } },
+      { Agent: "All checks started." },
+    ];
+    const folded = foldTurns(buildTimeline(turn), closed);
+    expect(shape(folded)).toEqual([
+      "user",
+      "activity:done[tool,tool]",
+      "subagents:2",
+      "activity:done[tool,tool]",
+      "subagents:1",
+      "agent:All checks started.",
+    ]);
+    expect(matchesForFolded(folded, "Audit B")).toEqual([2]);
+    expect(matchesForFolded(folded, "Follow-up")).toEqual([4]);
   });
 });
 
