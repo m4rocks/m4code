@@ -22,7 +22,6 @@ import { toast } from "sonner";
 import { useFind } from "@/chat/find/useFind";
 import { HarnessLogo } from "@/components/HarnessLogo";
 import { MeterBar, harnessMeterTone } from "@/components/MeterBar";
-import { recentProjectId } from "@/composer/controls.logic";
 import { useNarrow } from "@/hooks/useMediaQuery";
 import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
@@ -31,7 +30,7 @@ import type { AttachedGithub } from "@/protocol/AttachedGithub";
 import { api } from "@/runtime/api";
 import { useSelection } from "@/runtime/selection";
 import { patchThreadStateOptimistic, useAppStore } from "@/runtime/store";
-import { useNewSessionTarget } from "@/sessions/newSession";
+import { resolveNewSessionTarget, useNewSessionTarget } from "@/sessions/newSession";
 import { settingCount, settingFlag } from "@/settings/settings.logic";
 import { useShellLayout } from "@/shell/layout";
 import { harnessColorClass, subagentsForThread, type SubagentItem } from "@/subagent/subagent.logic";
@@ -78,20 +77,41 @@ function ActionRow({
   );
 }
 
-function useTargetFolder(): { cwd: string | null; threadStatus: Parameters<typeof useGitStatus>[1] } {
+function useTargetFolder(): {
+  cwd: string | null;
+  hostId: string | null;
+  threadStatus: Parameters<typeof useGitStatus>[1];
+} {
   const threadId = useSelection((s) => s.threadId);
   const thread = useAppStore((s) => (threadId === null ? undefined : s.threads[threadId]));
+  const threadHosts = useAppStore((s) => s.threadHosts);
+  const environments = useAppStore((s) => s.environments);
+  const primaryHostId = useAppStore((s) => s.primaryHostId);
   const projects = useAppStore((s) => s.projects);
   const threads = useAppStore((s) => s.threads);
   const targetId = useNewSessionTarget((s) => s.projectId);
-  if (thread) return { cwd: thread.cwd, threadStatus: thread.status };
-  const projectId = projects.some((p) => p.id === targetId) ? targetId : recentProjectId(projects, Object.values(threads));
-  return { cwd: projects.find((p) => p.id === projectId)?.path ?? null, threadStatus: null };
+  const targetHostId = useNewSessionTarget((s) => s.hostId);
+  if (thread) {
+    return {
+      cwd: thread.cwd,
+      hostId: threadHosts[thread.id] ?? primaryHostId,
+      threadStatus: thread.status,
+    };
+  }
+  const resolved = resolveNewSessionTarget({
+    environments,
+    primaryHostId,
+    allProjects: projects,
+    allThreads: threads,
+    preferredHostId: targetHostId,
+    preferredProjectId: targetId,
+  });
+  return { cwd: resolved.cwd, hostId: resolved.hostId, threadStatus: null };
 }
 
-function OpenInEditor({ cwd }: { cwd: string | null }) {
+function OpenInEditor({ cwd, hostId }: { cwd: string | null; hostId: string | null }) {
   const client = useQueryClient();
-  const editors = useQuery({ queryKey: ["editors"], queryFn: () => api.editors(), staleTime: 60_000 });
+  const editors = useQuery({ queryKey: ["editors", hostId], queryFn: () => api.editors(hostId), staleTime: 60_000 });
   const available = (editors.data ?? []).filter((e) => e.available);
   const preferred = available.find((e) => e.preferred) ?? available[0];
   if (editors.isSuccess && !preferred) return null;
@@ -106,7 +126,7 @@ function OpenInEditor({ cwd }: { cwd: string | null }) {
   return (
     <div className="flex items-center gap-px">
       <div className="min-w-0 flex-1">
-        <PanelRow title={preferred.label} onClick={() => void attempt(() => api.openEditor(cwd), "Could not open the editor")}>
+        <PanelRow title={preferred.label} onClick={() => void attempt(() => api.openEditor(cwd, undefined, hostId), "Could not open the editor")}>
           <ExternalLink aria-hidden className="size-[15px] shrink-0 text-muted-foreground" />
           <span className="min-w-0 flex-1 truncate text-foreground">Open in {preferred.label}</span>
         </PanelRow>
@@ -123,8 +143,8 @@ function OpenInEditor({ cwd }: { cwd: string | null }) {
               <DropdownMenuItem
                 key={editor.id}
                 onSelect={() => {
-                  void attempt(() => api.openEditor(cwd, editor.id), "Could not open the editor").then(() =>
-                    client.invalidateQueries({ queryKey: ["editors"] }),
+                  void attempt(() => api.openEditor(cwd, editor.id, hostId), "Could not open the editor").then(() =>
+                    client.invalidateQueries({ queryKey: ["editors", hostId] }),
                   );
                 }}
               >
@@ -140,8 +160,8 @@ function OpenInEditor({ cwd }: { cwd: string | null }) {
 
 function Actions() {
   const narrow = useNarrow();
-  const { cwd, threadStatus } = useTargetFolder();
-  const git = useGitStatus(cwd, threadStatus);
+  const { cwd, hostId, threadStatus } = useTargetFolder();
+  const git = useGitStatus(cwd, threadStatus, hostId);
   const threadId = useSelection((s) => s.threadId);
   const split = useShellLayout((s) => s.split);
   const [busy, setBusy] = useState<GitOp | null>(null);
@@ -167,7 +187,10 @@ function Actions() {
   const commitAndPush = (folder: string) =>
     run(
       "commit",
-      async () => (!dirty ? api.push(folder) : api.commit(folder, await api.generateCommitMessage(folder), true)),
+      async () =>
+        !dirty
+          ? api.push(folder, hostId)
+          : api.commit(folder, await api.generateCommitMessage(folder, hostId), true, hostId),
       "Could not commit and push",
     );
 
@@ -187,7 +210,7 @@ function Actions() {
     <Panel>
       <PanelLabel>Actions</PanelLabel>
       <PanelRows>
-        <OpenInEditor cwd={cwd} />
+        <OpenInEditor cwd={cwd} hostId={hostId} />
         {!narrow && (
           <ActionRow
             icon={FileCode}
@@ -201,7 +224,7 @@ function Actions() {
           icon={FolderOpen}
           label="Open folder"
           disabled={cwd === null}
-          onClick={() => cwd !== null && void attempt(() => api.revealFolder(cwd), "Could not open the folder")}
+          onClick={() => cwd !== null && void attempt(() => api.revealFolder(cwd, hostId), "Could not open the folder")}
         />
       </PanelRows>
       <Separator className="mx-2.5 data-[orientation=horizontal]:w-auto" />
@@ -230,7 +253,7 @@ function Actions() {
               label={busy === "pull" ? "Pulling…" : "Pull"}
               busy={busy === "pull"}
               disabled={!isRepo || busy !== null}
-              onClick={() => void run("pull", () => api.pull(cwd), "Could not pull")}
+              onClick={() => void run("pull", () => api.pull(cwd, hostId), "Could not pull")}
             />
           </>
         )}

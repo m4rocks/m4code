@@ -1,11 +1,12 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { ThreadState } from "@/protocol/ThreadState";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
+import { useNewSessionTarget } from "@/sessions/newSession";
 import { useShellLayout } from "@/shell/layout";
 import { TooltipProvider } from "@/ui/tooltip";
 
@@ -15,7 +16,10 @@ const host = vi.hoisted(() => ({
   detachGithub: vi.fn(() => Promise.resolve(null)),
   unlinkSession: vi.fn(() => Promise.resolve(null)),
   editors: vi.fn(() => Promise.resolve([])),
-  gitStatus: vi.fn(() => Promise.resolve({ branch: "main", ahead: 0, behind: 0, files: [] })),
+  gitStatus: vi.fn((_cwd: string, _hostId?: string | null) =>
+    Promise.resolve({ branch: "main", ahead: 0, behind: 0, files: [] }),
+  ),
+  pull: vi.fn((_cwd: string, _hostId?: string | null) => Promise.resolve("Already up to date.")),
 }));
 
 vi.mock("@/runtime/api", async (importOriginal) => {
@@ -28,6 +32,7 @@ vi.mock("@/runtime/api", async (importOriginal) => {
       unlinkSession: host.unlinkSession,
       editors: host.editors,
       gitStatus: host.gitStatus,
+      pull: host.pull,
     },
   };
 });
@@ -104,8 +109,22 @@ beforeAll(() => {
 
 beforeEach(() => {
   host.detachGithub.mockClear();
+  host.gitStatus.mockReset().mockResolvedValue({ branch: "main", ahead: 0, behind: 0, files: [] });
+  host.pull.mockReset().mockResolvedValue("Already up to date.");
   useSelection.setState({ threadId: null });
-  useAppStore.setState({ threads: {}, details: {}, usage: [], harnesses: [], projects: [] });
+  useNewSessionTarget.setState({ hostId: null, projectId: null });
+  useAppStore.setState({
+    threads: {},
+    details: {},
+    usage: [],
+    harnesses: [],
+    projects: [],
+    environments: {},
+    primaryHostId: null,
+    activeSessionHostId: null,
+    threadHosts: {},
+    projectHosts: {},
+  });
   useShellLayout.setState({ split: null });
 });
 
@@ -316,5 +335,69 @@ describe("ContextPanelBody", () => {
     fireEvent.click(screen.getByLabelText("Unlink Related session"));
     expect(host.unlinkSession).toHaveBeenCalledWith("t1", "t2");
     expect(screen.queryByText("Related session")).toBeNull();
+  });
+
+  it("keeps Pull and Commit & Push visible for the selected new-session host and project when another host has newer threads", async () => {
+    const macProject = { id: "p-mac", name: "m4code", path: "/Users/dev/m4code", branch: null, remote: null, trusted: true, addedAt: 1 };
+    const winProject = { id: "p-win", name: "m4code-win", path: "C:\\dev\\m4code", branch: null, remote: null, trusted: true, addedAt: 2 };
+    const macThread = thread({ id: "t-mac", projectId: "p-mac", cwd: macProject.path, lastActivity: 10 });
+    const winThread = thread({ id: "t-win", projectId: "p-win", cwd: winProject.path, lastActivity: 999 });
+
+    host.gitStatus.mockImplementation(async (cwd, hostId) => {
+      if (hostId === "mac" && cwd === macProject.path) {
+        return { branch: "main", ahead: 1, behind: 0, files: [] };
+      }
+      throw new Error(`folder not found on ${String(hostId)}: ${cwd}`);
+    });
+
+    useAppStore.setState({
+      primaryHostId: "mac",
+      activeSessionHostId: "win",
+      projects: [macProject, winProject],
+      projectHosts: { "p-mac": "mac", "p-win": "win" },
+      threads: { "t-mac": macThread, "t-win": winThread },
+      threadHosts: { "t-mac": "mac", "t-win": "win" },
+      environments: {
+        mac: {
+          id: "mac",
+          name: "Mac",
+          url: "",
+          address: null,
+          isLocal: true,
+          status: "open",
+          welcome: null,
+          projects: [macProject],
+          threads: { "t-mac": macThread },
+          harnesses: [],
+          usage: [],
+          settings: null,
+          peers: [],
+        },
+        win: {
+          id: "win",
+          name: "Windows",
+          url: "",
+          address: null,
+          isLocal: false,
+          status: "open",
+          welcome: null,
+          projects: [winProject],
+          threads: { "t-win": winThread },
+          harnesses: [],
+          usage: [],
+          settings: null,
+          peers: [],
+        },
+      },
+    });
+
+    draw();
+
+    await waitFor(() => expect(host.gitStatus).toHaveBeenCalledWith(macProject.path, "mac"));
+    expect(screen.getByRole("button", { name: "Commit & Push" })).toBeTruthy();
+    const pullBtn = screen.getByRole("button", { name: "Pull" });
+    expect((pullBtn as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(pullBtn);
+    await waitFor(() => expect(host.pull).toHaveBeenCalledWith(macProject.path, "mac"));
   });
 });

@@ -192,7 +192,7 @@ export const ActivityBlock = memo(function ActivityBlock({
       <div
         className={cn(
           "flex min-h-7 min-w-0 items-center gap-2",
-          expanded && steps.length > 0 && "sticky top-0 z-10 -mx-1 bg-background/95 px-1 py-1 backdrop-blur-xs",
+          expanded && steps.length > 0 && "sticky top-0 z-10 -mx-2 bg-background px-2 py-1",
         )}
       >
         {steps.length > 0 ? (

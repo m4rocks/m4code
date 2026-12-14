@@ -16,7 +16,7 @@ import { api } from "@/runtime/api";
 import { usePendingSends } from "@/runtime/pendingSends";
 import { useSelection } from "@/runtime/selection";
 import { hostOffline, patchThreadOptimistic, useAppStore } from "@/runtime/store";
-import { useNewSessionTarget } from "@/sessions/newSession";
+import { resolveNewSessionTarget, useNewSessionTarget } from "@/sessions/newSession";
 import { readSetting, settingChoice } from "@/settings/settings.logic";
 import { Spinner } from "@/ui/spinner";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/ui/tooltip";
@@ -91,15 +91,16 @@ export function Composer({
   const targetProjectId = useNewSessionTarget((s) => s.projectId);
   const targetHostPref = useNewSessionTarget((s) => s.hostId);
 
-  const orderedEnvironments = Object.values(environments).sort(
-    (a, b) => Number(b.isLocal) - Number(a.isLocal) || a.name.localeCompare(b.name),
-  );
-  const targetHostId =
-    threadId !== null
-      ? (threadHosts[threadId] ?? primaryHostId)
-      : targetHostPref !== null && environments[targetHostPref] !== undefined
-        ? targetHostPref
-        : (primaryHostId ?? orderedEnvironments.find((e) => e.status === "open")?.id ?? orderedEnvironments[0]?.id ?? null);
+  const resolvedTarget = resolveNewSessionTarget({
+    environments,
+    primaryHostId,
+    allProjects,
+    allThreads: allThreads ?? {},
+    preferredHostId: targetHostPref,
+    preferredProjectId: targetProjectId,
+  });
+  const orderedEnvironments = resolvedTarget.orderedEnvironments;
+  const targetHostId = threadId !== null ? (threadHosts[threadId] ?? primaryHostId) : resolvedTarget.hostId;
   const targetEnv = targetHostId !== null ? environments[targetHostId] : undefined;
   // A session on a desktop this client is not connected to is listed as last heard, with nowhere to send to; one on a
   // connected desktop that dropped keeps what is sent until it is back.

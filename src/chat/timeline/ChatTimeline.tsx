@@ -249,6 +249,9 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
     count: items.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => 64,
+    // Keep top breathing room inside the virtualized content instead of padding the scrollport, so sticky headers
+    // inside expanded activity blocks stay flush against the top bar.
+    paddingStart: 24,
     // Sizes belong to rows, not positions: a streamed reply replaces the "working" row at the same index, and a
     // height measured for one must not place the other.
     getItemKey: (index) => items[index]?.key ?? index,
@@ -382,7 +385,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
           }
           // The virtualizer places the rows and keeps the view still when one above it changes size; the browser's own
           // scroll anchoring would correct the same change a second time.
-          className="scroll-thin h-full overflow-y-auto pt-6 [overflow-anchor:none]"
+          className="scroll-thin h-full overflow-y-auto [overflow-anchor:none]"
         >
           <div ref={contentRef} className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
             {virtualizer.getVirtualItems().map((virtual) => {

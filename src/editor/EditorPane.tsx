@@ -3,6 +3,7 @@ import { lazy, Suspense } from "react";
 
 import { useAppStore } from "@/runtime/store";
 import { useSelection } from "@/runtime/selection";
+import { resolveNewSessionTarget, useNewSessionTarget } from "@/sessions/newSession";
 import { useShellLayout } from "@/shell/layout";
 import { Button } from "@/ui/button";
 
@@ -28,10 +29,26 @@ export function EditorPane() {
   const active = useEditor((store) => store.active);
   const threadId = useSelection((state) => state.threadId);
   const thread = useAppStore((state) => (threadId === null ? undefined : state.threads[threadId]));
-  const projectPath = useAppStore((state) => state.projects[0]?.path ?? null);
+  const environments = useAppStore((state) => state.environments);
+  const primaryHostId = useAppStore((state) => state.primaryHostId);
+  const projects = useAppStore((state) => state.projects);
+  const threads = useAppStore((state) => state.threads);
+  const targetProjectId = useNewSessionTarget((state) => state.projectId);
+  const targetHostId = useNewSessionTarget((state) => state.hostId);
 
-  // The session's folder is where the file search runs; without a session, the first project stands in.
-  const root = thread?.cwd ?? projectPath ?? null;
+  // The session's folder is where the file search runs; without a session, the new session's selected project stands in.
+  const root =
+    thread?.cwd ??
+    resolveNewSessionTarget({
+      environments,
+      primaryHostId,
+      allProjects: projects,
+      allThreads: threads,
+      preferredHostId: targetHostId,
+      preferredProjectId: targetProjectId,
+    }).cwd ??
+    projects[0]?.path ??
+    null;
   const tab = tabs[active] ?? tabs[tabs.length - 1];
 
   return (

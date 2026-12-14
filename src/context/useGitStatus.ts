@@ -46,21 +46,29 @@ function rememberStatus(entry: Fetched): void {
   statusCache.set(entry.key, entry);
 }
 
-export function useGitStatus(cwd: string | null, threadStatus: ThreadStatus | null): GitStatusResult {
+export function useGitStatus(
+  cwd: string | null,
+  threadStatus: ThreadStatus | null,
+  hostId?: string | null,
+): GitStatusResult {
   // A reconnect or active-session host change replaces the socket, so the subscription and status reload cleanly.
-  const activeHostId = useAppStore((state) => state.activeSessionHostId ?? state.primaryHostId);
-  const connectionStatus = useAppStore((state) =>
+  const fallbackHostId = useAppStore((state) => state.activeSessionHostId ?? state.primaryHostId);
+  const activeHostId = hostId !== undefined ? hostId : fallbackHostId;
+  const envStatus = useAppStore((state) =>
     activeHostId !== null && state.environments[activeHostId] !== undefined
       ? state.environments[activeHostId].status
-      : state.status,
+      : null,
   );
+  const storeStatus = useAppStore((state) => state.status);
+  const connectionStatus = envStatus ?? storeStatus;
+  const hostReady = envStatus === null || envStatus === "open";
   const key = cwd === null ? null : cacheKey(activeHostId, cwd);
   const [fetched, setFetched] = useState<Fetched | null>(() => (key === null ? null : (statusCache.get(key) ?? null)));
   const [nonce, setNonce] = useState(0);
   const previousStatus = useRef<ThreadStatus | null>(threadStatus);
 
   useEffect(() => {
-    if (cwd === null || key === null) return;
+    if (cwd === null || key === null || !hostReady) return;
     let cancelled = false;
     const settle = (next: Fetched) => {
       rememberStatus(next);
@@ -73,7 +81,7 @@ export function useGitStatus(cwd: string | null, threadStatus: ThreadStatus | nu
     return () => {
       cancelled = true;
     };
-  }, [cwd, key, activeHostId, nonce, connectionStatus]);
+  }, [cwd, key, activeHostId, nonce, connectionStatus, hostReady]);
 
   useEffect(() => {
     if (cwd === null) return;

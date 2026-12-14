@@ -83,7 +83,18 @@ const DEFAULT_VALUE = "__model_default__";
  */
 
 function SectionLabel({ children }: { children: string }) {
-  return <div className="px-1 text-[12px] font-medium text-subtle-foreground">{children}</div>;
+  return <div className="text-[12px] font-medium text-subtle-foreground">{children}</div>;
+}
+
+/** Half the thumb width (`size-4` = 16px in `ui/slider.tsx`), matching Radix Slider's in-bounds thumb offset. */
+const SLIDER_THUMB_HALF_PX = 8;
+
+/** CSS `left` value matching Radix Slider's thumb center for step `at` of `count`. */
+function sliderStopLeft(at: number, count: number): string {
+  const pct = count > 1 ? (at / (count - 1)) * 100 : 0;
+  const offset = SLIDER_THUMB_HALF_PX * (1 - (2 * pct) / 100);
+  if (Math.abs(offset) < 0.001) return `${pct}%`;
+  return `calc(${pct}% ${offset > 0 ? "+" : "-"} ${Math.abs(offset).toFixed(3)}px)`;
 }
 
 /** The thinking levels as the steps of one slider, lowest on the left, with each step's name under it. */
@@ -92,6 +103,8 @@ function ThinkingSlider({ row }: { row: ChoiceRow }) {
     0,
     row.choices.findIndex((choice) => choice.value === row.value),
   );
+  const count = row.choices.length;
+  const last = count - 1;
   return (
     <div className="flex flex-col gap-2 px-1">
       <div className="flex items-center justify-between">
@@ -101,21 +114,44 @@ function ThinkingSlider({ row }: { row: ChoiceRow }) {
       <Slider
         aria-label={row.label}
         min={0}
-        max={Math.max(0, row.choices.length - 1)}
+        max={Math.max(0, last)}
         step={1}
         value={[index]}
-        disabled={row.choices.length < 2}
+        disabled={count < 2}
+        className="*:has-[>[data-slot=slider-thumb]]:transition-[left] *:has-[>[data-slot=slider-thumb]]:duration-200 *:has-[>[data-slot=slider-thumb]]:ease-out *:has-[>[data-slot=slider-thumb]]:motion-reduce:transition-none **:data-[slot=slider-range]:transition-[left,right] **:data-[slot=slider-range]:duration-200 **:data-[slot=slider-range]:ease-out **:data-[slot=slider-range]:motion-reduce:transition-none"
         onValueChange={([next]) => {
           const choice = row.choices[next];
           if (choice && choice.value !== row.value) row.onPick(choice.value);
         }}
       />
-      <div className="flex justify-between text-[12px] text-subtle-foreground">
-        {row.choices.map((choice, at) => (
-          <span key={choice.value} className={cn(at === index && "font-medium text-foreground")}>
-            {choice.label}
-          </span>
-        ))}
+      <div className="relative h-4 text-[12px] leading-4 text-subtle-foreground">
+        {row.choices.map((choice, at) => {
+          const position =
+            at === 0
+              ? { left: 0 }
+              : at === last
+                ? { right: 0 }
+                : { left: sliderStopLeft(at, count) };
+          return (
+            <button
+              key={choice.value}
+              type="button"
+              data-touch="off"
+              disabled={count < 2}
+              onClick={() => {
+                if (choice.value !== row.value) row.onPick(choice.value);
+              }}
+              style={position}
+              className={cn(
+                "absolute top-0 cursor-pointer whitespace-nowrap transition-colors hover:text-foreground disabled:cursor-default",
+                at > 0 && at < last && "-translate-x-1/2",
+                at === index && "font-medium text-foreground",
+              )}
+            >
+              {choice.label}
+            </button>
+          );
+        })}
       </div>
     </div>
   );

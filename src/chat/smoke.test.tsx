@@ -330,4 +330,37 @@ describe("ChatTimeline", () => {
     expect(screen.getByText("Read terminal.tsx")).toBeTruthy();
     expect(workingBtn.getAttribute("aria-expanded")).toBe("false");
   });
+
+  it("shows Starting <adapter> as a line under the Working header while starting a session", () => {
+    useAppStore.setState({
+      harnesses: [
+        {
+          harness: "claude",
+          name: "Claude Code",
+          enabled: true,
+          problem: null,
+          models: [],
+          efforts: [],
+          permissions: [],
+          capabilities: [],
+          steering: "active",
+          steeringInterruptsTools: false,
+          steeringAcceptsAttachments: true,
+          commands: [],
+        },
+      ],
+    });
+    useAppStore.getState().setDetails("t1", {
+      ...detail,
+      summary: { ...detail.summary, status: "starting" },
+      entries: [],
+      state: { ...detail.state!, pending: [], queued: [], turnStartedAt: null },
+    });
+    usePendingSends.getState().add({ threadId: "t1", text: "Hello", after: 0 });
+    renderChat();
+
+    const working = screen.getByText("Working");
+    const startingAdapter = screen.getByText("Starting Claude Code");
+    expect(working.compareDocumentPosition(startingAdapter) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
 });
