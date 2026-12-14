@@ -4,7 +4,7 @@ import type { EntryOrigin } from "@/protocol/EntryOrigin";
 import type { NoticeEvent } from "@/protocol/NoticeEvent";
 import type { ToolCall } from "@/protocol/ToolCall";
 
-import { classifyNotice } from "./notice.logic";
+import { classifyNotice, isSubagentReportNotice } from "./notice.logic";
 import { isHiddenPrompt, typedPart } from "./report.logic";
 
 /**
@@ -117,6 +117,7 @@ export type TimelineRow =
       text: string;
       error: boolean;
       event: NoticeEvent | null;
+      threadId?: string | null;
       timestamp?: number | null;
     }
   | { kind: "boundary"; key: string; index: number; text: string }
@@ -209,6 +210,10 @@ export function buildTimeline(
       ) {
         return;
       }
+      // Subagent report-back / limit notices are superseded by the live spawn notice itself.
+      if (!entry.Notice.error && isSubagentReportNotice(entry.Notice.text)) {
+        return;
+      }
       rows.push({
         kind: "notice",
         key: `notice-${index}`,
@@ -216,6 +221,7 @@ export function buildTimeline(
         text: entry.Notice.text,
         error: entry.Notice.error,
         event: entry.Notice.event ?? null,
+        threadId: entry.Notice.threadId ?? null,
         timestamp: timestamps[index] ?? null,
       });
     } else {

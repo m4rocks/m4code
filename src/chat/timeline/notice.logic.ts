@@ -65,6 +65,11 @@ export function classifyNotice(input: {
   return { kind: "info", tone: "info", eyebrow: null, active: false };
 }
 
+/** True for legacy host notices emitted when a subagent finished; superseded by the live spawn notice. */
+export function isSubagentReportNotice(text: string): boolean {
+  return /^Subagent\s+.+?\s*\([^()]+\)\s+(?:reported back|hit a usage limit)\.?$/i.test(text.trim());
+}
+
 /** The words providers use for a spent usage window: "You've hit your 5-hour limit", "Individual quota reached". */
 function looksLikeLimit(text: string): boolean {
   return /(usage limit|rate limit|rate_limit_error|429 too many requests|http 429|resets at|resets in|limit reached|quota reached|quota exceeded|(?:hit|reached) your [\w-]+ limit)/i.test(text);

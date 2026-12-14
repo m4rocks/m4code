@@ -199,4 +199,108 @@ describe("resolveSubagentNotices & summarizeSubagentGroup", () => {
       tone: "waiting",
     });
   });
+
+  it("resolves live running subagents via notice.threadId and historical fallback even after rename from New session", () => {
+    const threads: Record<string, ThreadSummary> = {
+      "parent-1": thread({ id: "parent-1", title: "Parent", parentId: null, harness: "claude" }),
+      "sub-a": thread({
+        id: "sub-a",
+        title: "DeepSeek auth check",
+        harness: "opencode",
+        status: "working",
+        currentStep: "Reading auth.rs",
+        createdAt: 10_000,
+        lastActivity: 11_000,
+      }),
+      "sub-b": thread({
+        id: "sub-b",
+        title: "DeepSeek CSS audit",
+        harness: "opencode",
+        status: "working",
+        currentStep: "Inspecting theme.css",
+        createdAt: 10_500,
+        lastActivity: 11_500,
+      }),
+    };
+    const parentEntries: Entry[] = [
+      { Notice: { text: "Spawned subagent New session (OpenCode).", error: false, event: null } },
+      {
+        Tool: {
+          id: "t1",
+          title: "m4code_spawn_subagent",
+          kind: "other",
+          status: "Done",
+          content: [{ Text: "Started subagent sub-a on OpenCode. Its report arrives automatically when its turn ends." }],
+          locations: [],
+          subagent: null,
+        } as unknown as import("@/protocol/ToolCall").ToolCall,
+      },
+      {
+        Tool: {
+          id: "t2",
+          title: "m4code_spawn_subagent",
+          kind: "other",
+          status: "Done",
+          content: [{ Text: "Started subagent sub-b on OpenCode. Its report arrives automatically when its turn ends." }],
+          locations: [],
+          subagent: null,
+        } as unknown as import("@/protocol/ToolCall").ToolCall,
+      },
+      { Notice: { text: "Spawned subagent New session (OpenCode).", error: false, event: null } },
+    ];
+
+    const resolved = resolveSubagentNotices(
+      [
+        noticeRow(0, "Spawned subagent New session (OpenCode).", 10_000),
+        noticeRow(3, "Spawned subagent New session (OpenCode).", 10_500),
+      ],
+      "parent-1",
+      parentEntries,
+      threads,
+      {},
+    );
+    expect(resolved[0]).toMatchObject({
+      threadId: "sub-a",
+      title: "DeepSeek auth check",
+      phase: "running",
+      subtitle: "Reading auth.rs",
+    });
+    expect(resolved[1]).toMatchObject({
+      threadId: "sub-b",
+      title: "DeepSeek CSS audit",
+      phase: "running",
+      subtitle: "Inspecting theme.css",
+    });
+
+    // Direct notice.threadId wins immediately even with no tool output or matching title.
+    const direct = resolveSubagentNotices(
+      [{ ...noticeRow(0, "Spawned subagent New session (OpenCode).", 10_000), threadId: "sub-b" }],
+      "parent-1",
+      [],
+      threads,
+      {},
+    );
+    expect(direct[0]).toMatchObject({ threadId: "sub-b", title: "DeepSeek CSS audit", phase: "running" });
+
+    // Once the subagent finishes and delivers its hidden report prompt, the spawn notice shows that report preview in-place.
+    const finishedThreads: Record<string, ThreadSummary> = {
+      ...threads,
+      "sub-a": { ...threads["sub-a"]!, status: "idle", currentStep: undefined },
+    };
+    const withReport = resolveSubagentNotices(
+      [{ ...noticeRow(0, "Spawned subagent New session (OpenCode).", 10_000), threadId: "sub-a" }],
+      "parent-1",
+      [
+        ...parentEntries,
+        { User: "[m4code notice] Subagent sub-a (DeepSeek auth check, OpenCode) reported back:\n\nAll auth checks passed." },
+      ],
+      finishedThreads,
+      {},
+    );
+    expect(withReport[0]).toMatchObject({
+      threadId: "sub-a",
+      phase: "done",
+      subtitle: "All auth checks passed.",
+    });
+  });
 });

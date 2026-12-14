@@ -1,7 +1,7 @@
 import type { ToolCall } from "@/protocol/ToolCall";
 import type { TurnSpan } from "@/protocol/TurnSpan";
 
-import { isSubagentSpawnTool, parseSubagentNotice } from "./subagentNotice.logic";
+import { extractSpawnToolRef, isSubagentSpawnTool, parseSubagentNotice } from "./subagentNotice.logic";
 import type { TimelineRow } from "./timeline.logic";
 
 /**
@@ -181,14 +181,17 @@ export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
           ? parseSubagentNotice(seg.notice.text)
           : null;
 
-      // Parallel subagent spawns often interleave `spawn_subagent` tool calls with their `Spawned subagent` notices.
-      // When nothing except spawn tool calls sits between two matching subagent notices, fold them into one group.
+      // Parallel subagent spawns often interleave `spawn_subagent` tool calls (or brief thoughts) with their
+      // `Spawned subagent` notices. When no non-spawn tool call or agent commentary sits between two matching
+      // subagent notices, fold them into one group so parallel spawns stay together.
       const prev = out[out.length - 1];
       const prevAction =
         prev?.kind === "subagents" ? parseSubagentNotice(prev.group.notices[0]!.text)?.action ?? null : null;
-      const onlySpawnTools =
+      const onlySpawnSteps =
         seg.outside.length === 0 &&
-        seg.steps.every((step) => step.kind === "tool" && isSubagentSpawnTool(step.call));
+        seg.steps.every(
+          (step) => step.kind === "thought" || (step.kind === "tool" && isSubagentSpawnTool(step.call)),
+        );
 
       if (
         !segLive &&
@@ -197,12 +200,30 @@ export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
         seg.notice.kind === "notice" &&
         prev?.kind === "subagents" &&
         prevAction === parsedNotice.action &&
-        onlySpawnTools
+        onlySpawnSteps
       ) {
         if (seg.steps.length > 0) {
           const beforeGroup = out[out.length - 2];
           if (beforeGroup?.kind === "activity") {
             beforeGroup.block.steps.push(...seg.steps);
+          } else {
+            const key = `turn-${start}-${seg.afterNotice ?? segIdx}`;
+            const fk = `${foldKey(start)}-${seg.afterNotice ?? segIdx}`;
+            out.splice(out.length - 1, 0, {
+              kind: "activity",
+              key,
+              block: {
+                key,
+                foldKey: fk,
+                steps: [...seg.steps],
+                live: false,
+                startedAt: null,
+                durationMs: null,
+                expanded: input.unfoldAll === true || input.isOpen(fk),
+                stopped: false,
+                streaming: false,
+              },
+            });
           }
         }
         prev.group.notices.push(seg.notice);
@@ -247,6 +268,52 @@ export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
       }
     });
   });
+
+  // Legacy hosts deduplicated consecutive identical "Spawned subagent New session (...)" notices, leaving one notice
+  // after two+ parallel spawn_subagent tool calls. Recover any missing spawned child ids from the adjacent tool calls.
+  for (let i = 0; i < out.length; i += 1) {
+    const item = out[i]!;
+    if (item.kind !== "subagents") continue;
+    const first = item.group.notices[0];
+    if (first === undefined || parseSubagentNotice(first.text)?.action !== "spawned") continue;
+
+    const prev = i > 0 ? out[i - 1] : undefined;
+    if (prev?.kind !== "activity") continue;
+
+    const refs = prev.block.steps.flatMap((step) => {
+      if (step.kind !== "tool") return [];
+      const ref = extractSpawnToolRef(step.call);
+      return ref === null ? [] : [{ step, ref }];
+    });
+    if (refs.length <= item.group.notices.length) continue;
+
+    const seenIds = new Set(
+      item.group.notices.map((n) => n.threadId).filter((id): id is string => Boolean(id)),
+    );
+    const missing = refs.filter(({ ref }) => !seenIds.has(ref.id));
+    if (missing.length === 0) continue;
+
+    // Bind unclaimed notices first, then append synthetic notices for any remaining dropped spawns.
+    let refAt = 0;
+    const nextNotices: SubagentNoticeRow[] = item.group.notices.map((notice) => {
+      if (notice.threadId || refAt >= missing.length) return notice;
+      const bound = missing[refAt]!;
+      refAt += 1;
+      return { ...notice, threadId: bound.ref.id };
+    });
+    while (refAt < missing.length) {
+      const extra = missing[refAt]!;
+      refAt += 1;
+      const harnessLabel = extra.ref.harnessName ?? parseSubagentNotice(first.text)?.harnessName ?? "Subagent";
+      nextNotices.push({
+        ...first,
+        key: `notice-spawn-${extra.ref.id}`,
+        text: `Spawned subagent New session (${harnessLabel}).`,
+        threadId: extra.ref.id,
+      });
+    }
+    item.group.notices = nextNotices;
+  }
 
   return out;
 }

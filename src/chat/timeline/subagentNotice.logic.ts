@@ -54,6 +54,7 @@ const SPAWNED_RE = /^Spawned subagent\s+(.+?)\s*\(([^()]+)\)\.?$/i;
 const REPORTED_RE = /^Subagent\s+(.+?)\s*\(([^()]+)\)\s+reported back\.?$/i;
 const LIMITED_RE = /^Subagent\s+(.+?)\s*\(([^()]+)\)\s+hit a usage limit\.?$/i;
 const HIDDEN_REPORT_RE = /^\[m4code notice\]\s+Subagent\s+(\S+)\s+\([^)]+\)\s+(?:reported back|ran out of usage and could not finish):\s*\n+([\s\S]+)$/i;
+const STARTED_SUBAGENT_RE = /Started subagent\s+(\S+)\s+on\s+([^.\n]+)/i;
 
 export function harnessFromName(name: string): Harness | null {
   const normalized = name.trim().toLowerCase();
@@ -90,7 +91,80 @@ export function parseSubagentNotice(text: string): ParsedSubagentNotice | null {
 /** True when a tool call only exists to spawn a subagent, so parallel spawns don't split a subagent group. */
 export function isSubagentSpawnTool(call: ToolCall): boolean {
   if (Boolean(call.subagent) || Boolean(call.child_thread_id)) return true;
-  return /\bspawn_subagent\b/i.test(call.title);
+  return /spawn_subagent/i.test(call.title);
+}
+
+export interface SpawnToolRef {
+  id: string;
+  harnessName: string | null;
+}
+
+/** Extracts the spawned child thread id (and harness name, if present) from a subagent spawn tool call. */
+export function extractSpawnToolRef(call: ToolCall): SpawnToolRef | null {
+  if (call.child_thread_id) {
+    return { id: call.child_thread_id, harnessName: null };
+  }
+  if (!isSubagentSpawnTool(call)) return null;
+  const texts: string[] = [];
+  if (call.details?.response) texts.push(call.details.response);
+  if (call.details?.output) texts.push(call.details.output);
+  if (call.details?.stdout) texts.push(call.details.stdout);
+  for (const part of call.content) {
+    if ("Text" in part && part.Text.length > 0) texts.push(part.Text);
+  }
+  for (const text of texts) {
+    const match = STARTED_SUBAGENT_RE.exec(text);
+    if (match !== null) {
+      return { id: match[1]!, harnessName: match[2]?.trim() ?? null };
+    }
+  }
+  return null;
+}
+
+/** Extracts child thread ids emitted by `spawn_subagent` or native subagent tool calls in `parentEntries`. */
+function spawnToolChildIds(entries: ReadonlyArray<Entry>): Array<{ index: number; id: string }> {
+  const found: Array<{ index: number; id: string }> = [];
+  entries.forEach((entry, index) => {
+    if (!("Tool" in entry)) return;
+    const ref = extractSpawnToolRef(entry.Tool);
+    if (ref !== null) found.push({ index, id: ref.id });
+  });
+  return found;
+}
+
+/** Counts how many earlier `Spawned subagent` notices for the same harness preceded `noticeIndex`. */
+function priorSpawnOrdinal(
+  entries: ReadonlyArray<Entry>,
+  noticeIndex: number,
+  harness: Harness | null,
+): number {
+  let ordinal = 0;
+  for (let i = 0; i < Math.min(noticeIndex, entries.length); i += 1) {
+    const entry = entries[i]!;
+    if (!("Notice" in entry) || entry.Notice.error) continue;
+    const parsed = parseSubagentNotice(entry.Notice.text);
+    if (parsed?.action === "spawned" && (harness === null || parsed.harness === harness)) {
+      ordinal += 1;
+    }
+  }
+  return ordinal;
+}
+
+/** Finds the latest hidden `[m4code notice]` report preview for `childId` in `entries`. */
+export function latestReportPreviewForChild(
+  entries: ReadonlyArray<Entry>,
+  childId: string,
+): string | null {
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const entry = entries[i]!;
+    if (!("User" in entry)) continue;
+    const match = HIDDEN_REPORT_RE.exec(entry.User.trim());
+    if (match !== null && match[1] === childId) {
+      const preview = thoughtPreview(match[2]!, 96);
+      if (preview.length > 0) return preview;
+    }
+  }
+  return null;
 }
 
 /** Reads the hidden `[m4code notice]` report prompt right after a `reported back` notice, if present. */
@@ -133,35 +207,90 @@ export function resolveSubagentNotices(
     .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
 
   const claimed = new Set<string>();
+  const toolChildren = spawnToolChildIds(parentEntries);
 
   return notices.map((notice) => {
     const parsed = parseSubagentNotice(notice.text);
     const report = extractReportPreview(parentEntries, notice.index);
 
     let child: ThreadSummary | undefined;
-    if (report.childId !== null && threads[report.childId] !== undefined) {
+    if (notice.threadId && threads[notice.threadId] !== undefined) {
+      child = threads[notice.threadId];
+      claimed.add(child.id);
+    } else if (report.childId !== null && threads[report.childId] !== undefined) {
       child = threads[report.childId];
       claimed.add(child.id);
     } else if (parsed !== null) {
+      const harnessMatches = (candidate: ThreadSummary) =>
+        parsed.harness === null || candidate.harness === parsed.harness;
+
+      // Historical sessions without `notice.threadId`: recover the exact child id from a nearby spawn tool output.
+      if (parsed.action === "spawned") {
+        const nearby = toolChildren
+          .filter(
+            (tc) =>
+              !claimed.has(tc.id) &&
+              Math.abs(tc.index - notice.index) <= 12 &&
+              threads[tc.id] !== undefined &&
+              harnessMatches(threads[tc.id]!),
+          )
+          .sort((a, b) => Math.abs(a.index - notice.index) - Math.abs(b.index - notice.index))[0];
+        if (nearby !== undefined) {
+          child = threads[nearby.id];
+          claimed.add(nearby.id);
+        }
+      }
+
       const normalizedTitle = parsed.title.toLowerCase();
-      const match =
-        children.find(
-          (candidate) =>
-            !claimed.has(candidate.id) &&
-            candidate.title.trim().toLowerCase() === normalizedTitle &&
-            (parsed.harness === null || candidate.harness === parsed.harness),
-        ) ??
-        children.find(
-          (candidate) =>
-            candidate.title.trim().toLowerCase() === normalizedTitle &&
-            (parsed.harness === null || candidate.harness === parsed.harness),
-        );
-      if (match !== undefined) {
-        child = match;
-        claimed.add(match.id);
+      if (child === undefined && normalizedTitle !== "new session") {
+        const byTitle =
+          children.find(
+            (candidate) =>
+              !claimed.has(candidate.id) &&
+              candidate.title.trim().toLowerCase() === normalizedTitle &&
+              harnessMatches(candidate),
+          ) ??
+          children.find(
+            (candidate) =>
+              candidate.title.trim().toLowerCase() === normalizedTitle && harnessMatches(candidate),
+          );
+        if (byTitle !== undefined) {
+          child = byTitle;
+          claimed.add(byTitle.id);
+        }
+      }
+
+      // Fallback when a historical notice captured "New session" before the child's title was generated:
+      // match by closest creation timestamp, else by spawn ordinal within the parent's entries.
+      if (child === undefined) {
+        const pool = children.filter((candidate) => !claimed.has(candidate.id) && harnessMatches(candidate));
+        if (notice.timestamp !== null && notice.timestamp !== undefined && pool.length > 0) {
+          const ts = notice.timestamp;
+          const nearest = [...pool].sort((a, b) => Math.abs(a.createdAt - ts) - Math.abs(b.createdAt - ts))[0]!;
+          if (Math.abs(nearest.createdAt - ts) <= 60_000) {
+            child = nearest;
+            claimed.add(nearest.id);
+          }
+        }
+        if (child === undefined && parsed.action === "spawned") {
+          const sameHarness = children.filter(harnessMatches);
+          const ordinal = priorSpawnOrdinal(parentEntries, notice.index, parsed.harness);
+          const byOrdinal = sameHarness[ordinal];
+          if (byOrdinal !== undefined && !claimed.has(byOrdinal.id)) {
+            child = byOrdinal;
+            claimed.add(byOrdinal.id);
+          } else if (pool.length > 0) {
+            child = pool[0]!;
+            claimed.add(child.id);
+          }
+        }
       }
     }
 
+    const resolvedThreadId = child?.id ?? notice.threadId ?? report.childId ?? null;
+    const reportPreview =
+      report.preview ??
+      (resolvedThreadId !== null ? latestReportPreviewForChild(parentEntries, resolvedThreadId) : null);
     const action: SubagentNoticeAction = parsed?.action ?? "spawned";
     const harness: Harness = child?.harness ?? parsed?.harness ?? parent?.harness ?? "claude";
     const title = child?.title ?? parsed?.title ?? notice.text;
@@ -178,9 +307,9 @@ export function resolveSubagentNotices(
     if (phase === "running" && child !== undefined) {
       subtitle = subagentCurrentStep(child, detail);
     } else if (phase === "limited") {
-      subtitle = child?.statusReason ?? report.preview ?? "Usage limit reached";
-    } else if (report.preview !== null) {
-      subtitle = report.preview;
+      subtitle = child?.statusReason ?? reportPreview ?? "Usage limit reached";
+    } else if (reportPreview !== null) {
+      subtitle = reportPreview;
     } else {
       const replyPreview = lastAgentPreview(detail);
       if (replyPreview !== null) {
@@ -213,7 +342,7 @@ export function resolveSubagentNotices(
       key: notice.key,
       index: notice.index,
       action,
-      threadId: child?.id ?? null,
+      threadId: resolvedThreadId,
       harness,
       title,
       subtitle,

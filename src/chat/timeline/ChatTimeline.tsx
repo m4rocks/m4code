@@ -77,7 +77,14 @@ function sameTimelineRow(a: TimelineRow, b: TimelineRow): boolean {
     case "agent":
       return b.kind === "agent" && a.text === b.text && a.timestamp === b.timestamp;
     case "notice":
-      return b.kind === "notice" && a.text === b.text && a.error === b.error && a.event === b.event;
+      return (
+        b.kind === "notice" &&
+        a.text === b.text &&
+        a.error === b.error &&
+        a.event === b.event &&
+        a.threadId === b.threadId &&
+        a.timestamp === b.timestamp
+      );
     case "boundary":
       return b.kind === "boundary" && a.text === b.text;
     case "work": {

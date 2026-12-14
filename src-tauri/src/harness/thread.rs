@@ -19,6 +19,9 @@ pub enum Entry {
         error: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         event: Option<NoticeEvent>,
+        /// Linked child session id when this notice refers to a subagent.
+        #[serde(default, skip_serializing_if = "Option::is_none", rename = "threadId")]
+        thread_id: Option<String>,
     },
     /// Marks that the preceding entries were written in another checkout.
     WorkspaceBoundary(PathBuf),
@@ -39,7 +42,11 @@ pub struct NoticeEvent {
 
 impl Entry {
     pub fn notice(text: impl Into<String>, error: bool) -> Self {
-        Self::Notice { text: text.into(), error, event: None }
+        Self::Notice { text: text.into(), error, event: None, thread_id: None }
+    }
+
+    pub fn subagent_notice(text: impl Into<String>, thread_id: impl Into<String>) -> Self {
+        Self::Notice { text: text.into(), error: false, event: None, thread_id: Some(thread_id.into()) }
     }
 }
 
@@ -442,10 +449,16 @@ impl Thread {
         self.entries.len() - 1
     }
 
+    /// Add a subagent lifecycle notice linked to its child session id.
+    pub fn subagent_notice(&mut self, text: impl Into<String>, thread_id: impl Into<String>) -> usize {
+        self.entries.push(Entry::subagent_notice(text, thread_id));
+        self.entries.len() - 1
+    }
+
     /// A replayed operation belonged to a process that no longer owns it.
     pub fn settle_notices(&mut self) {
         for entry in &mut self.entries {
-            if let Entry::Notice { text, error, event: Some(event) } = entry
+            if let Entry::Notice { text, error, event: Some(event), .. } = entry
                 && event.active
             {
                 event.active = false;
@@ -756,13 +769,13 @@ mod tests {
     fn replay_settles_only_unfinished_operations() {
         let mut t = Thread {
             entries: vec![
-                Entry::Notice { text: "Starting".into(), error: false, event: Some(NoticeEvent { kind: NoticeKind::Handoff, active: true }) },
-                Entry::Notice { text: "Done".into(), error: false, event: Some(NoticeEvent { kind: NoticeKind::Compaction, active: false }) },
+                Entry::Notice { text: "Starting".into(), error: false, event: Some(NoticeEvent { kind: NoticeKind::Handoff, active: true }), thread_id: None },
+                Entry::Notice { text: "Done".into(), error: false, event: Some(NoticeEvent { kind: NoticeKind::Compaction, active: false }), thread_id: None },
             ],
             ..Default::default()
         };
         t.settle_notices();
-        assert!(matches!(&t.entries[0], Entry::Notice { text, error: true, event: Some(e) } if text == "Handoff did not finish." && !e.active));
+        assert!(matches!(&t.entries[0], Entry::Notice { text, error: true, event: Some(e), .. } if text == "Handoff did not finish." && !e.active));
         assert!(matches!(&t.entries[1], Entry::Notice { text, error: false, .. } if text == "Done"));
     }
 

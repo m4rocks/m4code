@@ -111,7 +111,10 @@ async fn spawn(host: &Arc<Host>, asking: &str, args: &Value) -> Result<String, S
     )
     .await
     .map_err(|e| e.message)?;
-    host.session(&parent.id).send(Command::Notice(format!("Spawned subagent {} ({}).", thread.title, harness.name())));
+    host.session(&parent.id).send(Command::SubagentNotice {
+        text: format!("Spawned subagent {} ({}).", thread.title, harness.name()),
+        thread_id: thread.id.clone(),
+    });
     watch(host, &thread.id, 0);
     Ok(format!("Started subagent {} on {}. Its report arrives automatically when its turn ends.", thread.id, harness.name()))
 }
@@ -217,8 +220,8 @@ fn watch(host: &Arc<Host>, id: &str, since: usize) {
         });
         let Some(child) = host.db.thread(&id).filter(|_| mine) else { return };
         let Some(parent) = child.parent_id.clone() else { return };
-        let (notice, prompt) = parent_report(&host, &child, since);
-        host.session(&parent).send(Command::Notice(notice));
+        // The spawn notice updates in-place from the live child thread; deliver only the hidden prompt to wake the parent.
+        let prompt = parent_report_prompt(&host, &child, since);
         let message = QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text: prompt, attachments: vec![], created_at: now_ms(), origin: None };
         host.session(&parent).send(Command::Send(message, false));
     });
@@ -247,22 +250,18 @@ fn outcome_body(host: &Host, child: &ThreadSummary, since: usize) -> String {
     }
 }
 
-/// Builds the timeline notice and the hidden prompt delivered to the parent agent when a subagent's turn ends.
-fn parent_report(host: &Host, child: &ThreadSummary, since: usize) -> (String, String) {
+/// Builds the hidden prompt delivered to the parent agent when a subagent's turn ends.
+fn parent_report_prompt(host: &Host, child: &ThreadSummary, since: usize) -> String {
     let body = outcome_body(host, child, since);
     if child.status == ThreadStatus::Limited {
-        let notice = format!("Subagent {} ({}) hit a usage limit.", child.title, child.harness.name());
-        let prompt = format!(
+        return format!(
             "[m4code notice] Subagent {} ({}, {}) ran out of usage and could not finish:\n\n{body}",
             child.id,
             child.title,
             child.harness.name()
         );
-        return (notice, prompt);
     }
-    let notice = format!("Subagent {} ({}) reported back.", child.title, child.harness.name());
-    let prompt = format!("[m4code notice] Subagent {} ({}, {}) reported back:\n\n{body}", child.id, child.title, child.harness.name());
-    (notice, prompt)
+    format!("[m4code notice] Subagent {} ({}, {}) reported back:\n\n{body}", child.id, child.title, child.harness.name())
 }
 
 fn busy(status: Option<ThreadStatus>) -> bool {
@@ -325,8 +324,7 @@ mod tests {
         child.status_reason = Some("You've hit your 5-hour limit; resets at 6:00 PM.".into());
         host.db.insert_thread(&child).unwrap();
 
-        let (notice, prompt) = parent_report(&host, &child, 0);
-        assert_eq!(notice, "Subagent Audit auth (Codex) hit a usage limit.");
+        let prompt = parent_report_prompt(&host, &child, 0);
         assert!(prompt.starts_with("[m4code notice] Subagent "));
         assert!(prompt.contains("ran out of usage and could not finish"));
         assert!(prompt.contains("You've hit your 5-hour limit; resets at 6:00 PM."));

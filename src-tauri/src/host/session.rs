@@ -106,6 +106,8 @@ pub enum Command {
     Rename(String),
     /// Append a notice through the live actor so its in-memory entry list stays in sync with SQLite.
     Notice(String),
+    /// Append a subagent notice linked to its child session id.
+    SubagentNotice { text: String, thread_id: String },
     Stop,
 }
 
@@ -1032,6 +1034,11 @@ impl Actor {
             }
             Command::Notice(text) => {
                 let at = self.thread.notice(text, false);
+                self.changed(at);
+                self.save();
+            }
+            Command::SubagentNotice { text, thread_id } => {
+                let at = self.thread.subagent_notice(text, thread_id);
                 self.changed(at);
                 self.save();
             }
@@ -1970,7 +1977,10 @@ impl Actor {
             seq: self.host.next_seq(),
             thread: summary,
         });
-        let notice_at = self.thread.notice(format!("Spawned subagent {notice_title} ({}).", self.harness.name()), false);
+        let notice_at = self.thread.subagent_notice(
+            format!("Spawned subagent {notice_title} ({}).", self.harness.name()),
+            thread_id.clone(),
+        );
         self.changed(notice_at);
         self.native_subagents.insert(
             call_id.to_string(),

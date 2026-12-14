@@ -107,10 +107,11 @@ describe("foldTurns", () => {
     expect(shape(quiet)).toEqual(["user", "activity:done[tool]", "agent:On it.", "user", "activity:done[tool]"]);
   });
 
-  it("separates activity blocks around notices and hides internal subagent report prompts", () => {
+  it("separates activity blocks around notices and hides duplicate subagent report notices and prompts", () => {
     const turn: Entry[] = [
       { User: "go" },
       tool("a"),
+      { Notice: { text: "Spawned subagent Audit (Codex).", error: false, event: null, threadId: "sub-1" } },
       { Notice: { text: "Subagent Audit (Codex) reported back.", error: false, event: null } },
       { User: "[m4code notice] Subagent sub-1 (Audit, Codex) reported back:\n\nAll good." },
       { Notice: { text: "Context compacted.", error: false, event: { kind: "Compaction", active: false } } },
@@ -224,6 +225,78 @@ describe("foldTurns", () => {
     ]);
     expect(matchesForFolded(folded, "Audit B")).toEqual([2]);
     expect(matchesForFolded(folded, "Follow-up")).toEqual([4]);
+  });
+
+  it("groups parallel m4code_spawn_subagent notices even when tool calls land between notices", () => {
+    const mcpSpawn = (id: string): Entry => ({
+      Tool: {
+        id,
+        title: "m4code_spawn_subagent",
+        kind: "other",
+        status: "Done",
+        content: [],
+        locations: [],
+        subagent: null,
+      } as unknown as ToolCall,
+    });
+    const turn: Entry[] = [
+      { User: "spawn 2 subagents" },
+      { Thought: "Considering subagents" },
+      tool("list", "Done", "other"),
+      { Thought: "Spawning subagents" },
+      { Notice: { text: "Spawned subagent New session (OpenCode).", error: false, event: null, threadId: "sub-1" } },
+      mcpSpawn("sp1"),
+      mcpSpawn("sp2"),
+      { Notice: { text: "Spawned subagent New session (OpenCode).", error: false, event: null, threadId: "sub-2" } },
+      { Agent: "Spawned 2 subagents." },
+    ];
+    const folded = foldTurns(buildTimeline(turn), closed);
+    expect(shape(folded)).toEqual([
+      "user",
+      "activity:done[thought,tool,thought,tool,tool]",
+      "subagents:2",
+      "agent:Spawned 2 subagents.",
+    ]);
+  });
+
+  it("recovers both spawned subagents when a legacy host deduplicated identical New session notices", () => {
+    const turn: Entry[] = [
+      { User: "ok and again" },
+      { Thought: "Following the pattern" },
+      {
+        Tool: {
+          id: "sp1",
+          title: "m4code_spawn_subagent",
+          kind: "other",
+          status: "Done",
+          content: [{ Text: "Started subagent sub-1 on OpenCode. Its report arrives automatically when its turn ends." }],
+          locations: [],
+          subagent: null,
+        } as unknown as ToolCall,
+      },
+      {
+        Tool: {
+          id: "sp2",
+          title: "m4code_spawn_subagent",
+          kind: "other",
+          status: "Done",
+          content: [{ Text: "Started subagent sub-2 on OpenCode. Its report arrives automatically when its turn ends." }],
+          locations: [],
+          subagent: null,
+        } as unknown as ToolCall,
+      },
+      { Notice: { text: "Spawned subagent New session (OpenCode).", error: false, event: null } },
+      { Agent: "Spawned 2 more DeepSeek free subagents." },
+    ];
+    const folded = foldTurns(buildTimeline(turn), closed);
+    expect(shape(folded)).toEqual([
+      "user",
+      "activity:done[thought,tool,tool]",
+      "subagents:2",
+      "agent:Spawned 2 more DeepSeek free subagents.",
+    ]);
+    const group = folded[2]!;
+    expect(group.kind === "subagents" && group.group.notices.map((n) => n.threadId)).toEqual(["sub-1", "sub-2"]);
   });
 });
 
