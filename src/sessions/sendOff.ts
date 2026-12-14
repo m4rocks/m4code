@@ -128,16 +128,18 @@ export function sendOff(id: string, kind: SendOffKind, commit: () => void): void
   mark.innerHTML = look.icon;
   Object.assign(mark.style, {
     position: "absolute",
-    right: "12px",
+    left: "50%",
     top: "50%",
     width: "18px",
     height: "18px",
+    marginLeft: "-9px",
     marginTop: "-9px",
     color: look.ink,
     opacity: "0",
   });
-  ghost.prepend(wash);
-  ghost.append(mark);
+  // Over the copied row, not under it: the copy's own opaque backgrounds (the selected row's, a swipe
+  // row's) would otherwise bury the tint entirely, leaving only the mark showing.
+  ghost.append(wash, mark);
   document.body.append(ghost);
   source.style.visibility = "hidden";
 

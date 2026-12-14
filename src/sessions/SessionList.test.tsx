@@ -204,6 +204,24 @@ describe("the session list", () => {
     expect(host.triageThread).toHaveBeenCalledTimes(1);
   });
 
+  it("marks the flying send-off copy with a centered icon over the row's tint", async () => {
+    seed([thread({ id: "live", title: "Live" })]);
+    render(<SessionList />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Archive" }));
+
+    // The copy is in the air until it lands: tint and mark ride on top of the copied row, the mark centered.
+    const ghost = document.body.querySelector<HTMLElement>(":scope > [aria-hidden='true']");
+    expect(ghost).not.toBeNull();
+    const mark = ghost!.lastElementChild as HTMLElement;
+    const wash = mark.previousElementSibling as HTMLElement;
+    expect(mark.style.left).toBe("50%");
+    expect(mark.style.marginLeft).toBe("-9px");
+    // The tint comes after the copied row in the copy, so the row's own background cannot bury it.
+    expect([...ghost!.children].indexOf(wash)).toBeGreaterThan(0);
+    await waitFor(() => expect(host.triageThread).toHaveBeenCalledWith("live", "archive"), { timeout: 3000 });
+  });
+
   it("keeps subagents out of the left session list", () => {
     seed([
       thread({ id: "parent", title: "Parent", status: "working" }),
