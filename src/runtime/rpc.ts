@@ -76,6 +76,8 @@ const PING_EVERY = 20_000;
 const SILENCE_LIMIT = 45_000;
 /** How long a socket has to answer the ping `check()` sends before it is replaced. */
 const RESUME_DEADLINE = 3_000;
+/** How long a socket may stay in CONNECTING before it is dropped and retried. */
+const CONNECT_TIMEOUT = 15_000;
 /** Failed attempts after which the status reads `offline` instead of `reconnecting`. Still retrying. */
 const OFFLINE_AFTER = 3;
 
@@ -86,6 +88,7 @@ export interface ConnectionOptions {
   createSocket?: (url: string) => SocketLike;
   pingEvery?: number;
   silenceLimit?: number;
+  connectTimeout?: number;
   /** Injectable for tests. */
   now?: () => number;
 }
@@ -113,6 +116,7 @@ export class Connection {
   private readonly createSocket: (url: string) => SocketLike;
   private readonly pingEvery: number;
   private readonly silenceLimit: number;
+  private readonly connectTimeout: number;
   private readonly now: () => number;
 
   private socket: SocketLike | null = null;
@@ -124,6 +128,7 @@ export class Connection {
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private checkTimer: ReturnType<typeof setTimeout> | null = null;
+  private connectTimer: ReturnType<typeof setTimeout> | null = null;
 
   private readonly inFlight = new Map<number, InFlight>();
   /** Ids sent on the current socket, in send order, so a drop can requeue them. */
@@ -143,6 +148,7 @@ export class Connection {
       });
     this.pingEvery = options.pingEvery ?? PING_EVERY;
     this.silenceLimit = options.silenceLimit ?? SILENCE_LIMIT;
+    this.connectTimeout = options.connectTimeout ?? CONNECT_TIMEOUT;
     this.now = options.now ?? (() => Date.now());
   }
 
@@ -268,12 +274,21 @@ export class Connection {
     try {
       socket = this.createSocket(this.url);
     } catch {
-      this.scheduleRetry();
+      this.drop();
       return;
     }
     this.socket = socket;
+    if (this.connectTimer !== null) clearTimeout(this.connectTimer);
+    this.connectTimer = setTimeout(() => {
+      this.connectTimer = null;
+      if (this.socket !== socket || socket.readyState === OPEN) return;
+      this.detach();
+      this.drop();
+    }, this.connectTimeout);
     socket.onopen = () => {
       if (this.socket !== socket) return;
+      if (this.connectTimer !== null) clearTimeout(this.connectTimer);
+      this.connectTimer = null;
       this.attempt = 0;
       this.lastMessageAt = this.now();
       this.startPing();
@@ -351,6 +366,8 @@ export class Connection {
 
   /** The socket went away: keep what was in flight for the next socket, and retry. */
   private drop(): void {
+    if (this.connectTimer !== null) clearTimeout(this.connectTimer);
+    this.connectTimer = null;
     this.socket = null;
     this.stopPing();
     this.requeueSent();
@@ -361,6 +378,8 @@ export class Connection {
 
   /** Closes the current socket without arming a retry: `connect()` opens the next one right away. */
   private detach(): void {
+    if (this.connectTimer !== null) clearTimeout(this.connectTimer);
+    this.connectTimer = null;
     const socket = this.socket;
     this.socket = null;
     this.stopPing();
@@ -421,6 +440,8 @@ export class Connection {
 
   private clearTimers(): void {
     this.stopPing();
+    if (this.connectTimer !== null) clearTimeout(this.connectTimer);
+    this.connectTimer = null;
     if (this.checkTimer !== null) clearTimeout(this.checkTimer);
     this.checkTimer = null;
     if (this.retryTimer !== null) clearTimeout(this.retryTimer);

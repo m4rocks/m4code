@@ -1557,4 +1557,32 @@ mod tests {
         assert!(a.auth.check(&a.db, &win_tok).is_none(), "remote desktop window token should be revoked too");
         assert!(a.auth.check(&a.db, &phone_tok).is_some(), "unrelated client stays paired");
     }
+
+    #[tokio::test]
+    async fn archived_sessions_stay_out_of_sync_until_unarchived() {
+        let (_da, a) = test_host("a");
+        let (_db, b) = test_host("b");
+        let thread = ThreadSummary {
+            id: "t-archived".into(),
+            cwd: "/w".into(),
+            title: "Archived before sync".into(),
+            ..Default::default()
+        };
+        a.db.insert_thread(&thread).unwrap();
+        crate::host::rpc::set_archived(&a, "t-archived", true).unwrap();
+
+        let payload = build_sync_payload(&a);
+        assert!(payload.threads.is_empty(), "archived sessions must not sync to peers");
+        apply_sync_payload(&b, payload).await;
+        assert!(b.peer_threads_for(&a.environment_id).is_empty());
+
+        crate::host::rpc::set_archived(&a, "t-archived", false).unwrap();
+        let payload = build_sync_payload(&a);
+        assert_eq!(payload.threads.len(), 1);
+        assert_eq!(payload.threads[0].id, "t-archived");
+        apply_sync_payload(&b, payload).await;
+        let synced = b.peer_threads_for(&a.environment_id);
+        assert_eq!(synced.len(), 1);
+        assert_eq!(synced[0].id, "t-archived");
+    }
 }

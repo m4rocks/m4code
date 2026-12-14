@@ -226,4 +226,31 @@ describe("HarnessSection", () => {
     expect(codexPicker).toHaveProperty("disabled", true);
     expect(codexPicker.textContent).toContain("None loaded");
   });
+
+  it("reads and writes against the selected remote desktop and reports when it is offline", async () => {
+    vi.mocked(readHarness).mockImplementation(async (harness) => (harness === "claude" ? claude : codex));
+    vi.mocked(writeHarness).mockResolvedValue(null);
+    vi.mocked(refreshHarnesses).mockResolvedValue([]);
+
+    useAppStore.getState().upsertEnvironment({
+      id: "remote-mac",
+      name: "MacBook Pro",
+      url: "wss://mac.tailnet.ts.net:8734/ws",
+      isLocal: false,
+      status: "offline",
+      harnesses: infos,
+    });
+
+    const { rerender } = render(<HarnessSection key="remote-mac" hostId="remote-mac" />);
+    expect(screen.getByText(/MacBook Pro is currently offline/)).toBeDefined();
+    expect(readHarness).not.toHaveBeenCalled();
+
+    useAppStore.getState().setEnvironmentStatus("remote-mac", "open");
+    rerender(<HarnessSection key="remote-mac" hostId="remote-mac" />);
+    await waitFor(() => expect(readHarness).toHaveBeenCalledWith("claude", "remote-mac"));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Configure Claude Code" }));
+    fireEvent.click(screen.getByRole("switch", { name: "Enable Claude Code" }));
+    await waitFor(() => expect(writeHarness).toHaveBeenCalledWith("claude", "enabled_harnesses", ["codex"], "remote-mac"));
+  });
 });

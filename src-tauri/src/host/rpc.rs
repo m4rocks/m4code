@@ -945,6 +945,7 @@ pub(super) fn set_archived(host: &Arc<Host>, id: &str, archived: bool) -> Result
         host.db.set_stamp(id, Stamp::Archived, None);
     }
     host.publish_row(id);
+    super::peers::schedule_push(host.clone());
     if archived {
         let (host, id) = (host.clone(), id.to_string());
         tokio::spawn(async move { super::worktrees::remove_if_merged(&host, &id).await });
