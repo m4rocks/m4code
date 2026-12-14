@@ -37,6 +37,7 @@ import { formatPairCode, momentLabel, remainingLabel } from "../settings.logic";
 import { DevicesMap, type SelectedMapTarget } from "./DevicesMap";
 import { QrCode } from "./QrCode";
 import {
+  buildNetworkSnapshot,
   loadDeviceMapCache,
   saveDeviceMapCache,
   scanNetwork,
@@ -178,7 +179,9 @@ export function DevicesSection() {
   const networkQuery = useQuery<NetworkScanSnapshot>({
     queryKey: ["network-device-map", envSignature],
     queryFn: () => scanNetwork(useAppStore.getState().environments, { forceSync: true, cachedFallback: initialCached }),
-    placeholderData: (prev) => prev ?? initialCached ?? undefined,
+    // The scan syncs every host's peers before it returns, so until then draw the hosts the store already knows.
+    placeholderData: (prev) =>
+      prev ?? initialCached ?? buildNetworkSnapshot(orderedEnvs.map((env) => ({ env, devices: null, peers: env.peers }))),
     staleTime: RESCAN_MS / 2,
     refetchInterval: RESCAN_MS,
     refetchOnWindowFocus: true,
