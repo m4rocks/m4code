@@ -8,7 +8,8 @@ import type { TimelineRow } from "./timeline.logic";
  * agent did along the way (tools, thoughts and the words it wrote while working), and the last thing it said.
  *
  * What stays outside the trace, in the order it happened:
- * - Notices (compaction, usage limits, errors, stops, handoffs, fresh sessions) and subagent reports
+ * - Notices (compaction, usage limits, errors, stops, handoffs, fresh sessions) and subagent reports — each notice
+ *   separates the trace so work before and after it stays on its own side of the notice
  * - The agent's latest message, while it works as well as once it is done. A newer message takes its place and the
  *   older one goes into the trace. After a steer the agent answered, nothing before the steer stays out.
  */
@@ -128,16 +129,25 @@ export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
       next !== undefined && next[0]!.kind === "user" && next[0]!.origin?.kind === "steer" && next.some(hasText);
     const answer = steeredPast ? -1 : terminalAgentIndex(body);
 
-    const steps: ActivityStep[] = [];
-    const outside: TimelineRow[] = [];
+    const segments: Array<{
+      afterNotice: number | null;
+      steps: ActivityStep[];
+      outside: TimelineRow[];
+      notice: TimelineRow | null;
+    }> = [{ afterNotice: null, steps: [], outside: [], notice: null }];
+
     body.forEach((row, idx) => {
-      if (row.kind === "notice" || row.kind === "boundary" || row.kind === "user" || idx === answer) {
-        outside.push(row);
+      const current = segments[segments.length - 1]!;
+      if (row.kind === "notice") {
+        current.notice = row;
+        segments.push({ afterNotice: row.index, steps: [], outside: [], notice: null });
+      } else if (row.kind === "boundary" || row.kind === "user" || idx === answer) {
+        current.outside.push(row);
       } else if (row.kind === "agent") {
-        if (hasText(row)) steps.push({ kind: "commentary", key: row.key, index: row.index, text: row.text });
+        if (hasText(row)) current.steps.push({ kind: "commentary", key: row.key, index: row.index, text: row.text });
       } else if (row.kind === "work") {
         for (const item of row.items) {
-          steps.push(
+          current.steps.push(
             item.kind === "tool"
               ? { kind: "tool", key: `tool-${item.call.id}`, index: item.index, call: item.call }
               : { kind: "thought", key: `thought-${item.index}`, index: item.index, text: item.text },
@@ -146,27 +156,38 @@ export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
       }
     });
 
-    if (live || steps.length > 0) {
-      const key = `turn-${start}`;
-      const fk = foldKey(start);
-      const lastStep = steps[steps.length - 1];
-      out.push({
-        kind: "activity",
-        key,
-        block: {
+    const activityIndices = segments.flatMap((seg, segIdx) =>
+      (live && segIdx === segments.length - 1) || seg.steps.length > 0 ? [segIdx] : [],
+    );
+    const singleActivity = activityIndices.length === 1;
+    const lastActivityIdx = activityIndices[activityIndices.length - 1] ?? -1;
+    const stopped = wasStopped(body);
+
+    segments.forEach((seg, segIdx) => {
+      const segLive = live && segIdx === segments.length - 1;
+      if (segLive || seg.steps.length > 0) {
+        const key = seg.afterNotice === null ? `turn-${start}` : `turn-${start}-${seg.afterNotice}`;
+        const fk = seg.afterNotice === null ? foldKey(start) : `${foldKey(start)}-${seg.afterNotice}`;
+        const lastStep = seg.steps[seg.steps.length - 1];
+        out.push({
+          kind: "activity",
           key,
-          foldKey: fk,
-          steps,
-          live,
-          startedAt: live ? (input.turnStartedAt ?? (open ? timing.startedAt : null)) : timing.startedAt,
-          durationMs: live ? null : timing.durationMs,
-          expanded: input.unfoldAll === true || input.isOpen(fk),
-          stopped: wasStopped(body),
-          streaming: live && lastStep?.kind === "thought" && body[body.length - 1]?.kind === "work",
-        },
-      });
-    }
-    for (const row of outside) out.push({ kind: "row", key: row.key, row });
+          block: {
+            key,
+            foldKey: fk,
+            steps: seg.steps,
+            live: segLive,
+            startedAt: segLive ? (input.turnStartedAt ?? (open ? timing.startedAt : null)) : singleActivity ? timing.startedAt : null,
+            durationMs: segLive ? null : singleActivity ? timing.durationMs : null,
+            expanded: input.unfoldAll === true || input.isOpen(fk),
+            stopped: stopped && segIdx === lastActivityIdx,
+            streaming: segLive && lastStep?.kind === "thought" && body[body.length - 1]?.kind === "work",
+          },
+        });
+      }
+      for (const row of seg.outside) out.push({ kind: "row", key: row.key, row });
+      if (seg.notice !== null) out.push({ kind: "row", key: seg.notice.key, row: seg.notice });
+    });
   });
 
   return out;

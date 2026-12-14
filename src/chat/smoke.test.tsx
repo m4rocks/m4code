@@ -280,4 +280,54 @@ describe("ChatTimeline", () => {
     fireEvent.click(screen.getByRole("button", { name: /Worked for 1m 3s/ }));
     expect(screen.getByText("Reading the grammar.")).toBeTruthy();
   });
+
+  it("separates activity blocks around notices and toggles them independently", () => {
+    useAppStore.getState().setDetails("t1", {
+      ...detail,
+      summary: { ...detail.summary, status: "working" },
+      entries: [
+        { User: "Fix the terminal" },
+        {
+          Tool: {
+            id: "read-1",
+            title: "Read terminal.tsx",
+            kind: "read",
+            status: "Done",
+            content: [],
+            locations: [],
+            subagent: null,
+          },
+        },
+        { Agent: "Moving to a new worktree." },
+        { Notice: { text: "Moved into a new worktree terminal-fixes.", error: false, event: null } },
+        {
+          Tool: {
+            id: "exec-1",
+            title: "grep font package.json",
+            kind: "execute",
+            status: "Running",
+            content: [],
+            locations: [],
+            subagent: null,
+          },
+        },
+      ],
+      state: { ...detail.state!, pending: [], queued: [], turnStartedAt: Date.now() - 19_000 },
+    });
+    renderChat();
+
+    const workedBtn = screen.getByRole("button", { name: /^Worked/ });
+    const noticeEl = screen.getByText("Moved into a new worktree terminal-fixes.");
+    const workingBtn = screen.getByRole("button", { name: /^Working/ });
+
+    // Chronological order: settled pre-notice block -> notice -> live post-notice block.
+    expect(workedBtn.compareDocumentPosition(noticeEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(noticeEl.compareDocumentPosition(workingBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    // Expanding the first block reveals its tool without opening the live block.
+    expect(screen.queryByText("Read terminal.tsx")).toBeNull();
+    fireEvent.click(workedBtn);
+    expect(screen.getByText("Read terminal.tsx")).toBeTruthy();
+    expect(workingBtn.getAttribute("aria-expanded")).toBe("false");
+  });
 });

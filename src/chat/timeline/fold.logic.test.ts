@@ -104,7 +104,7 @@ describe("foldTurns", () => {
     expect(shape(quiet)).toEqual(["user", "activity:done[tool]", "agent:On it.", "user", "activity:done[tool]"]);
   });
 
-  it("keeps notices out of the trace and hides internal subagent report prompts", () => {
+  it("separates activity blocks around notices and hides internal subagent report prompts", () => {
     const turn: Entry[] = [
       { User: "go" },
       tool("a"),
@@ -114,13 +114,77 @@ describe("foldTurns", () => {
       tool("b", "Done", "edit"),
       { Agent: "Done." },
     ];
-    expect(shape(foldTurns(buildTimeline(turn), closed))).toEqual(["user", "activity:done[tool,tool]", "notice", "notice", "agent:Done."]);
+    const folded = foldTurns(buildTimeline(turn), closed);
+    expect(shape(folded)).toEqual([
+      "user",
+      "activity:done[tool]",
+      "notice",
+      "notice",
+      "activity:done[tool]",
+      "agent:Done.",
+    ]);
+    // Each activity segment gets its own key and foldKey so opening one does not open the other.
+    const activities = folded.filter((item) => item.kind === "activity");
+    expect(activities).toHaveLength(2);
+    expect(activities[0]!.key).not.toBe(activities[1]!.key);
+    expect(activities[0]!.block.foldKey).not.toBe(activities[1]!.block.foldKey);
+  });
+
+  it("moves the live working block after notices and settles work before them", () => {
+    const turn: Entry[] = [
+      { User: "fix terminal" },
+      tool("read1"),
+      { Agent: "Moving to a new worktree." },
+      { Notice: { text: "Moved into a new worktree.", error: false, event: null } },
+      { Notice: { text: "Approaching the 7-day usage limit.", error: false, event: null } },
+      tool("grep", "Running", "execute"),
+    ];
+    const folded = foldTurns(buildTimeline(turn), { ...closed, running: true, turnStartedAt: 1_000 });
+    expect(shape(folded)).toEqual([
+      "user",
+      "activity:done[tool]",
+      "agent:Moving to a new worktree.",
+      "notice",
+      "notice",
+      "activity:live[tool]",
+    ]);
+
+    // Even before the first tool starts after the notice, the live block sits after the notices.
+    const beforePostTool = foldTurns(buildTimeline(turn.slice(0, 5)), { ...closed, running: true, turnStartedAt: 1_000 });
+    expect(shape(beforePostTool)).toEqual([
+      "user",
+      "activity:done[tool]",
+      "agent:Moving to a new worktree.",
+      "notice",
+      "notice",
+      "activity:live[]",
+    ]);
+    // Key stays stable once tools arrive after the notice.
+    expect(beforePostTool[5]!.key).toBe(folded[5]!.key);
   });
 
   it("marks stopped turns and keeps the Stopped notice after the last words", () => {
     const stopped: Entry[] = [{ User: "go" }, tool("a"), { Agent: "Halfway" }, { Notice: { text: "Stopped.", error: false, event: null } }];
     const timed = { ...closed, spans: [{ entryIndex: 0, startedAt: 0, endedAt: 12_000 }] };
-    expect(shape(foldTurns(buildTimeline(stopped), timed))).toEqual(["user", "activity:stopped[tool]", "agent:Halfway", "notice"]);
+    const folded = foldTurns(buildTimeline(stopped), timed);
+    expect(shape(folded)).toEqual(["user", "activity:stopped[tool]", "agent:Halfway", "notice"]);
+    expect(folded[1]!.kind === "activity" && folded[1]!.block.durationMs).toBe(12_000);
+
+    // Earlier work before an earlier notice stays settled; only the block that was stopped is marked stopped.
+    const splitStopped: Entry[] = [
+      { User: "go" },
+      tool("a"),
+      { Notice: { text: "Context compacted.", error: false, event: { kind: "Compaction", active: false } } },
+      tool("b"),
+      { Notice: { text: "Stopped.", error: false, event: null } },
+    ];
+    expect(shape(foldTurns(buildTimeline(splitStopped), timed))).toEqual([
+      "user",
+      "activity:done[tool]",
+      "notice",
+      "activity:stopped[tool]",
+      "notice",
+    ]);
   });
 });
 
