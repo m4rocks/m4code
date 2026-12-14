@@ -2,7 +2,11 @@
 //! Thin by design (issue §4): it starts the host in-process (or attaches to one that already owns the data folder,
 //! lifetime rule 5) and hands the window a WebSocket URL. Everything the product does goes through that socket.
 
+#[cfg(windows)]
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
+#[cfg(windows)]
+use std::time::Instant;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -23,6 +27,34 @@ mod update;
 /// How long quitting waits for the sessions to save what they were doing before the process ends anyway.
 const STOP_WAIT: Duration = Duration::from_secs(3);
 
+#[cfg(windows)]
+const REBUILD_DELAY: Duration = Duration::from_millis(250);
+#[cfg(windows)]
+const RECOVERY_WINDOW: Duration = Duration::from_secs(60);
+#[cfg(windows)]
+const MAX_RECOVERIES: usize = 3;
+
+/// Caps automatic WebView2 crash recoveries so a broken runtime cannot spin in a tight rebuild loop.
+#[cfg(windows)]
+#[derive(Default)]
+struct RecoveryBudget {
+    recent: VecDeque<Instant>,
+}
+
+#[cfg(windows)]
+impl RecoveryBudget {
+    fn allow(&mut self, now: Instant) -> bool {
+        while self.recent.front().is_some_and(|t| now.saturating_duration_since(*t) >= RECOVERY_WINDOW) {
+            self.recent.pop_front();
+        }
+        if self.recent.len() >= MAX_RECOVERIES {
+            return false;
+        }
+        self.recent.push_back(now);
+        true
+    }
+}
+
 #[derive(Clone, Serialize)]
 struct HostConnection {
     url: String,
@@ -35,6 +67,10 @@ struct ShellState {
     host: Option<Arc<Host>>,
     /// Set once the user agreed to quit, so the exit path does not ask twice.
     quitting: Mutex<bool>,
+    /// Set while tearing down and recreating a dead main window so `ExitRequested` does not treat the gap as a quit.
+    rebuilding: Mutex<bool>,
+    #[cfg(windows)]
+    recovery: Mutex<RecoveryBudget>,
 }
 
 #[tauri::command]
@@ -113,11 +149,133 @@ fn build_main_window(app: &AppHandle) -> tauri::Result<()> {
         .title_bar_style(tauri::TitleBarStyle::Overlay)
         .hidden_title(true)
         .traffic_light_position(tauri::LogicalPosition::new(16.0, 20.0));
-    builder.build()?;
+    let window = builder.build()?;
+    #[cfg(windows)]
+    watch_webview_process(app, &window);
     Ok(())
 }
 
+/// WebView2's browser or renderer process can exit underneath the native window (e.g., runtime update, GPU crash, or
+/// external termination), leaving a permanently blank HWND. Reload on renderer exit and rebuild the window on browser
+/// process exit so the in-process host and running sessions keep going uninterrupted.
+#[cfg(windows)]
+fn watch_webview_process(app: &AppHandle, window: &tauri::WebviewWindow) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
+    };
+    use webview2_com::ProcessFailedEventHandler;
+
+    let app = app.clone();
+    if let Err(why) = window.with_webview(move |webview| unsafe {
+        let Ok(core) = webview.controller().CoreWebView2() else {
+            return;
+        };
+        let handler = ProcessFailedEventHandler::create(Box::new(move |sender, args| {
+            let Some(args) = args else { return Ok(()) };
+            let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+            args.ProcessFailedKind(&mut kind)?;
+            if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
+                tracing::warn!("WebView2 browser process exited; rebuilding main window");
+                rebuild_main_window(&app);
+            } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
+                let allowed = app.state::<ShellState>().recovery.lock().unwrap().allow(Instant::now());
+                if allowed {
+                    tracing::warn!("WebView2 render process exited; reloading");
+                    if let Some(webview) = sender {
+                        let _ = webview.Reload();
+                    }
+                } else {
+                    tracing::error!("WebView2 render process exited repeatedly; skipping reload");
+                }
+            } else {
+                tracing::warn!(kind = kind.0, "WebView2 process failed");
+            }
+            Ok(())
+        }));
+        let mut token = 0i64;
+        if let Err(why) = core.add_ProcessFailed(&handler, &mut token) {
+            tracing::warn!("could not attach WebView2 ProcessFailed handler: {why}");
+        }
+    }) {
+        tracing::warn!("could not access WebView2 controller: {why}");
+    }
+}
+
+/// Tears down a dead main window off the COM callback and recreates it after a short pause so Tauri unregisters the
+/// `"main"` label and WebView2 releases its user-data lock.
+#[cfg(windows)]
+fn rebuild_main_window(app: &AppHandle) {
+    let state = app.state::<ShellState>();
+    if *state.quitting.lock().unwrap() {
+        return;
+    }
+    {
+        let mut rebuilding = state.rebuilding.lock().unwrap();
+        if *rebuilding {
+            return;
+        }
+        if !state.recovery.lock().unwrap().allow(Instant::now()) {
+            tracing::error!("WebView2 browser process exited repeatedly; not rebuilding main window");
+            return;
+        }
+        *rebuilding = true;
+    }
+
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        let destroy_app = app.clone();
+        if app
+            .run_on_main_thread(move || {
+                let was_visible = destroy_app
+                    .get_webview_window("main")
+                    .map(|window| {
+                        let visible = window.is_visible().unwrap_or(true);
+                        let _ = window.destroy();
+                        visible
+                    })
+                    .unwrap_or(true);
+                let _ = done_tx.send(was_visible);
+            })
+            .is_err()
+        {
+            *app.state::<ShellState>().rebuilding.lock().unwrap() = false;
+            return;
+        }
+
+        let was_visible = done_rx.await.unwrap_or(true);
+        tokio::time::sleep(REBUILD_DELAY).await;
+
+        let create_app = app.clone();
+        if app
+            .run_on_main_thread(move || {
+                let state = create_app.state::<ShellState>();
+                if !*state.quitting.lock().unwrap() {
+                    match build_main_window(&create_app) {
+                        Ok(()) => {
+                            if !was_visible
+                                && let Some(window) = create_app.get_webview_window("main")
+                            {
+                                let _ = window.hide();
+                            }
+                        }
+                        Err(why) => tracing::error!("failed to rebuild main window after WebView2 exit: {why}"),
+                    }
+                }
+                *state.rebuilding.lock().unwrap() = false;
+            })
+            .is_err()
+        {
+            *app.state::<ShellState>().rebuilding.lock().unwrap() = false;
+        }
+    });
+}
+
 fn show_window(app: &AppHandle) {
+    if app.get_webview_window("main").is_none() && !*app.state::<ShellState>().rebuilding.lock().unwrap() {
+        let _ = build_main_window(app);
+    }
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();
@@ -333,7 +491,14 @@ pub fn run(args: &[String]) {
         .plugin(tauri_plugin_os::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .manage(ShellState { connection, host: host.clone(), quitting: Mutex::new(false) })
+        .manage(ShellState {
+            connection,
+            host: host.clone(),
+            quitting: Mutex::new(false),
+            rebuilding: Mutex::new(false),
+            #[cfg(windows)]
+            recovery: Mutex::new(RecoveryBudget::default()),
+        })
         .invoke_handler(tauri::generate_handler![host_connection, notify, pick_folder, open_external])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -393,11 +558,32 @@ pub fn run(args: &[String]) {
         // before stopping running sessions (lifetime rule 3). The window only ever hides, so this is never "the last
         // window closed".
         if let RunEvent::ExitRequested { api, code, .. } = event {
-            let quitting = *app.state::<ShellState>().quitting.lock().unwrap();
-            if code.is_none() && !quitting && app.state::<ShellState>().host.is_some() {
+            let state = app.state::<ShellState>();
+            if *state.rebuilding.lock().unwrap() {
+                api.prevent_exit();
+                return;
+            }
+            let quitting = *state.quitting.lock().unwrap();
+            if code.is_none() && !quitting && state.host.is_some() {
                 api.prevent_exit();
                 quit(app);
             }
         }
     });
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recovery_budget_caps_burst_and_resets_after_window() {
+        let mut budget = RecoveryBudget::default();
+        let t0 = Instant::now();
+        assert!(budget.allow(t0));
+        assert!(budget.allow(t0 + Duration::from_secs(5)));
+        assert!(budget.allow(t0 + Duration::from_secs(10)));
+        assert!(!budget.allow(t0 + Duration::from_secs(15)));
+        assert!(budget.allow(t0 + RECOVERY_WINDOW));
+    }
 }
