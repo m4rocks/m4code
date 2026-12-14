@@ -73,6 +73,18 @@ export function xtermTheme(tokens: TokenReader): ITheme {
   return theme;
 }
 
-/** The terminal's font, with the app's mono face first (the theme's `--font-mono` stack). */
+/**
+ * The terminal's font: the app's mono face (the theme's `--font-mono`, bundled with the app), then the monospace
+ * faces Windows and macOS ship, for the moment before it loads.
+ */
 export const TERMINAL_FONT_FAMILY =
-  '"JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace';
+  '"Geist Mono Variable", "Cascadia Mono", Consolas, ui-monospace, SFMono-Regular, Menlo, monospace';
+
+/**
+ * Waits for the terminal's webfont. xterm measures its cell once, when it opens, and never again, so a terminal opened
+ * before the face arrives lays every glyph out on the fallback's widths. Settles either way: a face that cannot load
+ * leaves the fallback, which is what the terminal would show anyway.
+ */
+export function terminalFontReady(fontSize: number): Promise<unknown> {
+  return document.fonts.load(`${fontSize}px "Geist Mono Variable"`).catch(() => undefined);
+}

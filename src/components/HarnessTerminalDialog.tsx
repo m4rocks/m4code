@@ -15,10 +15,14 @@ import { useAppStore } from "@/runtime/store";
 import { installHarness, signInHarness } from "@/settings/harness/harnessApi";
 import { isMac, keyOfCode } from "@/shell/commands/keybindings";
 import { MAX_PENDING } from "@/terminal/sessions.logic";
-import { TERMINAL_FONT_FAMILY, xtermTheme } from "@/terminal/theme.logic";
+import { linkTerminal } from "@/terminal/links";
+import { TERMINAL_FONT_FAMILY, terminalFontReady, xtermTheme } from "@/terminal/theme.logic";
 import { Button } from "@/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/ui/dialog";
 import { Spinner } from "@/ui/spinner";
+
+// Loaded only when a terminal opens, so it holds that terminal back until its face is in (`terminalFontReady`).
+await terminalFontReady(13);
 
 export type HarnessTerminalKind = "install" | "signIn" | "switchAccount";
 
@@ -137,6 +141,7 @@ function HarnessTerminalSession({
     });
     const addon = new FitAddon();
     term.loadAddon(addon);
+    linkTerminal(term);
     term.open(element);
     fitQuietly(addon, element);
     term.focus();

@@ -26,7 +26,11 @@ import {
   useTerminals,
   type TerminalTab,
 } from "./tabs.logic";
-import { TERMINAL_FONT_FAMILY, xtermTheme } from "./theme.logic";
+import { linkTerminal } from "./links";
+import { TERMINAL_FONT_FAMILY, terminalFontReady, xtermTheme } from "./theme.logic";
+
+// The pane loads with its first terminal, so it holds that terminal back until its face is in (`terminalFontReady`).
+await terminalFontReady(13);
 
 /**
  * The terminal pane: one xterm per tab, each backed by a shell process on the host, and each session with tabs of
@@ -112,6 +116,7 @@ function TerminalView({ tab, scope, active }: { tab: TerminalTab; scope: string;
     });
     const addon = new FitAddon();
     term.loadAddon(addon);
+    linkTerminal(term);
     term.open(element);
     fitQuietly(addon, element);
     terminal.current = term;

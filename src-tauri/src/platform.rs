@@ -36,9 +36,16 @@ pub fn prepare_child_env() {
 pub fn default_shell(custom: Option<&str>) -> (String, Vec<String>) {
     #[cfg(target_os = "windows")]
     {
-        let program = custom
-            .map(String::from)
-            .or_else(|| std::env::var("COMSPEC").ok())
+        if let Some(program) = custom.filter(|s| !s.is_empty()) {
+            return (program.into(), Vec::new());
+        }
+        // PowerShell first, as Windows Terminal and VS Code do: cmd.exe has no colors, no completion menu and no
+        // syntax highlighting. PowerShell 7 when it is installed, else the Windows PowerShell every Windows ships.
+        if let Some(powershell) = find_executable("pwsh").or_else(|| find_executable("powershell")) {
+            return (powershell.to_string_lossy().into_owned(), vec!["-NoLogo".into()]);
+        }
+        let program = std::env::var("COMSPEC")
+            .ok()
             .filter(|s| !s.is_empty())
             .or_else(|| find_executable("cmd").map(|p| p.to_string_lossy().into_owned()))
             .unwrap_or_else(|| "cmd.exe".into());
