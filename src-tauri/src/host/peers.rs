@@ -474,7 +474,7 @@ pub async fn apply_sync_payload(host: &Arc<Host>, incoming: SyncPayload) -> (Syn
             {
                 peers_changed = true;
             }
-            // An empty list is news too: its last session was archived.
+            // An empty list is news too: its last session was removed.
             if host.record_peer_threads(&advertised.host_id, advertised.threads.clone()) {
                 peers_changed = true;
             }
@@ -1304,9 +1304,9 @@ mod tests {
         assert!(b.db.peer(&c.environment_id).is_some(), "B linked C");
         assert!(c.db.peer(&b.environment_id).is_some(), "C automatically back-linked B");
 
-        // A's sessions reach C through B, so a client of C lists them even when it cannot reach A; an archived one stays home.
-        a.db.insert_thread(&ThreadSummary { id: "a-1".into(), cwd: "/w".into(), title: "On A".into(), ..Default::default() }).unwrap();
-        let archived = ThreadSummary { id: "a-2".into(), cwd: "/w".into(), title: "Archived".into(), archived_at: Some(1), ..Default::default() };
+        // A's sessions (including archived) reach C through B, so a client of C lists them even when it cannot reach A.
+        a.db.insert_thread(&ThreadSummary { id: "a-1".into(), cwd: "/w".into(), title: "On A".into(), last_activity: 20, ..Default::default() }).unwrap();
+        let archived = ThreadSummary { id: "a-2".into(), cwd: "/w".into(), title: "Archived".into(), last_activity: 10, archived_at: Some(1), ..Default::default() };
         a.db.insert_thread(&archived).unwrap();
         a.db.update_thread(&archived);
 
@@ -1347,9 +1347,9 @@ mod tests {
         let titles = |peers: Vec<PeerSummary>, id: &str| -> Vec<String> {
             peers.into_iter().find(|p| p.host_id == id).map(|p| p.threads.into_iter().map(|t| t.title).collect()).unwrap_or_default()
         };
-        assert_eq!(titles(list_peers(&b), &a.environment_id), vec!["On A".to_string()], "B lists A's sessions");
+        assert_eq!(titles(list_peers(&b), &a.environment_id), vec!["On A".to_string(), "Archived".to_string()], "B lists A's sessions");
         push_to_peers(b.clone(), None).await;
-        assert_eq!(titles(list_peers(&c), &a.environment_id), vec!["On A".to_string()], "C lists A's sessions through B");
+        assert_eq!(titles(list_peers(&c), &a.environment_id), vec!["On A".to_string(), "Archived".to_string()], "C lists A's sessions through B");
 
         // Also check A's address came through properly.
         assert_eq!(b.db.peer(&a.environment_id).unwrap().address, url_a);
@@ -1560,7 +1560,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn archived_sessions_stay_out_of_sync_until_unarchived() {
+    async fn archived_sessions_sync_with_peers_and_clear_when_unarchived() {
         let (_da, a) = test_host("a");
         let (_db, b) = test_host("b");
         let thread = ThreadSummary {
@@ -1573,17 +1573,24 @@ mod tests {
         crate::host::rpc::set_archived(&a, "t-archived", true).unwrap();
 
         let payload = build_sync_payload(&a);
-        assert!(payload.threads.is_empty(), "archived sessions must not sync to peers");
+        assert_eq!(payload.threads.len(), 1);
+        assert_eq!(payload.threads[0].id, "t-archived");
+        assert!(payload.threads[0].archived_at.is_some());
         apply_sync_payload(&b, payload).await;
-        assert!(b.peer_threads_for(&a.environment_id).is_empty());
+        let synced = b.peer_threads_for(&a.environment_id);
+        assert_eq!(synced.len(), 1);
+        assert_eq!(synced[0].id, "t-archived");
+        assert!(synced[0].archived_at.is_some());
 
         crate::host::rpc::set_archived(&a, "t-archived", false).unwrap();
         let payload = build_sync_payload(&a);
         assert_eq!(payload.threads.len(), 1);
         assert_eq!(payload.threads[0].id, "t-archived");
+        assert!(payload.threads[0].archived_at.is_none());
         apply_sync_payload(&b, payload).await;
         let synced = b.peer_threads_for(&a.environment_id);
         assert_eq!(synced.len(), 1);
         assert_eq!(synced[0].id, "t-archived");
+        assert!(synced[0].archived_at.is_none());
     }
 }

@@ -42,10 +42,9 @@ export function rememberedHosts(): Readonly<Record<string, RememberedHost>> {
   return remembered;
 }
 
-/** Keeps a desktop's most recent unarchived sessions, as a peer passes them on. */
+/** Keeps a desktop's most recent sessions (including archived), as a peer passes them on. */
 export function rememberHost(id: string, name: string, threads: readonly ThreadSummary[]): void {
-  const kept = threads
-    .filter((thread) => thread.archivedAt === null)
+  const kept = [...threads]
     .sort((a, b) => b.lastActivity - a.lastActivity)
     .slice(0, PER_HOST);
   const previous = remembered[id];

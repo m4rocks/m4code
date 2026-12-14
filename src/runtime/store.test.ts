@@ -226,16 +226,27 @@ describe("workspace store", () => {
       lastError: null,
       viaHostId: null,
       clients: [],
-      threads: [thread({ id: "tC", title: "On Gamma", status: "working" })],
+      threads: [
+        thread({ id: "tC", title: "On Gamma", status: "working" }),
+        thread({ id: "tC-arch", title: "Archived on Gamma", archivedAt: 100 }),
+      ],
     };
     const wA = welcome();
     wA.host.environmentId = "env-a";
     wA.threads = [thread({ id: "tA" })];
     wA.peers = [peer];
-    rememberHost("env-d", "Delta", [thread({ id: "tD" })]);
+    rememberHost("env-d", "Delta", [thread({ id: "tD" }), thread({ id: "tD-arch", archivedAt: 200 })]);
     store.getState().applyEnvironmentWelcome("env-a", wA, { isLocal: false });
 
-    expect(store.getState().threadHosts).toEqual({ tA: "env-a", tC: "env-c", tD: "env-d" });
+    expect(store.getState().threadHosts).toEqual({
+      tA: "env-a",
+      tC: "env-c",
+      "tC-arch": "env-c",
+      tD: "env-d",
+      "tD-arch": "env-d",
+    });
+    expect(store.getState().threads["tC-arch"]?.archivedAt).toBe(100);
+    expect(store.getState().threads["tD-arch"]?.archivedAt).toBe(200);
     // A turn its desktop was in when last heard of is not running for all this client knows.
     expect(store.getState().threads.tC?.status).toBe("closed");
     expect(store.getState().remoteHosts).toEqual({
@@ -248,7 +259,7 @@ describe("workspace store", () => {
     wC.host.environmentId = "env-c";
     wC.threads = [thread({ id: "tC2" })];
     store.getState().applyEnvironmentWelcome("env-c", wC, { isLocal: false });
-    expect(store.getState().threadHosts).toEqual({ tA: "env-a", tC2: "env-c", tD: "env-d" });
+    expect(store.getState().threadHosts).toEqual({ tA: "env-a", tC2: "env-c", tD: "env-d", "tD-arch": "env-d" });
     expect(store.getState().remoteHosts).toEqual({ "env-d": { name: "Delta", away: "offline" } });
     forgetHost("env-d");
   });

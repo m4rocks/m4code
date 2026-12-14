@@ -521,11 +521,11 @@ impl Db {
         statement.query_map([], Self::thread_row).unwrap().filter_map(Result::ok).collect()
     }
 
-    /// The most recent unarchived top-level sessions: what a sidebar lists, without the subagents under them.
+    /// The most recent top-level sessions (including archived): what a sidebar lists, without the subagents under them.
     pub fn recent_threads(&self, limit: usize) -> Vec<ThreadSummary> {
         let connection = self.lock();
         let sql = format!(
-            "SELECT {} FROM threads WHERE archived_at IS NULL AND parent_id IS NULL ORDER BY last_activity DESC LIMIT ?1",
+            "SELECT {} FROM threads WHERE parent_id IS NULL ORDER BY last_activity DESC LIMIT ?1",
             Self::THREAD_COLUMNS
         );
         let mut statement = connection.prepare(&sql).unwrap();
@@ -1599,6 +1599,18 @@ mod tests {
 
         db.delete_thread("t");
         assert!(db.attached_github("t").is_empty());
+    }
+
+    #[test]
+    fn recent_threads_includes_archived_top_level_and_excludes_subagents() {
+        let db = Db::in_memory();
+        db.insert_thread(&ThreadSummary { id: "active".into(), cwd: "/w".into(), title: "Active".into(), last_activity: 30, ..Default::default() }).unwrap();
+        db.insert_thread(&ThreadSummary { id: "archived".into(), cwd: "/w".into(), title: "Archived".into(), last_activity: 20, ..Default::default() }).unwrap();
+        db.set_stamp("archived", Stamp::Archived, Some(50));
+        db.insert_thread(&ThreadSummary { id: "child".into(), cwd: "/w".into(), title: "Child".into(), last_activity: 40, parent_id: Some("active".into()), ..Default::default() }).unwrap();
+
+        let ids: Vec<String> = db.recent_threads(10).into_iter().map(|t| t.id).collect();
+        assert_eq!(ids, vec!["active", "archived"]);
     }
 
     #[test]
