@@ -63,6 +63,26 @@ export function themeSetting(settings: JsonValue | null): Theme {
   return settingChoice(settings, "client.theme", THEMES, "system");
 }
 
+export const FAVORITE_MODELS_PATH = "client.favoriteModels";
+
+/** Pinned models shown at the top of the model picker, stored as `"${harness}:${id}"` keys. */
+export function favoriteModelsSetting(settings: JsonValue | null): string[] {
+  const value = readSetting(settings, FAVORITE_MODELS_PATH);
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const keys: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string" || item.length === 0 || seen.has(item)) continue;
+    seen.add(item);
+    keys.push(item);
+  }
+  return keys;
+}
+
+export function toggledFavoriteModel(current: readonly string[], key: string): string[] {
+  return current.includes(key) ? current.filter((item) => item !== key) : [...current, key];
+}
+
 /** The top bar's colour in each scheme (`--background`), which the browser paints the status bar with. */
 const THEME_COLORS = { dark: "#121212", light: "#ffffff" } as const;
 

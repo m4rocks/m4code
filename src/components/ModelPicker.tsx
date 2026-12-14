@@ -1,4 +1,4 @@
-import { Bot, Check, ChevronDown } from "lucide-react";
+import { Bot, Check, ChevronDown, Star } from "lucide-react";
 import { useState } from "react";
 
 import { ComposerChip } from "@/components/ComposerChip";
@@ -6,7 +6,15 @@ import { HarnessLogo } from "@/components/HarnessLogo";
 import { cn } from "@/lib/utils";
 import type { Harness } from "@/protocol/Harness";
 import type { HarnessInfo } from "@/protocol/HarnessInfo";
-import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/ui/command";
+import { useAppStore } from "@/runtime/store";
+import {
+  encodeModel,
+  FAVORITE_MODELS_PATH,
+  favoriteModelsSetting,
+  toggledFavoriteModel,
+} from "@/settings/settings.logic";
+import { writeSetting } from "@/settings/writer";
+import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from "@/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
 import { Slider } from "@/ui/slider";
 
@@ -168,6 +176,69 @@ function byHarness(models: ModelChoice[]): ModelChoice[][] {
   return groups;
 }
 
+function ModelRow({
+  model,
+  value,
+  selected,
+  favorite,
+  showHarnessLogo = false,
+  onSelect,
+  onToggleFavorite,
+}: {
+  model: ModelChoice;
+  value: string;
+  selected: boolean;
+  favorite: boolean;
+  showHarnessLogo?: boolean;
+  onSelect: () => void;
+  onToggleFavorite: () => void;
+}) {
+  return (
+    <CommandItem
+      value={value}
+      keywords={[model.name, model.id, model.harnessName]}
+      onSelect={onSelect}
+      className="group/item"
+    >
+      {showHarnessLogo ? (
+        <HarnessLogo harness={model.harness} className="size-3.5 shrink-0 text-muted-foreground" />
+      ) : null}
+      <span className="min-w-0 flex-1 truncate">{model.name}</span>
+      {selected ? <Check className="size-[15px] shrink-0" aria-hidden="true" /> : null}
+      <button
+        type="button"
+        data-touch="off"
+        aria-label={favorite ? `Remove ${model.name} from favorites` : `Add ${model.name} to favorites`}
+        aria-pressed={favorite}
+        onPointerDown={(event) => event.stopPropagation()}
+        onMouseDown={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+        }}
+        onClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          onToggleFavorite();
+        }}
+        className={cn(
+          "-mr-1 flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-sm transition-opacity hover:bg-muted focus-visible:opacity-100 focus-visible:outline-none",
+          favorite
+            ? "opacity-100"
+            : "opacity-0 group-hover/item:opacity-60 group-data-[selected=true]/item:opacity-60 hover:!opacity-100 max-md:opacity-50",
+        )}
+      >
+        <Star
+          aria-hidden="true"
+          className={cn(
+            "size-3.5",
+            favorite ? "fill-warning text-warning" : "text-muted-foreground",
+          )}
+        />
+      </button>
+    </CommandItem>
+  );
+}
+
 export function ModelPicker({
   picker,
   disabled = false,
@@ -177,6 +248,8 @@ export function ModelPicker({
   appearance = "field",
   ariaLabel,
   className,
+  favorites: favoritesProp,
+  onToggleFavorite: onToggleFavoriteProp,
 }: {
   picker: PickerModel;
   disabled?: boolean;
@@ -188,11 +261,32 @@ export function ModelPicker({
   appearance?: "field" | "composer";
   ariaLabel?: string;
   className?: string;
+  /** Overrides the persisted `client.favoriteModels` list (mainly for tests). */
+  favorites?: readonly string[];
+  onToggleFavorite?: (key: string) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const settings = useAppStore((state) => state.settings);
+  const favorites = favoritesProp ?? favoriteModelsSetting(settings);
+  const favoriteSet = new Set(favorites);
+  const toggleFavorite =
+    onToggleFavoriteProp ??
+    ((key: string) => {
+      writeSetting(FAVORITE_MODELS_PATH, toggledFavoriteModel(favorites, key));
+    });
+
+  const modelByKey = new Map(picker.models.map((model) => [encodeModel(model.harness, model.id), model]));
+  const favoriteModels = favorites
+    .map((key) => modelByKey.get(key))
+    .filter((model): model is ModelChoice => model !== undefined);
+
   const selectedKey = picker.defaultOption?.selected
     ? DEFAULT_VALUE
     : `${picker.selected.harness}:${picker.selected.model}`;
+  const defaultCommandValue =
+    !picker.defaultOption?.selected && favoriteSet.has(selectedKey) && modelByKey.has(selectedKey)
+      ? `fav:${selectedKey}`
+      : selectedKey;
   const hasFooter = picker.thinking !== null;
   const isComposer = appearance === "composer";
   const isDisabled = disabled || (picker.models.length === 0 && !picker.defaultOption && picker.thinking === null);
@@ -252,7 +346,7 @@ export function ModelPicker({
             const hay = [value, ...keywords].join(" ").toLowerCase();
             return words.every((word) => hay.includes(word)) ? 1 : 0;
           }}
-          defaultValue={selectedKey}
+          defaultValue={defaultCommandValue}
           className={cn("min-h-0 flex-1 bg-transparent", hasFooter && "rounded-b-none")}
           // Up and down move through the models; left and right step the thinking level, as the old picker did.
           onKeyDown={(event) => {
@@ -281,23 +375,48 @@ export function ModelPicker({
                 </CommandItem>
               </CommandGroup>
             ) : null}
+            {favoriteModels.length > 0 ? (
+              <>
+                <CommandGroup heading="Favorites">
+                  {favoriteModels.map((model) => {
+                    const key = encodeModel(model.harness, model.id);
+                    return (
+                      <ModelRow
+                        key={`fav:${key}`}
+                        model={model}
+                        value={`fav:${key}`}
+                        selected={key === selectedKey}
+                        favorite
+                        showHarnessLogo
+                        onSelect={() => {
+                          picker.onPickModel(model);
+                          setOpen(false);
+                        }}
+                        onToggleFavorite={() => toggleFavorite(key)}
+                      />
+                    );
+                  })}
+                </CommandGroup>
+                <CommandSeparator />
+              </>
+            ) : null}
             {byHarness(picker.models).map((group) => (
               <CommandGroup key={group[0].harness} heading={group[0].harnessName}>
                 {group.map((model) => {
-                  const key = `${model.harness}:${model.id}`;
+                  const key = encodeModel(model.harness, model.id);
                   return (
-                    <CommandItem
+                    <ModelRow
                       key={key}
+                      model={model}
                       value={key}
-                      keywords={[model.name, model.id, model.harnessName]}
+                      selected={key === selectedKey}
+                      favorite={favoriteSet.has(key)}
                       onSelect={() => {
                         picker.onPickModel(model);
                         setOpen(false);
                       }}
-                    >
-                      <span className="min-w-0 flex-1 truncate">{model.name}</span>
-                      {key === selectedKey ? <Check className="size-[15px]" aria-hidden="true" /> : null}
-                    </CommandItem>
+                      onToggleFavorite={() => toggleFavorite(key)}
+                    />
                   );
                 })}
               </CommandGroup>
