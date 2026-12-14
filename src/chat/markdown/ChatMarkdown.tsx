@@ -17,7 +17,7 @@ import { copyText, openFile } from "../actions";
 import { GenerativeUiBlock, GenerativeUiStreaming } from "./GenerativeUi";
 import { isGenerativeUiLanguage, parseGenerativeUiSpec } from "./generativeUi.logic";
 import { getCachedHighlight, highlightCode } from "./highlight";
-import { linkTarget } from "./link.logic";
+import { isLocalFileHref, linkTarget } from "./link.logic";
 import { markdownBlocks } from "./markdown.logic";
 import { useThemeMode } from "@/hooks/useThemeMode";
 
@@ -187,16 +187,6 @@ const components: Components = {
 
 function localImagePathOf(src: string | undefined): string | null {
   if (!src) return null;
-  if (/^file:\/\//i.test(src)) {
-    try {
-      const parsed = new URL(src);
-      let decoded = decodeURIComponent(parsed.pathname);
-      if (/^\/[A-Za-z]:\//.test(decoded)) decoded = decoded.slice(1);
-      return decoded;
-    } catch {
-      return null;
-    }
-  }
   const target = linkTarget(src, selectedCwd());
   return target.kind === "file" ? target.path : null;
 }
@@ -300,10 +290,10 @@ const sentComponents: Components = {
   },
 };
 
-/** Allow inline `data:image/` and local `file://` URLs alongside standard web URLs so models can embed images. */
+/** Allow inline `data:image/` URLs and local files (`file://`, `C:/…`) alongside standard web URLs, for images and file links. */
 function markdownUrlTransform(url: string): string {
   if (/^data:image\/(?:png|jpe?g|gif|webp|bmp|ico|avif|svg\+xml);/i.test(url)) return url;
-  if (/^file:\/\//i.test(url)) return url;
+  if (isLocalFileHref(url)) return url;
   return defaultUrlTransform(url);
 }
 

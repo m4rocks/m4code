@@ -563,6 +563,8 @@ function reduceEvent(state: AppState, hostId: string, event: Event): Partial<App
   if (
     event.type === "terminal" ||
     event.type === "terminalExit" ||
+    event.type === "lsp" ||
+    event.type === "lspExit" ||
     event.type === "filesChanged" ||
     event.type === "notify"
   ) {

@@ -69,6 +69,9 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `terminal.input` | `{ id, data }` | `null` |
 | `terminal.resize` | `{ id, cols, rows }` | `null` |
 | `terminal.close` | `{ id }` | `null` |
+| `lsp.start` | `{ root, language }` | `{ id, languages }`: the language server for a Monaco `language` in `root` (TypeScript and JavaScript: the bundled `typescript-language-server`, run with Node; Rust: `rust-analyzer`; Go: `gopls`; Python: `pyright-langserver`; C and C++: `clangd`, each from PATH), with every language it serves. `unsupported` for a language with no server, `not_found` when its program is missing. What it writes arrives as `lsp` events (`message` is one JSON-RPC message), delivered only to the socket that started it; `lspExit` says it ended. It stops with that socket |
+| `lsp.send` | `{ id, messages }` | `null`; writes JSON-RPC messages to the server in order. Calls on a socket run concurrently, so a client sends its next batch only after the last one answered. The host fills in `initialize`'s `rootUri` and `workspaceFolders` with `root` |
+| `lsp.stop` | `{ id }` | `null` |
 | `usage.windows` | `{}` | `UsageWindow[]` |
 | `settings.get` | `{}` | the environment settings object |
 | `settings.set` | `{ path: string, value }` or `{ updates: { path: string, value }[] }` (dot paths into the settings object, applied atomically) | `null` |

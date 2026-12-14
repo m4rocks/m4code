@@ -83,7 +83,7 @@ export function EditorPane() {
             <Suspense
               fallback={<div className="flex h-full items-center justify-center text-xs text-subtle-foreground">Loading editor…</div>}
             >
-              <FileTab key={tab.path} path={tab.path} />
+              <FileTab key={tab.path} path={tab.path} root={root} />
             </Suspense>
           ) : (
             <DiffTab key={tabKey(tab)} tab={tab} />

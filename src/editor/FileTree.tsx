@@ -32,13 +32,13 @@ import { openTerminalIn } from "@/terminal/tabs.logic";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/ui/context-menu";
 import { ScrollArea } from "@/ui/scroll-area";
 
-import { basename, dirname, relativePath } from "./editor.logic";
+import { basename, dirname, isSamePath, relativePath } from "./editor.logic";
 import { useEditor } from "./editorStore";
 import { FileTreeDialogs, pasteInto, useFileTreeUi, useTreeRefresh } from "./fileTreeActions";
 
 /**
- * The editor's file list: the project's folders and files, read one folder at a time as it opens (the host leaves
- * out what git ignores), and a click opens the file in a tab. A right click on a row, or on the space under the rows,
+ * The editor's file list: the project's folders and files, read one folder at a time as it opens (what git ignores
+ * shows greyed), and a click opens the file in a tab. A right click on a row, or on the space under the rows,
  * offers what else there is to do (`fileTreeActions.tsx` does the work on the host).
  */
 export function FileTree({ root }: { root: string }) {
@@ -49,7 +49,7 @@ export function FileTree({ root }: { root: string }) {
           {lastPathSegment(root)}
         </span>
       </div>
-      <EntryMenu root={root} entry={{ name: lastPathSegment(root), path: root, dir: true }} isRoot>
+      <EntryMenu root={root} entry={{ name: lastPathSegment(root), path: root, dir: true, ignored: false }} isRoot>
         <div className="min-h-0 flex-1">
           <ScrollArea className="h-full">
             <div role="tree" className="pb-2">
@@ -229,7 +229,7 @@ function FolderNode({ root, entry, depth }: { root: string; entry: DirEntry; dep
           ) : (
             <Folder aria-hidden className="size-[15px] shrink-0 text-muted-foreground" />
           )}
-          <span className="truncate text-foreground">{entry.name}</span>
+          <span className={cn("truncate", entry.ignored ? "text-subtle-foreground" : "text-foreground")}>{entry.name}</span>
         </button>
       </EntryMenu>
       {open ? (
@@ -244,7 +244,7 @@ function FolderNode({ root, entry, depth }: { root: string; entry: DirEntry; dep
 function FileNode({ root, entry, depth }: { root: string; entry: DirEntry; depth: number }) {
   const active = useEditor((store) => {
     const tab = store.tabs[store.active];
-    return tab?.kind === "file" && tab.path === entry.path;
+    return tab?.kind === "file" && isSamePath(tab.path, entry.path);
   });
   return (
     <EntryMenu root={root} entry={entry}>
@@ -258,7 +258,7 @@ function FileNode({ root, entry, depth }: { root: string; entry: DirEntry; depth
         style={{ paddingLeft: 8 + depth * 12 + 18 }}
       >
         <File aria-hidden className="size-[15px] shrink-0 text-subtle-foreground" />
-        <span className="truncate text-foreground/90">{entry.name}</span>
+        <span className={cn("truncate", entry.ignored ? "text-subtle-foreground" : "text-foreground/90")}>{entry.name}</span>
       </button>
     </EntryMenu>
   );

@@ -96,7 +96,7 @@ fn home() -> Result<PathBuf, RpcError> {
 
 /// A folder's entries, folders first and then by name (case-folded, so `a` and `A` stay together). Dot-files stay when
 /// `keep_hidden`, as a project listing keeps `.gitignore`; the picker's home listing leaves them out. `.git` never
-/// appears, and neither does whatever `ignore` hides.
+/// appears. What `ignore` holds back is still listed, marked `ignored`, so the editor can grey it out.
 fn level(dir: &Path, keep_hidden: bool, ignore: Option<&Ignored>) -> Result<Vec<DirEntry>, RpcError> {
     if !dir.is_dir() {
         return Err(if dir.exists() {
@@ -106,21 +106,19 @@ fn level(dir: &Path, keep_hidden: bool, ignore: Option<&Ignored>) -> Result<Vec<
         });
     }
     let read = std::fs::read_dir(dir).map_err(|e| RpcError::new(ErrorCode::Failed, format!("Could not list that folder: {e}")))?;
-    let mut found: Vec<(String, PathBuf, bool)> = Vec::new();
+    let mut entries: Vec<DirEntry> = Vec::new();
     for entry in read.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         if name == ".git" || (!keep_hidden && name.starts_with('.')) {
             continue;
         }
         let path = entry.path();
-        if ignore.is_some_and(|rules| rules.hides(&path)) {
-            continue;
-        }
-        found.push((name, path.clone(), entry.file_type().is_ok_and(|t| t.is_dir())));
+        let ignored = ignore.is_some_and(|rules| rules.hides(&path));
+        let dir = entry.file_type().is_ok_and(|t| t.is_dir());
+        entries.push(DirEntry { name, path: path.to_string_lossy().into_owned(), dir, ignored });
     }
-    found.sort_by_cached_key(|(name, _, is_dir)| (!*is_dir, name.to_lowercase()));
-    let entries = found.into_iter().map(|(name, path, dir)| DirEntry { name, path: path.to_string_lossy().into_owned(), dir });
-    Ok(entries.collect())
+    entries.sort_by_cached_key(|entry| (!entry.dir, entry.name.to_lowercase()));
+    Ok(entries)
 }
 
 /// What `dir`'s repository holds back from a listing. `files::list` walks a whole tree and has this check inside its
@@ -613,5 +611,19 @@ mod tests {
         assert_eq!(listed.as_array().unwrap().len(), 1);
         let error = list(&host, json!({"root": project.to_string_lossy(), "path": elsewhere.to_string_lossy()})).await.unwrap_err();
         assert_eq!(error.code, ErrorCode::Forbidden);
+    }
+
+    #[tokio::test]
+    async fn a_listing_keeps_ignored_entries_and_marks_them() {
+        let (host, data) = host();
+        let project = data.path().join("project");
+        std::fs::create_dir_all(project.join("target")).unwrap();
+        git2::Repository::init(&project).unwrap();
+        std::fs::write(project.join(".gitignore"), "target/\n").unwrap();
+        std::fs::write(project.join("a.rs"), "").unwrap();
+        let listed = list(&host, json!({"root": project.to_string_lossy()})).await.unwrap();
+        let marks: Vec<(&str, bool)> =
+            listed.as_array().unwrap().iter().map(|e| (e["name"].as_str().unwrap(), e["ignored"].as_bool().unwrap())).collect();
+        assert_eq!(marks, [("target", true), (".gitignore", false), ("a.rs", false)]);
     }
 }

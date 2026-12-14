@@ -41,6 +41,24 @@ export const monacoEnvironment: monaco.Environment = {
 
 loader.config({ monaco });
 
+// The TypeScript worker sees one open file, never the project's `node_modules` or `tsconfig`, so its semantic checks
+// flag every import as missing. Syntax errors stay; JSX parses (the model's `.tsx` / `.jsx` name enables it).
+for (const defaults of [monaco.typescript.typescriptDefaults, monaco.typescript.javascriptDefaults]) {
+  defaults.setDiagnosticsOptions({ noSemanticValidation: true, noSyntaxValidation: false });
+  defaults.setCompilerOptions({
+    ...defaults.getCompilerOptions(),
+    jsx: monaco.typescript.JsxEmit.Preserve,
+    allowJs: true,
+    allowNonTsExtensions: true,
+    target: monaco.typescript.ScriptTarget.ESNext,
+  });
+}
+
+/** The model URI for a host path: the real file name, so the language services know `.tsx` from `.ts`. */
+export function modelPath(path: string): string {
+  return monaco.Uri.file(path.replace(/\\/g, "/")).toString();
+}
+
 export const EDITOR_OPTIONS: monaco.editor.IStandaloneEditorConstructionOptions = {
   fontFamily: EDITOR_FONT,
   fontSize: 13,

@@ -392,7 +392,7 @@ async fn connection(host: Arc<Host>, socket: WebSocket, identity: Identity, toke
                     continue;
                 }
                 // A terminal's bytes belong to the socket that opened it.
-                if !host.terminals.visible_to(&published.event, &connection) {
+                if !host.terminals.visible_to(&published.event, &connection) || !host.language_servers.visible_to(&published.event, &connection) {
                     continue;
                 }
                 let message = json!({"jsonrpc": "2.0", "method": "event", "params": published.event}).to_string();
@@ -479,6 +479,7 @@ async fn connection(host: Arc<Host>, socket: WebSocket, identity: Identity, toke
     forward.abort();
     // Its terminals belong to this socket: close them so no PTY outlives the connection that drove it.
     terminals::close_of(&host, &connection).await;
+    super::lsp::close_of(&host, &connection);
     drop(out_tx);
     let _ = writer.await;
 }

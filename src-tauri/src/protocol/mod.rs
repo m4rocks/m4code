@@ -24,7 +24,7 @@ pub const CAPABILITIES: &[&str] = &[
     "thread.snooze", "thread.pin", "thread.archive", "usage.windows", "usage.pace",
     "git.status", "git.diff", "git.commit", "git.push", "git.checkpoints", "git.worktrees", "worktrees.switch", "files.read",
     "files.write", "files.search", "terminal", "skills", "github", "platform", "devices.pair", "peers", "handoff", "side-chat",
-    "cards",
+    "cards", "lsp",
 ];
 
 /// `GET /.well-known/m4code/host`, unauthenticated.
@@ -386,6 +386,10 @@ pub enum Event {
     State { thread_id: String, state: ThreadState },
     Terminal { id: String, data: String },
     TerminalExit { id: String, code: Option<i32> },
+    /// One JSON-RPC message from a language server (`lsp.start`), delivered only to the socket that started it.
+    Lsp { id: String, message: Value },
+    /// The language server ended; its id is gone.
+    LspExit { id: String },
     FilesChanged { root: String, paths: Vec<String> },
     Notify { thread_id: Option<String>, title: String, body: String, kind: NotifyKind },
 }
@@ -521,6 +525,9 @@ pub struct DirEntry {
     pub name: String,
     pub path: String,
     pub dir: bool,
+    /// Git ignores it. The editor's tree still lists it, greyed out; a host from before this field sends none.
+    #[serde(default)]
+    pub ignored: bool,
 }
 
 /// A definition `files.symbols` found: a function, type or constant, where it is, and what kind it is.

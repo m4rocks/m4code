@@ -699,7 +699,7 @@
    outside any layer so it beats a component's own `h-*`, `size-*` or `min-*` classes; content stays centred because the
    stock components are `inline-flex` with `justify-center`. Toggles that draw their own shape (checkbox, switch, radio,
    slider) keep theirs. The top bar and input groups grow to hold them; an element that must stay small opts out with
-   `data-touch="off"`. */
+   `data-touch="off"`. Monaco lays out its own widgets at fixed sizes, so nothing inside `.monaco-editor` grows. */
 :root {
   --touch-target: 2.5rem;
 }
@@ -717,7 +717,7 @@
   }
 
   /* A press shows under the finger, as a native control dims while held: touch screens have no hover to show it. */
-  :is(button, [role="button"], a[href]):not(:disabled, [aria-disabled="true"], [data-touch="off"]):active {
+  :is(button, [role="button"], a[href]):not(:disabled, [aria-disabled="true"], [data-touch="off"], .monaco-editor *):active {
     opacity: 0.6;
     transition: opacity 0ms;
   }
@@ -759,7 +759,7 @@
       a[href],
       select,
       input:not([type="checkbox"], [type="radio"], [type="range"], [type="hidden"], [data-slot="input-group-control"])
-    ):not([role="checkbox"], [role="switch"], [role="radio"], [role="slider"], [data-touch="off"]) {
+    ):not([role="checkbox"], [role="switch"], [role="radio"], [role="slider"], [data-touch="off"], .monaco-editor *) {
     min-height: var(--touch-target);
   }
 
@@ -768,7 +768,8 @@
       [role="switch"],
       [role="radio"],
       [role="slider"],
-      [data-touch="off"]
+      [data-touch="off"],
+      .monaco-editor *
     ) {
     min-width: var(--touch-target);
   }

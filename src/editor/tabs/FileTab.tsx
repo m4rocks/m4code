@@ -6,7 +6,8 @@ import { api } from "@/runtime/api";
 
 import { fileProblem, fileProblemMessage, languageForPath, type FileProblem } from "../editor.logic";
 import { useEditor } from "../editorStore";
-import { EDITOR_OPTIONS, monacoTheme } from "../monacoSetup";
+import { EDITOR_OPTIONS, modelPath, monacoTheme } from "../monacoSetup";
+import { ensureLanguageServer } from "../languageServer";
 import { useFileChanged } from "../useFileChanged";
 import { useThemeMode } from "@/hooks/useThemeMode";
 
@@ -32,11 +33,16 @@ function rememberFileView(path: string, next: Exclude<View, { kind: "loading" }>
  * from the store, so an unsaved edit survives a look at another tab. A file the host says is binary or enormous
  * shows a sentence instead of the editor.
  */
-export function FileTab({ path }: { path: string }) {
+export function FileTab({ path, root }: { path: string; root: string | null }) {
   const mode = useThemeMode();
   const draft = useEditor((store) => store.drafts[path]);
   const setDraft = useEditor((store) => store.setDraft);
   const revision = useFileChanged(path);
+  const language = languageForPath(path);
+
+  useEffect(() => {
+    if (root !== null) ensureLanguageServer(root, language);
+  }, [root, language]);
   const [view, setView] = useState<View>(() => fileViewCache.get(path) ?? { kind: "loading" });
   const [generation, setGeneration] = useState(0);
 
@@ -112,8 +118,9 @@ export function FileTab({ path }: { path: string }) {
       key={generation}
       height="100%"
       theme={monacoTheme(mode)}
+      path={modelPath(path)}
       defaultValue={text}
-      defaultLanguage={languageForPath(path)}
+      defaultLanguage={language}
       options={EDITOR_OPTIONS}
       loading={<div className="flex h-full items-center justify-center text-xs text-subtle-foreground">Loading editor…</div>}
       onMount={(editor, instance) => {

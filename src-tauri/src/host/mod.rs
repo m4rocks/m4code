@@ -5,6 +5,7 @@ pub mod attached;
 pub mod auth;
 pub mod bridge;
 pub mod fresh;
+pub mod lsp;
 pub mod peers;
 pub mod push;
 pub mod rpc;
@@ -48,6 +49,7 @@ pub struct Host {
     seq: std::sync::atomic::AtomicU64,
     titled: Mutex<HashSet<String>>,
     pub terminals: terminals::Terminals,
+    pub language_servers: lsp::LanguageServers,
     pub auth: auth::Auth,
     harnesses: Mutex<Vec<HarnessInfo>>,
     /// Harnesses whose models are being asked for, so a second refresh doesn't start a second adapter.
@@ -110,6 +112,7 @@ impl Host {
             seq: Default::default(),
             titled: Default::default(),
             terminals: Default::default(),
+            language_servers: Default::default(),
             auth: auth::Auth::default(),
             harnesses: Default::default(),
             probing: Default::default(),

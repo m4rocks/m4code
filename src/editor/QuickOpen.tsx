@@ -13,7 +13,7 @@ const DEBOUNCE_MS = 120;
 
 /**
  * Mod+P: the host's file search for the open session's folder, opened into a tab. The query goes to `files.search`
- * rather than a client-side index, so it sees the whole tree including what git ignores.
+ * rather than a client-side index, so it sees the whole tree except what git ignores (the tree lists that, greyed).
  */
 export function QuickOpen({ root }: { root: string | null }) {
   const open = useEditor((store) => store.quickOpen);

@@ -114,7 +114,8 @@ export function languageForPath(path: string): string {
 export function tabKey(tab: EditorTab): string {
   switch (tab.kind) {
     case "file":
-      return `file:${tab.path}`;
+      // The tree hands out the host's `C:\…\a.ts`, quick open and chat links `C:\…/a.ts`: one file, one tab.
+      return `file:${normalizePath(tab.path)}`;
     case "diff":
       return `diff:${tab.cwd}:${tab.path ?? ""}:${tab.staged ? "staged" : "worktree"}`;
     case "checkpoint":
@@ -170,7 +171,6 @@ export function resolvePath(root: string, path: string): string {
   return isAbsolutePath(path) ? path : joinPath(root, path);
 }
 
-/** Two paths naming the same file. The host may report either separator. */
 /** `path` as it reads from `root`, the way the composer's references name files; a path outside `root` stays whole. */
 export function relativePath(root: string, path: string): string {
   const base = normalizePath(root);
@@ -178,12 +178,14 @@ export function relativePath(root: string, path: string): string {
   return full.startsWith(`${base}/`) ? full.slice(base.length + 1) : path;
 }
 
+/** Two paths naming the same file. The host may report either separator. */
 export function isSamePath(left: string, right: string): boolean {
   return normalizePath(left) === normalizePath(right);
 }
 
 function normalizePath(path: string): string {
-  return path.replace(/\\/g, "/").replace(/\/+$/, "");
+  // Windows drive letters come either way (`C:` from the host, `c:` from a `file:` URI); case means nothing there.
+  return path.replace(/\\/g, "/").replace(/\/+$/, "").replace(/^([a-z]):/, (drive) => drive.toUpperCase());
 }
 
 /** A readable size for the notices about files the editor will not open. */
@@ -219,4 +221,32 @@ export function fileProblemMessage(problem: FileProblem, size: number): string {
 export function rgbaToHex(red: number, green: number, blue: number, alpha: number): string {
   const byte = (value: number) => Math.round(value).toString(16).padStart(2, "0");
   return `#${byte(red)}${byte(green)}${byte(blue)}${alpha >= 255 ? "" : byte(alpha)}`;
+}
+
+/**
+ * Gives every capability in an `initialize` answer a selector for the server's own languages. Without one, Monaco's
+ * client registers it for every language, and a Rust file would ask the TypeScript server for its hovers too.
+ */
+export function scopeCapabilities(capabilities: Record<string, unknown>, languages: readonly string[]): void {
+  const documentSelector = languages.map((language) => ({ language }));
+  for (const [key, value] of Object.entries(capabilities)) {
+    if (!key.endsWith("Provider") || value === false || value === undefined || value === null) continue;
+    capabilities[key] = typeof value === "object" ? { ...value, documentSelector } : { documentSelector };
+  }
+}
+
+/** LSP's "request cancelled", "content modified" and "server cancelled": the answer is stale, not wrong. */
+const STALE_ANSWER_CODES = new Set([-32800, -32801, -32802]);
+
+/**
+ * Whether a server's error answer only means "not now": the file changed while it worked, it cancelled the request,
+ * or (rust-analyzer while it loads the workspace or catches up with an edit) it does not know the file or position
+ * yet. Monaco's client throws every error answer as an unhandled rejection, where VS Code's stays quiet, so these
+ * become empty answers. Pull diagnostics keep theirs: an empty answer is no diagnostic report, and the client asks again.
+ */
+export function isTransientLspError(method: string, error: { code: unknown; message?: unknown }): boolean {
+  if (method === "textDocument/diagnostic") return false;
+  if (typeof error.code === "number" && STALE_ANSWER_CODES.has(error.code)) return true;
+  const message = typeof error.message === "string" ? error.message : "";
+  return message.startsWith("file not found") || message.startsWith("Invalid offset");
 }

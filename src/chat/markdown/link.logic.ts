@@ -24,6 +24,7 @@ const ANY_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 export function filePathOf(href: string): string | null {
   const trimmed = href.trim();
   if (trimmed === "" || trimmed.startsWith("#")) return null;
+  if (/^file:\/\//i.test(trimmed)) return pathOfFileUrl(trimmed);
   // A Windows path looks like a scheme to the pattern above; it is a path, and the host wants it whole.
   if (ANY_SCHEME.test(trimmed) && !isAbsolutePath(trimmed)) return null;
   let path = trimmed;
@@ -33,6 +34,24 @@ export function filePathOf(href: string): string | null {
   if (line) path = path.slice(0, line.index);
   path = path.replace(/^\.\//, "");
   return path === "" ? null : path;
+}
+
+/** The path of a `file://` URL, `/C:/…` read as `C:/…`; null when it does not parse. */
+function pathOfFileUrl(url: string): string | null {
+  try {
+    const decoded = decodeURIComponent(new URL(url).pathname);
+    return /^\/[A-Za-z]:\//.test(decoded) ? decoded.slice(1) : decoded;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether react-markdown's URL check must leave `href` alone: a `file://` URL or a Windows path such as `C:/a.ts`,
+ * which it would otherwise read as an unknown scheme and blank out.
+ */
+export function isLocalFileHref(href: string): boolean {
+  return /^file:\/\//i.test(href) || isAbsolutePath(href);
 }
 
 /** Where a markdown link points: out of the app, into the editor, or nowhere. */
