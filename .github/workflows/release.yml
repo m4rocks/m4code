@@ -45,8 +45,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS builds each architecture on its own: a universal build fuses only the app's binary, and bundling then
-        # fails on the crate's other binary (fake-agent). The updater feed lists the two architectures separately.
+        # macOS is Apple Silicon only: there is no x86_64 (Intel) build, and the updater feed has no darwin-x86_64 entry.
         include:
           - os: ubuntu-22.04
             target: ""
@@ -54,8 +53,6 @@ jobs:
             target: ""
           - os: macos-latest
             target: aarch64-apple-darwin
-          - os: macos-latest
-            target: x86_64-apple-darwin
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
