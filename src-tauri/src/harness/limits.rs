@@ -51,7 +51,8 @@ pub const NUDGE_THRESHOLD: f32 = 0.90;
 /// Drift tolerance when comparing `resets_at` timestamps for the same quota window.
 /// Providers like Codex compute `resets_at` from remaining seconds, so consecutive readings
 /// in the same 5-hour or 7-day window can jitter by ±1s (or a few seconds across sources).
-const RESET_WINDOW_TOLERANCE_SECS: i64 = 300;
+/// In milliseconds, like the stored `resets_at` and the `now` the session passes in.
+const RESET_WINDOW_TOLERANCE_MS: i64 = 5 * 60 * 1000;
 
 /// One-time runway warning emitted when a working model approaches its usage limit.
 #[derive(Clone, Debug, PartialEq)]
@@ -104,7 +105,7 @@ impl RunwayTracker {
     fn slot_for<'a>(slot: &'a mut Option<WindowSample>, limit: &crate::store::RateLimit, tokens: u64) -> &'a mut WindowSample {
         let util = limit.utilization.unwrap_or(0.0);
         let reset_changed = slot.as_ref().is_some_and(|s| match (s.resets_at, limit.resets_at) {
-            (Some(prev), Some(next)) => (next - prev).abs() >= RESET_WINDOW_TOLERANCE_SECS,
+            (Some(prev), Some(next)) => (next - prev).abs() >= RESET_WINDOW_TOLERANCE_MS,
             _ => util + 0.10 < s.start_util,
         });
         if slot.is_none() || reset_changed {
@@ -249,18 +250,19 @@ mod tests {
             seven_day: None,
         };
         // Baseline at 80% with 100k tokens burned so far: below threshold.
-        assert!(tracker.observe(&at(0.80, 1000), 100_000, true, 100).is_none());
+        let hour = 3_600_000;
+        assert!(tracker.observe(&at(0.80, 5 * hour), 100_000, true, hour).is_none());
         // Jump to 92% after burning 360k more tokens (12% = 360k -> 8% left ≈ 240k -> 200k–300k).
-        let nudge = tracker.observe(&at(0.92, 1000), 460_000, true, 200).expect("should nudge at 92%");
+        let nudge = tracker.observe(&at(0.92, 5 * hour), 460_000, true, 2 * hour).expect("should nudge at 92%");
         assert_eq!(nudge.window_label, "5-hour");
         assert_eq!(nudge.percent_used, 92);
         assert_eq!(nudge.remaining_range, Some((200_000, 300_000)));
         assert!(nudge.message.contains("200k–300k tokens"), "{}", nudge.message);
         assert!(nudge.message.contains("Auto-handoff will happen"), "{}", nudge.message);
         // Same window does not nudge again.
-        assert!(tracker.observe(&at(0.95, 1000), 550_000, true, 250).is_none());
+        assert!(tracker.observe(&at(0.95, 5 * hour), 550_000, true, 3 * hour).is_none());
         // New reset window re-arms the tracker.
-        assert!(tracker.observe(&at(0.91, 2000), 600_000, false, 1100).is_some());
+        assert!(tracker.observe(&at(0.91, 10 * hour), 600_000, false, 6 * hour).is_some());
     }
 
     #[test]
@@ -271,13 +273,18 @@ mod tests {
             five_hour: Some(RateLimit { utilization: Some(util), resets_at: reset, seen_at: 100 }),
             seven_day: None,
         };
-        assert!(tracker.observe(&at(0.89, Some(1_795_743_798)), 100_000, true, 100).is_none());
-        assert!(tracker.observe(&at(0.90, Some(1_795_743_797)), 120_000, true, 110).is_some());
-        // ±1s jitter or missing resets_at in the same window must not re-nudge.
-        assert!(tracker.observe(&at(0.90, Some(1_795_743_798)), 130_000, true, 115).is_none());
-        assert!(tracker.observe(&at(0.91, Some(1_795_743_797)), 140_000, true, 120).is_none());
-        assert!(tracker.observe(&at(0.92, None), 150_000, true, 125).is_none());
-        assert!(tracker.observe(&at(0.92, Some(1_795_743_798)), 160_000, true, 130).is_none());
+        // Milliseconds, as `usage_windows` stores them and `now_ms()` gives them.
+        let reset = 1_795_743_798_000;
+        let now = 1_795_000_000_000;
+        assert!(tracker.observe(&at(0.89, Some(reset)), 100_000, true, now).is_none());
+        assert!(tracker.observe(&at(0.90, Some(reset - 1_000)), 120_000, true, now + 60_000).is_some());
+        // ±1s (and a few seconds') jitter or missing resets_at in the same window must not re-nudge.
+        assert!(tracker.observe(&at(0.90, Some(reset)), 130_000, true, now + 120_000).is_none());
+        assert!(tracker.observe(&at(0.91, Some(reset - 1_000)), 140_000, true, now + 180_000).is_none());
+        assert!(tracker.observe(&at(0.92, None), 150_000, true, now + 240_000).is_none());
+        assert!(tracker.observe(&at(0.92, Some(reset + 4_000)), 160_000, true, now + 300_000).is_none());
+        // A genuinely new window (a week later) re-arms it.
+        assert!(tracker.observe(&at(0.91, Some(reset + 7 * 86_400_000)), 170_000, true, reset + 1).is_some());
     }
 
     #[test]
