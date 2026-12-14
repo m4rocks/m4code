@@ -149,9 +149,10 @@ fn build_main_window(app: &AppHandle) -> tauri::Result<()> {
         .title_bar_style(tauri::TitleBarStyle::Overlay)
         .hidden_title(true)
         .traffic_light_position(tauri::LogicalPosition::new(16.0, 20.0));
-    let window = builder.build()?;
     #[cfg(windows)]
-    watch_webview_process(app, &window);
+    watch_webview_process(app, &builder.build()?);
+    #[cfg(not(windows))]
+    builder.build()?;
     Ok(())
 }
 
