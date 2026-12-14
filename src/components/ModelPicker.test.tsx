@@ -1,6 +1,8 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 
+import { useAppStore } from "@/runtime/store";
+
 import { ModelPicker, type PickerModel } from "./ModelPicker";
 
 beforeAll(() => {
@@ -17,6 +19,7 @@ beforeAll(() => {
 
 afterEach(() => {
   cleanup();
+  useAppStore.setState({ settings: null });
 });
 
 describe("ModelPicker thinking slider", () => {
@@ -57,5 +60,71 @@ describe("ModelPicker thinking slider", () => {
 
     fireEvent.click(high);
     expect(onPick).toHaveBeenCalledWith("high");
+  });
+});
+
+describe("ModelPicker favorites", () => {
+  const models: PickerModel["models"] = [
+    { harness: "claude", harnessName: "Claude Code", id: "sonnet", name: "Claude Sonnet" },
+    { harness: "codex", harnessName: "Codex", id: "gpt-5.4", name: "GPT-5.4" },
+    { harness: "codex", harnessName: "Codex", id: "gpt-5.4-mini", name: "GPT-5.4 Mini" },
+  ];
+
+  function makePicker(onPickModel = vi.fn()): PickerModel {
+    return {
+      models,
+      selected: { harness: "claude", model: "sonnet" },
+      modelName: "Claude Sonnet",
+      effortName: null,
+      onPickModel,
+      thinking: null,
+    };
+  }
+
+  it("toggles a favorite without selecting the model or closing the popover", () => {
+    const onPickModel = vi.fn();
+    const onToggleFavorite = vi.fn();
+    render(<ModelPicker picker={makePicker(onPickModel)} favorites={[]} onToggleFavorite={onToggleFavorite} />);
+
+    fireEvent.click(screen.getByRole("button", { name: /Model: Claude Sonnet/ }));
+    expect(screen.queryByText("Favorites")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Add GPT-5.4 to favorites" }));
+
+    expect(onToggleFavorite).toHaveBeenCalledWith("codex:gpt-5.4");
+    expect(onPickModel).not.toHaveBeenCalled();
+    expect(screen.getByPlaceholderText("Search models")).toBeTruthy();
+  });
+
+  it("shows favorited models at the top in favorite order, skips unavailable ones, and picks from Favorites", () => {
+    const onPickModel = vi.fn();
+    const onToggleFavorite = vi.fn();
+    render(
+      <ModelPicker
+        picker={makePicker(onPickModel)}
+        favorites={["codex:gpt-5.4-mini", "antigravity:missing", "claude:sonnet"]}
+        onToggleFavorite={onToggleFavorite}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Model: Claude Sonnet/ }));
+
+    expect(screen.getByText("Favorites")).toBeTruthy();
+    const options = screen.getAllByRole("option");
+    expect(options[0].textContent).toContain("GPT-5.4 Mini");
+    expect(options[1].textContent).toContain("Claude Sonnet");
+
+    fireEvent.click(options[0]);
+    expect(onPickModel).toHaveBeenCalledWith(models[2]);
+  });
+
+  it("reads persisted favorites from store settings by default", () => {
+    useAppStore.setState({ settings: { client: { favoriteModels: ["codex:gpt-5.4"] } } });
+    render(<ModelPicker picker={makePicker()} />);
+
+    fireEvent.click(screen.getByRole("button", { name: /Model: Claude Sonnet/ }));
+    expect(screen.getByText("Favorites")).toBeTruthy();
+    const removeButtons = screen.getAllByRole("button", { name: "Remove GPT-5.4 from favorites" });
+    expect(removeButtons).toHaveLength(2);
   });
 });
