@@ -1,21 +1,32 @@
-import { ExternalLink } from "lucide-react";
-import { Fragment } from "react";
+import { ExternalLink, Gauge, TrendingDown, TrendingUp } from "lucide-react";
+import { Fragment, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import { HarnessLogo } from "@/components/HarnessLogo";
 import { MeterBar, harnessMeterTone } from "@/components/MeterBar";
 import { RefreshButton } from "@/components/RefreshButton";
-import { formatResetIn } from "@/context/format.logic";
+import { formatDuration, formatResetIn } from "@/context/format.logic";
 import { harnessLabel } from "@/context/session.logic";
-import { usagePools, windowFraction, type UsagePool } from "@/context/usage.logic";
+import {
+  usagePools,
+  windowElapsedShare,
+  windowFraction,
+  windowPace,
+  windowPaceMark,
+  type UsagePool,
+} from "@/context/usage.logic";
 import { useNow } from "@/hooks/useNow";
 import { messageOf } from "@/lib/errors";
 import type { Harness } from "@/protocol/Harness";
+import type { Pace } from "@/protocol/Pace";
 import type { UsageWindow } from "@/protocol/UsageWindow";
 import { usePlatform } from "@/platform/usePlatform";
 import { api } from "@/runtime/api";
 import { useAppStore } from "@/runtime/store";
 import { settingChoice } from "@/settings/settings.logic";
+import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/ui/hover-card";
+
+import { wakeTimeLabel } from "./sessionList.logic";
 
 /**
  * The foot of the sessions sidebar, as the old app drew it: a 30px label column holding the refresh control and each
@@ -50,13 +61,56 @@ function countdown(resetsAt: number | null, now: number): string | null {
   return period.replace(" ", "");
 }
 
+function PopoverRow({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="grid grid-cols-[4.5rem_minmax(0,1fr)] items-baseline gap-x-3">
+      <span className="text-subtle-foreground">{label}</span>
+      <span className="min-w-0 text-foreground tabular-nums">{children}</span>
+    </div>
+  );
+}
+
+function PaceSummary({ pace }: { pace: Exclude<Pace, { kind: "unknown" }> }) {
+  if (pace.kind === "ahead") {
+    return (
+      <span className="inline-flex items-center gap-1 text-warning">
+        <TrendingUp aria-hidden className="size-3.5 shrink-0" />
+        <span>Ahead (+{Math.round(pace.points)}%)</span>
+      </span>
+    );
+  }
+  if (pace.kind === "behind") {
+    return (
+      <span className="inline-flex items-center gap-1 text-success">
+        <TrendingDown aria-hidden className="size-3.5 shrink-0" />
+        <span>Under (-{Math.round(pace.points)}%)</span>
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1 text-muted-foreground">
+      <Gauge aria-hidden className="size-3.5 shrink-0" />
+      <span>On pace</span>
+    </span>
+  );
+}
+
+function updatedLabel(checkedAt: number, now: number): string {
+  const age = Math.max(0, now - checkedAt);
+  return age < 60_000 ? "just now" : `${formatDuration(age)} ago`;
+}
+
 function Meter({
   harness,
+  poolName,
+  windowLabel,
   window,
   left,
   now,
 }: {
   harness: Harness;
+  poolName: string | null;
+  windowLabel: string;
   window: UsageWindow | undefined;
   left: boolean;
   now: number;
@@ -65,18 +119,87 @@ function Meter({
   const stale = window !== undefined && now - window.checkedAt > STALE_AFTER_MS;
   const shown = used === null ? null : left ? 1 - used : used;
   // A window that has never been used reports a reset at 0 rather than none: it has nothing to count down to.
-  const reset = window === undefined || !window.resetsAt ? null : countdown(window.resetsAt, now);
+  const resetsAt = window !== undefined && window.resetsAt ? window.resetsAt : null;
+  const reset = resetsAt === null ? null : countdown(resetsAt, now);
+  const resetFull = resetsAt === null ? null : formatResetIn(resetsAt, now);
+  const elapsed = window === undefined ? null : windowElapsedShare(window, now);
+  const mark = window === undefined ? null : windowPaceMark(window, now, left);
+  const pace = window === undefined ? ({ kind: "unknown" } as const) : windowPace(window, now);
+  const usedPct = used === null ? null : Math.round(used * 100);
+  const leftPct = usedPct === null ? null : 100 - usedPct;
+  const heading = poolName === null ? harnessLabel(harness) : `${harnessLabel(harness)} · ${poolName}`;
+  const ariaLabel =
+    window === undefined
+      ? `${heading} ${windowLabel}: no reading yet`
+      : `${heading} ${windowLabel}: ${left ? `${leftPct}% left` : `${usedPct}% used`}${resetFull === null ? "" : resetFull === "now" ? ", resets now" : `, resets in ${resetFull}`}`;
+
   return (
-    <MeterBar
-      fraction={shown}
-      severity={used}
-      detail={reset}
-      tone={harnessMeterTone(harness)}
-      dimmed={stale}
-      title={
-        window === undefined ? "No reading yet" : `${window.label}${reset === null ? "" : `, resets in ${reset}`}`
-      }
-    />
+    <HoverCard>
+      <HoverCardTrigger asChild>
+        <MeterBar
+          fraction={shown}
+          severity={used}
+          detail={reset}
+          tone={harnessMeterTone(harness)}
+          dimmed={stale}
+          mark={mark}
+          tabIndex={0}
+          aria-label={ariaLabel}
+          className="cursor-default outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        />
+      </HoverCardTrigger>
+      <HoverCardContent side="right" align="end" className="w-64 p-3 text-xs">
+        <div className="flex items-center justify-between gap-2">
+          <span className="flex min-w-0 items-center gap-1.5 font-medium text-foreground">
+            <span className="flex shrink-0 items-center gap-[3px]">
+              {marksFor(harness, poolName).map((markHarness) => (
+                <HarnessLogo key={markHarness} harness={markHarness} className="size-3" />
+              ))}
+            </span>
+            <span className="truncate">{heading}</span>
+          </span>
+          <span className="shrink-0 text-[11px] text-subtle-foreground">{windowLabel}</span>
+        </div>
+
+        {window === undefined || usedPct === null || leftPct === null ? (
+          <p className="mt-2 border-t border-border/60 pt-2 text-muted-foreground">No reading yet.</p>
+        ) : (
+          <>
+            <div className="mt-2 flex flex-col gap-1 border-t border-border/60 pt-2">
+              <PopoverRow label={left ? "Left" : "Used"}>
+                {left ? `${leftPct}% (${usedPct}% used)` : `${usedPct}% (${leftPct}% left)`}
+              </PopoverRow>
+              {pace.kind === "unknown" ? null : (
+                <PopoverRow label="Pace">
+                  <PaceSummary pace={pace} />
+                </PopoverRow>
+              )}
+              {elapsed === null ? null : (
+                <PopoverRow label="Even pace">
+                  {left ? `${Math.round((1 - elapsed) * 100)}% left by now` : `${Math.round(elapsed * 100)}% used by now`}
+                </PopoverRow>
+              )}
+              {resetsAt === null ? null : (
+                <PopoverRow label="Resets">
+                  {resetFull === "now"
+                    ? "now"
+                    : `${wakeTimeLabel(resetsAt, now)}${resetFull === null ? "" : ` · in ${resetFull}`}`}
+                </PopoverRow>
+              )}
+              <PopoverRow label="Updated">
+                <span>{updatedLabel(window.checkedAt, now)}</span>
+                {stale ? <span className="text-warning"> · stale</span> : null}
+              </PopoverRow>
+            </div>
+            {elapsed === null ? null : (
+              <p className="mt-2 border-t border-border/60 pt-2 text-[11px] text-subtle-foreground">
+                The line marks even spending across the window.
+              </p>
+            )}
+          </>
+        )}
+      </HoverCardContent>
+    </HoverCard>
   );
 }
 
@@ -89,8 +212,8 @@ function SourceRow({ harness, pool, left, now }: { harness: Harness; pool: Usage
           <HarnessLogo key={mark} harness={mark} className="size-3" />
         ))}
       </span>
-      <Meter harness={harness} window={pool.five} left={left} now={now} />
-      <Meter harness={harness} window={pool.seven} left={left} now={now} />
+      <Meter harness={harness} poolName={pool.name} windowLabel="5-hour" window={pool.five} left={left} now={now} />
+      <Meter harness={harness} poolName={pool.name} windowLabel="7-day" window={pool.seven} left={left} now={now} />
     </div>
   );
 }

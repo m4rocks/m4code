@@ -1,12 +1,44 @@
 import type { ContextUse } from "@/protocol/ContextUse";
+import type { Pace } from "@/protocol/Pace";
 import type { UsageWindow } from "@/protocol/UsageWindow";
 
-/** The usage bars' numbers: a window's used share, and a session's context share. */
+/** The usage bars' numbers: a window's used share, its pacing against time, and a session's context share. */
+
+const MINUTE_MS = 60_000;
+/** Spending within this many points of the window's elapsed share counts as on pace. */
+const PACE_DEADBAND = 5;
 
 /** A window's used share as 0..1, for a bar's width. */
 export function windowFraction(usedPct: number | null): number {
   if (usedPct === null || !Number.isFinite(usedPct)) return 0;
   return Math.min(1, Math.max(0, usedPct / 100));
+}
+
+/** Share of the usage window that has elapsed in `0..1`, or `null` when the window has no active clock. */
+export function windowElapsedShare(window: UsageWindow, now: number): number | null {
+  if (window.resetsAt === null || window.resetsAt <= 0 || window.windowDurationMins === null) return null;
+  const length = window.windowDurationMins * MINUTE_MS;
+  if (length <= 0) return null;
+  const startsAt = window.resetsAt - length;
+  if (now >= window.resetsAt || now < startsAt) return null;
+  return Math.min(1, Math.max(0, (now - startsAt) / length));
+}
+
+/** Position of the even-pace mark inside a bar as `0..100`, matching either the used or remaining view. */
+export function windowPaceMark(window: UsageWindow, now: number, left: boolean): number | null {
+  const elapsed = windowElapsedShare(window, now);
+  if (elapsed === null) return null;
+  return (left ? 1 - elapsed : elapsed) * 100;
+}
+
+/** Spending against the share of the window that has passed, recomputed live against `now`. */
+export function windowPace(window: UsageWindow, now: number): Pace {
+  if (window.usedPct === null || !Number.isFinite(window.usedPct)) return { kind: "unknown" };
+  const elapsed = windowElapsedShare(window, now);
+  if (elapsed === null) return { kind: "unknown" };
+  const points = window.usedPct - elapsed * 100;
+  if (Math.abs(points) <= PACE_DEADBAND) return { kind: "onPace" };
+  return points > 0 ? { kind: "ahead", points } : { kind: "behind", points: -points };
 }
 
 /** The thread's context share, or `null` until the harness reports one. */

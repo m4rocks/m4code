@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ComponentPropsWithRef, ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
 import type { Harness } from "@/protocol/Harness";
@@ -14,7 +14,7 @@ export function harnessMeterTone(harness: Harness | null | undefined, fallback =
   return (harness ? HARNESS_TONES[harness] : undefined) ?? fallback;
 }
 
-export interface MeterBarProps {
+export interface MeterBarProps extends Omit<ComponentPropsWithRef<"div">, "children"> {
   /** Filled share in `0..1`, or `null` when there is no reading yet. */
   fraction: number | null;
   /** Primary text on the left inside the bar; defaults to the rounded percentage or `—`. */
@@ -27,10 +27,8 @@ export interface MeterBarProps {
   severity?: number | null;
   /** Dims the fill and text (e.g. for a stale reading). */
   dimmed?: boolean;
-  /** Optional threshold tick inside the bar, as a percentage in `0..100` (e.g. auto-compact threshold). */
+  /** Optional threshold tick inside the bar, as a percentage in `0..100` (e.g. auto-compact threshold or even pace). */
   mark?: number | null;
-  title?: string;
-  className?: string;
 }
 
 /**
@@ -47,6 +45,7 @@ export function MeterBar({
   mark = null,
   title,
   className,
+  ...rest
 }: MeterBarProps) {
   const clamped = fraction === null ? null : Math.min(1, Math.max(0, fraction));
   const level = severity === undefined ? clamped : severity;
@@ -57,6 +56,7 @@ export function MeterBar({
 
   return (
     <div
+      {...rest}
       className={cn("relative h-5 min-w-0 flex-1 overflow-hidden rounded-[5px] bg-row-hover", className)}
       title={title}
     >
