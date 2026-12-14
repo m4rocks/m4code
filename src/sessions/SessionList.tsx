@@ -138,13 +138,9 @@ function ShelfSessions({ rows, draw }: { rows: SessionThreadRow[]; draw: (row: R
  */
 export function SessionList({
   query: typedQuery = "",
-  projectId = null,
-  hostId = null,
   onOpenSession,
 }: {
   query?: string;
-  projectId?: string | null;
-  hostId?: string | null;
   onOpenSession?: () => void;
 }) {
   const projects = useAppStore((state) => state.projects);
@@ -217,8 +213,6 @@ export function SessionList({
 
   const { visible, blocks, folded, sortableKey } = useMemo(() => {
     const holds = (thread: SessionThread) => {
-      if (hostId !== null && threadHosts[thread.id] !== hostId) return false;
-      if (projectId !== null && thread.projectId !== projectId) return false;
       if (query === "") return true;
       const title = thread.title.toLowerCase();
       if (title.includes(query)) return true;
@@ -273,7 +267,7 @@ export function SessionList({
       folded: nextFolded,
       sortableKey: nextBlocks.map((block) => block.root.thread.id).join("\u0000"),
     };
-  }, [rows, hostId, projectId, query, threadHosts, projectNames, envMeta, threads]);
+  }, [rows, query, threadHosts, projectNames, envMeta, threads]);
   // The same ids in the same order are the same list to the sortable context, which re-renders every group when it
   // is handed a new array.
   const sortableIds = useMemo(() => (sortableKey === "" ? [] : sortableKey.split("\u0000")), [sortableKey]);

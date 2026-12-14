@@ -8,7 +8,7 @@ import { useAppStore, type EnvironmentState } from "@/runtime/store";
 
 /**
  * The device and project the next session starts on. The Home composer reads this when no session is selected, so
- * the sidebar's "New session" button, project filter, and device selector all stay in sync.
+ * the sidebar's "New session" button and the Home composer stay in sync.
  */
 interface NewSessionTarget {
   hostId: string | null;
