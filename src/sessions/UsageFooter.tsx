@@ -164,39 +164,32 @@ function Meter({
         {window === undefined || usedPct === null || leftPct === null ? (
           <p className="mt-2 border-t border-border/60 pt-2 text-muted-foreground">No reading yet.</p>
         ) : (
-          <>
-            <div className="mt-2 flex flex-col gap-1 border-t border-border/60 pt-2">
-              <PopoverRow label={left ? "Left" : "Used"}>
-                {left ? `${leftPct}% (${usedPct}% used)` : `${usedPct}% (${leftPct}% left)`}
+          <div className="mt-2 flex flex-col gap-1 border-t border-border/60 pt-2">
+            <PopoverRow label={left ? "Left" : "Used"}>
+              {left ? `${leftPct}% (${usedPct}% used)` : `${usedPct}% (${leftPct}% left)`}
+            </PopoverRow>
+            {pace.kind === "unknown" ? null : (
+              <PopoverRow label="Pace">
+                <PaceSummary pace={pace} />
               </PopoverRow>
-              {pace.kind === "unknown" ? null : (
-                <PopoverRow label="Pace">
-                  <PaceSummary pace={pace} />
-                </PopoverRow>
-              )}
-              {elapsed === null ? null : (
-                <PopoverRow label="Even pace">
-                  {left ? `${Math.round((1 - elapsed) * 100)}% left by now` : `${Math.round(elapsed * 100)}% used by now`}
-                </PopoverRow>
-              )}
-              {resetsAt === null ? null : (
-                <PopoverRow label="Resets">
-                  {resetFull === "now"
-                    ? "now"
-                    : `${wakeTimeLabel(resetsAt, now)}${resetFull === null ? "" : ` · in ${resetFull}`}`}
-                </PopoverRow>
-              )}
-              <PopoverRow label="Updated">
-                <span>{updatedLabel(window.checkedAt, now)}</span>
-                {stale ? <span className="text-warning"> · stale</span> : null}
-              </PopoverRow>
-            </div>
-            {elapsed === null ? null : (
-              <p className="mt-2 border-t border-border/60 pt-2 text-[11px] text-subtle-foreground">
-                The line marks even spending across the window.
-              </p>
             )}
-          </>
+            {elapsed === null ? null : (
+              <PopoverRow label="Even pace">
+                {left ? `${Math.round((1 - elapsed) * 100)}% left by now` : `${Math.round(elapsed * 100)}% used by now`}
+              </PopoverRow>
+            )}
+            {resetsAt === null ? null : (
+              <PopoverRow label="Resets">
+                {resetFull === "now"
+                  ? "now"
+                  : `${wakeTimeLabel(resetsAt, now)}${resetFull === null ? "" : ` · in ${resetFull}`}`}
+              </PopoverRow>
+            )}
+            <PopoverRow label="Updated">
+              <span>{updatedLabel(window.checkedAt, now)}</span>
+              {stale ? <span className="text-warning"> · stale</span> : null}
+            </PopoverRow>
+          </div>
         )}
       </HoverCardContent>
     </HoverCard>

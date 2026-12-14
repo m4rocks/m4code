@@ -95,7 +95,9 @@ describe("UsageFooter", () => {
     expect(screen.getByText("20% used by now")).toBeTruthy();
     expect(screen.getByText(/in 4h/)).toBeTruthy();
     expect(screen.getByText("2m ago")).toBeTruthy();
-    expect(screen.getByText("The line marks even spending across the window.")).toBeTruthy();
+    expect(screen.queryByText("The line marks even spending across the window.")).toBeNull();
+    const content = document.querySelector<HTMLElement>("[data-slot='hover-card-content']");
+    expect(content?.className).toContain("select-none!");
   });
 
   it("shows a clean popover for a window with no reading yet", () => {
