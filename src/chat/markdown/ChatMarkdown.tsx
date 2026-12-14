@@ -14,6 +14,8 @@ import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
 
 import { copyText, openFile } from "../actions";
+import { GenerativeUiBlock, GenerativeUiStreaming } from "./GenerativeUi";
+import { isGenerativeUiLanguage, parseGenerativeUiSpec } from "./generativeUi.logic";
 import { getCachedHighlight, highlightCode } from "./highlight";
 import { linkTarget } from "./link.logic";
 import { markdownBlocks } from "./markdown.logic";
@@ -100,12 +102,26 @@ function FencedCode({ language, code }: { language: string; code: string }) {
   );
 }
 
-function CodeFence({ children }: { children?: ReactNode }) {
+function CodeFence({ children, allowGenerativeUi = true }: { children?: ReactNode; allowGenerativeUi?: boolean }) {
   const child = Array.isArray(children) ? children[0] : children;
   if (typeof child === "object" && child !== null && "props" in child) {
     const props = child.props as { className?: string; children?: ReactNode };
     const language = /language-([\w+#.-]+)/.exec(props.className ?? "")?.[1] ?? "text";
-    return <FencedCode language={language} code={textOf(props.children).replace(/\n$/, "")} />;
+    const code = textOf(props.children).replace(/\n$/, "");
+    if (allowGenerativeUi && isGenerativeUiLanguage(language)) {
+      const parsed = parseGenerativeUiSpec(code);
+      if (parsed.kind === "streaming") return <GenerativeUiStreaming />;
+      if (parsed.kind === "spec") {
+        return (
+          <GenerativeUiBlock
+            spec={parsed.spec}
+            streaming={parsed.streaming}
+            fallback={<FencedCode language={language} code={code} />}
+          />
+        );
+      }
+    }
+    return <FencedCode language={language} code={code} />;
   }
   return (
     <pre className="my-4 overflow-x-auto rounded-lg border border-panel-border bg-window px-3.5 py-2.5 font-mono text-[13px]">
@@ -270,6 +286,7 @@ function SentBadge({ reference }: { reference: InlineReference }) {
 
 const sentComponents: Components = {
   ...components,
+  pre: ({ node: _node, children }) => <CodeFence allowGenerativeUi={false}>{children}</CodeFence>,
   a: (props) => {
     const reference = referenceFromHref(props.href ?? "");
     return reference === null ? <Anchor {...props} /> : <SentBadge reference={reference} />;

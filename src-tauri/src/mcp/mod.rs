@@ -191,10 +191,27 @@ set_model can target this session or another session by `id`; switching to anoth
     )
 }
 
+/// Generative UI instructions: lets any model emit native shadcn UI blocks inline via `json-render`.
+const GENERATIVE_UI_INSTRUCTIONS: &str = " Generative UI: when a structured visual or interactive layout helps \
+(dashboards, comparison cards, status summaries, tables, tabbed views, checklists, or quick action forms), you can \
+render native m4code UI inline with a fenced ```json-render block containing a json-render spec \
+(`{\"root\":\"main\",\"elements\":{\"main\":{\"type\":\"Card\",\"props\":{\"title\":\"...\"},\"children\":[...]}},\"state\":{...}}`) \
+or JSONL RFC 6902 patch lines (`{\"op\":\"add\",\"path\":\"/root\",\"value\":\"main\"}`). \
+Available shadcn components: Card (title, description), Stack (direction: vertical|horizontal, gap: sm|md|lg), \
+Grid (columns, gap), Separator, Tabs (tabs:[{label,value}], defaultValue), Accordion (items:[{title,content}]), \
+Collapsible (title), Table (columns, rows, caption), Heading (text, level: h1..h4), Text (text, variant: body|muted|lead|caption|code), \
+Badge (text, variant: default|secondary|destructive|outline), Alert (title, message, type: info|success|warning|error), \
+Progress (value, max, label), Button (label, variant: primary|secondary|danger), Link (label, href), \
+Input, Textarea, Select, Checkbox, Switch, Slider, Radio, Toggle, ToggleGroup, Tooltip, Popover, Avatar, Image. \
+Bind interactive inputs with `{\"$bindState\":\"/key\"}` and read state with `{\"$state\":\"/key\"}`. \
+Button/control `on.press` supports built-in `setState` plus m4code actions `open_file` ({path}), `copy` ({text}), \
+and `send_message` ({text}) to send a follow-up back into this session. Use plain Markdown when simple prose or code suffices.";
+
 /// The `initialize` reply's instructions: the opening, then the text of each feature that is not off.
 fn instructions(off: &[&str]) -> String {
     let on = |name: &str| !off.contains(&name);
     let mut text = if on(PREFER_OWN_TOOLS) { INTRO } else { INTRO_KEEPING_NATIVE }.to_string();
+    text += GENERATIVE_UI_INSTRUCTIONS;
     if on("model") {
         text += &model_instructions();
     }

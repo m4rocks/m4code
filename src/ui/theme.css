@@ -9,6 +9,7 @@
  */
 
 @import "tailwindcss";
+@source "../../node_modules/@json-render/shadcn/dist";
 
 @custom-variant dark {
   &:where([data-theme="dark"], [data-theme="dark"] *, .dark, .dark *) {
