@@ -8,6 +8,7 @@ import {
   Monitor,
   Plus,
   QrCode as QrCodeIcon,
+  RefreshCw,
   ShieldOff,
   Smartphone,
   TriangleAlert,
@@ -23,7 +24,7 @@ import { deviceNameFromUserAgent, isCompleteCode, normalizeCode, pair, pairingLi
 import { usePlatform } from "@/platform/usePlatform";
 import type { Pairing } from "@/protocol/Pairing";
 import { api } from "@/runtime/api";
-import { connectDiscoveredPeer, connectSavedHost, disconnectHost } from "@/runtime/boot";
+import { connectDiscoveredPeer, connectSavedHost, disconnectHost, reconnectHost } from "@/runtime/boot";
 import { machineLabel, normalizeHostUrl, readHostedPairingParams, savedHostToken, tailnetOf, useHosts } from "@/runtime/hosts";
 import { useAppStore } from "@/runtime/store";
 import { Badge } from "@/ui/badge";
@@ -170,7 +171,7 @@ export function DevicesSection() {
   const envSignature = useMemo(
     () =>
       orderedEnvs
-        .map((e) => `${e.id}:${e.status}:${e.peers.map((p) => `${p.hostId}:${p.reachable}:${p.clients?.length ?? 0}`).join(",")}`)
+        .map((e) => `${e.id}:${e.status}:${e.peers.map((p) => p.hostId).join(",")}`)
         .join("|"),
     [orderedEnvs],
   );
@@ -242,8 +243,14 @@ export function DevicesSection() {
         .then(async (summary) => {
           useHosts.getState().undismissPeer(summary.hostId);
           closeConnectForm();
-          await connectDiscoveredPeer(summary.hostId, localEnv.id, true);
-          toast.success(`Linked with ${summary.hostName}`);
+          const connected = await connectDiscoveredPeer(summary.hostId, localEnv.id, true);
+          if (connected) {
+            toast.success(`Linked with ${summary.hostName}`);
+          } else {
+            toast.warning(`Linked with ${summary.hostName}`, {
+              description: "Could not open a direct connection from this window yet.",
+            });
+          }
           rescanNetwork();
         })
         .catch((err: unknown) => setRemoteError(messageOf(err)))
@@ -271,12 +278,24 @@ export function DevicesSection() {
 
   const handleDisconnectHost = (host: ScannedHost) => {
     setBusy(`disconnect:${host.id}`);
-    const unlink = localEnv && localEnv.id !== host.id ? api.unlinkPeer(host.id, localEnv.id).catch(() => undefined) : Promise.resolve();
+    let unlinkError: unknown = null;
+    const unlink =
+      localEnv && localEnv.id !== host.id
+        ? api.unlinkPeer(host.id, localEnv.id).catch((err: unknown) => {
+            unlinkError = err;
+          })
+        : Promise.resolve();
     void unlink
       .then(() => disconnectHost(host.id))
       .then(() => {
         setSelected(null);
-        toast.success(`Disconnected from ${host.name}`);
+        if (unlinkError !== null) {
+          toast.warning(`Disconnected from ${host.name}`, {
+            description: `Could not unlink on this desktop: ${messageOf(unlinkError)}`,
+          });
+        } else {
+          toast.success(`Disconnected from ${host.name}`);
+        }
         window.setTimeout(rescanNetwork, 300);
       })
       .finally(() => setBusy(null));
@@ -339,9 +358,10 @@ export function DevicesSection() {
   const selectedHost = selected?.kind === "host" ? snapshot.hosts.find((h) => h.id === selected.hostId) ?? null : null;
   const selectedClient = selected?.kind === "client" ? snapshot.clients.find((c) => c.key === selected.clientKey) ?? null : null;
   const visibleClientsCount = isDesktop ? snapshot.clients.length : snapshot.clients.filter((c) => !c.current).length;
-  const connectedHostsCount = snapshot.hosts.filter((h) => h.connected).length;
+  const connectedHostsCount = snapshot.hosts.filter((h) => h.connected && h.status === "open").length;
   const discoveredHostsCount = snapshot.hosts.filter((h) => h.discovered).length;
-  const defaultPairHost = localEnv ?? orderedEnvs[0] ?? null;
+  const defaultPairHost = (localEnv?.status === "open" ? localEnv : null) ?? orderedEnvs.find((e) => e.status === "open") ?? null;
+  const pairingExpired = pairingState !== null && pairingState.pairing.expiresAt <= now;
 
   const details = selectedHost ? (
     <DetailCard
@@ -375,7 +395,7 @@ export function DevicesSection() {
       }
       actions={
         <>
-          {selectedHost.connected ? (
+          {selectedHost.connected && selectedHost.status === "open" ? (
             <Button
               type="button"
               size="sm"
@@ -389,6 +409,21 @@ export function DevicesSection() {
             >
               {busy === `pair:${selectedHost.id}` ? <Spinner className="size-[13px]" /> : <QrCodeIcon className="size-[15px]" />}
               Pair a device
+            </Button>
+          ) : selectedHost.connected ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              disabled={selectedHost.status === "connecting"}
+              onClick={() => {
+                reconnectHost(selectedHost.id);
+                window.setTimeout(rescanNetwork, 500);
+              }}
+              className="h-7 gap-1.5 px-2.5 text-xs"
+            >
+              {selectedHost.status === "connecting" ? <Spinner className="size-[13px]" /> : <RefreshCw aria-hidden className="size-[14px]" />}
+              Reconnect
             </Button>
           ) : (
             <Button
@@ -604,10 +639,30 @@ export function DevicesSection() {
           <DialogHeader>
             <DialogTitle>Pair a device with {pairingState?.hostName}</DialogTitle>
             <DialogDescription>
-              {pairingState && `The code ${remainingLabel(pairingState.pairing.expiresAt, now)} and works once.`}
+              {pairingState &&
+                (pairingExpired
+                  ? "This code has expired."
+                  : `The code ${remainingLabel(pairingState.pairing.expiresAt, now)} and works once.`)}
             </DialogDescription>
           </DialogHeader>
-          {pairingState && <PairingPanel pairing={pairingState.pairing} />}
+          {pairingState &&
+            (pairingExpired ? (
+              <div className="flex justify-end">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  disabled={busy === `pair:${pairingState.hostId}`}
+                  onClick={() => startPairing(pairingState.hostId, pairingState.hostName)}
+                  className="gap-1.5"
+                >
+                  {busy === `pair:${pairingState.hostId}` ? <Spinner className="size-[13px]" /> : <RefreshCw aria-hidden className="size-[14px]" />}
+                  New code
+                </Button>
+              </div>
+            ) : (
+              <PairingPanel pairing={pairingState.pairing} />
+            ))}
         </DialogContent>
       </Dialog>
 

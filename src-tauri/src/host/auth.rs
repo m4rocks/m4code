@@ -32,6 +32,7 @@ struct PairingCode {
     code: String,
     expires_at: i64,
     attempts_left: u8,
+    manual: bool,
 }
 
 /// How many codes may be open at once; the oldest goes first.
@@ -78,17 +79,30 @@ impl Auth {
         self.pairing.lock().unwrap().iter().any(|p| p.expires_at > now && p.attempts_left > 0)
     }
 
-    /// Open pairing with a fresh code, beside any still open.
+    /// Open pairing with a fresh user-initiated code, beside any still open.
     pub fn open_pairing(&self) -> (String, i64) {
+        self.open_code(true)
+    }
+
+    /// Open a peer-brokered invite code. Never evicts a user-initiated code that is still on screen.
+    pub fn open_invite(&self) -> (String, i64) {
+        self.open_code(false)
+    }
+
+    fn open_code(&self, manual: bool) -> (String, i64) {
         let code = format!("{:06}", rand::rng().random_range(0..1_000_000));
         let now = now_ms();
         let expires_at = now + 5 * 60 * 1000;
         let mut open = self.pairing.lock().unwrap();
         open.retain(|p| p.expires_at > now && p.attempts_left > 0 && p.code != code);
         if open.len() >= MAX_OPEN_CODES {
-            open.remove(0);
+            if let Some(pos) = open.iter().position(|p| !p.manual) {
+                open.remove(pos);
+            } else if manual {
+                open.remove(0);
+            }
         }
-        open.push(PairingCode { code: code.clone(), expires_at, attempts_left: 5 });
+        open.push(PairingCode { code: code.clone(), expires_at, attempts_left: 5, manual });
         (code, expires_at)
     }
 
@@ -192,5 +206,16 @@ mod tests {
         // The bootstrap token names no device, so passing it revokes nothing.
         auth.redeem(&db, &auth.open_pairing().0, "tablet", Some(auth.bootstrap())).unwrap();
         assert_eq!(db.devices().len(), 2);
+    }
+
+    #[test]
+    fn peer_invites_never_evict_a_manual_pairing_code() {
+        let auth = Auth::default();
+        let db = Db::in_memory();
+        let (manual, _) = auth.open_pairing();
+        for _ in 0..8 {
+            let _ = auth.open_invite();
+        }
+        assert!(auth.redeem(&db, &manual, "phone", None).is_ok(), "background invites must not evict the on-screen code");
     }
 }

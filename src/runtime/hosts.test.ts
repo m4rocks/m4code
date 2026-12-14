@@ -14,6 +14,16 @@ describe("hosts", () => {
       wsUrl: "ws://100.64.0.5:8734/ws",
       displayHost: "100.64.0.5:8734",
     });
+    expect(normalizeHostUrl("100.64.0.5")).toEqual({
+      httpBaseUrl: "http://100.64.0.5:8734",
+      wsUrl: "ws://100.64.0.5:8734/ws",
+      displayHost: "100.64.0.5:8734",
+    });
+    expect(normalizeHostUrl("fd7a:115c:a1e0::1")).toEqual({
+      httpBaseUrl: "http://[fd7a:115c:a1e0::1]:8734",
+      wsUrl: "ws://[fd7a:115c:a1e0::1]:8734/ws",
+      displayHost: "[fd7a:115c:a1e0::1]:8734",
+    });
     expect(normalizeHostUrl("127.0.0.1:8734")).toEqual({
       httpBaseUrl: "http://127.0.0.1:8734",
       wsUrl: "ws://127.0.0.1:8734/ws",

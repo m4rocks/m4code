@@ -666,6 +666,9 @@ pub struct Device {
     /// The id the client keeps across every host it pairs with, so one browser paired with three desktops is one client.
     #[serde(default)]
     pub client_id: Option<String>,
+    /// Whether this device is a linked peer's callback token (`peers.return_device_id`), rather than an interactive client.
+    #[serde(default)]
+    pub peer_link: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]

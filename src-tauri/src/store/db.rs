@@ -1247,6 +1247,7 @@ impl Db {
             online: false,
             client_kind: r.get::<_, Option<String>>(5)?.and_then(|kind| serde_json::from_value(Value::String(kind)).ok()),
             client_id: r.get(6)?,
+            peer_link: false,
         }))
             .unwrap().filter_map(Result::ok).collect()
     }

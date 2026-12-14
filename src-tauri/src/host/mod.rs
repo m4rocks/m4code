@@ -246,10 +246,12 @@ impl Host {
 
     pub fn devices_with_status(&self, current_device: Option<&str>) -> Vec<Device> {
         let active: HashSet<String> = self.active_connections.lock().unwrap().values().cloned().collect();
+        let peer_links: HashSet<String> = self.db.peers().into_iter().filter_map(|p| p.return_device_id).collect();
         let mut devices = self.db.devices();
         for device in &mut devices {
             device.current = current_device == Some(device.id.as_str());
             device.online = active.contains(&device.id);
+            device.peer_link = peer_links.contains(&device.id);
         }
         devices
     }

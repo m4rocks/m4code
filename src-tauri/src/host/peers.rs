@@ -78,12 +78,18 @@ pub struct SyncSkillEntry {
     pub skill_md: Option<String>,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AdvertisedPeer {
     pub host_id: String,
     pub host_name: String,
     pub address: String,
+    #[serde(default = "default_true")]
+    pub reachable: bool,
     #[serde(default)]
     pub clients: Vec<Device>,
     #[serde(default)]
@@ -97,6 +103,7 @@ pub struct DiscoveredPeer {
     pub host_name: String,
     pub address: String,
     pub via_host_id: String,
+    pub reachable: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -355,6 +362,7 @@ pub fn build_sync_payload(host: &Host) -> SyncPayload {
         .map(|peer| AdvertisedPeer {
             clients: host.peer_clients_for(&peer.host_id),
             threads: host.peer_threads_for(&peer.host_id),
+            reachable: peer.last_reached_at.is_some() && peer.last_error.is_none(),
             host_id: peer.host_id,
             host_name: peer.host_name,
             address: peer.address,
@@ -401,7 +409,7 @@ pub fn list_peers(host: &Host) -> Vec<PeerSummary> {
             host_name: discovered.host_name,
             address: discovered.address,
             linked: false,
-            reachable: true,
+            reachable: discovered.reachable,
             last_reached_at: None,
             last_error: None,
             via_host_id: Some(discovered.via_host_id),
@@ -460,7 +468,9 @@ pub async fn apply_sync_payload(host: &Arc<Host>, incoming: SyncPayload) -> (Syn
             }
             let Ok(address) = normalize_peer_origin(&advertised.address) else { continue };
             advertised_ids.insert(advertised.host_id.clone());
-            if !advertised.clients.is_empty() && host.record_peer_clients(&advertised.host_id, advertised.clients.clone()) {
+            if (advertised.reachable || !advertised.clients.is_empty())
+                && host.record_peer_clients(&advertised.host_id, advertised.clients.clone())
+            {
                 peers_changed = true;
             }
             // An empty list is news too: its last session was archived.
@@ -472,6 +482,7 @@ pub async fn apply_sync_payload(host: &Arc<Host>, incoming: SyncPayload) -> (Syn
                 host_name: advertised.host_name.clone(),
                 address,
                 via_host_id: sender.clone(),
+                reachable: advertised.reachable,
             }) {
                 peers_changed = true;
             }
@@ -745,19 +756,24 @@ pub async fn sync_peer(host: &Arc<Host>, peer_id: &str) -> Result<(), String> {
     }
 }
 
-/// Pushes our sync state to every linked peer (optionally skipping the sender we just synced from).
+/// Pushes our sync state to every linked peer concurrently (optionally skipping the sender we just synced from).
 pub fn push_to_peers(
     host: Arc<Host>,
     exclude_host_id: Option<String>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
     Box::pin(async move {
-        let peers = host.db.peers();
-        for peer in peers {
+        let mut set = tokio::task::JoinSet::new();
+        for peer in host.db.peers() {
             if exclude_host_id.as_deref() == Some(peer.host_id.as_str()) {
                 continue;
             }
-            let _ = sync_peer(&host, &peer.host_id).await;
+            let host = host.clone();
+            let peer_id = peer.host_id;
+            set.spawn(async move {
+                let _ = sync_peer(&host, &peer_id).await;
+            });
         }
+        while set.join_next().await.is_some() {}
     })
 }
 
@@ -790,8 +806,20 @@ pub async fn link_peer(host: &Arc<Host>, address: &str, code: &str) -> Result<Pe
         return Err(RpcError::new(ErrorCode::BadRequest, "That address belongs to this machine."));
     }
 
-    // Mint a return token so the remote peer automatically links back to us.
-    let (return_device_id, backlink) = match host.pair_address() {
+    // Mint a return token so the remote peer automatically links back to us. Never send a loopback address to a
+    // non-loopback peer, or the remote host would store its own loopback as a peer.
+    let remote_is_loopback = url::Url::parse(&origin)
+        .ok()
+        .and_then(|u| u.host_str().map(is_loopback_host))
+        .unwrap_or(false);
+    let backlink_addr = host.pair_address().filter(|addr| {
+        remote_is_loopback
+            || !url::Url::parse(addr)
+                .ok()
+                .and_then(|u| u.host_str().map(is_loopback_host))
+                .unwrap_or(false)
+    });
+    let (return_device_id, backlink) = match backlink_addr {
         Some(self_addr) => {
             let (dev_id, token) = host.auth.mint_device(&host.db, &format!("Peer · {}", remote.host_name));
             (
@@ -918,6 +946,17 @@ fn replace_return_device(host: &Host, peer_id: &str, new_device_id: &str) {
     }
 }
 
+/// Revokes any desktop window device belonging to `peer_host_name`, so unlinking does not leave the remote desktop's
+/// UI window paired and visible as a stray client.
+fn revoke_peer_window_devices(host: &Host, peer_host_name: &str) {
+    let window_name = format!("m4code Desktop ({peer_host_name})");
+    for device in host.db.devices() {
+        if device.name == window_name {
+            host.db.revoke_device(&device.id);
+        }
+    }
+}
+
 /// Removes a linked peer locally, revokes its return token, and notifies the remote peer best-effort.
 pub async fn unlink_peer(host: &Arc<Host>, host_id: &str) -> Result<(), RpcError> {
     let removed = host.db.remove_peer(host_id);
@@ -926,6 +965,7 @@ pub async fn unlink_peer(host: &Arc<Host>, host_id: &str) -> Result<(), RpcError
         if let Some(dev_id) = peer.return_device_id {
             host.db.revoke_device(&dev_id);
         }
+        revoke_peer_window_devices(host, &peer.host_name);
         let url = format!("{}/peer-unlink", peer.address);
         let token = peer.token;
         let body = json!({ "environmentId": host.environment_id });
@@ -941,11 +981,14 @@ pub async fn unlink_peer(host: &Arc<Host>, host_id: &str) -> Result<(), RpcError
 /// is dead to it either way, even when no peer record names it (a link made without a backlink). Another device can
 /// only revoke itself here, never someone else's link.
 pub fn handle_remote_unlink(host: &Host, remote_environment_id: &str, caller_device: Option<&str>) {
-    let owns_link = host
-        .db
-        .peer(remote_environment_id)
+    let existing = host.db.peer(remote_environment_id);
+    let owns_link = existing
+        .as_ref()
         .is_some_and(|peer| caller_device.is_none() || peer.return_device_id.is_none() || peer.return_device_id.as_deref() == caller_device);
     if owns_link {
+        if let Some(peer) = existing {
+            revoke_peer_window_devices(host, &peer.host_name);
+        }
         host.db.remove_peer(remote_environment_id);
         host.forget_peer(remote_environment_id);
     }
@@ -962,7 +1005,7 @@ pub async fn invite_peer(host: &Arc<Host>, target_host_id: &str, hops: u8) -> Re
         return Err(RpcError::new(ErrorCode::Failed, "Peer invite exceeded maximum hop limit."));
     }
     if target_host_id == host.environment_id {
-        let (code, expires_at) = host.auth.open_pairing();
+        let (code, expires_at) = host.auth.open_invite();
         let address = host
             .pair_address()
             .ok_or_else(|| RpcError::new(ErrorCode::Failed, "This host has no reachable address yet."))?;
@@ -1385,6 +1428,7 @@ mod tests {
                     host_id: id.to_string(),
                     host_name: id.to_string(),
                     address: "http://127.0.0.1:9".into(),
+                    reachable: true,
                     clients: Vec::new(),
                     threads: Vec::new(),
                 })
@@ -1461,5 +1505,56 @@ mod tests {
         let ids: Vec<String> = a.db.peers().into_iter().map(|p| p.host_id).collect();
         assert_eq!(ids, vec!["b-new".to_string()]);
         assert!(a.auth.check(&a.db, &old_token).is_none(), "the old row's token went with it");
+    }
+
+    #[tokio::test]
+    async fn discovered_peer_keeps_advertised_reachability() {
+        let (_da, a) = test_host("a");
+        a.db.upsert_peer(&StoredPeer {
+            host_id: "b".into(),
+            host_name: "b".into(),
+            address: "http://127.0.0.1:9".into(),
+            token: "t".into(),
+            return_device_id: None,
+            last_reached_at: Some(now_ms()),
+            last_error: None,
+        });
+        let payload = SyncPayload {
+            from_environment_id: "b".into(),
+            peers: vec![AdvertisedPeer {
+                host_id: "c".into(),
+                host_name: "c".into(),
+                address: "http://127.0.0.1:10".into(),
+                reachable: false,
+                clients: Vec::new(),
+                threads: Vec::new(),
+            }],
+            ..SyncPayload::default()
+        };
+        apply_sync_payload(&a, payload).await;
+        let c = list_peers(&a).into_iter().find(|p| p.host_id == "c").expect("c discovered");
+        assert!(!c.reachable, "an unreachable peer advertised through B must not claim reachable");
+    }
+
+    #[tokio::test]
+    async fn unlinking_a_peer_also_revokes_its_desktop_window_device() {
+        let (_da, a) = test_host("a");
+        let (peer_dev, peer_tok) = a.auth.mint_device(&a.db, "Peer · Bravo");
+        let (_win_dev, win_tok) = a.auth.mint_device(&a.db, "m4code Desktop (Bravo)");
+        let (_phone_dev, phone_tok) = a.auth.mint_device(&a.db, "Safari on iPhone");
+        a.db.upsert_peer(&StoredPeer {
+            host_id: "b".into(),
+            host_name: "Bravo".into(),
+            address: "http://127.0.0.1:9".into(),
+            token: "t".into(),
+            return_device_id: Some(peer_dev),
+            last_reached_at: None,
+            last_error: None,
+        });
+
+        unlink_peer(&a, "b").await.unwrap();
+        assert!(a.auth.check(&a.db, &peer_tok).is_none());
+        assert!(a.auth.check(&a.db, &win_tok).is_none(), "remote desktop window token should be revoked too");
+        assert!(a.auth.check(&a.db, &phone_tok).is_some(), "unrelated client stays paired");
     }
 }

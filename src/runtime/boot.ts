@@ -60,6 +60,9 @@ interface MountedHost {
 const mounted = new Map<string, MountedHost>();
 const eventListeners = new Set<HostEventListener>();
 const connectingPeers = new Set<string>();
+const PEER_RETRY_BASE_MS = 15_000;
+const PEER_RETRY_MAX_MS = 15 * 60_000;
+const peerBackoff = new Map<string, { attempts: number; nextAt: number }>();
 
 let running: Runtime | null = null;
 
@@ -207,16 +210,24 @@ async function autoConnectPeers(viaHostId: string, peers: readonly PeerSummary[]
   // pairing with it would save this desktop as a remote host of its own.
   if (localId === LOCAL_SLOT) return;
   const dismissed = new Set(useHosts.getState().dismissedPeerIds);
+  const viaEntry = findMounted(viaHostId);
+  const viaIsLoopback = viaEntry !== undefined && isLoopbackHost(new URL(viaEntry.url).hostname);
+  const now = Date.now();
 
   for (const peer of peers) {
     if (!peer.hostId || !peer.reachable) continue;
     if (peer.hostId === localId) continue;
     if (dismissed.has(peer.hostId)) continue;
     if (connectingPeers.has(peer.hostId)) continue;
+    const retry = peerBackoff.get(peer.hostId);
+    if (retry !== undefined && retry.nextAt > now) continue;
     // An HTTPS page cannot open a plain address (mixed content): trying would only spend an invite every sync. Its
     // sessions still come through the peer list.
     const address = reachableSocketUrl(peer.address);
     if (address === null) continue;
+    const addrIsLoopback = isLoopbackHost(new URL(address).hostname);
+    // A remote host without Tailscale may advertise its own loopback; never pair against our own loopback for it.
+    if (addrIsLoopback && !viaIsLoopback) continue;
     const entry = findMounted(peer.hostId);
     const saved = useHosts.getState().hosts.find((h) => h.id === peer.hostId);
     // A desktop that moved (another port, or Tailscale HTTPS turned on) is where its peer says it is now, and the token
@@ -227,7 +238,7 @@ async function autoConnectPeers(viaHostId: string, peers: readonly PeerSummary[]
       saved !== undefined &&
       saved.url !== address &&
       peer.linked &&
-      !isLoopbackHost(new URL(address).hostname) &&
+      !addrIsLoopback &&
       (entry === undefined || entry.connection.getStatus() === "offline")
     ) {
       if (entry !== undefined) unmountHost(entry);
@@ -259,10 +270,17 @@ export async function connectDiscoveredPeer(
     if (!silent) toast.message("Already connecting to that desktop…");
     return false;
   }
+  if (!silent) peerBackoff.delete(peerHostId);
   // A quiet attempt still says why it failed somewhere: a device that stays gray for no stated reason is unfixable.
   const fail = (title: string, description?: string): false => {
-    if (silent) console.warn(title, description ?? "");
-    else toast.error(title, { description });
+    if (silent) {
+      const attempts = (peerBackoff.get(peerHostId)?.attempts ?? 0) + 1;
+      const delay = Math.min(PEER_RETRY_MAX_MS, PEER_RETRY_BASE_MS * 2 ** (attempts - 1));
+      peerBackoff.set(peerHostId, { attempts, nextAt: Date.now() + delay });
+      console.warn(title, description ?? "");
+    } else {
+      toast.error(title, { description });
+    }
     return false;
   };
   connectingPeers.add(peerHostId);
@@ -286,6 +304,7 @@ export async function connectDiscoveredPeer(
       url: normalized.wsUrl,
       token: outcome.token,
     };
+    peerBackoff.delete(peerHostId);
     useHosts.getState().addHost(saved);
     connectSavedHost(saved);
     return true;
@@ -422,6 +441,14 @@ function unmountHost(entry: MountedHost): void {
   useAppStore.getState().removeEnvironment(entry.realId);
 }
 
+/** Triggers an immediate reconnect on a mounted host whose socket is offline or backing off. */
+export function reconnectHost(hostId: string): boolean {
+  const entry = findMounted(hostId);
+  if (!entry) return false;
+  entry.connection.connect();
+  return true;
+}
+
 /**
  * Disconnects and removes a remote host without affecting the local host or other connected devices, and dismisses it
  * so a linked peer does not pair it again. While the socket is still open this client first revokes its own device
@@ -544,6 +571,7 @@ async function start(): Promise<Runtime> {
       for (const entry of [...mounted.values()]) {
         unmountHost(entry);
       }
+      peerBackoff.clear();
       if (running === runtime) running = null;
       starting = null;
     },

@@ -75,10 +75,17 @@ export function normalizeHostUrl(
   if (tailnet !== null && /^[a-z\d-]+(:\d+)?$/i.test(authority) && !/^localhost(:|$)/i.test(authority)) {
     authority = authority.replace(/^[^:]+/, (name) => `${name}.${tailnet}`);
   }
-  const hostname = authority.replace(/:\d+$/, "");
+  const hasPort = authority.startsWith("[")
+    ? /\]:\d+$/.test(authority)
+    : /:\d+$/.test(authority) && authority.indexOf(":") === authority.lastIndexOf(":");
+  const hostname = hasPort ? authority.replace(/:\d+$/, "") : authority;
   const magicDns = TAILSCALE_DNS.test(hostname);
-  // m4code never serves on 443, so a MagicDNS name without a port means the host's own port.
-  if (magicDns && hostname === authority) authority = `${authority}:${TAILNET_PORT}`;
+  const tailscaleIp = TAILSCALE_IPV4.test(hostname) || TAILSCALE_IPV6.test(hostname);
+  // m4code never serves on 80 or 443, so a Tailscale host without a port means the host's own port.
+  if ((magicDns || tailscaleIp) && !hasPort) {
+    const hostPart = TAILSCALE_IPV6.test(hostname) && !hostname.startsWith("[") ? `[${hostname}]` : authority;
+    authority = `${hostPart}:${TAILNET_PORT}`;
+  }
   let parsed: URL;
   try {
     parsed = new URL(`${scheme ?? (magicDns ? "https" : "http")}://${authority}`);
