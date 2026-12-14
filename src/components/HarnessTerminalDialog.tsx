@@ -2,7 +2,9 @@ import { CheckCircle2, CircleAlert, RotateCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { HarnessLogo } from "@/components/HarnessLogo";
+import { useNarrow } from "@/hooks/useMediaQuery";
 import { messageOf } from "@/lib/errors";
+import { cn } from "@/lib/utils";
 import type { Harness } from "@/protocol/Harness";
 import { useAppStore } from "@/runtime/store";
 import { installHarness, signInHarness } from "@/settings/harness/harnessApi";
@@ -59,6 +61,7 @@ type RunState =
 function HarnessTerminalSession({
   action,
   hostId,
+  narrow,
   onFinished,
   onBusyChange,
   onRetry,
@@ -66,6 +69,7 @@ function HarnessTerminalSession({
 }: {
   action: HarnessTerminalAction;
   hostId?: string | null;
+  narrow: boolean;
   onFinished: () => void;
   onBusyChange: (busy: boolean) => void;
   onRetry: () => void;
@@ -86,11 +90,18 @@ function HarnessTerminalSession({
   const failed = disconnected || state.phase === "error" || (state.phase === "exited" && state.code !== 0);
 
   return (
-    <div className="flex flex-col">
-      <header className="flex flex-col gap-1 border-b border-border px-5 pt-4 pb-3.5 pr-12">
-        <div className="flex items-center gap-2">
+    <div className="flex h-full min-h-0 w-full min-w-0 flex-col">
+      <header
+        className={cn(
+          "flex min-w-0 shrink-0 flex-col gap-1 border-b border-border pr-12 pb-3.5",
+          narrow ? "px-4 pt-[max(1rem,env(safe-area-inset-top))]" : "px-5 pt-4",
+        )}
+      >
+        <div className="flex min-w-0 items-center gap-2">
           <HarnessLogo harness={action.harness} size={16} className="shrink-0 text-primary" />
-          <h2 className="text-[16px] font-semibold tracking-tight text-foreground">{titleOf(action)}</h2>
+          <h2 className="min-w-0 truncate text-[16px] font-semibold tracking-tight text-foreground">
+            {titleOf(action)}
+          </h2>
         </div>
         <p className="text-[12.5px] text-muted-foreground">{descriptionOf(action)}</p>
         {command !== null ? (
@@ -100,7 +111,7 @@ function HarnessTerminalSession({
         ) : null}
       </header>
 
-      <div className="bg-background px-3 py-2.5">
+      <div className={cn("min-w-0 bg-background px-3 py-2.5", narrow && "flex min-h-0 flex-1 flex-col")}>
         <TerminalSurface
           open={async ({ cols, rows }) => {
             const res =
@@ -131,11 +142,19 @@ function HarnessTerminalSession({
           autoFocus
           connected={connectionStatus === "open"}
           ariaLabel={`${titleOf(action)} terminal`}
-          className="h-[320px] w-full rounded-md border border-border"
+          className={cn(
+            "w-full min-w-0 rounded-md border border-border",
+            narrow ? "min-h-0 flex-1" : "h-[min(320px,calc(100dvh-14rem))]",
+          )}
         />
       </div>
 
-      <footer className="flex items-center justify-between gap-3 border-t border-border px-5 py-3">
+      <footer
+        className={cn(
+          "flex min-w-0 shrink-0 items-center justify-between gap-3 border-t border-border py-3",
+          narrow ? "px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))]" : "px-5",
+        )}
+      >
         <div className="flex min-w-0 items-center gap-2 text-[12.5px]">
           {disconnected ? (
             <>
@@ -207,6 +226,7 @@ export function HarnessTerminalDialog({
 }) {
   const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
+  const narrow = useNarrow();
 
   return (
     <Dialog
@@ -218,13 +238,18 @@ export function HarnessTerminalDialog({
       <DialogContent
         showCloseButton={!busy}
         mobileDrawer={false}
+        style={narrow ? { top: "var(--vv-top, 0px)" } : undefined}
         onEscapeKeyDown={(event) => {
           if (busy) event.preventDefault();
         }}
         onInteractOutside={(event) => {
           if (busy) event.preventDefault();
         }}
-        className="max-w-[min(720px,calc(100vw-2rem))] gap-0 overflow-hidden rounded-[12px] border-panel-border bg-background p-0 sm:max-w-[min(720px,calc(100vw-2rem))]"
+        className={
+          narrow
+            ? "inset-0 top-0 left-0 flex h-[var(--vvh,100dvh)] w-full min-w-0 max-w-none translate-x-0 translate-y-0 flex-col gap-0 overflow-hidden rounded-none border-0 bg-background p-0 sm:max-w-none data-[state=open]:zoom-in-100 data-[state=open]:slide-in-from-bottom-6"
+            : "flex max-h-[calc(100dvh-2rem)] w-[min(720px,calc(100vw-2rem))] min-w-0 max-w-[min(720px,calc(100vw-2rem))] flex-col gap-0 overflow-hidden rounded-[12px] border-panel-border bg-background p-0 sm:max-w-[min(720px,calc(100vw-2rem))]"
+        }
       >
         <DialogTitle className="sr-only">{action ? titleOf(action) : "Coding agent terminal"}</DialogTitle>
         <DialogDescription className="sr-only">
@@ -235,6 +260,7 @@ export function HarnessTerminalDialog({
             key={`${action.harness}:${action.kind}:${attempt}`}
             action={action}
             hostId={hostId}
+            narrow={narrow}
             onFinished={onFinished}
             onBusyChange={setBusy}
             onRetry={() => setAttempt((count) => count + 1)}
