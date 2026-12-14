@@ -3,11 +3,9 @@ import { useAppStore } from "@/runtime/store";
 
 import { SettingRow, SettingsSection } from "./rows";
 
-/** Settings → About: the selected host, from `host.hello`, and the client running it. */
-export function AboutSection({ hostId }: { hostId?: string | null } = {}) {
-  const welcome = useAppStore((state) =>
-    hostId && state.environments[hostId] ? state.environments[hostId].welcome : state.welcome,
-  );
+/** Settings → About: this host, from `host.hello`, and the client running it. */
+export function AboutSection() {
+  const welcome = useAppStore((state) => state.welcome);
   const platform = usePlatform();
 
   if (welcome === null) {

@@ -34,7 +34,11 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
             let path = params["path"].as_str().map(str::to_string);
             let finds_models = matches!(path.as_deref(), Some("enabled_harnesses" | "claude_path"));
             let syncs_skills = matches!(path.as_deref(), Some("enabled_harnesses" | "custom_subagents"));
+            let is_shared = path.as_deref().is_some_and(super::super::peers::is_shared_setting);
             let done = set(host, params)?;
+            if is_shared {
+                super::super::peers::schedule_push(host.clone());
+            }
             // A harness switched on, or Claude Code found somewhere else, has models nobody has asked it for yet.
             if finds_models {
                 host.refresh_models();

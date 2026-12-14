@@ -9,7 +9,6 @@ import {
   MessagesSquare,
   Pencil,
   Plus,
-  RefreshCw,
   Settings2,
   Smartphone,
   Trash2,
@@ -20,7 +19,6 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { toast } from "sonner";
 
 import { AddProjectDialog } from "@/components/AddProjectDialog";
-import { DeviceIcon } from "@/components/DeviceIcon";
 import { useNarrow } from "@/hooks/useMediaQuery";
 import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
@@ -32,7 +30,6 @@ import { ignoreNextNavPop, setSettingsHistoryActive } from "@/shell/useMobileNav
 import { Button } from "@/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/ui/dialog";
 import { Input } from "@/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/ui/select";
 import { Spinner } from "@/ui/spinner";
 
 import { AboutSection } from "./AboutSection";
@@ -41,7 +38,7 @@ import { NotificationsSection } from "./NotificationsSection";
 import { SessionsSection } from "./SessionsSection";
 import { WorktreesSection } from "./WorktreesSection";
 import { HarnessSection } from "./harness/HarnessSection";
-import { SettingRow, SettingsSection } from "./rows";
+import { DeviceScopeSelect, ScopeBadge, SettingRow, SettingsSection, type SettingsEnv } from "./rows";
 import { applyTheme, themeSetting } from "./settings.logic";
 import { SkillsSection } from "./skills/SkillsSection";
 
@@ -49,24 +46,40 @@ const DevicesSection = lazy(() => import("./devices/DevicesSection").then((m) =>
 
 type PageId = "general" | "sessions" | "harnesses" | "projects" | "skills" | "notifications" | "devices" | "about";
 
+type PageScope = "synced" | "perDevice" | "local" | "mixed" | "none";
+
 interface Page {
   id: PageId;
   label: string;
   blurb: string;
   icon: LucideIcon;
-  perDevice: boolean;
+  scope: PageScope;
 }
 
 const PAGES: Page[] = [
-  { id: "general", label: "General", blurb: "Appearance syncs across all connected devices; the terminal shell stays per-device.", icon: Settings2, perDevice: true },
-  { id: "sessions", label: "Sessions", blurb: "What a new session starts with, how a running one behaves, and what happens at a usage limit.", icon: MessagesSquare, perDevice: false },
-  { id: "harnesses", label: "Harnesses", blurb: "Which coding agents this device runs, their models, and what each one can do.", icon: Bot, perDevice: true },
-  { id: "projects", label: "Projects", blurb: "The folders sessions run in on this device, the name each one shows, and the worktrees m4code made.", icon: FolderOpen, perDevice: true },
-  { id: "skills", label: "Skills", blurb: "The skill packages installed for your agents, synced globally across every connected device.", icon: LayoutGrid, perDevice: false },
-  { id: "notifications", label: "Notifications", blurb: "Which notices hosts send to the desktop, and the heads-up given to the model.", icon: Bell, perDevice: false },
-  { id: "devices", label: "Devices", blurb: "Live network map of your desktops, discovered peers, and paired web or mobile clients.", icon: Smartphone, perDevice: false },
-  { id: "about", label: "About", blurb: "The selected host and the client running this window.", icon: Info, perDevice: true },
+  { id: "general", label: "General", blurb: "Appearance syncs across all connected devices; system and terminal settings stay local.", icon: Settings2, scope: "mixed" },
+  { id: "sessions", label: "Sessions", blurb: "What a new session starts with, how a running one behaves, and what happens at a usage limit.", icon: MessagesSquare, scope: "synced" },
+  { id: "harnesses", label: "Harnesses", blurb: "Which coding agents this device runs, their models, and what each one can do.", icon: Bot, scope: "perDevice" },
+  { id: "projects", label: "Projects", blurb: "The folders sessions run in on this device, the name each one shows, and the worktrees m4code made.", icon: FolderOpen, scope: "perDevice" },
+  { id: "skills", label: "Skills", blurb: "The skill packages installed for your agents, synced globally across every connected device.", icon: LayoutGrid, scope: "synced" },
+  { id: "notifications", label: "Notifications", blurb: "Which notices hosts send when a session finishes, needs you, fails, or hits a limit.", icon: Bell, scope: "synced" },
+  { id: "devices", label: "Devices", blurb: "Live network map of your desktops, discovered peers, and paired web or mobile clients.", icon: Smartphone, scope: "none" },
+  { id: "about", label: "About", blurb: "This host and the client running this window.", icon: Info, scope: "local" },
 ];
+
+function pageScopeLabel(scope: PageScope, multiDevice: boolean): string | null {
+  switch (scope) {
+    case "perDevice":
+    case "local":
+      return "Local only";
+    case "synced":
+      return multiDevice ? "Synced to every device" : null;
+    case "mixed":
+      return multiDevice ? "Synced & local only" : null;
+    case "none":
+      return null;
+  }
+}
 
 function ProjectsPage({ hostId }: { hostId?: string | null }) {
   const platform = usePlatform();
@@ -157,9 +170,19 @@ function ProjectsPage({ hostId }: { hostId?: string | null }) {
   );
 }
 
-function PageContent({ page, hostId }: { page: PageId; hostId: string | null }) {
+function PageContent({
+  page,
+  envs,
+  hostId,
+  onPickHost,
+}: {
+  page: PageId;
+  envs: SettingsEnv[];
+  hostId: string | null;
+  onPickHost: (id: string) => void;
+}) {
   switch (page) {
-    case "general": return <GeneralSection hostId={hostId} />;
+    case "general": return <GeneralSection envs={envs} hostId={hostId} onPickHost={onPickHost} />;
     case "sessions": return <SessionsSection />;
     case "harnesses": return <HarnessSection hostId={hostId} />;
     case "projects": return <ProjectsPage hostId={hostId} />;
@@ -171,64 +194,57 @@ function PageContent({ page, hostId }: { page: PageId; hostId: string | null }) 
           <DevicesSection />
         </Suspense>
       );
-    case "about": return <AboutSection hostId={hostId} />;
+    case "about": return <AboutSection />;
   }
 }
 
-interface Env {
-  id: string;
-  name: string;
-  isLocal: boolean;
-}
-
 /**
- * Where the page's settings live, in one footprint on every page so switching pages never moves the header: the
- * device a per-device page edits, or a quiet note that a shared page syncs everywhere.
+ * Quiet page-level scope badge: `Local only` for device-local pages (paired with a device picker when multiple
+ * devices are connected), `Synced to N devices` for shared pages. Mixed pages put the same badges on each section.
  */
 function Scope({
-  page,
+  scope,
   envs,
   hostId,
   onPickHost,
   className,
 }: {
-  page: Page;
-  envs: Env[];
+  scope: PageScope;
+  envs: SettingsEnv[];
   hostId: string | null;
   onPickHost: (id: string) => void;
   className?: string;
 }) {
-  if (page.perDevice && hostId !== null) {
+  if (scope === "local" || scope === "perDevice") {
     return (
-      <Select value={hostId} onValueChange={onPickHost}>
-        <SelectTrigger size="sm" aria-label="Settings device scope" className={cn("h-8 w-full bg-card text-[13px]", className)}>
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent align="end">
-          {envs.map((env) => (
-            <SelectItem key={env.id} value={env.id} className="text-xs">
-              <span className="flex items-center gap-1.5">
-                <DeviceIcon name={env.name} isLocal={env.isLocal} className="size-[13px] shrink-0" />
-                <span className="truncate">{env.name}</span>
-              </span>
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+      <div className={cn("flex items-center gap-1.5", className)}>
+        <ScopeBadge
+          kind="local"
+          label="Local only"
+          title="These settings stay on this device and do not sync"
+        />
+        {scope === "perDevice" && envs.length > 1 && hostId !== null ? (
+          <DeviceScopeSelect
+            envs={envs}
+            hostId={hostId}
+            onPickHost={onPickHost}
+            className="w-[160px] shrink-0"
+          />
+        ) : null}
+      </div>
     );
   }
-  return (
-    <div
-      title="These settings are the same on every connected device"
-      className={cn(
-        "flex h-8 w-full items-center gap-1.5 rounded-md border border-dashed border-border px-2.5 text-[13px] text-muted-foreground",
-        className,
-      )}
-    >
-      <RefreshCw aria-hidden className="size-3.5 shrink-0 text-subtle-foreground" />
-      <span className="truncate">Synced to {envs.length} devices</span>
-    </div>
-  );
+  if (scope === "synced" && envs.length > 1) {
+    return (
+      <ScopeBadge
+        kind="synced"
+        label={`Synced to ${envs.length} devices`}
+        title="These settings are the same on every connected device"
+        className={className}
+      />
+    );
+  }
+  return null;
 }
 
 function SettingsDialogBody({
@@ -246,6 +262,7 @@ function SettingsDialogBody({
   onClose: () => void;
 }) {
   const narrow = useNarrow();
+  const platform = usePlatform();
   const settings = useAppStore((s) => s.settings);
   const hostVersion = useAppStore((s) => s.welcome?.host.version ?? "");
   const environments = useAppStore((s) => s.environments);
@@ -265,9 +282,13 @@ function SettingsDialogBody({
     applyTheme(theme);
   }, [theme]);
 
+  const isWebClient = platform !== null && platform.kind !== "desktop";
+  const scopeOf = (entry: Page): PageScope =>
+    entry.id === "notifications" && isWebClient ? "mixed" : entry.scope;
   const current = PAGES.find((c) => c.id === page) ?? PAGES[0]!;
+  const currentScope = scopeOf(current);
   const content = (
-    <PageContent page={page} hostId={selectedHostId} />
+    <PageContent page={page} envs={orderedEnvs} hostId={selectedHostId} onPickHost={setPickedHostId} />
   );
 
   if (narrow) {
@@ -313,9 +334,9 @@ function SettingsDialogBody({
                     </span>
                     <span className="min-w-0 flex-1">
                       <span className="block text-[15px] font-medium leading-snug text-foreground">{entry.label}</span>
-                      {multiDevice && (
+                      {pageScopeLabel(scopeOf(entry), multiDevice) !== null && (
                         <span className="mt-0.5 block text-[12.5px] leading-snug text-subtle-foreground">
-                          {entry.perDevice ? "Per device" : "Synced to every device"}
+                          {pageScopeLabel(scopeOf(entry), multiDevice)}
                         </span>
                       )}
                     </span>
@@ -329,7 +350,7 @@ function SettingsDialogBody({
             <>
               <div className="flex flex-col gap-3 px-4 pt-4 pb-2">
                 <p className="text-[13px] leading-relaxed text-muted-foreground">{current.blurb}</p>
-                {multiDevice && <Scope page={current} envs={orderedEnvs} hostId={selectedHostId} onPickHost={setPickedHostId} />}
+                <Scope scope={currentScope} envs={orderedEnvs} hostId={selectedHostId} onPickHost={setPickedHostId} />
               </div>
               {content}
             </>
@@ -373,9 +394,7 @@ function SettingsDialogBody({
           <div className="flex h-8 items-center justify-between gap-3">
             <h2 className="min-w-0 truncate text-[18px] font-semibold tracking-tight text-foreground">{current.label}</h2>
             <div className="flex shrink-0 items-center gap-2">
-              {multiDevice && (
-                <Scope page={current} envs={orderedEnvs} hostId={selectedHostId} onPickHost={setPickedHostId} className="w-[180px] shrink-0" />
-              )}
+              <Scope scope={currentScope} envs={orderedEnvs} hostId={selectedHostId} onPickHost={setPickedHostId} className="shrink-0" />
               <Button
                 variant="ghost"
                 size="icon-sm"

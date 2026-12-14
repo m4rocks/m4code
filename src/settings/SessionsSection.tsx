@@ -155,6 +155,8 @@ export function SessionsSection() {
         <SettingRow
           label="Model"
           description="The harness and model a new session runs. Harness default lets the adapter choose."
+          onReset={modelStored !== "" ? () => writeSetting("new_session.model", null) : undefined}
+          resetLabel="Revert default model to default"
           control={
             <ModelPicker
               picker={newSessionPickerModel}
@@ -169,6 +171,7 @@ export function SessionsSection() {
         <SettingRow
           label="Effort"
           description="Reasoning depth for a new session."
+          onReset={effortStored !== MODEL_DEFAULT ? () => writeSetting("new_session.effort", null) : undefined}
           control={
             <SettingSelect
               label="Default effort"
@@ -181,6 +184,7 @@ export function SessionsSection() {
         <SettingRow
           label="Permission mode"
           description="How tool calls and file edits are approved."
+          onReset={permissionStored !== MODEL_DEFAULT ? () => writeSetting("new_session.permission_mode", null) : undefined}
           control={
             <SettingSelect
               label="Default permission mode"
@@ -196,6 +200,7 @@ export function SessionsSection() {
         <SettingRow
           label="Messages sent while the agent works"
           description="Steer reaches the agent in the turn it is on; Queue waits for it to finish. Cmd/Ctrl+Enter does the other one for a single message."
+          onReset={followUp !== "queue" ? () => writeSetting("follow_up", "queue") : undefined}
           control={
             <SettingSelect
               label="While the agent is working"
@@ -211,6 +216,7 @@ export function SessionsSection() {
         <SettingRow
           label="Auto-compact"
           description="Keep long conversations trim by compacting context between turns."
+          onReset={!autoCompact ? () => writeSetting("auto_compact", true) : undefined}
           control={
             <Switch
               aria-label="Auto-compact"
@@ -223,6 +229,7 @@ export function SessionsSection() {
           <SettingRow
             label="Auto-compact at"
             description="Compact once context usage reaches this share of the window."
+            onReset={threshold !== 90 ? () => writeSetting("auto_compact_threshold", 90) : undefined}
             control={
               <SettingNumber
                 label="Auto-compact threshold"
@@ -241,6 +248,7 @@ export function SessionsSection() {
         <SettingRow
           label="Remove its worktree once merged"
           description="Archiving a session deletes the worktree m4code made for it, without asking, when it has no changed files and its commits or its pull request are merged. Worktrees another open session uses stay."
+          onReset={removeMerged ? () => writeSetting("remove_merged_worktrees", false) : undefined}
           control={
             <Switch
               aria-label="Remove its worktree once merged"
@@ -255,6 +263,7 @@ export function SessionsSection() {
         <SettingRow
           label="When a usage limit runs out"
           description={limitKindHint(limit.kind)}
+          onReset={limit.kind !== "pause" ? () => writeSetting("limit_policy", { kind: "pause" }) : undefined}
           control={
             <SettingSelect
               label="When a usage limit runs out"
@@ -281,6 +290,7 @@ export function SessionsSection() {
         <SettingRow
           label="Notify running sessions near their limit"
           description="While a turn runs, tell the agent once per window when usage reaches 90%, so it can wrap up cleanly."
+          onReset={!notifyModelOnLimit ? () => writeSetting("notify_model_on_limit", true) : undefined}
           control={
             <Switch
               aria-label="Notify running sessions near their limit"
@@ -297,6 +307,8 @@ export function SessionsSection() {
       >
         <SettingRow
           label="Model"
+          onReset={generationPicked !== null ? () => writeSetting("text_generation_model", null) : undefined}
+          resetLabel="Revert text generation model to default"
           control={
             <ModelPicker
               picker={generationPickerModel}

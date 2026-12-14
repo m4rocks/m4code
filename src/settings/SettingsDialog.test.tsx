@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { PlatformProvider } from "@/platform/usePlatform";
 import type { HarnessInfo } from "@/protocol/HarnessInfo";
 import { api } from "@/runtime/api";
-import { useAppStore } from "@/runtime/store";
+import { useAppStore, type EnvironmentState } from "@/runtime/store";
 import { runCommand } from "@/shell/commands/registry";
 
 import { SettingsDialog } from "./SettingsDialog";
@@ -24,9 +24,26 @@ function renderDialog() {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
-  useAppStore.setState({ settings: null, harnesses: [] });
+  useAppStore.setState({ settings: null, harnesses: [], environments: {}, primaryHostId: null });
   delete document.documentElement.dataset.theme;
 });
+
+function env(overrides: Partial<EnvironmentState> & Pick<EnvironmentState, "id" | "name">): EnvironmentState {
+  return {
+    url: "ws://127.0.0.1:8734",
+    address: null,
+    isLocal: false,
+    status: "open",
+    welcome: null,
+    projects: [],
+    threads: {},
+    harnesses: [],
+    usage: [],
+    settings: null,
+    peers: [],
+    ...overrides,
+  };
+}
 
 function harness(overrides: Partial<HarnessInfo> & Pick<HarnessInfo, "harness" | "name">): HarnessInfo {
   return {
@@ -146,5 +163,88 @@ describe("SettingsDialog", () => {
     window.history.replaceState({}, "");
     window.dispatchEvent(new PopStateEvent("popstate"));
     await waitFor(() => expect(screen.queryByRole("heading", { name: "Sessions" })).toBeNull());
+  });
+
+  it("pairs local-only badges with device switching on per-device sections while keeping About local only", async () => {
+    const setSpy = vi.spyOn(api, "setSettings").mockResolvedValue(null);
+    useAppStore.setState({
+      primaryHostId: "env-laptop",
+      settings: { usage_display: "used", wake_lock: true },
+      environments: {
+        "env-laptop": env({ id: "env-laptop", name: "Laptop", isLocal: true, settings: { usage_display: "used", wake_lock: true } }),
+        "env-desktop": env({ id: "env-desktop", name: "Desktop", isLocal: false, settings: { usage_display: "used", wake_lock: false } }),
+      },
+    });
+
+    renderDialog();
+    runCommand("settings.open");
+    await screen.findByRole("heading", { name: "General" });
+
+    // General header has no device selector; Appearance shows Synced, System & Terminal show Local only + device picker.
+    expect(screen.queryByRole("combobox", { name: "Settings device scope" })).toBeNull();
+    expect(screen.getByText("Synced to 2 devices")).toBeDefined();
+    expect(screen.getAllByText("Local only").length).toBe(2);
+    expect(screen.getByRole("switch", { name: "Prevent sleep" }).getAttribute("aria-checked")).toBe("true");
+
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Device for system settings" }), { key: "ArrowDown" });
+    fireEvent.click(await screen.findByRole("option", { name: "Desktop" }));
+    expect(screen.getByRole("switch", { name: "Prevent sleep" }).getAttribute("aria-checked")).toBe("false");
+
+    fireEvent.click(screen.getByRole("switch", { name: "Prevent sleep" }));
+    expect(setSpy).toHaveBeenCalledWith("wake_lock", true, "env-desktop");
+
+    // Projects shows both Local only badge and the preserved device selector; About is strictly Local only.
+    fireEvent.click(screen.getAllByRole("button", { name: "Projects" })[0] as HTMLElement);
+    expect(screen.getByText("Local only")).toBeDefined();
+    expect(screen.getByRole("combobox", { name: "Settings device scope" }).textContent).toContain("Desktop");
+
+    fireEvent.click(screen.getAllByRole("button", { name: "About" })[0] as HTMLElement);
+    expect(screen.getByText("Local only")).toBeDefined();
+    expect(screen.queryByRole("combobox", { name: "Settings device scope" })).toBeNull();
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Sessions" })[0] as HTMLElement);
+    expect(screen.getByText("Synced to 2 devices")).toBeDefined();
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Devices" })[0] as HTMLElement);
+    expect(screen.queryByText("Local only")).toBeNull();
+    expect(screen.queryByText("Synced to 2 devices")).toBeNull();
+  });
+
+  it("marks device-specific settings as local only even with a single device", async () => {
+    renderDialog();
+    runCommand("settings.open");
+    await screen.findByRole("heading", { name: "General" });
+    expect(screen.getAllByText("Local only").length).toBe(2);
+  });
+
+  it("shows a revert-to-default icon button only for non-default settings and resets them", async () => {
+    const setSpy = vi.spyOn(api, "setSettings").mockResolvedValue(null);
+    useAppStore.setState({
+      primaryHostId: "env-laptop",
+      settings: { client: { theme: "dark" }, usage_display: "used", wake_lock: false },
+      environments: {
+        "env-laptop": env({
+          id: "env-laptop",
+          name: "Laptop",
+          isLocal: true,
+          settings: { client: { theme: "dark" }, usage_display: "used", wake_lock: false },
+        }),
+      },
+    });
+
+    renderDialog();
+    runCommand("settings.open");
+    await screen.findByRole("heading", { name: "General" });
+
+    // Default setting has no revert button; non-default settings do.
+    expect(screen.queryByRole("button", { name: "Revert Usage meters to default" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Revert Theme to default" }));
+    expect(setSpy).toHaveBeenCalledWith("client.theme", "system", undefined);
+    expect(document.documentElement.dataset.theme).toBe("system");
+    expect(screen.queryByRole("button", { name: "Revert Theme to default" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Revert Prevent sleep to default" }));
+    expect(setSpy).toHaveBeenCalledWith("wake_lock", true, "env-laptop");
+    expect(screen.queryByRole("button", { name: "Revert Prevent sleep to default" })).toBeNull();
   });
 });

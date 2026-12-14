@@ -27,7 +27,7 @@ import {
   type RowTone,
 } from "./harness.logic";
 import { readHarness, refreshHarnesses, signOutHarness, writeHarness } from "./harnessApi";
-import { SettingRow, SettingsSection, SettingText } from "../rows";
+import { ScopeBadge, SettingRow, SettingsSection, SettingText } from "../rows";
 import { HARNESSES, harnessLabel } from "../settings.logic";
 
 // xterm comes with it, so it loads when an install or sign-in first opens a terminal, not with the app.
@@ -282,6 +282,8 @@ function HarnessDetail({
   const [executableError, setExecutableError] = useState<string | null>(null);
   const [skillsError, setSkillsError] = useState<string | null>(null);
   const [signingOut, setSigningOut] = useState(false);
+  const envCount = useAppStore((state) => Object.keys(state.environments).length);
+  const multiDevice = envCount > 1;
   const harness = config.harness;
   const claude = config.claude;
   const setup = config.setup as HarnessConfig["setup"] | undefined;
@@ -448,6 +450,7 @@ function HarnessDetail({
                 <span className="text-destructive">{executableError}</span>
               )
             }
+            onReset={claude.executable ? () => commit("claude_path", null, setExecutableError) : undefined}
             control={
               <SettingText
                 label="Claude executable"
@@ -482,8 +485,26 @@ function HarnessDetail({
       {claude === null ? null : (
         <SettingsSection title="Claude Code">
           <SettingRow
-            label="Claude in Chrome"
-            description="Start new sessions with browser integration."
+            label={
+              <span className="inline-flex flex-wrap items-center gap-2">
+                <span>Claude in Chrome</span>
+                {multiDevice ? (
+                  <ScopeBadge
+                    kind="synced"
+                    compact
+                    label={`Synced to ${envCount} devices`}
+                    title="Syncs across all connected devices"
+                  />
+                ) : null}
+              </span>
+            }
+            description={
+              multiDevice
+                ? "Start new sessions with browser integration. Syncs across all connected devices."
+                : "Start new sessions with browser integration."
+            }
+            onReset={claude.chrome ? () => write("chrome_default", false) : undefined}
+            resetLabel="Revert Claude in Chrome to default"
             control={
               <Switch
                 aria-label="Claude in Chrome"
@@ -501,6 +522,7 @@ function HarnessDetail({
                 <span className="text-destructive">{skillsError}</span>
               )
             }
+            onReset={claude.hiddenSkills !== "" ? () => commit("limits", "", setSkillsError) : undefined}
             control={
               <SettingText
                 label="Hidden skills"

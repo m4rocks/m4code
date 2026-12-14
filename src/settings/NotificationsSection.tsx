@@ -8,7 +8,7 @@ import { disablePush, enablePush, pushState, type PushState } from "@/runtime/pu
 import { useAppStore } from "@/runtime/store";
 import { Switch } from "@/ui/switch";
 
-import { SettingRow, SettingsSection } from "./rows";
+import { ScopeBadge, SettingRow, SettingsSection } from "./rows";
 import { settingFlag } from "./settings.logic";
 import { writeSetting } from "./writer";
 
@@ -68,7 +68,10 @@ function ThisDeviceRow() {
  */
 export function NotificationsSection() {
   const settings = useAppStore((state) => state.settings);
+  const envCount = useAppStore((state) => Object.keys(state.environments).length);
   const platform = usePlatform();
+  const showLocalPush = platform !== null && platform.kind !== "desktop";
+  const multiDevice = envCount > 1;
 
   const rows = [
     {
@@ -95,26 +98,52 @@ export function NotificationsSection() {
 
   return (
     <div>
-      {platform !== null && platform.kind !== "desktop" ? (
-        <SettingsSection title="On this device">
+      {showLocalPush ? (
+        <SettingsSection
+          title="On this device"
+          action={
+            <ScopeBadge
+              kind="local"
+              compact
+              label="Local only"
+              title="Only affects notifications in this browser"
+            />
+          }
+        >
           <ThisDeviceRow />
         </SettingsSection>
       ) : null}
-      <SettingsSection title="Notices">
-        {rows.map((row) => (
-          <SettingRow
-            key={row.key}
-            label={row.label}
-            description={row.description}
-            control={
-              <Switch
-                aria-label={row.label}
-                checked={settingFlag(settings, row.key, true)}
-                onCheckedChange={(next) => writeSetting(row.key, next)}
-              />
-            }
-          />
-        ))}
+      <SettingsSection
+        title="Notices"
+        action={
+          showLocalPush && multiDevice ? (
+            <ScopeBadge
+              kind="synced"
+              compact
+              label={`Synced to ${envCount} devices`}
+              title="These settings are the same on every connected device"
+            />
+          ) : undefined
+        }
+      >
+        {rows.map((row) => {
+          const checked = settingFlag(settings, row.key, true);
+          return (
+            <SettingRow
+              key={row.key}
+              label={row.label}
+              description={row.description}
+              onReset={!checked ? () => writeSetting(row.key, true) : undefined}
+              control={
+                <Switch
+                  aria-label={row.label}
+                  checked={checked}
+                  onCheckedChange={(next) => writeSetting(row.key, next)}
+                />
+              }
+            />
+          );
+        })}
       </SettingsSection>
     </div>
   );

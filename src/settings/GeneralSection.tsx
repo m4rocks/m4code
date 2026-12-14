@@ -1,20 +1,37 @@
 import { useAppStore } from "@/runtime/store";
 import { Switch } from "@/ui/switch";
 
-import { SettingRow, SettingSelect, SettingsSection, SettingText } from "./rows";
+import {
+  DeviceScopeSelect,
+  ScopeBadge,
+  SettingRow,
+  SettingSelect,
+  SettingsSection,
+  SettingText,
+  type SettingsEnv,
+} from "./rows";
 import { settingChoice, settingFlag, settingText, themeSetting, THEMES, type Theme } from "./settings.logic";
 import { chooseTheme, writeSetting } from "./writer";
 
 const THEME_LABELS: Record<Theme, string> = { system: "System", dark: "Dark", light: "Light" };
 
-/** How the window looks (synced across all devices) and the shell this device's terminal starts (per-device). */
-export function GeneralSection({ hostId }: { hostId?: string | null } = {}) {
+/** Appearance syncs across every connected device; system and terminal settings stay local to each device. */
+export function GeneralSection({
+  envs = [],
+  hostId,
+  onPickHost,
+}: {
+  envs?: SettingsEnv[];
+  hostId?: string | null;
+  onPickHost?: (id: string) => void;
+} = {}) {
   const sharedSettings = useAppStore((state) => state.settings);
   const hostSettings = useAppStore((state) =>
     hostId && state.environments[hostId] ? state.environments[hostId].settings : state.settings,
   );
-  const hostName = useAppStore((state) => (hostId ? state.environments[hostId]?.name : undefined));
-  const multiDevice = useAppStore((state) => Object.keys(state.environments).length > 1);
+  const envCount = useAppStore((state) => Object.keys(state.environments).length);
+  const multiDevice = envCount > 1;
+  const canPickDevice = multiDevice && hostId != null && onPickHost !== undefined && envs.length > 1;
 
   const theme = themeSetting(sharedSettings);
   const usageDisplay = settingChoice(sharedSettings, "usage_display", ["used", "left"] as const, "used");
@@ -24,12 +41,46 @@ export function GeneralSection({ hostId }: { hostId?: string | null } = {}) {
   const autoUpdate = settingFlag(hostSettings, "auto_update", true);
   const shell = settingText(hostSettings, "shell");
 
+  const localAction = (ariaLabel: string) => (
+    <>
+      <ScopeBadge
+        kind="local"
+        compact
+        label="Local only"
+        title="These settings stay on this device and do not sync"
+      />
+      {canPickDevice ? (
+        <DeviceScopeSelect
+          envs={envs}
+          hostId={hostId}
+          onPickHost={onPickHost}
+          ariaLabel={ariaLabel}
+          compact
+          className="w-[152px]"
+        />
+      ) : null}
+    </>
+  );
+
   return (
     <div>
-      <SettingsSection title="Appearance">
+      <SettingsSection
+        title="Appearance"
+        action={
+          multiDevice ? (
+            <ScopeBadge
+              kind="synced"
+              compact
+              label={`Synced to ${envCount} devices`}
+              title="These settings are the same on every connected device"
+            />
+          ) : undefined
+        }
+      >
         <SettingRow
           label="Theme"
           description="System follows the desktop's own light or dark appearance."
+          onReset={theme !== "system" ? () => chooseTheme("system") : undefined}
           control={
             <SettingSelect
               label="Theme"
@@ -42,6 +93,7 @@ export function GeneralSection({ hostId }: { hostId?: string | null } = {}) {
         <SettingRow
           label="Usage meters"
           description="Show sidebar usage limits as the share used or the share left."
+          onReset={usageDisplay !== "used" ? () => writeSetting("usage_display", "used") : undefined}
           control={
             <SettingSelect
               label="Usage meters"
@@ -56,10 +108,11 @@ export function GeneralSection({ hostId }: { hostId?: string | null } = {}) {
         />
       </SettingsSection>
 
-      <SettingsSection title={multiDevice && hostName ? `System (${hostName})` : "System"}>
+      <SettingsSection title="System" action={localAction("Device for system settings")}>
         <SettingRow
           label="Prevent sleep"
           description="Keep this machine from sleeping while m4code is running. The display can still sleep."
+          onReset={!wakeLock ? () => writeSetting("wake_lock", true, hostId) : undefined}
           control={
             <Switch
               aria-label="Prevent sleep"
@@ -71,6 +124,7 @@ export function GeneralSection({ hostId }: { hostId?: string | null } = {}) {
         <SettingRow
           label="Keep running in tray"
           description="Closing the window hides m4code to the system tray so sessions keep running."
+          onReset={!closeToTray ? () => writeSetting("close_to_tray", true, hostId) : undefined}
           control={
             <Switch
               aria-label="Keep running in tray"
@@ -82,6 +136,7 @@ export function GeneralSection({ hostId }: { hostId?: string | null } = {}) {
         <SettingRow
           label="Expose over Tailscale HTTPS"
           description="Automatically configure Tailscale Serve on startup for paired web and mobile clients."
+          onReset={!tailscaleServe ? () => writeSetting("tailscale_serve", true, hostId) : undefined}
           control={
             <Switch
               aria-label="Expose over Tailscale HTTPS"
@@ -93,6 +148,7 @@ export function GeneralSection({ hostId }: { hostId?: string | null } = {}) {
         <SettingRow
           label="Check for updates"
           description="Automatically check for new m4code releases in the background."
+          onReset={!autoUpdate ? () => writeSetting("auto_update", true, hostId) : undefined}
           control={
             <Switch
               aria-label="Check for updates"
@@ -104,12 +160,14 @@ export function GeneralSection({ hostId }: { hostId?: string | null } = {}) {
       </SettingsSection>
 
       <SettingsSection
-        title={multiDevice && hostName ? `Terminal (${hostName})` : "Terminal"}
+        title="Terminal"
+        action={localAction("Device for terminal settings")}
         footnote="The terminal pane starts this program on this machine; an empty field uses the platform's own shell."
       >
         <SettingRow
           label="Shell executable"
-          description="A name on PATH or a full path. Stays specific to this device."
+          description="A name on PATH or a full path."
+          onReset={shell !== "" ? () => writeSetting("shell", null, hostId) : undefined}
           control={
             <SettingText
               label="Shell executable"

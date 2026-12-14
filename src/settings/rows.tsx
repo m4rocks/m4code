@@ -1,6 +1,9 @@
+import { Laptop, RefreshCw, RotateCcw } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
+import { DeviceIcon } from "@/components/DeviceIcon";
 import { cn } from "@/lib/utils";
+import { Button } from "@/ui/button";
 import { Input } from "@/ui/input";
 import {
   Select,
@@ -46,12 +49,17 @@ export function SettingRow({
   label,
   description,
   control,
+  onReset,
+  resetLabel,
   children,
   className,
 }: {
   label: ReactNode;
   description?: ReactNode;
   control?: ReactNode;
+  /** Shown as a revert-to-default icon button beside the control when the setting differs from its default. */
+  onReset?: () => void;
+  resetLabel?: string;
   children?: ReactNode;
   className?: string;
 }) {
@@ -72,8 +80,23 @@ export function SettingRow({
         )}
         {children}
       </div>
-      {control === undefined ? null : (
-        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">{control}</div>
+      {control === undefined && onReset === undefined ? null : (
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+          {onReset === undefined ? null : (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label={resetLabel ?? (typeof label === "string" ? `Revert ${label} to default` : "Revert to default")}
+              title="Revert to default"
+              onClick={onReset}
+              className="text-subtle-foreground hover:text-foreground"
+            >
+              <RotateCcw aria-hidden />
+            </Button>
+          )}
+          {control}
+        </div>
       )}
     </div>
   );
@@ -199,5 +222,84 @@ export function SettingNumber({
       />
       {suffix === undefined ? null : <span className="text-[12.5px] text-subtle-foreground">{suffix}</span>}
     </div>
+  );
+}
+
+export interface SettingsEnv {
+  id: string;
+  name: string;
+  isLocal: boolean;
+}
+
+/** Device selector for per-device settings pages and sections. */
+export function DeviceScopeSelect({
+  envs,
+  hostId,
+  onPickHost,
+  ariaLabel = "Settings device scope",
+  compact = false,
+  className,
+}: {
+  envs: SettingsEnv[];
+  hostId: string;
+  onPickHost: (id: string) => void;
+  ariaLabel?: string;
+  compact?: boolean;
+  className?: string;
+}) {
+  return (
+    <Select value={hostId} onValueChange={onPickHost}>
+      <SelectTrigger
+        size="sm"
+        aria-label={ariaLabel}
+        className={cn(
+          "bg-card",
+          compact ? "h-6 px-2 text-[11.5px]" : "h-8 text-[13px]",
+          className,
+        )}
+      >
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent align="end">
+        {envs.map((env) => (
+          <SelectItem key={env.id} value={env.id} className="text-xs">
+            <span className="flex items-center gap-1.5">
+              <DeviceIcon name={env.name} isLocal={env.isLocal} className="size-[13px] shrink-0" />
+              <span className="truncate">{env.name}</span>
+            </span>
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
+/** Quiet indicator showing whether a page, section, or row syncs across devices or stays local. */
+export function ScopeBadge({
+  kind,
+  label,
+  title,
+  compact = false,
+  className,
+}: {
+  kind: "synced" | "local";
+  label: string;
+  title?: string;
+  compact?: boolean;
+  className?: string;
+}) {
+  const Icon = kind === "synced" ? RefreshCw : Laptop;
+  return (
+    <span
+      title={title}
+      className={cn(
+        "inline-flex items-center gap-1.5 rounded-md border border-dashed border-border text-muted-foreground",
+        compact ? "h-6 px-2 text-[11.5px]" : "h-8 px-2.5 text-[13px]",
+        className,
+      )}
+    >
+      <Icon aria-hidden className={cn("shrink-0 text-subtle-foreground", compact ? "size-3" : "size-3.5")} />
+      <span className="truncate">{label}</span>
+    </span>
   );
 }
