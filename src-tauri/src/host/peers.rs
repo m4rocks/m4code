@@ -1002,6 +1002,90 @@ pub async fn invite_peer(host: &Arc<Host>, target_host_id: &str, hops: u8) -> Re
     Err(RpcError::new(ErrorCode::NotFound, "No such peer host."))
 }
 
+/// Where a cross-session tool call targets: this host or a directly linked peer.
+pub enum DeviceTarget {
+    Local,
+    Peer(StoredPeer),
+}
+
+/// Resolve an optional `device` argument (host name, host id, or `"this"` / `"local"`).
+pub fn resolve_device(host: &Host, wanted: Option<&str>) -> Result<DeviceTarget, String> {
+    let Some(raw) = wanted.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(DeviceTarget::Local);
+    };
+    if raw.eq_ignore_ascii_case("this")
+        || raw.eq_ignore_ascii_case("local")
+        || raw == host.environment_id
+        || raw.eq_ignore_ascii_case(&host.host_name)
+    {
+        return Ok(DeviceTarget::Local);
+    }
+    let linked = host.db.peers();
+    if let Some(peer) = linked.iter().find(|p| p.host_id == raw || p.host_name.eq_ignore_ascii_case(raw)) {
+        return Ok(DeviceTarget::Peer(peer.clone()));
+    }
+    if let Some(disc) = host
+        .discovered_peers()
+        .into_iter()
+        .find(|p| p.host_id == raw || p.host_name.eq_ignore_ascii_case(raw))
+    {
+        return Err(format!(
+            "Device “{}” is visible through another peer, not linked directly to this device. Link it in Settings → Devices first.",
+            disc.host_name
+        ));
+    }
+    let mut names = vec![host.host_name.clone()];
+    names.extend(linked.iter().map(|p| p.host_name.clone()));
+    Err(format!("No device “{raw}”. Available devices: {}.", names.join(", ")))
+}
+
+/// Look up the directly linked peer that owns `thread_id` based on the latest synced peer thread lists.
+pub fn peer_for_thread(host: &Host, thread_id: &str) -> Option<StoredPeer> {
+    host.db
+        .peers()
+        .into_iter()
+        .find(|peer| host.peer_threads_for(&peer.host_id).iter().any(|t| t.id == thread_id))
+}
+
+/// Call a linked peer's `/peer-bridge` endpoint with its orchestrate bearer token.
+pub async fn call_peer_bridge(peer: &StoredPeer, body: Value, timeout: Duration) -> Result<String, String> {
+    #[derive(Deserialize)]
+    struct Reply {
+        ok: bool,
+        text: String,
+    }
+    let url = format!("{}/peer-bridge", peer.address);
+    let token = peer.token.clone();
+    let peer_name = peer.host_name.clone();
+    let reply = tokio::task::spawn_blocking(move || {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_global(Some(timeout))
+            .build()
+            .into();
+        let mut response = agent
+            .post(&url)
+            .header("Content-Type", "application/json")
+            .header("Authorization", &format!("Bearer {token}"))
+            .send(body.to_string())
+            .map_err(|e| format!("Could not reach device “{peer_name}”: {e}"))?;
+        let status = response.status().as_u16();
+        let text = response.body_mut().read_to_string().unwrap_or_default();
+        if !(200..300).contains(&status) {
+            let err = serde_json::from_str::<Value>(&text)
+                .ok()
+                .and_then(|v| v.get("error").and_then(Value::as_str).map(String::from))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| if text.trim().is_empty() { format!("HTTP {status}") } else { text.trim().to_string() });
+            return Err(format!("Device “{peer_name}” refused the request: {err}"));
+        }
+        serde_json::from_str::<Reply>(&text).map_err(|e| format!("Invalid reply from device “{peer_name}”: {e}"))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    if reply.ok { Ok(reply.text) } else { Err(reply.text) }
+}
+
 /// Periodic catch-up loop so peers that were offline sync automatically as soon as they come back online.
 pub fn start(host: Arc<Host>) {
     tokio::spawn(async move {

@@ -28,6 +28,8 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `threads.compact` | `{ id }` | `null` |
 | `threads.attachGithub` | `{ id, repo?, pull: boolean, number: number, title?, state? }` attaches a GitHub issue or pull request to the session | `null` |
 | `threads.detachGithub` | `{ id, repo?, pull: boolean, number: number }` removes an attached GitHub issue or pull request | `null` |
+| `threads.linkSession` | `{ id, targetId }` symmetrically links two sessions so both list each other in the right sidebar | `null` |
+| `threads.unlinkSession` | `{ id, targetId }` removes the link between two sessions | `null` |
 | `threads.rewind` | `{ id, ordinal, files: boolean }` cuts the conversation back to before turn `ordinal`, and restores files when `files` | `null` |
 | `threads.fork` | `{ id, entryIndex }` | `ThreadSummary` |
 | `message.send` | `SendMessage` (with optional `handoff` to move to another harness on send, and optional `origin`, of which only `retry` is kept) | `{ queued: boolean }` |
@@ -121,6 +123,7 @@ HTTP besides `/ws`:
 - `POST /peer-code` (orchestrate bearer auth) → `PeerInvite`. Issues a fresh pairing code for this host to an already-linked peer.
 - `POST /peer-invite` (orchestrate bearer auth) with `{ "hostId", "hops" }` → `PeerInvite`. Transitive peer invite relay (up to 3 hops).
 - `POST /peer-unlink` (orchestrate bearer auth) with `{ "environmentId" }` → `{ "ok": true }`. Revokes the caller's token, and removes the peer link when that token is the one the link gave the caller.
+- `POST /peer-bridge` (orchestrate bearer auth) with `{ "tool", "args", "origin"?, "fromHarness"?, "fromHost"?, "deadline"? }` → `{ "ok": boolean, "text": string }`. Runs a cross-session MCP bridge action on a linked peer host (listing, searching, reading, starting, messaging, model switching, archiving, or transferring a session across devices).
 - `POST /attachments` with the file as the raw body, headers `Content-Type` and `X-File-Name` → `Attachment` JSON. Auth as above.
 - `GET /attachments/<id>` → the bytes, with the file name form-encoded in `X-File-Name`.
 - `GET /files/image?path=<path>` → an image file under a guarded host path, with `Content-Type` and `Content-Security-Policy: sandbox`.

@@ -96,6 +96,7 @@ const detail: ThreadDetail = {
     turns: [],
     configErrors: [],
     attachedGithub: [],
+    linkedSessions: [],
   },
 };
 

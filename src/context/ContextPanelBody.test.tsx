@@ -13,6 +13,7 @@ import { ContextPanelBody } from "./ContextPanelBody";
 
 const host = vi.hoisted(() => ({
   detachGithub: vi.fn(() => Promise.resolve(null)),
+  unlinkSession: vi.fn(() => Promise.resolve(null)),
   editors: vi.fn(() => Promise.resolve([])),
   gitStatus: vi.fn(() => Promise.resolve({ branch: "main", ahead: 0, behind: 0, files: [] })),
 }));
@@ -24,6 +25,7 @@ vi.mock("@/runtime/api", async (importOriginal) => {
     api: {
       ...actual.api,
       detachGithub: host.detachGithub,
+      unlinkSession: host.unlinkSession,
       editors: host.editors,
       gitStatus: host.gitStatus,
     },
@@ -84,6 +86,7 @@ function state(overrides: Partial<ThreadState> = {}): ThreadState {
     turns: [],
     configErrors: [],
     attachedGithub: [],
+    linkedSessions: [],
     ...overrides,
   };
 }
@@ -290,5 +293,28 @@ describe("ContextPanelBody", () => {
       state: "merged",
     });
     expect(screen.queryByText("#183")).toBeNull();
+  });
+
+  it("renders linked sessions, switches on click, and unlinks on ×", () => {
+    useSelection.setState({ threadId: "t1" });
+    useAppStore.setState({
+      threads: {
+        t1: thread({ id: "t1", title: "Current session" }),
+        t2: thread({ id: "t2", title: "Related session", harness: "codex" }),
+      },
+      details: {
+        t1: {
+          entries: [],
+          state: state({ linkedSessions: ["t2"] }),
+        },
+      },
+    });
+    draw();
+
+    expect(screen.getByText("Related session")).toBeTruthy();
+
+    fireEvent.click(screen.getByLabelText("Unlink Related session"));
+    expect(host.unlinkSession).toHaveBeenCalledWith("t1", "t2");
+    expect(screen.queryByText("Related session")).toBeNull();
   });
 });

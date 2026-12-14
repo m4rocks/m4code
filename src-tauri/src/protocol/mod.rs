@@ -194,6 +194,9 @@ pub struct ThreadState {
     /// GitHub issues and pull requests attached to this session, oldest first.
     #[serde(default)]
     pub attached_github: Vec<github::AttachedGithub>,
+    /// Ids of other sessions linked to this one, oldest first.
+    #[serde(default)]
+    pub linked_sessions: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]

@@ -407,6 +407,67 @@ function AttachedGithubCard() {
   );
 }
 
+function LinkedSessionsCard() {
+  const threadId = useSelection((s) => s.threadId);
+  const threads = useAppStore((s) => s.threads);
+  const linkedIds = useAppStore((s) => (threadId === null ? undefined : s.details[threadId]?.state?.linkedSessions));
+  const items = useMemo(
+    () => (linkedIds ?? []).flatMap((id) => {
+      const target = threads[id];
+      return target ? [target] : [];
+    }),
+    [linkedIds, threads],
+  );
+  if (threadId === null || items.length === 0) return null;
+
+  const unlink = (targetId: string) => {
+    const rollback = patchThreadStateOptimistic(threadId, (cur) => ({
+      ...cur,
+      linkedSessions: (cur.linkedSessions ?? []).filter((id) => id !== targetId),
+    }));
+    void api.unlinkSession(threadId, targetId).catch((cause: unknown) => {
+      rollback?.();
+      toast.error("Could not unlink session", { description: messageOf(cause) });
+    });
+  };
+
+  return (
+    <Panel>
+      <PanelLabel>
+        <span>Linked</span>
+        <span className="tabular-nums">{items.length}</span>
+      </PanelLabel>
+      <PanelRows>
+        {items.map((item) => (
+          <div key={item.id} className="group flex min-w-0 items-center gap-1 rounded-md transition-colors hover:bg-accent">
+            <button
+              type="button"
+              onClick={() => useSelection.getState().select(item.id)}
+              title={item.title}
+              className="flex min-h-7 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md py-1 pl-2.5 text-left text-[13.5px] leading-[1.35] outline-none focus-visible:bg-accent"
+            >
+              <HarnessLogo harness={item.harness} size={14} className={cn("shrink-0", harnessColorClass(item.harness))} />
+              <span className="min-w-0 flex-1 truncate text-foreground">
+                {item.title}
+                {item.archivedAt !== null && <span className="ml-1 text-subtle-foreground">(archived)</span>}
+              </span>
+            </button>
+            <button
+              type="button"
+              aria-label={`Unlink ${item.title}`}
+              title={`Unlink ${item.title}`}
+              onClick={() => unlink(item.id)}
+              className="mr-1 grid size-5 shrink-0 cursor-pointer place-items-center rounded-sm text-subtle-foreground opacity-0 transition-opacity hover:bg-secondary hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
+            >
+              <X aria-hidden className="size-[12.5px]" />
+            </button>
+          </div>
+        ))}
+      </PanelRows>
+    </Panel>
+  );
+}
+
 export function contextCaption(used: number, size: number): string {
   return `${Math.trunc(used / 1000)}k of ${Math.trunc(size / 1000)}k tokens`;
 }
@@ -454,6 +515,7 @@ export function ContextPanelBody() {
     <div className="flex h-full min-h-0 flex-col gap-[var(--panel-gap)] overflow-y-auto pr-[var(--panel-gap)] pb-[var(--panel-gap)]">
       <Actions />
       <SubagentsCard />
+      <LinkedSessionsCard />
       <AttachedGithubCard />
       <Status />
     </div>

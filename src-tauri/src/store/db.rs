@@ -238,6 +238,18 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0011_merge_settled_into_archived",
         "UPDATE threads SET archived_at = COALESCE(archived_at, settled_at), settled_at = NULL WHERE settled_at IS NOT NULL;",
     ),
+    (
+        "0012_thread_links",
+        r#"
+        CREATE TABLE thread_links (
+            thread_a TEXT NOT NULL,
+            thread_b TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            PRIMARY KEY (thread_a, thread_b)
+        ) WITHOUT ROWID;
+        CREATE INDEX thread_links_b ON thread_links(thread_b);
+        "#,
+    ),
 ];
 
 pub struct Db(Mutex<Connection>);
@@ -649,6 +661,7 @@ impl Db {
             "DELETE FROM runs WHERE thread_id = ?1",
             "DELETE FROM checkpoints WHERE thread_id = ?1",
             "DELETE FROM thread_github WHERE thread_id = ?1",
+            "DELETE FROM thread_links WHERE thread_a = ?1 OR thread_b = ?1",
             "DELETE FROM threads WHERE id = ?1",
         ] {
             let _ = tx.execute(sql, [id]);
@@ -831,6 +844,107 @@ impl Db {
             }
         }
         grouped
+    }
+
+    // ---- linked sessions ----------------------------------------------------------------------------------------
+
+    fn link_pair<'a>(a: &'a str, b: &'a str) -> Option<(&'a str, &'a str)> {
+        if a.is_empty() || b.is_empty() || a == b {
+            None
+        } else if a < b {
+            Some((a, b))
+        } else {
+            Some((b, a))
+        }
+    }
+
+    /// Other sessions linked to `thread_id`, oldest link first.
+    pub fn linked_sessions(&self, thread_id: &str) -> Vec<String> {
+        let connection = self.lock();
+        let mut statement = connection
+            .prepare(
+                "SELECT CASE WHEN thread_a = ?1 THEN thread_b ELSE thread_a END AS other
+                 FROM thread_links
+                 WHERE thread_a = ?1 OR thread_b = ?1
+                 ORDER BY created_at ASC",
+            )
+            .unwrap();
+        statement
+            .query_map([thread_id], |r| r.get::<_, String>(0))
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect()
+    }
+
+    /// Symmetrically link two sessions. Returns true when a new link was created.
+    pub fn link_sessions(&self, a: &str, b: &str) -> bool {
+        let Some((lo, hi)) = Self::link_pair(a, b) else { return false };
+        self.lock()
+            .execute(
+                "INSERT OR IGNORE INTO thread_links (thread_a, thread_b, created_at) VALUES (?1, ?2, ?3)",
+                params![lo, hi, now_ms()],
+            )
+            .is_ok_and(|rows| rows > 0)
+    }
+
+    /// Remove the symmetric link between two sessions. Returns true if a link existed.
+    pub fn unlink_sessions(&self, a: &str, b: &str) -> bool {
+        let Some((lo, hi)) = Self::link_pair(a, b) else { return false };
+        self.lock()
+            .execute("DELETE FROM thread_links WHERE thread_a = ?1 AND thread_b = ?2", params![lo, hi])
+            .is_ok_and(|rows| rows > 0)
+    }
+
+    /// Search stored user and agent messages for top-level sessions containing every lowercase word in `words`.
+    /// Returns `(thread_id, snippet)` for threads whose conversation text matches every word.
+    pub fn search_thread_snippets(&self, words: &[String]) -> std::collections::HashMap<String, String> {
+        let mut out = std::collections::HashMap::new();
+        if words.is_empty() {
+            return out;
+        }
+        let candidate_ids: Vec<String> = {
+            let connection = self.lock();
+            let clauses: Vec<String> = (1..=words.len())
+                .map(|i| format!("EXISTS (SELECT 1 FROM thread_items ti WHERE ti.thread_id = t.id AND INSTR(LOWER(ti.item), ?{i}) > 0)"))
+                .collect();
+            let sql = format!(
+                "SELECT t.id FROM threads t WHERE t.parent_id IS NULL AND {} ORDER BY t.last_activity DESC LIMIT 100",
+                clauses.join(" AND ")
+            );
+            let Ok(mut statement) = connection.prepare(&sql) else { return out };
+            let params = rusqlite::params_from_iter(words.iter().map(String::as_str));
+            statement
+                .query_map(params, |r| r.get::<_, String>(0))
+                .map(|rows| rows.filter_map(Result::ok).collect())
+                .unwrap_or_default()
+        };
+        for id in candidate_ids {
+            let entries = self.entries(&id);
+            let mut texts: Vec<String> = Vec::new();
+            for entry in entries {
+                match entry {
+                    Entry::User(text) if !text.trim().is_empty() => texts.push(text),
+                    Entry::Agent(text) if !text.trim().is_empty() => texts.push(text),
+                    _ => {}
+                }
+            }
+            let lower_texts: Vec<String> = texts.iter().map(|t| t.to_lowercase()).collect();
+            if !words.iter().all(|w| lower_texts.iter().any(|t| t.contains(w.as_str()))) {
+                continue;
+            }
+            // Prefer the newest entry containing the most query words for the snippet.
+            let best = texts
+                .iter()
+                .zip(lower_texts.iter())
+                .rev()
+                .max_by_key(|(_, lower)| words.iter().filter(|w| lower.contains(w.as_str())).count());
+            if let Some((text, lower)) = best {
+                let first_pos = words.iter().filter_map(|w| lower.find(w.as_str())).min().unwrap_or(0);
+                let prefix_chars = lower[..first_pos].split_whitespace().map(|w| w.chars().count() + 1).sum();
+                out.insert(id, excerpt_around(text, prefix_chars, 160));
+            }
+        }
+        out
     }
 
     pub fn set_thread_meta(&self, thread_id: &str, meta: &Value) {
@@ -1223,6 +1337,26 @@ impl Db {
             checked_at: r.get(6)?,
         })).unwrap().filter_map(Result::ok).collect()
     }
+}
+
+fn excerpt_around(text: &str, approx_char_pos: usize, max_chars: usize) -> String {
+    let clean: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let total = clean.chars().count();
+    if total <= max_chars {
+        return clean;
+    }
+    let half = max_chars / 2;
+    let start = approx_char_pos.saturating_sub(half).min(total.saturating_sub(max_chars));
+    let slice: String = clean.chars().skip(start).take(max_chars).collect();
+    let mut out = String::new();
+    if start > 0 {
+        out.push('…');
+    }
+    out.push_str(slice.trim());
+    if start + max_chars < total {
+        out.push('…');
+    }
+    out
 }
 
 fn migrate(connection: &mut Connection) -> Result<(), String> {

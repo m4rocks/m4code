@@ -226,7 +226,7 @@ fn busy(status: Option<ThreadStatus>) -> bool {
 
 /// Whether the turn of `id` that began at entry `since` ended within `patience`. A message just sent may not have
 /// started its turn yet, so the turn counts as over only once it was seen running, or once the session answered.
-async fn turn_done(host: &Host, id: &str, since: usize, patience: Duration) -> bool {
+pub(super) async fn turn_done(host: &Host, id: &str, since: usize, patience: Duration) -> bool {
     let started = Instant::now();
     let mut began = false;
     loop {
@@ -245,7 +245,7 @@ async fn turn_done(host: &Host, id: &str, since: usize, patience: Duration) -> b
 }
 
 /// The last thing the child wrote since entry `since`.
-fn report(host: &Host, id: &str, since: usize) -> Option<String> {
+pub(super) fn report(host: &Host, id: &str, since: usize) -> Option<String> {
     host.db.entries(id).into_iter().skip(since).rev().find_map(|entry| match entry {
         Entry::Agent(text) if !text.trim().is_empty() => Some(text),
         _ => None,

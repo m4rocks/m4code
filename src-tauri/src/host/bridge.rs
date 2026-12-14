@@ -1,27 +1,61 @@
-//! Answers the requests the MCP helper (`m4code --mcp-title`, `src/mcp/`) files under `<data>/bridge/req`. The helper
-//! is a separate process, so a request and its reply travel as files; answering here, in the host, means a tool call
-//! works with no window open.
+//! Answers the requests the MCP helper (`m4code --mcp-title`, `src/mcp/`) files under `<data>/bridge/req`, and
+//! peer-forwarded requests from linked desktops (`POST /peer-bridge`). Answering here, in the host, means a tool call
+//! works with no window open and reaches across linked devices in the mesh.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 use super::Host;
+use super::peers::{self, DeviceTarget};
 use super::rpc::{HANDOFF_PATIENCE, HANDOFF_POLL, turn_ends};
 use super::session::{Asker, Command};
-use crate::harness::thread::Entry;
 use crate::harness::Harness;
-use crate::mcp::bridge::{self, Request};
 use crate::harness::acp::{ElicitationField, ElicitationKind, ElicitationOption};
-use crate::protocol::{CreateThread, PendingRequest};
-use crate::store::db::now_ms;
+use crate::harness::permission::Permission;
+use crate::harness::thread::Entry;
+use crate::protocol::{CreateThread, EntryOrigin, PendingRequest, QueuedMessage, ThreadStatus, ThreadSummary};
+use crate::store::db::{StoredPeer, now_ms};
 
 /// How often the request folder is read. The helper waits up to `bridge::PATIENCE` for the answer.
 const TICK: Duration = Duration::from_millis(200);
-/// Longest first message a session may hand over: it travels on the harness's command line.
-const MAX_PROMPT: usize = 2000;
+/// Longest prompt a session may pass to another session or a newly started session.
+const MAX_PROMPT: usize = 20_000;
+/// Default timeout for fast peer-bridge HTTP calls (listing, searching, starting, archiving).
+const PEER_BRIDGE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Payload for `POST /peer-bridge` between linked hosts (orchestrate bearer auth).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerBridgeRequest {
+    pub tool: String,
+    #[serde(default)]
+    pub args: Value,
+    #[serde(default)]
+    pub origin: Option<EntryOrigin>,
+    #[serde(default)]
+    pub from_harness: Option<Harness>,
+    #[serde(default)]
+    pub from_host: Option<String>,
+    #[serde(default)]
+    pub deadline: Option<i64>,
+}
+
+/// Snapshot transferred when moving a session to another device.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionTransfer {
+    title: String,
+    project_name: Option<String>,
+    harness: Harness,
+    model: Option<String>,
+    effort: Option<String>,
+    permission: Option<Permission>,
+    entries: Vec<Entry>,
+}
 
 pub fn start(host: Arc<Host>) {
     tokio::spawn(async move {
@@ -29,8 +63,8 @@ pub fn start(host: Arc<Host>) {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tick.tick().await;
-            let pending = tokio::task::spawn_blocking(bridge::take_requests).await.unwrap_or_default();
-            // Each request answers on its own task: a question waits on the user and must not hold up the rest.
+            let pending = tokio::task::spawn_blocking(crate::mcp::bridge::take_requests).await.unwrap_or_default();
+            // Each request answers on its own task: a question or wait must not hold up the rest.
             for request in pending {
                 let host = host.clone();
                 tokio::spawn(async move { answer(&host, &request).await });
@@ -39,29 +73,33 @@ pub fn start(host: Arc<Host>) {
     });
 }
 
-async fn answer(host: &Arc<Host>, request: &Request) {
+async fn answer(host: &Arc<Host>, request: &crate::mcp::bridge::Request) {
     let result = handle(host, request).await;
     // Nobody is reading an answer past the deadline; the file would only linger.
     if request.deadline <= crate::store::now() {
         return;
     }
     match result {
-        Ok(text) => bridge::respond(&request.id, true, text),
-        Err(text) => bridge::respond(&request.id, false, text),
+        Ok(text) => crate::mcp::bridge::respond(&request.id, true, text),
+        Err(text) => crate::mcp::bridge::respond(&request.id, false, text),
     }
 }
 
-async fn handle(host: &Arc<Host>, request: &Request) -> Result<String, String> {
+async fn handle(host: &Arc<Host>, request: &crate::mcp::bridge::Request) -> Result<String, String> {
     let asking = requester(&request.from);
     let args = &request.args;
     match request.tool.as_str() {
-        "list_code_sessions" => Ok(list_sessions(host, asking)),
-        "search_sessions" => Ok(search_sessions(host, asking, args)),
-        "search_projects" => Ok(search_projects(host, args)),
-        "read_code_session" => read_session(host, args),
-        "list_models" => Ok(model_lines(host, asking)),
+        "list_devices" => Ok(list_devices(host)),
+        "list_code_sessions" => list_sessions(host, asking, args).await,
+        "search_sessions" => search_sessions(host, asking, args).await,
+        "search_projects" => search_projects(host, args).await,
+        "read_code_session" => read_session(host, args).await,
+        "list_models" => list_models(host, asking, args).await,
         "set_model" => set_model(host, asking, args).await,
         "start_code_session" => start_session(host, asking, args).await,
+        "send_session_message" => send_session_message(host, asking, args, request.deadline).await,
+        "set_session_device" => set_session_device(host, asking, args).await,
+        "archive_session" => archive_session(host, asking, args).await,
         "set_tab_title" => set_title(host, asking, args),
         "list_worktrees" => super::worktrees::describe(host, asking).await,
         "switch_worktree" => {
@@ -74,8 +112,29 @@ async fn handle(host: &Arc<Host>, request: &Request) -> Result<String, String> {
         "ask_user" => ask_user(host, asking, args, request.deadline).await,
         "ask_user_async" => ask_later(host, asking, args),
         // `ask_user` already turns its question into one answered by a message when it stops waiting.
-        bridge::DETACH_ASK => Ok(String::new()),
+        crate::mcp::bridge::DETACH_ASK => Ok(String::new()),
         other => Err(format!("m4code has no answer for {other}.")),
+    }
+}
+
+/// Answer a bridge request forwarded from a linked peer host over `POST /peer-bridge`.
+/// Never re-forwards to another peer so routing stays single-hop and loop-free.
+pub async fn handle_peer(host: &Arc<Host>, req: PeerBridgeRequest) -> Result<String, String> {
+    let args = &req.args;
+    let deadline = req.deadline.unwrap_or_else(|| crate::store::now() + 240);
+    match req.tool.as_str() {
+        "list_code_sessions" => Ok(list_sessions_local(host, "", args, false)),
+        "search_sessions" => Ok(search_sessions_local(host, "", args, false)),
+        "search_projects" => Ok(search_projects_local(host, args)),
+        "read_code_session" => read_session_local(host, args),
+        "list_models" => Ok(model_lines(host, "")),
+        "start_code_session" => start_session_local(host, "", req.origin, req.from_harness, args).await,
+        "send_session_message" => send_session_message_local(host, "", req.origin, req.from_harness, args, deadline).await,
+        "set_model" => set_model_local(host, "", args).await,
+        "archive_session" => archive_session_local(host, "", args),
+        "export_session" => export_session_local(host, args),
+        "receive_session" => receive_moved_session(host, args, req.from_host.as_deref()).await,
+        other => Err(format!("m4code peer bridge does not handle {other}.")),
     }
 }
 
@@ -84,39 +143,310 @@ fn requester(from: &str) -> &str {
     from.split_once(':').map_or(from, |(_, id)| id)
 }
 
+fn opt_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
+    args.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn sender_origin(host: &Host, asking: &str) -> Option<EntryOrigin> {
+    host.db.thread(asking).map(|from| EntryOrigin::Session { id: from.id, title: from.title })
+}
+
+fn sender_harness(host: &Host, asking: &str) -> Option<Harness> {
+    host.db.thread(asking).map(|from| from.harness)
+}
+
+/// Resolve where a session `id` lives: explicit `device` wins, then local DB, then synced peer lists.
+fn resolve_session_target(host: &Host, id: &str, device: Option<&str>) -> Result<DeviceTarget, String> {
+    if device.is_some() {
+        return peers::resolve_device(host, device);
+    }
+    if host.db.thread(id).is_some() {
+        return Ok(DeviceTarget::Local);
+    }
+    if let Some(peer) = peers::peer_for_thread(host, id) {
+        return Ok(DeviceTarget::Peer(peer));
+    }
+    Ok(DeviceTarget::Local)
+}
+
+async fn forward_to_peer(
+    host: &Host,
+    peer: &StoredPeer,
+    tool: &str,
+    args: Value,
+    asking: &str,
+    deadline: Option<i64>,
+    timeout: Duration,
+) -> Result<String, String> {
+    let payload = PeerBridgeRequest {
+        tool: tool.to_string(),
+        args,
+        origin: sender_origin(host, asking),
+        from_harness: sender_harness(host, asking),
+        from_host: Some(host.host_name.clone()),
+        deadline,
+    };
+    let body = serde_json::to_value(payload).map_err(|e| e.to_string())?;
+    peers::call_peer_bridge(peer, body, timeout).await
+}
+
+// ---- devices ----------------------------------------------------------------------------------------------------
+
+fn list_devices(host: &Host) -> String {
+    let projects = host.db.projects().len();
+    let active = host.db.threads().into_iter().filter(|t| t.parent_id.is_none() && t.archived_at.is_none()).count();
+    let mut lines = vec![format!(
+        "- {} · id {} · this device · {} projects · {} active sessions",
+        host.host_name, host.environment_id, projects, active
+    )];
+    for peer in peers::list_peers(host) {
+        let link = if peer.linked { "linked" } else { "discovered (link in Settings → Devices to interact)" };
+        let reach = if peer.reachable { "reachable" } else { "offline" };
+        let count = peer.threads.len();
+        lines.push(format!(
+            "- {} · id {} · {link} · {reach} · {count} sessions",
+            peer.host_name, peer.host_id
+        ));
+    }
+    lines.join("\n")
+}
+
 // ---- other sessions ---------------------------------------------------------------------------------------------
 
-fn list_sessions(host: &Host, asking: &str) -> String {
+fn status_label(status: ThreadStatus) -> &'static str {
+    match status {
+        ThreadStatus::Closed => "closed",
+        ThreadStatus::Starting => "starting",
+        ThreadStatus::Idle => "idle",
+        ThreadStatus::Working => "working",
+        ThreadStatus::NeedsYou => "needs_you",
+        ThreadStatus::Failed => "failed",
+        ThreadStatus::Limited => "limited",
+    }
+}
+
+fn model_tag(thread: &ThreadSummary) -> String {
+    match thread.model.as_deref().filter(|m| !m.is_empty()) {
+        Some(model) => format!("{}:{model}", thread.harness.key()),
+        None => thread.harness.key().to_string(),
+    }
+}
+
+fn format_session_line(
+    thread: &ThreadSummary,
+    folder_name: &str,
+    asking: &str,
+    device: Option<&str>,
+    snippet: Option<&str>,
+) -> String {
+    let mut parts = vec![
+        format!("id {}", thread.id),
+        thread.title.clone(),
+        folder_name.to_string(),
+        model_tag(thread),
+        status_label(thread.status).to_string(),
+    ];
+    if thread.archived_at.is_some() {
+        parts.push("archived".into());
+    }
+    if thread.pinned_at.is_some() {
+        parts.push("pinned".into());
+    }
+    if let Some(device) = device {
+        parts.push(format!("device {device}"));
+    }
+    parts.push(stamps(thread.created_at, thread.last_activity));
+    if !asking.is_empty() && thread.id == asking {
+        parts.push("this session".into());
+    }
+    let line = format!("- {}", parts.join(" · "));
+    match snippet {
+        Some(text) if !text.is_empty() => format!("{line}\n  match: {text}"),
+        _ => line,
+    }
+}
+
+fn matches_filters(
+    thread: &ThreadSummary,
+    folder_name: &str,
+    include_archived: bool,
+    project_filter: Option<&str>,
+    harness_filter: Option<&str>,
+    status_filter: Option<&str>,
+) -> bool {
+    if !include_archived && thread.archived_at.is_some() {
+        return false;
+    }
+    if let Some(pf) = project_filter {
+        let pf = pf.to_lowercase();
+        if !folder_name.to_lowercase().contains(&pf) && !thread.cwd.to_lowercase().contains(&pf) {
+            return false;
+        }
+    }
+    if let Some(hf) = harness_filter
+        && !thread.harness.key().eq_ignore_ascii_case(hf)
+        && !thread.harness.name().eq_ignore_ascii_case(hf)
+    {
+        return false;
+    }
+    if let Some(sf) = status_filter {
+        let sf = sf.to_lowercase();
+        let ok = match sf.as_str() {
+            "active" | "open" => thread.archived_at.is_none(),
+            "archived" => thread.archived_at.is_some(),
+            "running" => matches!(thread.status, ThreadStatus::Working | ThreadStatus::Starting | ThreadStatus::NeedsYou | ThreadStatus::Idle),
+            other => status_label(thread.status) == other,
+        };
+        if !ok {
+            return false;
+        }
+    }
+    true
+}
+
+async fn list_sessions(host: &Host, asking: &str, args: &Value) -> Result<String, String> {
+    let device = opt_str(args, "device");
+    match peers::resolve_device(host, device)? {
+        DeviceTarget::Local => Ok(list_sessions_local(host, asking, args, device.is_none())),
+        DeviceTarget::Peer(peer) => forward_to_peer(host, &peer, "list_code_sessions", args.clone(), asking, None, PEER_BRIDGE_TIMEOUT).await,
+    }
+}
+
+fn list_sessions_local(host: &Host, asking: &str, args: &Value, include_peers: bool) -> String {
+    let include_archived = args.get("include_archived").and_then(Value::as_bool).unwrap_or(false);
+    let project_filter = opt_str(args, "project");
+    let harness_filter = opt_str(args, "harness");
+    let status_filter = opt_str(args, "status");
+    let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(50).clamp(1, 100) as usize;
     let projects = host.db.projects();
-    // A child session (a subagent) shows inside its parent's chat, never as a session of its own.
-    let mut threads: Vec<_> = host.db.threads().into_iter().filter(|thread| thread.parent_id.is_none()).collect();
-    threads.sort_by_key(|thread| std::cmp::Reverse(thread.last_activity));
-    let lines: Vec<String> = threads.iter().take(50).map(|thread| {
-        let state = if host.running_session(&thread.id).is_some() { "running" } else { "closed" };
-        let me = if thread.id == asking { " · this session" } else { "" };
-        format!("- id {} · {} · {} · {state} · {}{me}", thread.id, thread.title, folder(thread, &projects), stamps(thread.created_at, thread.last_activity))
-    }).collect();
+
+    let mut rows: Vec<(i64, String)> = host
+        .db
+        .threads()
+        .into_iter()
+        .filter(|t| t.parent_id.is_none())
+        .filter_map(|thread| {
+            let name = folder(&thread, &projects);
+            if !matches_filters(&thread, &name, include_archived, project_filter, harness_filter, status_filter) {
+                return None;
+            }
+            Some((thread.last_activity, format_session_line(&thread, &name, asking, None, None)))
+        })
+        .collect();
+
+    if include_peers {
+        for peer in peers::list_peers(host) {
+            for thread in peer.threads {
+                if thread.parent_id.is_some() {
+                    continue;
+                }
+                let name = path_label(&thread.cwd);
+                if !matches_filters(&thread, &name, include_archived, project_filter, harness_filter, status_filter) {
+                    continue;
+                }
+                rows.push((
+                    thread.last_activity,
+                    format_session_line(&thread, &name, "", Some(&peer.host_name), None),
+                ));
+            }
+        }
+    }
+
+    rows.sort_by_key(|(activity, _)| std::cmp::Reverse(*activity));
+    let lines: Vec<String> = rows.into_iter().take(limit).map(|(_, line)| line).collect();
     if lines.is_empty() { "No coding sessions.".into() } else { lines.join("\n") }
 }
 
-fn search_sessions(host: &Host, asking: &str, args: &Value) -> String {
-    let words = words(args);
-    let projects = host.db.projects();
-    let mut found: Vec<(i64, String)> = host.db.threads().into_iter().filter(|thread| thread.parent_id.is_none()).filter_map(|thread| {
-        let name = folder(&thread, &projects);
-        let haystack = format!("{} {name} {}", thread.title, thread.cwd).to_lowercase();
-        if !words.iter().all(|word| haystack.contains(word)) {
-            return None;
-        }
-        let me = if thread.id == asking { " · this session" } else { "" };
-        Some((thread.last_activity, format!("- code session id {} · {} · {name} · {}{me}", thread.id, thread.title, stamps(thread.created_at, thread.last_activity))))
-    }).collect();
-    found.sort_by_key(|(activity, _)| std::cmp::Reverse(*activity));
-    let lines: Vec<String> = found.into_iter().take(15).map(|(_, line)| line).collect();
-    if lines.is_empty() { "Nothing matches.".into() } else { format!("{}\nLink one with link_session.", lines.join("\n")) }
+async fn search_sessions(host: &Host, asking: &str, args: &Value) -> Result<String, String> {
+    let device = opt_str(args, "device");
+    match peers::resolve_device(host, device)? {
+        DeviceTarget::Local => Ok(search_sessions_local(host, asking, args, device.is_none())),
+        DeviceTarget::Peer(peer) => forward_to_peer(host, &peer, "search_sessions", args.clone(), asking, None, PEER_BRIDGE_TIMEOUT).await,
+    }
 }
 
-fn search_projects(host: &Host, args: &Value) -> String {
+fn search_sessions_local(host: &Host, asking: &str, args: &Value, include_peers: bool) -> String {
+    let words = words(args);
+    let include_archived = args.get("include_archived").and_then(Value::as_bool).unwrap_or(true);
+    let project_filter = opt_str(args, "project");
+    let harness_filter = opt_str(args, "harness");
+    let status_filter = opt_str(args, "status");
+    let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20).clamp(1, 50) as usize;
+    let projects = host.db.projects();
+    let snippets = host.db.search_thread_snippets(&words);
+
+    // Sort key: (metadata match first, then newest activity).
+    let mut found: Vec<(bool, i64, String)> = host
+        .db
+        .threads()
+        .into_iter()
+        .filter(|thread| thread.parent_id.is_none())
+        .filter_map(|thread| {
+            let name = folder(&thread, &projects);
+            if !matches_filters(&thread, &name, include_archived, project_filter, harness_filter, status_filter) {
+                return None;
+            }
+            let meta_haystack = format!(
+                "{} {name} {} {} {} {}",
+                thread.title,
+                thread.cwd,
+                thread.worktree.as_deref().unwrap_or(""),
+                thread.harness.key(),
+                thread.model.as_deref().unwrap_or("")
+            )
+            .to_lowercase();
+            let meta_hit = words.iter().all(|word| meta_haystack.contains(word));
+            let snippet = snippets.get(&thread.id).map(String::as_str);
+            if !words.is_empty() && !meta_hit && snippet.is_none() {
+                return None;
+            }
+            let line = format_session_line(&thread, &name, asking, None, snippet);
+            Some((meta_hit, thread.last_activity, line))
+        })
+        .collect();
+
+    if include_peers {
+        for peer in peers::list_peers(host) {
+            for thread in peer.threads {
+                if thread.parent_id.is_some() {
+                    continue;
+                }
+                let name = path_label(&thread.cwd);
+                if !matches_filters(&thread, &name, include_archived, project_filter, harness_filter, status_filter) {
+                    continue;
+                }
+                let meta_haystack = format!(
+                    "{} {name} {} {} {} {} {}",
+                    thread.title,
+                    thread.cwd,
+                    thread.worktree.as_deref().unwrap_or(""),
+                    thread.harness.key(),
+                    thread.model.as_deref().unwrap_or(""),
+                    peer.host_name
+                )
+                .to_lowercase();
+                if !words.iter().all(|word| meta_haystack.contains(word)) {
+                    continue;
+                }
+                let line = format_session_line(&thread, &name, "", Some(&peer.host_name), None);
+                found.push((true, thread.last_activity, line));
+            }
+        }
+    }
+
+    found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    let lines: Vec<String> = found.into_iter().take(limit).map(|(_, _, line)| line).collect();
+    if lines.is_empty() { "Nothing matches.".into() } else { lines.join("\n") }
+}
+
+async fn search_projects(host: &Host, args: &Value) -> Result<String, String> {
+    match peers::resolve_device(host, opt_str(args, "device"))? {
+        DeviceTarget::Local => Ok(search_projects_local(host, args)),
+        DeviceTarget::Peer(peer) => forward_to_peer(host, &peer, "search_projects", args.clone(), "", None, PEER_BRIDGE_TIMEOUT).await,
+    }
+}
+
+fn search_projects_local(host: &Host, args: &Value) -> String {
     let words = words(args);
     let lines: Vec<String> = host.db.projects().into_iter().filter(|project| {
         let haystack = format!("{} {}", project.name, project.path).to_lowercase();
@@ -128,17 +458,58 @@ fn search_projects(host: &Host, args: &Value) -> String {
     if lines.is_empty() { "No project matches.".into() } else { lines.join("\n") }
 }
 
-fn read_session(host: &Host, args: &Value) -> Result<String, String> {
-    let id = args["id"].as_str().map(str::trim).filter(|id| !id.is_empty()).ok_or("Give the id of a session, from list_code_sessions.")?;
-    let thread = host.db.thread(id).ok_or("No session has that id. Find one with list_code_sessions.")?;
-    let tail = args["lines"].as_u64().unwrap_or(120).clamp(1, 400) as usize;
-    let mut lines = transcript(&host.db.entries(id));
-    if lines.is_empty() {
-        return Ok(format!("“{}” has no conversation yet.", thread.title));
+async fn read_session(host: &Host, args: &Value) -> Result<String, String> {
+    let id = opt_str(args, "id").ok_or("Give the id of a session, from list_code_sessions or search_sessions.")?;
+    match resolve_session_target(host, id, opt_str(args, "device"))? {
+        DeviceTarget::Local => read_session_local(host, args),
+        DeviceTarget::Peer(peer) => forward_to_peer(host, &peer, "read_code_session", args.clone(), "", None, PEER_BRIDGE_TIMEOUT).await,
     }
-    let start = lines.len().saturating_sub(tail);
-    lines.drain(..start);
-    Ok(format!("“{}” ({}), latest conversation:\n\n{}", thread.title, stamps(thread.created_at, thread.last_activity), lines.join("\n")))
+}
+
+fn read_session_local(host: &Host, args: &Value) -> Result<String, String> {
+    let id = opt_str(args, "id").ok_or("Give the id of a session, from list_code_sessions or search_sessions.")?;
+    let thread = host.db.thread(id).ok_or("No session has that id. Find one with list_code_sessions or search_sessions.")?;
+    let count = args.get("lines").and_then(Value::as_u64).unwrap_or(120).clamp(1, 400) as usize;
+    let lines = transcript(&host.db.entries(id));
+    let projects = host.db.projects();
+    let linked = host.db.linked_sessions(id);
+    let mut meta = vec![
+        format!("folder {}", folder(&thread, &projects)),
+        model_tag(&thread),
+        status_label(thread.status).to_string(),
+    ];
+    if let Some(wt) = &thread.worktree {
+        meta.push(format!("worktree {}", path_label(wt)));
+    }
+    if thread.archived_at.is_some() {
+        meta.push("archived".into());
+    }
+    if !linked.is_empty() {
+        meta.push(format!("linked: {}", linked.join(", ")));
+    }
+    let header = format!("“{}” ({})\n{}", thread.title, stamps(thread.created_at, thread.last_activity), meta.join(" · "));
+    if lines.is_empty() {
+        return Ok(format!("{header}\n\nNo conversation yet."));
+    }
+    let total = lines.len();
+    let (start_idx, end_idx) = match args.get("start").and_then(Value::as_u64) {
+        Some(one_based) => {
+            let start = (one_based.saturating_sub(1) as usize).min(total);
+            let end = (start + count).min(total);
+            (start, end)
+        }
+        None => {
+            let start = total.saturating_sub(count);
+            (start, total)
+        }
+    };
+    let slice = &lines[start_idx..end_idx];
+    Ok(format!(
+        "{header}\nShowing lines {}–{} of {total}:\n\n{}",
+        start_idx + 1,
+        end_idx,
+        slice.join("\n")
+    ))
 }
 
 /// The conversation as plain lines, so a model reads it the way a person would.
@@ -156,8 +527,16 @@ fn transcript(entries: &[Entry]) -> Vec<String> {
     lines
 }
 
-fn folder(thread: &crate::protocol::ThreadSummary, projects: &[crate::protocol::Project]) -> String {
+fn folder(thread: &ThreadSummary, projects: &[crate::protocol::Project]) -> String {
     projects.iter().find(|project| Some(&project.id) == thread.project_id.as_ref()).map_or_else(|| thread.cwd.clone(), |project| project.name.clone())
+}
+
+fn path_label(path: &str) -> String {
+    std::path::Path::new(path)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| path.to_string())
 }
 
 fn words(args: &Value) -> Vec<String> {
@@ -180,11 +559,18 @@ fn ago(time: i64, now: i64) -> String {
     }
 }
 
-// ---- this session -----------------------------------------------------------------------------------------------
+// ---- models -----------------------------------------------------------------------------------------------------
+
+async fn list_models(host: &Host, asking: &str, args: &Value) -> Result<String, String> {
+    match peers::resolve_device(host, opt_str(args, "device"))? {
+        DeviceTarget::Local => Ok(model_lines(host, asking)),
+        DeviceTarget::Peer(peer) => forward_to_peer(host, &peer, "list_models", args.clone(), asking, None, PEER_BRIDGE_TIMEOUT).await,
+    }
+}
 
 fn model_lines(host: &Host, asking: &str) -> String {
     let models = host.available_models();
-    let thread = host.db.thread(asking);
+    let thread = (!asking.is_empty()).then(|| host.db.thread(asking)).flatten();
     let lines: Vec<String> = models.iter().filter(|model| !model.id.is_empty()).map(|model| {
         let here = thread.as_ref().is_some_and(|thread| thread.harness == model.harness && thread.model.as_deref() == Some(model.id.as_str()));
         format!("- {}:{} · {} ({}){}", model.harness.key(), model.id, model.name, model.harness.name(), if here { " · current" } else { "" })
@@ -207,44 +593,90 @@ pub(super) fn find_model(models: &[crate::harness::CatalogModel], wanted: &str) 
 }
 
 async fn set_model(host: &Arc<Host>, asking: &str, args: &Value) -> Result<String, String> {
-    let wanted = args["model"].as_str().map(str::trim).filter(|model| !model.is_empty());
+    let target_id = opt_str(args, "id").unwrap_or(asking);
+    match resolve_session_target(host, target_id, opt_str(args, "device"))? {
+        DeviceTarget::Local => set_model_local(host, asking, args).await,
+        DeviceTarget::Peer(peer) => {
+            let mut remote_args = args.clone();
+            if let Some(obj) = remote_args.as_object_mut() {
+                obj.insert("id".into(), json!(target_id));
+                obj.remove("device");
+            }
+            forward_to_peer(host, &peer, "set_model", remote_args, asking, None, PEER_BRIDGE_TIMEOUT).await
+        }
+    }
+}
+
+async fn set_model_local(host: &Arc<Host>, asking: &str, args: &Value) -> Result<String, String> {
+    let target_id = opt_str(args, "id").unwrap_or(asking);
+    let is_self = !asking.is_empty() && target_id == asking;
+    let wanted = opt_str(args, "model");
     // Owned: a handoff to another harness carries it into a task that outlives this call.
-    let effort = args["effort"].as_str().map(str::trim).filter(|effort| !effort.is_empty()).map(str::to_string);
+    let effort = opt_str(args, "effort").map(str::to_string);
     if let Some(effort) = &effort {
         check_effort(effort)?;
     }
-    let Some(thread) = host.db.thread(asking) else { return Err("m4code doesn't know this session.".into()) };
+    let Some(thread) = host.db.thread(target_id) else {
+        return Err(if is_self { "m4code doesn't know this session.".into() } else { format!("No session has id “{target_id}”.") });
+    };
     let Some(wanted) = wanted else {
         let Some(effort) = &effort else { return Err("Give a model (as list_models prints it), an effort, or both.".into()) };
-        set_effort(host, asking, effort).await?;
-        return Ok(format!("Effort is now {effort} from the next request."));
+        set_effort(host, target_id, effort).await?;
+        return Ok(if is_self {
+            format!("Effort is now {effort} from the next request.")
+        } else {
+            format!("Effort for “{}” is now {effort}.", thread.title)
+        });
     };
     let model = find_model(&host.available_models(), wanted)?;
     if model.harness == thread.harness {
-        host.db.set_options(asking, Some(&model.id), effort.as_deref(), None);
-        host.publish_row(asking);
-        if let Some(session) = host.running_session(asking) {
+        host.db.set_options(target_id, Some(&model.id), effort.as_deref(), None);
+        host.publish_row(target_id);
+        if let Some(session) = host.running_session(target_id) {
             session.send(Command::SetOption { category: "model".into(), value: model.id.clone() });
             if let Some(effort) = &effort {
                 session.send(Command::SetOption { category: "thought_level".into(), value: effort.clone() });
             }
         }
-        return Ok(format!("Switched to {} from the next request. The system prompt may still name the previous model; ignore that.", model.name));
+        return Ok(if is_self {
+            format!("Switched to {} from the next request. The system prompt may still name the previous model; ignore that.", model.name)
+        } else {
+            format!("Switched “{}” (id {}) to {}.", thread.title, thread.id, model.name)
+        });
     }
-    // Another harness: this session ends and the conversation continues on the new one. The handoff stops the agent,
-    // so it waits until the turn that asked for it ends: the answer to this tool call has to reach the agent first.
+    // Another harness: if this is the calling session or a busy session, defer until the running turn ends; otherwise
+    // hand off immediately so the caller gets an immediate confirmation or error.
+    let busy = matches!(thread.status, ThreadStatus::Working | ThreadStatus::Starting | ThreadStatus::NeedsYou);
+    if !is_self && !busy {
+        super::rpc::handoff(host, target_id, model.harness, Some(model.id), effort).await.map_err(|e| e.message)?;
+        return Ok(format!("Handed “{}” (id {}) over to {} ({}).", thread.title, thread.id, model.name, model.harness.name()));
+    }
     let harness = model.harness;
     let id = model.id.clone();
-    let asking = asking.to_string();
+    let target = target_id.to_string();
     let host = host.clone();
     tokio::spawn(async move {
-        let status = || host.db.thread(&asking).map(|thread| thread.status);
+        let status = || host.db.thread(&target).map(|thread| thread.status);
         if !turn_ends(HANDOFF_PATIENCE, HANDOFF_POLL, status).await {
             return;
         }
-        let _ = super::rpc::handoff(&host, &asking, harness, Some(id), effort).await;
+        let _ = super::rpc::handoff(&host, &target, harness, Some(id), effort).await;
     });
-    Ok(format!("m4code hands this conversation to {} ({}) as soon as this turn ends, so end your turn now: reply in one line and make no more tool calls.", model.name, model.harness.name()))
+    if is_self {
+        Ok(format!(
+            "m4code hands this conversation to {} ({}) as soon as this turn ends, so end your turn now: reply in one line and make no more tool calls.",
+            model.name,
+            model.harness.name()
+        ))
+    } else {
+        Ok(format!(
+            "“{}” (id {}) is busy; m4code will hand it over to {} ({}) as soon as its current turn ends.",
+            thread.title,
+            thread.id,
+            model.name,
+            model.harness.name()
+        ))
+    }
 }
 
 fn check_effort(effort: &str) -> Result<(), String> {
@@ -255,20 +687,20 @@ fn check_effort(effort: &str) -> Result<(), String> {
     }
 }
 
-async fn set_effort(host: &Arc<Host>, asking: &str, effort: &str) -> Result<(), String> {
-    if host.db.thread(asking).is_none() {
-        return Err("m4code doesn't know this session.".into());
+async fn set_effort(host: &Arc<Host>, target_id: &str, effort: &str) -> Result<(), String> {
+    if host.db.thread(target_id).is_none() {
+        return Err("m4code doesn't know that session.".into());
     }
-    host.db.set_options(asking, None, Some(effort), None);
-    host.publish_row(asking);
-    if let Some(session) = host.running_session(asking) {
+    host.db.set_options(target_id, None, Some(effort), None);
+    host.publish_row(target_id);
+    if let Some(session) = host.running_session(target_id) {
         session.send(Command::SetOption { category: "thought_level".into(), value: effort.to_string() });
     }
     Ok(())
 }
 
 fn set_title(host: &Arc<Host>, asking: &str, args: &Value) -> Result<String, String> {
-    let Some(title) = args["title"].as_str().map(str::trim).filter(|title| !title.is_empty()) else {
+    let Some(title) = opt_str(args, "title") else {
         return Err("Give a non-empty title.".into());
     };
     let title: String = title.chars().take(120).collect();
@@ -279,17 +711,85 @@ fn set_title(host: &Arc<Host>, asking: &str, args: &Value) -> Result<String, Str
     Ok(format!("This session is now named “{title}”."))
 }
 
+// ---- starting, messaging, moving, archiving sessions ------------------------------------------------------------
+
 async fn start_session(host: &Arc<Host>, asking: &str, args: &Value) -> Result<String, String> {
+    match peers::resolve_device(host, opt_str(args, "device"))? {
+        DeviceTarget::Local => start_session_local(host, asking, sender_origin(host, asking), sender_harness(host, asking), args).await,
+        DeviceTarget::Peer(peer) => {
+            let reply = forward_to_peer(host, &peer, "start_code_session", args.clone(), asking, None, PEER_BRIDGE_TIMEOUT).await?;
+            Ok(format!("{reply} (on device {})", peer.host_name))
+        }
+    }
+}
+
+async fn start_session_local(
+    host: &Arc<Host>,
+    asking: &str,
+    origin: Option<EntryOrigin>,
+    from_harness: Option<Harness>,
+    args: &Value,
+) -> Result<String, String> {
     let settings = host.settings();
     let projects = host.db.projects();
     let names = projects.iter().map(|project| project.name.as_str()).collect::<Vec<_>>().join(", ");
-    let folder = args["folder"].as_str().map(str::trim).filter(|folder| !folder.is_empty())
+    let folder = opt_str(args, "folder")
         .ok_or_else(|| format!("Say which project or folder to open it in (the folder argument). Projects: {names}."))?;
+    let path = resolve_folder(host, asking, folder, &projects, &names)?;
+    let available = host.available_models();
+    let chosen = match opt_str(args, "model") {
+        Some(wanted) => Some(find_model(&available, wanted)?),
+        None => None,
+    };
+    let harness = chosen.as_ref().map(|model| model.harness).unwrap_or_else(|| {
+        available
+            .iter()
+            .find(|model| model.harness == settings.harness)
+            .or_else(|| available.first())
+            .map_or(settings.harness, |model| model.harness)
+    });
+    if let Some(from) = from_harness
+        && let Some(refusal) = crate::harness::capabilities::crossing(&settings, from, harness).refusal()
+    {
+        return Err(refusal.into());
+    }
+    let prompt = opt_str(args, "prompt").map(String::from);
+    if let Some(prompt) = &prompt
+        && prompt.chars().count() > MAX_PROMPT
+    {
+        return Err(format!("The first message is too long ({MAX_PROMPT} characters at most). Shorten it, or write the details to a file and point to it."));
+    }
+    let effort = opt_str(args, "effort");
+    if let Some(effort) = effort {
+        check_effort(effort)?;
+    }
+    let thread = super::rpc::create_thread(host, CreateThread {
+        cwd: path.to_string_lossy().into_owned(),
+        harness: Some(harness),
+        model: chosen.map(|model| model.id),
+        effort: effort.map(str::to_string),
+        prompt,
+        origin,
+        ..Default::default()
+    }).await.map_err(|e| e.message)?;
+    if !asking.is_empty() {
+        host.link_sessions(asking, &thread.id);
+    }
+    Ok(format!("Started “{}” (id {}) in {}.", thread.title, thread.id, path.display()))
+}
+
+fn resolve_folder(
+    host: &Host,
+    asking: &str,
+    folder: &str,
+    projects: &[crate::protocol::Project],
+    names: &str,
+) -> Result<PathBuf, String> {
     let path = match projects.iter().find(|project| project.name.eq_ignore_ascii_case(folder)) {
         Some(project) => PathBuf::from(&project.path),
         None => {
             let path = PathBuf::from(folder);
-            let path = match (path.is_relative(), host.db.thread(asking)) {
+            let path = match (path.is_relative(), (!asking.is_empty()).then(|| host.db.thread(asking)).flatten()) {
                 (true, Some(thread)) => PathBuf::from(&thread.cwd).join(path),
                 _ => path,
             };
@@ -302,44 +802,335 @@ async fn start_session(host: &Arc<Host>, asking: &str, args: &Value) -> Result<S
     if !host.allowed_path(&path) {
         return Err("That folder is outside the folders m4code may use.".into());
     }
-    let available = host.available_models();
-    let chosen = match args["model"].as_str().map(str::trim).filter(|model| !model.is_empty()) {
-        Some(wanted) => Some(find_model(&available, wanted)?),
-        None => None,
-    };
-    let harness = chosen.as_ref().map(|model| model.harness).unwrap_or_else(|| {
-        available
-            .iter()
-            .find(|model| model.harness == settings.harness)
-            .or_else(|| available.first())
-            .map_or(settings.harness, |model| model.harness)
-    });
-    if let Some(from) = host.db.thread(asking).map(|thread| thread.harness)
-        && let Some(refusal) = crate::harness::capabilities::crossing(&settings, from, harness).refusal()
+    Ok(path)
+}
+
+async fn send_session_message(host: &Arc<Host>, asking: &str, args: &Value, deadline: i64) -> Result<String, String> {
+    let id = opt_str(args, "id").ok_or("Pass the target session's `id`, from list_code_sessions or search_sessions.")?;
+    let device = opt_str(args, "device");
+    match resolve_session_target(host, id, device)? {
+        DeviceTarget::Local => send_session_message_local(host, asking, sender_origin(host, asking), sender_harness(host, asking), args, deadline).await,
+        DeviceTarget::Peer(peer) => {
+            let wait = args.get("wait").and_then(Value::as_bool).unwrap_or(false);
+            let timeout = if wait {
+                let asked = args.get("timeout_seconds").and_then(Value::as_u64).unwrap_or(120).clamp(1, 240);
+                let left = u64::try_from(deadline - crate::store::now() - 2).unwrap_or(15);
+                Duration::from_secs(asked.min(left).max(1) + 5)
+            } else {
+                PEER_BRIDGE_TIMEOUT
+            };
+            forward_to_peer(host, &peer, "send_session_message", args.clone(), asking, Some(deadline), timeout).await
+        }
+    }
+}
+
+async fn send_session_message_local(
+    host: &Arc<Host>,
+    asking: &str,
+    origin: Option<EntryOrigin>,
+    from_harness: Option<Harness>,
+    args: &Value,
+    deadline: i64,
+) -> Result<String, String> {
+    let id = opt_str(args, "id").ok_or("Pass the target session's `id`, from list_code_sessions or search_sessions.")?;
+    if !asking.is_empty() && id == asking {
+        return Err("Cannot send a message to this session itself.".into());
+    }
+    let text = opt_str(args, "message").ok_or("Write the message to send in `message`.")?;
+    if text.chars().count() > MAX_PROMPT {
+        return Err(format!("The message is too long ({MAX_PROMPT} characters at most). Shorten it, or write the details to a file and point to it."));
+    }
+    let target = host.db.thread(id).ok_or("No session has that id. Find one with list_code_sessions or search_sessions.")?;
+    if target.native {
+        return Err("That session is managed natively by its harness and cannot receive messages.".into());
+    }
+    let settings = host.settings();
+    if let Some(from) = from_harness
+        && let Some(refusal) = crate::harness::capabilities::crossing(&settings, from, target.harness).refusal()
     {
         return Err(refusal.into());
     }
-    let prompt = args["prompt"].as_str().map(str::trim).filter(|prompt| !prompt.is_empty()).map(String::from);
-    if let Some(prompt) = &prompt
-        && prompt.chars().count() > MAX_PROMPT
+    let busy = matches!(target.status, ThreadStatus::Working | ThreadStatus::Starting | ThreadStatus::NeedsYou);
+    let steer = args.get("steer").and_then(Value::as_bool).unwrap_or(false) && !text.trim_start().starts_with('/');
+    if busy && steer
+        && let super::session::SteerPlan::Refuse(reason) = super::session::decide_steer(target.harness.adapter(), false)
     {
-        return Err(format!("The first message is too long ({MAX_PROMPT} characters at most). Shorten it, or write the details to a file and point to it."));
+        return Err(reason.into());
     }
-    let effort = args["effort"].as_str().map(str::trim).filter(|effort| !effort.is_empty());
-    if let Some(effort) = effort {
-        check_effort(effort)?;
+    let since = host.db.entries(&target.id).len();
+    let message = QueuedMessage {
+        id: uuid::Uuid::now_v7().to_string(),
+        text: text.to_string(),
+        attachments: vec![],
+        created_at: now_ms(),
+        origin,
+    };
+    host.session(&target.id).send(Command::Send(message, steer));
+
+    let wait = args.get("wait").and_then(Value::as_bool).unwrap_or(false);
+    if !wait {
+        let outcome = if busy && steer { "steered" } else if busy { "queued" } else { "sent" };
+        return Ok(format!(
+            "Message {outcome} to “{}” (id {}). Use read_code_session to inspect its reply later.",
+            target.title, target.id
+        ));
     }
-    let thread = super::rpc::create_thread(host, CreateThread {
+    let asked = args.get("timeout_seconds").and_then(Value::as_u64).unwrap_or(120).clamp(1, 240);
+    let left = u64::try_from(deadline - crate::store::now() - 2).unwrap_or(0);
+    let patience = Duration::from_secs(asked.min(left).max(1));
+    if !super::subagents::turn_done(host, &target.id, since, patience).await {
+        let status = host.db.thread(&target.id).map(|t| status_label(t.status)).unwrap_or("unknown");
+        return Ok(format!(
+            "Message sent to “{}” (id {}), which is still working ({status}). Use read_code_session to check its reply later.",
+            target.title, target.id
+        ));
+    }
+    Ok(super::subagents::report(host, &target.id, since)
+        .map(|reply| format!("Reply from “{}” (id {}):\n\n{reply}", target.title, target.id))
+        .unwrap_or_else(|| format!("“{}” (id {}) ended its turn without a text reply.", target.title, target.id)))
+}
+
+async fn set_session_device(host: &Arc<Host>, asking: &str, args: &Value) -> Result<String, String> {
+    let dest_name = opt_str(args, "device").ok_or("Name the target device in `device` (from list_devices).")?;
+    let target_id = opt_str(args, "id").unwrap_or(asking);
+    if target_id.is_empty() {
+        return Err("Pass the session's `id` to move.".into());
+    }
+    let source_target = resolve_session_target(host, target_id, opt_str(args, "source_device"))?;
+    let dest_target = peers::resolve_device(host, Some(dest_name))?;
+
+    let same_device = match (&source_target, &dest_target) {
+        (DeviceTarget::Local, DeviceTarget::Local) => true,
+        (DeviceTarget::Peer(a), DeviceTarget::Peer(b)) => a.host_id == b.host_id,
+        _ => false,
+    };
+    if same_device {
+        let name = match &dest_target {
+            DeviceTarget::Local => host.host_name.as_str(),
+            DeviceTarget::Peer(p) => p.host_name.as_str(),
+        };
+        return Ok(format!("Session {target_id} is already on {name}."));
+    }
+
+    // 1. Export the session snapshot from its source device without mutating it yet.
+    let (transfer, from_host_name) = match &source_target {
+        DeviceTarget::Local => {
+            let raw = export_session_local(host, &json!({ "id": target_id }))?;
+            let snap: SessionTransfer = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+            (snap, host.host_name.clone())
+        }
+        DeviceTarget::Peer(peer) => {
+            let raw = forward_to_peer(host, peer, "export_session", json!({ "id": target_id }), asking, None, PEER_BRIDGE_TIMEOUT).await?;
+            let snap: SessionTransfer = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+            (snap, peer.host_name.clone())
+        }
+    };
+
+    // 2. Import the session on the destination device (with history seeded via `seedHistory`).
+    let mut receive_args = json!({
+        "transfer": transfer,
+        "folder": opt_str(args, "folder"),
+        "model": opt_str(args, "model"),
+        "effort": opt_str(args, "effort"),
+        "prompt": opt_str(args, "prompt"),
+    });
+    if let Some(obj) = receive_args.as_object_mut() {
+        obj.retain(|_, v| !v.is_null());
+    }
+    let (created_raw, dest_label) = match &dest_target {
+        DeviceTarget::Local => {
+            let raw = receive_moved_session(host, &receive_args, Some(&from_host_name)).await?;
+            (raw, host.host_name.clone())
+        }
+        DeviceTarget::Peer(peer) => {
+            let payload = PeerBridgeRequest {
+                tool: "receive_session".into(),
+                args: receive_args,
+                origin: sender_origin(host, asking),
+                from_harness: sender_harness(host, asking),
+                from_host: Some(from_host_name),
+                deadline: None,
+            };
+            let body = serde_json::to_value(payload).map_err(|e| e.to_string())?;
+            let raw = peers::call_peer_bridge(peer, body, PEER_BRIDGE_TIMEOUT).await?;
+            (raw, peer.host_name.clone())
+        }
+    };
+    let created: Value = serde_json::from_str(&created_raw).unwrap_or_else(|_| json!({}));
+    let new_id = created["id"].as_str().unwrap_or("");
+    let new_title = created["title"].as_str().unwrap_or(&transfer.title);
+    let new_folder = created["folder"].as_str().unwrap_or("");
+
+    // 3. Archive the old copy on the source device and leave a clear notice where it went.
+    let is_self = matches!(source_target, DeviceTarget::Local) && !asking.is_empty() && target_id == asking;
+    match &source_target {
+        DeviceTarget::Local => {
+            let notice = format!("Moved to {dest_label} (session {new_id}).");
+            if let Some(session) = host.running_session(target_id) {
+                session.send(Command::Notice(notice));
+            } else {
+                append_notice_to_closed(host, target_id, notice);
+            }
+            if is_self {
+                let host = host.clone();
+                let target = target_id.to_string();
+                tokio::spawn(async move {
+                    let status = || host.db.thread(&target).map(|t| t.status);
+                    if turn_ends(HANDOFF_PATIENCE, HANDOFF_POLL, status).await {
+                        let _ = super::rpc::set_archived(&host, &target, true);
+                        host.stop_session(&target, Duration::from_secs(5)).await;
+                    }
+                });
+            } else {
+                let _ = super::rpc::set_archived(host, target_id, true);
+            }
+        }
+        DeviceTarget::Peer(peer) => {
+            let _ = forward_to_peer(host, peer, "archive_session", json!({ "id": target_id, "archived": true }), asking, None, PEER_BRIDGE_TIMEOUT).await;
+        }
+    }
+
+    if is_self {
+        Ok(format!(
+            "Moved “{new_title}” to {dest_label} (new id {new_id} in {new_folder}). End your turn now: reply in one line and make no more tool calls."
+        ))
+    } else {
+        Ok(format!(
+            "Moved “{new_title}” to {dest_label} (new id {new_id} in {new_folder}) and archived the old copy."
+        ))
+    }
+}
+
+fn export_session_local(host: &Host, args: &Value) -> Result<String, String> {
+    let id = opt_str(args, "id").ok_or("Pass the session's `id`.")?;
+    let thread = host.db.thread(id).ok_or("No session has that id.")?;
+    let projects = host.db.projects();
+    let project_name = thread
+        .project_id
+        .as_deref()
+        .and_then(|pid| projects.iter().find(|p| p.id == pid))
+        .map(|p| p.name.clone())
+        .or_else(|| Some(path_label(&thread.cwd)));
+    let transfer = SessionTransfer {
+        title: thread.title,
+        project_name,
+        harness: thread.harness,
+        model: thread.model,
+        effort: thread.effort,
+        permission: thread.permission,
+        entries: host.db.entries(id),
+    };
+    serde_json::to_string(&transfer).map_err(|e| e.to_string())
+}
+
+async fn receive_moved_session(host: &Arc<Host>, args: &Value, from_host: Option<&str>) -> Result<String, String> {
+    let transfer: SessionTransfer = serde_json::from_value(args["transfer"].clone())
+        .map_err(|e| format!("Invalid session transfer payload: {e}"))?;
+    let projects = host.db.projects();
+    let names = projects.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ");
+    let wanted_folder = opt_str(args, "folder")
+        .or(transfer.project_name.as_deref())
+        .ok_or_else(|| format!("Specify `folder` on {}. Projects: {names}.", host.host_name))?;
+    let path = resolve_folder(host, "", wanted_folder, &projects, &names)
+        .map_err(|e| format!("On {}: {e} Pass `folder` explicitly to choose a project or folder there.", host.host_name))?;
+
+    let settings = host.settings();
+    let available = host.available_models();
+    let (harness, model) = if let Some(wanted) = opt_str(args, "model") {
+        let chosen = find_model(&available, wanted)?;
+        (chosen.harness, Some(chosen.id))
+    } else if settings.enabled_harnesses_list().contains(&transfer.harness) {
+        (transfer.harness, transfer.model.clone())
+    } else {
+        (settings.harness, settings.new_session.model.clone())
+    };
+    let effort = match opt_str(args, "effort") {
+        Some(e) => {
+            check_effort(e)?;
+            Some(e.to_string())
+        }
+        None => transfer.effort.clone(),
+    };
+    let prompt = opt_str(args, "prompt").map(String::from);
+    if let Some(p) = &prompt
+        && p.chars().count() > MAX_PROMPT
+    {
+        return Err(format!("The follow-up prompt is too long ({MAX_PROMPT} characters at most)."));
+    }
+
+    let created = super::rpc::create_thread(host, CreateThread {
         cwd: path.to_string_lossy().into_owned(),
         harness: Some(harness),
-        model: chosen.map(|model| model.id),
-        effort: effort.map(str::to_string),
-        prompt,
-        origin: host.db.thread(asking).map(|from| crate::protocol::EntryOrigin::Session { id: from.id, title: from.title }),
+        model,
+        effort,
+        permission: transfer.permission,
+        prompt: None,
         ..Default::default()
     }).await.map_err(|e| e.message)?;
-    Ok(format!("Started “{}” (id {}) in {}.", thread.title, thread.id, path.display()))
+
+    let from_label = from_host.unwrap_or("another device");
+    let mut entries = transfer.entries;
+    let had_history = !entries.is_empty();
+    entries.push(Entry::notice(format!("Moved from {from_label}."), false));
+    let changed: Vec<(usize, &Entry)> = entries.iter().enumerate().collect();
+    host.db.save_entries(&created.id, &changed, entries.len());
+    host.db.set_title(&created.id, &transfer.title);
+    let mut meta = host.db.thread_meta(&created.id);
+    meta["seedHistory"] = json!(had_history);
+    meta["seedFrom"] = json!(format!("device {from_label}"));
+    host.db.set_thread_meta(&created.id, &meta);
+    host.publish_row(&created.id);
+
+    if let Some(text) = prompt {
+        let message = QueuedMessage {
+            id: uuid::Uuid::now_v7().to_string(),
+            text,
+            attachments: vec![],
+            created_at: now_ms(),
+            origin: None,
+        };
+        host.session(&created.id).send(Command::Send(message, false));
+    }
+
+    Ok(json!({
+        "id": created.id,
+        "title": transfer.title,
+        "folder": path.to_string_lossy(),
+    }).to_string())
 }
+
+fn append_notice_to_closed(host: &Host, id: &str, text: String) {
+    let mut entries = host.db.entries(id);
+    entries.push(Entry::notice(text, false));
+    let len = entries.len();
+    host.db.save_entries(id, &[(len - 1, &entries[len - 1])], len);
+    host.publish_thread(
+        crate::protocol::Event::Entry { thread_id: id.to_string(), index: (len - 1) as u32, entry: entries[len - 1].clone(), origin: None },
+        id,
+    );
+}
+
+async fn archive_session(host: &Arc<Host>, asking: &str, args: &Value) -> Result<String, String> {
+    let id = opt_str(args, "id").ok_or("Pass the session's `id`, from list_code_sessions or search_sessions.")?;
+    match resolve_session_target(host, id, opt_str(args, "device"))? {
+        DeviceTarget::Local => archive_session_local(host, asking, args),
+        DeviceTarget::Peer(peer) => forward_to_peer(host, &peer, "archive_session", args.clone(), asking, None, PEER_BRIDGE_TIMEOUT).await,
+    }
+}
+
+fn archive_session_local(host: &Arc<Host>, _asking: &str, args: &Value) -> Result<String, String> {
+    let id = opt_str(args, "id").ok_or("Pass the session's `id`, from list_code_sessions or search_sessions.")?;
+    let archived = args.get("archived").and_then(Value::as_bool).unwrap_or(true);
+    let thread = host.db.thread(id).ok_or("No session has that id.")?;
+    super::rpc::set_archived(host, id, archived).map_err(|e| e.message)?;
+    Ok(if archived {
+        format!("Archived “{}” (id {}).", thread.title, thread.id)
+    } else {
+        format!("Unarchived “{}” (id {}).", thread.title, thread.id)
+    })
+}
+
+// ---- questions --------------------------------------------------------------------------------------------------
 
 /// Shows the question in the asking session's chat, like a question the agent asks over ACP, and waits for the user.
 /// The helper gives up at `deadline`; the question is then withdrawn so it does not linger unanswerable.
@@ -361,7 +1152,7 @@ async fn ask_user(host: &Arc<Host>, asking: &str, args: &Value, deadline: i64) -
         Ok(Err(_)) => Err("The user dismissed the question.".into()),
         Err(_) => {
             session.send(Command::Defer(id));
-            Err(bridge::DETACHED_ASK.into())
+            Err(crate::mcp::bridge::DETACHED_ASK.into())
         }
     }
 }
@@ -378,7 +1169,7 @@ fn ask_later(host: &Arc<Host>, asking: &str, args: &Value) -> Result<String, Str
 
 /// The `ask_user` arguments as a one-field question whose option values are their labels, so the answer reads back.
 fn question(args: &Value) -> Result<PendingRequest, String> {
-    let title = args["question"].as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or("Give a non-empty `question`.")?;
+    let title = opt_str(args, "question").ok_or("Give a non-empty `question`.")?;
     let options: Vec<ElicitationOption> = args["options"]
         .as_array()
         .ok_or("Give at least one option in `options`.")?
@@ -443,5 +1234,171 @@ mod tests {
         assert_eq!(seen.get(), 3);
         assert!(turn_ends(Duration::from_secs(30), Duration::from_millis(1), || None).await);
         assert!(!turn_ends(Duration::from_millis(20), Duration::from_millis(1), || Some(ThreadStatus::Working)).await);
+    }
+
+    #[tokio::test]
+    async fn search_finds_sessions_by_transcript_content_and_filters() {
+        let (_dirs, host) = host();
+        let mut t1 = ThreadSummary {
+            id: "t1".into(),
+            cwd: "/work/alpha".into(),
+            title: "Refactor auth".into(),
+            harness: Harness::Claude,
+            model: Some("opus".into()),
+            status: ThreadStatus::Idle,
+            last_activity: 200,
+            ..Default::default()
+        };
+        let mut t2 = ThreadSummary {
+            id: "t2".into(),
+            cwd: "/work/beta".into(),
+            title: "Misc notes".into(),
+            harness: Harness::Codex,
+            model: Some("gpt-5".into()),
+            status: ThreadStatus::Closed,
+            archived_at: Some(150),
+            last_activity: 100,
+            ..Default::default()
+        };
+        host.db.insert_thread(&t1).unwrap();
+        host.db.insert_thread(&t2).unwrap();
+        t1.last_activity = 200;
+        t2.last_activity = 100;
+        host.db.update_thread(&t1);
+        host.db.update_thread(&t2);
+        let entries = [
+            Entry::User("Why did the websocket reconnect loop stall on Safari?".into()),
+            Entry::Agent("The cookie wasn't sent over cross-origin WebSocket upgrades.".into()),
+        ];
+        host.db.save_entries("t2", &entries.iter().enumerate().collect::<Vec<_>>(), entries.len());
+
+        // Transcript content search finds t2 with a snippet even though its title doesn't mention Safari.
+        let res = search_sessions(&host, "t1", &json!({"query": "safari websocket"})).await.unwrap();
+        assert!(res.contains("id t2"), "{res}");
+        assert!(res.contains("match:"), "{res}");
+        assert!(res.contains("archived"), "{res}");
+        assert!(!res.contains("id t1"), "{res}");
+
+        // Excluding archived hides t2.
+        let active_only = search_sessions(&host, "t1", &json!({"query": "safari", "include_archived": false})).await.unwrap();
+        assert_eq!(active_only, "Nothing matches.");
+
+        // Harness filter narrows to codex.
+        let by_harness = search_sessions(&host, "t1", &json!({"harness": "codex"})).await.unwrap();
+        assert!(by_harness.contains("id t2") && !by_harness.contains("id t1"), "{by_harness}");
+
+        // read_code_session paginates with `start` and shows metadata.
+        let page = read_session(&host, &json!({"id": "t2", "start": 1, "lines": 1})).await.unwrap();
+        assert!(page.contains("Showing lines 1–1 of 2"), "{page}");
+        assert!(page.contains("Safari"), "{page}");
+        assert!(!page.contains("cookie"), "{page}");
+    }
+
+    #[tokio::test]
+    async fn send_message_archive_and_set_model_on_another_session() {
+        let (_dirs, host) = host();
+        let t1 = ThreadSummary { id: "t1".into(), cwd: "/w".into(), title: "Caller".into(), harness: Harness::Claude, status: ThreadStatus::Idle, ..Default::default() };
+        let t2 = ThreadSummary { id: "t2".into(), cwd: "/w".into(), title: "Peer thread".into(), harness: Harness::Claude, status: ThreadStatus::Closed, ..Default::default() };
+        host.db.insert_thread(&t1).unwrap();
+        host.db.insert_thread(&t2).unwrap();
+
+        // Self-messaging is rejected.
+        let err = send_session_message(&host, "t1", &json!({"id": "t1", "message": "hi"}), crate::store::now() + 60).await.unwrap_err();
+        assert!(err.contains("this session itself"), "{err}");
+
+        // Sending to another session queues/sends with Session origin.
+        let sent = send_session_message(&host, "t1", &json!({"id": "t2", "message": "Please check the build."}), crate::store::now() + 60).await.unwrap();
+        assert!(sent.contains("Peer thread"), "{sent}");
+        host.stop_session("t2", Duration::from_secs(1)).await;
+
+        // Archiving and unarchiving another session updates archived_at.
+        let archived = archive_session(&host, "t1", &json!({"id": "t2"})).await.unwrap();
+        assert!(archived.contains("Archived"), "{archived}");
+        assert!(host.db.thread("t2").unwrap().archived_at.is_some());
+        let unarchived = archive_session(&host, "t1", &json!({"id": "t2", "archived": false})).await.unwrap();
+        assert!(unarchived.contains("Unarchived"), "{unarchived}");
+        assert!(host.db.thread("t2").unwrap().archived_at.is_none());
+
+        // Setting effort on another session updates that session's row, not the caller's.
+        let effort = set_model(&host, "t1", &json!({"id": "t2", "effort": "high"})).await.unwrap();
+        assert!(effort.contains("Peer thread"), "{effort}");
+        assert_eq!(host.db.thread("t2").unwrap().effort.as_deref(), Some("high"));
+        assert_eq!(host.db.thread("t1").unwrap().effort, None);
+    }
+
+    #[tokio::test]
+    async fn peer_bridge_forwards_reads_messages_and_moves_sessions_across_devices() {
+        let (dir_a, host_a) = host();
+        let (dir_b, host_b) = host();
+        let proj_b = dir_b.path().join("my-app");
+        std::fs::create_dir_all(&proj_b).unwrap();
+        host_b.db.add_project(&proj_b.to_string_lossy(), "my-app", true).unwrap();
+
+        // Start host B's HTTP server on loopback and link A -> B.
+        let app_b = crate::host::server::router(host_b.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr_b = listener.local_addr().unwrap();
+        let server_b = tokio::spawn(async move {
+            let _ = axum::serve(listener, app_b).await;
+        });
+        let (_dev_id, token_b) = host_b.auth.mint_device(&host_b.db, "Peer A");
+        host_a.db.upsert_peer(&StoredPeer {
+            host_id: host_b.environment_id.clone(),
+            host_name: "Studio Mac".into(),
+            address: format!("http://{addr_b}"),
+            token: token_b,
+            return_device_id: None,
+            last_reached_at: Some(now_ms()),
+            last_error: None,
+        });
+
+        // Create a source session on host A with conversation history.
+        let proj_a = dir_a.path().join("my-app");
+        std::fs::create_dir_all(&proj_a).unwrap();
+        let proj_a_id = host_a.db.add_project(&proj_a.to_string_lossy(), "my-app", true).unwrap();
+        let src = ThreadSummary {
+            id: "src-1".into(),
+            project_id: Some(proj_a_id),
+            cwd: proj_a.to_string_lossy().into_owned(),
+            title: "Build release".into(),
+            harness: Harness::Claude,
+            effort: Some("high".into()),
+            status: ThreadStatus::Idle,
+            ..Default::default()
+        };
+        host_a.db.insert_thread(&src).unwrap();
+        let entries = [
+            Entry::User("Prepare the release notes".into()),
+            Entry::Agent("Drafted the changelog for v1.0.".into()),
+        ];
+        host_a.db.save_entries("src-1", &entries.iter().enumerate().collect::<Vec<_>>(), entries.len());
+
+        // Move src-1 from host A to Studio Mac (host B); folder matches by project name "my-app".
+        let moved = set_session_device(&host_a, "other", &json!({"id": "src-1", "device": "Studio Mac"})).await.unwrap();
+        assert!(moved.contains("Studio Mac"), "{moved}");
+        assert!(host_a.db.thread("src-1").unwrap().archived_at.is_some(), "source session archived after move");
+
+        // Host B now has the moved session with its entries and seedHistory flag set.
+        let threads_b = host_b.db.threads();
+        assert_eq!(threads_b.len(), 1);
+        let moved_b = &threads_b[0];
+        assert_eq!(moved_b.title, "Build release");
+        assert_eq!(moved_b.effort.as_deref(), Some("high"));
+        assert_eq!(host_b.db.thread_meta(&moved_b.id)["seedHistory"], json!(true));
+        let entries_b = host_b.db.entries(&moved_b.id);
+        assert_eq!(entries_b.len(), 3, "two prior entries + moved notice");
+
+        // Host A can search and read host B's sessions over the peer bridge.
+        let found = search_sessions(&host_a, "other", &json!({"device": "Studio Mac", "query": "changelog"})).await.unwrap();
+        assert!(found.contains(&moved_b.id), "{found}");
+        let read = read_session(&host_a, &json!({"device": "Studio Mac", "id": moved_b.id})).await.unwrap();
+        assert!(read.contains("Drafted the changelog"), "{read}");
+
+        // Host A can archive host B's session over the peer bridge.
+        let archived = archive_session(&host_a, "other", &json!({"device": "Studio Mac", "id": moved_b.id})).await.unwrap();
+        assert!(archived.contains("Archived"), "{archived}");
+        assert!(host_b.db.thread(&moved_b.id).unwrap().archived_at.is_some());
+
+        server_b.abort();
     }
 }

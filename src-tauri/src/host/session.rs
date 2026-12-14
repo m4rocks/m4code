@@ -2323,6 +2323,7 @@ impl Actor {
             turns: self.spans.clone(),
             config_errors: self.config_errors.clone(),
             attached_github: self.host.db.attached_github(&self.id),
+            linked_sessions: self.host.db.linked_sessions(&self.id),
         }
     }
 

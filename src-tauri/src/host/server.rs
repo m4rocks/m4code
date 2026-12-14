@@ -242,6 +242,7 @@ pub fn router(host: Arc<Host>) -> Router {
         .route("/peer-code", post(peer_code))
         .route("/peer-invite", post(peer_invite))
         .route("/peer-unlink", post(peer_unlink))
+        .route("/peer-bridge", post(peer_bridge))
         // Hosted web clients and remote desktops connect cross-origin over the tailnet using bearer tokens.
         .layer(
             tower_http::cors::CorsLayer::new()
@@ -722,6 +723,20 @@ async fn peer_unlink(
     };
     super::peers::handle_remote_unlink(&host, &body.environment_id, identity.device.as_deref());
     axum::Json(json!({"ok": true})).into_response()
+}
+
+async fn peer_bridge(
+    State(host): State<Arc<Host>>,
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<super::bridge::PeerBridgeRequest>,
+) -> Response {
+    if let Err((status, why)) = require_orchestrate(&host, &headers) {
+        return (status, axum::Json(json!({"error": why}))).into_response();
+    }
+    match super::bridge::handle_peer(&host, body).await {
+        Ok(text) => axum::Json(json!({"ok": true, "text": text})).into_response(),
+        Err(text) => axum::Json(json!({"ok": false, "text": text})).into_response(),
+    }
 }
 
 #[cfg(test)]

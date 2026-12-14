@@ -502,6 +502,7 @@ impl Host {
             ..Default::default()
         });
         state.attached_github = self.db.attached_github(id);
+        state.linked_sessions = self.db.linked_sessions(id);
         state
     }
 
@@ -533,12 +534,34 @@ impl Host {
         true
     }
 
-    fn publish_attached_state(&self, id: &str) {
+    pub fn link_sessions(&self, a: &str, b: &str) -> bool {
+        if a == b || self.db.thread(a).is_none() || self.db.thread(b).is_none() {
+            return false;
+        }
+        if !self.db.link_sessions(a, b) {
+            return false;
+        }
+        self.publish_attached_state(a);
+        self.publish_attached_state(b);
+        true
+    }
+
+    pub fn unlink_sessions(&self, a: &str, b: &str) -> bool {
+        if !self.db.unlink_sessions(a, b) {
+            return false;
+        }
+        self.publish_attached_state(a);
+        self.publish_attached_state(b);
+        true
+    }
+
+    pub(crate) fn publish_attached_state(&self, id: &str) {
         let state = self.live_state(id);
         {
             let mut live = self.live.lock().unwrap();
             if let Some(entry) = live.get_mut(id) {
                 entry.attached_github = state.attached_github.clone();
+                entry.linked_sessions = state.linked_sessions.clone();
             }
         }
         self.publish_thread(Event::State { thread_id: id.to_string(), state }, id);

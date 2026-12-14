@@ -315,6 +315,14 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             #[derive(Deserialize)]
             struct P { id: String, action: String, until: Option<i64>, position: Option<i64> }
             let P { id, action, until, position } = parse(params)?;
+            if action == "archive" {
+                set_archived(host, &id, true)?;
+                return ok();
+            }
+            if action == "unarchive" {
+                set_archived(host, &id, false)?;
+                return ok();
+            }
             if host.db.thread(&id).is_none() {
                 return Err(not_found("thread"));
             }
@@ -322,8 +330,6 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             let stamp = match action.as_str() {
                 "pin" => (Stamp::Pinned, Some(now)),
                 "unpin" => (Stamp::Pinned, None),
-                "archive" => (Stamp::Archived, Some(now)),
-                "unarchive" => (Stamp::Archived, None),
                 "snooze" => (Stamp::Snoozed, Some(until.ok_or_else(|| RpcError::new(ErrorCode::BadRequest, "Snooze needs `until`."))?)),
                 "unsnooze" => (Stamp::Snoozed, None),
                 "move" => (Stamp::Position, Some(position.ok_or_else(|| RpcError::new(ErrorCode::BadRequest, "Move needs `position`."))?)),
@@ -333,9 +339,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             };
             host.db.set_stamp(&id, stamp.0, stamp.1);
             // Archived and snoozed are mutually exclusive tucked-away states.
-            if action == "archive" {
-                host.db.set_stamp(&id, Stamp::Snoozed, None);
-            } else if action == "snooze" {
+            if action == "snooze" {
                 host.db.set_stamp(&id, Stamp::Archived, None);
             }
             // A pin moves the session between the pinned and the rest, so a place dragged to in the other group goes.
@@ -343,10 +347,6 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                 host.db.set_stamp(&id, Stamp::Position, None);
             }
             host.publish_row(&id);
-            if action == "archive" {
-                let (host, id) = (host.clone(), id.clone());
-                tokio::spawn(async move { super::worktrees::remove_if_merged(&host, &id).await });
-            }
             ok()
         }
         "threads.interrupt" => {
@@ -398,6 +398,31 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             }
             let repo = repo.map(|r| r.trim().to_string()).filter(|r| !r.is_empty());
             host.detach_github(&id, repo.as_deref(), pull, number);
+            ok()
+        }
+        "threads.linkSession" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct P { id: String, target_id: String }
+            let P { id, target_id } = parse(params)?;
+            if host.db.thread(&id).is_none() || host.db.thread(&target_id).is_none() {
+                return Err(not_found("thread"));
+            }
+            if id == target_id {
+                return Err(RpcError::new(ErrorCode::BadRequest, "Cannot link a session to itself."));
+            }
+            host.link_sessions(&id, &target_id);
+            ok()
+        }
+        "threads.unlinkSession" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct P { id: String, target_id: String }
+            let P { id, target_id } = parse(params)?;
+            if host.db.thread(&id).is_none() {
+                return Err(not_found("thread"));
+            }
+            host.unlink_sessions(&id, &target_id);
             ok()
         }
         "threads.rewind" => {
@@ -890,10 +915,38 @@ async fn delete_thread(host: &Arc<Host>, id: &str) -> Result<(), RpcError> {
         return Err(RpcError::new(ErrorCode::Conflict, "That thread's session is still stopping. Try again in a moment."));
     }
     // Deepest first, so a client never sees a child outlive the thread it hangs from.
+    let mut notify_unlinked = HashSet::new();
     for thread in tree.iter().rev() {
+        for linked in host.db.linked_sessions(thread) {
+            if !tree.contains(&linked) {
+                notify_unlinked.insert(linked);
+            }
+        }
         host.forget_session(thread);
         host.db.delete_thread(thread);
         host.publish(Event::ThreadRemoved { seq: host.next_seq(), id: thread.clone() });
+    }
+    for linked in notify_unlinked {
+        host.publish_attached_state(&linked);
+    }
+    Ok(())
+}
+
+/// Archive or unarchive a thread, publishing the updated row and cleaning up a merged worktree when archiving.
+pub(super) fn set_archived(host: &Arc<Host>, id: &str, archived: bool) -> Result<(), RpcError> {
+    if host.db.thread(id).is_none() {
+        return Err(not_found("thread"));
+    }
+    if archived {
+        host.db.set_stamp(id, Stamp::Archived, Some(now_ms()));
+        host.db.set_stamp(id, Stamp::Snoozed, None);
+    } else {
+        host.db.set_stamp(id, Stamp::Archived, None);
+    }
+    host.publish_row(id);
+    if archived {
+        let (host, id) = (host.clone(), id.to_string());
+        tokio::spawn(async move { super::worktrees::remove_if_merged(&host, &id).await });
     }
     Ok(())
 }

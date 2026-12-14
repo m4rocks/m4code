@@ -28,4 +28,8 @@ configErrors: Array<string>,
 /**
  * GitHub issues and pull requests attached to this session, oldest first.
  */
-attachedGithub: Array<AttachedGithub>, };
+attachedGithub: Array<AttachedGithub>, 
+/**
+ * Ids of other sessions linked to this one, oldest first.
+ */
+linkedSessions: Array<string>, };

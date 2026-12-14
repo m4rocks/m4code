@@ -294,6 +294,10 @@ export const api = {
       },
       hostForThread(id),
     ),
+  linkSession: (id: string, targetId: string) =>
+    call<null>("threads.linkSession", { id, targetId }, hostForThread(id)),
+  unlinkSession: (id: string, targetId: string) =>
+    call<null>("threads.unlinkSession", { id, targetId }, hostForThread(id)),
   rewindThread: (id: string, ordinal: number, files: boolean) =>
     call<null>("threads.rewind", { id, ordinal, files }, hostForThread(id)),
   forkThread: (id: string, entryIndex: number) =>

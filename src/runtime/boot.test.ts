@@ -119,6 +119,7 @@ function threadState(): ThreadState {
     turns: [],
     configErrors: [],
     attachedGithub: [],
+    linkedSessions: [],
   };
 }
 

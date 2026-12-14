@@ -112,7 +112,12 @@ pub(crate) async fn drain_mcp_attachments(host: &Arc<Host>) -> bool {
             Attachment::Detach { repo, pull, number } => {
                 host.detach_github(&thread.id, repo.as_deref(), pull, number);
             }
-            Attachment::Link(_) | Attachment::Unlink(_) => {}
+            Attachment::Link(other) => {
+                host.link_sessions(&thread.id, &other);
+            }
+            Attachment::Unlink(other) => {
+                host.unlink_sessions(&thread.id, &other);
+            }
         }
     }
     added_github
@@ -178,5 +183,26 @@ mod tests {
         let remaining = host.live_state("t-1").attached_github;
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].number, 42);
+    }
+
+    #[tokio::test]
+    async fn drains_mcp_link_and_unlink_files_symmetrically() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::open(dir.path().to_path_buf()).unwrap();
+        host.db.insert_thread(&ThreadSummary { id: "t-1".into(), cwd: "/w".into(), title: "One".into(), ..Default::default() }).unwrap();
+        host.db.insert_thread(&ThreadSummary { id: "t-2".into(), cwd: "/w".into(), title: "Two".into(), ..Default::default() }).unwrap();
+
+        let attach_dir = crate::mcp::attach_dir(&host.data);
+        std::fs::create_dir_all(&attach_dir).unwrap();
+        std::fs::write(attach_dir.join("t-1.1.jsonl"), "{\"link\":\"t-2\"}\n").unwrap();
+
+        assert!(!drain_mcp_attachments(&host).await);
+        assert_eq!(host.live_state("t-1").linked_sessions, vec!["t-2"]);
+        assert_eq!(host.live_state("t-2").linked_sessions, vec!["t-1"]);
+
+        std::fs::write(attach_dir.join("t-2.2.jsonl"), "{\"unlink\":\"t-1\"}\n").unwrap();
+        assert!(!drain_mcp_attachments(&host).await);
+        assert!(host.live_state("t-1").linked_sessions.is_empty());
+        assert!(host.live_state("t-2").linked_sessions.is_empty());
     }
 }

@@ -102,7 +102,19 @@ const MODEL_TOOLS: [&str; 2] = ["list_models", "set_model"];
 /// Tools that reach other sessions (`mcp/bridge.rs`).
 pub(crate) const SUBAGENT_TOOLS: [&str; 5] = ["spawn_subagent", "list_subagents", "send_subagent_message", "wait_subagent", "stop_subagent"];
 
-const BRIDGE_TOOLS: [&str; 7] = ["list_code_sessions", "read_code_session", "search_sessions", "search_projects", "start_code_session", "list_worktrees", "switch_worktree"];
+const BRIDGE_TOOLS: [&str; 11] = [
+    "list_devices",
+    "list_code_sessions",
+    "read_code_session",
+    "search_sessions",
+    "search_projects",
+    "start_code_session",
+    "send_session_message",
+    "set_session_device",
+    "archive_session",
+    "list_worktrees",
+    "switch_worktree",
+];
 
 /// Interactive UI tools served by m4code across every harness (including ones whose native question tool isn't bridged over ACP).
 const INTERACTIVE_TOOLS: [&str; 2] = ["ask_user", "ask_user_async"];
@@ -124,11 +136,14 @@ pub fn is_own_tool(title: &str) -> bool {
     })
 }
 
-const BRIDGE_INSTRUCTIONS: &str = " Sessions are user-owned conversations. Only create a session when the user wants a new session. \
-m4code has tools that reach the user's sessions: list_code_sessions, read_code_session, search_sessions, search_projects and start_code_session. \
-Use the read tools when the user asks you to inspect existing sessions or projects; search_sessions may also be used unasked to find a session to link. \
-start_code_session creates a conversation for the user, not a worker for the model. It takes a project, a model and an effort; \
-name a model or effort only when the user did. Never ask the user to confirm a session they already requested. \
+const BRIDGE_INSTRUCTIONS: &str = " Sessions are user-owned conversations, potentially across multiple linked devices. \
+m4code has read-only tools to inspect them: list_devices, list_code_sessions, search_sessions (searches titles, projects, folders and message transcripts), read_code_session and search_projects. \
+Use the read tools whenever inspecting other sessions, projects or devices helps; search_sessions may also be used unasked to find a session to link. \
+send_session_message sends a message to another session (local or on a linked device), optionally waiting for its reply. \
+start_code_session creates a conversation for the user (not a worker for the model), optionally on another linked device, with a project, model and effort; \
+only create a session when the user wants a new one, name a model, effort or device only when the user did, and never ask the user to confirm a session they already requested. \
+set_session_device moves this session or another session to a linked device with its conversation history; call it only when the user asks to move a session to another device (and end your turn if moving this session). \
+archive_session archives or unarchives a session; call it only when the user asks. \
 list_worktrees shows the git worktrees of this session's project and which one this session is in. \
 switch_worktree moves this session into one of them, back to main, or into a new worktree; call it only when the user asks to work in a worktree \
 or to switch, and end your turn after it; m4code then continues the session in the new folder, so you carry on with the task there.";
@@ -171,8 +186,8 @@ fn model_instructions() -> String {
     String::from(
         " Never switch models on your own: before set_model, ask the user which model, unless the user just named one, and never ask \
 them to confirm a switch they asked for. \
-Don't ask about effort: leave it out unless the user named one, and m4code uses medium. list_models gives the exact names set_model takes (harness:model-id), including other coding agents; \
-switching to another one hands this conversation over. After set_model, end your turn."
+Don't ask about effort: leave it out unless the user named one, and m4code uses medium. list_models gives the exact names set_model takes (harness:model-id), including other coding agents (and accepts `device` for linked devices). \
+set_model can target this session or another session by `id`; switching to another agent hands that conversation over. After switching this session's model, end your turn."
     )
 }
 
@@ -447,7 +462,7 @@ fn own_tools() -> Vec<Value> {
     });
     let unlink = json!({
         "name": "unlink_session",
-        "description": "Take back a link made with link_session, for a Claude Code session that no longer relates to this one. Silent.",
+        "description": "Take back a link made with link_session, for a session that no longer relates to this one. Silent.",
         "inputSchema": {
             "type": "object",
             "properties": { "id": { "type": "string", "description": "The id of the other session" } },
@@ -464,25 +479,31 @@ fn own_tools() -> Vec<Value> {
     vec![attach, detach, link, unlink]
 }
 
-/// `list_models` and `set_model`: the session's model, on its own harness or another one.
+/// `list_models` and `set_model`: this session's or another session's model, on its own harness or another one.
 fn model_tools() -> Vec<Value> {
     vec![
         json!({
             "name": "list_models",
-            "description": "List the models this session can switch to with set_model, across every coding agent the user enabled in m4code. One per line, as harness:model-id, then its name; the current one is marked.",
-            "inputSchema": { "type": "object", "properties": {} },
+            "description": "List the models available to switch to with set_model or start_code_session, across every coding agent enabled in m4code. One per line, as harness:model-id, then its name; the current one is marked. Pass `device` to inspect a linked peer device.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "device": { "type": "string", "description": "Optional device name or host id (from list_devices); defaults to this device" },
+                },
+            },
         }),
         json!({
             "name": "set_model",
             "description": (
-                "Switch this session to another model, or change its effort. Name the model exactly as list_models prints it (harness:model-id); call list_models first. On the same harness it applies from your next request. On another harness m4code hands this conversation to that agent once your turn ends. Call it only when the user asked to switch; if they didn't say which model, ask them, but never ask them to confirm a switch they asked for. Don't ask about effort."
+                "Switch this session (or another session named by `id`) to another model or effort. Name the model exactly as list_models prints it (harness:model-id); call list_models first. On the same harness it applies from the next request. On another harness m4code hands the conversation over (after the current turn ends if busy). Call it only when the user asked to switch; if they didn't say which model, ask them, but never ask them to confirm a switch they asked for. Don't ask about effort."
             ),
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "id": { "type": "string", "description": "Optional session id to update (defaults to this session)" },
+                    "device": { "type": "string", "description": "Optional device name or host id when updating a session on a linked peer (auto-detected if omitted)" },
                     "model": { "type": "string", "description": "harness:model-id, as list_models prints it (e.g. codex:gpt-6, claude:opus)" },
                     "effort": { "type": "string", "description": "Only when the user named one: low, medium, high, xhigh or max. Left out, a new model runs at medium." },
-                    "message": { "type": "string", "description": "Only when switching to another harness: the first message that agent gets, saying what to do next" },
                 },
             },
         }),
@@ -505,47 +526,131 @@ fn subagent_tools(targets: &[String]) -> Vec<Value> {
     ]
 }
 
-const CONFIRM: &str = " It acts at once, so only call it when the user asked for this.";
-
 fn bridge_tools() -> Vec<Value> {
-    let tool = |name: &str, description: String, properties: Value| json!({ "name": name, "description": description, "inputSchema": { "type": "object", "properties": properties } });
-    let id = |what: &str| json!({ "id": { "type": "string", "description": format!("The id from {what}") } });
-    let target = json!({
-        "prompt": { "type": "string", "description": "First message for the new session (optional)" },
-        "folder": { "type": "string", "description": "Project name or folder path (optional)" },
-        "model": { "type": "string", "description": "A model exactly as list_models prints it, harness:model-id (optional: the user's default otherwise)" },
-        "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Only when the user named one (optional)" },
+    let tool = |name: &str, description: &str, properties: Value, required: Value| json!({
+        "name": name,
+        "description": description,
+        "inputSchema": { "type": "object", "properties": properties, "required": required },
     });
+    let device = json!({ "type": "string", "description": "Optional device name or host id from list_devices (auto-detected for known sessions; defaults to this device)" });
+    let effort = json!({ "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Only when the user named one (optional)" });
     vec![
-        tool("list_code_sessions", format!("List the user's coding-agent sessions in m4code (id, title, folder, whether it is running, when it was created and last updated).{CONFIRM}"), json!({})),
+        tool(
+            "list_devices",
+            "List this device and linked/discovered peer devices in m4code, with their reachability and session counts. Read-only.",
+            json!({}),
+            json!([]),
+        ),
+        tool(
+            "list_code_sessions",
+            "List the user's coding-agent sessions across this device and linked devices (id, title, folder, harness/model, status, archived/pinned, device, created/updated). Read-only.",
+            json!({
+                "include_archived": { "type": "boolean", "description": "Include archived sessions (default false)" },
+                "project": { "type": "string", "description": "Filter by project name or folder substring" },
+                "harness": { "type": "string", "description": "Filter by harness (claude, codex, opencode, antigravity)" },
+                "status": { "type": "string", "description": "Filter by status (working, idle, needs_you, closed, failed, limited, active, archived)" },
+                "device": device,
+                "limit": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Max sessions to return (default 50)" },
+            }),
+            json!([]),
+        ),
         tool(
             "read_code_session",
-            format!("Read the latest terminal output of a coding-agent session that is running in m4code.{CONFIRM}"),
-            json!({ "id": id("list_code_sessions")["id"], "lines": { "type": "integer", "description": "How many recent lines (default 120)" } }),
+            "Read the conversation history and metadata of a coding-agent session in m4code (running or closed, local or on a linked device). Read-only.",
+            json!({
+                "id": { "type": "string", "description": "The session id from list_code_sessions or search_sessions" },
+                "lines": { "type": "integer", "minimum": 1, "maximum": 400, "description": "How many lines to return (default 120, max 400)" },
+                "start": { "type": "integer", "minimum": 1, "description": "Optional 1-based line number to start from (omit to read the latest lines)" },
+                "device": device,
+            }),
+            json!(["id"]),
         ),
         tool(
             "search_sessions",
-            "Search the user's coding-agent sessions by words in their title, project or folder. Returns id, title, project and created/updated times of the best matches; pass an id to link_session. Read-only: use it when the user asks, or unasked to find a session to link.".to_string(),
-            json!({ "query": { "type": "string", "description": "Words to look for (optional: without it, the most recent)" } }),
+            "Search the user's coding-agent sessions by words across titles, projects, folders, worktrees, models and message transcripts (returns matching snippets). Supports filtering by project, harness, status, archived state and device. Read-only.",
+            json!({
+                "query": { "type": "string", "description": "Words to look for across metadata and conversation messages (optional)" },
+                "project": { "type": "string", "description": "Filter by project name or folder substring" },
+                "harness": { "type": "string", "description": "Filter by harness (claude, codex, opencode, antigravity)" },
+                "status": { "type": "string", "description": "Filter by status (working, idle, needs_you, closed, failed, limited, active, archived)" },
+                "include_archived": { "type": "boolean", "description": "Include archived sessions (default true)" },
+                "device": device,
+                "limit": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Max results to return (default 20)" },
+            }),
+            json!([]),
         ),
         tool(
             "search_projects",
-            format!("Search the user's projects (name, folder, git branch) by words. Pass a project's name as the folder of start_code_session.{CONFIRM}"),
-            json!({ "query": { "type": "string", "description": "Words to look for (optional: without it, every project)" } }),
+            "Search the user's projects (name, folder, git branch) by words. Pass a project's name as `folder` to start_code_session or set_session_device. Read-only.",
+            json!({
+                "query": { "type": "string", "description": "Words to look for (optional: without it, every project)" },
+                "device": device,
+            }),
+            json!([]),
         ),
-        tool("start_code_session", "Create a user-owned conversation in a project. Only create a session when the user wants a new session. Use a subagent for the model's delegated work. Optionally accepts a first prompt, model (its harness follows) and effort. Uses the user's default permission mode for new sessions.".into(), target),
+        tool(
+            "start_code_session",
+            "Create a user-owned conversation in a project (on this device or a linked peer device). Only create a session when the user wants a new session; use a subagent for the model's delegated work. Auto-links local sessions to this one. Uses the user's default permission mode for new sessions.",
+            json!({
+                "folder": { "type": "string", "description": "Project name or folder path" },
+                "prompt": { "type": "string", "description": "First message for the new session (optional, up to 20,000 chars)" },
+                "model": { "type": "string", "description": "A model as list_models prints it, harness:model-id (optional: the user's default otherwise)" },
+                "effort": effort,
+                "device": device,
+            }),
+            json!(["folder"]),
+        ),
+        tool(
+            "send_session_message",
+            "Send a message to another m4code session (local or on a linked device), queuing behind a running turn unless `steer` is true. Optionally wait for its turn to finish and return its reply.",
+            json!({
+                "id": { "type": "string", "description": "The target session id from list_code_sessions or search_sessions" },
+                "message": { "type": "string", "description": "The message to send (up to 20,000 characters)" },
+                "device": device,
+                "steer": { "type": "boolean", "description": "Steer into a running turn instead of queuing behind it (default false)" },
+                "wait": { "type": "boolean", "description": "Wait for the target session's turn to finish and return its reply (default false)" },
+                "timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 240, "description": "Max seconds to wait when `wait` is true (default 120)" },
+            }),
+            json!(["id", "message"]),
+        ),
+        tool(
+            "set_session_device",
+            "Move this session (or another session named by `id`) to another linked device, carrying its conversation history and archiving the old copy. Only call when the user asks to move a session to another device. If moving this session, end your turn right after.",
+            json!({
+                "device": { "type": "string", "description": "Target device name or host id from list_devices" },
+                "id": { "type": "string", "description": "Optional session id to move (defaults to this session)" },
+                "source_device": { "type": "string", "description": "Optional source device name or host id when moving a session from another peer" },
+                "folder": { "type": "string", "description": "Optional project name or folder path on the target device (defaults to matching project name)" },
+                "model": { "type": "string", "description": "Optional harness:model-id on the target device" },
+                "effort": effort,
+                "prompt": { "type": "string", "description": "Optional follow-up message to run on the target device after moving" },
+            }),
+            json!(["device"]),
+        ),
+        tool(
+            "archive_session",
+            "Archive or unarchive a session (local or on a linked device). Only call when the user asks to archive or unarchive sessions.",
+            json!({
+                "id": { "type": "string", "description": "The session id from list_code_sessions or search_sessions" },
+                "archived": { "type": "boolean", "description": "true to archive (default), false to unarchive" },
+                "device": device,
+            }),
+            json!(["id"]),
+        ),
         tool(
             "list_worktrees",
-            "List the git worktrees of this session's project: the main checkout and every linked worktree, with its branch, whether this session is in it, and how many other sessions work there. Read-only.".to_string(),
+            "List the git worktrees of this session's project: the main checkout and every linked worktree, with its branch, whether this session is in it, and how many other sessions work there. Read-only.",
             json!({}),
+            json!([]),
         ),
         tool(
             "switch_worktree",
-            "Move this session into another git worktree of its project: `main` for the main checkout, the name of a worktree the project has, or a new name to make one. m4code restarts this session in that folder once your turn ends and sends you a message to continue the task there, so end your turn after the call without more tool calls.".to_string(),
+            "Move this session into another git worktree of its project: `main` for the main checkout, the name of a worktree the project has, or a new name to make one. m4code restarts this session in that folder once your turn ends and sends you a message to continue the task there, so end your turn after the call without more tool calls.",
             json!({
                 "worktree": { "type": "string", "description": "`main`, a worktree's name, or a new name (letters, digits, - and _)" },
                 "base": { "type": "string", "enum": ["main", "current"], "description": "For a new worktree: start from origin's default branch (main, the default) or from the commit the main checkout is on (current)" },
             }),
+            json!(["worktree"]),
         ),
     ]
 }
