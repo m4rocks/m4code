@@ -112,6 +112,18 @@ pub const ADAPTER: Adapter = Adapter {
     tidy: || {},
 };
 
+pub(crate) fn spawned_subagent_id(text: &str) -> Option<String> {
+    let rest = text.split_once("Created the following subagent:")?.1;
+    let start = rest.find('{')?;
+    let end = rest[start..].find('}')? + start + 1;
+    let parsed: serde_json::Value = serde_json::from_str(&rest[start..end]).ok()?;
+    parsed["conversationId"]
+        .as_str()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(String::from)
+}
+
 mod background {
     use super::super::{BackgroundTask, BackgroundUpdate, background_output_texts, background_task_label, tool_output_texts};
     use serde_json::Value;
@@ -212,5 +224,20 @@ mod tests {
         let answer: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(answer["decision"], "deny");
         assert!(!gemini.join("config/skills").exists());
+    }
+
+    #[test]
+    fn extracts_conversation_id_from_invoke_subagent_launch_output() {
+        let output = r#"Created the following subagent:
+{
+  "conversationId":  "eb732883-43cb-4c36-84a6-dc79dcaba14f",
+  "logAbsoluteUri":  "file:///tmp/transcript.jsonl"
+}
+The subagent will send you a message when it has completed its task."#;
+        assert_eq!(
+            spawned_subagent_id(output).as_deref(),
+            Some("eb732883-43cb-4c36-84a6-dc79dcaba14f")
+        );
+        assert_eq!(spawned_subagent_id("Final answer from subagent"), None);
     }
 }

@@ -182,10 +182,10 @@ function PageContent({
   onPickHost: (id: string) => void;
 }) {
   switch (page) {
-    case "general": return <GeneralSection envs={envs} hostId={hostId} onPickHost={onPickHost} />;
+    case "general": return <GeneralSection key={hostId ?? "primary"} envs={envs} hostId={hostId} onPickHost={onPickHost} />;
     case "sessions": return <SessionsSection />;
-    case "harnesses": return <HarnessSection hostId={hostId} />;
-    case "projects": return <ProjectsPage hostId={hostId} />;
+    case "harnesses": return <HarnessSection key={hostId ?? "primary"} hostId={hostId} />;
+    case "projects": return <ProjectsPage key={hostId ?? "primary"} hostId={hostId} />;
     case "skills": return <SkillsSection />;
     case "notifications": return <NotificationsSection />;
     case "devices":

@@ -1329,7 +1329,8 @@ mod tests {
     #[tokio::test]
     async fn peer_bridge_forwards_reads_messages_and_moves_sessions_across_devices() {
         let (dir_a, host_a) = host();
-        let (dir_b, host_b) = host();
+        let (dir_b, mut host_b) = host();
+        Arc::get_mut(&mut host_b).unwrap().host_name = "Studio Mac".into();
         let proj_b = dir_b.path().join("my-app");
         std::fs::create_dir_all(&proj_b).unwrap();
         host_b.db.add_project(&proj_b.to_string_lossy(), "my-app", true).unwrap();

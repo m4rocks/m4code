@@ -147,7 +147,12 @@ function resolveTarget(hostId?: string | null): ConnectionEntry | null {
   if (hostId) {
     const exact = connections.get(hostId);
     if (exact) return exact;
-    if (hostId in useAppStore.getState().remoteHosts) return null;
+    // Single-connection unit tests register under "default"; in multi-host mode an explicit hostId must never
+    // silently fall back to another desktop's connection.
+    if (connections.size === 1 && defaultHostId === "default") {
+      return connections.get("default") ?? null;
+    }
+    return null;
   }
   const primaryId = useAppStore.getState().primaryHostId;
   const fallback =

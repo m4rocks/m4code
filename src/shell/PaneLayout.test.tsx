@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { act, useState } from "react";
 import { afterEach, beforeAll, describe, expect, it } from "vite-plus/test";
 
-import { DEFAULT_LAYOUT, useShellLayout } from "./layout";
+import { DEFAULT_LAYOUT, saveSizes, useShellLayout } from "./layout";
 import { toggleTerminal, useTerminals } from "@/terminal/tabs.logic";
 
 import { PaneLayout } from "./PaneLayout";
@@ -19,6 +19,7 @@ beforeAll(() => {
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   useShellLayout.setState(DEFAULT_LAYOUT);
   useTerminals.getState().reset();
 });
@@ -127,5 +128,80 @@ describe("PaneLayout", () => {
 
     expect(columns?.hasAttribute("data-panes-moving")).toBe(true);
     expect(contentSplit?.hasAttribute("data-panes-moving")).toBe(false);
+  });
+
+  it("keeps a closed terminal and split pane collapsed on start even when saved sizes exist and initial layout is deferred", () => {
+    saveSizes("rows", { content: 70, terminal: 30 });
+    saveSizes("chat-split", { main: 56, split: 44 });
+
+    const observers: { cb: ResizeObserverCallback; targets: Element[] }[] = [];
+    const OriginalResizeObserver = globalThis.ResizeObserver;
+    class StubResizeObserver {
+      private entry: { cb: ResizeObserverCallback; targets: Element[] };
+      constructor(cb: ResizeObserverCallback) {
+        this.entry = { cb, targets: [] };
+        observers.push(this.entry);
+      }
+      observe(target: Element) {
+        this.entry.targets.push(target);
+      }
+      unobserve() {}
+      disconnect() {}
+    }
+    globalThis.ResizeObserver = StubResizeObserver as unknown as typeof ResizeObserver;
+
+    let size = 0;
+    const origRect = HTMLElement.prototype.getBoundingClientRect;
+    const origOffsetWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth");
+    const origOffsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
+    Object.defineProperty(HTMLElement.prototype, "offsetWidth", { configurable: true, get: () => size });
+    Object.defineProperty(HTMLElement.prototype, "offsetHeight", { configurable: true, get: () => size });
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      return {
+        x: 0,
+        y: 0,
+        top: 0,
+        left: 0,
+        right: size,
+        bottom: size,
+        width: size,
+        height: size,
+        toJSON: () => ({}),
+      } as DOMRect;
+    };
+
+    try {
+      renderLayout();
+      // Simulate macOS WKWebView: mount occurs at 0x0, then the window gets its real size and ResizeObserver fires.
+      size = 820;
+      act(() => {
+        for (const { cb, targets } of observers) {
+          const entries = targets.map(
+            (target) =>
+              ({
+                target,
+                borderBoxSize: [{ inlineSize: size, blockSize: size }],
+                contentBoxSize: [{ inlineSize: size, blockSize: size }],
+                contentRect: target.getBoundingClientRect(),
+              }) as unknown as ResizeObserverEntry,
+          );
+          cb(entries, {} as ResizeObserver);
+        }
+      });
+
+      const terminal = document.getElementById("terminal");
+      const content = document.getElementById("content");
+      const split = document.getElementById("split");
+      const main = document.getElementById("main");
+      expect(Number(terminal?.style.flexGrow ?? 0)).toBe(0);
+      expect(Number(content?.style.flexGrow ?? 0)).toBeCloseTo(1, 2);
+      expect(Number(split?.style.flexGrow ?? 0)).toBe(0);
+      expect(Number(main?.style.flexGrow ?? 0)).toBeCloseTo(1, 2);
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = origRect;
+      if (origOffsetWidth) Object.defineProperty(HTMLElement.prototype, "offsetWidth", origOffsetWidth);
+      if (origOffsetHeight) Object.defineProperty(HTMLElement.prototype, "offsetHeight", origOffsetHeight);
+      globalThis.ResizeObserver = OriginalResizeObserver;
+    }
   });
 });

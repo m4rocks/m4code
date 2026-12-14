@@ -568,6 +568,8 @@ export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
   const infos = useAppStore((state) =>
     hostId && state.environments[hostId] ? state.environments[hostId].harnesses : state.harnesses,
   );
+  const env = useAppStore((state) => (hostId ? state.environments[hostId] : undefined));
+  const targetReady = env === undefined || env.status === "open";
   const [open, setOpen] = useState<Harness | null>(null);
   const [terminalAction, setTerminalAction] = useState<HarnessTerminalAction | null>(null);
   const [configs, setConfigs] = useState<Partial<Record<Harness, HarnessConfig>>>({});
@@ -580,12 +582,14 @@ export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
   // Opening the page asks each harness for its models again, as the old app did, so a sign-in or an update made
   // since the host started shows here.
   useEffect(() => {
+    if (!targetReady) return;
     refreshHarnesses(hostId).catch((error: unknown) => setFailure(String(error)));
-  }, [hostId]);
+  }, [hostId, targetReady]);
 
   // Every harness's page reads one answer each, and every write asks for them again: the host holds the rules. A new
   // `harnesses` event (a model lookup finished) reads them again too.
   useEffect(() => {
+    if (!targetReady) return;
     let live = true;
     const ids = key.split(",").filter((id): id is Harness => (HARNESSES as readonly string[]).includes(id));
     void Promise.all(ids.map((harness) => readHarness(harness, hostId)))
@@ -602,7 +606,7 @@ export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
     return () => {
       live = false;
     };
-  }, [key, reloads, infos, hostId]);
+  }, [key, reloads, infos, hostId, targetReady]);
 
   const reload = () => setReloads((count) => count + 1);
 
@@ -653,7 +657,11 @@ export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
               />
             ))}
           </SettingsSection>
-          {failure === null ? null : (
+          {!targetReady ? (
+            <p className="mt-1.5 px-6 text-[12.5px] text-warning">
+              {env?.name ?? "This device"} is currently {env?.status === "offline" ? "offline" : "connecting"}. Connect to it to configure its harnesses.
+            </p>
+          ) : failure === null ? null : (
             <p className="mt-1.5 px-6 text-[12.5px] text-warning">Couldn't read the harness settings: {failure}</p>
           )}
         </div>

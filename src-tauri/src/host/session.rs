@@ -262,6 +262,9 @@ struct NativeSubagent {
     pub_dirty: BTreeSet<usize>,
     published_len: usize,
     background: bool,
+    /// External conversation/task id for async native subagents (e.g. Antigravity's `invoke_subagent`),
+    /// so later messages or kill calls can settle this child thread when it actually finishes.
+    external_id: Option<String>,
 }
 
 struct Actor {
@@ -393,7 +396,7 @@ async fn run(
     };
     let seeded = host.db.thread_meta(&id)["seedHistory"].as_bool() == Some(true);
     actor.seed_history = seeded;
-    actor.settle_running_tools();
+    actor.settle_running_tools(true);
     let mut failed = false;
     match actor.open(&summary).await {
         Ok(()) => {
@@ -1403,6 +1406,9 @@ impl Actor {
                     // A hand-off echo that turned out to carry nothing was taken back after it went out.
                     self.schedule_publish();
                 }
+                if self.harness == Harness::Antigravity && !self.native_subagents.is_empty() {
+                    self.settle_antigravity_subagents(&update);
+                }
                 // One column at a time: the row's title may have been renamed and its status is the turn's.
                 if self.thread.title != title
                     && let Some(title) = self.thread.title.clone()
@@ -1608,9 +1614,15 @@ impl Actor {
                 || update.get("cost").is_some_and(|cost| !cost.is_null()))
     }
 
-    /// A tool call at or after `from` has not settled.
+    /// A tool call at or after `from` has not settled. Background tools (such as async subagents) outlive the turn
+    /// that spawned them and wake the session via `works_unprompted` when they report back.
     fn tool_running_from(&self, from: usize) -> bool {
-        self.thread.entries.iter().skip(from).any(|entry| matches!(entry, Entry::Tool(call) if matches!(call.status, ToolStatus::Pending | ToolStatus::Running)))
+        self.thread.entries.iter().skip(from).any(|entry| {
+            matches!(
+                entry,
+                Entry::Tool(call) if !call.background && matches!(call.status, ToolStatus::Pending | ToolStatus::Running)
+            )
+        })
     }
 
     fn holding(&self) -> bool {
@@ -1732,7 +1744,7 @@ impl Actor {
         let Some(turn) = self.turn.take() else { return };
         self.turn_started_at = None;
         self.thread.turn_over();
-        self.settle_running_tools();
+        self.settle_running_tools(false);
         self.waiting.retain(|w| matches!(w.asker, Asker::Message));
         let thread_title = self
             .host
@@ -1885,10 +1897,11 @@ impl Actor {
         self.on_command(Command::Send(message, true)).await;
     }
 
-    fn settle_running_tools(&mut self) {
+    fn settle_running_tools(&mut self, include_background: bool) {
         let mut first = None;
         for (at, entry) in self.thread.entries.iter_mut().enumerate() {
             if let Entry::Tool(call) = entry
+                && (include_background || !call.background)
                 && matches!(call.status, ToolStatus::Pending | ToolStatus::Running)
             {
                 call.status = ToolStatus::Ended;
@@ -1906,7 +1919,7 @@ impl Actor {
         }
         let cwd = self.cwd.to_string_lossy().into_owned();
         for child in self.native_subagents.values_mut() {
-            if child.background {
+            if child.background && !include_background {
                 continue;
             }
             let mut child_first = None;
@@ -1992,6 +2005,7 @@ impl Actor {
                 pub_dirty: BTreeSet::new(),
                 published_len: 0,
                 background: false,
+                external_id: None,
             },
         );
         thread_id
@@ -2065,16 +2079,35 @@ impl Actor {
             }
         }
 
-        let new_status = match status {
-            ToolStatus::Pending | ToolStatus::Running => ThreadStatus::Working,
-            ToolStatus::Done => ThreadStatus::Idle,
-            ToolStatus::Failed => ThreadStatus::Failed,
-            ToolStatus::Ended => ThreadStatus::Closed,
+        let spawned_external_id = (self.harness == Harness::Antigravity && status == ToolStatus::Done)
+            .then(|| crate::harness::antigravity::spawned_subagent_id(&result_text))
+            .flatten();
+        let is_async_launch = spawned_external_id.is_some();
+        if is_async_launch
+            && let Some(Entry::Tool(call)) = self.thread.entries.get_mut(at)
+        {
+            call.background = true;
+            call.status = ToolStatus::Running;
+            self.changed(at);
+        }
+
+        let new_status = if is_async_launch {
+            ThreadStatus::Working
+        } else {
+            match status {
+                ToolStatus::Pending | ToolStatus::Running => ThreadStatus::Working,
+                ToolStatus::Done => ThreadStatus::Idle,
+                ToolStatus::Failed => ThreadStatus::Failed,
+                ToolStatus::Ended => ThreadStatus::Closed,
+            }
         };
         let mut status_changed = false;
         let mut schedule = false;
         if let Some(child) = self.native_subagents.get_mut(&call_id) {
-            child.background = background;
+            child.background = background || is_async_launch || child.background;
+            if let Some(ext) = spawned_external_id {
+                child.external_id = Some(ext);
+            }
             if child.thread.entries.is_empty()
                 && let Some(prompt) = prompt
             {
@@ -2082,7 +2115,7 @@ impl Actor {
                 child.dirty = Some(0);
                 schedule = true;
             }
-            if matches!(status, ToolStatus::Done | ToolStatus::Failed) && !result_text.is_empty() {
+            if !is_async_launch && matches!(status, ToolStatus::Done | ToolStatus::Failed) && !result_text.is_empty() {
                 let has_agent_reply = child.thread.entries.iter().any(|e| matches!(e, Entry::Agent(t) if !t.trim().is_empty()));
                 if !has_agent_reply {
                     let entry = if status == ToolStatus::Failed {
@@ -2113,6 +2146,81 @@ impl Actor {
         }
     }
 
+    /// Settles running Antigravity background native subagents when a `manage_subagents` kill/kill_all call runs,
+    /// when a stop-all notice arrives, or when a message with `sender=<conversationId>` reports back.
+    fn settle_antigravity_subagents(&mut self, update: &Value) {
+        let mut to_settle: Vec<(String, ThreadStatus, ToolStatus)> = Vec::new();
+        let action = update.pointer("/rawInput/Action").and_then(Value::as_str);
+        let kill_all = action == Some("kill_all");
+        let killed_ids: Vec<&str> = if action == Some("kill") {
+            update
+                .pointer("/rawInput/ConversationIds")
+                .and_then(Value::as_array)
+                .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+
+        let mut texts: Vec<&str> = Vec::new();
+        if let Some(t) = update.pointer("/content/text").and_then(Value::as_str) {
+            texts.push(t);
+        }
+        if let Some(t) = update.get("rawOutput").and_then(Value::as_str) {
+            texts.push(t);
+        }
+        if let Some(arr) = update.get("content").and_then(Value::as_array) {
+            for item in arr {
+                if let Some(t) = item.pointer("/content/text").and_then(Value::as_str) {
+                    texts.push(t);
+                }
+            }
+        }
+        let stopped_all = kill_all
+            || texts
+                .iter()
+                .any(|t| t.contains("All your subagents and background tasks have been stopped"));
+
+        for (call_id, child) in &self.native_subagents {
+            if !matches!(child.status, ThreadStatus::Starting | ThreadStatus::Working) {
+                continue;
+            }
+            let Some(ext_id) = child.external_id.as_deref() else {
+                continue;
+            };
+            if stopped_all || killed_ids.contains(&ext_id) {
+                to_settle.push((call_id.clone(), ThreadStatus::Closed, ToolStatus::Ended));
+                continue;
+            }
+            let needle = format!("sender={ext_id}");
+            if texts.iter().any(|t| t.contains(&needle)) {
+                to_settle.push((call_id.clone(), ThreadStatus::Idle, ToolStatus::Done));
+            }
+        }
+
+        for (call_id, thread_status, tool_status) in to_settle {
+            if let Some(child) = self.native_subagents.get_mut(&call_id) {
+                child.status = thread_status;
+                child.background = false;
+                let child_id = child.thread_id.clone();
+                self.host.db.set_status(&child_id, thread_status, None, false);
+                self.host.set_current_step(&child_id, None);
+                self.host.publish_row(&child_id);
+            }
+            if let Some(at) = self
+                .thread
+                .entries
+                .iter()
+                .position(|e| matches!(e, Entry::Tool(call) if call.id == call_id))
+                && let Some(Entry::Tool(call)) = self.thread.entries.get_mut(at)
+            {
+                call.status = tool_status;
+                call.background = false;
+                self.changed(at);
+            }
+        }
+    }
+
     fn ended(&mut self, why: Option<String>) {
         tracing::info!(thread = %self.id, harness = self.harness.key(), why = why.as_deref().unwrap_or("exited cleanly"), "agent ended");
         self.connection = None;
@@ -2130,7 +2238,7 @@ impl Actor {
         }
         self.turn_started_at = None;
         self.waiting.clear();
-        self.settle_running_tools();
+        self.settle_running_tools(true);
         match why {
             Some(why) => {
                 let at = self.thread.notice(why.clone(), true);
@@ -2959,5 +3067,76 @@ mod tests {
         assert!(matches!(child_entries.first(), Some(Entry::User(p)) if p == "Find where MCP tools are configured."));
         assert!(child_entries.iter().any(|e| matches!(e, Entry::Tool(t) if t.id == "child_read_1")));
         assert!(child_entries.iter().any(|e| matches!(e, Entry::Agent(t) if t.contains("session.rs"))));
+    }
+
+    #[tokio::test]
+    async fn antigravity_native_subagent_stays_working_until_it_reports_back() {
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::Antigravity);
+        let mut actor = actor(&host, &summary);
+        let _agent = connect(&mut actor);
+
+        // 1. Antigravity invokes a native subagent and the tool call returns immediately with conversationId.
+        actor
+            .on_event(update(json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "agy_sub_1",
+                "title": "invoke_subagent",
+                "kind": "other",
+                "status": "in_progress",
+                "rawInput": { "Role": "Layout Researcher", "Prompt": "Find the layout bug.", "TypeName": "research" }
+            })))
+            .await;
+        actor
+            .on_event(update(json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "agy_sub_1",
+                "status": "completed",
+                "content": [{
+                    "type": "content",
+                    "content": {
+                        "type": "text",
+                        "text": "Created the following subagent:\n{\n  \"conversationId\": \"conv-agy-123\"\n}\nThe subagent will send you a message when it has completed its task."
+                    }
+                }]
+            })))
+            .await;
+        actor.flush_publish();
+        actor.save();
+
+        let child_id = actor
+            .thread
+            .entries
+            .iter()
+            .find_map(|e| match e {
+                Entry::Tool(call) if call.id == "agy_sub_1" => call.child_thread_id.clone(),
+                _ => None,
+            })
+            .expect("projected child thread id");
+        assert_eq!(
+            host.db.thread(&child_id).unwrap().status,
+            ThreadStatus::Working,
+            "invoke_subagent returning conversationId must not solve the subagent instantly"
+        );
+        assert!(
+            !host.db.entries(&child_id).iter().any(|e| matches!(e, Entry::Agent(_))),
+            "launch confirmation JSON must not be recorded as the subagent's final reply"
+        );
+
+        // 2. Parent's turn ending while waiting must not close the background subagent.
+        actor.settle_running_tools(false);
+        assert_eq!(host.db.thread(&child_id).unwrap().status, ThreadStatus::Working);
+
+        // 3. When Antigravity delivers a message from sender=conv-agy-123, the subagent settles to Idle.
+        actor
+            .on_event(update(json!({
+                "sessionUpdate": "user_message_chunk",
+                "content": {
+                    "type": "text",
+                    "text": "[Message] timestamp=2026-12-14T17:00:00Z sender=conv-agy-123 content=Found the bug."
+                }
+            })))
+            .await;
+        assert_eq!(host.db.thread(&child_id).unwrap().status, ThreadStatus::Idle);
     }
 }

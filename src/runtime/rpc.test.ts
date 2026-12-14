@@ -272,4 +272,49 @@ describe("Connection", () => {
     expect(seen).toEqual([{ method: "event", params: { type: "threadRemoved", seq: 1, id: "t1" } }]);
     connection.close();
   });
+
+  it("moves to reconnecting and offline instead of staying stuck in connecting when WebSocket construction throws", () => {
+    vi.useFakeTimers();
+    const statuses: string[] = [];
+    const connection = new Connection({
+      url: "ws://100.64.0.5:8734/ws",
+      createSocket: () => {
+        throw new Error("CSP blocked");
+      },
+    });
+    connection.onStatus((s) => statuses.push(s));
+    connection.connect();
+
+    expect(connection.getStatus()).toBe("reconnecting");
+    vi.advanceTimersByTime(5_000);
+    expect(connection.getStatus()).toBe("offline");
+    expect(statuses).toContain("reconnecting");
+    expect(statuses).toContain("offline");
+
+    connection.close();
+    vi.useRealTimers();
+  });
+
+  it("drops a socket that hangs in CONNECTING past the connect timeout", () => {
+    vi.useFakeTimers();
+    const sockets: FakeSocket[] = [];
+    const connection = new Connection({
+      url: "wss://slow.tailnet.ts.net:8734/ws",
+      connectTimeout: 5_000,
+      createSocket: (url) => {
+        const socket = new FakeSocket(url);
+        sockets.push(socket);
+        return socket;
+      },
+    });
+    connection.connect();
+    expect(connection.getStatus()).toBe("connecting");
+
+    vi.advanceTimersByTime(5_000);
+    expect(connection.getStatus()).toBe("reconnecting");
+    expect(sockets[0]?.readyState).toBe(3);
+
+    connection.close();
+    vi.useRealTimers();
+  });
 });
