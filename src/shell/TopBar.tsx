@@ -21,6 +21,7 @@ export interface TopBarProps {
   narrow: boolean;
   onOpenLeft: () => void;
   onOpenRight: () => void;
+  onCloseOverlay?: () => void;
 }
 
 function IconButton({
@@ -59,7 +60,7 @@ function shortPath(path: string): string {
   return parts.length <= 2 ? path : `…/${parts.slice(-2).join("/")}`;
 }
 
-export function TopBar({ narrow, onOpenLeft, onOpenRight }: TopBarProps) {
+export function TopBar({ narrow, onOpenLeft, onOpenRight, onCloseOverlay }: TopBarProps) {
   const platform = usePlatform();
   const activeThreadId = useSelection((state) => state.threadId);
   const leftOpen = useShellLayout((state) => state.leftOpen);
@@ -117,16 +118,24 @@ export function TopBar({ narrow, onOpenLeft, onOpenRight }: TopBarProps) {
       </div>
 
       <div className="no-drag flex items-center gap-1">
-        <IconButton
-          label={narrow ? "Open context" : "Toggle context"}
-          active={!narrow && rightOpen && split === null}
-          onClick={onOpenRight}
-        >
-          <GalleryVerticalEnd className="size-[17px]" />
-        </IconButton>
-        <IconButton label="Toggle shell" active={terminalOpen} onClick={toggleTerminal}>
-          <PanelBottom className="size-[17px]" />
-        </IconButton>
+        {onCloseOverlay ? (
+          <IconButton label="Close panel" onClick={onCloseOverlay}>
+            <X className="size-[18px]" />
+          </IconButton>
+        ) : (
+          <>
+            <IconButton
+              label={narrow ? "Open context" : "Toggle context"}
+              active={!narrow && rightOpen && split === null}
+              onClick={onOpenRight}
+            >
+              <GalleryVerticalEnd className="size-[17px]" />
+            </IconButton>
+            <IconButton label="Toggle shell" active={terminalOpen} onClick={toggleTerminal}>
+              <PanelBottom className="size-[17px]" />
+            </IconButton>
+          </>
+        )}
       </div>
 
       {nativeWindow === null ? null : (

@@ -264,6 +264,8 @@ pub enum EntryOrigin {
     LimitHandoff { harness: String },
     /// m4code's word to carry on once the usage window that ran out reset.
     LimitResume,
+    /// A final cleanup turn after GitHub confirms that every attached item has closed.
+    GithubCleanup,
     /// The user's retry of an earlier turn, on another `model` or at a higher `thinking` level when set (display names).
     /// The message keeps the retry prefix the agent reads; the client hides it behind this note.
     Retry { model: Option<String>, thinking: Option<String> },

@@ -154,7 +154,6 @@ function buildGraph(
   const nodes: DeviceBadgeFlowNode[] = [];
   const edges: Edge[] = [];
 
-  const ROW_GAP = 72;
   const localHost = isDesktop ? snapshot.hosts.find((host) => host.isLocal) ?? null : null;
   const middleHosts = localHost ? snapshot.hosts.filter((host) => host.id !== localHost.id) : snapshot.hosts;
   // On hosted web, "this browser" is already shown as the anchor node on the left, so exclude `client.current`.
@@ -162,24 +161,30 @@ function buildGraph(
     ? snapshot.clients
     : snapshot.clients.filter((client) => !client.current);
 
-  const hasMiddleHosts = middleHosts.length > 0;
-  const hasClients = visibleClients.length > 0;
+  // Give each host enough room for its clients. The outer badges follow a shallow arc
+  // so even one pair has a bend, and a busy host doesn't push its neighbours' clients apart.
+  const ownerOf = (client: ScannedClient) =>
+    middleHosts.find((host) => client.pairings.some((p) => p.hostId === host.id))?.id ?? client.hostId;
+  const groups = new Map<string, ScannedClient[]>();
+  for (const client of visibleClients) {
+    const owner = ownerOf(client);
+    const group = groups.get(owner) ?? [];
+    group.push(client);
+    groups.set(owner, group);
+  }
+  const span = (host: ScannedHost) => Math.max(1, groups.get(host.id)?.length ?? 0) * 92 + 34;
+  const height = middleHosts.reduce((sum, host) => sum + span(host), 0);
+  const anchor = { x: 0, y: middleHosts.length === 1 ? 64 : 0 };
+  const positions = new Map<string, { x: number; y: number }>();
+  if (localHost) positions.set(localHost.id, anchor);
+  let y = -height / 2;
+  for (const host of middleHosts) {
+    const center = y + span(host) / 2;
+    const arc = Math.cos(Math.PI * center / height);
+    positions.set(host.id, { x: 226 + 72 * arc, y: center });
+    y += span(host);
+  }
 
-  const leftColCount = localHost || !isDesktop ? 1 : 0;
-  const middleColCount = middleHosts.length;
-  const rightColCount = visibleClients.length;
-  const maxRows = Math.max(leftColCount, middleColCount, rightColCount, 1);
-  const totalHeight = (maxRows - 1) * ROW_GAP;
-  const centerY = (count: number, index: number) => {
-    const colHeight = Math.max(count - 1, 0) * ROW_GAP;
-    return (totalHeight - colHeight) / 2 + index * ROW_GAP + 24;
-  };
-
-  const leftX = 20;
-  const middleX = hasMiddleHosts ? 250 : 20;
-  const rightX = hasMiddleHosts ? 490 : 270;
-
-  // Column 0: anchor ("This browser" on web, or local host on desktop)
   let anchorNodeId: string | null = null;
   if (!isDesktop) {
     anchorNodeId = "self";
@@ -187,7 +192,7 @@ function buildGraph(
     nodes.push({
       id: "self",
       type: "deviceBadge",
-      position: { x: leftX, y: centerY(1, 0) },
+      position: anchor,
       data: {
         target: { kind: "self" },
         label: selfLabel,
@@ -203,7 +208,7 @@ function buildGraph(
     nodes.push({
       id: anchorNodeId,
       type: "deviceBadge",
-      position: { x: leftX, y: centerY(1, 0) },
+      position: anchor,
       data: {
         target: { kind: "host", hostId: localHost.id },
         label: localHost.name,
@@ -217,14 +222,13 @@ function buildGraph(
     });
   }
 
-  // Column 1: desktop hosts (all hosts on web, remote/discovered hosts on desktop)
-  middleHosts.forEach((host, idx) => {
+  middleHosts.forEach((host) => {
     const nodeId = `host:${host.id}`;
     const clientCount = visibleClients.filter((c) => c.pairings.some((p) => p.hostId === host.id)).length;
     nodes.push({
       id: nodeId,
       type: "deviceBadge",
-      position: { x: middleX, y: centerY(middleHosts.length, idx) },
+      position: positions.get(host.id)!,
       data: {
         target: { kind: "host", hostId: host.id },
         label: host.name,
@@ -256,7 +260,7 @@ function buildGraph(
     }
   });
 
-  // Peer-to-peer links between hosts in the middle column
+  // Peer-to-peer links between desktops.
   const middleHostIndex = new Map(middleHosts.map((h, i) => [h.id, i]));
   for (const link of snapshot.peerLinks) {
     // Skip edges involving localHost since anchor->middle already draws them.
@@ -281,24 +285,19 @@ function buildGraph(
     });
   }
 
-  // Column 2: all web, mobile, and other paired clients across every host in the network
-  if (hasClients) {
-    // Sort clients near their owning host's vertical order to reduce edge crossings.
-    const hostOrder = new Map<string, number>();
-    if (localHost) hostOrder.set(localHost.id, -1);
-    middleHosts.forEach((h, i) => hostOrder.set(h.id, i));
-    const orderedClients = [...visibleClients].sort((a, b) => {
-      const ha = hostOrder.get(a.hostId) ?? 999;
-      const hb = hostOrder.get(b.hostId) ?? 999;
-      return ha - hb || Number(b.online) - Number(a.online) || a.name.localeCompare(b.name);
-    });
-
-    orderedClients.forEach((client, idx) => {
+  for (const [owner, clients] of groups) {
+    const origin = positions.get(owner) ?? anchor;
+    const left = owner === localHost?.id && middleHosts.length > 0;
+    clients.sort((a, b) => a.name.localeCompare(b.name) || a.key.localeCompare(b.key));
+    clients.forEach((client, idx) => {
+      const t = (idx + 0.5) / clients.length;
+      const offset = clients.length === 1 ? (middleHosts.length > 1 ? 42 : 88) : (t - 0.5) * clients.length * 92;
+      const radius = 222 + 64 * Math.sin(Math.PI * t);
       const nodeId = `client:${client.key}`;
       nodes.push({
         id: nodeId,
         type: "deviceBadge",
-        position: { x: rightX, y: centerY(orderedClients.length, idx) },
+        position: { x: origin.x + (left ? -radius : radius), y: origin.y + offset },
         data: {
           target: { kind: "client", clientKey: client.key },
           label: client.name,
@@ -314,8 +313,8 @@ function buildGraph(
         if (!nodes.some((n) => n.id === ownerNodeId)) continue;
         edges.push({
           id: `client:${ownerNodeId}->${nodeId}`,
-          source: ownerNodeId,
-          target: nodeId,
+          source: left ? nodeId : ownerNodeId,
+          target: left ? ownerNodeId : nodeId,
           type: "default",
           style: {
             stroke: client.online ? "var(--state-open)" : OFFLINE_STROKE,
@@ -367,7 +366,7 @@ export function DevicesMap({ snapshot, isDesktop, selfLabel, selected, onSelect,
     () => buildGraph(snapshot, isDesktop, selfLabel, selected),
     [snapshot, isDesktop, selfLabel, selected],
   );
-  const layoutSignature = `${snapshot.hosts.map((h) => h.id).join(",")}|${snapshot.clients.map((c) => c.key).join(",")}|${isDesktop}`;
+  const layoutSignature = JSON.stringify(nodes.map(({ id, position }) => [id, position.x, position.y]));
 
   return (
     <div

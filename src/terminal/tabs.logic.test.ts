@@ -58,6 +58,17 @@ describe("terminal tabs", () => {
     expect(takeFocus(first)).toBe(false);
   });
 
+  it("closes every terminal for an archived session and keeps other shells alive", () => {
+    const tabs = createTerminalTabs();
+    const { add, follow } = tabs.getState();
+    add("session", "/repo");
+    add("session", "/repo");
+    const other = add("other", "/repo");
+    follow({ session: null, other: "/repo" });
+    expect(tabs.getState().scopes.session).toBeUndefined();
+    expect(tabs.getState().scopes.other?.tabs[0]?.key).toBe(other);
+  });
+
   it("un-ends a tab when its session moves folder", () => {
     const tabs = createTerminalTabs();
     const { add, attach, disconnect, follow } = tabs.getState();

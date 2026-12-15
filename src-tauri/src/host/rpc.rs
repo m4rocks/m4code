@@ -945,13 +945,17 @@ pub(super) fn set_archived(host: &Arc<Host>, id: &str, archived: bool) -> Result
     } else {
         host.db.set_stamp(id, Stamp::Archived, None);
     }
+    publish_archive(host, id, archived);
+    Ok(())
+}
+
+pub(super) fn publish_archive(host: &Arc<Host>, id: &str, archived: bool) {
     host.publish_row(id);
     super::peers::schedule_push(host.clone());
     if archived {
         let (host, id) = (host.clone(), id.to_string());
         tokio::spawn(async move { super::worktrees::remove_if_merged(&host, &id).await });
     }
-    Ok(())
 }
 
 /// `id` and every thread below it, the thread itself first.

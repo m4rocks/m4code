@@ -5,7 +5,6 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use crate::harness::Harness;
 use crate::host::session::Command;
 use crate::host::{Host, rpc};
 use crate::protocol::{EntryOrigin, LimitPolicy, NotifyKind, QueuedMessage, ThreadStatus};
@@ -31,6 +30,8 @@ pub fn apply_limit_policy(host: &Arc<Host>, id: &str) {
     if thread.parent_id.is_some() && !thread.side {
         return;
     }
+    // Capture the exhausted window before the post-turn refresh rolls it forward.
+    reset_deadline(host, &thread);
     match host.settings().limit_policy {
         LimitPolicy::Pause => {}
         LimitPolicy::AutoResume => host.notify(
@@ -85,7 +86,7 @@ fn wake_snoozed(host: &Host) {
 
 /// The `message.send` path: hand the prompt to the thread's session, which starts the agent when none runs. `origin`
 /// tells the chat that m4code sent it, not the user.
-fn send_prompt(host: &Arc<Host>, id: &str, text: &str, origin: EntryOrigin) {
+pub(crate) fn send_prompt(host: &Arc<Host>, id: &str, text: &str, origin: EntryOrigin) {
     let message = QueuedMessage {
         id: uuid::Uuid::now_v7().to_string(),
         text: text.to_string(),
@@ -105,29 +106,37 @@ fn resume_limited(host: &Arc<Host>) {
         if thread.status != ThreadStatus::Limited || (thread.parent_id.is_some() && !thread.side) {
             continue;
         }
-        if !window_reset_passed(host, thread.harness) {
+        if !reset_deadline(host, &thread).is_some_and(|at| at <= now_ms())
+            || !host.db.claim_limit_resume(&thread.id)
+        {
             continue;
         }
+        host.publish_row(&thread.id);
         send_prompt(host, &thread.id, CONTINUE, EntryOrigin::LimitResume);
-        leave_limited(host, &thread.id);
+
         host.notify(Some(&thread.id), "Carrying on", "The usage window reset, so the turn continues.", NotifyKind::Info);
     }
 }
 
-/// Whether the harness's usage window that ran out has reset. With no reading of it stored, nothing is resumed:
-/// a prompt sent into a window that is still empty only fails again.
-fn window_reset_passed(host: &Host, harness: Harness) -> bool {
-    let key = harness.key();
-    let now = now_ms();
-    let windows: Vec<_> = host.db.usage_windows().into_iter().filter(|row| row.harness == key).collect();
-    !windows.is_empty() && windows.iter().all(|row| row.resets_at.is_some_and(|resets_at| resets_at <= now))
-}
-
-/// Clear the status the session set when the window ran out, so the next tick does not send the prompt again.
-fn leave_limited(host: &Host, id: &str) {
-    if host.db.set_status(id, ThreadStatus::Idle, None, false) {
-        host.publish_row(id);
+/// Keep the deadline even when usage refreshes before the next tick. A weekly allowance with
+/// capacity left must not block a shorter window. Never reuse a reset from before this failure.
+fn reset_deadline(host: &Host, thread: &crate::protocol::ThreadSummary) -> Option<i64> {
+    if let Some(at) = host.db.limit_reset(&thread.id) {
+        return Some(at);
     }
+    let windows = host.db.usage_windows();
+    let relevant = crate::host::usage::model_windows(&windows, thread.harness, thread.model.as_deref()).into_iter();
+    let exhausted = relevant.clone().filter(|w| w.used_pct.is_some_and(|pct| pct >= 100.0))
+        .filter_map(|w| w.resets_at).filter(|at| *at > thread.last_activity).max();
+    let at = exhausted.or_else(|| {
+        // A newly fetched window may already have rolled over while the host was asleep.
+        relevant.filter_map(|w| {
+            let start = w.resets_at? - i64::from(w.duration_mins?) * 60_000;
+            (w.used_pct? < 100.0 && start > thread.last_activity && start <= w.checked_at).then_some(start)
+        }).max()
+    })?;
+    host.db.remember_limit_reset(&thread.id, at);
+    Some(at)
 }
 
 /// Delete the blobs nothing refers to and age out the ledger. Both are filesystem and table walks, so off the reactor.
@@ -158,6 +167,44 @@ async fn cleanup(host: &Arc<Host>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::harness::Harness;
+
+    #[test]
+    fn only_exhausted_windows_block_resume_and_refresh_cannot_erase_the_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::open(dir.path().to_path_buf()).unwrap();
+        let mut thread = crate::host::new_thread("/tmp", None, Harness::Claude);
+        thread.status = ThreadStatus::Limited;
+        thread.last_activity = now_ms() - 10_000;
+        host.db.insert_thread(&thread).unwrap();
+        let key = thread.harness.key();
+        let reset = now_ms() - 1000;
+        host.db.save_usage_window(key, "seven_day", "Weekly", Some(30.), Some(reset + 900_000), None);
+        assert_eq!(reset_deadline(&host, &thread), None);
+        host.db.save_usage_window(key, "five_hour", "5-hour", Some(100.), Some(reset), Some(300));
+        assert_eq!(reset_deadline(&host, &thread), Some(reset));
+        host.db.save_usage_window(key, "five_hour", "5-hour", Some(1.), Some(reset + 18_000_000), Some(300));
+        assert_eq!(reset_deadline(&host, &thread), Some(reset));
+        assert!(host.db.claim_limit_resume(&thread.id));
+        assert!(!host.db.claim_limit_resume(&thread.id));
+        assert_eq!(host.db.limit_reset(&thread.id), None);
+    }
+
+    #[test]
+    fn unrelated_model_pools_cannot_resume_or_delay_a_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::open(dir.path().to_path_buf()).unwrap();
+        let mut thread = crate::host::new_thread("/tmp", None, Harness::Antigravity);
+        thread.status = ThreadStatus::Limited;
+        thread.model = Some("gemini-3-pro".into());
+        host.db.insert_thread(&thread).unwrap();
+        let key = thread.harness.key();
+        let reset = now_ms() + 60_000;
+        host.db.save_usage_window(key, "other-models-seven_day", "Other", Some(100.), Some(reset + 900_000), None);
+        assert_eq!(reset_deadline(&host, &thread), None);
+        host.db.save_usage_window(key, "gemini-models-five_hour", "Gemini", Some(100.), Some(reset), Some(300));
+        assert_eq!(reset_deadline(&host, &thread), Some(reset));
+    }
 
     #[test]
     fn a_snooze_that_passed_ends_on_its_own() {

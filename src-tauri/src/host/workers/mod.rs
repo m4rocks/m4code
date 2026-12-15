@@ -11,6 +11,7 @@ mod git;
 mod github_pane;
 mod harnesses;
 mod jobs;
+pub(super) use jobs::send_prompt;
 mod platform;
 
 use super::Host;

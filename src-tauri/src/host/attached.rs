@@ -46,7 +46,10 @@ pub fn start(host: Arc<Host>) {
         let mut pending = 0;
 
         loop {
-            tick.tick().await;
+            let cleanup_finished = tokio::select! {
+                _ = tick.tick() => false,
+                _ = host.github_refresh.notified() => true,
+            };
             let attached_now = drain_mcp_attachments(&host).await;
 
             // Skip spawning `gh` during fake-agent test/demo hosts.
@@ -54,7 +57,7 @@ pub fn start(host: Arc<Host>) {
                 continue;
             }
             let tracked = host.db.threads_with_attached_github();
-            let asks: Vec<Ask> = tracked
+            let mut asks: Vec<Ask> = tracked
                 .iter()
                 .filter_map(|(id, cwd, items)| {
                     let path = PathBuf::from(cwd);
@@ -71,14 +74,21 @@ pub fn start(host: Arc<Host>) {
             let wait = if unanswered > 0 { retry_wait(failures) } else { REFRESH_EVERY };
             let due = attached_now || unanswered > pending || last_sync.is_none_or(|t| t.elapsed() >= wait);
             pending = unanswered;
-            if !due {
+            if !due && !cleanup_finished {
                 continue;
             }
-            last_sync = Some(Instant::now());
-            let answers = tokio::task::spawn_blocking(move || ask_github(asks)).await.unwrap_or_default();
-            for (id, repo, pull, number, title, state) in answers {
-                host.set_github_status(&id, repo.as_deref(), pull, number, &title, state);
+            // Only a lookup started after cleanup can authorize archiving.
+            let ready: Vec<_> = asks.iter()
+                .filter(|(id, _, _)| host.db.github_cleanup(id).as_deref() == Some("ready"))
+                .map(|(id, _, _)| id.clone()).collect();
+            if due {
+                last_sync = Some(Instant::now());
+            } else {
+                asks.retain(|(id, _, _)| ready.contains(id));
             }
+            let answers = tokio::task::spawn_blocking(move || ask_github(asks)).await.unwrap_or_default();
+            apply_answers(&host, answers, &ready);
+            if !due { continue; }
             let still_unanswered = host
                 .db
                 .threads_with_attached_github()
@@ -87,6 +97,40 @@ pub fn start(host: Arc<Host>) {
             failures = if still_unanswered { failures.saturating_add(1) } else { 0 };
         }
     });
+}
+
+const CLEANUP: &str = "All GitHub issues and pull requests attached to this session are closed or merged. \
+    m4code will archive this session after your turn. Clean up temporary files and processes you created for this task. \
+    Preserve user work and uncommitted changes. Do not push, delete branches or remove worktrees. Summarize any leftovers.";
+
+fn apply_answers(host: &Arc<Host>, answers: Vec<Answer>, ready: &[String]) {
+    let mut settled = HashMap::<_, Vec<_>>::new();
+    for (id, repo, pull, number, title, state) in answers {
+        host.set_github_status(&id, repo.as_deref(), pull, number, &title, state);
+        if matches!(state, GithubState::Closed | GithubState::Merged) {
+            settled.entry(id).or_default().push((repo, pull, number));
+        }
+    }
+    if !host.settings().auto_archive_github {
+        return;
+    }
+    for (id, checked) in settled {
+        let items = host.db.attached_github(&id);
+        if items.is_empty() || !items.iter().all(|a| checked.contains(&(a.repo.clone(), a.pull, a.number))) {
+            continue;
+        }
+        match host.db.github_cleanup(&id).as_deref() {
+            // A busy or departing actor can decline a prompt. Retry on the next complete check
+            // until an idle actor claims the turn, without queuing a stale instruction.
+            phase @ (None | Some("pending")) if host.db.advance_cleanup(&id, phase, "pending") => {
+                super::workers::send_prompt(host, &id, CLEANUP, crate::protocol::EntryOrigin::GithubCleanup);
+            }
+            Some("ready") if ready.contains(&id) && host.db.advance_cleanup(&id, Some("ready"), "done") => {
+                super::rpc::publish_archive(host, &id, true);
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Drains `<data>/attach/*.jsonl` written by the MCP helper and applies GitHub attach/detach operations to SQLite.
@@ -163,6 +207,34 @@ fn ask_github(asks: Vec<Ask>) -> Vec<Answer> {
 mod tests {
     use super::*;
     use crate::protocol::ThreadSummary;
+
+    #[tokio::test]
+    async fn archive_needs_a_complete_fresh_check_after_cleanup() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::open(dir.path().to_path_buf()).unwrap();
+        let id = "linked";
+        host.db.insert_thread(&ThreadSummary { id: id.into(), ..Default::default() }).unwrap();
+        for (pull, number) in [(true, 1), (false, 2)] {
+            host.attach_github(id, &AttachedGithub {
+                repo: None, pull, number, title: None, state: Some(GithubState::Closed),
+            });
+        }
+        let pr = (id.to_string(), None, true, 1, "Fix".into(), GithubState::Merged);
+        let issue = (id.to_string(), None, false, 2, "Bug".into(), GithubState::Closed);
+        let ready = [id.to_string()];
+        assert!(host.db.advance_cleanup(id, None, "ready"));
+        apply_answers(&host, vec![pr.clone()], &ready);
+        apply_answers(&host, vec![pr.clone(), issue.clone()], &[]);
+        assert!(host.db.thread(id).unwrap().archived_at.is_none());
+        host.set_github_status(id, None, false, 2, "Bug", GithubState::Open);
+        assert!(host.db.github_cleanup(id).is_none());
+        host.set_github_status(id, None, false, 2, "Bug", GithubState::Closed);
+        assert!(host.db.advance_cleanup(id, None, "ready"));
+        apply_answers(&host, vec![pr, issue], &ready);
+        assert!(host.db.thread(id).unwrap().archived_at.is_some());
+        super::super::rpc::set_archived(&host, id, false).unwrap();
+        assert!(!host.db.advance_cleanup(id, None, "pending"));
+    }
 
     #[tokio::test]
     async fn drains_mcp_attach_and_detach_files_into_thread_state() {

@@ -292,6 +292,7 @@ export function Shell() {
                     goToSessions();
                   }}
                   onOpenRight={toggleRight}
+                  onCloseOverlay={hasMobileOverlay ? dismissOverlay : undefined}
                 />
                 <ConnectionBanner />
               </>

@@ -366,11 +366,10 @@ export function labelStyle(color: string): LabelStyle {
     clean.length === 6
       ? [parseInt(clean.slice(0, 2), 16), parseInt(clean.slice(2, 4), 16), parseInt(clean.slice(4, 6), 16)]
       : [136, 136, 136];
-  const lift = (c: number) => Math.round(c + (255 - c) * 0.45);
   return {
     background: `rgba(${r}, ${g}, ${b}, 0.16)`,
     border: `rgba(${r}, ${g}, ${b}, 0.5)`,
-    text: `rgb(${lift(r)}, ${lift(g)}, ${lift(b)})`,
+    text: `color-mix(in srgb, rgb(${r}, ${g}, ${b}) 30%, var(--foreground))`,
   };
 }
 

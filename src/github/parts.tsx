@@ -13,8 +13,23 @@ import {
 
 import { cn } from "@/lib/utils";
 import type { GithubLabel } from "@/protocol/GithubLabel";
+import { Button } from "@/ui/button";
 
 import { avatarColor, labelStyle, monogram, type StateIcon, type StateStyle, type Tone } from "./pane.logic";
+
+export function PaneTab({ active, count, children, onClick }: { active: boolean; count?: number; children: ReactNode; onClick: () => void }) {
+  return (
+    <Button
+      variant="ghost"
+      aria-pressed={active}
+      onClick={onClick}
+      className="h-9 gap-1.5 px-2.5 text-[13px] text-muted-foreground hover:bg-row-hover aria-pressed:bg-row-active aria-pressed:text-foreground"
+    >
+      {children}
+      {count !== undefined && <span className="text-xs tabular-nums text-subtle-foreground">{count}</span>}
+    </Button>
+  );
+}
 
 /** The colour every GitHub state is drawn in; `currentColor` then colours washes and edges. */
 export const TONE_TEXT: Record<Tone, string> = {
@@ -65,7 +80,7 @@ export function LabelPill({ label, className }: { label: Pick<GithubLabel, "name
   const style = labelStyle(label.color);
   return (
     <span
-      className={cn("inline-flex h-[18px] items-center rounded-[9px] border px-[7px] text-[12px] whitespace-nowrap", className)}
+      className={cn("inline-block max-w-full truncate rounded-full border px-[7px] text-xs font-medium", className)}
       style={{ borderColor: style.border, backgroundColor: style.background, color: style.text }}
     >
       {label.name}

@@ -107,9 +107,10 @@ export function TerminalPane() {
   const threads = useAppStore((state) => state.threads);
   const projects = useAppStore((state) => state.projects);
   const home = useAppStore((state) => state.welcome?.home ?? null);
+  const archived = threadId !== null && threads[threadId]?.archivedAt != null;
   const paneOpen = useTerminalOpen();
 
-  const cwd = preferredCwd({
+  const cwd = archived ? null : preferredCwd({
     threadCwd: threadId === null ? null : (threads[threadId]?.cwd ?? null),
     projects,
     home,
@@ -117,7 +118,9 @@ export function TerminalPane() {
 
   // A session that moves into a worktree, or back, takes its shells with it.
   useEffect(() => {
-    useTerminals.getState().follow(Object.fromEntries(Object.values(threads).map((thread) => [thread.id, thread.cwd])));
+    useTerminals.getState().follow(
+      Object.fromEntries(Object.values(threads).map((thread) => [thread.id, thread.archivedAt == null ? thread.cwd : null])),
+    );
   }, [threads]);
 
   // A session's first shell opens when its pane is first shown, in the session's folder; the runtime answers
@@ -151,7 +154,7 @@ export function TerminalPane() {
           data-touch="off"
           className="shrink-0"
           aria-label="New terminal"
-          title={cwd === null ? "No folder to open a shell in yet" : `New shell in ${cwd}`}
+          title={archived ? "Unarchive this session to open a terminal" : cwd === null ? "No folder to open a shell in yet" : `New shell in ${cwd}`}
           disabled={cwd === null}
           onClick={openTab}
         >
@@ -161,7 +164,7 @@ export function TerminalPane() {
       <div className="relative min-h-0 flex-1">
         {tabs.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center gap-2 text-xs text-muted-foreground">
-            <p>No shell is open.</p>
+            <p>{archived ? "Unarchive this session to open a terminal." : "No shell is open."}</p>
             <Button size="sm" variant="secondary" disabled={cwd === null} onClick={openTab}>
               Open a terminal
             </Button>

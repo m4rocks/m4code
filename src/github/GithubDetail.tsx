@@ -37,7 +37,7 @@ import {
   stateStyle,
   type AgentAction,
 } from "./pane.logic";
-import { Avatar, LabelPill, StateGlyph, StatePill, TONE_TEXT } from "./parts";
+import { Avatar, LabelPill, PaneTab, StateGlyph, StatePill, TONE_TEXT } from "./parts";
 
 type Tab = "conversation" | "commits" | "files";
 const MAX_DIFF_LINES = 400;
@@ -91,7 +91,7 @@ export function GithubDetailColumn({
               <ArrowLeft size={14} />
             </Button>
           )}
-          <h2 className="min-w-0 flex-1 text-[16.5px] leading-snug font-semibold break-words text-foreground">
+          <h2 className="min-w-0 flex-1 text-[15px] leading-snug font-medium break-words text-foreground">
             {item.title} <span className="font-normal text-subtle-foreground">#{item.number}</span>
           </h2>
         </div>
@@ -119,7 +119,7 @@ export function GithubDetailColumn({
         <div className="flex flex-wrap items-center gap-1.5">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button size="sm" className="h-6 gap-1 px-2 text-[12.5px]">
+              <Button size="sm" className="mr-auto h-8 gap-1 px-3 text-[13px]">
                 Ask agent
                 <ChevronDown aria-hidden size={12} />
               </Button>
@@ -133,44 +133,37 @@ export function GithubDetailColumn({
             </DropdownMenuContent>
           </DropdownMenu>
 
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => onOpenUrl(item.url)}
-            className="h-6 gap-1.5 border-panel-border px-2 text-[12.5px]"
-          >
+          <Button variant="outline" size="icon-sm" aria-label="Open on GitHub" title="Open on GitHub"
+            onClick={() => onOpenUrl(item.url)}>
             <ExternalLink />
-            Open on GitHub
           </Button>
-
-          {item.kind === "pulls" && (
-            <Button size="sm" variant="outline" className="h-6 px-2 text-[12.5px]" disabled={pending !== null}
-              onClick={() => onAction("checkout")}>
-              {pending === "checkout" ? "Checking out..." : "Check out"}
-            </Button>
-          )}
-          {item.state !== "merged" && (repo?.info.canTriage || detail?.mine) && (
-            <Button size="sm" variant="outline" className="h-6 px-2 text-[12.5px]" disabled={pending !== null || !detail}
-              onClick={() => onAction(item.state === "open" ? "close" : "reopen")}>
-              {pending === "close" ? "Closing..." : pending === "reopen" ? "Reopening..." : item.state === "open" ? "Close" : "Reopen"}
-            </Button>
-          )}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="outline" size="sm" aria-label="More actions" className="size-6 justify-center border-panel-border p-0">
+              <Button variant="outline" size="sm" aria-label="More actions" className="size-8 justify-center border-panel-border p-0">
                 <Ellipsis />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" className="w-[200px]">
+            <DropdownMenuContent align="end" className="w-[200px]">
+              {item.kind === "pulls" && (
+                <DropdownMenuItem disabled={pending !== null} onSelect={() => onAction("checkout")}>
+                  Check out branch
+                </DropdownMenuItem>
+              )}
+              {item.state !== "merged" && (repo?.info.canTriage || detail?.mine) && (
+                <DropdownMenuItem disabled={pending !== null || !detail}
+                  onSelect={() => onAction(item.state === "open" ? "close" : "reopen")}>
+                  {item.state === "open" ? "Close" : "Reopen"} {item.kind === "issues" ? "issue" : "pull request"}
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem className="text-[13.5px]" onSelect={() => copyText(item.url)}>Copy link</DropdownMenuItem>
               <DropdownMenuItem className="text-[13.5px]" onSelect={() => copyText(item.title)}>Copy title</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
 
-          {fetching && (
+          {(fetching || pending !== null) && (
             <span className="flex items-center gap-1.5 text-muted-foreground">
               <Spinner className="size-[13px]" />
-              <span className="text-[12.5px]">Refreshing…</span>
+              <span className="sr-only" role="status">{pending === "checkout" ? "Checking out" : pending === "close" ? "Closing" : pending === "reopen" ? "Reopening" : "Refreshing"}</span>
             </span>
           )}
         </div>
@@ -184,10 +177,10 @@ export function GithubDetailColumn({
           <>
             <MetaCard detail={detail} />
             {pr && (
-              <div className="flex items-end gap-0.5 border-b border-border px-3">
-                <LineTab label="Conversation" active={tab === "conversation"} onClick={() => setTab("conversation")} />
-                <LineTab label="Commits" count={pr.commits} active={tab === "commits"} onClick={() => setTab("commits")} />
-                <LineTab label="Files changed" count={pr.files} active={tab === "files"} onClick={() => setTab("files")} />
+              <div role="group" aria-label="Pull request" className="flex gap-1 overflow-x-auto border-b border-panel-border px-1.5 py-1">
+                <PaneTab active={tab === "conversation"} onClick={() => setTab("conversation")}>Conversation</PaneTab>
+                <PaneTab active={tab === "commits"} count={pr.commits} onClick={() => setTab("commits")}>Commits</PaneTab>
+                <PaneTab active={tab === "files"} count={pr.files} onClick={() => setTab("files")}>Files changed</PaneTab>
               </div>
             )}
             <div className="flex flex-col gap-2.5 px-3 py-2.5">
@@ -203,26 +196,6 @@ export function GithubDetailColumn({
         )}
       </div>
     </div>
-  );
-}
-
-function LineTab({ label, count, active, onClick }: { label: string; count?: number; active: boolean; onClick: () => void }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={cn(
-        "-mb-px flex h-8 items-center gap-1.5 border-b-2 px-2.5 text-[13.5px] font-medium transition-colors",
-        active ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:text-foreground",
-      )}
-    >
-      {label}
-      {count !== undefined && (
-        <span className="inline-flex h-4 min-w-[18px] items-center justify-center rounded-full bg-accent px-[5px] text-[11.5px] text-muted-foreground">
-          {count}
-        </span>
-      )}
-    </button>
   );
 }
 

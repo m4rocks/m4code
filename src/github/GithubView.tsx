@@ -44,7 +44,7 @@ import {
   type ListQuery,
   type QueryAction,
 } from "./pane.logic";
-import { EmptyState } from "./parts";
+import { EmptyState, PaneTab } from "./parts";
 
 const WIDE = 860;
 
@@ -262,55 +262,53 @@ function RepositoryPane({ cwd, hostId, threadId }: { cwd: string | null; hostId:
       }}
       className="flex h-full min-h-0 flex-col overflow-hidden bg-background outline-none"
     >
-      <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-panel-border bg-background px-2.5 py-1">
-        <span className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
-          {repoQuery.data?.info.private ? <Lock aria-hidden size={13} /> : <FolderGit2 aria-hidden size={13} />}
-          <span className="truncate text-[13.5px] font-semibold text-foreground">
-            {repoQuery.data ? `${repoQuery.data.repo.owner}/${repoQuery.data.repo.name}` : projectName}
-          </span>
-        </span>
-        <span aria-hidden className="h-4 w-px shrink-0 bg-border" />
-        <div className="flex items-center gap-1">
-          <KindTab
-            kind="issues"
-            active={kind === "issues"}
-            count={counts.issues?.open}
-            glyph={<CircleDot aria-hidden size={12.5} />}
-            onClick={() => dispatch({ type: "kind", kind: "issues" })}
-          />
-          <KindTab
-            kind="pulls"
-            active={kind === "pulls"}
-            count={counts.pulls?.open}
-            glyph={<GitPullRequest aria-hidden size={12.5} />}
-            onClick={() => dispatch({ type: "kind", kind: "pulls" })}
-          />
-        </div>
-        <div className="ml-auto flex shrink-0 items-center gap-1">
+      <header className="@container shrink-0 border-b border-panel-border">
+        <div className="flex items-center gap-1 px-2.5 pt-1">
+          <button
+            type="button"
+            disabled={!repoQuery.data}
+            title={repoQuery.data ? `Open ${repoQuery.data.repo.owner}/${repoQuery.data.repo.name} on GitHub` : "Open repository on GitHub"}
+            onClick={() => openUrl(repoQuery.data?.repo.url ?? "")}
+            className="group mr-auto flex min-w-0 items-center gap-1.5 text-[13px] text-muted-foreground enabled:hover:text-foreground"
+          >
+            {repoQuery.data?.info.private ? <Lock aria-hidden size={15} /> : <FolderGit2 aria-hidden size={15} />}
+            <span className="flex min-w-0 items-center gap-1 group-hover:underline">
+              {repoQuery.data && <span className="flex min-w-0 items-center gap-1 @max-[365px]:sr-only"><span className="truncate">{repoQuery.data.repo.owner}</span> /</span>}
+              <strong className="truncate font-medium text-foreground">{repoQuery.data?.repo.name ?? projectName}</strong>
+            </span>
+            {repoQuery.data && <ExternalLink aria-hidden size={12} className="shrink-0" />}
+          </button>
           <RefreshButton
             label="Refresh"
             onRefresh={refresh}
             busy={repoQuery.isFetching || listQueryResult.isFetching || detailQuery.isFetching}
-            className="size-6 rounded-[5px]"
+            className="size-7 rounded-md"
           />
-          <IconButton label="Open on GitHub" onClick={() => openUrl(repoQuery.data?.repo.url ?? "")} disabled={!repoQuery.data}>
-            <ExternalLink size={13.5} />
-          </IconButton>
           <Button
             size="sm"
             onClick={newItem}
             disabled={!repoQuery.data}
             title={kind === "issues" ? "New issue on GitHub" : "New pull request on GitHub"}
-            className="ml-0.5 h-6 gap-1 px-2 text-[12.5px]"
+            className="h-7 gap-1 text-[13px]"
           >
-            <Plus size={12.5} />
-            New
+            <Plus aria-hidden size={14} />
+            {kind === "issues" ? "New issue" : "New pull request"}
           </Button>
-          <IconButton label="Close GitHub pane" onClick={closeGithub}>
-            <X size={14} />
-          </IconButton>
+          <div className="max-md:hidden">
+            <IconButton label="Close GitHub pane" onClick={closeGithub}>
+              <X size={14} />
+            </IconButton>
+          </div>
         </div>
-      </div>
+        <div role="group" aria-label="Repository" className="flex items-center gap-1 overflow-x-auto px-1.5 py-1">
+          <PaneTab active={kind === "issues"} count={counts.issues?.open} onClick={() => dispatch({ type: "kind", kind: "issues" })}>
+            <CircleDot aria-hidden /> Issues
+          </PaneTab>
+          <PaneTab active={kind === "pulls"} count={counts.pulls?.open} onClick={() => dispatch({ type: "kind", kind: "pulls" })}>
+            <GitPullRequest aria-hidden /> Pull requests
+          </PaneTab>
+        </div>
+      </header>
 
       <div className="flex min-h-0 flex-1 flex-col">
         {cwd === null ? (
@@ -434,41 +432,6 @@ function IconButton({ label, onClick, disabled, children }: { label: string; onC
     >
       {children}
     </Button>
-  );
-}
-
-function KindTab({
-  kind,
-  active,
-  count,
-  glyph,
-  onClick,
-}: {
-  kind: GithubKind;
-  active: boolean;
-  count: number | undefined;
-  glyph: ReactNode;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      role="tab"
-      aria-selected={active}
-      onClick={onClick}
-      className={cn(
-        "inline-flex h-6 items-center gap-1 rounded-[5px] border px-2 text-[13px] font-medium transition-colors",
-        active ? "border-panel-border bg-secondary-hover text-foreground shadow-sm" : "border-transparent text-muted-foreground hover:text-foreground",
-      )}
-    >
-      {glyph}
-      {kind === "issues" ? "Issues" : "Pull requests"}
-      {count !== undefined && (
-        <span className="inline-flex h-4 min-w-[18px] items-center justify-center rounded-full bg-accent px-[5px] text-[11.5px] text-muted-foreground">
-          {count}
-        </span>
-      )}
-    </button>
   );
 }
 
