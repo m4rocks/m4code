@@ -41,12 +41,14 @@ pub fn use_throwaway_folders() -> (PathBuf, PathBuf) {
     static DIRS: std::sync::OnceLock<(tempfile::TempDir, tempfile::TempDir)> = std::sync::OnceLock::new();
     let (data, claude) = DIRS.get_or_init(|| {
         let dirs = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let data_path = dunce::canonicalize(dirs.0.path()).unwrap();
+        let claude_path = dunce::canonicalize(dirs.1.path()).unwrap();
         // SAFETY: set once, before the tests that need it start threads of their own.
         unsafe {
-            std::env::set_var("M4CODE_DATA_DIR", dirs.0.path());
-            std::env::set_var("CLAUDE_CONFIG_DIR", dirs.1.path());
+            std::env::set_var("M4CODE_DATA_DIR", &data_path);
+            std::env::set_var("CLAUDE_CONFIG_DIR", &claude_path);
             // Keeps the sidebar's Codex limits from reading the real `~/.codex`.
-            std::env::set_var("CODEX_HOME", dirs.0.path().join("codex"));
+            std::env::set_var("CODEX_HOME", data_path.join("codex"));
         }
         dirs
     });
