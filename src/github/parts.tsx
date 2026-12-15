@@ -13,20 +13,21 @@ import {
 
 import { cn } from "@/lib/utils";
 import type { GithubLabel } from "@/protocol/GithubLabel";
-import { TabsTrigger } from "@/ui/tabs";
+import { Button } from "@/ui/button";
 
 import { avatarColor, labelStyle, monogram, type StateIcon, type StateStyle, type Tone } from "./pane.logic";
 
-export function PaneTab({ value, count, children, onClick }: { value: string; count?: number; children: ReactNode; onClick?: () => void }) {
+export function PaneTab({ active, count, children, onClick }: { active: boolean; count?: number; children: ReactNode; onClick: () => void }) {
   return (
-    <TabsTrigger
-      value={value}
+    <Button
+      variant="ghost"
+      aria-pressed={active}
       onClick={onClick}
-      className="flex-none gap-1.5 px-2.5 text-[13px] text-muted-foreground hover:bg-row-hover after:hidden data-[state=active]:bg-row-active! data-[state=active]:font-medium dark:data-[state=active]:border-transparent"
+      className="h-9 gap-1.5 px-2.5 text-[13px] text-muted-foreground hover:bg-row-hover aria-pressed:bg-row-active aria-pressed:text-foreground"
     >
       {children}
       {count !== undefined && <span className="text-xs tabular-nums text-subtle-foreground">{count}</span>}
-    </TabsTrigger>
+    </Button>
   );
 }
 

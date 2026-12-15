@@ -120,7 +120,9 @@ fn apply_answers(host: &Arc<Host>, answers: Vec<Answer>, ready: &[String]) {
             continue;
         }
         match host.db.github_cleanup(&id).as_deref() {
-            None if host.db.advance_cleanup(&id, None, "sent") => {
+            // A busy or departing actor can decline a prompt. Retry on the next complete check
+            // until an idle actor claims the turn, without queuing a stale instruction.
+            phase @ (None | Some("pending")) if host.db.advance_cleanup(&id, phase, "pending") => {
                 super::workers::send_prompt(host, &id, CLEANUP, crate::protocol::EntryOrigin::GithubCleanup);
             }
             Some("ready") if ready.contains(&id) && host.db.advance_cleanup(&id, Some("ready"), "done") => {
@@ -231,7 +233,7 @@ mod tests {
         apply_answers(&host, vec![pr, issue], &ready);
         assert!(host.db.thread(id).unwrap().archived_at.is_some());
         super::super::rpc::set_archived(&host, id, false).unwrap();
-        assert!(!host.db.advance_cleanup(id, None, "sent"));
+        assert!(!host.db.advance_cleanup(id, None, "pending"));
     }
 
     #[tokio::test]

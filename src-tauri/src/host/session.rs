@@ -865,11 +865,16 @@ impl Actor {
     async fn on_command(&mut self, command: Command) {
         match command {
             Command::Send(message, steer) => {
-                if matches!(message.origin, Some(EntryOrigin::GithubCleanup))
-                    && (self.turn.is_some() || !self.queue.is_empty() || !self.waiting.is_empty()
-                        || !self.host.settings().auto_archive_github
-                        || !self.host.db.advance_cleanup(&self.id, Some("sent"), "running"))
-                {
+                if matches!(message.origin, Some(EntryOrigin::GithubCleanup)) {
+                    // Cleanup is conditional on the current GitHub check. Never persist it in the user queue.
+                    if !self.gone && self.connection.is_some() && self.session_id.is_some()
+                        && self.turn.is_none() && self.queue.is_empty() && self.waiting.is_empty()
+                        && self.host.settings().auto_archive_github
+                        && self.host.db.advance_cleanup(&self.id, Some("pending"), "running")
+                    {
+                        self.queue.push_back(message);
+                        self.send_next().await;
+                    }
                     return;
                 }
                 // A slash command is never steered into a running turn: it queues behind it for every harness.
@@ -2565,6 +2570,7 @@ impl Actor {
     fn drain_commands(&mut self, commands: &mut mpsc::UnboundedReceiver<Command>) {
         while let Ok(command) = commands.try_recv() {
             match command {
+                Command::Send(message, _) if matches!(message.origin, Some(EntryOrigin::GithubCleanup)) => {}
                 Command::Send(message, _) => self.host.db.enqueue(&self.id, &message),
                 Command::RemoveQueued(id) => self.host.db.set_queued(&id, "cancelled", None),
                 _ => {}
@@ -2797,6 +2803,9 @@ mod tests {
         let sent = message("sent at the moment of a stop");
         let dropped = message("removed before it was sent");
         host.db.enqueue(&summary.id, &dropped);
+        let mut cleanup = message("conditional cleanup");
+        cleanup.origin = Some(EntryOrigin::GithubCleanup);
+        tx.send(Command::Send(cleanup, false)).unwrap();
         tx.send(Command::Send(sent.clone(), false)).unwrap();
         tx.send(Command::RemoveQueued(dropped.id.clone())).unwrap();
         drop(tx);
@@ -2936,11 +2945,16 @@ mod tests {
             let _agent = connect(&mut actor);
             let item = AttachedGithub { repo: None, pull: true, number: 7, title: None, state: None };
             host.attach_github(id, &item);
-            assert!(!host.db.advance_cleanup(id, None, "sent"));
+            assert!(!host.db.advance_cleanup(id, None, "pending"));
             host.set_github_status(id, None, true, 7, "Change", GithubState::Merged);
-            assert!(host.db.advance_cleanup(id, None, "sent"));
+            assert!(host.db.advance_cleanup(id, None, "pending"));
             let mut prompt = message("clean up");
             prompt.origin = Some(EntryOrigin::GithubCleanup);
+            host.set_setting("auto_archive_github", json!(false)).unwrap();
+            actor.on_command(Command::Send(prompt.clone(), false)).await;
+            assert!(actor.turn.is_none());
+            host.set_setting("auto_archive_github", json!(true)).unwrap();
+            assert!(host.db.advance_cleanup(id, Some("pending"), "pending"));
             actor.on_command(Command::Send(prompt, false)).await;
             assert_eq!(host.db.github_cleanup(id).as_deref(), Some("running"));
             actor.finish_turn(Ok(json!({"stopReason": stop}))).await;

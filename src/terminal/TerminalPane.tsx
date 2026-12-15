@@ -110,7 +110,7 @@ export function TerminalPane() {
   const archived = threadId !== null && threads[threadId]?.archivedAt != null;
   const paneOpen = useTerminalOpen();
 
-  const cwd = preferredCwd({
+  const cwd = archived ? null : preferredCwd({
     threadCwd: threadId === null ? null : (threads[threadId]?.cwd ?? null),
     projects,
     home,
@@ -126,10 +126,10 @@ export function TerminalPane() {
   // A session's first shell opens when its pane is first shown, in the session's folder; the runtime answers
   // `host.hello` first. The pane stays mounted while hidden, so it must not start a shell nobody asked for.
   useEffect(() => {
-    if (archived || !paneOpen || cwd === null) return;
+    if (!paneOpen || cwd === null) return;
     if (scopeIn(useTerminals.getState(), scope).tabs.length > 0) return;
     useTerminals.getState().add(scope, cwd);
-  }, [archived, cwd, paneOpen, scope]);
+  }, [cwd, paneOpen, scope]);
 
   const openTab = () => {
     if (cwd === null) return;
@@ -154,7 +154,7 @@ export function TerminalPane() {
           data-touch="off"
           className="shrink-0"
           aria-label="New terminal"
-          title={cwd === null ? "No folder to open a shell in yet" : `New shell in ${cwd}`}
+          title={archived ? "Unarchive this session to open a terminal" : cwd === null ? "No folder to open a shell in yet" : `New shell in ${cwd}`}
           disabled={cwd === null}
           onClick={openTab}
         >
@@ -164,7 +164,7 @@ export function TerminalPane() {
       <div className="relative min-h-0 flex-1">
         {tabs.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center gap-2 text-xs text-muted-foreground">
-            <p>No shell is open.</p>
+            <p>{archived ? "Unarchive this session to open a terminal." : "No shell is open."}</p>
             <Button size="sm" variant="secondary" disabled={cwd === null} onClick={openTab}>
               Open a terminal
             </Button>

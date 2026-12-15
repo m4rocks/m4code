@@ -125,7 +125,7 @@ fn reset_deadline(host: &Host, thread: &crate::protocol::ThreadSummary) -> Optio
         return Some(at);
     }
     let windows = host.db.usage_windows();
-    let relevant = windows.iter().filter(|w| w.harness == thread.harness.key());
+    let relevant = crate::host::usage::model_windows(&windows, thread.harness, thread.model.as_deref()).into_iter();
     let exhausted = relevant.clone().filter(|w| w.used_pct.is_some_and(|pct| pct >= 100.0))
         .filter_map(|w| w.resets_at).filter(|at| *at > thread.last_activity).max();
     let at = exhausted.or_else(|| {
@@ -188,6 +188,22 @@ mod tests {
         assert!(host.db.claim_limit_resume(&thread.id));
         assert!(!host.db.claim_limit_resume(&thread.id));
         assert_eq!(host.db.limit_reset(&thread.id), None);
+    }
+
+    #[test]
+    fn unrelated_model_pools_cannot_resume_or_delay_a_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::open(dir.path().to_path_buf()).unwrap();
+        let mut thread = crate::host::new_thread("/tmp", None, Harness::Antigravity);
+        thread.status = ThreadStatus::Limited;
+        thread.model = Some("gemini-3-pro".into());
+        host.db.insert_thread(&thread).unwrap();
+        let key = thread.harness.key();
+        let reset = now_ms() + 60_000;
+        host.db.save_usage_window(key, "other-models-seven_day", "Other", Some(100.), Some(reset + 900_000), None);
+        assert_eq!(reset_deadline(&host, &thread), None);
+        host.db.save_usage_window(key, "gemini-models-five_hour", "Gemini", Some(100.), Some(reset), Some(300));
+        assert_eq!(reset_deadline(&host, &thread), Some(reset));
     }
 
     #[test]

@@ -21,7 +21,6 @@ import type { GithubRepo } from "@/protocol/GithubRepo";
 import { Button } from "@/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/ui/dropdown-menu";
 import { Spinner } from "@/ui/spinner";
-import { Tabs, TabsList } from "@/ui/tabs";
 import { Textarea } from "@/ui/textarea";
 
 import { ListError } from "./GithubList";
@@ -178,13 +177,11 @@ export function GithubDetailColumn({
           <>
             <MetaCard detail={detail} />
             {pr && (
-              <Tabs value={tab} onValueChange={(value) => setTab(value as Tab)} className="overflow-x-auto border-b border-panel-border px-1.5 py-1">
-                <TabsList variant="line" aria-label="Pull request" className="p-0">
-                  <PaneTab value="conversation">Conversation</PaneTab>
-                  <PaneTab value="commits" count={pr.commits}>Commits</PaneTab>
-                  <PaneTab value="files" count={pr.files}>Files changed</PaneTab>
-                </TabsList>
-              </Tabs>
+              <div role="group" aria-label="Pull request" className="flex gap-1 overflow-x-auto border-b border-panel-border px-1.5 py-1">
+                <PaneTab active={tab === "conversation"} onClick={() => setTab("conversation")}>Conversation</PaneTab>
+                <PaneTab active={tab === "commits"} count={pr.commits} onClick={() => setTab("commits")}>Commits</PaneTab>
+                <PaneTab active={tab === "files"} count={pr.files} onClick={() => setTab("files")}>Files changed</PaneTab>
+              </div>
             )}
             <div className="flex flex-col gap-2.5 px-3 py-2.5">
               {pr && tab === "commits" ? (

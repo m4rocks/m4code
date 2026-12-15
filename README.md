@@ -19,7 +19,7 @@
 
 m4code runs coding-agent sessions around the CLIs you already use, over the [Agent Client Protocol](https://agentclientprotocol.com) (ACP). A Rust host owns the sessions; the window is a [Tauri](https://tauri.app) app with a React interface that talks to the host over one WebSocket. Because the host owns the sessions, closing the window does not stop them, and a browser on another device you pair can watch and drive the same sessions.
 
-Version 1.0 is a rewrite of the earlier GPUI app and is in alpha. It installs next to the old app under a new identity, and it can import the old app's projects and sessions. The old app stays on the [`legacy-gpui`](https://github.com/m4rocks/m4code/tree/legacy-gpui) branch.
+Version 1.0 is a rewrite of the earlier GPUI app and is in alpha. It installs next to the old app under a new identity, and it can import the old app's projects and sessions.
 
 > **m4code is an independent project. It is not affiliated with, endorsed by, or sponsored by Anthropic.** Claude and Claude Code are trademarks of Anthropic.
 

@@ -30,7 +30,6 @@ import { useShellLayout } from "@/shell/layout";
 import { openTerminalIn, preferredCwd } from "@/terminal/tabs.logic";
 import { Button } from "@/ui/button";
 import { Spinner } from "@/ui/spinner";
-import { Tabs, TabsList } from "@/ui/tabs";
 
 import { githubCheckout, githubComment, githubDetail, githubItems, githubRepo, githubSetState } from "./client";
 import { GithubDetailColumn } from "./GithubDetail";
@@ -301,16 +300,14 @@ function RepositoryPane({ cwd, hostId, threadId }: { cwd: string | null; hostId:
             </IconButton>
           </div>
         </div>
-        <Tabs value={kind} onValueChange={(value) => dispatch({ type: "kind", kind: value as GithubKind })} className="overflow-x-auto px-1.5 py-1">
-          <TabsList variant="line" aria-label="Repository" className="p-0">
-            <PaneTab onClick={() => setSelected(null)} value="issues" count={counts.issues?.open}>
-              <CircleDot aria-hidden /> Issues
-            </PaneTab>
-            <PaneTab onClick={() => setSelected(null)} value="pulls" count={counts.pulls?.open}>
-              <GitPullRequest aria-hidden /> Pull requests
-            </PaneTab>
-          </TabsList>
-        </Tabs>
+        <div role="group" aria-label="Repository" className="flex items-center gap-1 overflow-x-auto px-1.5 py-1">
+          <PaneTab active={kind === "issues"} count={counts.issues?.open} onClick={() => dispatch({ type: "kind", kind: "issues" })}>
+            <CircleDot aria-hidden /> Issues
+          </PaneTab>
+          <PaneTab active={kind === "pulls"} count={counts.pulls?.open} onClick={() => dispatch({ type: "kind", kind: "pulls" })}>
+            <GitPullRequest aria-hidden /> Pull requests
+          </PaneTab>
+        </div>
       </header>
 
       <div className="flex min-h-0 flex-1 flex-col">

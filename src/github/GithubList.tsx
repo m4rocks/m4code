@@ -19,7 +19,6 @@ import type { GithubItem } from "@/protocol/GithubItem";
 import type { GithubPage } from "@/protocol/GithubPage";
 import { Button } from "@/ui/button";
 import { Input } from "@/ui/input";
-import { Tabs, TabsList, TabsTrigger } from "@/ui/tabs";
 import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from "@/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
 
@@ -193,24 +192,24 @@ function StateTabs({ query, page, onAction }: { query: ListQuery; page: GithubPa
     { state: "closed", label: "Closed", icon: pull ? GitMerge : CircleCheck, count: page?.closed },
   ];
   return (
-    <Tabs value={query.state} onValueChange={(state) => onAction({ type: "state", state: state as "open" | "closed" })}>
-      <TabsList aria-label="Open or closed" variant="line" className="h-8 p-0">
-        {tabs.map((tab) => {
-          const Icon = tab.icon;
-          return (
-            <TabsTrigger key={tab.state} value={tab.state} className="gap-1 px-1.5 text-[13px] after:hidden data-[state=active]:font-semibold">
-              <Icon aria-hidden size={12.5} />
-              {tab.label}
-              {tab.count === undefined ? null : (
-                <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-accent px-1 text-[11px] text-muted-foreground">
-                  {tab.count}
-                </span>
-              )}
-            </TabsTrigger>
-          );
-        })}
-      </TabsList>
-    </Tabs>
+    <div role="group" aria-label="Open or closed" className="flex items-center">
+      {tabs.map((tab) => {
+        const Icon = tab.icon;
+        return (
+          <Button key={tab.state} variant="ghost" size="sm" aria-pressed={query.state === tab.state}
+            onClick={() => onAction({ type: "state", state: tab.state })}
+            className="gap-1 px-1.5 text-[13px] text-muted-foreground aria-pressed:font-semibold aria-pressed:text-foreground">
+            <Icon aria-hidden size={12.5} />
+            {tab.label}
+            {tab.count === undefined ? null : (
+              <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-accent px-1 text-[11px] text-muted-foreground">
+                {tab.count}
+              </span>
+            )}
+          </Button>
+        );
+      })}
+    </div>
   );
 }
 

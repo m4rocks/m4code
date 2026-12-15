@@ -282,6 +282,28 @@ fn rank(harness: Harness) -> usize {
     Harness::ALL.iter().position(|known| *known == harness).unwrap_or(usize::MAX)
 }
 
+/// Split readings use a group slug before the window key. Prefer the most specific
+/// matching group, and never infer a reset from a different model's allowance.
+pub(super) fn model_windows<'a>(windows: &'a [crate::store::db::StoredWindow], harness: Harness, model: Option<&str>) -> Vec<&'a crate::store::db::StoredWindow> {
+    let model = slug(model.unwrap_or_default());
+    let mut matched = Vec::new();
+    let mut specificity = 0;
+    for row in windows.iter().filter(|row| row.harness == harness.key()) {
+        let group = row.id.rsplit_once('-').map_or("", |(group, _)| group.trim_end_matches("-models"));
+        if !group.is_empty() && !model.strip_prefix(group).is_some_and(|tail| tail.is_empty() || tail.starts_with('-')) {
+            continue;
+        }
+        if group.len() > specificity {
+            matched.clear();
+            specificity = group.len();
+        }
+        if group.len() == specificity {
+            matched.push(row);
+        }
+    }
+    matched
+}
+
 fn slug(name: &str) -> String {
     let slug: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
     slug.trim_matches('-').to_string()

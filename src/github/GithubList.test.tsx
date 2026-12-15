@@ -100,8 +100,8 @@ describe("GithubList", () => {
   it("shows the state the query is in, so a filter is never invisible", () => {
     renderList();
     expect((screen.getByLabelText("Search issues and pull requests") as HTMLInputElement).value).toBe("is:open");
-    expect(screen.getByRole("tab", { name: "Open" })).toBeDefined();
-    expect(screen.getByRole("tab", { name: "Closed" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "Open", pressed: true })).toBeDefined();
+    expect(screen.getByRole("button", { name: "Closed", pressed: false })).toBeDefined();
   });
 
   it("keeps active filters and sort visible when the filter controls collapse", () => {
