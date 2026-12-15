@@ -1,4 +1,5 @@
 import {
+  ArrowDownToLine,
   Bell,
   Bot,
   ChevronLeft,
@@ -33,6 +34,7 @@ import { Input } from "@/ui/input";
 import { Spinner } from "@/ui/spinner";
 
 import { AboutSection } from "./AboutSection";
+import { UpdatesSection, useUpdateChecks } from "./UpdatesSection";
 import { GeneralSection } from "./GeneralSection";
 import { NotificationsSection } from "./NotificationsSection";
 import { SessionsSection } from "./SessionsSection";
@@ -44,7 +46,7 @@ import { SkillsSection } from "./skills/SkillsSection";
 
 const DevicesSection = lazy(() => import("./devices/DevicesSection").then((m) => ({ default: m.DevicesSection })));
 
-type PageId = "general" | "sessions" | "harnesses" | "projects" | "skills" | "notifications" | "devices" | "about";
+type PageId = "general" | "sessions" | "harnesses" | "projects" | "skills" | "notifications" | "devices" | "updates" | "about";
 
 type PageScope = "synced" | "perDevice" | "local" | "mixed" | "none";
 
@@ -64,6 +66,7 @@ const PAGES: Page[] = [
   { id: "skills", label: "Skills", blurb: "The skill packages installed for your agents, synced globally across every connected device.", icon: LayoutGrid, scope: "synced" },
   { id: "notifications", label: "Notifications", blurb: "Which notices hosts send when a session finishes, needs you, fails, or hits a limit.", icon: Bell, scope: "synced" },
   { id: "devices", label: "Devices", blurb: "Live network map of your desktops, discovered peers, and paired web or mobile clients.", icon: Smartphone, scope: "none" },
+  { id: "updates", label: "Updates", blurb: "Check m4code and installed coding agents on this device.", icon: ArrowDownToLine, scope: "perDevice" },
   { id: "about", label: "About", blurb: "This host and the client running this window.", icon: Info, scope: "local" },
 ];
 
@@ -194,6 +197,7 @@ function PageContent({
           <DevicesSection />
         </Suspense>
       );
+    case "updates": return <UpdatesSection key={hostId} hostId={hostId} />;
     case "about": return <AboutSection />;
   }
 }
@@ -490,6 +494,13 @@ export function SettingsDialog() {
     setOpen(true);
   }, []);
 
+  const [reviewNumber, setReviewNumber] = useState(0);
+  const reviewUpdates = useCallback(() => {
+    setReviewNumber((n) => n + 1);
+    openSettings("updates", false);
+  }, [openSettings]);
+  useUpdateChecks(reviewUpdates);
+
   const closeSettings = useCallback(() => {
     setOpen(false);
     const current = readSettingsHistory();
@@ -588,6 +599,7 @@ export function SettingsDialog() {
         <DialogDescription className="sr-only">Preferences for your connected hosts and this window.</DialogDescription>
         {open && (
           <SettingsDialogBody
+            key={reviewNumber}
             page={page}
             browsing={browsing}
             onSelectPage={selectPage}

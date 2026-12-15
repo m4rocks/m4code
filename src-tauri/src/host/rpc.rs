@@ -68,6 +68,7 @@ const READS: &[&str] = &[
     "github.detail",
     "github.repo",
     "harness.config",
+    "harness.checkUpdate",
     "harness.models",
     "harness.doctor",
     "platform.checks",

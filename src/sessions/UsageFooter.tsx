@@ -23,6 +23,7 @@ import type { UsageWindow } from "@/protocol/UsageWindow";
 import { usePlatform } from "@/platform/usePlatform";
 import { api } from "@/runtime/api";
 import { useAppStore } from "@/runtime/store";
+import { DeviceScopeSelect } from "@/settings/rows";
 import { settingChoice } from "@/settings/settings.logic";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/ui/hover-card";
 
@@ -215,8 +216,13 @@ function SourceRow({ harness, pool, left, now }: { harness: Harness; pool: Usage
 const EMPTY_POOL: UsagePool = { key: "", name: null, five: undefined, seven: undefined };
 
 export function UsageFooter() {
-  const windows = useAppStore((state) => state.usage);
-  const harnesses = useAppStore((state) => state.harnesses);
+  const environments = useAppStore((state) => state.environments);
+  const primary = useAppStore((state) => state.primaryHostId);
+  const picked = useAppStore((state) => state.usageHostId);
+  const devices = Object.values(environments).filter((env) => env.status === "open");
+  const source = devices.find((env) => env.id === picked) ?? devices.find((env) => env.id === primary) ?? devices[0];
+  const windows = useAppStore((state) => source?.usage ?? state.usage);
+  const harnesses = useAppStore((state) => source?.harnesses ?? state.harnesses);
   const settings = useAppStore((state) => state.settings);
   const left = settingChoice(settings, "usage_display", ["used", "left"] as const, "used") === "left";
   const now = useNow();
@@ -241,11 +247,11 @@ export function UsageFooter() {
   const refresh = async () => {
     try {
       // Forced: the button is the reader asking for a reading now, not waiting for the poll to go stale.
-      const next = await api.usageWindows(true);
+      const next = await api.usageWindows(true, source?.id);
       const store = useAppStore.getState();
-      if (store.primaryHostId && store.environments[store.primaryHostId]) {
-        store.applyEnvironmentEvent(store.primaryHostId, { type: "usage", windows: next });
-      } else {
+      if (source && store.environments[source.id]) {
+        store.applyEnvironmentEvent(source.id, { type: "usage", windows: next });
+      } else if (!source && !store.primaryHostId) {
         useAppStore.setState({ usage: next });
       }
     } catch (cause) {
@@ -253,10 +259,15 @@ export function UsageFooter() {
     }
   };
 
-  if (rows.length === 0) return null;
+  if (rows.length === 0 && devices.length < 2) return null;
 
   return (
     <footer className="flex shrink-0 flex-col gap-1.5 border-t border-border px-3.5 py-3">
+      {source && devices.length > 1 && (
+        <DeviceScopeSelect envs={devices} hostId={source.id} onPickHost={(usageHostId) => useAppStore.setState({ usageHostId })}
+          ariaLabel="Usage device" compact className="w-full" />
+      )}
+      {rows.length === 0 ? <p className="text-xs text-muted-foreground">No usage available on this device.</p> :
       <div className="flex items-center gap-1.5">
         <RefreshButton
           label="Refresh usage limits"
@@ -269,7 +280,7 @@ export function UsageFooter() {
         <span className="min-w-0 flex-1 truncate text-[11.5px] font-semibold text-subtle-foreground uppercase">
           {left ? "7d left" : "7 day"}
         </span>
-      </div>
+      </div>}
 
       {rows.map((row, index) => (
         <Fragment key={row.harness}>

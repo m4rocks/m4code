@@ -1,95 +1,45 @@
-//! Updates from the GitHub release feed. A release build checks shortly after launch and then every few hours,
-//! downloads a newer version in the background, and asks before installing it, because installing restarts the app
-//! and so stops running sessions. Dev builds never check.
-
-use std::time::Duration;
-
-use tauri::{AppHandle, Manager};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+//! Keep the signed download in the owning desktop until the user chooses to restart.
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_updater::{Update, UpdaterExt};
+use tokio::sync::Mutex;
 
-const FIRST_CHECK: Duration = Duration::from_secs(15);
-const RECHECK: Duration = Duration::from_secs(6 * 60 * 60);
+#[derive(Default)]
+pub struct Pending(Mutex<Option<(Update, Vec<u8>)>>);
 
-pub fn start(app: &AppHandle) {
-    if cfg!(debug_assertions) {
-        return;
+#[tauri::command]
+pub async fn check_update(app: AppHandle, pending: State<'_, Pending>) -> Result<Option<String>, String> {
+    if cfg!(debug_assertions) || app.state::<super::ShellState>().host.is_none() {
+        return Err("Check from the installed desktop that hosts this device.".into());
     }
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(FIRST_CHECK).await;
-        loop {
-            // Once a downloaded update has been offered, stop checking: the next launch offers it again.
-            if check(&app).await {
-                break;
-            }
-            tokio::time::sleep(RECHECK).await;
-        }
-    });
+    let mut slot = pending.0.lock().await;
+    if let Some((update, _)) = slot.as_ref() {
+        return Ok(Some(update.version.clone()));
+    }
+    let updater = app.updater_builder().timeout(std::time::Duration::from_secs(180)).build().map_err(|e| e.to_string())?;
+    let Some(update) = updater.check().await.map_err(|e| e.to_string())? else {
+        return Ok(None);
+    };
+    let bytes = update.download(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
+    let version = update.version.clone();
+    *slot = Some((update, bytes));
+    Ok(Some(version))
 }
 
-/// True when an update was downloaded and offered.
-async fn check(app: &AppHandle) -> bool {
-    if app.state::<super::ShellState>().host.as_ref().is_some_and(|host| !host.settings().auto_update) {
-        return false;
-    }
-    let update = match app.updater().map_err(|e| e.to_string()) {
-        Ok(updater) => match updater.check().await {
-            Ok(Some(update)) => update,
-            Ok(None) => return false,
-            Err(why) => {
-                tracing::warn!("update check failed: {why}");
-                return false;
-            }
-        },
-        Err(why) => {
-            tracing::warn!("updater unavailable: {why}");
-            return false;
-        }
+#[tauri::command]
+pub async fn install_update(app: AppHandle, pending: State<'_, Pending>) -> Result<(), String> {
+    let mut slot = pending.0.lock().await;
+    let Some((update, bytes)) = slot.as_ref() else {
+        return Err("Check for updates again.".into());
     };
-    let bytes = match update.download(|_, _| {}, || {}).await {
-        Ok(bytes) => bytes,
-        Err(why) => {
-            tracing::warn!("update {} did not download: {why}", update.version);
-            return false;
-        }
-    };
-    tracing::info!("update {} downloaded", update.version);
-    offer(app, update, bytes);
-    true
-}
-
-fn offer(app: &AppHandle, update: Update, bytes: Vec<u8>) {
-    let working = super::running_sessions(app);
-    let mut message = format!("m4code {} is ready to install. m4code restarts to finish.", update.version);
+    let working = super::running_sessions(&app);
     if !working.is_empty() {
-        let list = working.iter().map(|t| format!("• {t}")).collect::<Vec<_>>().join("\n");
-        message.push_str(&format!("\n\nRestarting stops these running sessions:\n\n{list}"));
+        return Err(format!("Wait for these sessions to finish before restarting: {}", working.join(", ")));
     }
-    let handle = app.clone();
-    app.dialog()
-        .message(message)
-        .title("Update m4code")
-        .kind(MessageDialogKind::Info)
-        .buttons(MessageDialogButtons::OkCancelCustom("Restart and update".into(), "Later".into()))
-        .show(move |confirmed| {
-            if confirmed {
-                tauri::async_runtime::spawn(async move { install(handle, update, bytes).await });
-            }
-        });
-}
-
-async fn install(app: AppHandle, update: Update, bytes: Vec<u8>) {
     super::stop_sessions(&app).await;
-    if let Err(why) = update.install(bytes) {
-        tracing::error!("update {} did not install: {why}", update.version);
-        app.dialog()
-            .message(format!("m4code {} could not be installed: {why}", update.version))
-            .title("Update failed")
-            .kind(MessageDialogKind::Error)
-            .show(|_| {});
-        return;
+    if let Err(error) = update.install(bytes) {
+        *app.state::<super::ShellState>().quitting.lock().unwrap() = false;
+        return Err(error.to_string());
     }
-    // On Windows the installer has already closed the app; elsewhere start the new version.
+    *slot = None;
     app.restart();
 }

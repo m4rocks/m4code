@@ -29,6 +29,8 @@ function platformName(): PlatformName {
 /** The desktop window: Tauri commands and the native window handle. */
 export const platform: Platform = {
   kind: "desktop",
+  checkUpdate: () => invoke<string | null>("check_update"),
+  installUpdate: () => invoke<void>("install_update"),
   platformName: platformName(),
   connection: async (): Promise<ConnectionInfo> => {
     const info = await invoke<HostConnection>("host_connection");

@@ -645,6 +645,7 @@ pub fn run(args: &[String]) {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_os::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .manage(update::Pending::default())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(ShellState {
             connection,
@@ -655,7 +656,7 @@ pub fn run(args: &[String]) {
             #[cfg(windows)]
             recovery: Mutex::new(RecoveryBudget::default()),
         })
-        .invoke_handler(tauri::generate_handler![host_connection, register_shortcuts, notify, pick_folder, open_external])
+        .invoke_handler(tauri::generate_handler![update::check_update, update::install_update, host_connection, register_shortcuts, notify, pick_folder, open_external])
         .setup(move |app| {
             let handle = app.handle().clone();
             build_main_window(&handle)?;
@@ -692,8 +693,6 @@ pub fn run(args: &[String]) {
             }
             if let Some(host) = host.clone() {
                 forward_notifications(&handle, host);
-                // Only the window that owns the host updates: an attached one would restart under the owner.
-                update::start(&handle);
             }
             Ok(())
         })
