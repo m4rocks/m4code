@@ -4,6 +4,7 @@
 
 #[cfg(windows)]
 use std::collections::VecDeque;
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 #[cfg(windows)]
 use std::time::Instant;
@@ -69,6 +70,9 @@ struct ShellState {
     quitting: Mutex<bool>,
     /// Set while tearing down and recreating a dead main window so `ExitRequested` does not treat the gap as a quit.
     rebuilding: Mutex<bool>,
+    /// The shortcut combos (`mod+shift+p`) the client registered for native interception; see
+    /// `install_shortcut_monitor`. Empty until the page registers, and on every platform but macOS.
+    shortcuts: Mutex<HashSet<String>>,
     #[cfg(windows)]
     recovery: Mutex<RecoveryBudget>,
 }
@@ -76,6 +80,11 @@ struct ShellState {
 #[tauri::command]
 fn host_connection(state: tauri::State<'_, ShellState>) -> HostConnection {
     state.connection.clone()
+}
+
+#[tauri::command]
+fn register_shortcuts(state: tauri::State<'_, ShellState>, combos: Vec<String>) {
+    *state.shortcuts.lock().unwrap() = combos.into_iter().collect();
 }
 
 #[tauri::command]
@@ -273,13 +282,102 @@ fn rebuild_main_window(app: &AppHandle) {
     });
 }
 
-/// Cmd+J toggles the terminal (the client's `APP_SHORTCUTS.terminal`), but WKWebView consumes it as a Cocoa
-/// text key equivalent whenever an editable surface has focus — the composer and the terminal included — so
-/// no keydown reaches the page there. A local event monitor runs before dispatch: it swallows Cmd+J and
-/// replays it as the keydown the client's binding listener already understands. The monitor lives for the
-/// app's life and is never removed.
+/// A shortcut the monitor intercepted, as the key it was: the client replays it as a `keydown`.
 #[cfg(target_os = "macos")]
-fn install_terminal_shortcut(app: &AppHandle) {
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NativeShortcut {
+    key: String,
+    code: String,
+    meta_key: bool,
+    shift_key: bool,
+    alt_key: bool,
+}
+
+/// The combo name the client spells here (`mod+shift+p`), in its canonical order.
+#[cfg(target_os = "macos")]
+fn shortcut_combo(key: &str, shift: bool, alt: bool) -> String {
+    format!(
+        "mod+{}{}{}",
+        if shift { "shift+" } else { "" },
+        if alt { "alt+" } else { "" },
+        key
+    )
+}
+
+/// The key and `event.code` for a typed character, lowercased: letters and digits by range, then the
+/// punctuation a combo can name. Shift rewrites the character for digits and punctuation, so a shifted
+/// symbol combo does not match here and falls through to the page.
+#[cfg(target_os = "macos")]
+fn typed_key(chars: &str) -> Option<(String, String)> {
+    let mut chars = chars.chars();
+    let ch = chars.next()?;
+    if chars.next().is_some() {
+        return None;
+    }
+    let code = match ch {
+        'a'..='z' => format!("Key{}", ch.to_ascii_uppercase()),
+        '0'..='9' => format!("Digit{ch}"),
+        ',' => "Comma".to_string(),
+        '.' => "Period".to_string(),
+        '/' => "Slash".to_string(),
+        '\\' => "Backslash".to_string(),
+        ';' => "Semicolon".to_string(),
+        '\'' => "Quote".to_string(),
+        '[' => "BracketLeft".to_string(),
+        ']' => "BracketRight".to_string(),
+        '-' => "Minus".to_string(),
+        '=' => "Equal".to_string(),
+        '`' => "Backquote".to_string(),
+        _ => return None,
+    };
+    Some((ch.to_string(), code))
+}
+
+/// The combo key and `event.code` for a named key, by its key code: the keys whose typed character Shift
+/// alone would rewrite or that type no character at all.
+#[cfg(target_os = "macos")]
+fn special_key(key_code: u16) -> Option<(&'static str, &'static str)> {
+    Some(match key_code {
+        126 => ("arrowup", "ArrowUp"),
+        125 => ("arrowdown", "ArrowDown"),
+        124 => ("arrowright", "ArrowRight"),
+        123 => ("arrowleft", "ArrowLeft"),
+        53 => ("escape", "Escape"),
+        36 | 76 => ("enter", "Enter"),
+        48 => ("tab", "Tab"),
+        49 => (" ", "Space"),
+        51 => ("backspace", "Backspace"),
+        117 => ("delete", "Delete"),
+        115 => ("home", "Home"),
+        119 => ("end", "End"),
+        116 => ("pageup", "PageUp"),
+        121 => ("pagedown", "PageDown"),
+        122 => ("f1", "F1"),
+        120 => ("f2", "F2"),
+        99 => ("f3", "F3"),
+        118 => ("f4", "F4"),
+        96 => ("f5", "F5"),
+        97 => ("f6", "F6"),
+        98 => ("f7", "F7"),
+        103 => ("f8", "F8"),
+        111 => ("f9", "F9"),
+        105 => ("f10", "F10"),
+        107 => ("f11", "F11"),
+        113 => ("f12", "F12"),
+        _ => return None,
+    })
+}
+
+/// WKWebView consumes some Command chords as Cocoa text key equivalents whenever an editable surface has
+/// focus (Cmd+J is justify; the composer and the terminal both lose it that way), so no keydown reaches
+/// the page for them. A local event monitor runs before dispatch: for each combo the client registered
+/// through `register_shortcuts` it swallows the press and emits `m4code-shortcut`, which the client's
+/// binding listener replays as the keydown it already understands. Chords the client did not register —
+/// every `when`-gated one, and the system's own copy/paste/undo — pass through untouched. The monitor
+/// lives for the app's life and is never removed.
+#[cfg(target_os = "macos")]
+fn install_shortcut_monitor(app: &AppHandle) {
     use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags};
 
     let handle = app.clone();
@@ -287,25 +385,33 @@ fn install_terminal_shortcut(app: &AppHandle) {
         // The monitor block owns the event for the call.
         let event = unsafe { event.as_ref() };
         let flags = event.modifierFlags();
-        let cmd_j = flags.contains(NSEventModifierFlags::Command)
-            && !flags.intersects(
-                NSEventModifierFlags::Shift
-                    | NSEventModifierFlags::Control
-                    | NSEventModifierFlags::Option,
-            )
-            && event
+        if !flags.contains(NSEventModifierFlags::Command) {
+            return std::ptr::from_ref(event).cast_mut();
+        }
+        let shift = flags.contains(NSEventModifierFlags::Shift);
+        let alt = flags.contains(NSEventModifierFlags::Option);
+        let (key, code) = match special_key(event.keyCode()) {
+            Some((key, code)) => (key.to_string(), code.to_string()),
+            None => match event
                 .charactersIgnoringModifiers()
-                .is_some_and(|chars| chars.to_string().eq_ignore_ascii_case("j"));
-        if !cmd_j {
+                .as_ref()
+                .map(|chars| chars.to_string().to_lowercase())
+                .and_then(|chars| typed_key(&chars))
+            {
+                Some(pair) => pair,
+                None => return std::ptr::from_ref(event).cast_mut(),
+            },
+        };
+        if !handle.state::<ShellState>().shortcuts.lock().unwrap().contains(&shortcut_combo(&key, shift, alt)) {
             return std::ptr::from_ref(event).cast_mut();
         }
         if !event.isARepeat()
             && let Some(window) = handle.get_webview_window("main")
             && window.is_visible().unwrap_or(false)
         {
-            let _ = window.eval(
-                "window.dispatchEvent(new KeyboardEvent('keydown', \
-                 { key: 'j', code: 'KeyJ', metaKey: true, bubbles: true, cancelable: true }))",
+            let _ = handle.emit(
+                "m4code-shortcut",
+                NativeShortcut { key, code, meta_key: true, shift_key: shift, alt_key: alt },
             );
         }
         std::ptr::null_mut()
@@ -540,15 +646,16 @@ pub fn run(args: &[String]) {
             host: host.clone(),
             quitting: Mutex::new(false),
             rebuilding: Mutex::new(false),
+            shortcuts: Mutex::new(HashSet::new()),
             #[cfg(windows)]
             recovery: Mutex::new(RecoveryBudget::default()),
         })
-        .invoke_handler(tauri::generate_handler![host_connection, notify, pick_folder, open_external])
+        .invoke_handler(tauri::generate_handler![host_connection, register_shortcuts, notify, pick_folder, open_external])
         .setup(move |app| {
             let handle = app.handle().clone();
             build_main_window(&handle)?;
             #[cfg(target_os = "macos")]
-            install_terminal_shortcut(&handle);
+            install_shortcut_monitor(&handle);
             #[cfg(windows)]
             {
                 use tauri_plugin_deep_link::DeepLinkExt;
@@ -631,5 +738,36 @@ mod tests {
         assert!(budget.allow(t0 + Duration::from_secs(10)));
         assert!(!budget.allow(t0 + Duration::from_secs(15)));
         assert!(budget.allow(t0 + RECOVERY_WINDOW));
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod shortcut_tests {
+    use super::*;
+
+    #[test]
+    fn combos_are_spelled_the_way_the_client_registers_them() {
+        assert_eq!(shortcut_combo("j", false, false), "mod+j");
+        assert_eq!(shortcut_combo("p", true, false), "mod+shift+p");
+        assert_eq!(shortcut_combo("b", false, true), "mod+alt+b");
+        assert_eq!(shortcut_combo("arrowdown", false, true), "mod+alt+arrowdown");
+        assert_eq!(shortcut_combo(",", false, false), "mod+,");
+    }
+
+    #[test]
+    fn typed_keys_name_their_code() {
+        let named = |chars: &str| typed_key(chars).map(|(key, code)| (key, code));
+        assert_eq!(named("j"), Some(("j".to_string(), "KeyJ".to_string())));
+        assert_eq!(named("1"), Some(("1".to_string(), "Digit1".to_string())));
+        assert_eq!(named(","), Some((",".to_string(), "Comma".to_string())));
+        assert_eq!(typed_key("!"), None);
+        assert_eq!(typed_key("jj"), None);
+    }
+
+    #[test]
+    fn special_keys_are_named_by_key_code() {
+        assert_eq!(special_key(125), Some(("arrowdown", "ArrowDown")));
+        assert_eq!(special_key(36), Some(("enter", "Enter")));
+        assert_eq!(special_key(0), None);
     }
 }

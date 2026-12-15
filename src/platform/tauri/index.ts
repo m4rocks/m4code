@@ -1,7 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
-import type { ConnectionInfo, Platform, PlatformName, PlatformWindow } from "@/platform";
+import type { ConnectionInfo, NativeShortcutKey, Platform, PlatformName, PlatformWindow } from "@/platform";
 
 interface HostConnection {
   url: string;
@@ -41,4 +42,21 @@ export const platform: Platform = {
   },
   pickFolder: () => invoke<string | null>("pick_folder"),
   window: nativeWindow,
+  registerShortcuts: async (combos: string[]): Promise<void> => {
+    await invoke("register_shortcuts", { combos });
+  },
+  onNativeShortcut: (handler: (key: NativeShortcutKey) => void): (() => void) => {
+    let disposed = false;
+    let off: (() => void) | undefined;
+    void listen<NativeShortcutKey>("m4code-shortcut", (event) => handler(event.payload))
+      .then((unlisten) => {
+        off = unlisten;
+        if (disposed) unlisten();
+      })
+      .catch(() => undefined);
+    return () => {
+      disposed = true;
+      off?.();
+    };
+  },
 };

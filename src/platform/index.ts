@@ -23,6 +23,15 @@ export interface PlatformWindow {
 export type PlatformKind = "desktop" | "browser" | "mobile";
 export type PlatformName = "macos" | "windows" | "linux" | "web";
 
+/** A shortcut the native shell intercepted, as the key it was: enough to replay it as a `keydown`. */
+export interface NativeShortcutKey {
+  key: string;
+  code: string;
+  metaKey: boolean;
+  shiftKey: boolean;
+  altKey: boolean;
+}
+
 export interface Platform {
   kind: PlatformKind;
   platformName: PlatformName;
@@ -38,6 +47,15 @@ export interface Platform {
   pickFolder: (() => Promise<string | null>) | null;
   /** Window controls when the app draws its own top bar, null in a browser. */
   window: PlatformWindow | null;
+  /**
+   * The shortcut combos (`mod+shift+p` and the like) the native shell intercepts before the webview and
+   * replays through `onNativeShortcut`: WKWebView consumes some chords as text key equivalents before the
+   * page can see a `keydown`, so the unconditional ones are guaranteed delivery natively. Null in a browser,
+   * where the page receives every keydown itself.
+   */
+  registerShortcuts: ((combos: string[]) => Promise<void>) | null;
+  /** Hears a shortcut the native shell intercepted; returns the unsubscribe. Null in a browser. */
+  onNativeShortcut: ((handler: (key: NativeShortcutKey) => void) => () => void) | null;
 }
 
 let cached: Promise<Platform> | null = null;
