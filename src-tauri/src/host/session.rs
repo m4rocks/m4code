@@ -865,6 +865,13 @@ impl Actor {
     async fn on_command(&mut self, command: Command) {
         match command {
             Command::Send(message, steer) => {
+                if matches!(message.origin, Some(EntryOrigin::GithubCleanup))
+                    && (self.turn.is_some() || !self.queue.is_empty() || !self.waiting.is_empty()
+                        || !self.host.settings().auto_archive_github
+                        || !self.host.db.advance_cleanup(&self.id, Some("sent"), "running"))
+                {
+                    return;
+                }
                 // A slash command is never steered into a running turn: it queues behind it for every harness.
                 let steer = steer && !message.text.trim_start().starts_with('/');
                 // A held turn's prompt has answered, so there is nothing to steer into: the message goes to the queue,
@@ -1832,6 +1839,14 @@ impl Actor {
                     None,
                 );
                 if !cancelled && self.queue.is_empty() && self.waiting.is_empty() {
+                    if value["stopReason"] == "end_turn"
+                        && matches!(self.origins.get(&turn.from), Some(EntryOrigin::GithubCleanup))
+                        && !self.thread.entries.iter().skip(turn.from + 1).any(|e| matches!(e, Entry::User(_)))
+                        && self.host.settings().auto_archive_github
+                        && self.host.db.advance_cleanup(&self.id, Some("running"), "ready")
+                    {
+                        self.host.github_refresh.notify_one();
+                    }
                     self.host.notify(
                         Some(&self.id),
                         &thread_title,
@@ -1858,11 +1873,11 @@ impl Actor {
                     // The status strip above the composer shows the limit; keep the transcript free of a duplicate
                     // notice, while still flushing any truncation from `take_limit_reply`.
                     self.changed(self.thread.entries.len());
-                    super::usage::refresh_after_turn(self.host.clone(), self.harness);
                     self.set_status(ThreadStatus::Limited, Some(why.clone()));
                     self.host
                         .notify(Some(&self.id), &thread_title, &why, NotifyKind::Limited);
                     self.host.on_limited(&self.id, turn.ordinal);
+                    super::usage::refresh_after_turn(self.host.clone(), self.harness);
                     return;
                 }
                 let at = self.thread.notice(why.clone(), true);
@@ -2271,6 +2286,11 @@ impl Actor {
         self.turn_started_at = None;
         self.waiting.clear();
         self.settle_running_tools(true);
+        // Some adapters exit right after reporting a limit. Keep the pending resume and its deadline.
+        if self.host.db.thread(&self.id).is_some_and(|thread| thread.status == ThreadStatus::Limited) {
+            self.save();
+            return;
+        }
         match why {
             Some(why) => {
                 let at = self.thread.notice(why.clone(), true);
@@ -2906,6 +2926,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cleanup_requires_its_own_successful_turn() {
+        use crate::protocol::github::{AttachedGithub, GithubState};
+        for stop in ["end_turn", "cancelled", "max_tokens", "refusal"] {
+            let (_dir, host) = host();
+            let summary = session_thread(&host, Harness::Claude);
+            let id = &summary.id;
+            let mut actor = actor(&host, &summary);
+            let _agent = connect(&mut actor);
+            let item = AttachedGithub { repo: None, pull: true, number: 7, title: None, state: None };
+            host.attach_github(id, &item);
+            assert!(!host.db.advance_cleanup(id, None, "sent"));
+            host.set_github_status(id, None, true, 7, "Change", GithubState::Merged);
+            assert!(host.db.advance_cleanup(id, None, "sent"));
+            let mut prompt = message("clean up");
+            prompt.origin = Some(EntryOrigin::GithubCleanup);
+            actor.on_command(Command::Send(prompt, false)).await;
+            assert_eq!(host.db.github_cleanup(id).as_deref(), Some("running"));
+            actor.finish_turn(Ok(json!({"stopReason": stop}))).await;
+            assert_eq!(host.db.github_cleanup(id).as_deref(), Some(if stop == "end_turn" { "ready" } else { "running" }));
+            assert!(host.db.thread(id).unwrap().archived_at.is_none());
+        }
+    }
+
+    #[tokio::test]
     async fn a_queued_message_follows_its_turn_without_the_session_reading_idle() {
         let (_dir, host) = host();
         let summary = session_thread(&host, Harness::Claude);
@@ -2959,6 +3003,8 @@ mod tests {
             actor.turn_ended(generation, Err(reason.into())).await;
             let thread = host.db.thread(&summary.id).unwrap();
             assert_eq!(thread.status, ThreadStatus::Limited, "reply={reply}, reason={reason}");
+            actor.ended(None);
+            assert_eq!(host.db.thread(&summary.id).unwrap().status, ThreadStatus::Limited);
             assert_eq!(thread.status_reason.as_deref(), Some(limit), "reply={reply}, reason={reason}");
             assert!(
                 actor.thread.entries.iter().all(|entry| !matches!(entry, Entry::Agent(_))),

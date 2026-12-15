@@ -250,6 +250,26 @@ const MIGRATIONS: &[(&str, &str)] = &[
         CREATE INDEX thread_links_b ON thread_links(thread_b);
         "#,
     ),
+    // Do not start a cleanup turn retroactively for sessions already settled before this upgrade.
+    ("0013_session_automation", r#"
+        ALTER TABLE threads ADD COLUMN limit_reset_at INTEGER;
+        ALTER TABLE threads ADD COLUMN github_cleanup TEXT;
+        UPDATE threads SET github_cleanup = 'done'
+        WHERE EXISTS (SELECT 1 FROM thread_github WHERE thread_id = threads.id)
+          AND NOT EXISTS (SELECT 1 FROM thread_github WHERE thread_id = threads.id AND COALESCE(state, '') NOT IN ('closed', 'merged'));
+        CREATE TRIGGER github_added AFTER INSERT ON thread_github BEGIN
+            UPDATE threads SET github_cleanup = NULL WHERE id = NEW.thread_id;
+        END;
+        CREATE TRIGGER github_removed AFTER DELETE ON thread_github BEGIN
+            UPDATE threads SET github_cleanup = NULL WHERE id = OLD.thread_id;
+        END;
+        CREATE TRIGGER github_reopened AFTER UPDATE OF state ON thread_github WHEN NEW.state = 'open' BEGIN
+            UPDATE threads SET github_cleanup = NULL WHERE id = NEW.thread_id;
+        END;
+        CREATE TRIGGER github_archived AFTER UPDATE OF archived_at ON threads WHEN NEW.archived_at IS NOT NULL BEGIN
+            UPDATE threads SET github_cleanup = 'done' WHERE id = NEW.id;
+        END;
+    "#),
 ];
 
 pub struct Db(Mutex<Connection>);
@@ -585,11 +605,28 @@ impl Db {
         let Some(status) = serde_json::to_value(status).ok().and_then(|value| value.as_str().map(String::from)) else { return false };
         self.lock().execute(
             "UPDATE threads SET status = ?2, status_reason = ?3,
+             limit_reset_at = CASE WHEN ?2 = 'limited' THEN limit_reset_at END,
+             github_cleanup = CASE WHEN ?4 AND github_cleanup = 'ready' THEN 'done' ELSE github_cleanup END,
              snoozed_until = CASE WHEN ?4 THEN NULL ELSE snoozed_until END,
              archived_at = CASE WHEN ?4 THEN NULL ELSE archived_at END
              WHERE id = ?1",
             params![id, status, reason, wake],
         ).map(|rows| rows > 0).unwrap_or(false)
+    }
+
+    pub fn remember_limit_reset(&self, id: &str, at: i64) {
+        let _ = self.lock().execute("UPDATE threads SET limit_reset_at = ?2 WHERE id = ?1 AND status = 'limited'", params![id, at]);
+    }
+
+    pub fn limit_reset(&self, id: &str) -> Option<i64> {
+        self.lock().query_row("SELECT limit_reset_at FROM threads WHERE id = ?1", [id], |r| r.get(0)).ok().flatten()
+    }
+
+    pub fn claim_limit_resume(&self, id: &str) -> bool {
+        self.lock().execute(
+            "UPDATE threads SET status = 'idle', status_reason = NULL, limit_reset_at = NULL
+             WHERE id = ?1 AND status = 'limited' AND archived_at IS NULL AND snoozed_until IS NULL", [id],
+        ).is_ok_and(|changed| changed == 1)
     }
 
     /// The thread was touched: bump the stamp the inbox sorts by.
@@ -689,6 +726,25 @@ impl Db {
     }
 
     // ---- attached GitHub items ----------------------------------------------------------------------------------
+
+    pub fn github_cleanup(&self, id: &str) -> Option<String> {
+        self.lock().query_row("SELECT github_cleanup FROM threads WHERE id = ?1", [id], |r| r.get(0)).ok().flatten()
+    }
+
+    /// Claim one cleanup per closed set, and only advance that same cleanup after its own successful turn.
+    pub fn advance_cleanup(&self, id: &str, from: Option<&str>, to: &str) -> bool {
+        self.lock().execute(
+            "UPDATE threads SET github_cleanup = ?3,
+             archived_at = CASE WHEN ?3 = 'done' THEN ?4 ELSE archived_at END
+             WHERE id = ?1 AND github_cleanup IS ?2
+             AND archived_at IS NULL AND snoozed_until IS NULL AND native = 0 AND (parent_id IS NULL OR side = 1)
+             AND status IN ('idle','closed')
+             AND NOT EXISTS (SELECT 1 FROM queued_messages WHERE thread_id = ?1 AND state = 'queued')
+             AND EXISTS (SELECT 1 FROM thread_github WHERE thread_id = ?1)
+             AND NOT EXISTS (SELECT 1 FROM thread_github WHERE thread_id = ?1 AND COALESCE(state, '') NOT IN ('closed','merged'))",
+            params![id, from, to, now_ms()],
+        ).is_ok_and(|changed| changed == 1)
+    }
 
     /// Most GitHub items one session keeps; the oldest go first when exceeded.
     const MAX_ATTACHED_GITHUB: usize = 20;

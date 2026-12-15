@@ -107,6 +107,7 @@ export function TerminalPane() {
   const threads = useAppStore((state) => state.threads);
   const projects = useAppStore((state) => state.projects);
   const home = useAppStore((state) => state.welcome?.home ?? null);
+  const archived = threadId !== null && threads[threadId]?.archivedAt != null;
   const paneOpen = useTerminalOpen();
 
   const cwd = preferredCwd({
@@ -117,16 +118,18 @@ export function TerminalPane() {
 
   // A session that moves into a worktree, or back, takes its shells with it.
   useEffect(() => {
-    useTerminals.getState().follow(Object.fromEntries(Object.values(threads).map((thread) => [thread.id, thread.cwd])));
+    useTerminals.getState().follow(
+      Object.fromEntries(Object.values(threads).map((thread) => [thread.id, thread.archivedAt == null ? thread.cwd : null])),
+    );
   }, [threads]);
 
   // A session's first shell opens when its pane is first shown, in the session's folder; the runtime answers
   // `host.hello` first. The pane stays mounted while hidden, so it must not start a shell nobody asked for.
   useEffect(() => {
-    if (!paneOpen || cwd === null) return;
+    if (archived || !paneOpen || cwd === null) return;
     if (scopeIn(useTerminals.getState(), scope).tabs.length > 0) return;
     useTerminals.getState().add(scope, cwd);
-  }, [cwd, paneOpen, scope]);
+  }, [archived, cwd, paneOpen, scope]);
 
   const openTab = () => {
     if (cwd === null) return;

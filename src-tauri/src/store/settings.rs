@@ -136,6 +136,8 @@ pub struct Settings {
     /// (Settings → Sessions; `host::worktrees::remove_if_merged`).
     #[serde(default)]
     pub remove_merged_worktrees: bool,
+    #[serde(default = "default_true")]
+    pub auto_archive_github: bool,
     /// Prevent automatic idle sleep while the host is running (machine-local; display may still sleep).
     #[serde(default = "default_true")]
     pub wake_lock: bool,
@@ -185,6 +187,7 @@ impl Default for Settings {
             notify_failed: true,
             notify_limited: true,
             remove_merged_worktrees: false,
+            auto_archive_github: true,
             wake_lock: true,
             close_to_tray: true,
             tailscale_serve: true,

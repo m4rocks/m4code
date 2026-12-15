@@ -210,25 +210,27 @@ function Actions() {
   return (
     <Panel>
       <PanelLabel>Actions</PanelLabel>
-      <PanelRows>
-        <OpenInEditor cwd={cwd} hostId={hostId} />
-        {!narrow && (
-          <ActionRow
-            icon={FileCode}
-            label="Editor mode"
-            active={split?.kind === "editor"}
-            disabled={cwd === null}
-            onClick={() => useShellLayout.getState().toggleSplit({ kind: "editor" })}
-          />
-        )}
-        <ActionRow
-          icon={FolderOpen}
-          label="Open folder"
-          disabled={cwd === null}
-          onClick={() => cwd !== null && void attempt(() => api.revealFolder(cwd, hostId), "Could not open the folder")}
-        />
-      </PanelRows>
-      <Separator className="mx-2.5 data-[orientation=horizontal]:w-auto" />
+      {!narrow && (
+        <>
+          <PanelRows>
+            <OpenInEditor cwd={cwd} hostId={hostId} />
+            <ActionRow
+              icon={FileCode}
+              label="Editor mode"
+              active={split?.kind === "editor"}
+              disabled={cwd === null}
+              onClick={() => useShellLayout.getState().toggleSplit({ kind: "editor" })}
+            />
+            <ActionRow
+              icon={FolderOpen}
+              label="Open folder"
+              disabled={cwd === null}
+              onClick={() => cwd !== null && void attempt(() => api.revealFolder(cwd, hostId), "Could not open the folder")}
+            />
+          </PanelRows>
+          <Separator className="mx-2.5 data-[orientation=horizontal]:w-auto" />
+        </>
+      )}
       <PanelRows>
         {showsGit && (
           <>

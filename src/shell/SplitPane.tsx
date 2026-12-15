@@ -67,7 +67,7 @@ export function SplitPaneHeader({
         aria-label={closeLabel}
         title={closeLabel}
         onClick={close}
-        className="size-6 shrink-0 rounded-[5px] text-muted-foreground hover:text-foreground"
+        className="size-6 shrink-0 rounded-[5px] max-md:hidden text-muted-foreground hover:text-foreground"
       >
         <X aria-hidden className="size-[14px]" />
       </Button>

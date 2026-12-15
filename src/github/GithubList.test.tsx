@@ -104,6 +104,21 @@ describe("GithubList", () => {
     expect(screen.getByRole("tab", { name: "Closed" })).toBeDefined();
   });
 
+  it("keeps active filters and sort visible when the filter controls collapse", () => {
+    renderList({ query: { ...initialQuery("pulls"), author: "ana" } });
+    const toggle = screen.getByRole("button", { name: "Filters" });
+    expect(screen.queryByText("Review")).toBeNull();
+    fireEvent.click(toggle);
+    for (const name of ["Label", "Assignee", "Milestone", "Review", "Checks"]) {
+      expect(screen.getByText(name)).toBeDefined();
+    }
+    fireEvent.click(toggle);
+    expect(screen.queryByText("Review")).toBeNull();
+    expect(screen.getByText("Author: ana")).toBeDefined();
+    expect(screen.getByText("Newest")).toBeDefined();
+    expect(screen.getByText("Clear")).toBeDefined();
+  });
+
   it("draws a row with the state, the title, the meta line and the labels", () => {
     renderList({ data: page([item()]) });
     expect(screen.getByText("Keep long titles inside the panel")).toBeDefined();

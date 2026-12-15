@@ -46,6 +46,7 @@ pub struct Host {
     live: Mutex<HashMap<String, ThreadState>>,
     /// What each running session is currently doing (tool title or `"Thinking…"`), merged into `ThreadSummary`.
     current_steps: Mutex<HashMap<String, String>>,
+    github_refresh: tokio::sync::Notify,
     seq: std::sync::atomic::AtomicU64,
     titled: Mutex<HashSet<String>>,
     pub terminals: terminals::Terminals,
@@ -111,6 +112,7 @@ impl Host {
             sessions: Default::default(),
             live: Default::default(),
             current_steps: Default::default(),
+            github_refresh: Default::default(),
             seq: Default::default(),
             titled: Default::default(),
             terminals: Default::default(),

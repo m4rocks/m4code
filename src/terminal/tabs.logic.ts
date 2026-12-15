@@ -52,10 +52,10 @@ export interface TerminalTabsState {
   toggle: (scope: string) => void;
   /**
    * Hears every session's folder. When one moves (into a worktree, or back to the main checkout), the shells that
-   * were in its old folder start again in the new one. A session that is gone takes its shells and its open pane
+   * were in its old folder start again in the new one. A missing or archived (null) session takes its shells and its open pane
    * with it.
    */
-  follow: (cwds: Record<string, string>) => void;
+  follow: (cwds: Record<string, string | null>) => void;
   /** Whether `key`'s shell should take the keyboard now: once after the user opened, picked or added it. */
   takeFocus: (key: string) => boolean;
   reset: () => void;
@@ -255,14 +255,20 @@ export function createTerminalTabs({ persist = false }: { persist?: boolean } = 
 
       toggle: (scope) => get().setOpen(scope, !get().open[scope]),
 
-      follow: (cwds) => {
+      follow: (sessions) => {
+        const cwds: Record<string, string> = {};
+        const archived: string[] = [];
+        for (const [id, cwd] of Object.entries(sessions)) {
+          if (cwd !== null) cwds[id] = cwd;
+          else if (get().scopes[id] || get().open[id]) archived.push(id);
+        }
         const moved: [string, string, string][] = [];
         for (const [id, cwd] of Object.entries(cwds)) {
           const before = followed[id];
           if (before !== undefined && before !== cwd) moved.push([id, before, cwd]);
         }
         // Only a session heard before can be gone: one restored from storage before the list loads is kept.
-        const gone = Object.keys(followed).filter((id) => !(id in cwds));
+        const gone = Object.keys(followed).filter((id) => !(id in sessions)).concat(archived);
         followed = cwds;
         if (gone.length > 0) {
           // Unmounting a tab's xterm closes its shell on the host.

@@ -34,9 +34,10 @@ export function RightOverlay({
     <div className="absolute inset-0 z-30 flex justify-end">
       <Backdrop aria-label="Close the side panel" onClick={onClose} className="absolute inset-0" />
       <div
+        key={size}
         ref={panel}
         className={cn(
-          "relative h-full w-full animate-in fade-in-0 slide-in-from-right-6 duration-200",
+          "relative h-full w-full animate-in fade-in-0 slide-in-from-right-6 duration-200 max-md:slide-in-from-right-full max-md:duration-300 max-md:ease-out",
           size === "full" ? "bg-background" : "max-w-[300px] pl-[var(--panel-gap)]",
         )}
       >

@@ -46,6 +46,7 @@ pub const SHARED_SETTINGS: &[&str] = &[
     "notify_limited",
     "notify_model_on_limit",
     "remove_merged_worktrees",
+    "auto_archive_github",
     "scale",
     "chrome_default",
 ];
