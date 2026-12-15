@@ -573,7 +573,7 @@ fn harness_error_reason(harness: crate::harness::Harness, error: &Value) -> Stri
     }
     let server = harness.adapter().server_name;
     match error["message"].as_str() {
-        Some(message) => format!("{server}: {message}"),
+        Some(message) => format!("{server}: {}", super::acp::error_detail(message, &error["data"])),
         None => format!("{server}: {error}"),
     }
 }

@@ -177,7 +177,15 @@ fn run(from_agent: impl BufRead + Send + 'static, mut to_agent: impl Write, requ
         let timeout = inbox.as_ref().map(|_| next_poll.saturating_duration_since(Instant::now()));
         let Some(msg) = read(&mut to_agent, Some(&session_id), &mut messages, emit, timeout)? else { continue };
         if msg["id"] == prompt_id {
-            done = Some(result(msg)?);
+            if let Some(error) = msg.get("error") {
+                // Codex streams the limit words as its last message before failing with a generic error.
+                if let Some(limit) = messages.last().and_then(|text| crate::harness::limits::usage_limit_message(&text)) {
+                    let server = crate::harness::Harness::from_agent(agent).adapter().server_name;
+                    return Err(format!("{server}: {limit}"));
+                }
+                return Err(error_reason(agent, error));
+            }
+            done = Some(msg["result"].clone());
         } else if steering.as_ref().is_some_and(|(id, _, _)| msg["id"] == *id) {
             let (_, seq, text) = steering.take().unwrap();
             match msg["result"]["outcome"].as_str() {
@@ -227,7 +235,14 @@ fn run(from_agent: impl BufRead + Send + 'static, mut to_agent: impl Write, requ
             return Err(format!("{name}'s command running in the background didn't finish within the wait"));
         }
     }
-    match (stop, messages.last()) {
+    let last = messages.last();
+    if stop != "cancelled"
+        && let Some(limit) = last.as_deref().and_then(crate::harness::limits::usage_limit_message)
+    {
+        let server = crate::harness::Harness::from_agent(agent).adapter().server_name;
+        return Err(format!("{server}: {limit}"));
+    }
+    match (stop, last) {
         ("end_turn", Some(text)) => Ok(text),
         ("end_turn", None) => Err(format!("{name} finished without writing a report")),
         ("cancelled", _) => Err(match messages.refused {

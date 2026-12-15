@@ -37,6 +37,21 @@ impl RpcError {
     pub fn authentication_required(&self) -> bool {
         self.code == Some(-32000) || looks_like_auth_error(&self.message)
     }
+
+    fn detail_message(&self) -> String {
+        error_detail(&self.message, &self.data)
+    }
+}
+
+/// What to show for a JSON-RPC error: its own message, or the detail an adapter puts in `data.message` when its
+/// message is only the generic "Internal error" (codex-acp reports an exhausted Codex plan that way).
+pub(crate) fn error_detail(message: &str, data: &Value) -> String {
+    if message.eq_ignore_ascii_case("internal error")
+        && let Some(detail) = data.get("message").and_then(Value::as_str).map(str::trim).filter(|detail| !detail.is_empty())
+    {
+        return detail.to_string();
+    }
+    message.to_string()
 }
 
 pub fn looks_like_auth_error(message: &str) -> bool {
@@ -515,7 +530,7 @@ fn handle(message: Value, pending: &Pending, outgoing: &mpsc::Sender<Option<Valu
             let reply = match message.get("error") {
                 Some(e) => {
                     let error = RpcError { code: e["code"].as_i64(), message: e["message"].as_str().unwrap_or("error").into(), data: e["data"].clone() };
-                    let message = if error.authentication_required() { format!("Authentication required: {}", error.message) } else { error.message.clone() };
+                    let message = if error.authentication_required() { format!("Authentication required: {}", error.message) } else { error.detail_message() };
                     let _ = events.unbounded_send(Event::RequestFailed(error));
                     Err(message)
                 },
@@ -582,6 +597,29 @@ mod tests {
         assert!(error.authentication_required() && error.data["provider"] == "codex");
         assert!(!looks_like_auth_error("HTTP 403: repository access denied"));
         assert!(looks_like_auth_error("Your refresh token has expired"));
+    }
+
+    #[test]
+    fn internal_errors_reach_the_caller_with_codex_detail() {
+        let pending: Pending = Default::default();
+        let (tx, rx) = oneshot::channel();
+        pending.lock().unwrap().insert(8, tx);
+        let (outgoing, _queue) = mpsc::channel();
+        let (events, mut incoming) = async_mpsc::unbounded();
+        let limit = "You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 5:18 PM.";
+        handle(
+            json!({"id": 8, "error": {"code": -32603, "message": "Internal error", "data": {"message": limit, "codexErrorInfo": "usageLimitExceeded"}}}),
+            &pending, &outgoing, &events,
+        );
+        assert_eq!(futures::executor::block_on(rx).unwrap().unwrap_err(), limit);
+        let Some(Event::RequestFailed(error)) = futures::executor::block_on(incoming.next()) else { panic!("missing structured error") };
+        assert_eq!(error.code, Some(-32603));
+        assert_eq!(error.data["codexErrorInfo"], "usageLimitExceeded");
+
+        let (tx, rx) = oneshot::channel();
+        pending.lock().unwrap().insert(9, tx);
+        handle(json!({"id": 9, "error": {"code": -32603, "message": "Internal error"}}), &pending, &outgoing, &events);
+        assert_eq!(futures::executor::block_on(rx).unwrap().unwrap_err(), "Internal error");
     }
 
     #[test]

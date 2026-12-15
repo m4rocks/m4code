@@ -170,6 +170,29 @@ fn the_report_is_the_last_message_and_deferred_tool_targets_wait() {
 }
 
 #[test]
+fn codex_usage_limits_keep_their_words_in_the_subagent_runner() {
+    let limit = "You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 5:18 PM.";
+    let mut says = opening();
+    says.push(json!({ "jsonrpc": "2.0", "id": 2, "error": { "code": -32603, "message": "Internal error", "data": { "message": limit, "codexErrorInfo": "usageLimitExceeded" } } }));
+    assert_eq!(talk_to(Agent::Codex, &says, true).0, Err(format!("codex-acp: {limit}")));
+
+    let mut says = opening();
+    says.extend([
+        chunk("m1", limit),
+        json!({ "jsonrpc": "2.0", "id": 2, "error": { "code": -32603, "message": "Internal error", "data": { "message": "{\"type\":\"error\",\"status\":429,\"error\":{\"type\":\"usage_limit_reached\",\"message\":\"You've hit your usage limit.\"}}" } } }),
+    ]);
+    assert_eq!(talk_to(Agent::Codex, &says, true).0, Err(format!("codex-acp: {limit}")));
+
+    let mut says = opening();
+    says.push(json!({ "jsonrpc": "2.0", "id": 2, "error": { "code": -32603, "message": "Internal error" } }));
+    assert_eq!(talk_to(Agent::Codex, &says, true).0, Err("codex-acp: Internal error".into()));
+
+    let mut says = opening();
+    says.extend([chunk("m1", limit), reply(2, json!({ "stopReason": "end_turn" }))]);
+    assert_eq!(talk_to(Agent::Codex, &says, true).0, Err(format!("codex-acp: {limit}")));
+}
+
+#[test]
 fn read_only_permission_handling_and_opencode_config() {
     let options = json!([
         { "optionId": "allow_once", "kind": "allow_once" },

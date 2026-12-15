@@ -193,8 +193,9 @@ fn format_token_count(n: u64) -> String {
 
 /// The provider's own words, when an error or a short standalone reply says the usage or rate limit was hit, with the
 /// wrapper the agent put around them taken off ("Internal error: ", a warning sign). Claude Code reports the same
-/// limit as "You've hit your usage limit", "You've hit your 5-hour limit" or "Claude AI usage limit reached", and
-/// Antigravity as "Individual quota reached", sometimes as an error and sometimes as the turn's only answer.
+/// limit as "You've hit your usage limit", "You've hit your 5-hour limit" or "Claude AI usage limit reached",
+/// Antigravity as "Individual quota reached", sometimes as an error and sometimes as the turn's only answer, and
+/// OpenCode as a provider's HTTP 429 failure.
 pub fn usage_limit_message(text: &str) -> Option<String> {
     let mut message = text.trim();
     loop {
@@ -216,17 +217,31 @@ pub fn usage_limit_message(text: &str) -> Option<String> {
         return None;
     }
     let lower = message.to_lowercase().replace('\u{2019}', "'");
+    let rate_limited_429 = lower.starts_with("429 ")
+        && ["rate_limit", "rate limit", "quota", "usage limit", "too many requests"].iter().any(|part| lower.contains(part));
+    let provider_limit_body = lower.starts_with("provider request failed with http ")
+        && ["usage limit", "usagelimit", "quota", "rate limit", "rate_limit"].iter().any(|part| lower.contains(part));
     let limited = (lower.starts_with("you've hit your") && lower.contains("limit"))
         || (lower.starts_with("you've reached your") && lower.contains("limit"))
         || lower.starts_with("usage limit reached")
+        || (lower.starts_with("5-hour ")
+            && lower.contains("usage limit")
+            && ["reached", "exhausted", "exceeded"].iter().any(|part| lower.contains(part)))
         || lower.starts_with("claude ai usage limit reached")
         || lower.starts_with("individual quota reached")
         || lower.starts_with("quota reached")
+        || lower.starts_with("quota limit reached")
+        || lower.starts_with("quota exhausted")
         || lower.starts_with("quota exceeded")
         || lower.starts_with("rate limit exceeded")
         || lower.starts_with("rate_limit_error")
         || lower.starts_with("429 too many requests")
-        || lower.starts_with("http 429");
+        || lower == "429"
+        || lower.starts_with("request rejected (429)")
+        || lower.starts_with("http 429")
+        || lower.starts_with("provider request failed with http 429")
+        || provider_limit_body
+        || rate_limited_429;
     limited.then(|| message.to_string())
 }
 
@@ -304,7 +319,18 @@ mod tests {
             Some("Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 56m9s."),
         );
         assert!(limit("Claude AI usage limit reached|1794999616").is_some());
+        // Antigravity's rolling window and OpenCode's provider failures.
+        assert!(limit("5-hour usage limit reached").is_some());
+        assert!(limit("5-hour third-party usage limit reached").is_some());
+        assert!(limit("Quota limit reached").is_some());
+        assert_eq!(
+            limit("Internal error: Provider request failed with HTTP 429: {\"error\":{\"code\":\"GoUsageLimitError\"}}").as_deref(),
+            Some("Provider request failed with HTTP 429: {\"error\":{\"code\":\"GoUsageLimitError\"}}"),
+        );
+        assert!(limit("Provider request failed with HTTP 429").is_some());
+        assert!(limit("429 {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"slow down\"}}").is_some());
         assert!(limit("Build succeeded.").is_none());
+        assert!(limit("429 tests passed.").is_none());
         assert!(limit("Internal error: connection reset").is_none());
         assert!(limit("Fixed the quota exceeded check and tests pass.").is_none());
         assert!(limit("All tests pass, including the usage limit reached case.").is_none());

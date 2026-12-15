@@ -1840,7 +1840,10 @@ impl Actor {
                 }
             }
             Err(why) => {
-                let limit = crate::harness::limits::usage_limit_message(&why);
+                // Codex streams the limit as the agent's reply before failing the turn with a generic error, and
+                // the error itself may carry the limit words: check both and take the reply back either way.
+                let reply_limit = self.thread.take_limit_reply();
+                let limit = crate::harness::limits::usage_limit_message(&why).or(reply_limit);
                 let limited = limit.is_some();
                 let why = limit.unwrap_or(why);
                 self.host.db.end_run(
@@ -2930,6 +2933,37 @@ mod tests {
             host.db.thread(&summary.id).unwrap().status,
             ThreadStatus::Working
         );
+    }
+
+    #[tokio::test]
+    async fn codex_usage_limits_become_limited_turns_however_the_adapter_reports_them() {
+        let limit = "You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 5:18 PM.";
+        // codex-acp streams the limit as the agent's reply and then fails the prompt: with a generic "Internal error"
+        // when the detail is lost, or the limit text itself once the error's data.message comes through. The plain
+        // error-only case is what the fake agent sends.
+        for (reply, reason) in [(true, "Internal error"), (true, limit), (false, limit)] {
+            let (_dir, host) = host();
+            let summary = session_thread(&host, Harness::Codex);
+            let mut actor = actor(&host, &summary);
+            let _agent = connect(&mut actor);
+            actor.queue.push_back(message("fix the tests"));
+            actor.send_next().await;
+            let generation = actor.generation;
+            if reply {
+                actor
+                    .on_event(update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": format!("{limit}\n\n")}})))
+                    .await;
+            }
+            actor.turn_ended(generation, Err(reason.into())).await;
+            let thread = host.db.thread(&summary.id).unwrap();
+            assert_eq!(thread.status, ThreadStatus::Limited, "reply={reply}, reason={reason}");
+            assert_eq!(thread.status_reason.as_deref(), Some(limit), "reply={reply}, reason={reason}");
+            assert!(
+                actor.thread.entries.iter().all(|entry| !matches!(entry, Entry::Agent(_))),
+                "the limit reply stayed in the transcript: {:?}",
+                actor.thread.entries
+            );
+        }
     }
 
     #[tokio::test]
