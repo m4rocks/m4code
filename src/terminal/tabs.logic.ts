@@ -21,10 +21,6 @@ export interface TerminalTab {
   title: string;
   /** The folder the shell started in. */
   cwd: string;
-  /** The shell's exit code once it ended, null while it runs. */
-  exitCode: number | null;
-  /** The shell is gone: it exited (with or without a code, a signal gives none) or its connection dropped. */
-  ended: boolean;
 }
 
 /** One session's terminals. */
@@ -43,8 +39,8 @@ export interface TerminalTabsState {
   activate: (key: string) => void;
   /** Records the host id `terminal.open` answered with. */
   attach: (key: string, hostId: string) => void;
-  /** Marks the tab whose shell ended, so the strip can show it. */
-  exit: (hostId: string, code: number | null) => void;
+  /** Closes the tab whose shell ended, whether it exited or went away with its connection. */
+  exit: (hostId: string) => void;
   setOpen: (scope: string, open: boolean) => void;
   toggle: (scope: string) => void;
   /**
@@ -168,8 +164,6 @@ export function createTerminalTabs({ persist = false }: { persist?: boolean } = 
           hostId: null,
           title: nextTitle(current.tabs.map((existing) => existing.title)),
           cwd,
-          exitCode: null,
-          ended: false,
         };
         set((state) => ({ scopes: { ...state.scopes, [scope]: { tabs: [...current.tabs, tab], activeKey: key } } }));
         focusKey = key;
@@ -205,17 +199,10 @@ export function createTerminalTabs({ persist = false }: { persist?: boolean } = 
           ),
         })),
 
-      exit: (hostId, code) =>
-        set((state) => ({
-          scopes: mapScopes(
-            state.scopes,
-            (tab) => tab.hostId === hostId,
-            (scope) => ({
-              ...scope,
-              tabs: scope.tabs.map((tab) => (tab.hostId === hostId ? { ...tab, exitCode: code, ended: true } : tab)),
-            }),
-          ),
-        })),
+      exit: (hostId) => {
+        const tab = allTabs(get()).find((candidate) => candidate.hostId === hostId);
+        if (tab !== undefined) get().close(tab.key);
+      },
 
       setOpen: (scope, open) => {
         if (Boolean(get().open[scope]) === open) return;
@@ -257,9 +244,7 @@ export function createTerminalTabs({ persist = false }: { persist?: boolean } = 
             // A new folder is a new shell: the old one ends when its xterm sees the tab's folder change.
             scopes[id] = {
               ...scope,
-              tabs: scope.tabs.map((tab) =>
-                tab.cwd === before ? { ...tab, cwd: after, hostId: null, exitCode: null, ended: false } : tab,
-              ),
+              tabs: scope.tabs.map((tab) => (tab.cwd === before ? { ...tab, cwd: after, hostId: null } : tab)),
             };
           }
           return { scopes };

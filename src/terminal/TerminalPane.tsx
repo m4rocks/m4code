@@ -23,18 +23,9 @@ import { TerminalSurface } from "./TerminalSurface";
  * with tabs of its own (`tabs.logic`).
  *
  * A shell lives exactly as long as its tab: hiding the pane in `PaneLayout` collapses the panel and leaves the
- * xterms, and the processes behind them, alone. Only the tab's close button, or the shell exiting, ends one.
+ * xterms, and the processes behind them, alone. A tab's close button ends its shell, and a shell that ends —
+ * exited, or lost when its connection dropped — closes its tab.
  */
-
-function shellExitNotice(code: number | null | "disconnected"): string {
-  const reason =
-    code === "disconnected"
-      ? "the connection to the host dropped, which closed this shell"
-      : code === null
-        ? "the shell ended"
-        : `the shell exited with code ${code}`;
-  return `\r\n[${reason}]\r\n`;
-}
 
 function TerminalView({
   tab,
@@ -58,8 +49,7 @@ function TerminalView({
         return api.openTerminal(cwd, cols, rows, owner).then((opened) => opened.id);
       }}
       onOpen={(hostId) => useTerminals.getState().attach(key, hostId)}
-      onExit={(code, hostId) => useTerminals.getState().exit(hostId, code === "disconnected" ? null : code)}
-      formatExit={shellExitNotice}
+      onExit={(_code, hostId) => useTerminals.getState().exit(hostId)}
       formatError={(error) => `\r\n[cannot open a shell here: ${String(error)}]\r\n`}
       active={active}
       shouldFocus={() => useTerminals.getState().takeFocus(key)}
@@ -71,7 +61,6 @@ function TerminalView({
 }
 
 function TabButton({ tab, active }: { tab: TerminalTab; active: boolean }) {
-  const exited = tab.ended;
   return (
     <div
       className={cn(
@@ -85,12 +74,12 @@ function TabButton({ tab, active }: { tab: TerminalTab; active: boolean }) {
         data-touch="off"
         aria-selected={active}
         aria-label={tab.title}
-        title={exited ? `${tab.cwd} (exited)` : tab.cwd}
+        title={tab.cwd}
         className="min-w-0 flex-1 cursor-pointer truncate text-left outline-none"
         onClick={() => useTerminals.getState().activate(tab.key)}
         onAuxClick={() => useTerminals.getState().close(tab.key)}
       >
-        <span className={cn("truncate", exited && "text-subtle-foreground")}>{tab.title}</span>
+        <span className="truncate">{tab.title}</span>
       </button>
       <Button
         size="icon-xs"
