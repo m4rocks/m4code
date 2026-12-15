@@ -1409,6 +1409,7 @@ impl Actor {
                 let context = self.thread.context;
                 if let Some(at) = self.thread.apply(&update) {
                     self.changed(at);
+                    super::attached::observe(&self.host, &self.id, &self.cwd, self.thread.entries.get(at));
                     if matches!(self.thread.entries.get(at), Some(Entry::Tool(call)) if call.subagent.is_some())
                     {
                         self.sync_native_subagent_call(at, &update);
@@ -2032,6 +2033,7 @@ impl Actor {
         if let Some(child) = self.native_subagents.get_mut(call_id)
             && let Some(at) = child.thread.apply(update)
         {
+            super::attached::observe(&self.host, &child.thread_id, &self.cwd, child.thread.entries.get(at));
             if at < child.published_len {
                 child.pub_dirty.insert(at);
             }
@@ -3060,6 +3062,60 @@ mod tests {
             "a forced steer emitted a Stopped. notice"
         );
         assert_eq!(actor.origins.get(&0), Some(&EntryOrigin::Steer));
+    }
+
+    #[tokio::test]
+    async fn live_github_activity_attaches_only_successful_targets_and_respects_the_switch() {
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::Codex);
+        let mut actor = actor(&host, &summary);
+        let repo = git2::Repository::init(&actor.cwd).unwrap();
+        repo.remote("origin", "git@github.com:Org/Example.git").unwrap();
+        let event = |update| AcpEvent::Update { session_id: None, update };
+        let start = |id, cmd| event(json!({
+            "sessionUpdate":"tool_call", "toolCallId":id, "kind":"execute", "status":"in_progress",
+            "rawInput":{"cmd":cmd}
+        }));
+        let finish = |id, status, output| event(json!({
+            "sessionUpdate":"tool_call_update", "toolCallId":id, "status":status, "rawOutput":{"stdout":output}
+        }));
+        actor.on_event(start("1", "gh pr create --title test")).await;
+        assert!(host.live_state(&summary.id).attached_github.is_empty());
+        actor.on_event(finish("1", "completed", "https://github.com/org/example/pull/42\n")).await;
+        actor.on_event(start("2", "gh pr checks 42")).await;
+        actor.on_event(finish("2", "completed", "")).await;
+        actor.on_event(start("3", "gh issue view 99")).await;
+        actor.on_event(finish("3", "failed", "")).await;
+        actor.on_event(start("4", "gh issue list")).await;
+        actor.on_event(finish("4", "completed", "https://github.com/org/example/issues/78")).await;
+        actor.on_event(event(json!({
+            "sessionUpdate":"tool_call", "toolCallId":"5", "kind":"execute", "status":"in_progress",
+            "title":"mcp.codex_apps.github_create_issue",
+            "rawInput":{"server":"codex_apps","tool":"github_create_issue","arguments":{"repository_full_name":"Other/Repo"}}
+        }))).await;
+        actor.on_event(event(json!({
+            "sessionUpdate":"tool_call_update", "toolCallId":"5", "status":"completed",
+            "rawOutput":{"structuredContent":{"number":19}}
+        }))).await;
+        let other = host.data.join("other");
+        git2::Repository::init(&other).unwrap().remote("origin", "https://github.com/acme/docs.git").unwrap();
+        actor.on_event(event(json!({
+            "sessionUpdate":"tool_call", "toolCallId":"dir", "status":"in_progress", "kind":"execute",
+            "rawInput":{"cmd":"gh issue view 8", "workdir":other}
+        }))).await;
+        actor.on_event(finish("dir", "completed", "")).await;
+        repo.remote("upstream", "git@github.com:Upstream/Example.git").unwrap();
+        actor.on_event(start("fork", "gh pr view 9 --repo Org/Example")).await;
+        actor.on_event(finish("fork", "completed", "")).await;
+        host.set_setting("m4code_tools_off", json!(["github"])).unwrap();
+        actor.on_event(start("6", "gh issue view 71")).await;
+        actor.on_event(finish("6", "completed", "")).await;
+        let items = host.live_state(&summary.id).attached_github;
+        assert_eq!(items.len(), 4, "{items:?}");
+        assert!(items[0].matches(None, true, 42));
+        assert!(items[1].matches(Some("Other/Repo"), false, 19));
+        assert!(items[2].matches(Some("acme/docs"), false, 8));
+        assert!(items[3].matches(Some("Org/Example"), true, 9));
     }
 
     #[tokio::test]

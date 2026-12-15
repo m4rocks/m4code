@@ -524,6 +524,17 @@ impl Agent {
             }))
         } else if text.contains("crash") {
             std::process::exit(3);
+        } else if text == "github activity" {
+            self.send_update(&session_id, json!({
+                "sessionUpdate": "tool_call", "toolCallId": "gh-create", "title": "Open a pull request",
+                "kind": "execute", "status": "in_progress", "rawInput": {"command": "gh pr create --fill"}
+            }));
+            self.send_update(&session_id, json!({
+                "sessionUpdate": "tool_call_update", "toolCallId": "gh-create", "status": "completed",
+                "rawOutput": {"stdout": "https://github.com/example/project/pull/42\n"}
+            }));
+            self.send_chunk(&session_id, "agent", "Created the pull request.");
+            Turn::Done("Created the pull request.".into())
         } else if text.contains("steps") {
             // A run of several steps in one turn: a thought, then two tool calls, so the client folds them together.
             self.send_update(

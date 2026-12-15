@@ -58,10 +58,21 @@ export function GithubView() {
   const cwd = split?.cwd ?? preferredCwd({ threadCwd, projects, home });
   const owner = useAppStore((s) => s.activeSessionHostId);
   const hostId = owner ?? activeSessionHostId();
-  return <RepositoryPane key={JSON.stringify([hostId, cwd])} cwd={cwd} hostId={hostId} />;
+  return <RepositoryPane key={JSON.stringify([hostId, cwd])} cwd={cwd} hostId={hostId} threadId={threadCwd === cwd ? threadId : null} />;
 }
 
-function RepositoryPane({ cwd, hostId }: { cwd: string | null; hostId: string | null }) {
+function RepositoryPane({ cwd, hostId, threadId }: { cwd: string | null; hostId: string | null; threadId: string | null }) {
+  const attach = (id: string, target: GithubItem) => {
+    const store = useAppStore.getState();
+    const settings = hostId ? store.environments[hostId]?.settings : store.settings;
+    const off = readSetting(settings ?? null, "m4code_tools_off");
+    if (Array.isArray(off) && off.includes("github")) return;
+    void api.attachGithub(id, {
+      pull: target.kind === "pulls", number: target.number, title: target.title, state: target.state,
+    }, hostId).catch((error: unknown) => {
+      toast.error("Could not attach the GitHub item", { description: messageOf(error) });
+    });
+  };
   const closeGithub = useShellLayout((s) => s.closeSplit);
   const requestedItem = useShellLayout((s) => s.split?.kind === "github" ? s.split.item ?? null : null);
   const projects = useAppStore((s) => s.projects);
@@ -162,6 +173,7 @@ function RepositoryPane({ cwd, hostId }: { cwd: string | null; hostId: string | 
     if (cwd === null || item === null) return;
     try {
       await githubComment(cwd, item.number, body, hostId);
+      if (threadId) attach(threadId, item);
       toast.success(`Comment posted on #${item.number}`);
       await invalidateItem(item.number);
     } catch (error) {
@@ -180,12 +192,14 @@ function RepositoryPane({ cwd, hostId }: { cwd: string | null; hostId: string | 
       if (!cwd) throw new Error("No repository selected.");
       if (operation === "checkout") {
         const branch = await githubCheckout(cwd, target.number, hostId);
+        if (threadId) attach(threadId, target);
         toast.success(branch ? `Checked out ${branch}` : `Checked out #${target.number}`);
         await client.invalidateQueries({ queryKey: ["github", "repo", hostId, cwd] });
         return;
       }
       const open = operation === "reopen";
       await githubSetState(cwd, target.number, target.kind === "pulls", open, hostId);
+      if (threadId) attach(threadId, { ...target, state: open ? "open" : "closed" });
       client.setQueryData<GithubDetail>(["github", "detail", hostId, cwd, target.number], (old) =>
         old && { ...old, item: { ...old.item, state: open ? "open" : "closed", notPlanned: false } },
       );
@@ -224,6 +238,7 @@ function RepositoryPane({ cwd, hostId }: { cwd: string | null; hostId: string | 
         side: false,
         worktree: false,
       }, hostId);
+      attach(created.id, item);
       useSelection.getState().select(created.id);
       closeGithub();
     } catch (error) {
@@ -336,7 +351,10 @@ function RepositoryPane({ cwd, hostId }: { cwd: string | null; hostId: string | 
                   issuesEnabled={repoQuery.data?.info.issuesEnabled ?? null}
                   now={now}
                   onAction={dispatch}
-                  onOpen={setSelected}
+                  onOpen={(target) => {
+                    setSelected(target);
+                    if (threadId) attach(threadId, target);
+                  }}
                 />
               </div>
             )}
