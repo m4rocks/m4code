@@ -321,6 +321,7 @@ struct Actor {
     runway: crate::harness::limits::RunwayTracker,
     /// Native subagents projected as real child threads, keyed by their parent tool call id.
     native_subagents: HashMap<String, NativeSubagent>,
+    pending_stops: HashMap<String, Value>,
 }
 
 pub fn spawn(host: Arc<Host>, id: String) -> Handle {
@@ -393,6 +394,7 @@ async fn run(
         chosen_permission: None,
         runway: Default::default(),
         native_subagents: HashMap::new(),
+        pending_stops: HashMap::new(),
     };
     let seeded = host.db.thread_meta(&id)["seedHistory"].as_bool() == Some(true);
     actor.seed_history = seeded;
@@ -1898,6 +1900,7 @@ impl Actor {
     }
 
     fn settle_running_tools(&mut self, include_background: bool) {
+        self.pending_stops.clear();
         let mut first = None;
         for (at, entry) in self.thread.entries.iter_mut().enumerate() {
             if let Entry::Tool(call) = entry
@@ -2150,11 +2153,26 @@ impl Actor {
     /// when a stop-all notice arrives, or when a message with `sender=<conversationId>` reports back.
     fn settle_antigravity_subagents(&mut self, update: &Value) {
         let mut to_settle: Vec<(String, ThreadStatus, ToolStatus)> = Vec::new();
-        let action = update.pointer("/rawInput/Action").and_then(Value::as_str);
+        // ACP may send the arguments and the result separately. A failed stop leaves the child running.
+        let mut completed = None;
+        if let Some(id) = update["toolCallId"].as_str()
+            && let Some(call) = self.thread.tool(id)
+        {
+            if call.title == "manage_subagents" && matches!(update["rawInput"]["Action"].as_str(), Some("kill" | "kill_all")) {
+                self.pending_stops.insert(id.to_string(), update["rawInput"].clone());
+            }
+            match call.status {
+                ToolStatus::Done => completed = self.pending_stops.remove(id),
+                ToolStatus::Failed | ToolStatus::Ended => { self.pending_stops.remove(id); }
+                _ => {}
+            }
+        }
+        let input = completed.as_ref().unwrap_or(&Value::Null);
+        let action = input["Action"].as_str();
         let kill_all = action == Some("kill_all");
         let killed_ids: Vec<&str> = if action == Some("kill") {
-            update
-                .pointer("/rawInput/ConversationIds")
+            input
+                .get("ConversationIds")
                 .and_then(Value::as_array)
                 .map(|arr| arr.iter().filter_map(Value::as_str).collect())
                 .unwrap_or_default()
@@ -2193,7 +2211,7 @@ impl Actor {
                 continue;
             }
             let needle = format!("sender={ext_id}");
-            if texts.iter().any(|t| t.contains(&needle)) {
+            if texts.iter().any(|t| t.split_whitespace().any(|word| word == needle)) {
                 to_settle.push((call_id.clone(), ThreadStatus::Idle, ToolStatus::Done));
             }
         }
@@ -2710,6 +2728,7 @@ mod tests {
             chosen_permission: None,
             runway: Default::default(),
             native_subagents: HashMap::new(),
+            pending_stops: HashMap::new(),
         }
     }
 
@@ -3122,6 +3141,16 @@ mod tests {
             !host.db.entries(&child_id).iter().any(|e| matches!(e, Entry::Agent(_))),
             "launch confirmation JSON must not be recorded as the subagent's final reply"
         );
+
+        actor.on_event(update(json!({
+            "sessionUpdate": "tool_call", "title": "manage_subagents", "toolCallId": "stop",
+            "status": "in_progress", "rawInput": { "Action": "kill_all" }
+        }))).await;
+        assert_eq!(host.db.thread(&child_id).unwrap().status, ThreadStatus::Working);
+        actor.on_event(update(json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": "stop", "status": "failed"
+        }))).await;
+        assert_eq!(host.db.thread(&child_id).unwrap().status, ThreadStatus::Working);
 
         // 2. Parent's turn ending while waiting must not close the background subagent.
         actor.settle_running_tools(false);

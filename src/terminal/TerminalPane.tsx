@@ -1,8 +1,8 @@
 import { Plus, X } from "lucide-react";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 
 import { cn } from "@/lib/utils";
-import { api } from "@/runtime/api";
+import { activeSessionHostId, api } from "@/runtime/api";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
 import { Button } from "@/ui/button";
@@ -31,21 +31,20 @@ function TerminalView({
   tab,
   scope,
   active,
-  connected,
 }: {
   tab: TerminalTab;
   scope: string;
   active: boolean;
-  connected: boolean;
 }) {
   const { key, cwd } = tab;
+  const [owner] = useState(() => (scope === HOME_SCOPE ? null : useAppStore.getState().threadHosts[scope]) ?? activeSessionHostId());
+  const connected = useAppStore((s) => (owner ? s.environments[owner]?.status : s.status) === "open");
   return (
     <TerminalSurface
       key={`${key}:${cwd}:${scope}`}
       open={({ cols, rows }) => {
         // The shell runs on the host of the session it belongs to, which need not be the one on screen: a session in
         // the background that moves into a worktree opens its shell again there.
-        const owner = scope === HOME_SCOPE ? null : (useAppStore.getState().threadHosts[scope] ?? null);
         return api.openTerminal(cwd, cols, rows, owner).then((opened) => opened.id);
       }}
       onOpen={(hostId) => useTerminals.getState().attach(key, hostId)}
@@ -108,9 +107,7 @@ export function TerminalPane() {
   const threads = useAppStore((state) => state.threads);
   const projects = useAppStore((state) => state.projects);
   const home = useAppStore((state) => state.welcome?.home ?? null);
-  const status = useAppStore((state) => state.status);
   const paneOpen = useTerminalOpen();
-  const connected = status === "open";
 
   const cwd = preferredCwd({
     threadCwd: threadId === null ? null : (threads[threadId]?.cwd ?? null),
@@ -180,7 +177,6 @@ export function TerminalPane() {
               tab={tab}
               scope={id}
               active={paneOpen && id === scope && tab.key === held.activeKey}
-              connected={connected}
             />
           )),
         )}

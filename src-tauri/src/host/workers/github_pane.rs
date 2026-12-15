@@ -41,11 +41,12 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
                 label: Option<String>,
                 assignee: Option<String>,
                 milestone: Option<String>,
+                after: Option<String>,
             }
-            let P { cwd, kind, state, search, author, label, assignee, milestone } = parse(params)?;
+            let P { cwd, kind, state, search, author, label, assignee, milestone, after } = parse(params)?;
             let filters = Filters { kind: kind_of(&kind)?, state: state_of(&state)?, search, author, label, assignee, milestone };
             let cwd = folder(host, &cwd)?;
-            let page = blocking(move || items_in(&cwd, &filters)).await?;
+            let page = blocking(move || items_in(&cwd, &filters, after)).await?;
             Ok(serde_json::to_value(page)?)
         }
         "github.detail" => {
@@ -72,6 +73,29 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
             }
             let cwd = folder(host, &cwd)?;
             blocking(move || comment_in(&cwd, number, &body)).await?;
+            Ok(Value::Null)
+        }
+        "github.setState" => {
+            #[derive(Deserialize)]
+            struct P {
+                cwd: String,
+                number: u32,
+                pull: bool,
+                open: bool,
+            }
+            let P { cwd, number, pull, open } = parse(params)?;
+            let cwd = folder(host, &cwd)?;
+            blocking(move || {
+                let (gh, repo) = connect(&cwd)?;
+                let collection = if pull { "pulls" } else { "issues" };
+                let state = if open { "open" } else { "closed" };
+                let path = format!("repos/{}/{collection}/{number}", repo.full());
+                let updated = gh.rest("PATCH", &path, Some(json!({ "state": state }))).map_err(failure)?;
+                if updated["state"] != state {
+                    return Err(RpcError::new(ErrorCode::BadRequest, "GitHub did not confirm the requested state."));
+                }
+                Ok(())
+            }).await?;
             Ok(Value::Null)
         }
         "github.checkout" => {
@@ -102,7 +126,7 @@ fn repo_in(cwd: &Path) -> Result<GithubRepo, RpcError> {
 }
 
 /// `github.items`: one page of issues or pull requests, with the open and closed counts of the same search.
-fn items_in(cwd: &Path, filters: &Filters) -> Result<GithubPage, RpcError> {
+fn items_in(cwd: &Path, filters: &Filters, after: Option<String>) -> Result<GithubPage, RpcError> {
     let (gh, repo) = connect(cwd)?;
     let q = search_text(filters);
     let full = repo.full();
@@ -113,7 +137,7 @@ fn items_in(cwd: &Path, filters: &Filters) -> Result<GithubPage, RpcError> {
     let data = gh
         .graphql(
             cli::LIST_QUERY,
-            json!({ "q": model::scoped(&full, filters.kind, &q), "qa": page("open"), "qb": page("closed"), "after": Value::Null }),
+            json!({ "q": model::scoped(&full, filters.kind, &q), "qa": page("open"), "qb": page("closed"), "after": after }),
         )
         .map_err(failure)?;
     Ok(wire_page(&model::parse_page(&data)))

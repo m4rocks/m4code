@@ -105,9 +105,10 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `skills.update` | `{ names: string[] }` | `SkillsUpdateResult`; re-downloads named installed skills, keeps toggles, and syncs symlinks |
 | `skills.uninstall` | `{ name }` | `null`; removes the skill from settings, cleans up symlinks everywhere, and deletes stored files |
 | `github.repo` | `{ cwd }` | `GithubRepo`: the folder's `repo` and `info`, plus the `branch` it has out. Every failure says which screen to draw: `Unsupported` = `gh` not installed, `Unauthorized` = not signed in, `NotFound` = not a GitHub repository |
-| `github.items` | `{ cwd, kind: "issues" \| "pulls", state: "open" \| "closed" \| "merged", search?, author?, label?, assignee?, milestone? }` (a qualifier is a plain value; `search` is any further GitHub search text) | `GithubPage`: `{ items: GithubItem[], total, open, closed, next }`, `open`/`closed` counted with the same search |
+| `github.items` | `{ cwd, kind: "issues" \| "pulls", state: "open" \| "closed" \| "merged", search?, author?, label?, assignee?, milestone?, after? }` (a qualifier is a plain value; `search` is any further GitHub search text) | `GithubPage`: `{ items: GithubItem[], total, open, closed, next }`, `open`/`closed` counted with the same search |
 | `github.detail` | `{ cwd, number }` | `GithubDetail`: the `item`, its `body`, `reactions`, `timeline: GithubEntry[]`, and for a pull request `pr` (branches, `+`/`−`, checks, reviewers, merge state) and `files` (patches split into lines) |
 | `github.comment` | `{ cwd, number, body }` | `null` |
+| `github.setState` | `{ cwd, number, pull, open }` (close or reopen an issue or pull request) | `null` |
 | `github.checkout` | `{ cwd, number }` (`gh pr checkout` in the folder) | `string`: the branch it left checked out |
 
 Opening a folder needs the `orchestrate` scope unless the host already works in it: `threads.create` and

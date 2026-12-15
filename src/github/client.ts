@@ -14,7 +14,7 @@ export function githubRepo(cwd: string, hostId?: string | null): Promise<GithubR
   return callForSession<GithubRepo>("github.repo", { cwd }, hostId);
 }
 
-export function githubItems(params: ItemsParams & { cwd: string }, hostId?: string | null): Promise<GithubPage> {
+export function githubItems(params: ItemsParams & { cwd: string; after?: string }, hostId?: string | null): Promise<GithubPage> {
   return callForSession<GithubPage>("github.items", { ...params }, hostId);
 }
 
@@ -24,6 +24,10 @@ export function githubDetail(cwd: string, number: number, hostId?: string | null
 
 export function githubComment(cwd: string, number: number, body: string, hostId?: string | null): Promise<null> {
   return callForSession<null>("github.comment", { cwd, number, body }, hostId);
+}
+
+export function githubSetState(cwd: string, number: number, pull: boolean, open: boolean, hostId: string | null): Promise<null> {
+  return callForSession<null>("github.setState", { cwd, number, pull, open }, hostId);
 }
 
 /** `gh pr checkout <n>` in the folder; answers with the branch it left checked out. */

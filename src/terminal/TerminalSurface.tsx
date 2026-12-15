@@ -187,6 +187,7 @@ export function TerminalSurface({
     const handleExit = (code: number | null, id: string) => {
       if (exitedRef.current) return;
       exitedRef.current = true;
+      api.forgetTerminal(id);
       unsubRef.current?.();
       unsubRef.current = null;
       term.write(formatExitRef.current(code));
@@ -329,6 +330,7 @@ export function TerminalSurface({
     const id = hostIdRef.current;
     if (id === null || exitedRef.current) return;
     exitedRef.current = true;
+    api.forgetTerminal(id);
     unsubRef.current?.();
     unsubRef.current = null;
     terminalRef.current?.write(formatExitRef.current("disconnected"));

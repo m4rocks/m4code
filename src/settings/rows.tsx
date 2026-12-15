@@ -67,13 +67,12 @@ export function SettingRow({
     <div
       className={cn(
         "flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5 px-4 py-4 md:gap-y-2 md:px-6 md:py-3",
+        "max-sm:has-[[aria-haspopup],input:not([type=checkbox])]:grid max-sm:grid-cols-[minmax(0,1fr)_auto]",
         className,
       )}
     >
-      {/* The text takes what the control leaves, and a long word in it wraps or truncates: otherwise a long subtitle
-          widens the row and pushes the control out of the dialog. A control that fits beside 14rem of text (a switch,
-          even on a phone) stays there; a wider one wraps under the text. */}
-      <div className="min-w-0 flex-[1_1_14rem]">
+      {/* On phones, fields take the full next line. A reset stays beside the label so it cannot shift the field. */}
+      <div className={cn("min-w-0 flex-[1_1_14rem]", !onReset && "max-sm:col-span-full")}>
         <div className="text-[14px] leading-5 wrap-anywhere text-foreground">{label}</div>
         {description === undefined ? null : (
           <div className="mt-0.5 text-[12.5px] leading-relaxed wrap-anywhere text-subtle-foreground">{description}</div>
@@ -81,7 +80,7 @@ export function SettingRow({
         {children}
       </div>
       {control === undefined && onReset === undefined ? null : (
-        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 max-sm:has-[[aria-haspopup],input:not([type=checkbox])]:contents">
           {onReset === undefined ? null : (
             <Button
               type="button"
@@ -125,7 +124,7 @@ export function SettingSelect<T extends string = string>({
 }) {
   return (
     <Select value={value} onValueChange={(next) => onPick(next as T)} disabled={disabled}>
-      <SelectTrigger size="sm" aria-label={label} className={cn("min-w-40 max-w-full border-border bg-card", className)}>
+      <SelectTrigger size="sm" aria-label={label} className={cn("min-w-40 max-w-full border-border bg-card max-sm:col-span-full max-sm:w-full", className)}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
@@ -167,7 +166,7 @@ export function SettingText({
   return (
     <Input
       aria-label={label}
-      className={cn("h-8 w-56 max-w-full font-mono text-[13px]", className)}
+      className={cn("h-8 w-56 max-w-full font-mono text-[13px] max-sm:col-span-full max-sm:w-full", className)}
       placeholder={placeholder}
       value={shown}
       onChange={(event) => setDraft({ base: value, text: event.target.value })}
@@ -208,7 +207,7 @@ export function SettingNumber({
   };
 
   return (
-    <div className="flex items-center gap-1.5">
+    <div className="flex items-center gap-1.5 max-sm:col-span-full">
       <Input
         aria-label={label}
         inputMode="numeric"

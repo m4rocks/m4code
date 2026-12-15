@@ -86,6 +86,33 @@
           display: grid;
           place-items: center;
         }
+        #startup-recovery {
+          display: none;
+          position: fixed;
+          inset: 62% 1rem auto;
+          text-align: center;
+          font: 15px system-ui, sans-serif;
+          color-scheme: light dark;
+          color: CanvasText;
+        }
+        #root:empty + #startup-recovery, #root:has(#boot) + #startup-recovery {
+          display: block;
+          animation: show-recovery 0s 8s backwards;
+        }
+        @keyframes show-recovery {
+          from { visibility: hidden; }
+          to { visibility: visible; }
+        }
+        #startup-recovery button {
+          margin-top: 12px;
+          min-height: 44px;
+          padding: 0 18px;
+          border: 1px solid currentColor;
+          border-radius: 8px;
+          color: inherit;
+          background: transparent;
+          font: inherit;
+        }
         #boot img {
           width: 72px;
           height: 72px;
@@ -95,6 +122,10 @@
   </head>
   <body>
     <div id="root"><div id="boot"><img src="/icon.png" alt="" /></div></div>
+    <div id="startup-recovery" role="status">
+      m4code is taking longer than usual to start.<br />
+      <button type="button" onclick="location.reload()">Reload app</button>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

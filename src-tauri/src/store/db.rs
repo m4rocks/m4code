@@ -1207,6 +1207,24 @@ impl Db {
         );
     }
 
+    /// An in-flight sync must never recreate a removed link or overwrite a replacement.
+    pub fn update_peer_status(&self, peer: &StoredPeer, advertised_address: Option<&str>) -> bool {
+        matches!(self.lock().execute(
+            "UPDATE peers SET addresses = json_array(coalesce(?8, ?6)), descriptor = json_set(descriptor, '$.hostName', ?1, '$.lastReachedAt', ?2, '$.lastError', ?3)
+             WHERE host_id = ?4 AND token = ?5 AND json_extract(addresses, '$[0]') = ?6
+             AND json_extract(descriptor, '$.returnDeviceId') IS ?7",
+            params![peer.host_name, peer.last_reached_at, peer.last_error, peer.host_id, peer.token, peer.address, peer.return_device_id, advertised_address],
+        ), Ok(1))
+    }
+
+    pub fn move_return_device(&self, old: &str, new: &str) {
+        let _ = self.lock().execute(
+            "UPDATE peers SET descriptor = json_set(descriptor, '$.returnDeviceId', ?2)
+             WHERE json_extract(descriptor, '$.returnDeviceId') = ?1",
+            params![old, new],
+        );
+    }
+
     pub fn remove_peer(&self, host_id: &str) -> Option<StoredPeer> {
         let existing = self.peer(host_id);
         let _ = self.lock().execute("DELETE FROM peers WHERE host_id = ?1", [host_id]);
@@ -1323,6 +1341,20 @@ impl Db {
              window_duration_mins = excluded.window_duration_mins, checked_at = excluded.checked_at",
             params![harness, id, label, used_pct, resets_at, duration, now_ms()],
         );
+    }
+
+    /// A complete reading replaces the previous model groups together. Keep the last reading on failure.
+    pub fn replace_usage_windows(&self, harness: &str, rows: &[StoredWindow]) -> rusqlite::Result<()> {
+        let mut connection = self.lock();
+        let tx = connection.transaction()?;
+        tx.execute("DELETE FROM usage_windows WHERE harness = ?1", [harness])?;
+        for row in rows {
+            tx.execute(
+                "INSERT INTO usage_windows (harness, window_id, label, used_pct, resets_at, window_duration_mins, checked_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![harness, row.id, row.label, row.used_pct, row.resets_at, row.duration_mins, row.checked_at],
+            )?;
+        }
+        tx.commit()
     }
 
     pub fn usage_windows(&self) -> Vec<StoredWindow> {

@@ -49,7 +49,7 @@ pub async fn handle(host: &Arc<Host>, asking: &str, tool: &str, args: &Value, de
     match tool {
         "spawn_subagent" => spawn(host, asking, args).await,
         "list_subagents" => Ok(list(host, asking)),
-        "send_subagent_message" => send(host, asking, args),
+        "send_subagent_message" => send(host, asking, args, deadline).await,
         "wait_subagent" => wait(host, asking, args, deadline).await,
         "stop_subagent" => stop(host, asking, args),
         other => Err(format!("m4code has no answer for {other}.")),
@@ -137,26 +137,26 @@ fn list(host: &Host, asking: &str) -> String {
     if lines.is_empty() { "This session has no subagents.".into() } else { lines.join("\n") }
 }
 
-fn send(host: &Arc<Host>, asking: &str, args: &Value) -> Result<String, String> {
-    let child = child(host, asking, args)?;
-    if child.native {
+async fn send(host: &Arc<Host>, asking: &str, args: &Value, deadline: i64) -> Result<String, String> {
+    let target = child(host, asking, args)?;
+    if target.native {
         return Err("That subagent is managed natively by its harness and cannot receive follow-up messages.".into());
     }
     let prompt = prompt_of(args)?;
-    let parent = host.db.thread(asking);
-    let (host, id) = (host.clone(), child.id.clone());
-    // The follow-up goes in once the child's current turn is over, so its report is that of the follow-up.
-    tokio::spawn(async move {
-        let status = || host.db.thread(&id).map(|t| t.status);
-        if !turn_ends(HANDOFF_PATIENCE, HANDOFF_POLL, status).await {
-            return;
-        }
-        let since = host.db.entries(&id).len();
-        let origin = parent.map(|p| EntryOrigin::Session { id: p.id, title: p.title });
-        let message = QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text: prompt, attachments: vec![], created_at: now_ms(), origin };
-        host.session(&id).send(Command::Send(message, false));
-        watch(&host, &id, since);
-    });
+    // Do not acknowledge a follow-up until the actor accepts it. Leave time to return a useful error to MCP.
+    let left = u64::try_from(deadline - crate::store::now() - 2).unwrap_or(0);
+    let status = || host.db.thread(&target.id).map(|t| t.status);
+    if !turn_ends(Duration::from_secs(left).min(HANDOFF_PATIENCE), HANDOFF_POLL, status).await {
+        return Err("The subagent is still busy. The message was not sent. Retry after its turn ends.".into());
+    }
+    let child = child(host, asking, args)?;
+    let since = host.db.entries(&child.id).len();
+    let origin = host.db.thread(asking).map(|p| EntryOrigin::Session { id: p.id, title: p.title });
+    let message = QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text: prompt, attachments: vec![], created_at: now_ms(), origin };
+    if !host.session(&child.id).send(Command::Send(message, false)) {
+        return Err("The subagent stopped before the message could be sent.".into());
+    }
+    watch(host, &child.id, since);
     Ok(format!("Sent to {}. Its report arrives as a message when its turn ends.", child.id))
 }
 

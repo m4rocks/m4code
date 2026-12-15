@@ -63,18 +63,38 @@ pub fn start(host: Arc<Host>) {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tick.tick().await;
-            let pending = tokio::task::spawn_blocking(crate::mcp::bridge::take_requests).await.unwrap_or_default();
+            let mut pending = tokio::task::spawn_blocking(crate::mcp::bridge::take_requests).await.unwrap_or_default();
+            // A cancellation can be collected in the same scan as its question. Queue Ask before Defer.
+            pending.sort_by_key(|r| r.tool == crate::mcp::bridge::DETACH_ASK);
             // Each request answers on its own task: a question or wait must not hold up the rest.
             for request in pending {
                 let host = host.clone();
-                tokio::spawn(async move { answer(&host, &request).await });
+                if request.tool == crate::mcp::bridge::DETACH_ASK {
+                    if let Some(id) = opt_str(&request.args, "id")
+                        && let Some(session) = host.running_session(requester(&request.from))
+                    {
+                        session.send(Command::Defer(id.to_string()));
+                    }
+                    continue;
+                }
+                if request.tool == "ask_user" {
+                    let wait = ask_user(&host, requester(&request.from), &request.args, request.deadline, request.id.clone());
+                    tokio::spawn(async move {
+                        let result = match wait {
+                            Ok(answer) => answer.await,
+                            Err(error) => Err(error),
+                        };
+                        respond(&request, result);
+                    });
+                } else {
+                    tokio::spawn(async move { respond(&request, handle(&host, &request).await) });
+                }
             }
         }
     });
 }
 
-async fn answer(host: &Arc<Host>, request: &crate::mcp::bridge::Request) {
-    let result = handle(host, request).await;
+fn respond(request: &crate::mcp::bridge::Request, result: Result<String, String>) {
     // Nobody is reading an answer past the deadline; the file would only linger.
     if request.deadline <= crate::store::now() {
         return;
@@ -109,10 +129,7 @@ async fn handle(host: &Arc<Host>, request: &crate::mcp::bridge::Request) -> Resu
             super::worktrees::switch_after_turn(host, asking, wanted, base).await
         }
         tool if crate::mcp::SUBAGENT_TOOLS.contains(&tool) => super::subagents::handle(host, asking, tool, args, request.deadline).await,
-        "ask_user" => ask_user(host, asking, args, request.deadline).await,
         "ask_user_async" => ask_later(host, asking, args),
-        // `ask_user` already turns its question into one answered by a message when it stops waiting.
-        crate::mcp::bridge::DETACH_ASK => Ok(String::new()),
         other => Err(format!("m4code has no answer for {other}.")),
     }
 }
@@ -961,6 +978,11 @@ async fn set_session_device(host: &Arc<Host>, asking: &str, args: &Value) -> Res
     let new_title = created["title"].as_str().unwrap_or(&transfer.title);
     let new_folder = created["folder"].as_str().unwrap_or("");
 
+    if new_id.is_empty() {
+        return Err("The destination did not confirm a new session ID. The original was left in place.".into());
+    }
+    let partial = |why: String| format!("Created session {new_id} on {dest_label}, but could not archive {target_id}: {why}");
+
     // 3. Archive the old copy on the source device and leave a clear notice where it went.
     let is_self = matches!(source_target, DeviceTarget::Local) && !asking.is_empty() && target_id == asking;
     match &source_target {
@@ -982,11 +1004,11 @@ async fn set_session_device(host: &Arc<Host>, asking: &str, args: &Value) -> Res
                     }
                 });
             } else {
-                let _ = super::rpc::set_archived(host, target_id, true);
+                super::rpc::set_archived(host, target_id, true).map_err(|e| partial(e.message))?;
             }
         }
         DeviceTarget::Peer(peer) => {
-            let _ = forward_to_peer(host, peer, "archive_session", json!({ "id": target_id, "archived": true }), asking, None, PEER_BRIDGE_TIMEOUT).await;
+            forward_to_peer(host, peer, "archive_session", json!({ "id": target_id, "archived": true }), asking, None, PEER_BRIDGE_TIMEOUT).await.map_err(partial)?;
         }
     }
 
@@ -1133,33 +1155,36 @@ fn archive_session_local(host: &Arc<Host>, _asking: &str, args: &Value) -> Resul
 // ---- questions --------------------------------------------------------------------------------------------------
 
 /// Shows the question in the asking session's chat, like a question the agent asks over ACP, and waits for the user.
-/// The helper gives up at `deadline`; the question is then withdrawn so it does not linger unanswerable.
-async fn ask_user(host: &Arc<Host>, asking: &str, args: &Value, deadline: i64) -> Result<String, String> {
-    let shown = question(args)?;
-    let id = shown.id().to_string();
+/// Enqueue synchronously so a later cancellation always finds the question. Only waiting for the answer is async.
+fn ask_user(host: &Arc<Host>, asking: &str, args: &Value, deadline: i64, id: String)
+    -> Result<impl Future<Output = Result<String, String>> + use<>, String>
+{
+    let shown = question(args, id.clone())?;
     let session = host.running_session(asking).ok_or("This session is not running, so nobody can see a question.")?;
     let (reply, answer) = tokio::sync::oneshot::channel();
     if !session.send(Command::Ask { shown, asker: Asker::Tool(reply) }) {
         return Err("This session stopped before the question could be shown.".into());
     }
-    let wait = Duration::from_secs(deadline.saturating_sub(crate::store::now()).max(0) as u64);
-    match tokio::time::timeout(wait, answer).await {
-        Ok(Ok(answers)) => Ok(match answers.get("answer") {
-            Some(Value::Array(chosen)) => chosen.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "),
-            Some(Value::String(chosen)) => chosen.clone(),
-            _ => return Err("The user answered with nothing selected.".into()),
-        }),
-        Ok(Err(_)) => Err("The user dismissed the question.".into()),
-        Err(_) => {
-            session.send(Command::Defer(id));
-            Err(crate::mcp::bridge::DETACHED_ASK.into())
+    Ok(async move {
+        let wait = Duration::from_secs(deadline.saturating_sub(crate::store::now()).max(0) as u64);
+        match tokio::time::timeout(wait, answer).await {
+            Ok(Ok(answers)) => Ok(match answers.get("answer") {
+                Some(Value::Array(chosen)) => chosen.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "),
+                Some(Value::String(chosen)) => chosen.clone(),
+                _ => return Err("The user answered with nothing selected.".into()),
+            }),
+            Ok(Err(_)) => Err("The user dismissed the question.".into()),
+            Err(_) => {
+                session.send(Command::Defer(id));
+                Err(crate::mcp::bridge::DETACHED_ASK.into())
+            }
         }
-    }
+    })
 }
 
 /// `ask_user_async`: show the question and return at once; the answer reaches the session as the user's next message.
 fn ask_later(host: &Arc<Host>, asking: &str, args: &Value) -> Result<String, String> {
-    let shown = question(args)?;
+    let shown = question(args, uuid::Uuid::now_v7().to_string())?;
     let session = host.running_session(asking).ok_or("This session is not running, so nobody can see a question.")?;
     if !session.send(Command::Ask { shown, asker: Asker::Message }) {
         return Err("This session stopped before the question could be shown.".into());
@@ -1168,7 +1193,7 @@ fn ask_later(host: &Arc<Host>, asking: &str, args: &Value) -> Result<String, Str
 }
 
 /// The `ask_user` arguments as a one-field question whose option values are their labels, so the answer reads back.
-fn question(args: &Value) -> Result<PendingRequest, String> {
+fn question(args: &Value, id: String) -> Result<PendingRequest, String> {
     let title = opt_str(args, "question").ok_or("Give a non-empty `question`.")?;
     let options: Vec<ElicitationOption> = args["options"]
         .as_array()
@@ -1188,7 +1213,7 @@ fn question(args: &Value) -> Result<PendingRequest, String> {
     }
     let kind = if args["multi_select"].as_bool().unwrap_or(false) { ElicitationKind::MultiChoice } else { ElicitationKind::Choice };
     Ok(PendingRequest::Question {
-        id: uuid::Uuid::now_v7().to_string(),
+        id,
         title: title.to_string(),
         fields: vec![ElicitationField { title: title.to_string(), field: "answer".into(), kind, options, note: None }],
     })

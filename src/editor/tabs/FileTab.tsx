@@ -4,8 +4,8 @@ import { toast } from "sonner";
 
 import { api } from "@/runtime/api";
 
-import { fileProblem, fileProblemMessage, languageForPath, type FileProblem } from "../editor.logic";
-import { useEditor } from "../editorStore";
+import { tabKey, fileProblem, fileProblemMessage, languageForPath, type FileProblem } from "../editor.logic";
+import { useEditor, type EditorTab } from "../editorStore";
 import { EDITOR_OPTIONS, modelPath, monacoTheme } from "../monacoSetup";
 import { ensureLanguageServer } from "../languageServer";
 import { useFileChanged } from "../useFileChanged";
@@ -33,43 +33,45 @@ function rememberFileView(path: string, next: Exclude<View, { kind: "loading" }>
  * from the store, so an unsaved edit survives a look at another tab. A file the host says is binary or enormous
  * shows a sentence instead of the editor.
  */
-export function FileTab({ path, root }: { path: string; root: string | null }) {
+export function FileTab({ tab, root }: { tab: Extract<EditorTab, { kind: "file" }>; root: string | null }) {
+  const { path, hostId } = tab;
+  const key = tabKey(tab);
   const mode = useThemeMode();
-  const draft = useEditor((store) => store.drafts[path]);
+  const draft = useEditor((store) => store.drafts[key]);
   const setDraft = useEditor((store) => store.setDraft);
   const revision = useFileChanged(path);
   const language = languageForPath(path);
 
   useEffect(() => {
-    if (root !== null) ensureLanguageServer(root, language);
-  }, [root, language]);
-  const [view, setView] = useState<View>(() => fileViewCache.get(path) ?? { kind: "loading" });
+    if (root !== null) ensureLanguageServer(root, language, hostId);
+  }, [root, language, hostId]);
+  const [view, setView] = useState<View>(() => fileViewCache.get(key) ?? { kind: "loading" });
   const [generation, setGeneration] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
     api
-      .readFile(path)
+      .readFile(path, hostId)
       .then((file) => {
         if (cancelled) return;
         const problem = fileProblem(file);
         if (problem !== null) {
           const next: Exclude<View, { kind: "loading" }> = { kind: "problem", problem, size: file.size };
-          rememberFileView(path, next);
+          rememberFileView(key, next);
           setView(next);
           return;
         }
         const nextText = file.text ?? "";
-        const prevCached = fileViewCache.get(path);
+        const prevCached = fileViewCache.get(key);
         const unchanged = prevCached?.kind === "ready" && prevCached.text === nextText;
         const next: Exclude<View, { kind: "loading" }> = { kind: "ready", text: nextText };
-        rememberFileView(path, next);
+        rememberFileView(key, next);
         // The disk copy always lands in the view, even with an unsaved edit in front of it: the draft is what the
         // reader sees, and the view is the baseline a save leaves behind. Skipping it here used to leave the tab
         // on "Reading file…" forever once the draft was saved away.
         setView(next);
         // A draft keeps the mounted editor as it is, and an unchanged SWR revalidation does not remount Monaco.
-        if (!unchanged && useEditor.getState().drafts[path] === undefined) {
+        if (!unchanged && useEditor.getState().drafts[key] === undefined) {
           setGeneration((current) => current + 1);
         }
       })
@@ -81,15 +83,15 @@ export function FileTab({ path, root }: { path: string; root: string | null }) {
     return () => {
       cancelled = true;
     };
-  }, [path, revision]);
+  }, [path, revision, key, hostId]);
 
   function save(text: string): void {
     api
-      .writeFile(path, text)
+      .writeFile(path, text, hostId)
       .then(() => {
-        setDraft(path, null);
+        useEditor.getState().saved(key, text);
         // The saved text is the new baseline, whatever the view held before; a problem view stays put until reread.
-        rememberFileView(path, { kind: "ready", text });
+        rememberFileView(key, { kind: "ready", text });
         setView((current) => (current.kind === "problem" ? current : { kind: "ready", text }));
       })
       .catch((error: unknown) => {
@@ -128,7 +130,7 @@ export function FileTab({ path, root }: { path: string; root: string | null }) {
       }}
       onChange={(value) => {
         if (value === undefined) return;
-        setDraft(path, value === baseline ? null : value);
+        setDraft(key, value === baseline ? null : value);
       }}
     />
   );

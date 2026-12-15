@@ -193,8 +193,7 @@ function builtInFeatures(enabled: boolean): void {
 }
 
 /** Starts the host's language server for a file of `language` in `root`, unless its server runs already. */
-export function ensureLanguageServer(root: string, language: string): void {
-  const hostId = activeSessionHostId();
+export function ensureLanguageServer(root: string, language: string, hostId = activeSessionHostId()): void {
   const key = `${hostId}:${language}`;
   if (hostId === null || settled.has(key)) return;
   settled.add(key);

@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
+import { copyText } from "@/chat/actions";
 import { ChatMarkdown } from "@/chat/markdown/ChatMarkdown";
 import { cn } from "@/lib/utils";
 import type { GithubDetail } from "@/protocol/GithubDetail";
@@ -53,7 +54,8 @@ export function GithubDetailColumn({
   onOpenUrl,
   onComment,
   onAsk,
-  onCheckout,
+  onAction,
+  pending,
 }: {
   item: GithubItem;
   detail: GithubDetail | undefined;
@@ -66,7 +68,8 @@ export function GithubDetailColumn({
   onOpenUrl: (url: string) => void;
   onComment: (body: string) => Promise<unknown>;
   onAsk: (action: AgentAction) => void;
-  onCheckout: () => void;
+  onAction: (operation: "checkout" | "close" | "reopen") => void;
+  pending: "checkout" | "close" | "reopen" | null;
 }) {
   const [tab, setTab] = useState<Tab>("conversation");
   const pr = detail?.pr ?? null;
@@ -140,6 +143,18 @@ export function GithubDetailColumn({
             Open on GitHub
           </Button>
 
+          {item.kind === "pulls" && (
+            <Button size="sm" variant="outline" className="h-6 px-2 text-[12.5px]" disabled={pending !== null}
+              onClick={() => onAction("checkout")}>
+              {pending === "checkout" ? "Checking out..." : "Check out"}
+            </Button>
+          )}
+          {item.state !== "merged" && (repo?.info.canTriage || detail?.mine) && (
+            <Button size="sm" variant="outline" className="h-6 px-2 text-[12.5px]" disabled={pending !== null || !detail}
+              onClick={() => onAction(item.state === "open" ? "close" : "reopen")}>
+              {pending === "close" ? "Closing..." : pending === "reopen" ? "Reopening..." : item.state === "open" ? "Close" : "Reopen"}
+            </Button>
+          )}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button variant="outline" size="sm" aria-label="More actions" className="size-6 justify-center border-panel-border p-0">
@@ -147,8 +162,8 @@ export function GithubDetailColumn({
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start" className="w-[200px]">
-              <DropdownMenuItem className="text-[13.5px]" onSelect={onCheckout}>Check out locally</DropdownMenuItem>
-              <DropdownMenuItem className="text-[13.5px]" onSelect={() => onOpenUrl(item.url)}>Open on GitHub</DropdownMenuItem>
+              <DropdownMenuItem className="text-[13.5px]" onSelect={() => copyText(item.url)}>Copy link</DropdownMenuItem>
+              <DropdownMenuItem className="text-[13.5px]" onSelect={() => copyText(item.title)}>Copy title</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
 
@@ -162,10 +177,9 @@ export function GithubDetailColumn({
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto">
-        {error ? (
-          <ListError error={error} />
-        ) : !detail ? (
-          <DetailSkeleton />
+        {error ? <ListError error={error} /> : null}
+        {!detail ? (
+          error ? null : <DetailSkeleton />
         ) : (
           <>
             <MetaCard detail={detail} />
@@ -531,7 +545,9 @@ function CommentBox({ onComment }: { onComment: (body: string) => Promise<unknow
     setSending(true);
     try {
       await onComment(text);
-      setBody("");
+      setBody((current) => current === body ? "" : current);
+    } catch {
+      // The pane reports the error. Keep the draft for retry.
     } finally {
       setSending(false);
     }

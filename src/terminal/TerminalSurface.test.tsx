@@ -18,6 +18,7 @@ const { mocks } = vi.hoisted(() => {
       instances,
       terminalInput: vi.fn(() => Promise.resolve(null)),
       resizeTerminal: vi.fn(() => Promise.resolve(null)),
+      forgetTerminal: vi.fn(),
       closeTerminal: vi.fn(() => Promise.resolve(null)),
     },
   };
@@ -90,6 +91,7 @@ vi.mock("@/runtime/api", () => ({
   api: {
     terminalInput: mocks.terminalInput,
     resizeTerminal: mocks.resizeTerminal,
+    forgetTerminal: mocks.forgetTerminal,
     closeTerminal: mocks.closeTerminal,
   },
 }));
@@ -123,6 +125,7 @@ beforeEach(() => {
   mocks.listeners.clear();
   mocks.terminalInput.mockClear();
   mocks.resizeTerminal.mockClear();
+  mocks.forgetTerminal.mockClear();
   mocks.closeTerminal.mockClear();
 });
 
@@ -158,6 +161,7 @@ describe("TerminalSurface", () => {
     await waitFor(() => expect(onExit).toHaveBeenCalledWith(0, "pty-1"));
     expect(onOpen).toHaveBeenCalledWith("pty-1");
     expect(mocks.instances[0].writes).toEqual(["hello world", "\r\n[exited with code 0]\r\n"]);
+    expect(mocks.forgetTerminal).toHaveBeenCalledWith("pty-1");
     expect(mocks.closeTerminal).not.toHaveBeenCalled();
   });
 
@@ -175,6 +179,7 @@ describe("TerminalSurface", () => {
 
     rerender(<TerminalSurface open={() => Promise.resolve("pty-2")} onExit={onExit} connected={false} />);
     expect(onExit).toHaveBeenCalledWith("disconnected", "pty-2");
+    expect(mocks.forgetTerminal).toHaveBeenCalledWith("pty-2");
 
     mocks.terminalInput.mockClear();
     mocks.instances[0].onDataCb?.("ignored");

@@ -20,35 +20,42 @@ self.addEventListener("fetch", (event) => {
 
 /** The network's page when it answers, so a new release shows at once; the last one kept when it does not. */
 async function page(request) {
-  const cache = await caches.open(CACHE);
+  // Mobile browsers can deny Cache Storage or evict it under storage pressure.
+  // A cache failure must never turn a valid network response into a failed launch.
+  const cache = await caches.open(CACHE).catch(() => null);
   try {
-    const response = await fetch(request);
+    const response = await fetch(request, { cache: "no-cache" });
     if (response.ok && (response.headers.get("content-type") ?? "").includes("text/html")) {
-      await cache.put("/", response.clone());
+      await cache?.put("/", response.clone()).catch(() => {});
     }
     return response;
   } catch {
-    return (await cache.match("/")) ?? Response.error();
+    return (await cache?.match("/")) ?? Response.error();
   }
 }
 
 async function asset(request, event) {
-  const cache = await caches.open(CACHE);
-  const kept = await cache.match(request);
+  const cache = await caches.open(CACHE).catch(() => null);
+  if (!cache) return fetch(request);
+  const kept = await cache.match(request).catch(() => null);
   if (kept) {
     // Put back at the end, so the oldest dropped below are the ones no release uses any more.
-    event.waitUntil(cache.put(request, kept.clone()));
+    event.waitUntil(cache.put(request, kept.clone()).catch(() => {}));
     return kept;
   }
   const response = await fetch(request);
   // A file a newer release removed comes back as the app page (the host answers every path with it): never kept as
   // the file.
   if (response.ok && !(response.headers.get("content-type") ?? "").includes("text/html")) {
-    await cache.put(request, response.clone());
-    const assets = (await cache.keys()).filter((key) => new URL(key.url).pathname.startsWith("/assets/"));
-    for (const key of assets.slice(0, Math.max(0, assets.length - MAX_ASSETS))) await cache.delete(key);
+    event.waitUntil(keepAsset(cache, request, response.clone()).catch(() => {}));
   }
   return response;
+}
+
+async function keepAsset(cache, request, response) {
+  await cache.put(request, response);
+  const assets = (await cache.keys()).filter((key) => new URL(key.url).pathname.startsWith("/assets/"));
+  for (const key of assets.slice(0, Math.max(0, assets.length - MAX_ASSETS))) await cache.delete(key);
 }
 
 /** One notice per session: a newer one replaces the last, and still alerts. */

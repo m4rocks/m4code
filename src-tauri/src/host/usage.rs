@@ -254,7 +254,8 @@ pub fn record_rate_limit(host: &Host, harness: Harness, kind: &str, utilization:
 /// Returns true if at least one window had a utilization reading to store.
 fn store(host: &Host, harness: Harness, pools: Vec<Pool>) -> bool {
     let split = pools.len() > 1;
-    let mut stored = false;
+    let mut rows = Vec::new();
+    let checked_at = now_ms();
     for pool in pools {
         let windows = [("five_hour", "5-hour", pool.usage.five_hour, FIVE_HOUR_MINS), ("seven_day", "7-day", pool.usage.seven_day, WEEK_MINS)];
         for (key, label, limit, duration_mins) in windows {
@@ -263,11 +264,13 @@ fn store(host: &Host, harness: Harness, pools: Vec<Pool>) -> bool {
             // An adapter that splits its limits by model group needs a row per group.
             let (id, label) = if split { (format!("{}-{key}", slug(&pool.name)), format!("{} {label}", pool.name)) } else { (key.to_string(), label.to_string()) };
             let used_pct = (utilization * 100.0).clamp(0.0, 100.0);
-            host.db.save_usage_window(harness.key(), &id, &label, Some(used_pct), limit.resets_at.map(|seconds| seconds * 1000), Some(duration_mins));
-            stored = true;
+            rows.push(crate::store::db::StoredWindow {
+                harness: harness.key().into(), id, label, used_pct: Some(used_pct), checked_at,
+                resets_at: limit.resets_at.map(|seconds| seconds * 1000), duration_mins: Some(duration_mins),
+            });
         }
     }
-    stored
+    !rows.is_empty() && host.db.replace_usage_windows(harness.key(), &rows).is_ok()
 }
 
 fn parse_harness(key: &str) -> Option<Harness> {
@@ -294,6 +297,24 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let host = Host::open(dir.path().to_path_buf()).unwrap();
         (host, dir)
+    }
+
+    #[tokio::test]
+    async fn changing_model_groups_replaces_only_the_reporting_harness() {
+        let (host, _dir) = host();
+        let pool = |name: &str| Pool {
+            name: name.into(),
+            usage: crate::store::UsageLimits {
+                five_hour: Some(crate::store::RateLimit { utilization: Some(0.5), ..Default::default() }),
+                ..Default::default()
+            },
+        };
+        assert!(store(&host, Harness::Claude, vec![pool("other")]));
+        assert!(store(&host, Harness::Codex, vec![pool("a"), pool("b")]));
+        assert_eq!(host.db.usage_windows().len(), 3);
+        assert!(store(&host, Harness::Codex, vec![pool("a")]));
+        assert!(!store(&host, Harness::Codex, vec![]));
+        assert_eq!(host.db.usage_windows().len(), 2);
     }
 
     #[test]

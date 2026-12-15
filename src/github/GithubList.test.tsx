@@ -47,6 +47,7 @@ function renderList({
   loading = false,
   error = null,
   issuesEnabled = true,
+  onLoadMore,
   onOpen = () => undefined,
 }: {
   query?: ListQuery;
@@ -54,6 +55,7 @@ function renderList({
   loading?: boolean;
   error?: unknown;
   issuesEnabled?: boolean | null;
+  onLoadMore?: () => void;
   onOpen?: (item: GithubItem) => void;
 } = {}) {
   return render(
@@ -66,6 +68,7 @@ function renderList({
       issuesEnabled={issuesEnabled}
       now={now}
       onAction={() => undefined}
+      onLoadMore={onLoadMore}
       onOpen={onOpen}
     />,
   );
@@ -74,6 +77,26 @@ function renderList({
 afterEach(() => cleanup());
 
 describe("GithubList", () => {
+  it("offers the next page without losing the current rows", () => {
+    const onLoadMore = vi.fn();
+    renderList({ data: page([item()], { total: 32, next: "cursor" }), onLoadMore });
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    expect(onLoadMore).toHaveBeenCalledOnce();
+    expect(screen.getByText("Showing 1 of 32")).toBeDefined();
+  });
+
+  it("cancels a search without closing the pane on Escape", () => {
+    renderList();
+    const escape = vi.fn();
+    document.addEventListener("keydown", escape, { once: true });
+    const input = screen.getByLabelText("Search issues and pull requests") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "draft" } });
+    fireEvent.keyDown(input, { key: "Escape" });
+    document.removeEventListener("keydown", escape);
+    expect(input.value).toBe("is:open");
+    expect(escape).not.toHaveBeenCalled();
+  });
+
   it("shows the state the query is in, so a filter is never invisible", () => {
     renderList();
     expect((screen.getByLabelText("Search issues and pull requests") as HTMLInputElement).value).toBe("is:open");

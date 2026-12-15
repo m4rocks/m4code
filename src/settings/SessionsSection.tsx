@@ -164,7 +164,7 @@ export function SessionsSection() {
               align="end"
               modal
               ariaLabel="Default model"
-              className="min-w-40"
+              className="min-w-40 max-sm:col-span-full max-sm:w-full"
             />
           }
         />
@@ -316,7 +316,7 @@ export function SessionsSection() {
               align="end"
               modal
               ariaLabel="Text generation model"
-              className="min-w-40"
+              className="min-w-40 max-sm:col-span-full max-sm:w-full"
             />
           }
         />

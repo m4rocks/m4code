@@ -16,6 +16,7 @@ import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 import type { GithubItem } from "@/protocol/GithubItem";
 import type { GithubPage } from "@/protocol/GithubPage";
+import { Button } from "@/ui/button";
 import { Input } from "@/ui/input";
 import { Tabs, TabsList, TabsTrigger } from "@/ui/tabs";
 import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from "@/ui/command";
@@ -59,6 +60,8 @@ export function GithubList({
   query,
   page,
   loading,
+  loadingMore,
+  onLoadMore,
   error,
   selected,
   issuesEnabled,
@@ -69,6 +72,8 @@ export function GithubList({
   query: ListQuery;
   page: GithubPage | undefined;
   loading: boolean;
+  loadingMore?: boolean;
+  onLoadMore?: () => void;
   error: unknown;
   /** The number the detail column is showing, so its row stays lit. */
   selected: number | null;
@@ -128,9 +133,14 @@ export function GithubList({
         )}
       </div>
 
-      {error === null && items.length > 0 && page ? (
-        <div className="shrink-0 border-t border-border px-3 py-1.5 text-[12px] text-subtle-foreground">
+      {items.length > 0 && page ? (
+        <div className="flex shrink-0 items-center justify-between border-t border-border px-3 py-1.5 text-[12px] text-subtle-foreground">
           {page.next === null ? `${plural(page.total, "result")}` : `Showing ${items.length} of ${page.total}`}
+          {page.next && onLoadMore ? (
+            <Button size="sm" variant="outline" className="h-7" disabled={loadingMore} onClick={onLoadMore}>
+              {loadingMore ? "Loading..." : error ? "Retry loading more" : "Load more"}
+            </Button>
+          ) : null}
         </div>
       ) : null}
     </div>
@@ -157,6 +167,7 @@ function SearchBox({ query, onAction }: { query: ListQuery; onAction: (action: Q
             onAction({ type: "search", text: event.currentTarget.value });
             setDraft(null);
           } else if (event.key === "Escape") {
+            event.stopPropagation();
             setDraft(null);
             event.currentTarget.blur();
           }

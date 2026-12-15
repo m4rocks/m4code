@@ -30,6 +30,7 @@ export function EditorPane() {
   const threadId = useSelection((state) => state.threadId);
   const thread = useAppStore((state) => (threadId === null ? undefined : state.threads[threadId]));
   const environments = useAppStore((state) => state.environments);
+  const activeHostId = useAppStore((state) => state.activeSessionHostId);
   const primaryHostId = useAppStore((state) => state.primaryHostId);
   const projects = useAppStore((state) => state.projects);
   const threads = useAppStore((state) => state.threads);
@@ -83,14 +84,14 @@ export function EditorPane() {
             <Suspense
               fallback={<div className="flex h-full items-center justify-center text-xs text-subtle-foreground">Loading editor…</div>}
             >
-              <FileTab key={tab.path} path={tab.path} root={root} />
+              <FileTab key={tabKey(tab)} tab={tab} root={root} />
             </Suspense>
           ) : (
             <DiffTab key={tabKey(tab)} tab={tab} />
           )}
         </div>
       </div>
-      <QuickOpen root={root} />
+      <QuickOpen key={JSON.stringify([activeHostId, root])} root={root} />
     </div>
   );
 }

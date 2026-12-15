@@ -24,7 +24,7 @@ import { NEW_SESSION_DRAFT, useComposerDraft } from "@/composer/composerDraft";
 import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 import type { DirEntry } from "@/protocol/DirEntry";
-import { api } from "@/runtime/api";
+import { activeSessionHostId, api } from "@/runtime/api";
 import { lastPathSegment } from "@/lib/path";
 import { usePlatform } from "@/platform/usePlatform";
 import { useSelection } from "@/runtime/selection";
@@ -64,9 +64,10 @@ export function FileTree({ root }: { root: string }) {
 }
 
 function Level({ root, path, depth }: { root: string; path: string | null; depth: number }) {
+  const hostId = activeSessionHostId();
   const listing = useQuery<DirEntry[]>({
-    queryKey: ["files", root, path],
-    queryFn: () => api.listFiles(root, path ?? undefined),
+    queryKey: ["files", root, path, hostId],
+    queryFn: () => api.listFiles(root, path ?? undefined, hostId),
     staleTime: 10_000,
   });
   if (listing.isError) {
@@ -165,11 +166,11 @@ function EntryMenu({
         <ContextMenuSeparator />
         {isRoot ? null : (
           <>
-            <ContextMenuItem onSelect={() => useFileTreeUi.getState().setClipboard({ path: entry.path, cut: true })}>
+            <ContextMenuItem onSelect={() => useFileTreeUi.getState().setClipboard({ hostId: activeSessionHostId(), path: entry.path, cut: true })}>
               <Scissors aria-hidden />
               Cut
             </ContextMenuItem>
-            <ContextMenuItem onSelect={() => useFileTreeUi.getState().setClipboard({ path: entry.path, cut: false })}>
+            <ContextMenuItem onSelect={() => useFileTreeUi.getState().setClipboard({ hostId: activeSessionHostId(), path: entry.path, cut: false })}>
               <Copy aria-hidden />
               Copy
             </ContextMenuItem>

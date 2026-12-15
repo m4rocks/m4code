@@ -115,7 +115,7 @@ export function tabKey(tab: EditorTab): string {
   switch (tab.kind) {
     case "file":
       // The tree hands out the host's `C:\…\a.ts`, quick open and chat links `C:\…/a.ts`: one file, one tab.
-      return `file:${normalizePath(tab.path)}`;
+      return `file:${tab.hostId ?? ""}:${normalizePath(tab.path)}`;
     case "diff":
       return `diff:${tab.cwd}:${tab.path ?? ""}:${tab.staged ? "staged" : "worktree"}`;
     case "checkpoint":
@@ -183,7 +183,7 @@ export function isSamePath(left: string, right: string): boolean {
   return normalizePath(left) === normalizePath(right);
 }
 
-function normalizePath(path: string): string {
+export function normalizePath(path: string): string {
   // Windows drive letters come either way (`C:` from the host, `c:` from a `file:` URI); case means nothing there.
   return path.replace(/\\/g, "/").replace(/\/+$/, "").replace(/^([a-z]):/, (drive) => drive.toUpperCase());
 }

@@ -4,7 +4,7 @@ import { create } from "zustand";
 
 import { notifyFailure } from "@/chat/actions";
 import type { DirEntry } from "@/protocol/DirEntry";
-import { api } from "@/runtime/api";
+import { activeSessionHostId, api } from "@/runtime/api";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -19,7 +19,7 @@ import { Button } from "@/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/ui/dialog";
 import { Input } from "@/ui/input";
 
-import { basename, dirname, isSamePath, joinPath } from "./editor.logic";
+import { basename, dirname, isSamePath, joinPath, tabKey } from "./editor.logic";
 import { useEditor } from "./editorStore";
 
 /**
@@ -34,7 +34,7 @@ type Prompt =
   | { kind: "delete"; entry: DirEntry };
 
 interface FileTreeUi {
-  clipboard: { path: string; cut: boolean } | null;
+  clipboard: { hostId: string | null; path: string; cut: boolean } | null;
   prompt: Prompt | null;
   setClipboard: (clipboard: FileTreeUi["clipboard"]) => void;
   ask: (prompt: Prompt | null) => void;
@@ -54,10 +54,10 @@ function within(path: string, folder: string): boolean {
 }
 
 /** Tabs showing a file that has moved or gone close, rather than saving into a path that no longer exists. */
-function closeTabsUnder(path: string): void {
+function closeTabsUnder(path: string, hostId: string | null): void {
   const editor = useEditor.getState();
   for (const tab of editor.tabs) {
-    if (tab.kind === "file" && within(tab.path, path)) useEditor.getState().closeTab(tab);
+    if (tab.kind === "file" && tab.hostId === hostId && within(tab.path, path)) useEditor.getState().closeTab(tab);
   }
 }
 
@@ -72,11 +72,12 @@ export async function pasteInto(folder: string, refresh: () => void): Promise<vo
   const clipboard = useFileTreeUi.getState().clipboard;
   if (clipboard === null) return;
   try {
+    if (clipboard.hostId !== activeSessionHostId()) throw new Error("Paste on the device you copied from.");
     if (clipboard.cut) {
       const to = joinPath(folder, basename(clipboard.path));
       if (!isSamePath(to, clipboard.path)) {
         await api.renameFile(clipboard.path, to);
-        closeTabsUnder(clipboard.path);
+        useEditor.getState().moveFiles(clipboard.hostId, clipboard.path, to);
       }
       useFileTreeUi.getState().setClipboard(null);
     } else {
@@ -106,16 +107,17 @@ function NameDialog({ prompt, onDone }: { prompt: Extract<Prompt, { kind: "new" 
     if (problem !== null || busy) return;
     setBusy(true);
     try {
+      const hostId = activeSessionHostId();
       if (prompt.kind === "rename") {
         const to = joinPath(dirname(prompt.entry.path) ?? "", name);
         if (!isSamePath(to, prompt.entry.path)) {
           await api.renameFile(prompt.entry.path, to);
-          closeTabsUnder(prompt.entry.path);
+          useEditor.getState().moveFiles(hostId, prompt.entry.path, to);
         }
       } else {
         const path = joinPath(prompt.folder, name);
         await api.createFile(path, prompt.dir);
-        if (!prompt.dir) useEditor.getState().open({ kind: "file", path });
+        if (!prompt.dir) useEditor.getState().open({ kind: "file", path, hostId });
       }
       onDone();
     } catch (error) {
@@ -176,6 +178,11 @@ export function FileTreeDialogs({ root }: { root: string }) {
   if (prompt === null) return null;
   if (prompt.kind !== "delete") return <NameDialog key={JSON.stringify(prompt)} prompt={prompt} onDone={done} />;
   const { entry } = prompt;
+  const hostId = activeSessionHostId();
+  const editor = useEditor.getState();
+  const dirty = editor.tabs.some((tab) =>
+    tab.kind === "file" && tab.hostId === hostId && within(tab.path, entry.path) && editor.drafts[tabKey(tab)] !== undefined,
+  );
   return (
     <AlertDialog open onOpenChange={(open) => !open && useFileTreeUi.getState().ask(null)}>
       <AlertDialogContent>
@@ -185,22 +192,23 @@ export function FileTreeDialogs({ root }: { root: string }) {
             {entry.dir
               ? "The folder and everything in it are deleted from the host. This cannot be undone."
               : "The file is deleted from the host. This cannot be undone."}
+            {dirty && " This also discards unsaved edits in the editor."}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel>Cancel</AlertDialogCancel>
           <AlertDialogAction
-            onClick={() =>
+            onClick={() => {
               void api
-                .deleteFile(entry.path)
+                .deleteFile(entry.path, hostId)
                 .then(() => {
-                  closeTabsUnder(entry.path);
+                  closeTabsUnder(entry.path, hostId);
                   const clipboard = useFileTreeUi.getState().clipboard;
-                  if (clipboard !== null && within(clipboard.path, entry.path)) useFileTreeUi.getState().setClipboard(null);
+                  if (clipboard?.hostId === hostId && within(clipboard.path, entry.path)) useFileTreeUi.getState().setClipboard(null);
                 })
                 .catch((error: unknown) => notifyFailure(`Could not delete ${entry.name}`, error))
-                .finally(done)
-            }
+                .finally(done);
+            }}
           >
             Delete
           </AlertDialogAction>

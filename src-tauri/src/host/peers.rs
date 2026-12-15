@@ -441,11 +441,8 @@ pub async fn apply_sync_payload(host: &Arc<Host>, incoming: SyncPayload) -> (Syn
         if !incoming.from_host_name.is_empty() {
             existing.host_name = incoming.from_host_name.clone();
         }
-        if let Some(addr) = incoming.from_address.as_deref().and_then(|a| normalize_peer_origin(a).ok()) {
-            existing.address = addr;
-        }
-        host.db.upsert_peer(&existing);
-        if !was_reachable {
+        let address = incoming.from_address.as_deref().and_then(|a| normalize_peer_origin(a).ok());
+        if host.db.update_peer_status(&existing, address.as_deref()) && !was_reachable {
             peers_changed = true;
         }
     }
@@ -537,9 +534,10 @@ pub async fn apply_sync_payload(host: &Arc<Host>, incoming: SyncPayload) -> (Syn
     // Merge managed skills with per-skill LWW timestamps.
     let mut skills_dirty = false;
     for (name, entry) in incoming.skills {
-        if !skills::valid_skill_name(&name) {
+        if name != entry.name || !skills::valid_skill_name(&name) {
             continue;
         }
+        let _guard = host.skill_sync.lock().await;
         let current = host
             .db
             .setting(SKILLS_SYNC_SCOPE, &name)
@@ -580,84 +578,50 @@ pub async fn apply_sync_payload(host: &Arc<Host>, incoming: SyncPayload) -> (Syn
 async fn apply_synced_skill(host: &Arc<Host>, entry: &SyncSkillEntry) -> bool {
     let root = host.data.join("skills");
     if entry.deleted {
-        let mut config = host.settings().skills;
-        let removed = config.remove(&entry.name);
-        if removed
-            && let Ok(val) = serde_json::to_value(&config)
-        {
-            let _ = host.apply_synced_setting("skills", val);
-        }
         let name = entry.name.clone();
         let projects: Vec<PathBuf> = host.db.projects().into_iter().map(|p| PathBuf::from(p.path)).collect();
-        let _ = tokio::task::spawn_blocking(move || {
-            if let Some(home) = crate::platform::home_dir() {
-                let _ = skills::uninstall(&root, &home, &name, &projects);
-            }
-        })
-        .await;
-        return true;
+        let Some(home) = crate::platform::home_dir() else { return false };
+        if !matches!(tokio::task::spawn_blocking(move || skills::uninstall(&root, &home, &name, &projects)).await, Ok(Ok(()))) {
+            return false;
+        }
+        let mut config = host.settings().skills;
+        return !config.remove(&entry.name)
+            || serde_json::to_value(&config).is_ok_and(|val| host.apply_synced_setting("skills", val).is_ok());
     }
 
-    let mut config = host.settings().skills;
-    let skill_dir = root.join(&entry.name);
-    let skill_file = skill_dir.join("SKILL.md");
-    if !skill_file.exists() {
-        let installed_from_github = if !entry.source.is_empty() && entry.skill_md.is_none() {
-            let root_clone = root.clone();
-            let catalog = registry::CatalogEntry {
-                source: entry.source.clone(),
-                skill_id: entry.skill_id.clone(),
-                name: entry.name.clone(),
-                installs: 0,
-                is_official: false,
-            };
-            tokio::task::spawn_blocking(move || registry::install_from_github(&root_clone, &catalog))
-                .await
-                .ok()
-                .and_then(Result::ok)
-        } else {
-            None
+    let skill_file = root.join(&entry.name).join("SKILL.md");
+    if let Some(markdown) = &entry.skill_md
+        && crate::datadir::write_atomic(&skill_file, markdown).is_err()
+    {
+        return false;
+    }
+    let installed = if !skill_file.exists() && !entry.source.is_empty() {
+        let catalog = registry::CatalogEntry {
+            source: entry.source.clone(),
+            skill_id: entry.skill_id.clone(),
+            name: entry.name.clone(),
+            installs: 0,
+            is_official: false,
         };
-        if let Some(installed) = installed_from_github {
-            config.upsert(installed);
-        } else {
-            // Write SKILL.md directly from peer payload (or try GitHub if missing) so offline/LAN skills work too.
-            if let Some(markdown) = &entry.skill_md {
-                let _ = std::fs::create_dir_all(&skill_dir);
-                let _ = std::fs::write(&skill_file, markdown);
-            } else if !entry.source.is_empty() {
-                let root_clone = root.clone();
-                let catalog = registry::CatalogEntry {
-                    source: entry.source.clone(),
-                    skill_id: entry.skill_id.clone(),
-                    name: entry.name.clone(),
-                    installs: 0,
-                    is_official: false,
-                };
-                let _ = tokio::task::spawn_blocking(move || registry::install_from_github(&root_clone, &catalog)).await;
-            }
-            config.upsert(InstalledSkill {
-                name: entry.name.clone(),
-                source: entry.source.clone(),
-                skill_id: entry.skill_id.clone(),
-                description: entry.description.clone(),
-                installed_at: entry.updated_at,
-            });
-        }
-    } else if !config.is_installed(&entry.name) {
-        config.upsert(InstalledSkill {
+        let Ok(Ok(installed)) = tokio::task::spawn_blocking(move || registry::install_from_github(&root, &catalog)).await else {
+            return false;
+        };
+        installed
+    } else if skill_file.exists() {
+        InstalledSkill {
             name: entry.name.clone(),
             source: entry.source.clone(),
             skill_id: entry.skill_id.clone(),
             description: entry.description.clone(),
             installed_at: entry.updated_at,
-        });
-    }
+        }
+    } else {
+        return false;
+    };
+    let mut config = host.settings().skills;
+    config.upsert(installed);
     config.set_global(&entry.name, entry.global_enabled);
-    if let Ok(val) = serde_json::to_value(&config) {
-        let _ = host.apply_synced_setting("skills", val);
-    }
-    true
+    serde_json::to_value(&config).is_ok_and(|val| host.apply_synced_setting("skills", val).is_ok())
 }
 
 /// Accepts an automatic bi-directional backlink sent inside `POST /pair` from another host.
@@ -738,7 +702,9 @@ pub async fn sync_peer(host: &Arc<Host>, peer_id: &str) -> Result<(), String> {
             if !reply.from_host_name.is_empty() {
                 peer.host_name = reply.from_host_name.clone();
             }
-            host.db.upsert_peer(&peer);
+            if !host.db.update_peer_status(&peer, None) {
+                return Err("The peer link changed during sync.".into());
+            }
             if !was_reachable {
                 publish_peers(host);
             }
@@ -748,7 +714,9 @@ pub async fn sync_peer(host: &Arc<Host>, peer_id: &str) -> Result<(), String> {
         Err(error) => {
             let changed = peer.last_error.as_deref() != Some(error.as_str());
             peer.last_error = Some(error.clone());
-            host.db.upsert_peer(&peer);
+            if !host.db.update_peer_status(&peer, None) {
+                return Err("The peer link changed during sync.".into());
+            }
             if changed {
                 publish_peers(host);
             }
@@ -931,10 +899,7 @@ fn store_peer(host: &Host, peer: &StoredPeer) {
 /// A linked peer paired again without a backlink, giving up `old`: `new` is now the device its link calls with, so an
 /// unlink from it still matches.
 pub fn move_return_device(host: &Host, old: &str, new: &str) {
-    if let Some(mut peer) = host.db.peers().into_iter().find(|p| p.return_device_id.as_deref() == Some(old)) {
-        peer.return_device_id = Some(new.to_string());
-        host.db.upsert_peer(&peer);
-    }
+    host.db.move_return_device(old, new);
 }
 
 /// Revokes the device a peer was linked through before, when a new link replaces it: the old token would otherwise stay
@@ -1267,9 +1232,17 @@ mod tests {
         assert!(b.settings().skills.is_global("review-skill"));
         assert!(b.data.join("skills").join("review-skill").join("SKILL.md").exists());
 
+        let mut update = build_sync_payload(&a);
+        let entry = update.skills.get_mut("review-skill").unwrap();
+        entry.updated_at += 1;
+        entry.skill_md = Some("Updated body".into());
+        apply_sync_payload(&b, update).await;
+        assert_eq!(std::fs::read_to_string(b.data.join("skills/review-skill/SKILL.md")).unwrap(), "Updated body");
+
         // Uninstall on A propagates to B.
         record_skill_remove(&a, "review-skill");
-        let payload2 = build_sync_payload(&a);
+        let mut payload2 = build_sync_payload(&a);
+        payload2.skills.get_mut("review-skill").unwrap().updated_at += 2;
         let (_, changed2) = apply_sync_payload(&b, payload2).await;
         assert!(changed2);
         assert!(!b.settings().skills.is_installed("review-skill"));
@@ -1553,7 +1526,14 @@ mod tests {
             last_error: None,
         });
 
+        let stale = a.db.peer("b").unwrap();
+        assert!(a.db.update_peer_status(&stale, Some("http://127.0.0.1:10")));
+        assert!(!a.db.update_peer_status(&stale, None));
+        let stale = a.db.peer("b").unwrap();
+        assert_eq!(stale.address, "http://127.0.0.1:10");
         unlink_peer(&a, "b").await.unwrap();
+        assert!(!a.db.update_peer_status(&stale, None));
+        assert!(a.db.peer("b").is_none());
         assert!(a.auth.check(&a.db, &peer_tok).is_none());
         assert!(a.auth.check(&a.db, &win_tok).is_none(), "remote desktop window token should be revoked too");
         assert!(a.auth.check(&a.db, &phone_tok).is_some(), "unrelated client stays paired");

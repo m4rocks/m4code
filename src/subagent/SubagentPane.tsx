@@ -137,17 +137,18 @@ export function SubagentPane({
   const detail = useAppStore((state) => state.details[threadId]);
   const isNative = toolCallId !== null;
 
-  // Subscribe to the child subagent's live entry stream while this pane is open, releasing on close unless the main
-  // window has selected the same thread.
+  // The main chat releases its subscription when changing sessions. Take it over if this pane still
+  // needs the thread, including a native tool call shown from the previous parent.
+  const selected = useSelection((s) => s.threadId === threadId);
   useEffect(() => {
-    if (isNative) return;
+    if (selected) return;
     void loadThread(threadId);
     return () => {
       if (useSelection.getState().threadId !== threadId) {
         releaseThread(threadId);
       }
     };
-  }, [isNative, threadId]);
+  }, [selected, threadId]);
 
   if (isNative) {
     const call = (detail?.entries ?? []).find(
@@ -218,7 +219,7 @@ export function SubagentPane({
             <div className="text-[14px] font-medium text-foreground">{thread?.title ?? "Subagent"}</div>
             <div className="flex items-center gap-1.5 text-[13px] text-subtle-foreground">
               {phase === "running" ? <Spinner className="size-[13px]" /> : null}
-              <span>{step ?? "Waiting for activity…"}</span>
+              <span>{step ?? "No transcript available."}</span>
             </div>
           </div>
         )}

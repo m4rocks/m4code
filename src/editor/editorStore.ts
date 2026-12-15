@@ -1,8 +1,9 @@
 import { create } from "zustand";
 
+import { activeSessionHostId } from "@/runtime/api";
 import { useShellLayout } from "@/shell/layout";
 
-import { tabKey } from "./editor.logic";
+import { normalizePath, tabKey } from "./editor.logic";
 
 /**
  * What the editor pane shows: open files, diffs and checkpoint diffs as tabs. Anything may open a tab; the pane
@@ -11,14 +12,14 @@ import { tabKey } from "./editor.logic";
  */
 
 export type EditorTab =
-  | { kind: "file"; path: string }
+  | { kind: "file"; path: string; hostId?: string | null }
   | { kind: "diff"; cwd: string; path?: string; staged?: boolean }
   | { kind: "checkpoint"; threadId: string; ordinal: number };
 
 interface EditorState {
   tabs: EditorTab[];
   active: number;
-  /** Unsaved text per file path. A key here is exactly what the dirty dot means. */
+  /** Unsaved text per file tab. A key here is exactly what the dirty dot means. */
   drafts: Record<string, string>;
   /** The index of a tab whose unsaved text would be lost by closing it, while the reader decides. */
   closing: number | null;
@@ -33,7 +34,9 @@ interface EditorState {
   confirmClose: () => void;
   cancelClose: () => void;
   /** Records unsaved text, or forgets it (null) once the text is back on disk. */
-  setDraft: (path: string, text: string | null) => void;
+  setDraft: (key: string, text: string | null) => void;
+  saved: (key: string, text: string) => void;
+  moveFiles: (hostId: string | null, from: string, to: string) => void;
   setQuickOpen: (open: boolean) => void;
 }
 
@@ -43,14 +46,14 @@ function afterClose(state: EditorState, index: number): Partial<EditorState> {
   if (!closing) return {};
   const tabs = state.tabs.filter((_, at) => at !== index);
   const drafts = { ...state.drafts };
-  if (closing.kind === "file") delete drafts[closing.path];
-  return { tabs, drafts, active: Math.min(state.active, Math.max(0, tabs.length - 1)), closing: null };
+  if (closing.kind === "file") delete drafts[tabKey(closing)];
+  return { tabs, drafts, active: Math.min(state.active > index ? state.active - 1 : state.active, Math.max(0, tabs.length - 1)), closing: null };
 }
 
 /** Whether closing this tab would throw away text the reader typed. */
 function hasDraft(state: EditorState, index: number): boolean {
   const tab = state.tabs[index];
-  return tab !== undefined && tab.kind === "file" && state.drafts[tab.path] !== undefined;
+  return tab !== undefined && tab.kind === "file" && state.drafts[tabKey(tab)] !== undefined;
 }
 
 export const useEditor = create<EditorState>()((set) => ({
@@ -60,7 +63,8 @@ export const useEditor = create<EditorState>()((set) => ({
   closing: null,
   quickOpen: false,
 
-  open: (tab) => {
+  open: (input) => {
+    const tab = input.kind === "file" ? { ...input, hostId: input.hostId ?? activeSessionHostId() } : input;
     if (useShellLayout.getState().split?.kind !== "editor") useShellLayout.getState().openSplit({ kind: "editor" });
     set((state) => {
       const key = tabKey(tab);
@@ -89,12 +93,39 @@ export const useEditor = create<EditorState>()((set) => ({
 
   cancelClose: () => set({ closing: null }),
 
-  setDraft: (path, text) =>
+  setDraft: (key, text) =>
     set((state) => {
       const drafts = { ...state.drafts };
-      if (text === null) delete drafts[path];
-      else drafts[path] = text;
+      if (text === null) delete drafts[key];
+      else drafts[key] = text;
       return { drafts };
+    }),
+
+  saved: (key, text) =>
+    set((state) => {
+      if (state.drafts[key] !== text) return state;
+      const drafts = { ...state.drafts };
+      delete drafts[key];
+      return { drafts };
+    }),
+
+  moveFiles: (hostId, from, to) =>
+    set((state) => {
+      const base = normalizePath(from);
+      const drafts = { ...state.drafts };
+      const tabs = state.tabs.map((tab) => {
+        if (tab.kind !== "file" || tab.hostId !== hostId) return tab;
+        const path = normalizePath(tab.path);
+        if (path !== base && !path.startsWith(base + "/")) return tab;
+        const moved = { ...tab, path: to + path.slice(base.length) };
+        const draft = drafts[tabKey(tab)];
+        if (draft !== undefined) {
+          delete drafts[tabKey(tab)];
+          drafts[tabKey(moved)] = draft;
+        }
+        return moved;
+      });
+      return { tabs, drafts };
     }),
 
   setQuickOpen: (open) => set({ quickOpen: open }),

@@ -394,6 +394,7 @@ export const api = {
     call<null>("terminal.input", { id, data }, terminalHosts.get(id) ?? activeSessionHostId()),
   resizeTerminal: (id: string, cols: number, rows: number) =>
     call<null>("terminal.resize", { id, cols, rows }, terminalHosts.get(id) ?? activeSessionHostId()),
+  forgetTerminal: (id: string) => terminalHosts.delete(id),
   closeTerminal: (id: string) => {
     const owner = terminalHosts.get(id) ?? activeSessionHostId();
     terminalHosts.delete(id);

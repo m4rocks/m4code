@@ -1,5 +1,6 @@
 import { FileDiff, FileText, History, X } from "lucide-react";
 
+import { useAppStore } from "@/runtime/store";
 import { cn } from "@/lib/utils";
 import {
   AlertDialog,
@@ -32,6 +33,7 @@ function TabIcon({ tab }: { tab: EditorTab }) {
  * one of those asks first rather than dropping what the reader typed.
  */
 export function EditorTabs() {
+  const environments = useAppStore((s) => s.environments);
   const tabs = useEditor((store) => store.tabs);
   const active = useEditor((store) => store.active);
   const drafts = useEditor((store) => store.drafts);
@@ -51,8 +53,8 @@ export function EditorTabs() {
       >
         {tabs.map((tab, index) => {
           const title = tabTitle(tab);
-          const subtitle = tabSubtitle(tab);
-          const dirty = tab.kind === "file" && drafts[tab.path] !== undefined;
+          const subtitle = tab.kind === "file" && tab.hostId ? environments[tab.hostId]?.name ?? tab.hostId : tabSubtitle(tab);
+          const dirty = tab.kind === "file" && drafts[tabKey(tab)] !== undefined;
           const isActive = index === active;
           return (
             <div

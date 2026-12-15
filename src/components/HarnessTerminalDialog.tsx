@@ -6,6 +6,7 @@ import { useNarrow } from "@/hooks/useMediaQuery";
 import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 import type { Harness } from "@/protocol/Harness";
+import { activeSessionHostId } from "@/runtime/api";
 import { useAppStore } from "@/runtime/store";
 import { installHarness, signInHarness } from "@/settings/harness/harnessApi";
 import { TerminalSurface } from "@/terminal/TerminalSurface";
@@ -77,7 +78,8 @@ function HarnessTerminalSession({
 }) {
   const commandRef = useRef("");
   const [state, setState] = useState<RunState>({ phase: "starting" });
-  const connectionStatus = useAppStore((s) => s.status);
+  const [owner] = useState(() => hostId ?? activeSessionHostId());
+  const connectionStatus = useAppStore((s) => owner ? s.environments[owner]?.status : s.status);
   const busy = state.phase === "starting" || state.phase === "running";
 
   useEffect(() => {
@@ -116,11 +118,11 @@ function HarnessTerminalSession({
           open={async ({ cols, rows }) => {
             const res =
               action.kind === "install"
-                ? await installHarness(action.harness, { cols, rows }, hostId)
+                ? await installHarness(action.harness, { cols, rows }, owner)
                 : await signInHarness(
                     action.harness,
                     { switchAccount: action.kind === "switchAccount", cols, rows },
-                    hostId,
+                    owner,
                   );
             commandRef.current = res.command;
             return res.terminalId;

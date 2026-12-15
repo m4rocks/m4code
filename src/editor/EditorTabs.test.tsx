@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
+import { tabKey } from "./editor.logic";
 import { EditorTabs } from "./EditorTabs";
 import { useEditor } from "./editorStore";
 
@@ -14,7 +15,7 @@ describe("EditorTabs", () => {
   it("marks the front tab and the unsaved file", () => {
     useEditor.getState().open({ kind: "file", path: "/repo/src/a.ts" });
     useEditor.getState().open({ kind: "checkpoint", threadId: "t1", ordinal: 2 });
-    useEditor.getState().setDraft("/repo/src/a.ts", "edited");
+    useEditor.getState().setDraft(tabKey(useEditor.getState().tabs[0]), "edited");
 
     render(<EditorTabs />);
 
@@ -47,7 +48,7 @@ describe("EditorTabs", () => {
 
   it("asks before closing a tab with unsaved text", () => {
     useEditor.getState().open({ kind: "file", path: "/repo/src/a.ts" });
-    useEditor.getState().setDraft("/repo/src/a.ts", "edited");
+    useEditor.getState().setDraft(tabKey(useEditor.getState().tabs[0]), "edited");
 
     render(<EditorTabs />);
     fireEvent.click(screen.getByLabelText("Close a.ts"));

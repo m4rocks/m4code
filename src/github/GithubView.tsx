@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, type InfiniteData, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import {
   CircleAlert,
   CircleDot,
@@ -18,10 +18,11 @@ import { initialNewSession } from "@/composer/controls.logic";
 import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 import { usePlatform } from "@/platform/usePlatform";
+import type { GithubDetail } from "@/protocol/GithubDetail";
 import type { GithubItem } from "@/protocol/GithubItem";
 import type { GithubKind } from "@/protocol/GithubKind";
 import type { GithubPage } from "@/protocol/GithubPage";
-import { api } from "@/runtime/api";
+import { activeSessionHostId, api } from "@/runtime/api";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
 import { readSetting } from "@/settings/settings.logic";
@@ -30,7 +31,7 @@ import { openTerminalIn, preferredCwd } from "@/terminal/tabs.logic";
 import { Button } from "@/ui/button";
 import { Spinner } from "@/ui/spinner";
 
-import { githubCheckout, githubComment, githubDetail, githubItems, githubRepo } from "./client";
+import { githubCheckout, githubComment, githubDetail, githubItems, githubRepo, githubSetState } from "./client";
 import { GithubDetailColumn } from "./GithubDetail";
 import { GithubList, LIST_WIDTH } from "./GithubList";
 import {
@@ -48,17 +49,24 @@ import { EmptyState } from "./parts";
 const WIDE = 860;
 
 export function GithubView() {
-  const closeGithub = useShellLayout((s) => s.closeSplit);
   const split = useShellLayout((s) => (s.split?.kind === "github" ? s.split : null));
-  const requestedItem = split?.item ?? null;
   const threadId = useSelection((s) => s.threadId);
   const threadCwd = useAppStore((s) => (threadId === null ? null : (s.threads[threadId]?.cwd ?? null)));
   const projects = useAppStore((s) => s.projects);
   const home = useAppStore((s) => s.welcome?.home ?? null);
-  const harnesses = useAppStore((s) => s.harnesses);
-  const platform = usePlatform();
 
   const cwd = split?.cwd ?? preferredCwd({ threadCwd, projects, home });
+  const owner = useAppStore((s) => s.activeSessionHostId);
+  const hostId = owner ?? activeSessionHostId();
+  return <RepositoryPane key={JSON.stringify([hostId, cwd])} cwd={cwd} hostId={hostId} />;
+}
+
+function RepositoryPane({ cwd, hostId }: { cwd: string | null; hostId: string | null }) {
+  const closeGithub = useShellLayout((s) => s.closeSplit);
+  const requestedItem = useShellLayout((s) => s.split?.kind === "github" ? s.split.item ?? null : null);
+  const projects = useAppStore((s) => s.projects);
+  const harnesses = useAppStore((s) => s.harnesses);
+  const platform = usePlatform();
   const project = projects.find((c) => c.path === cwd) ?? null;
   const projectName = project?.name ?? cwd?.split(/[\\/]/).filter(Boolean).at(-1) ?? "GitHub";
 
@@ -67,17 +75,15 @@ export function GithubView() {
     issues: initialQuery("issues"),
     pulls: initialQuery("pulls"),
   });
-  const [opened, setOpened] = useState<{ item: GithubItem; cwd: string | null } | null>(null);
-  const [directNumber, setDirectNumber] = useState<{ number: number; cwd: string | null } | null>(() =>
-    requestedItem ? { number: requestedItem.number, cwd } : null,
-  );
+  const [selected, setOpened] = useState<GithubItem | null>(null);
+  const [directNumber, setDirectNumber] = useState(requestedItem?.number ?? null);
   const [lastRequested, setLastRequested] = useState(requestedItem);
   if (lastRequested !== requestedItem) {
     setLastRequested(requestedItem);
     if (requestedItem) {
       setKind(requestedItem.pull ? "pulls" : "issues");
       setOpened(null);
-      setDirectNumber({ number: requestedItem.number, cwd });
+      setDirectNumber(requestedItem.number);
     }
   }
 
@@ -92,38 +98,44 @@ export function GithubView() {
   const client = useQueryClient();
 
   const repoQuery = useQuery({
-    queryKey: ["github", "repo", cwd],
-    queryFn: () => githubRepo(cwd ?? ""),
+    queryKey: ["github", "repo", hostId, cwd],
+    queryFn: () => githubRepo(cwd ?? "", hostId),
     enabled: cwd !== null,
     retry: false,
     staleTime: 60_000,
   });
 
-  const listQueryResult = useQuery({
-    queryKey: ["github", "items", cwd, params],
-    queryFn: () => githubItems({ cwd: cwd ?? "", ...params }),
+  const listQueryResult = useInfiniteQuery({
+    queryKey: ["github", "items", hostId, cwd, params],
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam }) => githubItems({ cwd: cwd ?? "", ...params, after: pageParam }, hostId),
+    getNextPageParam: (last, _pages, _param, params) => last.next && !params.includes(last.next) ? last.next : undefined,
     enabled: cwd !== null && repoQuery.isSuccess,
     retry: false,
     staleTime: 30_000,
-    placeholderData: (prev) => prev,
   });
 
-  const selected = opened?.cwd === cwd ? opened.item : null;
-  const activeNumber = selected?.number ?? (directNumber?.cwd === cwd ? directNumber.number : null);
+  const activeNumber = selected?.number ?? directNumber;
   const setSelected = (item: GithubItem | null) => {
-    setOpened(item ? { item, cwd } : null);
+    setOpened(item);
     setDirectNumber(null);
   };
 
   const detailQuery = useQuery({
-    queryKey: ["github", "detail", cwd, activeNumber],
-    queryFn: () => githubDetail(cwd ?? "", activeNumber ?? 0),
+    queryKey: ["github", "detail", hostId, cwd, activeNumber],
+    queryFn: () => githubDetail(cwd ?? "", activeNumber ?? 0, hostId),
     enabled: cwd !== null && repoQuery.isSuccess && activeNumber !== null,
     retry: false,
     staleTime: 30_000,
   });
 
-  const counts = countsOf(client, cwd, queries);
+  const pages = listQueryResult.data?.pages;
+  const page = pages && {
+    ...pages[0],
+    items: [...new Map(pages.flatMap((p) => p.items).map((item) => [item.number, item])).values()],
+    next: listQueryResult.hasNextPage ? pages.at(-1)?.next ?? null : null,
+  };
+  const counts = countsOf(client, hostId, cwd, queries);
   const now = listQueryResult.dataUpdatedAt;
   const detailNow = detailQuery.dataUpdatedAt || now;
   const item = detailQuery.data?.item ?? selected;
@@ -149,24 +161,42 @@ export function GithubView() {
   const comment = async (body: string) => {
     if (cwd === null || item === null) return;
     try {
-      await githubComment(cwd, item.number, body);
-      await detailQuery.refetch();
+      await githubComment(cwd, item.number, body, hostId);
+      toast.success(`Comment posted on #${item.number}`);
+      await invalidateItem(item.number);
     } catch (error) {
       toast.error("Could not post the comment", { description: messageOf(error) });
       throw error;
     }
   };
 
-  const checkout = async () => {
-    if (cwd === null || item === null) return;
-    try {
-      const branch = await githubCheckout(cwd, item.number);
-      toast.success(branch === "" ? `Checked out #${item.number}` : `Checked out ${branch}`);
-      void refresh();
-    } catch (error) {
-      toast.error("Could not check it out", { description: messageOf(error) });
-    }
-  };
+  const invalidateItem = (number: number) => Promise.all([
+    client.invalidateQueries({ queryKey: ["github", "detail", hostId, cwd, number] }),
+    client.invalidateQueries({ queryKey: ["github", "items", hostId, cwd] }),
+  ]);
+
+  const action = useMutation({
+    mutationFn: async ({ target, operation }: { target: GithubItem; operation: "checkout" | "close" | "reopen" }) => {
+      if (!cwd) throw new Error("No repository selected.");
+      if (operation === "checkout") {
+        const branch = await githubCheckout(cwd, target.number, hostId);
+        toast.success(branch ? `Checked out ${branch}` : `Checked out #${target.number}`);
+        await client.invalidateQueries({ queryKey: ["github", "repo", hostId, cwd] });
+        return;
+      }
+      const open = operation === "reopen";
+      await githubSetState(cwd, target.number, target.kind === "pulls", open, hostId);
+      client.setQueryData<GithubDetail>(["github", "detail", hostId, cwd, target.number], (old) =>
+        old && { ...old, item: { ...old.item, state: open ? "open" : "closed", notPlanned: false } },
+      );
+      toast.success(`${open ? "Reopened" : "Closed"} #${target.number}`);
+      await invalidateItem(target.number);
+    },
+    onError: (error, { operation, target }) => {
+      const verb = operation === "checkout" ? "check out" : operation;
+      toast.error(`Could not ${verb} #${target.number}`, { description: messageOf(error) });
+    },
+  });
 
   const ask = async (action: AgentAction) => {
     if (cwd === null || item === null) return;
@@ -193,7 +223,7 @@ export function GithubView() {
         parentId: null,
         side: false,
         worktree: false,
-      });
+      }, hostId);
       useSelection.getState().select(created.id);
       closeGithub();
     } catch (error) {
@@ -297,7 +327,9 @@ export function GithubView() {
               >
                 <GithubList
                   query={query}
-                  page={listQueryResult.data}
+                  page={page}
+                  loadingMore={listQueryResult.isFetchingNextPage}
+                  onLoadMore={() => void listQueryResult.fetchNextPage({ cancelRefetch: false })}
                   loading={listQueryResult.isPending}
                   error={listQueryResult.isError ? listQueryResult.error : null}
                   selected={activeNumber}
@@ -312,6 +344,7 @@ export function GithubView() {
             {item !== null ? (
               <div className="flex min-h-0 min-w-0 flex-1 flex-col">
                 <GithubDetailColumn
+                  key={item.number}
                   item={item}
                   detail={detailQuery.data}
                   repo={repoQuery.data ?? null}
@@ -323,7 +356,8 @@ export function GithubView() {
                   onOpenUrl={openUrl}
                   onComment={comment}
                   onAsk={(action) => void ask(action)}
-                  onCheckout={() => void checkout()}
+                  pending={action.isPending && action.variables.target.number === item.number ? action.variables.operation : null}
+                  onAction={(operation) => action.mutate({ target: item, operation })}
                 />
               </div>
             ) : activeNumber !== null && detailQuery.isPending ? (
@@ -502,12 +536,13 @@ function useIsWide(ref: RefObject<HTMLDivElement | null>, threshold: number): bo
 
 function countsOf(
   client: QueryClient,
+  hostId: string | null,
   cwd: string | null,
   queries: Record<GithubKind, ListQuery>,
 ): Partial<Record<GithubKind, { open: number; closed: number }>> {
   const counts: Partial<Record<GithubKind, { open: number; closed: number }>> = {};
   for (const kind of ["issues", "pulls"] as const) {
-    const page = client.getQueryData<GithubPage>(["github", "items", cwd, itemsParams(queries[kind])]);
+    const page = client.getQueryData<InfiniteData<GithubPage>>(["github", "items", hostId, cwd, itemsParams(queries[kind])])?.pages[0];
     if (page) counts[kind] = { open: page.open, closed: page.closed };
   }
   return counts;

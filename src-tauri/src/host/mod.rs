@@ -64,6 +64,8 @@ pub struct Host {
     public_url: Mutex<Option<String>>,
     /// Last error from `tailscale serve`, shown in Setup / Devices when HTTPS Serve could not be enabled.
     tailscale_https_error: Mutex<Option<String>>,
+    /// Serialize incoming skill revisions across the filesystem work and its sync timestamp.
+    skill_sync: tokio::sync::Mutex<()>,
     /// Peers learned transitively through directly linked peers.
     discovered_peers: Mutex<HashMap<String, peers::DiscoveredPeer>>,
     /// Active WebSocket connections mapped to their paired device id.
@@ -121,6 +123,7 @@ impl Host {
             remote_addr: Default::default(),
             public_url: Default::default(),
             tailscale_https_error: Default::default(),
+            skill_sync: Default::default(),
             discovered_peers: Default::default(),
             active_connections: Default::default(),
             hidden_connections: Default::default(),
