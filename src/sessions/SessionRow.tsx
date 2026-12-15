@@ -290,6 +290,12 @@ export const SessionRow = memo(function SessionRow({
         useSelection.getState().select(thread.id);
         onSelect?.();
       }}
+      onAuxClick={(event) => {
+        if (event.button !== 1 || thread.archivedAt !== null) return;
+        event.preventDefault();
+        event.stopPropagation();
+        setArchived(thread.id, true);
+      }}
       onKeyDown={(event) => {
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();

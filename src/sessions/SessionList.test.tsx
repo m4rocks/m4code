@@ -222,6 +222,27 @@ describe("the session list", () => {
     await waitFor(() => expect(host.triageThread).toHaveBeenCalledWith("live", "archive"), { timeout: 3000 });
   });
 
+  it("archives a live session on middle click without opening it", async () => {
+    seed([thread({ id: "live", title: "Live" })]);
+    render(<SessionList />);
+
+    const row = document.querySelector<HTMLElement>('[data-session-id="live"]')!;
+    fireEvent(row, new MouseEvent("auxclick", { bubbles: true, button: 1 }));
+    await waitFor(() => expect(host.triageThread).toHaveBeenCalledWith("live", "archive"), { timeout: 3000 });
+    expect(useSelection.getState().threadId).toBeNull();
+
+  });
+
+  it("leaves an archived session alone on middle click", () => {
+    seed([thread({ id: "gone", title: "Gone", archivedAt: NOW - HOUR })]);
+    render(<SessionList />);
+
+    fireEvent.click(screen.getByRole("button", { name: /Archived/ }));
+    const archived = document.querySelector<HTMLElement>('[data-session-id="gone"]')!;
+    fireEvent(archived, new MouseEvent("auxclick", { bubbles: true, button: 1 }));
+    expect(host.triageThread).not.toHaveBeenCalled();
+  });
+
   it("keeps subagents out of the left session list", () => {
     seed([
       thread({ id: "parent", title: "Parent", status: "working" }),
