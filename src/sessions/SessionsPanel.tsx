@@ -12,8 +12,8 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from "@/ui/input-group";
 import { UsageFooter } from "./UsageFooter";
 
 /**
- * The sessions panel: Settings, search, "New session", the unified session list across every connected device and
- * project, and usage limits at the foot.
+ * The sessions panel: search beside Settings, "New session", the unified session list across every connected device
+ * and project, and usage limits at the foot.
  */
 export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } = {}) {
   const [filter, setFilter] = useState("");
@@ -26,27 +26,13 @@ export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col">
       {/* The list reaches the window's top edge, so its first row is where the window is dragged from, as tall as the
-          top bar beside it; on macOS it sits under the window buttons. */}
+          top bar beside it and holding the search and Settings; on macOS it sits under the window buttons. */}
       <div
         data-tauri-drag-region
-        className={cn("flex shrink-0 items-center gap-1 px-2", mac && "mt-7")}
+        className={cn("flex shrink-0 items-center gap-2 px-2.5", mac && "mt-7")}
         style={{ height: "var(--topbar-h)" }}
       >
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          aria-label="Settings"
-          title="Settings"
-          onClick={() => runCommand("settings.open")}
-          className="ms-auto size-7 text-muted-foreground hover:text-foreground"
-        >
-          <Settings2 aria-hidden className="size-[14px]" />
-        </Button>
-      </div>
-
-      <div className="shrink-0 px-2.5 pb-2">
-        <InputGroup className="h-8 rounded-md border-transparent bg-inset shadow-none">
+        <InputGroup className="no-drag h-8 min-w-0 flex-1 rounded-md border-transparent bg-inset shadow-none">
           <InputGroupAddon align="inline-start" className="ps-2">
             <Search aria-hidden className="size-[13px] text-subtle-foreground" />
           </InputGroupAddon>
@@ -59,9 +45,20 @@ export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } 
             className="h-full px-2 text-[14px] placeholder:text-subtle-foreground"
           />
         </InputGroup>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          aria-label="Settings"
+          title="Settings"
+          onClick={() => runCommand("settings.open")}
+          className="no-drag size-7 shrink-0 text-muted-foreground hover:text-foreground"
+        >
+          <Settings2 aria-hidden className="size-[14px]" />
+        </Button>
       </div>
 
-      <div className="shrink-0 px-2.5 pb-2">
+      <div className="shrink-0 px-2.5 pt-2 pb-2">
         <button
           type="button"
           onClick={() => {
