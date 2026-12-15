@@ -35,6 +35,7 @@ import { settingCount, settingFlag } from "@/settings/settings.logic";
 import { useShellLayout } from "@/shell/layout";
 import { harnessColorClass, subagentsForThread, type SubagentItem } from "@/subagent/subagent.logic";
 import { Button } from "@/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/ui/collapsible";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/ui/dropdown-menu";
 import { Panel, PanelLabel, PanelRow, PanelRows } from "@/ui/panel";
 import { Separator } from "@/ui/separator";
@@ -293,13 +294,49 @@ function SubagentStatusIcon({ phase }: { phase: SubagentItem["phase"] }) {
   }
 }
 
+function SubagentRow({ item, active }: { item: SubagentItem; active: boolean }) {
+  const running = item.phase === "running";
+  return (
+    <button
+      type="button"
+      onClick={() => useShellLayout.getState().toggleSplit({ kind: "subagent", threadId: item.threadId, toolCallId: item.toolCallId })}
+      title={`${item.title} — ${item.currentStep}`}
+      className={cn(
+        "flex w-full min-w-0 cursor-pointer items-start gap-2.5 rounded-md px-2.5 py-1.5 text-left outline-none transition-colors hover:bg-accent focus-visible:bg-accent",
+        active && "bg-row-active",
+      )}
+    >
+      <span className="mt-0.5 shrink-0">
+        <HarnessLogo harness={item.harness} size={14} className={harnessColorClass(item.harness)} />
+      </span>
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className={cn("min-w-0 truncate text-[13.5px] leading-[1.3] font-medium", running ? "text-foreground" : "text-muted-foreground")}>
+          {item.title}
+        </span>
+        <span className={cn("min-w-0 truncate text-[12px] leading-[1.3]", running ? "text-muted-foreground shimmer" : "text-subtle-foreground")}>
+          {item.currentStep}
+        </span>
+      </span>
+      <span className="mt-1 shrink-0">
+        <SubagentStatusIcon phase={item.phase} />
+      </span>
+    </button>
+  );
+}
+
 function SubagentsCard() {
   const threadId = useSelection((s) => s.threadId);
   const threads = useAppStore((s) => s.threads);
   const details = useAppStore((s) => s.details);
   const split = useShellLayout((s) => s.split);
+  const [doneOpen, setDoneOpen] = useState(false);
   const items = useMemo(() => subagentsForThread(threadId, threads, details), [threadId, threads, details]);
   if (items.length === 0) return null;
+
+  const active = items.filter((item) => item.phase !== "done");
+  const done = items.filter((item) => item.phase === "done");
+  const isActive = (item: SubagentItem) =>
+    split?.kind === "subagent" && split.threadId === item.threadId && (split.toolCallId ?? null) === item.toolCallId;
 
   return (
     <Panel>
@@ -307,39 +344,28 @@ function SubagentsCard() {
         <span>Subagents</span>
         <span className="tabular-nums">{items.length}</span>
       </PanelLabel>
-      <PanelRows>
-        {items.map((item) => {
-          const active = split?.kind === "subagent" && split.threadId === item.threadId && (split.toolCallId ?? null) === item.toolCallId;
-          const running = item.phase === "running";
-          return (
-            <button
-              key={item.key}
-              type="button"
-              onClick={() => useShellLayout.getState().toggleSplit({ kind: "subagent", threadId: item.threadId, toolCallId: item.toolCallId })}
-              title={`${item.title} — ${item.currentStep}`}
-              className={cn(
-                "flex w-full min-w-0 cursor-pointer items-start gap-2.5 rounded-md px-2.5 py-1.5 text-left outline-none transition-colors hover:bg-accent focus-visible:bg-accent",
-                active && "bg-row-active",
-              )}
-            >
-              <span className="mt-0.5 shrink-0">
-                <HarnessLogo harness={item.harness} size={14} className={harnessColorClass(item.harness)} />
-              </span>
-              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span className={cn("min-w-0 truncate text-[13.5px] leading-[1.3] font-medium", running ? "text-foreground" : "text-muted-foreground")}>
-                  {item.title}
-                </span>
-                <span className={cn("min-w-0 truncate text-[12px] leading-[1.3]", running ? "text-muted-foreground shimmer" : "text-subtle-foreground")}>
-                  {item.currentStep}
-                </span>
-              </span>
-              <span className="mt-1 shrink-0">
-                <SubagentStatusIcon phase={item.phase} />
-              </span>
-            </button>
-          );
-        })}
-      </PanelRows>
+      {active.length > 0 && (
+        <PanelRows>
+          {active.map((item) => <SubagentRow key={item.key} item={item} active={isActive(item)} />)}
+        </PanelRows>
+      )}
+      {done.length > 0 && (
+        <Collapsible open={doneOpen} onOpenChange={setDoneOpen}>
+          <CollapsibleTrigger className="flex h-7 w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2.5 text-left text-[12px] font-medium text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:bg-accent">
+            <span>Done</span>
+            <span className="tabular-nums">{done.length}</span>
+            <ChevronDown
+              aria-hidden
+              className={cn("ms-auto size-[13px] shrink-0 transition-transform", !doneOpen && "-rotate-90")}
+            />
+          </CollapsibleTrigger>
+          <CollapsibleContent>
+            <PanelRows className="mt-0.5">
+              {done.map((item) => <SubagentRow key={item.key} item={item} active={isActive(item)} />)}
+            </PanelRows>
+          </CollapsibleContent>
+        </Collapsible>
+      )}
     </Panel>
   );
 }

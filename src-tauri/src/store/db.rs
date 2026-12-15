@@ -270,6 +270,11 @@ const MIGRATIONS: &[(&str, &str)] = &[
             UPDATE threads SET github_cleanup = 'done' WHERE id = NEW.id;
         END;
     "#),
+    // An item that was already closed when attached must not trigger cleanup or automatic archiving on its own.
+    ("0014_github_seen_open", r#"
+        ALTER TABLE thread_github ADD COLUMN seen_open INTEGER NOT NULL DEFAULT 0;
+        UPDATE thread_github SET seen_open = 1 WHERE state = 'open';
+    "#),
 ];
 
 pub struct Db(Mutex<Connection>);
@@ -741,6 +746,7 @@ impl Db {
              AND status IN ('idle','closed')
              AND NOT EXISTS (SELECT 1 FROM queued_messages WHERE thread_id = ?1 AND state = 'queued')
              AND EXISTS (SELECT 1 FROM thread_github WHERE thread_id = ?1)
+             AND NOT EXISTS (SELECT 1 FROM thread_github WHERE thread_id = ?1 AND seen_open = 0)
              AND NOT EXISTS (SELECT 1 FROM thread_github WHERE thread_id = ?1 AND COALESCE(state, '') NOT IN ('closed','merged'))",
             params![id, from, to, now_ms()],
         ).is_ok_and(|changed| changed == 1)
@@ -808,10 +814,11 @@ impl Db {
             .query_row("SELECT COALESCE(MAX(position), 0) + 1 FROM thread_github WHERE thread_id = ?1", [thread_id], |r| r.get(0))
             .unwrap_or(1);
         let state = item.state.map(Self::github_state_to_str);
+        let seen_open = item.state == Some(GithubState::Open);
         if tx
             .execute(
-                "INSERT INTO thread_github (thread_id, repo, pull, number, title, state, position) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![thread_id, repo_norm, item.pull as i64, item.number as i64, item.title, state, next_pos],
+                "INSERT INTO thread_github (thread_id, repo, pull, number, title, state, seen_open, position) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![thread_id, repo_norm, item.pull as i64, item.number as i64, item.title, state, seen_open as i64, next_pos],
             )
             .is_err()
         {
@@ -853,9 +860,10 @@ impl Db {
         let state_str = Self::github_state_to_str(state);
         self.lock()
             .execute(
-                "UPDATE thread_github SET title = ?5, state = ?6
+                "UPDATE thread_github SET title = ?5, state = ?6,
+                   seen_open = CASE WHEN ?6 = 'open' THEN 1 ELSE seen_open END
                  WHERE thread_id = ?1 AND lower(repo) = lower(?2) AND pull = ?3 AND number = ?4
-                   AND (COALESCE(title, '') != ?5 OR COALESCE(state, '') != ?6)",
+                   AND (COALESCE(title, '') != ?5 OR COALESCE(state, '') != ?6 OR (?6 = 'open' AND seen_open = 0))",
                 params![thread_id, repo_norm, pull as i64, number as i64, title, state_str],
             )
             .map(|rows| rows > 0)

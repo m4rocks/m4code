@@ -205,6 +205,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             // Subscribed before the read: an event published in between reaches the client, which replays it over the
             // answer, and whole-entry events make that harmless.
             client.subscriptions.insert(id.clone());
+            host.set_thread_viewing(&client.connection, &id, true);
             let summary = host.decorate_summary(host.db.thread(&id).ok_or_else(|| not_found("thread"))?);
             // A running session saves a quarter second behind what it has published, so it answers for itself.
             let live = match host.running_session(&id) {
@@ -232,6 +233,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             struct P { id: String }
             let P { id } = parse(params)?;
             client.subscriptions.remove(&id);
+            host.set_thread_viewing(&client.connection, &id, false);
             ok()
         }
         "threads.create" => {
@@ -1034,6 +1036,21 @@ mod tests {
         host.db.release_command("c1");
         dispatch(&host, &mut client, "threads.rename", json!({"id": "t", "title": "y", "commandId": "c1"})).await.unwrap();
         assert_eq!(host.db.thread("t").unwrap().title, "y");
+    }
+
+    #[tokio::test]
+    async fn opening_and_leaving_a_thread_tracks_who_is_viewing_it() {
+        let (host, _data) = host();
+        thread(&host, "t", None);
+        let mut client = client(&["read"]);
+        client.connection = "socket-1".into();
+        dispatch(&host, &mut client, "threads.get", json!({"id": "t"})).await.unwrap();
+        assert!(host.thread_is_viewed("t"));
+        dispatch(&host, &mut client, "threads.unsubscribe", json!({"id": "t"})).await.unwrap();
+        assert!(!host.thread_is_viewed("t"));
+        dispatch(&host, &mut client, "threads.get", json!({"id": "t"})).await.unwrap();
+        host.clear_connection_viewing("socket-1");
+        assert!(!host.thread_is_viewed("t"));
     }
 
     #[tokio::test]

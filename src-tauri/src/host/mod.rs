@@ -73,6 +73,12 @@ pub struct Host {
     active_connections: Mutex<HashMap<String, String>>,
     /// Active connections whose client page is currently hidden/backgrounded.
     hidden_connections: Mutex<HashSet<String>>,
+    /// Threads each live socket currently has open (`threads.get` / `threads.unsubscribe`).
+    thread_viewers: Mutex<HashMap<String, HashSet<String>>>,
+    /// Threads whose automatic GitHub cleanup or archive is waiting for those viewers to leave.
+    deferred_github: Mutex<HashSet<String>>,
+    /// Threads the GitHub watcher must check again now that no client views them.
+    github_recheck: Mutex<HashSet<String>>,
     /// Paired clients reported by remote peers during sync.
     peer_clients: Mutex<HashMap<String, Vec<Device>>>,
     /// Sessions reported by remote peers during sync, so a client that cannot reach a host still sees its sessions.
@@ -129,6 +135,9 @@ impl Host {
             discovered_peers: Default::default(),
             active_connections: Default::default(),
             hidden_connections: Default::default(),
+            thread_viewers: Default::default(),
+            deferred_github: Default::default(),
+            github_recheck: Default::default(),
             peer_clients: Default::default(),
             peer_threads: Default::default(),
             settings_lock: Default::default(),
@@ -230,6 +239,76 @@ impl Host {
     pub fn unregister_device_connection(&self, connection_id: &str) {
         self.active_connections.lock().unwrap().remove(connection_id);
         self.hidden_connections.lock().unwrap().remove(connection_id);
+    }
+
+    /// Record that `connection_id` is (or is no longer) showing `thread_id`.
+    pub fn set_thread_viewing(&self, connection_id: &str, thread_id: &str, viewing: bool) {
+        let released = {
+            let mut viewers = self.thread_viewers.lock().unwrap();
+            if viewing {
+                viewers.entry(thread_id.to_string()).or_default().insert(connection_id.to_string());
+                false
+            } else {
+                let mut released = false;
+                if let Some(connections) = viewers.get_mut(thread_id) {
+                    connections.remove(connection_id);
+                    if connections.is_empty() {
+                        viewers.remove(thread_id);
+                        released = true;
+                    }
+                }
+                released
+            }
+        };
+        if released {
+            self.release_viewed_thread(thread_id);
+        }
+    }
+
+    /// Drop every viewing subscription held by a socket that disconnected.
+    pub fn clear_connection_viewing(&self, connection_id: &str) {
+        let released: Vec<String> = {
+            let mut viewers = self.thread_viewers.lock().unwrap();
+            let mut released = Vec::new();
+            viewers.retain(|thread_id, connections| {
+                connections.remove(connection_id);
+                if connections.is_empty() {
+                    released.push(thread_id.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            released
+        };
+        for thread_id in released {
+            self.release_viewed_thread(&thread_id);
+        }
+    }
+
+    pub fn thread_is_viewed(&self, thread_id: &str) -> bool {
+        self.thread_viewers.lock().unwrap().get(thread_id).is_some_and(|connections| !connections.is_empty())
+    }
+
+    /// Postpone automatic GitHub cleanup or archiving while a client is viewing the session; leaving will retry.
+    pub fn defer_github_automation(&self, thread_id: &str) {
+        self.deferred_github.lock().unwrap().insert(thread_id.to_string());
+        // A viewer may have left between the caller's check and this insert.
+        if !self.thread_is_viewed(thread_id) {
+            self.release_viewed_thread(thread_id);
+        }
+    }
+
+    pub fn take_github_recheck(&self) -> HashSet<String> {
+        std::mem::take(&mut *self.github_recheck.lock().unwrap())
+    }
+
+    fn release_viewed_thread(&self, thread_id: &str) {
+        if !self.deferred_github.lock().unwrap().remove(thread_id) {
+            return;
+        }
+        self.github_recheck.lock().unwrap().insert(thread_id.to_string());
+        self.github_refresh.notify_one();
     }
 
     pub fn set_connection_visible(&self, connection_id: &str, visible: bool) {

@@ -334,6 +334,7 @@ struct ConnectionGuard {
 impl Drop for ConnectionGuard {
     fn drop(&mut self) {
         self.host.unregister_device_connection(&self.connection);
+        self.host.clear_connection_viewing(&self.connection);
     }
 }
 
@@ -350,10 +351,10 @@ async fn connection(host: Arc<Host>, socket: WebSocket, identity: Identity, toke
         }
     });
     let connection = uuid::Uuid::now_v7().to_string();
-    let _connection_guard = identity.device.as_deref().map(|device_id| {
+    if let Some(device_id) = identity.device.as_deref() {
         host.register_device_connection(&connection, device_id);
-        ConnectionGuard { host: host.clone(), connection: connection.clone() }
-    });
+    }
+    let _connection_guard = ConnectionGuard { host: host.clone(), connection: connection.clone() };
     let scopes = identity.scopes.clone();
     let client = Arc::new(tokio::sync::Mutex::new(Client { connection: connection.clone(), identity, subscriptions: Default::default() }));
     let mut events = host.subscribe();

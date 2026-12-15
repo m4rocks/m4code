@@ -213,6 +213,49 @@ describe("ContextPanelBody", () => {
     });
   });
 
+  it("folds done subagents under a collapsed Done drop-down while keeping active ones visible", () => {
+    useSelection.setState({ threadId: "t1" });
+    useAppStore.setState({
+      threads: {
+        t1: thread({ id: "t1", status: "working" }),
+        "sub-run": thread({
+          id: "sub-run",
+          parentId: "t1",
+          title: "Still working",
+          status: "working",
+          currentStep: "Editing Shell.tsx",
+          createdAt: 10,
+        }),
+        "sub-done": thread({
+          id: "sub-done",
+          parentId: "t1",
+          title: "Finished task",
+          status: "idle",
+          createdAt: 20,
+        }),
+      },
+      details: { t1: { entries: [], state: state() } },
+    });
+    draw();
+
+    expect(screen.getByText("Still working")).toBeTruthy();
+    expect(screen.queryByText("Finished task")).toBeNull();
+    const toggle = screen.getByRole("button", { name: /Done/ });
+    expect(toggle.textContent).toContain("1");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("Finished task")).toBeTruthy();
+
+    fireEvent.click(screen.getByText("Finished task"));
+    expect(useShellLayout.getState().split).toEqual({
+      kind: "subagent",
+      threadId: "sub-done",
+      toolCallId: null,
+    });
+  });
+
   it("shows projected native subagents identically to cross-harness subagents without duplicating the tool call", () => {
     useSelection.setState({ threadId: "t1" });
     useAppStore.setState({

@@ -56,6 +56,7 @@ pub fn start(host: Arc<Host>) {
             if std::env::var_os("M4CODE_ACP_SERVER").is_some() {
                 continue;
             }
+            let recheck = host.take_github_recheck();
             let tracked = host.db.threads_with_attached_github();
             let mut asks: Vec<Ask> = tracked
                 .iter()
@@ -74,7 +75,7 @@ pub fn start(host: Arc<Host>) {
             let wait = if unanswered > 0 { retry_wait(failures) } else { REFRESH_EVERY };
             let due = attached_now || unanswered > pending || last_sync.is_none_or(|t| t.elapsed() >= wait);
             pending = unanswered;
-            if !due && !cleanup_finished {
+            if !due && !cleanup_finished && recheck.is_empty() {
                 continue;
             }
             // Only a lookup started after cleanup can authorize archiving.
@@ -84,7 +85,7 @@ pub fn start(host: Arc<Host>) {
             if due {
                 last_sync = Some(Instant::now());
             } else {
-                asks.retain(|(id, _, _)| ready.contains(id));
+                asks.retain(|(id, _, _)| ready.contains(id) || recheck.contains(id));
             }
             let answers = tokio::task::spawn_blocking(move || ask_github(asks)).await.unwrap_or_default();
             apply_answers(&host, answers, &ready);
@@ -117,6 +118,10 @@ fn apply_answers(host: &Arc<Host>, answers: Vec<Answer>, ready: &[String]) {
     for (id, checked) in settled {
         let items = host.db.attached_github(&id);
         if items.is_empty() || !items.iter().all(|a| checked.contains(&(a.repo.clone(), a.pull, a.number))) {
+            continue;
+        }
+        if host.thread_is_viewed(&id) {
+            host.defer_github_automation(&id);
             continue;
         }
         match host.db.github_cleanup(&id).as_deref() {
@@ -209,7 +214,7 @@ mod tests {
     use crate::protocol::ThreadSummary;
 
     #[tokio::test]
-    async fn archive_needs_a_complete_fresh_check_after_cleanup() {
+    async fn archive_needs_open_then_closed_and_a_fresh_check_after_cleanup() {
         let dir = tempfile::tempdir().unwrap();
         let host = Host::open(dir.path().to_path_buf()).unwrap();
         let id = "linked";
@@ -222,6 +227,15 @@ mod tests {
         let pr = (id.to_string(), None, true, 1, "Fix".into(), GithubState::Merged);
         let issue = (id.to_string(), None, false, 2, "Bug".into(), GithubState::Closed);
         let ready = [id.to_string()];
+        // Attached already closed: never seen open, so neither cleanup nor archive starts.
+        apply_answers(&host, vec![pr.clone(), issue.clone()], &[]);
+        assert_eq!(host.db.github_cleanup(id), None);
+        assert!(!host.db.advance_cleanup(id, None, "ready"));
+        for (pull, number) in [(true, 1), (false, 2)] {
+            host.set_github_status(id, None, pull, number, if pull { "Fix" } else { "Bug" }, GithubState::Open);
+        }
+        host.set_github_status(id, None, true, 1, "Fix", GithubState::Merged);
+        host.set_github_status(id, None, false, 2, "Bug", GithubState::Closed);
         assert!(host.db.advance_cleanup(id, None, "ready"));
         apply_answers(&host, vec![pr.clone()], &ready);
         apply_answers(&host, vec![pr.clone(), issue.clone()], &[]);
@@ -234,6 +248,57 @@ mod tests {
         assert!(host.db.thread(id).unwrap().archived_at.is_some());
         super::super::rpc::set_archived(&host, id, false).unwrap();
         assert!(!host.db.advance_cleanup(id, None, "pending"));
+    }
+
+    #[tokio::test]
+    async fn automatic_archive_waits_until_viewers_leave_the_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::open(dir.path().to_path_buf()).unwrap();
+        let id = "watched";
+        host.db.insert_thread(&ThreadSummary { id: id.into(), ..Default::default() }).unwrap();
+        host.attach_github(id, &AttachedGithub {
+            repo: None, pull: true, number: 1, title: None, state: Some(GithubState::Open),
+        });
+        host.set_thread_viewing("laptop", id, true);
+        host.set_thread_viewing("phone", id, true);
+        let pr = (id.to_string(), None, true, 1, "Fix".into(), GithubState::Merged);
+
+        // Closing the item while someone views it does not even start the cleanup turn.
+        apply_answers(&host, vec![pr.clone()], &[]);
+        assert_eq!(host.db.github_cleanup(id), None);
+        assert!(host.take_github_recheck().is_empty());
+
+        // After cleanup, a fresh check still waits for every viewer to leave before archiving.
+        assert!(host.db.advance_cleanup(id, None, "ready"));
+        let ready = [id.to_string()];
+        host.set_thread_viewing("laptop", id, false);
+        apply_answers(&host, vec![pr.clone()], &ready);
+        assert!(host.db.thread(id).unwrap().archived_at.is_none());
+        assert!(host.thread_is_viewed(id));
+        assert!(host.take_github_recheck().is_empty());
+
+        host.set_thread_viewing("phone", id, false);
+        assert!(!host.thread_is_viewed(id));
+        assert!(host.take_github_recheck().contains(id));
+        apply_answers(&host, vec![pr], &ready);
+        assert!(host.db.thread(id).unwrap().archived_at.is_some());
+    }
+
+    #[tokio::test]
+    async fn an_open_item_closed_while_viewed_retries_when_the_viewer_leaves() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::open(dir.path().to_path_buf()).unwrap();
+        let id = "open-view";
+        host.db.insert_thread(&ThreadSummary { id: id.into(), ..Default::default() }).unwrap();
+        host.attach_github(id, &AttachedGithub {
+            repo: None, pull: false, number: 2, title: None, state: Some(GithubState::Open),
+        });
+        host.set_thread_viewing("laptop", id, true);
+        let issue = (id.to_string(), None, false, 2, "Bug".into(), GithubState::Closed);
+        apply_answers(&host, vec![issue], &[]);
+        assert_eq!(host.db.github_cleanup(id), None);
+        host.set_thread_viewing("laptop", id, false);
+        assert!(host.take_github_recheck().contains(id));
     }
 
     #[tokio::test]

@@ -870,10 +870,13 @@ impl Actor {
                     if !self.gone && self.connection.is_some() && self.session_id.is_some()
                         && self.turn.is_none() && self.queue.is_empty() && self.waiting.is_empty()
                         && self.host.settings().auto_archive_github
-                        && self.host.db.advance_cleanup(&self.id, Some("pending"), "running")
                     {
-                        self.queue.push_back(message);
-                        self.send_next().await;
+                        if self.host.thread_is_viewed(&self.id) {
+                            self.host.defer_github_automation(&self.id);
+                        } else if self.host.db.advance_cleanup(&self.id, Some("pending"), "running") {
+                            self.queue.push_back(message);
+                            self.send_next().await;
+                        }
                     }
                     return;
                 }
@@ -1850,7 +1853,11 @@ impl Actor {
                         && self.host.settings().auto_archive_github
                         && self.host.db.advance_cleanup(&self.id, Some("running"), "ready")
                     {
-                        self.host.github_refresh.notify_one();
+                        if self.host.thread_is_viewed(&self.id) {
+                            self.host.defer_github_automation(&self.id);
+                        } else {
+                            self.host.github_refresh.notify_one();
+                        }
                     }
                     self.host.notify(
                         Some(&self.id),
@@ -2946,6 +2953,7 @@ mod tests {
             let item = AttachedGithub { repo: None, pull: true, number: 7, title: None, state: None };
             host.attach_github(id, &item);
             assert!(!host.db.advance_cleanup(id, None, "pending"));
+            host.set_github_status(id, None, true, 7, "Change", GithubState::Open);
             host.set_github_status(id, None, true, 7, "Change", GithubState::Merged);
             assert!(host.db.advance_cleanup(id, None, "pending"));
             let mut prompt = message("clean up");
