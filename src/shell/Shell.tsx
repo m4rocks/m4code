@@ -5,6 +5,7 @@ import { ContextPanel } from "@/context/ContextPanel";
 import { Home } from "@/home/Home";
 import { useNarrow, useWindowMinWidth } from "@/hooks/useMediaQuery";
 import { useVisualViewport } from "@/hooks/useVisualViewport";
+import { isIos } from "@/lib/pwa";
 import { cn } from "@/lib/utils";
 import { currentRuntime } from "@/runtime/boot";
 import { useSelection } from "@/runtime/selection";
@@ -245,6 +246,7 @@ export function Shell() {
       )}
       // The bottom inset is `[data-shell]` in theme.css: it gives way while the keyboard is up.
       data-shell=""
+      data-ios={narrow && isIos() ? "" : undefined}
       data-keyboard={narrow && viewport.keyboardOpen ? "" : undefined}
       style={{
         ...(narrow && viewport.height !== null ? { height: `${viewport.height}px` } : undefined),
