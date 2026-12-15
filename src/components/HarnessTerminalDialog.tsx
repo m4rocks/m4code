@@ -14,7 +14,7 @@ import { Button } from "@/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/ui/dialog";
 import { Spinner } from "@/ui/spinner";
 
-export type HarnessTerminalKind = "install" | "signIn" | "switchAccount";
+export type HarnessTerminalKind = "install" | "update" | "signIn" | "switchAccount";
 
 export interface HarnessTerminalAction {
   harness: Harness;
@@ -24,6 +24,8 @@ export interface HarnessTerminalAction {
 
 function titleOf(action: HarnessTerminalAction): string {
   switch (action.kind) {
+    case "update":
+      return `Update ${action.name}`;
     case "install":
       return `Install ${action.name}`;
     case "signIn":
@@ -35,6 +37,8 @@ function titleOf(action: HarnessTerminalAction): string {
 
 function descriptionOf(action: HarnessTerminalAction): string {
   switch (action.kind) {
+    case "update":
+      return "Updating the global installation on this device.";
     case "install":
       return "Installing globally on this machine. Output streams live below.";
     case "signIn":
@@ -117,7 +121,7 @@ function HarnessTerminalSession({
         <TerminalSurface
           open={async ({ cols, rows }) => {
             const res =
-              action.kind === "install"
+              action.kind === "install" || action.kind === "update"
                 ? await installHarness(action.harness, { cols, rows }, owner)
                 : await signInHarness(
                     action.harness,
@@ -174,7 +178,7 @@ function HarnessTerminalSession({
             <>
               <CheckCircle2 aria-hidden className="size-4 shrink-0 text-state-open" />
               <span className="truncate text-foreground">
-                {action.kind === "install" ? `${action.name} installed.` : `${action.name} sign-in completed.`}
+                {action.kind === "install" || action.kind === "update" ? `${action.name} ${action.kind === "update" ? "updated" : "installed"}.` : `${action.name} sign-in completed.`}
               </span>
             </>
           ) : (

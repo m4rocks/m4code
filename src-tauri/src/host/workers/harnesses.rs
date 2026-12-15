@@ -26,6 +26,12 @@ use crate::store::Settings;
 pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value, RpcError> {
     match method {
         // Reading the page touches disk (the discovery that says whether a CLI exists), so it waits off the runtime.
+        "harness.checkUpdate" => {
+            let HarnessParam { harness } = parse(params)?;
+            let settings = host.settings();
+            tokio::task::spawn_blocking(move || check_update(&settings, harness)).await
+                .map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()))?
+        }
         "harness.config" => {
             let host = host.clone();
             tokio::task::spawn_blocking(move || config(&host, params)).await.map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()))?
@@ -428,6 +434,57 @@ fn cached_probe_auth(harness: Harness, executable: &Path) -> AuthReading {
     reading
 }
 
+// An installer must target the CLI we found, not add a second copy earlier or later on PATH.
+fn installer_matches(harness: Harness, exe: &Path) -> bool {
+    let Some(dir) = exe.parent() else { return false };
+    match harness {
+        Harness::Antigravity if cfg!(windows) => std::env::var_os("LOCALAPPDATA")
+            .is_some_and(|local| dir == Path::new(&local).join("agy/bin")),
+        Harness::Claude | Harness::Antigravity => dir == home_cwd().join(".local/bin"),
+        Harness::Codex | Harness::OpenCode => {
+            let Some(npm) = find_npm() else { return false };
+            let Some((true, root, _)) = run_quiet(&npm, &["root", "-g"]) else { return false };
+            let package = if harness == Harness::Codex { "@openai/codex" } else { "opencode-ai" };
+            let root = Path::new(root.trim());
+            let package = root.join(package);
+            if cfg!(windows) {
+                root.parent() == Some(dir) && package.join("package.json").is_file()
+            } else {
+                exe.canonicalize().is_ok_and(|path| path.starts_with(package))
+            }
+        }
+    }
+}
+
+fn check_update(settings: &Settings, harness: Harness) -> Result<Value, RpcError> {
+    let configured = settings.executable_path(harness);
+    let Some(exe) = (harness.adapter().sign_in.locate)(configured) else {
+        return Ok(Value::Null);
+    };
+    let Some((true, stdout, _)) = run_quiet(&exe, &["--version"]) else {
+        return Err(RpcError::new(ErrorCode::Failed, "Could not read the installed version."));
+    };
+    let current = stdout.split_whitespace().map(|word| word.trim_start_matches('v')).find(|word| word.starts_with(|c: char| c.is_ascii_digit()));
+    let url = match harness {
+        Harness::Claude => "https://registry.npmjs.org/@anthropic-ai%2fclaude-code/latest",
+        Harness::Codex => "https://registry.npmjs.org/@openai%2fcodex/latest",
+        Harness::OpenCode => "https://registry.npmjs.org/opencode-ai/latest",
+        Harness::Antigravity => {
+            let os = if cfg!(windows) { "windows" } else if cfg!(target_os = "macos") { "darwin" } else { "linux" };
+            let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "amd64" };
+            &format!("https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/{os}_{arch}.json")
+        }
+    };
+    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(15))).build().into();
+    let latest = agent.get(url).call().and_then(|mut response| response.body_mut().read_to_string())
+        .ok().and_then(|body| serde_json::from_str::<Value>(&body).ok())
+        .and_then(|json| json["version"].as_str().map(str::to_owned));
+    Ok(serde_json::json!({
+        "current": current, "latest": latest,
+        "command": (configured.is_none() && installer_matches(harness, &exe)).then(|| install_display(harness))
+    }))
+}
+
 fn install_display(harness: Harness) -> &'static str {
     match harness {
         Harness::Claude => {
@@ -508,6 +565,7 @@ fn install_plan(harness: Harness) -> Result<(String, Vec<String>, String), RpcEr
 
 fn run_quiet(program: &Path, args: &[&str]) -> Option<(bool, String, String)> {
     let mut cmd = Command::new(program);
+    cmd.env("AGY_CLI_DISABLE_AUTO_UPDATE", "true").env("DISABLE_AUTOUPDATER", "1").env("OPENCODE_DISABLE_AUTOUPDATE", "true");
     cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     crate::platform::with_login_path(&mut cmd);
     crate::platform::no_window(&mut cmd);

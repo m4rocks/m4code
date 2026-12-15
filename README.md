@@ -44,6 +44,9 @@ Install coding agents globally, sign in or switch accounts, turn agents on or of
 
 ## Features
 
+- **Updates.** Open **Settings → Updates** to check m4code and the four coding agents on a selected device. The desktop checks at launch and every six hours unless you turn off automatic checks. It downloads signed app releases and waits for you to restart. Finish active sessions first. Review each agent's installer before updating. For custom paths or other package managers, use the original installer.
+- **Usage by device.** With multiple desktops connected, choose a device above the usage bars in the sessions sidebar, including on mobile. Refresh reads that device's accounts without switching your session.
+
 ### Sessions
 
 - **One list that keeps its order.** Sessions stay where they are, pinned first and then newest started, whatever they are doing. Archive a session and it folds away under **Archived** (if it was open, Home takes its place), pinned to the foot of the list beside snoozed sessions; an open shelf scrolls in its own short box, however many sessions it holds. Hover a session for its snooze and archive buttons at the end of its top line, middle-click it to archive it, or right-click it (or long-press on a touch screen) to archive, snooze, rename, pin, fork, compact, or delete it. A session that waits on you for an answer shows a pulsing blue question badge.
@@ -86,7 +89,7 @@ On a phone, add m4code to your Home Screen (Safari's **Share**, **Add to Home Sc
 
 - **Local files and settings**: m4code never sends prompts to a model provider itself and never deletes a transcript. Its data lives in a `v1` folder inside the old app's data folder.
 - **Git refs**: in a Git repository, each turn's snapshot is a commit under `refs/m4code-checkpoints/`. Snapshots never touch your index, branches, or stash, though `git log --all` shows them.
-- **Network**: the host listens on loopback, or on a Tailscale address when you ask it to. Outbound: GitHub (the GitHub pane, through your own `gh`), npm (the Codex ACP adapter), Anthropic's usage endpoint (Claude's usage limits, with the sign-in Claude Code already holds), and whatever each agent's CLI contacts. No telemetry.
+- **Network**: the host listens on loopback, or on a Tailscale address when you ask it to. Outbound: GitHub (the GitHub pane, through your own `gh`), npm (the Codex ACP adapter and agent versions), Google (Antigravity versions), GitHub Releases (app updates), Anthropic's usage endpoint (Claude's usage limits, with the sign-in Claude Code already holds), and whatever each agent's CLI contacts. No telemetry.
 
 ## Development
 

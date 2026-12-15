@@ -38,7 +38,6 @@ export function GeneralSection({
   const wakeLock = settingFlag(hostSettings, "wake_lock", true);
   const closeToTray = settingFlag(hostSettings, "close_to_tray", true);
   const tailscaleServe = settingFlag(hostSettings, "tailscale_serve", true);
-  const autoUpdate = settingFlag(hostSettings, "auto_update", true);
   const shell = settingText(hostSettings, "shell");
 
   const localAction = (ariaLabel: string) => (
@@ -142,18 +141,6 @@ export function GeneralSection({
               aria-label="Expose over Tailscale HTTPS"
               checked={tailscaleServe}
               onCheckedChange={(next) => writeSetting("tailscale_serve", next, hostId)}
-            />
-          }
-        />
-        <SettingRow
-          label="Check for updates"
-          description="Automatically check for new m4code releases in the background."
-          onReset={!autoUpdate ? () => writeSetting("auto_update", true, hostId) : undefined}
-          control={
-            <Switch
-              aria-label="Check for updates"
-              checked={autoUpdate}
-              onCheckedChange={(next) => writeSetting("auto_update", next, hostId)}
             />
           }
         />

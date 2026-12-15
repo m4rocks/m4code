@@ -79,6 +79,8 @@ export interface AppState {
   environments: Record<string, EnvironmentState>;
   /** Local host on desktop, or the first connected remote host on web. */
   primaryHostId: string | null;
+  /** Preferred usage source across sidebar remounts, independent of the selected session. */
+  usageHostId: string | null;
   /** Host currently targeted by the active session or new-session composer. */
   activeSessionHostId: string | null;
   /** Owning host id for every thread in `threads`. */
@@ -298,6 +300,7 @@ export function createAppStore() {
     openThreads: [],
     environments: {},
     primaryHostId: null,
+    usageHostId: null,
     activeSessionHostId: null,
     threadHosts: {},
     projectHosts: {},

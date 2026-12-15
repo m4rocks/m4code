@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 import type { HarnessInfo } from "@/protocol/HarnessInfo";
 import type { UsageWindow } from "@/protocol/UsageWindow";
+import type { Welcome } from "@/protocol/Welcome";
 import { useAppStore } from "@/runtime/store";
 
 import { UsageFooter } from "./UsageFooter";
@@ -53,6 +54,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useAppStore.setState({ environments: {}, primaryHostId: null, usageHostId: null });
   vi.useRealTimers();
 });
 
@@ -111,5 +113,42 @@ describe("UsageFooter", () => {
     });
 
     expect(screen.getByText("No reading yet.")).toBeTruthy();
+  });
+
+  it("switches visible usage between two connected environments", () => {
+    const welcomeFor = (id: string, name: string, usedPct: number): Welcome => ({
+      host: {
+        environmentId: id,
+        hostName: name,
+        address: null,
+        protocolVersion: 1,
+        version: "test",
+        capabilities: [],
+        pairingOpen: false,
+      },
+      home: "/tmp",
+      projects: [],
+      threads: [],
+      harnesses: [claudeHarness()],
+      usage: [usageWindow({ usedPct })],
+      settings: {},
+      peers: [],
+      seq: 0,
+    });
+    const store = useAppStore.getState();
+    useAppStore.setState({ environments: {}, primaryHostId: null });
+    store.applyEnvironmentWelcome("env-a", welcomeFor("env-a", "Laptop", 45), { isLocal: false });
+    store.applyEnvironmentWelcome("env-b", welcomeFor("env-b", "Desktop", 70), { isLocal: false });
+    store.setEnvironmentStatus("env-a", "open");
+    store.setEnvironmentStatus("env-b", "open");
+
+    render(<UsageFooter />);
+    expect(screen.getByLabelText(/Claude Code 5-hour: 45% used/)).toBeTruthy();
+
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Usage device" }), { key: "ArrowDown" });
+    fireEvent.click(screen.getByRole("option", { name: /Desktop/ }));
+
+    expect(screen.getByLabelText(/Claude Code 5-hour: 70% used/)).toBeTruthy();
+    expect(screen.queryByLabelText(/Claude Code 5-hour: 45% used/)).toBeNull();
   });
 });
