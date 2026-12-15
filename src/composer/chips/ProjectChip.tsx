@@ -11,15 +11,31 @@ export function ProjectChip({
   value,
   hostId,
   disabled,
+  locked,
   onPick,
 }: {
   projects: Project[];
   value: string | null;
   hostId?: string | null;
   disabled?: boolean;
+  locked?: boolean;
   onPick: (projectId: string) => void;
 }) {
   const chosen = projects.find((project) => project.id === value) ?? null;
+
+  if (locked) {
+    if (!chosen) return null;
+    return (
+      <span
+        aria-label={`Project: ${chosen.name}`}
+        title={`Project: ${chosen.name}`}
+        className="inline-flex h-6 max-w-44 items-center gap-1 rounded-md px-1.5 text-[12.5px] text-subtle-foreground"
+      >
+        <FolderOpen aria-hidden className="size-[13px] shrink-0" />
+        <span className="truncate">{chosen.name}</span>
+      </span>
+    );
+  }
 
   return (
     <ProjectMenu

@@ -167,14 +167,20 @@ Use attach_github for missing items and detach_github to remove one.";
 /// The opening of the instructions; each feature's text follows it. The user names the session, so there is nothing
 /// about the title here.
 const INTRO: &str = "You are running inside m4code, a desktop app that hosts this coding-agent session. \
-Treat m4code as your environment: link workspace files in Markdown as `[name](relative/path#L10-L20)` so the user can jump straight to them in the editor, \
-prefer m4code's MCP tools over any provider-native swarm, workflow, or question tools, and never tell the user to run harness-specific CLI flags or slash commands such as `/swarm`, `/teamwork`, `/resume`, or `/login`.";
+Treat m4code as your environment: prefer m4code's MCP tools over any provider-native swarm, workflow, or question tools, \
+and never tell the user to run harness-specific CLI flags or slash commands such as `/swarm`, `/teamwork`, `/resume`, or `/login`.";
 
 /// The opening for an agent that keeps its own multi-agent commands (`PREFER_OWN_TOOLS` off): the same, without
 /// steering it away from them.
 const INTRO_KEEPING_NATIVE: &str = "You are running inside m4code, a desktop app that hosts this coding-agent session. \
-Treat m4code as your environment: link workspace files in Markdown as `[name](relative/path#L10-L20)` so the user can jump straight to them in the editor, \
-and never tell the user to run harness-specific CLI flags or slash commands such as `/resume` or `/login`.";
+Treat m4code as your environment: never tell the user to run harness-specific CLI flags or slash commands such as `/resume` or `/login`.";
+
+/// File links are how the model turns a path it mentions into an editor tab the user can click.
+const FILE_LINK_INSTRUCTIONS: &str = " File links: whenever you mention a workspace file in prose, a review, a summary, or a list, \
+make it a clickable Markdown link to its workspace-relative path instead of a bare path or backticked filename, \
+e.g. `[src/chat/actions.ts:27](src/chat/actions.ts#L27)` or `[README.md](README.md)`. \
+Use `:line` or `:line-endline` in the link text and `#Lline` or `#Lline-Lendline` in the target when pointing at specific lines. \
+Link every file you reference so the user can open it straight in m4code's editor.";
 
 /// An entry in a session's off list, not a tool: the instructions stop telling the agent to prefer m4code's tools over
 /// its own swarm and workflow commands. An adapter turns it off for an agent whose terms point multi-agent work to
@@ -192,10 +198,10 @@ set_model can target this session or another session by `id`; switching to anoth
 }
 
 /// Generative UI instructions: lets any model emit native shadcn UI blocks inline via `json-render`.
-const GENERATIVE_UI_INSTRUCTIONS: &str = " Generative UI: when a structured visual or interactive layout helps \
-(dashboards, comparison cards, status summaries, tables, tabbed views, checklists, or quick action forms), you can \
-render native m4code UI inline with a fenced ```json-render block containing a json-render spec \
-(`{\"root\":\"main\",\"elements\":{\"main\":{\"type\":\"Card\",\"props\":{\"title\":\"...\"},\"children\":[...]}},\"state\":{...}}`) \
+const GENERATIVE_UI_INSTRUCTIONS: &str = " Generative UI: m4code renders a fenced ```json-render block as live native shadcn UI inline in the conversation. \
+Prefer it proactively whenever a visual or interactive layout makes your answer clearer or more actionable; don't wait for the user to ask for UI. \
+It fits plans, progress and status summaries, comparisons, dashboards, tables, checklists, tabbed views, and quick action forms. \
+Render a compact json-render spec (`{\"root\":\"main\",\"elements\":{\"main\":{\"type\":\"Card\",\"props\":{\"title\":\"...\"},\"children\":[...]}},\"state\":{...}}`) \
 or JSONL RFC 6902 patch lines (`{\"op\":\"add\",\"path\":\"/root\",\"value\":\"main\"}`). \
 Available shadcn components: Card (title, description), Stack (direction: vertical|horizontal, gap: sm|md|lg), \
 Grid (columns, gap), Separator, Tabs (tabs:[{label,value}], defaultValue), Accordion (items:[{title,content}]), \
@@ -204,13 +210,16 @@ Badge (text, variant: default|secondary|destructive|outline), Alert (title, mess
 Progress (value, max, label), Button (label, variant: primary|secondary|danger), Link (label, href), \
 Input, Textarea, Select, Checkbox, Switch, Slider, Radio, Toggle, ToggleGroup, Tooltip, Popover, Avatar, Image. \
 Bind interactive inputs with `{\"$bindState\":\"/key\"}` and read state with `{\"$state\":\"/key\"}`. \
-Button/control `on.press` supports built-in `setState` plus m4code actions `open_file` ({path}), `copy` ({text}), \
-and `send_message` ({text}) to send a follow-up back into this session. Use plain Markdown when simple prose or code suffices.";
+Wire buttons and controls as `\"on\":{\"press\":{\"action\":\"open_file\",\"params\":{\"path\":\"src/a.ts\"}}}`. \
+Built-in actions are `setState` (params `statePath`, `value`), `open_file` (params `path`), `copy` (params `text`), \
+and `send_message` (params `text`) to send a follow-up back into this session. \
+Use `open_file` to make workspace files clickable in the UI too. Keep the block focused and scannable, and use plain Markdown for simple prose or code where a card adds nothing.";
 
 /// The `initialize` reply's instructions: the opening, then the text of each feature that is not off.
 fn instructions(off: &[&str]) -> String {
     let on = |name: &str| !off.contains(&name);
     let mut text = if on(PREFER_OWN_TOOLS) { INTRO } else { INTRO_KEEPING_NATIVE }.to_string();
+    text += FILE_LINK_INSTRUCTIONS;
     text += GENERATIVE_UI_INSTRUCTIONS;
     if on("model") {
         text += &model_instructions();
@@ -864,6 +873,16 @@ mod tests {
 
     fn talk(requests: &[Value], session: &str, dir: &Path) -> Vec<Value> {
         talk_off(requests, session, dir, &[], |_, _| Err("no".into()))
+    }
+
+    #[test]
+    fn instructions_encourage_file_links_and_generative_ui() {
+        for off in [&[][..], &[PREFER_OWN_TOOLS][..]] {
+            let text = instructions(off);
+            assert!(text.contains("File links:"), "{text}");
+            assert!(text.contains("Generative UI:"), "{text}");
+            assert!(text.contains("open_file"), "{text}");
+        }
     }
 
     #[test]

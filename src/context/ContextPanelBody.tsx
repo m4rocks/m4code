@@ -26,7 +26,6 @@ import { MeterBar, harnessMeterTone } from "@/components/MeterBar";
 import { useNarrow } from "@/hooks/useMediaQuery";
 import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
-import { usePlatform } from "@/platform/usePlatform";
 import type { AttachedGithub } from "@/protocol/AttachedGithub";
 import { api } from "@/runtime/api";
 import { useSelection } from "@/runtime/selection";
@@ -360,17 +359,11 @@ function GithubItemIcon({ item }: { item: AttachedGithub }) {
 function AttachedGithubCard() {
   const threadId = useSelection((s) => s.threadId);
   const { cwd } = useTargetFolder();
-  const platform = usePlatform();
   const attached = useAppStore((s) => (threadId === null ? undefined : s.details[threadId]?.state?.attachedGithub));
   if (threadId === null || !attached?.length) return null;
 
   const openItem = (item: AttachedGithub) => {
-    if (item.repo) {
-      const url = `https://github.com/${item.repo}/${item.pull ? "pull" : "issues"}/${item.number}`;
-      void platform?.openExternal(url).catch((cause: unknown) => toast.error("Could not open on GitHub", { description: messageOf(cause) }));
-      return;
-    }
-    useShellLayout.getState().openSplit({ kind: "github", cwd, item: { pull: item.pull, number: item.number } });
+    useShellLayout.getState().openSplit({ kind: "github", cwd, repo: item.repo, item: { pull: item.pull, number: item.number } });
   };
 
   const detach = (item: AttachedGithub) => {

@@ -1,4 +1,4 @@
-import { Check, Copy } from "lucide-react";
+import { Check, Copy, FileCode, Link as LinkIcon } from "lucide-react";
 import { Children, createContext, memo, useContext, useEffect, useState, type MouseEvent, type ReactNode } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -12,12 +12,13 @@ import { getPlatform } from "@/platform";
 import { api } from "@/runtime/api";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
+import { useShellLayout } from "@/shell/layout";
 
 import { copyText, openFile } from "../actions";
 import { GenerativeUiBlock, GenerativeUiStreaming } from "./GenerativeUi";
 import { isGenerativeUiLanguage, parseGenerativeUiSpec } from "./generativeUi.logic";
 import { getCachedHighlight, highlightCode } from "./highlight";
-import { isLocalFileHref, linkTarget } from "./link.logic";
+import { githubItem, isLocalFileHref, linkTarget } from "./link.logic";
 import { markdownBlocks } from "./markdown.logic";
 import { useThemeMode } from "@/hooks/useThemeMode";
 
@@ -133,7 +134,8 @@ function CodeFence({ children, allowGenerativeUi = true }: { children?: ReactNod
 const Anchor: NonNullable<Components["a"]> = ({ node: _node, href, children, ...props }) => {
   // A link with nowhere to go — another scheme, or a path with no conversation to resolve it against — reads as
   // plain text instead of a link that swallows the click.
-  if (linkTarget(href ?? "", selectedCwd()).kind === "none") {
+  const target = linkTarget(href ?? "", selectedCwd());
+  if (target.kind === "none") {
     return <span className="text-foreground">{children}</span>;
   }
   return (
@@ -142,6 +144,7 @@ const Anchor: NonNullable<Components["a"]> = ({ node: _node, href, children, ...
       href={href}
       className="text-foreground underline underline-offset-2 hover:text-muted-foreground"
     >
+      {target.kind === "file" ? <FileCode aria-hidden className="mr-1 inline size-[0.9em] align-[-0.1em]" /> : <LinkIcon aria-hidden className="mr-1 inline size-[0.9em] align-[-0.1em]" />}
       {children}
     </a>
   );
@@ -316,6 +319,14 @@ function handleLinkClick(event: MouseEvent<HTMLElement>): void {
   if (target.kind === "file") {
     openFile(target.path);
     return;
+  }
+  const item = githubItem(target.href);
+  if (item) {
+    const cwd = selectedCwd();
+    if (cwd !== null) {
+      useShellLayout.getState().openSplit({ kind: "github", cwd, repo: item.repo, item: { pull: item.pull, number: item.number } });
+      return;
+    }
   }
   void getPlatform()
     .then((platform) => platform.openExternal(target.href))

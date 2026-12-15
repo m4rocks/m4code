@@ -64,3 +64,17 @@ export function linkTarget(href: string, cwd: string | null): LinkTarget {
   if (isAbsolutePath(path)) return { kind: "file", path };
   return cwd === null ? { kind: "none" } : { kind: "file", path: joinPath(cwd, path) };
 }
+
+/** An issue or pull request URL, including links to its discussion or files. */
+export function githubItem(href: string): { repo: string; pull: boolean; number: number } | null {
+  try {
+    const url = new URL(href);
+    if (url.protocol !== "https:" || url.hostname.toLowerCase() !== "github.com") return null;
+    const match = /^\/([^/]+)\/([^/]+)\/(issues|pull)\/([1-9]\d*)(?:\/|$)/i.exec(url.pathname);
+    if (!match) return null;
+    const number = Number(match[4]);
+    return Number.isSafeInteger(number) ? { repo: `${match[1]}/${match[2]}`.toLowerCase(), pull: match[3].toLowerCase() === "pull", number } : null;
+  } catch {
+    return null;
+  }
+}

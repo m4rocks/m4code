@@ -14,7 +14,7 @@ import { create } from "zustand";
  */
 export type SplitPane =
   | { kind: "editor" }
-  | { kind: "github"; cwd: string | null; item?: { pull: boolean; number: number } | null }
+  | { kind: "github"; cwd: string | null; repo?: string | null; item?: { pull: boolean; number: number } | null }
   | { kind: "subagent"; threadId: string; toolCallId?: string | null };
 
 export type SplitPaneKind = SplitPane["kind"];

@@ -50,6 +50,7 @@ const WIDE = 860;
 
 export function GithubView() {
   const split = useShellLayout((s) => (s.split?.kind === "github" ? s.split : null));
+  const requestedRepo = split?.repo ?? null;
   const threadId = useSelection((s) => s.threadId);
   const threadCwd = useAppStore((s) => (threadId === null ? null : (s.threads[threadId]?.cwd ?? null)));
   const projects = useAppStore((s) => s.projects);
@@ -58,17 +59,17 @@ export function GithubView() {
   const cwd = split?.cwd ?? preferredCwd({ threadCwd, projects, home });
   const owner = useAppStore((s) => s.activeSessionHostId);
   const hostId = owner ?? activeSessionHostId();
-  return <RepositoryPane key={JSON.stringify([hostId, cwd])} cwd={cwd} hostId={hostId} threadId={threadCwd === cwd ? threadId : null} />;
+  return <RepositoryPane key={JSON.stringify([hostId, cwd, requestedRepo])} cwd={cwd} hostId={hostId} requestedRepo={requestedRepo} threadId={threadCwd === cwd ? threadId : null} />;
 }
 
-function RepositoryPane({ cwd, hostId, threadId }: { cwd: string | null; hostId: string | null; threadId: string | null }) {
+function RepositoryPane({ cwd, hostId, threadId, requestedRepo }: { cwd: string | null; hostId: string | null; threadId: string | null; requestedRepo: string | null }) {
   const attach = (id: string, target: GithubItem) => {
     const store = useAppStore.getState();
     const settings = hostId ? store.environments[hostId]?.settings : store.settings;
     const off = readSetting(settings ?? null, "m4code_tools_off");
     if (Array.isArray(off) && off.includes("github")) return;
     void api.attachGithub(id, {
-      pull: target.kind === "pulls", number: target.number, title: target.title, state: target.state,
+      repo: requestedRepo, pull: target.kind === "pulls", number: target.number, title: target.title, state: target.state,
     }, hostId).catch((error: unknown) => {
       toast.error("Could not attach the GitHub item", { description: messageOf(error) });
     });
@@ -109,17 +110,17 @@ function RepositoryPane({ cwd, hostId, threadId }: { cwd: string | null; hostId:
   const client = useQueryClient();
 
   const repoQuery = useQuery({
-    queryKey: ["github", "repo", hostId, cwd],
-    queryFn: () => githubRepo(cwd ?? "", hostId),
+    queryKey: ["github", "repo", hostId, cwd, requestedRepo],
+    queryFn: () => githubRepo(cwd ?? "", hostId, requestedRepo),
     enabled: cwd !== null,
     retry: false,
     staleTime: 60_000,
   });
 
   const listQueryResult = useInfiniteQuery({
-    queryKey: ["github", "items", hostId, cwd, params],
+    queryKey: ["github", "items", hostId, cwd, requestedRepo, params],
     initialPageParam: undefined as string | undefined,
-    queryFn: ({ pageParam }) => githubItems({ cwd: cwd ?? "", ...params, after: pageParam }, hostId),
+    queryFn: ({ pageParam }) => githubItems({ cwd: cwd ?? "", ...params, after: pageParam }, hostId, requestedRepo),
     getNextPageParam: (last, _pages, _param, params) => last.next && !params.includes(last.next) ? last.next : undefined,
     enabled: cwd !== null && repoQuery.isSuccess,
     retry: false,
@@ -133,8 +134,8 @@ function RepositoryPane({ cwd, hostId, threadId }: { cwd: string | null; hostId:
   };
 
   const detailQuery = useQuery({
-    queryKey: ["github", "detail", hostId, cwd, activeNumber],
-    queryFn: () => githubDetail(cwd ?? "", activeNumber ?? 0, hostId),
+    queryKey: ["github", "detail", hostId, cwd, requestedRepo, activeNumber],
+    queryFn: () => githubDetail(cwd ?? "", activeNumber ?? 0, hostId, requestedRepo),
     enabled: cwd !== null && repoQuery.isSuccess && activeNumber !== null,
     retry: false,
     staleTime: 30_000,
@@ -146,7 +147,7 @@ function RepositoryPane({ cwd, hostId, threadId }: { cwd: string | null; hostId:
     items: [...new Map(pages.flatMap((p) => p.items).map((item) => [item.number, item])).values()],
     next: listQueryResult.hasNextPage ? pages.at(-1)?.next ?? null : null,
   };
-  const counts = countsOf(client, hostId, cwd, queries);
+  const counts = countsOf(client, hostId, cwd, requestedRepo, queries);
   const now = listQueryResult.dataUpdatedAt;
   const detailNow = detailQuery.dataUpdatedAt || now;
   const item = detailQuery.data?.item ?? selected;
@@ -172,7 +173,7 @@ function RepositoryPane({ cwd, hostId, threadId }: { cwd: string | null; hostId:
   const comment = async (body: string) => {
     if (cwd === null || item === null) return;
     try {
-      await githubComment(cwd, item.number, body, hostId);
+      await githubComment(cwd, item.number, body, hostId, requestedRepo);
       if (threadId) attach(threadId, item);
       toast.success(`Comment posted on #${item.number}`);
       await invalidateItem(item.number);
@@ -183,8 +184,8 @@ function RepositoryPane({ cwd, hostId, threadId }: { cwd: string | null; hostId:
   };
 
   const invalidateItem = (number: number) => Promise.all([
-    client.invalidateQueries({ queryKey: ["github", "detail", hostId, cwd, number] }),
-    client.invalidateQueries({ queryKey: ["github", "items", hostId, cwd] }),
+    client.invalidateQueries({ queryKey: ["github", "detail", hostId, cwd, requestedRepo, number] }),
+    client.invalidateQueries({ queryKey: ["github", "items", hostId, cwd, requestedRepo] }),
   ]);
 
   const action = useMutation({
@@ -194,13 +195,13 @@ function RepositoryPane({ cwd, hostId, threadId }: { cwd: string | null; hostId:
         const branch = await githubCheckout(cwd, target.number, hostId);
         if (threadId) attach(threadId, target);
         toast.success(branch ? `Checked out ${branch}` : `Checked out #${target.number}`);
-        await client.invalidateQueries({ queryKey: ["github", "repo", hostId, cwd] });
+        await client.invalidateQueries({ queryKey: ["github", "repo", hostId, cwd, requestedRepo] });
         return;
       }
       const open = operation === "reopen";
       await githubSetState(cwd, target.number, target.kind === "pulls", open, hostId);
       if (threadId) attach(threadId, { ...target, state: open ? "open" : "closed" });
-      client.setQueryData<GithubDetail>(["github", "detail", hostId, cwd, target.number], (old) =>
+      client.setQueryData<GithubDetail>(["github", "detail", hostId, cwd, requestedRepo, target.number], (old) =>
         old && { ...old, item: { ...old.item, state: open ? "open" : "closed", notPlanned: false } },
       );
       toast.success(`${open ? "Reopened" : "Closed"} #${target.number}`);
@@ -371,9 +372,9 @@ function RepositoryPane({ cwd, hostId, threadId }: { cwd: string | null; hostId:
                   onBack={() => setSelected(null)}
                   onOpenUrl={openUrl}
                   onComment={comment}
-                  onAsk={(action) => void ask(action)}
+                  onAsk={requestedRepo ? undefined : (action) => void ask(action)}
                   pending={action.isPending && action.variables.target.number === item.number ? action.variables.operation : null}
-                  onAction={(operation) => action.mutate({ target: item, operation })}
+                  onAction={requestedRepo ? undefined : (operation) => action.mutate({ target: item, operation })}
                 />
               </div>
             ) : activeNumber !== null && detailQuery.isPending ? (
@@ -519,11 +520,12 @@ function countsOf(
   client: QueryClient,
   hostId: string | null,
   cwd: string | null,
+  repo: string | null,
   queries: Record<GithubKind, ListQuery>,
 ): Partial<Record<GithubKind, { open: number; closed: number }>> {
   const counts: Partial<Record<GithubKind, { open: number; closed: number }>> = {};
   for (const kind of ["issues", "pulls"] as const) {
-    const page = client.getQueryData<InfiniteData<GithubPage>>(["github", "items", hostId, cwd, itemsParams(queries[kind])])?.pages[0];
+    const page = client.getQueryData<InfiniteData<GithubPage>>(["github", "items", hostId, cwd, repo, itemsParams(queries[kind])])?.pages[0];
     if (page) counts[kind] = { open: page.open, closed: page.closed };
   }
   return counts;

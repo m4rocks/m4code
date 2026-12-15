@@ -23,10 +23,11 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
             #[derive(Deserialize)]
             struct P {
                 cwd: String,
+                repo: Option<String>,
             }
-            let P { cwd } = parse(params)?;
+            let P { cwd, repo } = parse(params)?;
             let cwd = folder(host, &cwd)?;
-            let repo = blocking(move || repo_in(&cwd)).await?;
+            let repo = blocking(move || repo_in(&cwd, repo.as_deref())).await?;
             Ok(serde_json::to_value(repo)?)
         }
         "github.items" => {
@@ -34,6 +35,7 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
             #[serde(rename_all = "camelCase")]
             struct P {
                 cwd: String,
+                repo: Option<String>,
                 kind: String,
                 state: String,
                 search: Option<String>,
@@ -43,36 +45,38 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
                 milestone: Option<String>,
                 after: Option<String>,
             }
-            let P { cwd, kind, state, search, author, label, assignee, milestone, after } = parse(params)?;
+            let P { cwd, repo, kind, state, search, author, label, assignee, milestone, after } = parse(params)?;
             let filters = Filters { kind: kind_of(&kind)?, state: state_of(&state)?, search, author, label, assignee, milestone };
             let cwd = folder(host, &cwd)?;
-            let page = blocking(move || items_in(&cwd, &filters, after)).await?;
+            let page = blocking(move || items_in(&cwd, repo.as_deref(), &filters, after)).await?;
             Ok(serde_json::to_value(page)?)
         }
         "github.detail" => {
             #[derive(Deserialize)]
             struct P {
                 cwd: String,
+                repo: Option<String>,
                 number: u32,
             }
-            let P { cwd, number } = parse(params)?;
+            let P { cwd, repo, number } = parse(params)?;
             let cwd = folder(host, &cwd)?;
-            let detail = blocking(move || detail_in(&cwd, number)).await?;
+            let detail = blocking(move || detail_in(&cwd, repo.as_deref(), number)).await?;
             Ok(serde_json::to_value(detail)?)
         }
         "github.comment" => {
             #[derive(Deserialize)]
             struct P {
                 cwd: String,
+                repo: Option<String>,
                 number: u32,
                 body: String,
             }
-            let P { cwd, number, body } = parse(params)?;
+            let P { cwd, repo, number, body } = parse(params)?;
             if body.trim().is_empty() {
                 return Err(RpcError::new(ErrorCode::BadRequest, "A comment needs some text."));
             }
             let cwd = folder(host, &cwd)?;
-            blocking(move || comment_in(&cwd, number, &body)).await?;
+            blocking(move || comment_in(&cwd, repo.as_deref(), number, &body)).await?;
             Ok(Value::Null)
         }
         "github.setState" => {
@@ -116,18 +120,22 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
 // ------------------------------------------------------------------------------------------------------- the four calls
 
 /// `github.repo`: which repository this folder is, what the viewer may do in it, and the branch checked out.
-fn repo_in(cwd: &Path) -> Result<GithubRepo, RpcError> {
-    let (gh, repo) = connect(cwd)?;
+fn repo_in(cwd: &Path, requested: Option<&str>) -> Result<GithubRepo, RpcError> {
+    let (gh, repo) = connect_requested(cwd, requested)?;
     let data = gh.graphql(cli::REPO_QUERY, json!({ "owner": repo.owner.clone(), "name": repo.name.clone() })).map_err(failure)?;
     let info = model::parse_repo(&data)
         .ok_or_else(|| RpcError::new(ErrorCode::NotFound, format!("GitHub has no repository {}.", repo.full())))?;
-    let branch = crate::git::detect(cwd).and_then(|info| info.branch_at(cwd).map(str::to_string));
+    let branch = if requested.is_none() {
+        crate::git::detect(cwd).and_then(|info| info.branch_at(cwd).map(str::to_string))
+    } else {
+        None
+    };
     Ok(GithubRepo { repo: wire_ref(&repo), info: wire_info(&info), branch })
 }
 
 /// `github.items`: one page of issues or pull requests, with the open and closed counts of the same search.
-fn items_in(cwd: &Path, filters: &Filters, after: Option<String>) -> Result<GithubPage, RpcError> {
-    let (gh, repo) = connect(cwd)?;
+fn items_in(cwd: &Path, requested: Option<&str>, filters: &Filters, after: Option<String>) -> Result<GithubPage, RpcError> {
+    let (gh, repo) = connect_requested(cwd, requested)?;
     let q = search_text(filters);
     let full = repo.full();
     let page = |state: &str| {
@@ -144,8 +152,8 @@ fn items_in(cwd: &Path, filters: &Filters, after: Option<String>) -> Result<Gith
 }
 
 /// `github.detail`: one item with its conversation, and for a pull request its checks and changed files.
-fn detail_in(cwd: &Path, number: u32) -> Result<GithubDetail, RpcError> {
-    let (gh, repo) = connect(cwd)?;
+fn detail_in(cwd: &Path, requested: Option<&str>, number: u32) -> Result<GithubDetail, RpcError> {
+    let (gh, repo) = connect_requested(cwd, requested)?;
     let data = gh
         .graphql(cli::detail_query_text(), json!({ "owner": repo.owner.clone(), "name": repo.name.clone(), "number": number, "after": Value::Null }))
         .map_err(failure)?;
@@ -169,8 +177,8 @@ fn detail_in(cwd: &Path, number: u32) -> Result<GithubDetail, RpcError> {
 
 /// `github.comment`: say something on the conversation. REST takes an issue number and answers for pull requests
 /// too, so the item's node id never has to be looked up first.
-fn comment_in(cwd: &Path, number: u32, body: &str) -> Result<(), RpcError> {
-    let (gh, repo) = connect(cwd)?;
+fn comment_in(cwd: &Path, requested: Option<&str>, number: u32, body: &str) -> Result<(), RpcError> {
+    let (gh, repo) = connect_requested(cwd, requested)?;
     let path = format!("repos/{}/issues/{number}/comments", repo.full());
     gh.rest("POST", &path, Some(json!({ "body": body }))).map_err(failure)?;
     Ok(())
@@ -241,6 +249,16 @@ fn connect(cwd: &Path) -> Result<(Gh, RepoRef), RpcError> {
     // Enterprise hosts answer on their own API; every later call has to be told which one it is.
     gh.host = repo.host.clone();
     Ok((gh, repo))
+}
+
+fn connect_requested(cwd: &Path, requested: Option<&str>) -> Result<(Gh, RepoRef), RpcError> {
+    let Some(full) = requested else { return connect(cwd) };
+    let valid = full.split_once('/').is_some_and(|(owner, name)| {
+        !owner.is_empty() && !name.is_empty() && owner.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+            && name.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
+    });
+    if !valid { return Err(RpcError::new(ErrorCode::BadRequest, "Invalid GitHub repository.")); }
+    Ok((gh_in(cwd)?, RepoRef::on_github(full).expect("validated repository")))
 }
 
 /// `gh`'s failure, with the code that tells a client which screen to draw.

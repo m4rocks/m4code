@@ -764,14 +764,13 @@ export function Composer({
                 remoteName={remoteHostName}
                 onPick={pickDevice}
               />
-              {threadId === null && (
-                <ProjectChip
-                  projects={projects}
-                  value={newSession.projectId}
-                  hostId={targetHostId}
-                  onPick={(projectId) => pick({ projectId, worktree: false, worktreeName: null })}
-                />
-              )}
+              <ProjectChip
+                projects={projects}
+                value={threadId === null ? newSession.projectId : (summary?.projectId ?? null)}
+                hostId={targetHostId}
+                locked={threadId !== null}
+                onPick={(projectId) => pick({ projectId, worktree: false, worktreeName: null })}
+              />
               <GitChip
                 cwd={cwd}
                 hostId={targetHostId}

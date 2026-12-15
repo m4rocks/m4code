@@ -10,20 +10,20 @@ import type { ItemsParams } from "./pane.logic";
  * remote session talks to `gh` on that machine.
  */
 
-export function githubRepo(cwd: string, hostId?: string | null): Promise<GithubRepo> {
-  return callForSession<GithubRepo>("github.repo", { cwd }, hostId);
+export function githubRepo(cwd: string, hostId?: string | null, repo?: string | null): Promise<GithubRepo> {
+  return callForSession<GithubRepo>("github.repo", { cwd, repo }, hostId);
 }
 
-export function githubItems(params: ItemsParams & { cwd: string; after?: string }, hostId?: string | null): Promise<GithubPage> {
-  return callForSession<GithubPage>("github.items", { ...params }, hostId);
+export function githubItems(params: ItemsParams & { cwd: string; after?: string }, hostId?: string | null, repo?: string | null): Promise<GithubPage> {
+  return callForSession<GithubPage>("github.items", { ...params, repo }, hostId);
 }
 
-export function githubDetail(cwd: string, number: number, hostId?: string | null): Promise<GithubDetail> {
-  return callForSession<GithubDetail>("github.detail", { cwd, number }, hostId);
+export function githubDetail(cwd: string, number: number, hostId?: string | null, repo?: string | null): Promise<GithubDetail> {
+  return callForSession<GithubDetail>("github.detail", { cwd, number, repo }, hostId);
 }
 
-export function githubComment(cwd: string, number: number, body: string, hostId?: string | null): Promise<null> {
-  return callForSession<null>("github.comment", { cwd, number, body }, hostId);
+export function githubComment(cwd: string, number: number, body: string, hostId?: string | null, repo?: string | null): Promise<null> {
+  return callForSession<null>("github.comment", { cwd, number, body, repo }, hostId);
 }
 
 export function githubSetState(cwd: string, number: number, pull: boolean, open: boolean, hostId: string | null): Promise<null> {

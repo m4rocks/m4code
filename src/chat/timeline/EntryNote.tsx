@@ -39,12 +39,16 @@ const NOTES: { [K in EntryOrigin["kind"]]: (origin: Extract<EntryOrigin, { kind:
   },
 };
 
-export function entryNote(origin: EntryOrigin): Note {
-  return (NOTES[origin.kind] as (origin: EntryOrigin) => Note)(origin);
+export function entryNote(origin: EntryOrigin): Note | null {
+  // Older hosts can still send the former spelling, and a newer host may introduce an origin this client doesn't know.
+  const kind: string = origin.kind === ("steerRestart" as string) ? "steer" : origin.kind;
+  if (!Object.hasOwn(NOTES, kind)) return null;
+  return (NOTES[kind as EntryOrigin["kind"]] as (origin: EntryOrigin) => Note)(origin);
 }
 
 export function EntryNote({ origin }: { origin: EntryOrigin }) {
   const note = entryNote(origin);
+  if (note === null) return null;
   const Icon = note.icon;
   return (
     <div className="flex min-w-0 items-center justify-end gap-[5px] px-[4px] text-[12px] text-subtle-foreground">

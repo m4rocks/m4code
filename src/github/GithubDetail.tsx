@@ -67,8 +67,8 @@ export function GithubDetailColumn({
   onBack: () => void;
   onOpenUrl: (url: string) => void;
   onComment: (body: string) => Promise<unknown>;
-  onAsk: (action: AgentAction) => void;
-  onAction: (operation: "checkout" | "close" | "reopen") => void;
+  onAsk?: (action: AgentAction) => void;
+  onAction?: (operation: "checkout" | "close" | "reopen") => void;
   pending: "checkout" | "close" | "reopen" | null;
 }) {
   const [tab, setTab] = useState<Tab>("conversation");
@@ -117,21 +117,23 @@ export function GithubDetailColumn({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button size="sm" className="mr-auto h-8 gap-1 px-3 text-[13px]">
-                Ask agent
-                <ChevronDown aria-hidden size={12} />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" className="w-[240px]">
-              {agentActions(item).map((entry) => (
-                <DropdownMenuItem key={entry.action} className="text-[13.5px]" onSelect={() => onAsk(entry.action)}>
-                  {entry.label}
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
+          {onAsk && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button size="sm" className="mr-auto h-8 gap-1 px-3 text-[13px]">
+                  Ask agent
+                  <ChevronDown aria-hidden size={12} />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" className="w-[240px]">
+                {agentActions(item).map((entry) => (
+                  <DropdownMenuItem key={entry.action} className="text-[13.5px]" onSelect={() => onAsk?.(entry.action)}>
+                    {entry.label}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
 
           <Button variant="outline" size="icon-sm" aria-label="Open on GitHub" title="Open on GitHub"
             onClick={() => onOpenUrl(item.url)}>
@@ -144,14 +146,14 @@ export function GithubDetailColumn({
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-[200px]">
-              {item.kind === "pulls" && (
-                <DropdownMenuItem disabled={pending !== null} onSelect={() => onAction("checkout")}>
+              {onAction && item.kind === "pulls" && (
+                <DropdownMenuItem disabled={pending !== null} onSelect={() => onAction?.("checkout")}>
                   Check out branch
                 </DropdownMenuItem>
               )}
-              {item.state !== "merged" && (repo?.info.canTriage || detail?.mine) && (
+              {onAction && item.state !== "merged" && (repo?.info.canTriage || detail?.mine) && (
                 <DropdownMenuItem disabled={pending !== null || !detail}
-                  onSelect={() => onAction(item.state === "open" ? "close" : "reopen")}>
+                  onSelect={() => onAction?.(item.state === "open" ? "close" : "reopen")}>
                   {item.state === "open" ? "Close" : "Reopen"} {item.kind === "issues" ? "issue" : "pull request"}
                 </DropdownMenuItem>
               )}

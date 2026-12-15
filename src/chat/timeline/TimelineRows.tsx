@@ -6,13 +6,11 @@ import {
   CornerDownRight,
   Gauge,
   Info,
-  Link as LinkIcon,
   Minimize2,
 } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
-import { getPlatform } from "@/platform";
 import type { Checkpoint } from "@/protocol/Checkpoint";
 import type { ConfigOption } from "@/protocol/ConfigOption";
 import { Bubble, BubbleContent } from "@/ui/bubble";
@@ -23,7 +21,7 @@ import { ChatMarkdown } from "../markdown/ChatMarkdown";
 import { EntryNote } from "./EntryNote";
 import { AgentMessageActions, UserMessageActions } from "../message/MessageActions";
 import { shownText } from "../message/retry.logic";
-import { extractCitations, keepLineBreaks } from "../markdown/markdown.logic";
+import { keepLineBreaks } from "../markdown/markdown.logic";
 import { NoticeCard } from "./NoticeCard";
 import { classifyNotice, type NoticeKindKey } from "./notice.logic";
 import type { TimelineRow } from "./timeline.logic";
@@ -32,7 +30,7 @@ import type { TimelineRow } from "./timeline.logic";
  * The rows of the conversation that are not steps: what the user said, what the agent answered, the notices in
  * between, and a subagent's report. Messages are shadcn's AI Elements (`Message`, `Bubble`): the user's words in a
  * muted bubble at the right, under the note that says how they arrived when not from the composer; the agent's
- * answer as plain markdown at the left with a citation row. Each keeps its time and actions in the footer under it,
+ * answer as plain markdown at the left. Each keeps its time and actions in the footer under it,
  * shown on hover. A notice is a bordered pill, a report a trace line, and a worktree boundary draws nothing.
  */
 
@@ -149,34 +147,6 @@ export function UserMessageRow({
   );
 }
 
-/** The pages an answer links to: one chip per host, opening the address the way a link in the text would. */
-function CitationsRow({ text }: { text: string }) {
-  const citations = extractCitations(text);
-  if (citations.length === 0) return null;
-  return (
-    <div className="flex flex-wrap items-center gap-[5px] pt-[6px]">
-      {citations.map((citation) => (
-        <button
-          key={citation.url}
-          type="button"
-          title={citation.url}
-          onClick={() =>
-            void getPlatform()
-              .then((platform) => platform.openExternal(citation.url))
-              .catch(() => undefined)
-          }
-          className="flex items-center gap-[4px] h-6 rounded-md bg-card px-2 text-[12.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-        >
-          <LinkIcon className="size-[11.5px] text-subtle-foreground" aria-hidden />
-          <span className="max-w-[220px] overflow-hidden text-ellipsis whitespace-nowrap">
-            {citation.hostname}
-          </span>
-        </button>
-      ))}
-    </div>
-  );
-}
-
 export function AgentMessageRow({
   threadId,
   row,
@@ -194,7 +164,6 @@ export function AgentMessageRow({
     <Message className="group">
       <MessageContent className="gap-2 px-[2px]">
       <ChatMarkdown text={row.text} />
-      <CitationsRow text={row.text} />
       {row.text.trim().length === 0 || readOnly ? null : (
         <MessageFooter timestamp={row.timestamp} side="start">
           <AgentMessageActions

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { isLocalFileHref, linkTarget } from "./link.logic";
+import { githubItem, isLocalFileHref, linkTarget } from "./link.logic";
 
 describe("linkTarget", () => {
   it("opens a Windows path the agent wrote whole, line suffix dropped", () => {
@@ -22,5 +22,14 @@ describe("isLocalFileHref", () => {
     expect(isLocalFileHref("C:/w/a.ts")).toBe(true);
     expect(isLocalFileHref("file:///w/a.ts")).toBe(true);
     expect(isLocalFileHref("javascript:alert(1)")).toBe(false);
+  });
+});
+
+describe("githubItem", () => {
+  it("recognizes issue and pull request URLs for any repository", () => {
+    expect(githubItem("https://github.com/Other/Repo/pull/211/files#diff")).toEqual({ repo: "other/repo", pull: true, number: 211 });
+    expect(githubItem("https://github.com/a/b/issues/3")).toEqual({ repo: "a/b", pull: false, number: 3 });
+    expect(githubItem("https://github.com.evil/a/b/issues/3")).toBeNull();
+    expect(githubItem("https://github.com/a/b/issues/0")).toBeNull();
   });
 });
