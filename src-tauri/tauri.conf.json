@@ -24,7 +24,8 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' http: https: ws: wss: ipc: http://ipc.localhost; img-src 'self' data: blob: http: https: asset: http://asset.localhost; style-src 'self' 'unsafe-inline'; font-src 'self' data:; worker-src 'self' blob:; script-src 'self' 'wasm-unsafe-eval'"
+      "csp": "default-src 'self'; connect-src 'self' http: https: ws: wss: ipc: http://ipc.localhost; img-src 'self' data: blob: http: https: asset: http://asset.localhost; style-src 'self' 'unsafe-inline'; font-src 'self' data:; worker-src 'self' blob:; script-src 'self' 'wasm-unsafe-eval'",
+      "dangerousDisableAssetCspModification": ["style-src"]
     }
   },
   "bundle": {
