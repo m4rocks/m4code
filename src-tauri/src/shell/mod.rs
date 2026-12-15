@@ -273,6 +273,49 @@ fn rebuild_main_window(app: &AppHandle) {
     });
 }
 
+/// Cmd+J toggles the terminal (the client's `APP_SHORTCUTS.terminal`), but WKWebView consumes it as a Cocoa
+/// text key equivalent whenever an editable surface has focus — the composer and the terminal included — so
+/// no keydown reaches the page there. A local event monitor runs before dispatch: it swallows Cmd+J and
+/// replays it as the keydown the client's binding listener already understands. The monitor lives for the
+/// app's life and is never removed.
+#[cfg(target_os = "macos")]
+fn install_terminal_shortcut(app: &AppHandle) {
+    use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags};
+
+    let handle = app.clone();
+    let handler = block2::RcBlock::new(move |event: std::ptr::NonNull<NSEvent>| {
+        // The monitor block owns the event for the call.
+        let event = unsafe { event.as_ref() };
+        let flags = event.modifierFlags();
+        let cmd_j = flags.contains(NSEventModifierFlags::Command)
+            && !flags.intersects(
+                NSEventModifierFlags::Shift
+                    | NSEventModifierFlags::Control
+                    | NSEventModifierFlags::Option,
+            )
+            && event
+                .charactersIgnoringModifiers()
+                .is_some_and(|chars| chars.to_string().eq_ignore_ascii_case("j"));
+        if !cmd_j {
+            return std::ptr::from_ref(event).cast_mut();
+        }
+        if !event.isARepeat()
+            && let Some(window) = handle.get_webview_window("main")
+            && window.is_visible().unwrap_or(false)
+        {
+            let _ = window.eval(
+                "window.dispatchEvent(new KeyboardEvent('keydown', \
+                 { key: 'j', code: 'KeyJ', metaKey: true, bubbles: true, cancelable: true }))",
+            );
+        }
+        std::ptr::null_mut()
+    });
+    let monitor = unsafe {
+        NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &handler)
+    };
+    std::mem::forget(monitor);
+}
+
 fn show_window(app: &AppHandle) {
     if app.get_webview_window("main").is_none() && !*app.state::<ShellState>().rebuilding.lock().unwrap() {
         let _ = build_main_window(app);
@@ -504,6 +547,8 @@ pub fn run(args: &[String]) {
         .setup(move |app| {
             let handle = app.handle().clone();
             build_main_window(&handle)?;
+            #[cfg(target_os = "macos")]
+            install_terminal_shortcut(&handle);
             #[cfg(windows)]
             {
                 use tauri_plugin_deep_link::DeepLinkExt;
