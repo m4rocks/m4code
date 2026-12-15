@@ -132,13 +132,18 @@ export function initialNewSession(input: {
   };
 }
 
+/** Only offer effort presets reported for the selected model. */
+export function modelEfforts(harness: HarnessInfo | null | undefined, model: string | null): Effort[] {
+  return harness?.models.find((candidate) => candidate.id === model)?.efforts ?? [];
+}
+
 /**
  * The thinking level a new session starts at when none was picked: the Settings default where the harness offers
  * it, else Medium, else the middle of what it offers. A level is always named, so the model picker can say it and
  * the session runs at what it says.
  */
-export function defaultEffort(harness: HarnessInfo | null | undefined, preferred: unknown): Effort | null {
-  const offered = harness?.efforts ?? [];
+export function defaultEffort(harness: HarnessInfo | null | undefined, preferred: unknown, model: string | null = null): Effort | null {
+  const offered = modelEfforts(harness, model);
   if (offered.length === 0) return null;
   const chosen = offered.find((effort) => effort === preferred);
   if (chosen !== undefined) return chosen;

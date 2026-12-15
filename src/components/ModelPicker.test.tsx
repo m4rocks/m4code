@@ -23,6 +23,22 @@ afterEach(() => {
 });
 
 describe("ModelPicker thinking slider", () => {
+  it("keeps the slider visible and disabled when the selected model has no effort options", () => {
+    const onPick = vi.fn();
+    const picker: PickerModel = {
+      models: [{ harness: "codex", harnessName: "Codex", id: "plain", name: "Plain" }],
+      selected: { harness: "codex", model: "plain" },
+      modelName: "Plain", effortName: null, onPickModel: vi.fn(),
+      thinking: { id: "thinking", label: "Thinking", value: "", choices: [], onPick },
+    };
+    render(<ModelPicker picker={picker} />);
+    fireEvent.click(screen.getByRole("button", { name: "Model: Plain" }));
+    const slider = screen.getByRole("slider");
+    expect(slider.closest("[data-slot=slider]")?.hasAttribute("data-disabled")).toBe(true);
+    fireEvent.keyDown(slider, { key: "ArrowRight" });
+    expect(onPick).not.toHaveBeenCalled();
+  });
+
   it("positions interior step labels on the slider stops and picks a step when clicked", () => {
     const onPick = vi.fn();
     const picker: PickerModel = {
@@ -55,8 +71,8 @@ describe("ModelPicker thinking slider", () => {
 
     expect(low.style.left).toBe("0px");
     expect(xhigh.style.right).toBe("0px");
-    expect(medium.style.left).toMatch(/^calc\(33\.33\d*% \+ 2\.667px\)$/);
-    expect(high.style.left).toMatch(/^calc\(66\.66\d*% - 2\.667px\)$/);
+    expect(medium.style.left).toMatch(/^calc\(33\.33\d*% \+ 3\.333px\)$/);
+    expect(high.style.left).toMatch(/^calc\(66\.66\d*% - 3\.333px\)$/);
 
     fireEvent.click(high);
     expect(onPick).toHaveBeenCalledWith("high");
@@ -80,6 +96,19 @@ describe("ModelPicker favorites", () => {
       thinking: null,
     };
   }
+
+  it("keeps ordinary model picks and default picks open", () => {
+    const onPickModel = vi.fn();
+    const onDefault = vi.fn();
+    render(<ModelPicker picker={{ ...makePicker(onPickModel), defaultOption: { label: "Harness default", selected: false, onPick: onDefault } }} />);
+    fireEvent.click(screen.getByRole("button", { name: /Model: Claude Sonnet/ }));
+    fireEvent.click(screen.getByRole("option", { name: "GPT-5.4" }));
+    expect(onPickModel).toHaveBeenCalledWith(models[1]);
+    expect(screen.getByPlaceholderText("Search models")).toBeTruthy();
+    fireEvent.click(screen.getByRole("option", { name: "Harness default" }));
+    expect(onDefault).toHaveBeenCalledOnce();
+    expect(screen.getByPlaceholderText("Search models")).toBeTruthy();
+  });
 
   it("toggles a favorite without selecting the model or closing the popover", () => {
     const onPickModel = vi.fn();
@@ -116,6 +145,7 @@ describe("ModelPicker favorites", () => {
 
     fireEvent.click(options[0]);
     expect(onPickModel).toHaveBeenCalledWith(models[2]);
+    expect(screen.getByPlaceholderText("Search models")).toBeTruthy();
   });
 
   it("reads persisted favorites from store settings by default", () => {

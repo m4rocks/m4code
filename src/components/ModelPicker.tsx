@@ -54,7 +54,7 @@ export interface PickerModel {
   onPickModel: (choice: ModelChoice) => void;
   /** Optional top option that clears the model choice (e.g. "Harness default" or "Local summary"). */
   defaultOption?: DefaultOption | null;
-  /** The thinking levels, lowest first, as the slider's steps; null when the harness has none. */
+  /** The slider steps; empty keeps a disabled slider visible. Null omits the effort control entirely. */
   thinking: ChoiceRow | null;
 }
 
@@ -95,7 +95,7 @@ function SectionLabel({ children }: { children: string }) {
 }
 
 /** Half the thumb width (`size-4` = 16px in `ui/slider.tsx`), matching Radix Slider's in-bounds thumb offset. */
-const SLIDER_THUMB_HALF_PX = 8;
+const SLIDER_THUMB_HALF_PX = 10;
 
 /** CSS `left` value matching Radix Slider's thumb center for step `at` of `count`. */
 function sliderStopLeft(at: number, count: number): string {
@@ -117,16 +117,16 @@ function ThinkingSlider({ row }: { row: ChoiceRow }) {
     <div className="flex flex-col gap-2 px-1">
       <div className="flex items-center justify-between">
         <SectionLabel>{row.label}</SectionLabel>
-        <span className="text-[12px] text-subtle-foreground">←/→ or drag</span>
+        <span className="text-[12px] text-subtle-foreground">{count === 0 ? "Not supported" : "←/→ or drag"}</span>
       </div>
       <Slider
         aria-label={row.label}
         min={0}
-        max={Math.max(0, last)}
+        max={Math.max(1, last)}
         step={1}
         value={[index]}
         disabled={count < 2}
-        className="*:has-[>[data-slot=slider-thumb]]:transition-[left] *:has-[>[data-slot=slider-thumb]]:duration-200 *:has-[>[data-slot=slider-thumb]]:ease-out *:has-[>[data-slot=slider-thumb]]:motion-reduce:transition-none **:data-[slot=slider-range]:transition-[left,right] **:data-[slot=slider-range]:duration-200 **:data-[slot=slider-range]:ease-out **:data-[slot=slider-range]:motion-reduce:transition-none"
+        className="**:data-[slot=slider-track]:h-3 **:data-[slot=slider-thumb]:size-5 *:has-[>[data-slot=slider-thumb]]:transition-[left] *:has-[>[data-slot=slider-thumb]]:duration-200 *:has-[>[data-slot=slider-thumb]]:ease-out *:has-[>[data-slot=slider-thumb]]:motion-reduce:transition-none **:data-[slot=slider-range]:transition-[left,right] **:data-[slot=slider-range]:duration-200 **:data-[slot=slider-range]:ease-out **:data-[slot=slider-range]:motion-reduce:transition-none"
         onValueChange={([next]) => {
           const choice = row.choices[next];
           if (choice && choice.value !== row.value) row.onPick(choice.value);
@@ -365,10 +365,7 @@ export function ModelPicker({
                 <CommandItem
                   value={DEFAULT_VALUE}
                   keywords={[picker.defaultOption.label]}
-                  onSelect={() => {
-                    picker.defaultOption?.onPick();
-                    setOpen(false);
-                  }}
+                  onSelect={() => picker.defaultOption?.onPick()}
                 >
                   <span className="min-w-0 flex-1 truncate">{picker.defaultOption.label}</span>
                   {picker.defaultOption.selected ? <Check className="size-[15px]" aria-hidden="true" /> : null}
@@ -388,10 +385,7 @@ export function ModelPicker({
                         selected={key === selectedKey}
                         favorite
                         showHarnessLogo
-                        onSelect={() => {
-                          picker.onPickModel(model);
-                          setOpen(false);
-                        }}
+                        onSelect={() => picker.onPickModel(model)}
                         onToggleFavorite={() => toggleFavorite(key)}
                       />
                     );
@@ -411,10 +405,7 @@ export function ModelPicker({
                       value={key}
                       selected={key === selectedKey}
                       favorite={favoriteSet.has(key)}
-                      onSelect={() => {
-                        picker.onPickModel(model);
-                        setOpen(false);
-                      }}
+                      onSelect={() => picker.onPickModel(model)}
                       onToggleFavorite={() => toggleFavorite(key)}
                     />
                   );

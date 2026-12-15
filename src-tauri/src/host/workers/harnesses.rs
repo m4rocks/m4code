@@ -86,7 +86,7 @@ fn config_of(settings: &Settings, harness: Harness, problem: Option<String>) -> 
     HarnessConfig {
         harness,
         enabled: settings.harness_enabled(harness),
-        models: catalog(settings, harness, problem.as_deref()).into_iter().map(|model| ModelInfo { id: model.id, name: model.name }).collect(),
+        models: catalog(settings, harness, problem.as_deref()).into_iter().map(|model| ModelInfo { id: model.id, name: model.name, efforts: model.efforts }).collect(),
         problem,
         // No stored list is the old app's "every model is on", which the page shows as nothing ticked in particular.
         picked: (!picked.is_empty()).then(|| picked.to_vec()),
@@ -929,7 +929,7 @@ mod tests {
             assert!(model_rows(&empty, harness, None).is_empty());
 
             let mut cached = Settings::default();
-            cached.set_harness_models(harness, vec![AgentModel { id: "m1".into(), name: "Model 1".into() }]);
+            cached.set_harness_models(harness, vec![AgentModel { id: "m1".into(), name: "Model 1".into(), efforts: None }]);
             store_picked(&mut cached, harness, vec!["m1".into()]);
             assert_eq!(config_of(&cached, harness, None).models.len(), 1);
             assert_eq!(model_rows(&cached, harness, None).len(), 1);

@@ -10,6 +10,12 @@ pub fn data_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("M4CODE_DATA_DIR") {
         return PathBuf::from(dir);
     }
+    app_data_dir()
+}
+
+/// A new app chooses its own build's folder, never the folder inherited from a parent agent.
+/// M4CODE_DATA_DIR routes child helpers; --data is the explicit override for app/host startup.
+pub fn app_data_dir() -> PathBuf {
     default_data_dir_for(DEV)
 }
 

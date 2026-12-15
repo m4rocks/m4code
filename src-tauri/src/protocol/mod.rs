@@ -332,6 +332,9 @@ pub struct HarnessInfo {
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub efforts: Option<Vec<Effort>>,
     pub id: String,
     pub name: String,
 }

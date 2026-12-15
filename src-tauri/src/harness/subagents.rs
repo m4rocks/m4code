@@ -108,6 +108,9 @@ impl Agent {
 /// A model an agent offers: its id, which the agent is given, and the name its model picker shows.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentModel {
+    /// None means not discovered yet; an empty list means no effort control.
+    #[serde(default)]
+    pub efforts: Option<Vec<super::defaults::Effort>>,
     pub id: String,
     pub name: String,
 }

@@ -23,6 +23,7 @@ import {
   defaultPermission,
   effortLabel,
   harnessInfo,
+  modelEfforts,
   type NewSessionDraft,
 } from "../controls.logic";
 
@@ -101,21 +102,21 @@ export function threadPicker({
         "Model");
 
   const thought = activeStaged ? null : configOption(state, "thought_level");
-  const fallbackEfforts: Choice[] =
-    info && info.efforts.length > 0
-      ? info.efforts.map((effort) => ({ value: effort, label: effortLabel(effort) }))
-      : [];
+  const fallbackEfforts: Choice[] = modelEfforts(info, modelValue).map((effort) => ({
+    value: effort, label: effortLabel(effort),
+  }));
   // As with the model, the agent's `default` level names no level of its own, so it is no choice here.
-  const thinkingChoices: Choice[] = thought
+  const thinkingChoices: Choice[] = thought && modelValue === reported
     ? thought.choices.filter(([value]) => value !== AGENT_DEFAULT).map(([value, label]) => ({ value, label }))
     : fallbackEfforts;
   const reportedThinking = thought?.current === AGENT_DEFAULT ? null : (thought?.current ?? null);
   // Unknown (the agent's own default, nothing chosen) shows no level rather than claiming the first one.
-  const thinkingValue = activeStaged
+  const selectedThinking = activeStaged
     ? (activeStaged.effort ?? "")
     : ((summary?.effort ?? null) ?? reportedThinking ?? (thought ? "" : (thinkingChoices[0]?.value ?? "")));
+  const thinkingValue = thinkingChoices.some((choice) => choice.value === selectedThinking) ? selectedThinking : "";
   const thinking: ChoiceRow | null =
-    thinkingChoices.length > 0
+    info || thought
       ? {
           id: "thinking",
           label: "Thinking",
@@ -153,7 +154,7 @@ export function threadPicker({
         // The level travels with the conversation wherever the other harness offers it; the handoff clears it
         // otherwise, so the new harness starts at its own.
         const level = activeStaged ? activeStaged.effort : (summary?.effort ?? null);
-        const offered = harnessInfo(harnesses, choice.harness)?.efforts ?? [];
+        const offered = modelEfforts(harnessInfo(harnesses, choice.harness), choice.id);
         onStageHandoff({
           harness: choice.harness,
           model: choice.id,
@@ -196,6 +197,7 @@ export function newSessionPicker({
   defaults: { effort: unknown; permission: unknown };
 }): PickerModel {
   const info = harnessInfo(harnesses, value.harness);
+  const efforts = modelEfforts(info, value.model);
   const permission = value.permission ?? defaultPermission(info, defaults.permission);
 
   return {
@@ -206,10 +208,12 @@ export function newSessionPicker({
     onPickModel: (choice) => {
       const next = harnessInfo(harnesses, choice.harness);
       if (!next) return;
-      // A harness only offers its own levels and modes, so a switch keeps what the new one can run.
+      // Keep the effort supported by the selected model and the modes supported by its harness.
       // What it can't run falls back to the Settings default, as a new session's first harness does.
       const effort =
-        value.effort && next.efforts.includes(value.effort) ? value.effort : defaultEffort(next, defaults.effort);
+        value.effort && modelEfforts(next, choice.id).includes(value.effort)
+          ? value.effort
+          : defaultEffort(next, defaults.effort, choice.id);
       onChange({
         harness: choice.harness,
         model: choice.id,
@@ -218,12 +222,12 @@ export function newSessionPicker({
       });
     },
     thinking:
-      info && info.efforts.length > 0
+      info
         ? {
             id: "thinking",
             label: "Thinking",
             value: value.effort ?? "",
-            choices: info.efforts.map((effort) => ({ value: effort, label: effortLabel(effort) })),
+            choices: efforts.map((effort) => ({ value: effort, label: effortLabel(effort) })),
             onPick: (effort) => onChange({ effort: effort as Effort }),
           }
         : null,

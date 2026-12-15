@@ -698,6 +698,7 @@ impl Actor {
                 .map(|(id, name)| crate::harness::subagents::AgentModel {
                     id: id.clone(),
                     name: name.clone(),
+                    efforts: before.harness_models(self.harness).iter().find(|model| &model.id == id).and_then(|model| model.efforts.clone()),
                 })
                 .collect();
             changed |= after.set_harness_models(self.harness, models);

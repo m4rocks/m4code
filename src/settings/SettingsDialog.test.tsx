@@ -103,13 +103,13 @@ describe("SettingsDialog", () => {
         harness({
           harness: "claude",
           name: "Claude Code",
-          models: [{ id: "opus", name: "Claude Opus" }],
+          models: [{ id: "opus", name: "Claude Opus", efforts: ["low", "medium", "high", "max"] }],
           efforts: ["low", "medium", "high", "max"],
         }),
         harness({
           harness: "codex",
           name: "Codex",
-          models: [{ id: "gpt-5.4", name: "GPT-5.4" }],
+          models: [{ id: "gpt-5.4", name: "GPT-5.4", efforts: ["low", "medium", "high"] }],
           efforts: ["low", "medium", "high"],
         }),
       ],
@@ -135,6 +135,7 @@ describe("SettingsDialog", () => {
       undefined,
     );
     expect(trigger.textContent).toContain("GPT-5.4");
+    fireEvent.keyDown(screen.getByPlaceholderText("Search models"), { key: "Escape" });
     expect(screen.getByRole("combobox", { name: "Default effort" }).textContent).toBe("Harness default");
 
     fireEvent.click(trigger);

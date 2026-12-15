@@ -806,7 +806,7 @@ impl Host {
             } else {
                 settings.aggregated_models_for(&[harness]).into_iter()
                     .filter(|m| m.id != "default")
-                    .map(|m| ModelInfo { id: m.id, name: m.name })
+                    .map(|m| ModelInfo { efforts: settings.harness_models(harness).iter().find(|model| model.id == m.id).and_then(|model| model.efforts.clone()), id: m.id, name: m.name })
                     .collect()
             };
             let modes = settings.harness_modes.get(harness.key()).cloned().unwrap_or_default();
@@ -1008,7 +1008,7 @@ pub struct Options {
 impl Options {
     pub fn from_args(args: &[String]) -> Result<Self, String> {
         let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
-        let data = value("--data").map(PathBuf::from).unwrap_or_else(crate::datadir::data_dir);
+        let data = value("--data").map(PathBuf::from).unwrap_or_else(crate::datadir::app_data_dir);
         let port = value("--port").map(|p| p.parse::<u16>().map_err(|_| format!("--port {p} is not a port number"))).transpose()?
             .or_else(|| std::env::var("M4CODE_HOST_PORT").ok().and_then(|p| p.parse().ok()));
         let bind = match value("--bind") {
@@ -1194,6 +1194,18 @@ pub(crate) fn path_under_home(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_does_not_attach_to_the_parent_agents_host() {
+        let (inherited, _) = crate::datadir::use_throwaway_folders();
+        let options = Options::from_args(&["m4code".into()]).unwrap();
+        assert_ne!(options.data, inherited, "a new app must not inherit its parent agent's host data folder");
+        assert_eq!(options.data, crate::datadir::app_data_dir());
+        assert_eq!(crate::datadir::data_dir(), inherited, "helpers still route to the parent host");
+        let explicit = Options::from_args(&["m4code".into(), "--data".into(), inherited.to_string_lossy().into_owned()]).unwrap();
+        assert_eq!(explicit.data, inherited);
+    }
+
 
     fn host() -> (Arc<Host>, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();

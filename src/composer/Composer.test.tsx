@@ -127,7 +127,7 @@ function seed(overrides: Partial<ThreadSummary> = {}) {
         name: "Claude Code",
         enabled: true,
         problem: null,
-        models: [{ id: "opus", name: "Opus" }],
+        models: [{ id: "opus", name: "Opus", efforts: ["low", "high"] }],
         efforts: ["low", "high"],
         permissions: ["read-only", "auto", "full-access"],
         capabilities: [],
@@ -463,6 +463,32 @@ describe("Composer", () => {
     expect(sendMessage.mock.calls[0][0].text).toBe("> use a map\n\nwhy?");
   });
 
+  it("updates welcome effort choices for DeepSeek and keeps the model picker open", async () => {
+    seed();
+    useAppStore.setState((current) => ({
+      harnesses: [{
+        ...current.harnesses[0]!, harness: "opencode", name: "OpenCode",
+        models: [
+          { id: "plain", name: "Plain", efforts: [] },
+          { id: "opencode/deepseek-v4.1-flash-free", name: "DeepSeek V4.1 Flash 1214 Free", efforts: ["low", "high", "max"] },
+        ],
+        efforts: ["low", "medium", "high", "xhigh", "max"],
+      }],
+    }));
+    render(<Composer threadId={null} />);
+    fireEvent.click(screen.getByRole("button", { name: /^Model:/ }));
+    expect(screen.getByRole("slider").closest("[data-slot=slider]")?.hasAttribute("data-disabled")).toBe(true);
+    fireEvent.click(await screen.findByRole("option", { name: "DeepSeek V4.1 Flash 1214 Free" }));
+    expect(screen.getByPlaceholderText("Search models")).toBeTruthy();
+    for (const name of ["Low", "High", "Max"]) expect(screen.getByRole("button", { name })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Medium" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Extra high" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Max" }));
+    expect(screen.getByRole("button", { name: "Model: DeepSeek V4.1 Flash 1214 Free, Max thinking" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("option", { name: "Plain" }));
+    expect(screen.getByRole("slider").closest("[data-slot=slider]")?.hasAttribute("data-disabled")).toBe(true);
+  });
+
   it("sends formatting as markdown", async () => {
     seed();
     renderComposer();
@@ -485,7 +511,7 @@ describe("Composer", () => {
           name: "Codex",
           enabled: true,
           problem: null,
-          models: [{ id: "gpt", name: "GPT" }],
+          models: [{ id: "gpt", name: "GPT", efforts: ["medium", "high"] }],
           efforts: ["medium", "high"],
           permissions: ["read-only", "auto"],
           capabilities: [],

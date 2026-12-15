@@ -204,18 +204,43 @@ fn model_listing_cleans_up_opencode_and_avoids_persisting_claude() {
                 { "value": "sonnet", "name": "Sonnet 4.6" },
             ]}
         ]})),
+        reply(100, json!({})),
         reply(2, json!({})),
     ];
     let script: String = says.iter().map(|m| format!("{m}\n")).collect();
     let mut sent = Vec::new();
     let models = list_models(Agent::OpenCode, script.as_bytes(), &mut sent, Path::new("/work")).unwrap();
     let sent: Vec<Value> = String::from_utf8(sent).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
-    assert_eq!(models, vec![AgentModel { id: "sonnet".into(), name: "Sonnet 4.6".into() }]);
-    assert_eq!(sent.iter().map(|m| m["method"].as_str().unwrap()).collect::<Vec<_>>(), ["initialize", "session/new", "session/delete"]);
+    assert_eq!(models, vec![AgentModel { id: "sonnet".into(), name: "Sonnet 4.6".into(), efforts: None }]);
+    assert_eq!(sent.iter().map(|m| m["method"].as_str().unwrap()).collect::<Vec<_>>(), ["initialize", "session/new", "session/set_config_option", "session/delete"]);
 
     let mut sent = Vec::new();
     let models = list_models_for(crate::harness::Harness::Claude, script.as_bytes(), &mut sent, Path::new("/work")).unwrap();
     let sent: Vec<Value> = String::from_utf8(sent).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
-    assert_eq!(models, vec![AgentModel { id: "sonnet".into(), name: "Sonnet 4.6".into() }]);
+    assert_eq!(models, vec![AgentModel { id: "sonnet".into(), name: "Sonnet 4.6".into(), efforts: None }]);
     assert_eq!(sent[1]["params"]["_meta"]["claudeCode"]["options"]["persistSession"], json!(false));
+}
+
+#[test]
+fn catalog_reads_efforts_for_each_model() {
+    let says = [
+        reply(0, json!({})),
+        reply(1, json!({ "sessionId": "probe", "configOptions": [
+            { "id": "model", "category": "model", "options": [
+                { "value": "large", "name": "Large" }, { "value": "small", "name": "Small" }, { "value": "plain", "name": "Plain" }
+            ] }
+        ] })),
+        reply(100, json!({ "configOptions": [{ "category": "thought_level", "options": [
+            { "value": "high" }, { "value": "max" }
+        ] }] })),
+        reply(101, json!({ "configOptions": [{ "category": "thought_level", "options": [{ "value": "low" }] }] })),
+        reply(102, json!({ "configOptions": [] })),
+    ];
+    let script: String = says.iter().map(|m| format!("{m}\n")).collect();
+    let mut sent = Vec::new();
+    let models = list_models_for(crate::harness::Harness::Claude, script.as_bytes(), &mut sent, Path::new("/work")).unwrap();
+    use crate::harness::defaults::Effort;
+    assert_eq!(models[0].efforts, Some(vec![Effort::High, Effort::Max]));
+    assert_eq!(models[1].efforts, Some(vec![Effort::Low]));
+    assert_eq!(models[2].efforts, Some(vec![]));
 }

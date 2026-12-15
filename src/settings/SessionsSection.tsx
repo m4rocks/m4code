@@ -1,3 +1,4 @@
+import { modelEfforts } from "@/composer/controls.logic";
 import { ModelPicker, modelCatalog, type PickerModel } from "@/components/ModelPicker";
 import {
   defaultHandoffTarget,
@@ -54,7 +55,7 @@ export function SessionsSection() {
     [...EFFORTS, MODEL_DEFAULT],
     MODEL_DEFAULT,
   );
-  const efforts = info !== undefined && info.efforts.length > 0 ? info.efforts : EFFORTS;
+  const efforts = info !== undefined ? modelEfforts(info, modelStored) : EFFORTS;
   const effortChoices = [
     { value: MODEL_DEFAULT, label: "Harness default" },
     ...(effortStored !== MODEL_DEFAULT && !efforts.includes(effortStored)
@@ -99,7 +100,7 @@ export function SessionsSection() {
         ["harness", choice.harness],
         ["new_session.model", choice.id],
       ];
-      if (next && next.efforts.length > 0 && effortStored !== MODEL_DEFAULT && !next.efforts.includes(effortStored)) {
+      if (next && effortStored !== MODEL_DEFAULT && !modelEfforts(next, choice.id).includes(effortStored)) {
         updates.push(["new_session.effort", null]);
       }
       if (

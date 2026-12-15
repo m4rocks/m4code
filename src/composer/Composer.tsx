@@ -214,12 +214,11 @@ export function Composer({
     effort:
       threadId !== null
         ? null
-        : (picked.effort ??
-          fallback.effort ??
-          defaultEffort(
+        : defaultEffort(
             harnesses.find((info) => info.harness === pickedHarness),
-            readSetting(settings, "new_session.effort"),
-          )),
+            picked.effort ?? fallback.effort ?? readSetting(settings, "new_session.effort"),
+            pickedStillAvailable ? (picked.model ?? fallback.model) : fallback.model,
+          ),
     permission: picked.permission ?? fallback.permission,
     worktree: picked.worktree ?? false,
     worktreeName: picked.worktreeName ?? null,
