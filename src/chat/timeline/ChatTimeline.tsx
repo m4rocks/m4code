@@ -427,6 +427,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
                         block={item.block}
                         cwd={cwd}
                         threadId={readOnly ? undefined : threadId}
+                        harness={thread?.harness}
                         full={expand.detail}
                         stepOpen={isStepOpen}
                         onToggleBlock={onToggleFold}

@@ -314,6 +314,8 @@ struct Actor {
     finished: bool,
     /// Seed the next prompt with the transcript, because the agent's own memory of it was lost (a rewind or a handoff).
     seed_history: bool,
+    /// The adapter started since the last turn: the next turn records it as its first tool call.
+    started_adapter: bool,
     /// The permission the user last picked. An agent's mode alone can't say Full Access where the mode it maps to
     /// is the adapter's ordinary prompting one (Antigravity's `default`), so prompts are approved only on this.
     chosen_permission: Option<Permission>,
@@ -391,6 +393,7 @@ async fn run(
         gone: false,
         finished: false,
         seed_history: false,
+        started_adapter: false,
         chosen_permission: None,
         runway: Default::default(),
         native_subagents: HashMap::new(),
@@ -628,6 +631,7 @@ impl Actor {
             self.apply_permission(permission).await;
         }
         self.sync_summary_options();
+        self.started_adapter = true;
         Ok(())
     }
 
@@ -1252,6 +1256,10 @@ impl Actor {
         let entry_index = self.thread.entries.len();
         let compact = message.text.starts_with('/');
         self.sent(message.text.clone(), message.origin.clone(), false);
+        if std::mem::take(&mut self.started_adapter) {
+            let at = self.thread.harness_started(self.harness.name());
+            self.changed(at);
+        }
         // Working from the moment the message is taken: the checkpoint below can take seconds in a large repository,
         // and the session must not read as idle, or finished, with its message already on screen.
         self.turn_started_at = Some(now_ms());
@@ -2631,7 +2639,7 @@ fn current_step_of(entries: &[Entry], cwd: &str, working: bool) -> Option<String
     for (offset, entry) in entries.iter().rev().enumerate() {
         match entry {
             Entry::User(_) => break,
-            Entry::Tool(call) => {
+            Entry::Tool(call) if !crate::harness::thread::is_harness_start(call) => {
                 let raw = if !call.title.is_empty() {
                     call.title.as_str()
                 } else if !call.kind.is_empty() {
@@ -2725,6 +2733,7 @@ mod tests {
             gone: false,
             finished: false,
             seed_history: false,
+            started_adapter: false,
             chosen_permission: None,
             runway: Default::default(),
             native_subagents: HashMap::new(),
@@ -2920,6 +2929,25 @@ mod tests {
             host.db.thread(&summary.id).unwrap().status,
             ThreadStatus::Working
         );
+    }
+
+    #[tokio::test]
+    async fn starting_the_adapter_is_kept_as_the_turns_first_tool_call() {
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::Claude);
+        let mut actor = actor(&host, &summary);
+        let _agent = connect(&mut actor);
+        actor.started_adapter = true;
+        actor.queue.push_back(message("hello"));
+        actor.send_next().await;
+
+        assert!(matches!(actor.thread.entries.first(), Some(Entry::User(text)) if text == "hello"));
+        let Some(Entry::Tool(call)) = actor.thread.entries.get(1) else {
+            panic!("the adapter start was not recorded: {:?}", actor.thread.entries);
+        };
+        assert!(crate::harness::thread::is_harness_start(call));
+        assert_eq!(call.title, "Starting Claude Code");
+        assert_eq!(call.status, ToolStatus::Done);
     }
 
     #[tokio::test]

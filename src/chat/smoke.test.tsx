@@ -363,4 +363,32 @@ describe("ChatTimeline", () => {
     const startingAdapter = screen.getByText("Starting Claude Code");
     expect(working.compareDocumentPosition(startingAdapter) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
+
+  it("keeps the starting adapter in the working trace once it has started", () => {
+    usePendingSends.setState({ byThread: {} });
+    useAppStore.getState().setDetails("t1", {
+      ...detail,
+      summary: { ...detail.summary, status: "working" },
+      entries: [
+        { User: "Fix the parser" },
+        {
+          Tool: {
+            id: "m4code:start:1",
+            title: "Starting Claude Code",
+            kind: "other",
+            status: "Done",
+            content: [],
+            locations: [],
+            subagent: null,
+          },
+        },
+      ],
+      state: { ...detail.state!, pending: [], queued: [], turnStartedAt: Date.now() },
+    });
+    renderChat();
+
+    const working = screen.getByText("Working");
+    const startingAdapter = screen.getByText("Starting Claude Code");
+    expect(working.compareDocumentPosition(startingAdapter) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
 });

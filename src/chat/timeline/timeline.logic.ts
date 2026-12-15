@@ -68,11 +68,19 @@ export interface WorkSummary {
   failed: boolean;
 }
 
+/** The host's synthetic tool call for a harness adapter starting, drawn like any other tool call. */
+export const HARNESS_START_ID_PREFIX = "m4code:start:";
+
+export function isHarnessStartCall(call: ToolCall): boolean {
+  return call.id.startsWith(HARNESS_START_ID_PREFIX);
+}
+
 /** `Changed 2 files and ran 1 command`: the two loudest actions, in the order a reader cares about them. */
 export function summarizeTools(calls: ToolCall[]): WorkSummary {
-  if (calls.length === 0) return { summary: "", failed: false };
+  const counted = calls.filter((call) => !isHarnessStartCall(call));
+  if (counted.length === 0) return { summary: "", failed: false };
   const counts = new Map<ToolAction, number>();
-  for (const call of calls) {
+  for (const call of counted) {
     const action = toolAction(call.kind);
     counts.set(action, (counts.get(action) ?? 0) + 1);
   }
@@ -84,7 +92,7 @@ export function summarizeTools(calls: ToolCall[]): WorkSummary {
     clauses.length === 1
       ? clauses[0]
       : `${clauses[0]} and ${clauses[1].charAt(0).toLowerCase()}${clauses[1].slice(1)}`;
-  return { summary, failed: calls.some((call) => call.status === "Failed") };
+  return { summary, failed: counted.some((call) => call.status === "Failed") };
 }
 
 /** A tool call has not settled yet. */

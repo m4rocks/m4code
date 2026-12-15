@@ -30,4 +30,11 @@ describe("settled activity", () => {
   it("counts a command that exited with an error as failed", () => {
     expect(failedSteps(steps)).toBe(1);
   });
+
+  it("does not count the synthetic adapter start as a tool", () => {
+    const start = step(0, { id: "m4code:start:1", title: "Starting Claude Code", kind: "other" });
+    const read = step(1, { kind: "read" });
+    expect(workSummary([start])).toBeNull();
+    expect(workSummary([start, read])).toBe("explored 1 item");
+  });
 });

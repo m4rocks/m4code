@@ -40,6 +40,9 @@ pub struct NoticeEvent {
     pub active: bool,
 }
 
+/// The id prefix of the synthetic tool call that records a harness adapter starting.
+pub const HARNESS_START_ID_PREFIX: &str = "m4code:start:";
+
 impl Entry {
     pub fn notice(text: impl Into<String>, error: bool) -> Self {
         Self::Notice { text: text.into(), error, event: None, thread_id: None }
@@ -48,6 +51,21 @@ impl Entry {
     pub fn subagent_notice(text: impl Into<String>, thread_id: impl Into<String>) -> Self {
         Self::Notice { text: text.into(), error: false, event: None, thread_id: Some(thread_id.into()) }
     }
+
+    pub fn adapter_started(harness_name: &str) -> Self {
+        Self::Tool(ToolCall {
+            id: format!("{HARNESS_START_ID_PREFIX}{}", uuid::Uuid::now_v7()),
+            title: format!("Starting {harness_name}"),
+            kind: "other".into(),
+            status: ToolStatus::Done,
+            ..Default::default()
+        })
+    }
+}
+
+/// Whether `call` is the host's synthetic record that a harness adapter started.
+pub fn is_harness_start(call: &ToolCall) -> bool {
+    call.id.starts_with(HARNESS_START_ID_PREFIX)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
@@ -492,6 +510,12 @@ impl Thread {
         Some(self.entries.len() - 1)
     }
 
+    /// Record that a harness adapter started, shown as the turn's first tool call.
+    pub fn harness_started(&mut self, harness_name: &str) -> usize {
+        self.entries.push(Entry::adapter_started(harness_name));
+        self.entries.len() - 1
+    }
+
     /// A message steered into the running turn: added like any sent message, and its echo, if the agent sends one
     /// back, is not added again.
     pub fn steered(&mut self, text: impl Into<String>) -> Option<usize> {
@@ -591,8 +615,8 @@ pub fn transcript_of(entries: &[Entry], after: usize, last: usize) -> String {
         .filter_map(|e| match e {
             Entry::User(t) => Some(format!("User: {t}")),
             Entry::Agent(t) => Some(format!("Agent: {t}")),
-            Entry::Tool(call) => Some(format!("[{}: {}]", call.kind, call.title)),
-            Entry::Thought(_) | Entry::Notice { .. } | Entry::WorkspaceBoundary(_) => None,
+            Entry::Tool(call) if !is_harness_start(call) => Some(format!("[{}: {}]", call.kind, call.title)),
+            Entry::Tool(_) | Entry::Thought(_) | Entry::Notice { .. } | Entry::WorkspaceBoundary(_) => None,
         })
         .collect::<Vec<_>>()
         .join("\n\n")
@@ -752,6 +776,16 @@ fn str_of(value: &Value, key: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_harness_start_is_left_out_of_the_transcript() {
+        let entries = [
+            Entry::User("hello".into()),
+            Entry::adapter_started("Claude Code"),
+            Entry::Agent("hi".into()),
+        ];
+        assert_eq!(transcript_of(&entries, 0, 10), "User: hello\n\nAgent: hi");
+    }
 
     fn thread(updates: &[Value]) -> Thread {
         let mut t = Thread::default();

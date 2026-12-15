@@ -2,6 +2,7 @@ import { Brain, CircleCheck, CircleStop, FileText, MessageSquare, Square } from 
 import { memo, useEffect, useState } from "react";
 
 import { cn } from "@/lib/utils";
+import type { Harness } from "@/protocol/Harness";
 import { Button } from "@/ui/button";
 import { Spinner } from "@/ui/spinner";
 import {
@@ -20,7 +21,7 @@ import { renderedPreview } from "../markdown/markdown.logic";
 import { explorationSummary, failedSteps, groupExpandedSteps, stepExpandKey, stepLine, workSummary } from "./activity.logic";
 import type { ActivityBlockData, ActivityStep } from "./fold.logic";
 import { formatDuration } from "./status.logic";
-import { KindIcon, ToolCard } from "./ToolCard";
+import { ToolCard, ToolGlyph } from "./ToolCard";
 import { toolCallIsLive } from "./timeline.logic";
 
 /**
@@ -32,12 +33,28 @@ import { toolCallIsLive } from "./timeline.logic";
 /** One row of the live tail; its height is the 1.5rem the tail scrolls by (`trace-tail-scroll` in theme.css). */
 const TAIL_ROW = "flex h-6 min-w-0 items-center gap-2 text-[13px] text-muted-foreground";
 
-function TailRow({ step, cwd, streaming }: { step: ActivityStep; cwd: string | null; streaming: boolean }) {
+function TailRow({
+  step,
+  cwd,
+  harness,
+  streaming,
+}: {
+  step: ActivityStep;
+  cwd: string | null;
+  harness?: Harness;
+  streaming: boolean;
+}) {
   const running = (step.kind === "tool" && toolCallIsLive(step.call)) || (step.kind === "thought" && streaming);
   return (
     <div className={TAIL_ROW}>
       <span aria-hidden className="flex size-4 shrink-0 items-center justify-center text-subtle-foreground [&_svg]:size-3.5">
-        {step.kind === "tool" ? <KindIcon kind={step.call.kind} /> : step.kind === "thought" ? <Brain /> : <MessageSquare />}
+        {step.kind === "tool" ? (
+          <ToolGlyph call={step.call} harness={harness} />
+        ) : step.kind === "thought" ? (
+          <Brain />
+        ) : (
+          <MessageSquare />
+        )}
       </span>
       <span className={running ? "min-w-0 truncate shimmer" : "min-w-0 truncate"}>{stepLine(step, cwd)}</span>
     </div>
@@ -49,7 +66,17 @@ function TailRow({ step, cwd, streaming }: { step: ActivityStep; cwd: string | n
  * the trace. A step that arrives while the reader watches scrolls the two up by one; the ones there when the session
  * opened just sit there.
  */
-function LiveTail({ steps, cwd, streaming }: { steps: ActivityStep[]; cwd: string | null; streaming: boolean }) {
+function LiveTail({
+  steps,
+  cwd,
+  harness,
+  streaming,
+}: {
+  steps: ActivityStep[];
+  cwd: string | null;
+  harness?: Harness;
+  streaming: boolean;
+}) {
   const rows = steps.slice(-3);
   const newest = rows[rows.length - 1]?.key;
   const [opened] = useState(newest);
@@ -65,7 +92,7 @@ function LiveTail({ steps, cwd, streaming }: { steps: ActivityStep[]; cwd: strin
         }
       >
         {rows.map((step) => (
-          <TailRow key={step.key} step={step} cwd={cwd} streaming={streaming && step.key === newest} />
+          <TailRow key={step.key} step={step} cwd={cwd} harness={harness} streaming={streaming && step.key === newest} />
         ))}
       </div>
     </div>
@@ -109,6 +136,7 @@ function Step({
   streaming,
   cwd,
   threadId,
+  harness,
   full,
   stepOpen,
   onToggleStep,
@@ -118,6 +146,7 @@ function Step({
   streaming: boolean;
   cwd: string | null;
   threadId?: string;
+  harness?: Harness;
   full: boolean;
   stepOpen: (key: string) => boolean;
   onToggleStep: (key: string) => void;
@@ -129,7 +158,7 @@ function Step({
     case "thought":
       return <ThoughtStep text={step.text} open={stepOpen(key)} streaming={streaming && last} onToggle={() => onToggleStep(key)} />;
     case "tool":
-      return <ToolCard call={step.call} open={stepOpen(key)} full={full} cwd={cwd} threadId={threadId} onToggle={() => onToggleStep(key)} />;
+      return <ToolCard call={step.call} open={stepOpen(key)} full={full} cwd={cwd} threadId={threadId} harness={harness} onToggle={() => onToggleStep(key)} />;
   }
 }
 
@@ -137,6 +166,7 @@ export interface ActivityBlockProps {
   block: ActivityBlockData;
   cwd: string | null;
   threadId?: string;
+  harness?: Harness;
   full: boolean;
   stepOpen: (key: string) => boolean;
   onToggleBlock: (foldKey: string) => void;
@@ -148,6 +178,7 @@ export const ActivityBlock = memo(function ActivityBlock({
   block,
   cwd,
   threadId,
+  harness,
   full,
   stepOpen,
   onToggleBlock,
@@ -207,7 +238,7 @@ export const ActivityBlock = memo(function ActivityBlock({
           </Button>
         ) : null}
       </div>
-      {live && !expanded && steps.length > 0 ? <LiveTail steps={steps} cwd={cwd} streaming={streaming} /> : null}
+      {live && !expanded && steps.length > 0 ? <LiveTail steps={steps} cwd={cwd} harness={harness} streaming={streaming} /> : null}
       {steps.length > 0 ? (
         <TraceCollapsibleContent>
           <Trace className="gap-0">
@@ -232,6 +263,7 @@ export const ActivityBlock = memo(function ActivityBlock({
                           full={full}
                           cwd={cwd}
                           threadId={threadId}
+                          harness={harness}
                           onToggle={() => onToggleStep(stepExpandKey(step))}
                         />
                       ))}
@@ -246,6 +278,7 @@ export const ActivityBlock = memo(function ActivityBlock({
                   streaming={streaming}
                   cwd={cwd}
                   threadId={threadId}
+                  harness={harness}
                   full={full}
                   stepOpen={stepOpen}
                   onToggleStep={onToggleStep}

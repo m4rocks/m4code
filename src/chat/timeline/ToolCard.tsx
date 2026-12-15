@@ -1,9 +1,11 @@
 import { Brackets, Clock, FileText, Globe, PanelRightOpen, Pencil, Search, Terminal } from "lucide-react";
 import { lazy, Suspense, useState } from "react";
 
+import { HarnessLogo } from "@/components/HarnessLogo";
 import { ImageViewer } from "@/components/ImageViewer";
 import { cn } from "@/lib/utils";
 import { useShellLayout } from "@/shell/layout";
+import type { Harness } from "@/protocol/Harness";
 import type { ToolCall } from "@/protocol/ToolCall";
 import type { ToolContent } from "@/protocol/ToolContent";
 import {
@@ -21,6 +23,7 @@ import { formatDuration } from "./status.logic";
 import { CodeBlock, outputBlock } from "../markdown/CodeBlock";
 import {
   hasToolDetails,
+  isHarnessStartCall,
   labeledOutput,
   locationLabel,
   titleInCwd,
@@ -54,6 +57,13 @@ export function KindIcon({ kind, className }: { kind: string; className?: string
     default:
       return <Brackets className={className} aria-hidden />;
   }
+}
+
+export function ToolGlyph({ call, harness }: { call: ToolCall; harness?: Harness }) {
+  if (harness !== undefined && isHarnessStartCall(call)) {
+    return <HarnessLogo harness={harness} size={14} className="size-3.5" />;
+  }
+  return <KindIcon kind={call.kind} />;
 }
 
 /** A location chip: the path, its line range when the agent named one, and a click that opens the editor there. */
@@ -121,6 +131,7 @@ export function ToolCard({
   full,
   cwd,
   threadId,
+  harness,
   onToggle,
   className,
 }: {
@@ -130,6 +141,7 @@ export function ToolCard({
   full: boolean;
   cwd: string | null;
   threadId?: string;
+  harness?: Harness;
   onToggle: () => void;
   className?: string;
 }) {
@@ -150,7 +162,7 @@ export function ToolCard({
   const line = (
     <TraceLine status={status}>
       <TraceIcon>
-        <KindIcon kind={call.kind} />
+        <ToolGlyph call={call} harness={harness} />
       </TraceIcon>
       <TraceTitle>{title}</TraceTitle>
       {facts.length > 0 ? <TraceDescription>{facts.join(" · ")}</TraceDescription> : null}

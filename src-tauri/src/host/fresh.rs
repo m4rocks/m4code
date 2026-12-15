@@ -137,7 +137,7 @@ pub fn structured_summary(title: &str, entries: &[Entry], max_bytes: usize) -> S
                     prompts.push(preview);
                 }
             }
-            Entry::Tool(call) if !call.title.trim().is_empty() => {
+            Entry::Tool(call) if !crate::harness::thread::is_harness_start(call) && !call.title.trim().is_empty() => {
                 let item = format!("[{}] {}", call.kind, call.title.trim());
                 if tools.last() != Some(&item) {
                     tools.push(item);

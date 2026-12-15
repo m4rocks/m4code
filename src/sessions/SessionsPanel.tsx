@@ -25,15 +25,14 @@ export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } 
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col">
-      {/* The list reaches the window's top edge, so its first row is where the window is dragged from, as tall as the
-          top bar beside it and holding the search and Settings; on macOS it sits under the window buttons. */}
+      {/* The list reaches the window's top edge, so its first row is where the window is dragged from, holding the
+          search and Settings; on macOS it sits under the window buttons. */}
       <div
         data-tauri-drag-region
-        className={cn("flex shrink-0 items-center gap-2 px-2.5", mac && "mt-7")}
-        style={{ height: "var(--topbar-h)" }}
+        className={cn("flex shrink-0 items-center gap-2 px-2 py-2", mac && "mt-7")}
       >
         <InputGroup className="no-drag h-8 min-w-0 flex-1 rounded-md border-transparent bg-inset shadow-none">
-          <InputGroupAddon align="inline-start" className="ps-2">
+          <InputGroupAddon align="inline-start" className="pl-2">
             <Search aria-hidden className="size-[13px] text-subtle-foreground" />
           </InputGroupAddon>
           <InputGroupInput
@@ -58,7 +57,7 @@ export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } 
         </Button>
       </div>
 
-      <div className="shrink-0 px-2.5 pt-2 pb-2">
+      <div className="shrink-0 px-2 pb-2">
         <button
           type="button"
           onClick={() => {

@@ -2,7 +2,7 @@ import type { ToolCall } from "@/protocol/ToolCall";
 
 import { thoughtKey, toolKey } from "./expand.logic";
 import type { ActivityStep } from "./fold.logic";
-import { thoughtPreview, titleInCwd, toolAction } from "./timeline.logic";
+import { isHarnessStartCall, thoughtPreview, titleInCwd, toolAction } from "./timeline.logic";
 
 export function isExplorationStep(step: ActivityStep): step is Extract<ActivityStep, { kind: "tool" }> {
   if (step.kind !== "tool") return false;
@@ -66,7 +66,7 @@ export function workSummary(steps: ActivityStep[]): string | null {
   let explored = 0;
   let otherTools = 0;
   for (const step of steps) {
-    if (step.kind !== "tool") continue;
+    if (step.kind !== "tool" || isHarnessStartCall(step.call)) continue;
     const action = toolAction(step.call.kind);
     if (action === "edit") {
       const path = callPrimaryPath(step.call);

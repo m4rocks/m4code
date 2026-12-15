@@ -537,8 +537,8 @@ fn transcript(entries: &[Entry]) -> Vec<String> {
             Entry::User(text) => lines.push(format!("user: {text}")),
             Entry::Agent(text) => lines.push(format!("agent: {text}")),
             Entry::Notice { text, .. } => lines.push(format!("[m4code] {text}")),
-            Entry::Tool(call) => lines.push(format!("[tool] {} ({:?})", call.title, call.status)),
-            Entry::Thought(_) | Entry::WorkspaceBoundary(_) => {}
+            Entry::Tool(call) if !crate::harness::thread::is_harness_start(call) => lines.push(format!("[tool] {} ({:?})", call.title, call.status)),
+            Entry::Tool(_) | Entry::Thought(_) | Entry::WorkspaceBoundary(_) => {}
         }
     }
     lines
