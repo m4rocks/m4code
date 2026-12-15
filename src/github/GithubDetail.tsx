@@ -357,7 +357,7 @@ function CommentCard({
                 title={`${r.count} ${r.content.toLowerCase().replaceAll("_", " ")}`}
                 className={cn(
                   "inline-flex h-[22px] items-center gap-1 rounded-[11px] border px-2 text-xs",
-                  r.mine ? "border-primary text-foreground" : "border-border bg-card-header text-muted-foreground",
+                  r.mine ? "text-foreground": "bg-card-header text-muted-foreground",
                 )}
               >
                 <span aria-hidden>{reactionEmoji(r.content)}</span>
@@ -419,7 +419,7 @@ function Conversation({
       ))}
 
       {detail.locked && !canTriage ? (
-        <div className="flex flex-wrap items-center gap-2 rounded-[6px] border border-border bg-card px-2.5 py-1.5 text-xs text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-2 rounded-[6px] bg-card px-2.5 py-1.5 text-xs text-muted-foreground">
           <span className="font-semibold text-foreground">Conversation locked</span>
           Only collaborators can comment on this conversation.
         </div>
@@ -698,7 +698,7 @@ function DetailSkeleton() {
   return (
     <div aria-hidden className="flex animate-pulse flex-col gap-3 p-4">
       {[4, 2, 3].map((bars, card) => (
-        <div key={card} className="flex flex-col gap-2 rounded-[8px] border border-border bg-card p-3">
+        <div key={card} className="flex flex-col gap-2 rounded-[8px] bg-card p-3">
           <div className="flex items-center gap-2">
             <div className="size-5 rounded-full bg-muted" />
             <div className="h-2.5 w-[30%] rounded-[4px] bg-muted" />

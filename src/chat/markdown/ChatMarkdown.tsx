@@ -231,7 +231,7 @@ function MarkdownImage({ src, alt }: { src?: string; alt: string }) {
         type="button"
         onClick={() => setOpen(true)}
         aria-label={alt ? `View image: ${alt}` : "View image"}
-        className="my-2 inline-flex max-w-[200px] cursor-pointer items-center overflow-hidden rounded-[6px] border border-border bg-card align-middle transition-colors hover:border-ring focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        className="my-2 inline-flex max-w-[200px] cursor-pointer items-center overflow-hidden rounded-[6px] bg-card align-middle transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
       >
         <img
           src={resolvedSrc}

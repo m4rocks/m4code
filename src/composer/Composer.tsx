@@ -573,7 +573,7 @@ export function Composer({
               addFiles(filesFromTransfer(e.dataTransfer));
             }}
             className={cn(
-              "relative rounded-[14px] border border-panel-border bg-card transition-colors focus-within:border-ring",
+              "relative rounded-[14px] bg-card transition-colors ",
               dragging && "border-ring bg-accent/40",
             )}
           >

@@ -198,7 +198,7 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
 
   return (
     <div className="flex h-full min-h-0 flex-col items-center justify-center overflow-y-auto bg-window p-6">
-      <div className="flex w-full max-w-xl flex-col overflow-hidden rounded-xl border border-border bg-card shadow-sm">
+      <div className="flex w-full max-w-xl flex-col overflow-hidden rounded-xl bg-card shadow-xl ring-1 ring-foreground/10">
         <div className="flex flex-col gap-3 px-6 pt-5 pb-4">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -250,7 +250,7 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
               </div>
               <div className="grid gap-2.5 sm:grid-cols-3">
                 {HIGHLIGHTS.map(({ icon: Icon, title, desc }) => (
-                  <div key={title} className="flex flex-col gap-1 rounded-lg border border-border bg-background/60 p-3">
+                  <div key={title} className="flex flex-col gap-1 rounded-lg bg-background/60 p-3">
                     <Icon aria-hidden className="size-4 text-muted-foreground" />
                     <span className="text-xs font-medium text-foreground">{title}</span>
                     <span className="text-xs text-muted-foreground">{desc}</span>
@@ -492,14 +492,14 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
                   </div>
 
                   {tailscale.httpsUrl ? (
-                    <div className="flex items-center gap-2 rounded-lg border border-border bg-background/60 px-3 py-2">
+                    <div className="flex items-center gap-2 rounded-lg bg-background/60 px-3 py-2">
                       <code className="min-w-0 flex-1 truncate font-mono text-xs text-foreground">{tailscale.httpsUrl}</code>
                       <Button type="button" size="icon-xs" variant="ghost" aria-label="Copy Tailscale HTTPS URL" onClick={() => copyHttpsUrl(tailscale.httpsUrl!)}>
                         {copiedUrl ? <Check aria-hidden className="size-3.5 text-state-open" /> : <Copy aria-hidden className="size-3.5" />}
                       </Button>
                     </div>
                   ) : tailscale.connected ? (
-                    <div className="flex flex-col gap-2 rounded-lg border border-border bg-background/60 p-3">
+                    <div className="flex flex-col gap-2 rounded-lg bg-background/60 p-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-xs text-muted-foreground">
                           Enable MagicDNS &amp; HTTPS Certificates in Tailscale, then activate HTTPS here.
@@ -520,7 +520,7 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
                       )}
                     </div>
                   ) : !tailscale.installed ? (
-                    <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-background/60 px-3 py-2.5">
+                    <div className="flex items-center justify-between gap-2 rounded-lg bg-background/60 px-3 py-2.5">
                       <span className="text-xs text-muted-foreground">
                         You can skip this for now and enable Tailscale any time in Settings → Devices.
                       </span>

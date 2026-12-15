@@ -187,7 +187,7 @@ export function GenerativeUiStreaming() {
     <div
       role="status"
       aria-label="Rendering UI"
-      className="my-4 flex items-center gap-2 rounded-lg border border-panel-border bg-card px-3.5 py-2.5 text-[13px] text-muted-foreground"
+      className="my-4 flex items-center gap-2 rounded-lg bg-card px-3.5 py-2.5 text-[13px] text-muted-foreground"
     >
       <span className="shimmer">Drawing UI…</span>
     </div>

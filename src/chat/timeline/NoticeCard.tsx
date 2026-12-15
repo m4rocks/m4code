@@ -20,85 +20,85 @@ interface ToneStyle {
 
 const TONE_STYLES: Record<NoticeTone, ToneStyle> = {
   error: {
-    border: "border-destructive/25",
-    interactive: "hover:border-destructive/45 hover:bg-card/30",
+    border: "",
+    interactive: "hover:bg-card/30",
     icon: "text-destructive",
     title: "text-destructive",
     description: "text-destructive",
   },
   handoff: {
-    border: "border-border/50",
-    interactive: "hover:border-border hover:bg-card/30",
+    border: "",
+    interactive: "hover:bg-card/30",
     icon: "text-state-merged",
     title: "text-foreground",
     description: "text-muted-foreground",
   },
   compaction: {
-    border: "border-border/50",
-    interactive: "hover:border-border hover:bg-card/30",
+    border: "",
+    interactive: "hover:bg-card/30",
     icon: "text-info",
     title: "text-foreground",
     description: "text-muted-foreground",
   },
   fresh: {
-    border: "border-border/50",
-    interactive: "hover:border-border hover:bg-card/30",
+    border: "",
+    interactive: "hover:bg-card/30",
     icon: "text-success",
     title: "text-foreground",
     description: "text-muted-foreground",
   },
   limit: {
-    border: "border-warning/25",
-    interactive: "hover:border-warning/45 hover:bg-card/30",
+    border: "",
+    interactive: "hover:bg-card/30",
     icon: "text-warning",
     title: "text-foreground",
     description: "text-muted-foreground",
   },
   stopped: {
-    border: "border-border/50",
-    interactive: "hover:border-border hover:bg-card/30",
+    border: "",
+    interactive: "hover:bg-card/30",
     icon: "text-muted-foreground",
     title: "text-foreground",
     description: "text-muted-foreground",
   },
   subagent: {
-    border: "border-border/50",
-    interactive: "hover:border-border hover:bg-card/30",
+    border: "",
+    interactive: "hover:bg-card/30",
     icon: "text-info",
     title: "text-foreground",
     description: "text-muted-foreground",
   },
   info: {
-    border: "border-border/50",
-    interactive: "hover:border-border hover:bg-card/30",
+    border: "",
+    interactive: "hover:bg-card/30",
     icon: "text-info",
     title: "text-foreground",
     description: "text-muted-foreground",
   },
   claude: {
-    border: "border-border/50",
-    interactive: "hover:border-border hover:bg-card/30",
+    border: "",
+    interactive: "hover:bg-card/30",
     icon: "text-harness-claude",
     title: "text-foreground",
     description: "text-muted-foreground",
   },
   codex: {
-    border: "border-border/50",
-    interactive: "hover:border-border hover:bg-card/30",
+    border: "",
+    interactive: "hover:bg-card/30",
     icon: "text-harness-codex",
     title: "text-foreground",
     description: "text-muted-foreground",
   },
   antigravity: {
-    border: "border-border/50",
-    interactive: "hover:border-border hover:bg-card/30",
+    border: "",
+    interactive: "hover:bg-card/30",
     icon: "text-harness-antigravity",
     title: "text-foreground",
     description: "text-muted-foreground",
   },
   opencode: {
-    border: "border-border/50",
-    interactive: "hover:border-border hover:bg-card/30",
+    border: "",
+    interactive: "hover:bg-card/30",
     icon: "text-foreground",
     title: "text-foreground",
     description: "text-muted-foreground",
@@ -117,7 +117,7 @@ export interface NoticeCardProps {
   /** Makes the primary card surface clickable (e.g. opening the linked subagent split pane). */
   onClick?: () => void;
   clickLabel?: string;
-  role?: "note" | "status";
+  role?: "note"| "status";
   children?: ReactNode;
   className?: string;
 }
@@ -168,7 +168,7 @@ export function NoticeCard({
       role={role}
       data-notice-tone={tone}
       className={cn(
-        "group/notice flex w-full min-w-0 flex-col overflow-hidden rounded-md border bg-background transition-colors",
+        "group/notice flex w-full min-w-0 flex-col overflow-hidden rounded-md bg-background transition-colors",
         style.border,
         onClick !== undefined && style.interactive,
         className,

@@ -22,7 +22,7 @@ export function ComposerChip({
           ? "h-7 gap-1.5 rounded-md border-transparent bg-transparent px-2 text-[13px] text-subtle-foreground hover:bg-row-hover/60 hover:text-foreground data-[state=open]:bg-row-hover/70 data-[state=open]:text-foreground dark:border-transparent dark:bg-transparent dark:hover:bg-row-hover/60"
           : tone === "ghost"
             ? "h-8 gap-1.5 rounded-lg border-transparent bg-transparent px-2 text-[14px] text-foreground/90 hover:bg-row-hover data-[state=open]:bg-row-hover dark:border-transparent dark:bg-transparent dark:hover:bg-row-hover"
-            : "h-8 gap-1.5 rounded-lg border-border bg-card px-2.5 text-[14px] text-foreground/90 hover:bg-accent data-[state=open]:bg-accent dark:border-border dark:bg-card dark:hover:bg-accent",
+            : "h-8 gap-1.5 rounded-lg bg-card px-2.5 text-[14px] text-foreground/90 hover:bg-accent data-[state=open]:bg-accent dark:bg-card dark:hover:bg-accent",
         className,
       )}
       {...props}

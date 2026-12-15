@@ -131,7 +131,7 @@ function PairingPanel({ pairing }: { pairing: Pairing }) {
         )}
       </div>
       <div className="flex min-w-0 flex-1 flex-col justify-center gap-3">
-        <div className="flex items-center justify-center gap-2 rounded-lg border border-border bg-card py-3">
+        <div className="flex items-center justify-center gap-2 rounded-lg bg-card py-3">
           <span className="font-mono text-2xl font-semibold tracking-[0.3em] text-foreground">
             {formatPairCode(pairing.code)}
           </span>

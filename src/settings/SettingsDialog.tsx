@@ -321,7 +321,7 @@ function SettingsDialogBody({
         >
           {browsing ? (
             <nav aria-label="Settings pages" className="p-4">
-              <div className="overflow-hidden rounded-xl border border-border bg-card">
+              <div className="overflow-hidden rounded-xl bg-card">
                 {PAGES.map((entry) => (
                   <button
                     key={entry.id}

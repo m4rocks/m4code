@@ -529,7 +529,7 @@ export function GitChip({
                             }}
                             className={cn(
                               "rounded px-1.5 py-0.5 outline-none focus-visible:ring-1 focus-visible:ring-ring",
-                              base === value ? "bg-popover text-foreground shadow-sm" : "hover:text-foreground",
+                              base === value ? "bg-popover text-foreground shadow-sm": "hover:text-foreground",
                             )}
                           >
                             {BASE_LABEL[value]}

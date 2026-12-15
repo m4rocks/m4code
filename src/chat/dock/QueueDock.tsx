@@ -76,7 +76,7 @@ function QueueRow({
         {attachmentCount > 0 ? (
           <Badge
             variant="outline"
-            className="h-5 w-fit gap-1 rounded-md border-panel-border bg-card px-1.5 text-[11px] font-normal text-muted-foreground"
+            className="h-5 w-fit gap-1 rounded-md bg-card px-1.5 text-[11px] font-normal text-muted-foreground"
           >
             <Paperclip className="size-2.5" aria-hidden />
             {`${attachmentCount} ${attachmentCount === 1 ? "attachment" : "attachments"}`}
@@ -92,7 +92,7 @@ function QueueRow({
           disabled={busy || !canSteer}
           onClick={() => void sendQueuedNow(threadId, message)}
           className={cn(
-            "inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-panel-border bg-card px-2 text-[12px] text-muted-foreground transition-colors outline-none",
+            "inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md bg-card px-2 text-[12px] text-muted-foreground transition-colors outline-none",
             "hover:border-ring hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring",
             "disabled:pointer-events-none disabled:opacity-40",
           )}
@@ -154,7 +154,7 @@ export function QueueDock({
     <Collapsible
       open={open}
       onOpenChange={(next) => setTray({ count: queued.length, open: next })}
-      className="w-full overflow-hidden rounded-[10px] border border-panel-border bg-card/60"
+      className="w-full overflow-hidden rounded-[10px] bg-card/60"
     >
       <CollapsibleTrigger asChild>
         <button

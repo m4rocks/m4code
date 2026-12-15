@@ -71,7 +71,7 @@ function ReadOnlyBadge() {
   return (
     <span
       title="Subagent pane is read-only"
-      className="inline-flex h-5 items-center gap-1 rounded-full border border-panel-border bg-card px-2 text-[11px] font-medium text-subtle-foreground"
+      className="inline-flex h-5 items-center gap-1 rounded-full bg-card px-2 text-[11px] font-medium text-subtle-foreground"
     >
       <Eye aria-hidden className="size-[11px]" />
       Read-only
@@ -87,7 +87,7 @@ function NativeSubagentBody({ call, cwd }: { call: ToolCall; cwd: string | null 
 
   return (
     <div className="scroll-thin flex h-full min-h-0 flex-col gap-4 overflow-y-auto px-5 py-5">
-      <div className="flex flex-col gap-1 rounded-lg border border-panel-border bg-card/70 px-3.5 py-2.5">
+      <div className="flex flex-col gap-1 rounded-lg bg-card/70 px-3.5 py-2.5">
         <span className="text-[11px] font-semibold tracking-wide text-subtle-foreground uppercase">
           {call.subagent ?? "Subagent"}
         </span>
@@ -97,7 +97,7 @@ function NativeSubagentBody({ call, cwd }: { call: ToolCall; cwd: string | null 
       {hasBody ? (
         <div className="flex flex-col gap-3">
           {textParts.map((part, index) => (
-            <div key={index} className="rounded-lg border border-panel-border bg-card/50 px-3.5 py-3 text-[13.5px]">
+            <div key={index} className="rounded-lg bg-card/50 px-3.5 py-3 text-[13.5px]">
               <ChatMarkdown text={part} />
             </div>
           ))}
@@ -213,7 +213,7 @@ export function SubagentPane({
           <ChatTimeline key={threadId} threadId={threadId} readOnly />
         ) : (
           <div className="flex flex-1 flex-col items-center justify-center gap-2.5 px-6 text-center">
-            <div className="grid size-9 place-items-center rounded-lg border border-panel-border bg-card">
+            <div className="grid size-9 place-items-center rounded-lg bg-card">
               <HarnessLogo harness={harness} size={18} className={harnessColorClass(harness)} />
             </div>
             <div className="text-[14px] font-medium text-foreground">{thread?.title ?? "Subagent"}</div>

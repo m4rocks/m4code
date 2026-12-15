@@ -34,7 +34,7 @@ export function ComposerMenu({
   }, [index, rows.length]);
 
   return (
-    <div className="absolute bottom-full left-0 right-0 z-20 mb-2 overflow-hidden rounded-lg border bg-popover text-popover-foreground shadow-md">
+    <div className="absolute bottom-full left-0 right-0 z-20 mb-2 overflow-hidden rounded-lg bg-popover text-popover-foreground shadow-xl ring-1 ring-foreground/10">
       <div className="flex items-center justify-between border-b px-2.5 py-1 text-xs text-muted-foreground">
         <span>{title}</span>
         <span className="tabular-nums text-subtle-foreground">{rows.length}</span>

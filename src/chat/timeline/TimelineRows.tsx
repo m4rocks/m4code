@@ -165,7 +165,7 @@ function CitationsRow({ text }: { text: string }) {
               .then((platform) => platform.openExternal(citation.url))
               .catch(() => undefined)
           }
-          className="flex items-center gap-[4px] h-6 rounded-md border border-panel-border bg-card px-2 text-[12.5px] text-muted-foreground transition-colors hover:border-ring hover:bg-accent hover:text-foreground"
+          className="flex items-center gap-[4px] h-6 rounded-md bg-card px-2 text-[12.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
         >
           <LinkIcon className="size-[11.5px] text-subtle-foreground" aria-hidden />
           <span className="max-w-[220px] overflow-hidden text-ellipsis whitespace-nowrap">

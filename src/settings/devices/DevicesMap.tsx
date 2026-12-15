@@ -80,10 +80,10 @@ function DeviceBadgeNode({ data }: NodeProps<DeviceBadgeFlowNode>) {
         // forces a repaint.
         "group relative flex cursor-pointer items-center gap-2 rounded-full border px-3 py-1.5 shadow-sm transition-colors select-none",
         data.isSelf
-          ? "border-primary/45 bg-card text-foreground"
+          ? "bg-card text-foreground"
           : data.dotTone === "discovered"
-            ? "border-dashed border-border bg-card/85 text-muted-foreground hover:border-foreground/30 hover:text-foreground"
-            : "border-border bg-card text-foreground hover:border-foreground/30",
+            ? "bg-card/85 text-muted-foreground hover:text-foreground"
+            : "bg-card text-foreground ",
         data.selected && "border-primary ring-2 ring-primary/25",
       )}
     >

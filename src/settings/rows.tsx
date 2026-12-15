@@ -124,7 +124,7 @@ export function SettingSelect<T extends string = string>({
 }) {
   return (
     <Select value={value} onValueChange={(next) => onPick(next as T)} disabled={disabled}>
-      <SelectTrigger size="sm" aria-label={label} className={cn("min-w-40 max-w-full border-border bg-card max-sm:col-span-full max-sm:w-full", className)}>
+      <SelectTrigger size="sm"aria-label={label} className={cn("min-w-40 max-w-full bg-card max-sm:col-span-full max-sm:w-full", className)}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>

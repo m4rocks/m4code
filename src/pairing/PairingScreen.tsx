@@ -125,7 +125,7 @@ export function PairingScreen({ url = null, savedHosts = [], onSelectSaved, onPa
     return (
       <div className="flex h-full items-center justify-center bg-background p-6 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
         <div className="flex w-full max-w-sm flex-col items-center gap-3 text-center">
-          <div className="grid size-11 place-items-center rounded-xl border border-border bg-card">
+          <div className="grid size-11 place-items-center rounded-xl bg-card">
             <Spinner className="size-5 text-foreground" />
           </div>
           <h1 className="text-base font-medium tracking-tight text-foreground">
@@ -143,7 +143,7 @@ export function PairingScreen({ url = null, savedHosts = [], onSelectSaved, onPa
     <div className="flex h-full overflow-y-auto bg-background px-5 py-8 pt-[max(2rem,env(safe-area-inset-top))] pb-[max(2rem,env(safe-area-inset-bottom))]">
       <form onSubmit={submit} className="m-auto flex w-full max-w-sm flex-col gap-5">
         <div className="flex flex-col gap-2">
-          <div className="grid size-10 place-items-center rounded-xl border border-border bg-card text-foreground">
+          <div className="grid size-10 place-items-center rounded-xl bg-card text-foreground">
             <Laptop aria-hidden className="size-5" />
           </div>
           <h1 className="text-xl font-semibold tracking-tight text-foreground">Connect to a desktop</h1>
@@ -152,7 +152,7 @@ export function PairingScreen({ url = null, savedHosts = [], onSelectSaved, onPa
           </p>
         </div>
 
-        <div className="flex items-start gap-3 rounded-xl border border-border bg-card/60 p-3.5">
+        <div className="flex items-start gap-3 rounded-xl bg-card/60 p-3.5">
           <div className="mt-0.5 grid size-8 shrink-0 place-items-center rounded-lg bg-muted text-foreground">
             <QrCode aria-hidden className="size-4" />
           </div>

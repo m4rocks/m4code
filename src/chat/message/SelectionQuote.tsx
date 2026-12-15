@@ -47,7 +47,7 @@ export function SelectionQuote({ threadId, container }: { threadId: string; cont
   if (at === null) return null;
   return createPortal(
     <div
-      className="fixed z-50 -translate-x-1/2 -translate-y-full rounded-md border border-border bg-popover p-0.5 shadow-md animate-in fade-in-0 zoom-in-95"
+      className="fixed z-50 -translate-x-1/2 -translate-y-full rounded-md bg-popover p-0.5 shadow-xl ring-1 ring-foreground/10 animate-in fade-in-0 zoom-in-95"
       style={{ top: at.top - 6, left: at.left }}
     >
       <MessageActionButton
