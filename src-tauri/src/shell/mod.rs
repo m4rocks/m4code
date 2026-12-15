@@ -360,11 +360,11 @@ fn special_key(key_code: u16) -> Option<(&'static str, &'static str)> {
         96 => ("f5", "F5"),
         97 => ("f6", "F6"),
         98 => ("f7", "F7"),
-        103 => ("f8", "F8"),
-        111 => ("f9", "F9"),
-        105 => ("f10", "F10"),
-        107 => ("f11", "F11"),
-        113 => ("f12", "F12"),
+        100 => ("f8", "F8"),
+        101 => ("f9", "F9"),
+        109 => ("f10", "F10"),
+        103 => ("f11", "F11"),
+        111 => ("f12", "F12"),
         _ => return None,
     })
 }
@@ -374,8 +374,9 @@ fn special_key(key_code: u16) -> Option<(&'static str, &'static str)> {
 /// the page for them. A local event monitor runs before dispatch: for each combo the client registered
 /// through `register_shortcuts` it swallows the press and emits `m4code-shortcut`, which the client's
 /// binding listener replays as the keydown it already understands. Chords the client did not register —
-/// every `when`-gated one, and the system's own copy/paste/undo — pass through untouched. The monitor
-/// lives for the app's life and is never removed.
+/// every `when`-gated one, and the system's own copy/paste/undo — pass through untouched, as does any
+/// chord planted while the main window is not the focused one (a native modal dialog has the keyboard
+/// then). The monitor lives for the app's life and is never removed.
 #[cfg(target_os = "macos")]
 fn install_shortcut_monitor(app: &AppHandle) {
     use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags};
@@ -385,7 +386,9 @@ fn install_shortcut_monitor(app: &AppHandle) {
         // The monitor block owns the event for the call.
         let event = unsafe { event.as_ref() };
         let flags = event.modifierFlags();
-        if !flags.contains(NSEventModifierFlags::Command) {
+        // Control+Command is never an app chord (the client's matcher requires no Control on macOS):
+        // leave those presses, and everything without Command, exactly as they were.
+        if !flags.contains(NSEventModifierFlags::Command) || flags.contains(NSEventModifierFlags::Control) {
             return std::ptr::from_ref(event).cast_mut();
         }
         let shift = flags.contains(NSEventModifierFlags::Shift);
@@ -405,16 +408,20 @@ fn install_shortcut_monitor(app: &AppHandle) {
         if !handle.state::<ShellState>().shortcuts.lock().unwrap().contains(&shortcut_combo(&key, shift, alt)) {
             return std::ptr::from_ref(event).cast_mut();
         }
-        if !event.isARepeat()
-            && let Some(window) = handle.get_webview_window("main")
-            && window.is_visible().unwrap_or(false)
+        // Only the focused main window's chords are the app's to take: with a native modal dialog up, or
+        // the window hidden behind the tray, the press belongs to whoever has the keyboard.
+        if let Some(window) = handle.get_webview_window("main")
+            && window.is_focused().unwrap_or(false)
         {
-            let _ = handle.emit(
-                "m4code-shortcut",
-                NativeShortcut { key, code, meta_key: true, shift_key: shift, alt_key: alt },
-            );
+            if !event.isARepeat() {
+                let _ = handle.emit(
+                    "m4code-shortcut",
+                    NativeShortcut { key, code, meta_key: true, shift_key: shift, alt_key: alt },
+                );
+            }
+            return std::ptr::null_mut();
         }
-        std::ptr::null_mut()
+        std::ptr::from_ref(event).cast_mut()
     });
     let monitor = unsafe {
         NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &handler)
@@ -769,5 +776,12 @@ mod shortcut_tests {
         assert_eq!(special_key(125), Some(("arrowdown", "ArrowDown")));
         assert_eq!(special_key(36), Some(("enter", "Enter")));
         assert_eq!(special_key(0), None);
+        // HIToolbox kVK_F8..F12 (0x64, 0x65, 0x6D, 0x67, 0x6F), in F8..F12 order.
+        assert_eq!(special_key(100), Some(("f8", "F8")));
+        assert_eq!(special_key(101), Some(("f9", "F9")));
+        assert_eq!(special_key(109), Some(("f10", "F10")));
+        assert_eq!(special_key(103), Some(("f11", "F11")));
+        assert_eq!(special_key(111), Some(("f12", "F12")));
+        assert_eq!(special_key(107), None);
     }
 }

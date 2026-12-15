@@ -184,16 +184,19 @@ describe("native shortcut delivery", () => {
       when: () => true,
       run: vi.fn(),
     });
+    const offSpace = registerCommand({ id: "test.space", title: "Space", shortcut: "mod+space", run: vi.fn() });
     const uninstall = installKeybindings();
 
     await vi.waitFor(() => expect(platformMock.registerShortcuts).toHaveBeenCalled());
     const combos = platformMock.registerShortcuts.mock.calls.at(-1)?.[0] as string[];
     expect(combos).toContain("mod+shift+p");
+    expect(combos).toContain("mod+ ");
     expect(combos).not.toContain("mod+f");
 
     uninstall();
     offNative();
     offGated();
+    offSpace();
   });
 
   it("replays a natively intercepted shortcut through the command listener", async () => {

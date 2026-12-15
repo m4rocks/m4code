@@ -21,6 +21,30 @@ describe("terminal tabs", () => {
     expect(tabs.getState().scopes.session).toEqual({ tabs: [], activeKey: null });
   });
 
+  it("keeps the tab, ended, when its shell is lost with the connection", () => {
+    const tabs = createTerminalTabs();
+    const { add, attach, disconnect } = tabs.getState();
+    const only = add("session", "/repo");
+    attach(only, "pty-1");
+
+    disconnect("pty-1");
+
+    expect(tabs.getState().scopes.session?.tabs).toEqual([expect.objectContaining({ key: only, ended: true })]);
+    expect(tabs.getState().scopes.session?.activeKey).toBe(only);
+  });
+
+  it("hands the keyboard to the tab that takes the active tab's place", () => {
+    const tabs = createTerminalTabs();
+    const { add, close, takeFocus } = tabs.getState();
+    const first = add("session", "/repo");
+    const second = add("session", "/repo");
+
+    close(second);
+
+    expect(takeFocus(first)).toBe(true);
+    expect(takeFocus(first)).toBe(false);
+  });
+
   it("ignores an exit for a terminal no tab owns", () => {
     const tabs = createTerminalTabs();
     const { add, exit } = tabs.getState();

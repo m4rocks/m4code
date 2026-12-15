@@ -21,6 +21,11 @@ export interface TerminalTab {
   title: string;
   /** The folder the shell started in. */
   cwd: string;
+  /**
+   * The shell is gone with its connection: the tab stays, dimmed, scrollback and all, until the user closes
+   * it. A shell that exits on its own closes its tab instead (see `exit`).
+   */
+  ended: boolean;
 }
 
 /** One session's terminals. */
@@ -39,8 +44,10 @@ export interface TerminalTabsState {
   activate: (key: string) => void;
   /** Records the host id `terminal.open` answered with. */
   attach: (key: string, hostId: string) => void;
-  /** Closes the tab whose shell ended, whether it exited or went away with its connection. */
+  /** Closes the tab whose shell exited. */
   exit: (hostId: string) => void;
+  /** Marks the tab whose shell was lost with its connection, leaving it on screen until closed by hand. */
+  disconnect: (hostId: string) => void;
   setOpen: (scope: string, open: boolean) => void;
   toggle: (scope: string) => void;
   /**
@@ -164,13 +171,24 @@ export function createTerminalTabs({ persist = false }: { persist?: boolean } = 
           hostId: null,
           title: nextTitle(current.tabs.map((existing) => existing.title)),
           cwd,
+          ended: false,
         };
         set((state) => ({ scopes: { ...state.scopes, [scope]: { tabs: [...current.tabs, tab], activeKey: key } } }));
         focusKey = key;
         return key;
       },
 
-      close: (key) =>
+      close: (key) => {
+        // Closing the active tab hands the keyboard to the tab that takes its place, as activating one
+        // does; closing any other leaves the caret exactly where it was.
+        const held = Object.values(get().scopes).find((scope) => scope.tabs.some((tab) => tab.key === key));
+        if (held?.activeKey === key) {
+          const index = held.tabs.findIndex((tab) => tab.key === key);
+          focusKey = nextActiveKey(
+            held.tabs.filter((tab) => tab.key !== key),
+            index,
+          );
+        }
         set((state) => ({
           scopes: mapScopes(
             state.scopes,
@@ -181,7 +199,8 @@ export function createTerminalTabs({ persist = false }: { persist?: boolean } = 
               return { tabs, activeKey: scope.activeKey === key ? nextActiveKey(tabs, index) : scope.activeKey };
             },
           ),
-        })),
+        }));
+      },
 
       activate: (key) => {
         focusKey = key;
@@ -203,6 +222,18 @@ export function createTerminalTabs({ persist = false }: { persist?: boolean } = 
         const tab = allTabs(get()).find((candidate) => candidate.hostId === hostId);
         if (tab !== undefined) get().close(tab.key);
       },
+
+      disconnect: (hostId) =>
+        set((state) => ({
+          scopes: mapScopes(
+            state.scopes,
+            (tab) => tab.hostId === hostId,
+            (scope) => ({
+              ...scope,
+              tabs: scope.tabs.map((tab) => (tab.hostId === hostId ? { ...tab, ended: true } : tab)),
+            }),
+          ),
+        })),
 
       setOpen: (scope, open) => {
         if (Boolean(get().open[scope]) === open) return;
@@ -244,7 +275,9 @@ export function createTerminalTabs({ persist = false }: { persist?: boolean } = 
             // A new folder is a new shell: the old one ends when its xterm sees the tab's folder change.
             scopes[id] = {
               ...scope,
-              tabs: scope.tabs.map((tab) => (tab.cwd === before ? { ...tab, cwd: after, hostId: null } : tab)),
+              tabs: scope.tabs.map((tab) =>
+                tab.cwd === before ? { ...tab, cwd: after, hostId: null, ended: false } : tab,
+              ),
             };
           }
           return { scopes };

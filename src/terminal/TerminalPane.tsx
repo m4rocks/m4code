@@ -23,8 +23,8 @@ import { TerminalSurface } from "./TerminalSurface";
  * with tabs of its own (`tabs.logic`).
  *
  * A shell lives exactly as long as its tab: hiding the pane in `PaneLayout` collapses the panel and leaves the
- * xterms, and the processes behind them, alone. A tab's close button ends its shell, and a shell that ends —
- * exited, or lost when its connection dropped — closes its tab.
+ * xterms, and the processes behind them, alone. A tab's close button ends its shell, and a shell that exits
+ * closes its tab. One lost with its connection stays on screen, ended, scrollback and all, until closed.
  */
 
 function TerminalView({
@@ -49,7 +49,11 @@ function TerminalView({
         return api.openTerminal(cwd, cols, rows, owner).then((opened) => opened.id);
       }}
       onOpen={(hostId) => useTerminals.getState().attach(key, hostId)}
-      onExit={(_code, hostId) => useTerminals.getState().exit(hostId)}
+      onExit={(code, hostId) => {
+        const tabs = useTerminals.getState();
+        if (code === "disconnected") tabs.disconnect(hostId);
+        else tabs.exit(hostId);
+      }}
       formatError={(error) => `\r\n[cannot open a shell here: ${String(error)}]\r\n`}
       active={active}
       shouldFocus={() => useTerminals.getState().takeFocus(key)}
@@ -61,6 +65,7 @@ function TerminalView({
 }
 
 function TabButton({ tab, active }: { tab: TerminalTab; active: boolean }) {
+  const ended = tab.ended;
   return (
     <div
       className={cn(
@@ -74,12 +79,12 @@ function TabButton({ tab, active }: { tab: TerminalTab; active: boolean }) {
         data-touch="off"
         aria-selected={active}
         aria-label={tab.title}
-        title={tab.cwd}
+        title={ended ? `${tab.cwd} (disconnected)` : tab.cwd}
         className="min-w-0 flex-1 cursor-pointer truncate text-left outline-none"
         onClick={() => useTerminals.getState().activate(tab.key)}
         onAuxClick={() => useTerminals.getState().close(tab.key)}
       >
-        <span className="truncate">{tab.title}</span>
+        <span className={cn("truncate", ended && "text-subtle-foreground")}>{tab.title}</span>
       </button>
       <Button
         size="icon-xs"

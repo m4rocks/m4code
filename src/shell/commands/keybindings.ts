@@ -180,7 +180,8 @@ function nativeCombo(combo: string): string | null {
   const parts = ["mod"];
   if (parsed.shift) parts.push("shift");
   if (parsed.alt) parts.push("alt");
-  parts.push(parsed.key);
+  // The shell names the space key by its character; a combo spells it `space`.
+  parts.push(parsed.key === "space" ? " " : parsed.key);
   return parts.join("+");
 }
 
