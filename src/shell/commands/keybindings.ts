@@ -37,7 +37,9 @@ export function isMac(): boolean {
 
 export function parseCombo(combo: string): Combo {
   const parts = combo.toLowerCase().split("+");
-  const key = parts.pop() ?? "";
+  const named = parts.pop() ?? "";
+  // A combo spells the space key `space`; an event names it by its character.
+  const key = named === "space" ? " " : named;
   return {
     key,
     mod: parts.includes("mod"),
@@ -140,6 +142,7 @@ const KEY_LABELS: Record<string, string> = {
   arrowright: "→",
   escape: "Esc",
   enter: "↩",
+  " ": "Space",
 };
 
 function keyLabel(key: string): string {
@@ -180,8 +183,7 @@ function nativeCombo(combo: string): string | null {
   const parts = ["mod"];
   if (parsed.shift) parts.push("shift");
   if (parsed.alt) parts.push("alt");
-  // The shell names the space key by its character; a combo spells it `space`.
-  parts.push(parsed.key === "space" ? " " : parsed.key);
+  parts.push(parsed.key);
   return parts.join("+");
 }
 

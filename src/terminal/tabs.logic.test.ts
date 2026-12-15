@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { createTerminalTabs } from "./tabs.logic";
+import { createTerminalTabs, HOME_SCOPE } from "./tabs.logic";
 
 describe("terminal tabs", () => {
   it("closes the tab whose shell exits, activating the tab that took its place", () => {
@@ -35,14 +35,42 @@ describe("terminal tabs", () => {
 
   it("hands the keyboard to the tab that takes the active tab's place", () => {
     const tabs = createTerminalTabs();
-    const { add, close, takeFocus } = tabs.getState();
-    const first = add("session", "/repo");
-    const second = add("session", "/repo");
+    const { add, close, setOpen, takeFocus } = tabs.getState();
+    const first = add(HOME_SCOPE, "/repo");
+    const second = add(HOME_SCOPE, "/repo");
+    setOpen(HOME_SCOPE, true);
 
     close(second);
 
     expect(takeFocus(first)).toBe(true);
     expect(takeFocus(first)).toBe(false);
+  });
+
+  it("leaves no stale focus behind when a background tab closes", () => {
+    const tabs = createTerminalTabs();
+    const { add, close, takeFocus } = tabs.getState();
+    const first = add("session", "/repo");
+    const second = add("session", "/repo");
+    expect(takeFocus(second)).toBe(true);
+
+    close(second);
+
+    expect(takeFocus(first)).toBe(false);
+  });
+
+  it("un-ends a tab when its session moves folder", () => {
+    const tabs = createTerminalTabs();
+    const { add, attach, disconnect, follow } = tabs.getState();
+    const only = add("session", "/repo");
+    attach(only, "pty-1");
+    follow({ session: "/repo" });
+    disconnect("pty-1");
+    expect(tabs.getState().scopes.session?.tabs[0]?.ended).toBe(true);
+
+    follow({ session: "/other" });
+
+    expect(tabs.getState().scopes.session?.tabs[0]).toMatchObject({ key: only, cwd: "/other", ended: false });
+    expect(tabs.getState().scopes.session?.tabs[0]?.hostId).toBeNull();
   });
 
   it("ignores an exit for a terminal no tab owns", () => {

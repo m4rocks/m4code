@@ -763,10 +763,9 @@ mod shortcut_tests {
 
     #[test]
     fn typed_keys_name_their_code() {
-        let named = |chars: &str| typed_key(chars).map(|(key, code)| (key, code));
-        assert_eq!(named("j"), Some(("j".to_string(), "KeyJ".to_string())));
-        assert_eq!(named("1"), Some(("1".to_string(), "Digit1".to_string())));
-        assert_eq!(named(","), Some((",".to_string(), "Comma".to_string())));
+        assert_eq!(typed_key("j"), Some(("j".to_string(), "KeyJ".to_string())));
+        assert_eq!(typed_key("1"), Some(("1".to_string(), "Digit1".to_string())));
+        assert_eq!(typed_key(","), Some((",".to_string(), "Comma".to_string())));
         assert_eq!(typed_key("!"), None);
         assert_eq!(typed_key("jj"), None);
     }

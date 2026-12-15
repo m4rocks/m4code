@@ -180,9 +180,18 @@ export function createTerminalTabs({ persist = false }: { persist?: boolean } = 
 
       close: (key) => {
         // Closing the active tab hands the keyboard to the tab that takes its place, as activating one
-        // does; closing any other leaves the caret exactly where it was.
-        const held = Object.values(get().scopes).find((scope) => scope.tabs.some((tab) => tab.key === key));
-        if (held?.activeKey === key) {
+        // does — but only when that tab is on screen to take it: a background session's tab exiting, or a
+        // close behind a shut pane, must not leave a stale focusKey behind to steal the caret later.
+        const found = Object.entries(get().scopes).find(([, scope]) =>
+          scope.tabs.some((tab) => tab.key === key),
+        );
+        if (
+          found !== undefined &&
+          found[1].activeKey === key &&
+          found[0] === currentScope() &&
+          get().open[found[0]] === true
+        ) {
+          const held = found[1];
           const index = held.tabs.findIndex((tab) => tab.key === key);
           focusKey = nextActiveKey(
             held.tabs.filter((tab) => tab.key !== key),

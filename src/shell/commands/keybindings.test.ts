@@ -77,6 +77,12 @@ describe("mod is one modifier", () => {
     expect(matchesCombo(key({ key: "p", code: "KeyP", ctrlKey: true }), "mod+p")).toBe(true);
   });
 
+  it("names the space key by its character, as events do", () => {
+    onPlatform(MAC);
+    expect(matchesCombo(key({ key: " ", code: "Space", metaKey: true }), "mod+space")).toBe(true);
+    expect(formatShortcut("mod+space")).toBe("⌘Space");
+  });
+
   it("requires the shift the combo asked for", () => {
     onPlatform(LINUX);
     expect(matchesCombo(key({ key: "p", code: "KeyP", ctrlKey: true }), "mod+shift+p")).toBe(false);
