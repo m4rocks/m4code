@@ -54,6 +54,7 @@ rand = "0.9"
 ring = "0.17.14"
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }
+shell-words = "1.1.1"
 serde_json = { version = "1.0.151", features = ["preserve_order"] }
 sha2 = "0.10"
 thiserror = "2"

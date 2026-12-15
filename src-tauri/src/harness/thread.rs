@@ -126,6 +126,9 @@ pub struct ToolCall {
 #[serde(default)]
 pub struct ToolDetails {
     pub command: Option<String>,
+    /// Live execution context for resolving relative targets before the call is persisted.
+    #[serde(skip)]
+    pub(crate) workdir: Option<String>,
     pub stdout: Option<String>,
     pub stderr: Option<String>,
     pub output: Option<String>,
@@ -155,6 +158,7 @@ impl ToolDetails {
         if kind == "execute" {
             let cmd = if raw["command"].is_string() { &raw["command"] } else { &raw["cmd"] };
             set_text(&mut self.command, cmd);
+            set_text(&mut self.workdir, raw.get("workdir").unwrap_or(&raw["cwd"]));
             set_text(&mut self.stdout, &out["stdout"]);
             set_text(&mut self.stderr, &out["stderr"]);
             let terminal = &update["_meta"]["terminal_output_delta"];

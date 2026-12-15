@@ -1,5 +1,8 @@
-//! Picks up GitHub items attached by the MCP helper (`attach_github` / `detach_github`) and keeps their titles and
+//! Tracks GitHub items from live tools and the MCP helper, and keeps their titles and
 //! states fresh via the user's `gh` CLI. Titles and states always come from GitHub, never from the model.
+
+mod activity;
+pub(super) use activity::observe;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -40,6 +43,7 @@ pub fn start(host: Arc<Host>) {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut last_sync: Option<Instant> = None;
         let mut failures: u32 = 0;
+        let mut pending = 0;
 
         loop {
             tick.tick().await;
@@ -59,11 +63,14 @@ pub fn start(host: Arc<Host>) {
                 })
                 .collect();
             if asks.is_empty() {
+                pending = 0;
                 continue;
             }
-            let some_unanswered = tracked.iter().any(|(_, _, items)| items.iter().any(|a| a.state.is_none()));
-            let wait = if some_unanswered { retry_wait(failures) } else { REFRESH_EVERY };
-            let due = attached_now || last_sync.is_none_or(|t| t.elapsed() >= wait);
+            // A live tool can attach directly, even while the previous lookup is backing off.
+            let unanswered = tracked.iter().flat_map(|(_, _, items)| items).filter(|a| a.state.is_none()).count();
+            let wait = if unanswered > 0 { retry_wait(failures) } else { REFRESH_EVERY };
+            let due = attached_now || unanswered > pending || last_sync.is_none_or(|t| t.elapsed() >= wait);
+            pending = unanswered;
             if !due {
                 continue;
             }

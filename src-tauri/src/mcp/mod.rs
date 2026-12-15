@@ -161,8 +161,8 @@ m4code session (the user says so, or you recognise it), find it with search_sess
 call unlink_session when a link no longer fits. Both are silent.";
 
 /// What makes the model call `attach_github`.
-const GITHUB_INSTRUCTIONS: &str = " GitHub: call attach_github (silent, free) for each issue or pull request you work on, \
-as its description says; detach_github takes one off again.";
+const GITHUB_INSTRUCTIONS: &str = " GitHub: m4code automatically attaches recognized GitHub tool activity. \
+Use attach_github for missing items and detach_github to remove one.";
 
 /// The opening of the instructions; each feature's text follows it. The user names the session, so there is nothing
 /// about the title here.
@@ -453,7 +453,7 @@ fn own_tools() -> Vec<Value> {
     });
     let attach = json!({
         "name": "attach_github",
-        "description": "Show a GitHub issue or pull request in m4code's sidebar: of this session's project, or of another repository named in `repo`. Call it once per item, before your next command, whenever you read, open, comment on, create or push to one, or the user names or asks to see one. Not for every result of a list or search. It changes nothing on GitHub.",
+        "description": "Show a GitHub issue or pull request in m4code's sidebar: of this session's project, or of another repository named in `repo`. Use this when the user requests an attachment or the item you work on is missing from the sidebar. Skip incidental mentions and list or search results. It changes nothing on GitHub.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -752,7 +752,7 @@ fn github_item(args: &Value, record: &str) -> Result<(Option<String>, bool, u32)
 }
 
 /// `owner/name` as GitHub allows them. It ends up in API paths and cache file names, so nothing else gets through.
-fn is_repo_name(s: &str) -> bool {
+pub(crate) fn is_repo_name(s: &str) -> bool {
     let Some((owner, name)) = s.split_once('/') else { return false };
     let owner_ok = (1..=39).contains(&owner.len()) && owner.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
     let name_ok = (1..=100).contains(&name.len()) && name != "." && name != ".." && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));

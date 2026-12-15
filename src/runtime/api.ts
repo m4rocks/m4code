@@ -275,6 +275,7 @@ export const api = {
   attachGithub: (
     id: string,
     item: { repo?: string | null; pull: boolean; number: number; title?: string | null; state?: "open" | "closed" | "merged" | null },
+    hostId?: string | null,
   ) =>
     call<null>(
       "threads.attachGithub",
@@ -286,7 +287,7 @@ export const api = {
         ...(item.title ? { title: item.title } : {}),
         ...(item.state ? { state: item.state } : {}),
       },
-      hostForThread(id),
+      hostId ?? hostForThread(id),
     ),
   detachGithub: (id: string, item: { repo?: string | null; pull: boolean; number: number }) =>
     call<null>(

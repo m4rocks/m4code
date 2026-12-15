@@ -141,6 +141,13 @@ async function main() {
   await client.until("idle", () => client.threads[thread.id]?.status === "idle");
   step("prompt answered");
 
+  await client.call("message.send", { threadId: thread.id, text: "github activity", attachments: [], steer: false });
+  await client.until("the created PR in the sidebar", () => client.states[thread.id]?.attachedGithub?.some(
+    (item: Json) => item.repo === "example/project" && item.pull && item.number === 42,
+  ));
+  await client.until("idle after opening the PR", () => client.threads[thread.id]?.status === "idle");
+  step("PR attached from a completed tool call");
+
   // A retry keeps the origin the client gave it; an origin only the host may give (another session) is dropped.
   const retry = "Please retry this request:\n\nhello";
   await client.call("message.send", { threadId: thread.id, text: retry, attachments: [], steer: false, origin: { kind: "retry", model: "Other model", thinking: null } });
@@ -213,6 +220,7 @@ async function main() {
   step(`thread back after restart, status ${back.status}: ${back.statusReason ?? ""}`);
   const detail = await client.call("threads.get", { id: thread.id });
   client.entries[thread.id] = detail.entries;
+  if (detail.state.attachedGithub?.[0]?.number !== 42) throw new Error("the attached PR did not survive the restart");
   if (!client.text(thread.id).includes("you chose blue")) throw new Error("history lost");
   await client.call("message.send", { threadId: thread.id, text: "after restart", attachments: [], steer: false });
   await client.until("the reply after restart", () => client.text(thread.id).includes("ok: after restart"));
