@@ -5,3 +5,4 @@ catalog:
   vite-plus: 1.10.0
 overrides:
   vite@*: "catalog:"
+  dompurify: 3.5.1
