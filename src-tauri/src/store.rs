@@ -24,20 +24,6 @@ pub use limits::{RateLimit, UsageLimits};
 mod settings;
 pub use settings::{FollowUp, Settings, StoredSettings, TextGenerationModel, UsageDisplay};
 
-/// A GitHub issue or pull request attached to a session.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Attached {
-    /// `owner/name` of a repository other than the session's project; `None` is the project's own.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub repo: Option<String>,
-    pub pull: bool,
-    pub number: u32,
-    #[serde(default)]
-    pub title: Option<String>,
-    #[serde(default)]
-    pub state: Option<crate::github::model::State>,
-}
-
 /// Reads the current `Settings` from the SQLite database in `data_dir`, or returns defaults if absent.
 pub fn read_settings(data_dir: &std::path::Path) -> Settings {
     let path = db::Db::path(data_dir);

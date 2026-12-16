@@ -1,5 +1,5 @@
-//! Tracks GitHub items from live tools and the MCP helper, and keeps their titles and
-//! states fresh via the user's `gh` CLI. Titles and states always come from GitHub, never from the model.
+//! Tracks GitHub items from live tools and keeps their titles and states fresh via the user's `gh` CLI.
+//! Titles and states always come from GitHub, never from the model.
 
 mod activity;
 pub(super) use activity::observe;
@@ -13,7 +13,7 @@ use super::Host;
 use crate::github::cli::{Gh, RepoRef};
 use crate::github::model::State;
 use crate::mcp::Attachment;
-use crate::protocol::github::{AttachedGithub, GithubState};
+use crate::protocol::github::GithubState;
 
 /// How often the MCP attach folder is drained.
 const PICKUP_TICK: Duration = Duration::from_millis(500);
@@ -50,7 +50,7 @@ pub fn start(host: Arc<Host>) {
                 _ = tick.tick() => false,
                 _ = host.github_refresh.notified() => true,
             };
-            let attached_now = drain_mcp_attachments(&host).await;
+            drain_mcp_attachments(&host).await;
 
             // Skip spawning `gh` during fake-agent test/demo hosts.
             if std::env::var_os("M4CODE_ACP_SERVER").is_some() {
@@ -73,7 +73,7 @@ pub fn start(host: Arc<Host>) {
             // A live tool can attach directly, even while the previous lookup is backing off.
             let unanswered = tracked.iter().flat_map(|(_, _, items)| items).filter(|a| a.state.is_none()).count();
             let wait = if unanswered > 0 { retry_wait(failures) } else { REFRESH_EVERY };
-            let due = attached_now || unanswered > pending || last_sync.is_none_or(|t| t.elapsed() >= wait);
+            let due = unanswered > pending || last_sync.is_none_or(|t| t.elapsed() >= wait);
             pending = unanswered;
             if !due && !cleanup_finished && recheck.is_empty() {
                 continue;
@@ -138,36 +138,19 @@ fn apply_answers(host: &Arc<Host>, answers: Vec<Answer>, ready: &[String]) {
     }
 }
 
-/// Drains `<data>/attach/*.jsonl` written by the MCP helper and applies GitHub attach/detach operations to SQLite.
-/// Returns true if any new GitHub attachment was added (so metadata sync triggers promptly).
-pub(crate) async fn drain_mcp_attachments(host: &Arc<Host>) -> bool {
+/// Drains `<data>/attach/*.jsonl` written by the MCP helper and applies session link and unlink operations to SQLite.
+pub(crate) async fn drain_mcp_attachments(host: &Arc<Host>) {
     let dir = crate::mcp::attach_dir(&host.data);
     let incoming = tokio::task::spawn_blocking(move || crate::mcp::read_attached_in(&dir)).await.unwrap_or_default();
     if incoming.is_empty() {
-        return false;
+        return;
     }
     let threads = host.db.threads();
-    let mut added_github = false;
     for (stem, item) in incoming {
         let Some(thread) = threads.iter().find(|t| crate::datadir::safe_file_stem(&t.id) == stem) else {
             continue;
         };
         match item {
-            Attachment::Github(a) => {
-                let wire = AttachedGithub {
-                    repo: a.repo,
-                    pull: a.pull,
-                    number: a.number,
-                    title: None,
-                    state: None,
-                };
-                if host.attach_github(&thread.id, &wire) {
-                    added_github = true;
-                }
-            }
-            Attachment::Detach { repo, pull, number } => {
-                host.detach_github(&thread.id, repo.as_deref(), pull, number);
-            }
             Attachment::Link(other) => {
                 host.link_sessions(&thread.id, &other);
             }
@@ -176,7 +159,6 @@ pub(crate) async fn drain_mcp_attachments(host: &Arc<Host>) -> bool {
             }
         }
     }
-    added_github
 }
 
 /// Runs off the async runtime. An item `gh` cannot answer for keeps whatever title/state it already had.
@@ -211,6 +193,7 @@ fn ask_github(asks: Vec<Ask>) -> Vec<Answer> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::github::AttachedGithub;
     use crate::protocol::ThreadSummary;
 
     #[tokio::test]
@@ -302,34 +285,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn drains_mcp_attach_and_detach_files_into_thread_state() {
-        let dir = tempfile::tempdir().unwrap();
-        let host = Host::open(dir.path().to_path_buf()).unwrap();
-        host.db.insert_thread(&ThreadSummary { id: "t-1".into(), cwd: "/w".into(), title: "Test".into(), ..Default::default() }).unwrap();
-
-        let attach_dir = crate::mcp::attach_dir(&host.data);
-        std::fs::create_dir_all(&attach_dir).unwrap();
-        std::fs::write(
-            attach_dir.join("t-1.1.jsonl"),
-            "{\"pull\":true,\"number\":183}\n{\"repo\":\"octo/repo\",\"pull\":false,\"number\":42}\n",
-        )
-        .unwrap();
-
-        assert!(drain_mcp_attachments(&host).await);
-        let items = host.live_state("t-1").attached_github;
-        assert_eq!(items.len(), 2);
-        assert!(items[0].pull);
-        assert_eq!(items[0].number, 183);
-        assert_eq!(items[1].repo.as_deref(), Some("octo/repo"));
-
-        std::fs::write(attach_dir.join("t-1.2.jsonl"), "{\"detach\":{\"pull\":true,\"number\":183}}\n").unwrap();
-        assert!(!drain_mcp_attachments(&host).await);
-        let remaining = host.live_state("t-1").attached_github;
-        assert_eq!(remaining.len(), 1);
-        assert_eq!(remaining[0].number, 42);
-    }
-
-    #[tokio::test]
     async fn drains_mcp_link_and_unlink_files_symmetrically() {
         let dir = tempfile::tempdir().unwrap();
         let host = Host::open(dir.path().to_path_buf()).unwrap();
@@ -340,12 +295,12 @@ mod tests {
         std::fs::create_dir_all(&attach_dir).unwrap();
         std::fs::write(attach_dir.join("t-1.1.jsonl"), "{\"link\":\"t-2\"}\n").unwrap();
 
-        assert!(!drain_mcp_attachments(&host).await);
+        drain_mcp_attachments(&host).await;
         assert_eq!(host.live_state("t-1").linked_sessions, vec!["t-2"]);
         assert_eq!(host.live_state("t-2").linked_sessions, vec!["t-1"]);
 
         std::fs::write(attach_dir.join("t-2.2.jsonl"), "{\"unlink\":\"t-1\"}\n").unwrap();
-        assert!(!drain_mcp_attachments(&host).await);
+        drain_mcp_attachments(&host).await;
         assert!(host.live_state("t-1").linked_sessions.is_empty());
         assert!(host.live_state("t-2").linked_sessions.is_empty());
     }

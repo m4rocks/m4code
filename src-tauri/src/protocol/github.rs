@@ -51,7 +51,7 @@ pub enum GithubState {
     Merged,
 }
 
-/// A GitHub issue or pull request attached to a session (via `attach_github` or the host).
+/// A GitHub issue or pull request attached to a session (from live tool calls or the host).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct AttachedGithub {

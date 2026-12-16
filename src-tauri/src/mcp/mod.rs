@@ -1,6 +1,7 @@
 //! m4code's built-in MCP server (`m4code --mcp-title`), wired into every harness session over stdio.
 //!
-//! Provides shared tools for GitHub attachment, session linking, model switching, subagents, and questions.
+//! Provides shared tools for session linking, model switching, subagents, and questions.
+//! GitHub items attach from live tool calls instead (`host/attached/activity.rs`).
 //! Session-specific instructions describe the workspace and m4code's tools.
 
 pub mod bridge;
@@ -12,8 +13,6 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use serde::{Deserialize, Serialize};
-
-use crate::store::Attached;
 
 pub const FLAG: &str = "--mcp-title";
 /// m4code's own id of the session. Unlike Claude's session id it survives `/clear`.
@@ -79,7 +78,6 @@ pub fn tools_off(features: &[Feature], extra_off: &[&'static str]) -> Vec<&'stat
 /// The feature a tool belongs to.
 fn feature_of(tool: &str) -> Option<&'static str> {
     match tool {
-        "attach_github" | "detach_github" => Some("github"),
         "link_session" | "unlink_session" => Some("sessions"),
         "set_model" | "list_models" => Some("model"),
         "ask_user" | "ask_user_async" => Some("ask_user"),
@@ -94,7 +92,7 @@ fn is_off(off: &[&str], tool: &str) -> bool {
 }
 
 /// Tools the model uses to tell m4code something about itself; none of them reads or starts another session.
-const OWN_TOOLS: [&str; 4] = ["attach_github", "detach_github", "link_session", "unlink_session"];
+const OWN_TOOLS: [&str; 2] = ["link_session", "unlink_session"];
 
 /// Tools that change this session's model; m4code answers them (`app/cross.rs`), whatever the harness.
 const MODEL_TOOLS: [&str; 2] = ["list_models", "set_model"];
@@ -160,10 +158,6 @@ const LINK_INSTRUCTIONS: &str = " m4code shows related sessions together. When t
 m4code session (the user says so, or you recognise it), find it with search_sessions and call link_session once per pair; \
 call unlink_session when a link no longer fits. Both are silent.";
 
-/// What makes the model call `attach_github`.
-const GITHUB_INSTRUCTIONS: &str = " GitHub: m4code automatically attaches recognized GitHub tool activity. \
-Use attach_github for missing items and detach_github to remove one.";
-
 /// The opening of the instructions; each feature's text follows it. The user names the session, so there is nothing
 /// about the title here.
 const INTRO: &str = "You are running inside m4code, a desktop app that hosts this coding-agent session. \
@@ -223,9 +217,6 @@ fn instructions(off: &[&str]) -> String {
     text += GENERATIVE_UI_INSTRUCTIONS;
     if on("model") {
         text += &model_instructions();
-    }
-    if on("github") {
-        text += GITHUB_INSTRUCTIONS;
     }
     if on("sessions") {
         text += LINK_INSTRUCTIONS;
@@ -421,8 +412,6 @@ fn serve_with_cancel(
                         }
                     }
                     Some("spawn_subagent") => reply("Choose an enabled subagent adapter from the tool schema.", true),
-                    Some("attach_github") => attach_github(&msg["params"], record, &attach_dir(data)),
-                    Some("detach_github") => detach_github(&msg["params"], record, &attach_dir(data)),
                     Some("link_session") => link_session(&msg["params"], record, &attach_dir(data), "link"),
                     Some("unlink_session") => link_session(&msg["params"], record, &attach_dir(data), "unlink"),
                     _ => reply("unknown tool", true),
@@ -460,32 +449,6 @@ fn own_tools() -> Vec<Value> {
             "required": ["id"],
         },
     });
-    let attach = json!({
-        "name": "attach_github",
-        "description": "Show a GitHub issue or pull request in m4code's sidebar: of this session's project, or of another repository named in `repo`. Use this when the user requests an attachment or the item you work on is missing from the sidebar. Skip incidental mentions and list or search results. It changes nothing on GitHub.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "kind": { "type": "string", "enum": ["issue", "pull"], "description": "issue or pull (a pull request)" },
-                "number": { "type": "integer", "description": "The issue or pull request number" },
-                "repo": { "type": "string", "description": "owner/name, only when the item is in another repository than this session's project" },
-            },
-            "required": ["kind", "number"],
-        },
-    });
-    let detach = json!({
-        "name": "detach_github",
-        "description": "Take a GitHub issue or pull request off this session's sidebar again, when it no longer belongs to this work or was attached by mistake. Silent; it changes nothing on GitHub.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "kind": { "type": "string", "enum": ["issue", "pull"], "description": "issue or pull (a pull request)" },
-                "number": { "type": "integer", "description": "The issue or pull request number" },
-                "repo": { "type": "string", "description": "owner/name, only when the item is in another repository than this session's project" },
-            },
-            "required": ["kind", "number"],
-        },
-    });
     let unlink = json!({
         "name": "unlink_session",
         "description": "Take back a link made with link_session, for a session that no longer relates to this one. Silent.",
@@ -501,8 +464,8 @@ fn own_tools() -> Vec<Value> {
         tool["_meta"] = json!({ "anthropic/alwaysLoad": true });
         tool
     };
-    let (attach, detach, link, unlink) = (upfront(attach), upfront(detach), upfront(link), upfront(unlink));
-    vec![attach, detach, link, unlink]
+    let (link, unlink) = (upfront(link), upfront(unlink));
+    vec![link, unlink]
 }
 
 /// `list_models` and `set_model`: this session's or another session's model, on its own harness or another one.
@@ -721,63 +684,12 @@ fn reply(text: &str, is_error: bool) -> Value {
     json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
 }
 
-/// Remember an issue or pull request for the session: one JSON line per call, picked up by `read_attached`.
-/// Keyed by m4code's own record id, which (unlike Claude's session id) survives `/clear`.
-fn attach_github(params: &Value, record: &str, dir: &Path) -> Value {
-    let args = &params["arguments"];
-    let (repo, pull, number) = match github_item(args, record) {
-        Ok(item) => item,
-        Err(e) => return e,
-    };
-    match write_line(dir, record, &json!({ "repo": repo, "pull": pull, "number": number })) {
-        Ok(()) => reply(&format!("{} {}#{number} attached.", if pull { "Pull request" } else { "Issue" }, repo.unwrap_or_default()), false),
-        Err(e) => reply(&format!("could not attach: {e}"), true),
-    }
-}
-
-/// The repository (`None`: the session's project), kind and number of an issue or pull request named in a tool call.
-fn github_item(args: &Value, record: &str) -> Result<(Option<String>, bool, u32), Value> {
-    let pull = match args["kind"].as_str() {
-        Some("issue") => false,
-        Some("pull") => true,
-        _ => return Err(reply("kind must be \"issue\" or \"pull\"", true)),
-    };
-    let Some(number) = args["number"].as_u64().and_then(|n| u32::try_from(n).ok()).filter(|&n| n > 0) else {
-        return Err(reply("number must be a positive integer", true));
-    };
-    // Left out, null or empty all mean the session's project.
-    let repo = match &args["repo"] {
-        Value::Null => None,
-        Value::String(r) if r.trim().is_empty() => None,
-        v => match v.as_str().map(str::trim).filter(|r| is_repo_name(r)) {
-            Some(r) => Some(r.to_string()),
-            None => return Err(reply("repo must be owner/name, like octocat/hello-world", true)),
-        },
-    };
-    if record.is_empty() {
-        return Err(reply("not running inside m4code", true));
-    }
-    Ok((repo, pull, number))
-}
-
 /// `owner/name` as GitHub allows them. It ends up in API paths and cache file names, so nothing else gets through.
 pub(crate) fn is_repo_name(s: &str) -> bool {
     let Some((owner, name)) = s.split_once('/') else { return false };
     let owner_ok = (1..=39).contains(&owner.len()) && owner.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
     let name_ok = (1..=100).contains(&name.len()) && name != "." && name != ".." && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
     owner_ok && name_ok
-}
-
-/// Take an issue or pull request off the session again.
-fn detach_github(params: &Value, record: &str, dir: &Path) -> Value {
-    let (repo, pull, number) = match github_item(&params["arguments"], record) {
-        Ok(item) => item,
-        Err(e) => return e,
-    };
-    match write_line(dir, record, &json!({ "detach": { "repo": repo, "pull": pull, "number": number } })) {
-        Ok(()) => reply(&format!("{} {}#{number} detached.", if pull { "Pull request" } else { "Issue" }, repo.unwrap_or_default()), false),
-        Err(e) => reply(&format!("could not detach: {e}"), true),
-    }
 }
 
 /// One JSON line for m4code to pick up. Each call gets its own file, written whole and renamed into place, so
@@ -807,12 +719,9 @@ fn link_session(params: &Value, record: &str, dir: &Path, verb: &str) -> Value {
 /// What a session asked m4code to remember about itself.
 #[derive(Debug, PartialEq)]
 pub enum Attachment {
-    Github(Attached),
     /// The id of another session.
     Link(String),
     Unlink(String),
-    /// Take an issue or pull request off again.
-    Detach { repo: Option<String>, pull: bool, number: u32 },
 }
 
 /// `(record id stem, item)` for everything attached since the last call.
@@ -847,11 +756,7 @@ fn parse_attachment(line: &str) -> Option<Attachment> {
     if let Some(id) = v.get("unlink").and_then(Value::as_str) {
         return Some(Attachment::Unlink(id.to_string()));
     }
-    if let Some(d) = v.get("detach") {
-        let repo = d.get("repo").and_then(Value::as_str).map(str::to_string);
-        return Some(Attachment::Detach { repo, pull: d.get("pull")?.as_bool()?, number: u32::try_from(d.get("number")?.as_u64()?).ok()? });
-    }
-    serde_json::from_value(v).ok().map(Attachment::Github)
+    None
 }
 
 /// Directories `app/lifecycle.rs` prunes: `[per-session MCP configs, titles, names, attached items]` (titles also live in the store).
@@ -921,31 +826,6 @@ mod tests {
     }
 
     #[test]
-    fn attach_github_appends_validated_lines_for_m4code_to_pick_up() {
-        let tmp = tempfile::tempdir().unwrap();
-        let call = |args: Value| json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"attach_github","arguments":args}});
-        let r = talk(
-            &[
-                call(json!({"kind":"issue","number":52})),
-                call(json!({"kind":"pull","number":9,"repo":" octo-cat/hello.world "})),
-                call(json!({"kind":"commit","number":1})),
-                call(json!({"kind":"issue","number":0})),
-                call(json!({"kind":"pull","number":9,"repo":"../../etc"})),
-                call(json!({"kind":"pull","number":9,"repo":"octocat/.."})),
-                call(json!({"kind":"issue","number":11,"repo":" "})),
-            ],
-            "s1",
-            tmp.path(),
-        );
-        let errors: Vec<_> = r.iter().map(|x| x["result"]["isError"].as_bool().unwrap()).collect();
-        assert_eq!(errors, [false, false, true, true, true, true, false]);
-        let items: Vec<Attachment> = read_attached_in(&tmp.path().join("attach")).into_iter().map(|(_, a)| a).collect();
-        assert_eq!(items.len(), 3);
-        assert!(items.contains(&Attachment::Github(Attached { repo: Some("octo-cat/hello.world".into()), pull: true, number: 9, title: None, state: None })));
-        assert_eq!(talk(&[call(json!({"kind":"issue","number":1}))], "", tmp.path())[0]["result"]["isError"], true);
-    }
-
-    #[test]
     fn concurrent_and_partial_attach_writes_are_not_lost_or_read_early() {
         let tmp = tempfile::tempdir().unwrap();
         let unfinished = tmp.path().join("s1.abc.tmp");
@@ -978,15 +858,22 @@ mod tests {
         let errors: Vec<_> = r.iter().map(|x| x["result"]["isError"].as_bool().unwrap()).collect();
         assert_eq!(errors, [false, true, true, true, true]);
         assert_eq!(read_attached_in(&tmp.path().join("attach")), [("s1".to_string(), Attachment::Link("abc-123".into()))]);
-        assert_eq!(parse_attachment(r#"{"detach":{"repo":"o/r","pull":true,"number":3}}"#), Some(Attachment::Detach { repo: Some("o/r".into()), pull: true, number: 3 }));
-        assert_eq!(parse_attachment(r#"{"detach":{"number":3}}"#), None);
+    }
+
+    #[test]
+    fn github_items_are_not_mcp_tools() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = talk(&[json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})], "s", tmp.path());
+        let names: Vec<&str> = r[0]["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+        assert!(!names.contains(&"attach_github"), "{names:?}");
+        assert!(!names.contains(&"detach_github"), "{names:?}");
     }
 
     #[test]
     fn off_features_hide_tools_and_block_calls_from_reaching_host() {
         let tmp = tempfile::tempdir().unwrap();
         let call = |name: &str| json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":{"id":"x"}}});
-        let r = talk_off(&[call("list_code_sessions"), call("attach_github")], "s", tmp.path(), &["sessions", "github"], |_, _| panic!("ask must not be called"));
+        let r = talk_off(&[call("list_code_sessions"), call("link_session")], "s", tmp.path(), &["sessions"], |_, _| panic!("ask must not be called"));
         for reply in &r {
             assert_eq!((reply["result"]["isError"].as_bool(), reply["result"]["content"][0]["text"].as_str()), (Some(true), Some("unknown tool")));
         }

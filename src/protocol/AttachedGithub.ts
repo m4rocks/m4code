@@ -2,7 +2,7 @@
 import type { GithubState } from "./GithubState";
 
 /**
- * A GitHub issue or pull request attached to a session (via `attach_github` or the host).
+ * A GitHub issue or pull request attached to a session (from live tool calls or the host).
  */
 export type AttachedGithub = { 
 /**
