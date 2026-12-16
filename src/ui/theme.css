@@ -22,6 +22,24 @@
   }
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  [data-sent] [data-slot="message-content"] {
+    animation: sent-message 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+
+  .reply-word {
+    animation: reply-word 220ms ease-out backwards;
+  }
+}
+
+@keyframes sent-message {
+  from { opacity: 0; transform: translateY(10px); }
+}
+
+@keyframes reply-word {
+  from { opacity: 0.12; }
+}
+
 /* What shadcn's AI Elements (`message`, `bubble`, `trace`) rely on, from the `shadcn/tailwind.css` the registry
    ships: the open/closed variants Radix's `data-state` maps to, the collapsible's height animation, and the text
    shimmer a running trace line wears. */

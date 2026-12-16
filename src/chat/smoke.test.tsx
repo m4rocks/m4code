@@ -1,8 +1,9 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { ThreadDetail } from "@/protocol/ThreadDetail";
+import { api } from "@/runtime/api";
 import { usePendingSends } from "@/runtime/pendingSends";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
@@ -104,6 +105,7 @@ const originalRect = Element.prototype.getBoundingClientRect;
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   Element.prototype.getBoundingClientRect = originalRect;
   Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
   Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
@@ -148,10 +150,44 @@ function renderChat() {
 }
 
 describe("ChatView", () => {
+  it("shows a queued image beside its caption and in the collapsed preview", async () => {
+    const download = vi.spyOn(api, "downloadAttachment").mockResolvedValue({
+      attachment: { id: "icon", name: "icon.png", mime: "image/png", bytes: 1 },
+      blob: new Blob(["x"], { type: "image/png" }),
+    });
+    useAppStore.getState().setDetails("t1", {
+      ...detail,
+      state: {
+        ...detail.state!,
+        queued: [{
+          id: "q2",
+          text: "Check @src/main.ts [file: notes.txt] [image 1: icon.png]",
+          attachments: ["notes", "icon"],
+          createdAt: 4,
+        }],
+      },
+    });
+    renderChat();
+    expect(await screen.findByAltText("icon.png")).toBeTruthy();
+    expect(download).toHaveBeenCalledWith("t1", "icon");
+    expect(download).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("1 attachment")).toBeTruthy();
+    const queue = screen.getByRole("button", { name: /Up next/ });
+    fireEvent.click(queue);
+    expect(queue.textContent).toContain("Check @src/main.ts notes.txt");
+    expect(queue.textContent).not.toContain("[image");
+    expect(queue.querySelector("img")?.alt).toBe("icon.png");
+  });
+
   it("renders the conversation and the queued message", () => {
     renderChat();
     expect(screen.getAllByText("Fix the parser").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("Also rename it").length).toBeGreaterThan(0);
+    const queue = screen.getByRole("button", { name: /Up next/ });
+    expect(screen.getByText("Also rename it")).toBeTruthy();
+    fireEvent.click(queue);
+    expect(queue.textContent).toContain("Also rename it");
+    fireEvent.click(queue);
+    expect(queue.textContent).toContain("After this turn");
   });
 });
 
@@ -238,15 +274,31 @@ describe("ChatTimeline", () => {
     expect(screen.getByText(/Checking the grammar/)).toBeTruthy();
   });
 
-  it("shows a sent message at once, then the host's own in its place", () => {
+  it("keeps earlier words mounted as the answer grows and leaves code intact", () => {
+    const reply = (text: string) => useAppStore.getState().setDetails("t1", {
+      ...detail,
+      entries: [{ User: "Fix the parser" }, { Agent: text }],
+      state: { ...detail.state!, pending: [], queued: [], turnStartedAt: Date.now() },
+    });
+    reply("Checking the");
+    renderChat();
+    const first = screen.getByText("Checking");
+    act(() => reply("Checking the `parse()` **parser function**"));
+    expect(screen.getByText("Checking")).toBe(first);
+    expect(screen.getByText("parse()").tagName).toBe("CODE");
+    expect(screen.getByText("function").closest("strong")).toBeTruthy();
+  });
+
+  it("labels a pending steer before the host acknowledges it", () => {
     useAppStore.getState().setDetails("t1", {
       ...detail,
       summary: { ...detail.summary, status: "idle" },
       entries: [{ User: "Fix the parser" }, { Agent: "Fixed." }],
       state: { ...detail.state!, pending: [], queued: [], turnStartedAt: null },
     });
-    usePendingSends.getState().add({ threadId: "t1", text: "Now the lexer", after: 2 });
+    usePendingSends.getState().add({ threadId: "t1", text: "Now the lexer", after: 2, origin: { kind: "steer" } });
     renderChat();
+    expect(screen.getByText("Steered")).toBeTruthy();
     expect(screen.getAllByText("Now the lexer")).toHaveLength(1);
     act(() => {
       useAppStore.getState().setDetails("t1", {

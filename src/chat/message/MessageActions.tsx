@@ -176,13 +176,16 @@ export function UserMessageActions({
   config = [],
 }: {
   threadId: string;
-  entryIndex: number;
+  entryIndex: number | null;
   text: string;
   checkpoints: Checkpoint[];
   config?: ConfigOption[];
 }) {
   const [rewinding, setRewinding] = useState(false);
   const [restoreFiles, setRestoreFiles] = useState(true);
+  // Copy works before the host assigns a position to rewind or fork from. It also
+  // gives the footer its normal height on both touch and pointer devices.
+  if (entryIndex === null) return <CopyAction text={text} label="Copy message" />;
   const thinking = nextThinkingLevel(config);
 
   return (

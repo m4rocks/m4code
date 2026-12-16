@@ -18,6 +18,7 @@ export interface PendingSend {
   /** How many entries the conversation had when it was sent: the host's entry for it comes at or after this. */
   after: number;
   at: number;
+  origin?: QueuedMessage["origin"];
 }
 
 interface PendingSends {

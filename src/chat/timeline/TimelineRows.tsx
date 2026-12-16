@@ -132,22 +132,24 @@ export function UserMessageRow({
             </BubbleContent>
           </Bubble>
         )}
-      {/* A message the host has not taken yet has no place in the conversation to rewind or fork from. */}
-      {row.pending || readOnly ? null : <MessageFooter timestamp={row.timestamp} side="end">
-        <UserMessageActions
-          threadId={threadId}
-          entryIndex={row.index}
-          text={shown}
-          checkpoints={checkpoints}
-          config={config}
-        />
-      </MessageFooter>}
+        {readOnly ? null : (
+          <MessageFooter timestamp={row.timestamp} side="end">
+            <UserMessageActions
+              threadId={threadId}
+              entryIndex={row.pending ? null : row.index}
+              text={shown}
+              checkpoints={checkpoints}
+              config={config}
+            />
+          </MessageFooter>
+        )}
       </MessageContent>
     </Message>
   );
 }
 
 export function AgentMessageRow({
+  streaming = false,
   threadId,
   row,
   prompt = null,
@@ -156,6 +158,7 @@ export function AgentMessageRow({
 }: {
   threadId: string;
   row: Extract<TimelineRow, { kind: "agent" }>;
+  streaming?: boolean;
   prompt?: string | null;
   config?: ConfigOption[];
   readOnly?: boolean;
@@ -163,7 +166,7 @@ export function AgentMessageRow({
   return (
     <Message className="group">
       <MessageContent className="gap-2 px-[2px]">
-      <ChatMarkdown text={row.text} />
+      <ChatMarkdown text={row.text} streaming={streaming} />
       {row.text.trim().length === 0 || readOnly ? null : (
         <MessageFooter timestamp={row.timestamp} side="start">
           <AgentMessageActions
