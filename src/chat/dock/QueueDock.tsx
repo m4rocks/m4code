@@ -1,4 +1,4 @@
-import { ChevronDown, Clock, Paperclip, Pencil, Send, X } from "lucide-react";
+import { ChevronDown, ListOrdered, Paperclip, Pencil, Send, X } from "lucide-react";
 import { useState } from "react";
 
 import { cn } from "@/lib/utils";
@@ -26,14 +26,12 @@ function QueueRow({
   threadId,
   message,
   order,
-  showOrder,
   canSteer,
   steeringReason,
 }: {
   threadId: string;
   message: QueuedMessage;
   order: number;
-  showOrder: boolean;
   canSteer: boolean;
   steeringReason: string | null;
 }) {
@@ -64,13 +62,13 @@ function QueueRow({
   const attachmentCount = message.attachments.length;
 
   return (
-    <div className="group/queued flex items-start gap-2.5 px-3 py-2 transition-colors hover:bg-row-hover/70">
-      <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center text-[11.5px] font-medium text-subtle-foreground tabular-nums">
-        {showOrder ? order : <Clock className="size-3.5" aria-hidden />}
+    <div className="flex items-center gap-2 rounded-lg px-2 py-1.5 transition-colors hover:bg-row-hover/70 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-1">
+      <span className="flex size-5 rounded-md bg-secondary shrink-0 items-center justify-center text-[11.5px] font-medium text-subtle-foreground tabular-nums">
+        {order}
       </span>
 
       <div className="flex min-w-0 flex-1 flex-col gap-1">
-        <span className="line-clamp-2 break-words text-[13.5px] leading-snug text-foreground/90">
+        <span className="line-clamp-3 whitespace-pre-wrap break-words text-[13.5px] leading-snug text-foreground/90">
           {trimmed.length > 0 ? trimmed : firstLine(message.text)}
         </span>
         {attachmentCount > 0 ? (
@@ -92,7 +90,7 @@ function QueueRow({
           disabled={busy || !canSteer}
           onClick={() => void sendQueuedNow(threadId, message)}
           className={cn(
-            "inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md bg-card px-2 text-[12px] text-muted-foreground transition-colors outline-none",
+            "inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md bg-secondary px-2 text-[12px] text-muted-foreground transition-colors outline-none",
             "hover:border-ring hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring",
             "disabled:pointer-events-none disabled:opacity-40",
           )}
@@ -149,21 +147,28 @@ export function QueueDock({
 
   if (queued.length === 0) return null;
   const open = tray.open;
+  const next = queued[0]!;
+  const preview = firstLine(shownText(next.text, next.origin)) || "Attachment";
 
   return (
     <Collapsible
       open={open}
       onOpenChange={(next) => setTray({ count: queued.length, open: next })}
-      className="w-full overflow-hidden rounded-[10px] bg-card"
+      className="w-full overflow-hidden rounded-xl border border-border/60 bg-card"
     >
       <CollapsibleTrigger asChild>
         <button
           type="button"
-          className="flex h-8 w-full min-w-0 cursor-pointer items-center gap-2 px-3 text-left text-[12.5px] text-muted-foreground transition-colors hover:bg-row-hover/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          className="flex h-9 w-full min-w-0 cursor-pointer items-center gap-2 px-3 text-left text-[12.5px] text-muted-foreground transition-colors hover:bg-row-hover/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
         >
-          <Clock className="size-3.5 shrink-0 text-subtle-foreground" aria-hidden />
-          <span className="shrink-0 font-medium text-foreground/90 tabular-nums">{`${queued.length} queued`}</span>
-          <span className="min-w-0 flex-1 truncate text-subtle-foreground">Queued for after this turn</span>
+          <ListOrdered className="size-3.5 shrink-0 text-subtle-foreground" aria-hidden />
+          <span className="shrink-0 font-medium text-foreground/90 tabular-nums">Up next</span>
+          <span className="rounded-md bg-secondary px-1.5 text-xs tabular-nums" aria-label={`${queued.length} queued`}>
+            {queued.length}
+          </span>
+          <span className="min-w-0 flex-1 truncate text-subtle-foreground">
+            {open ? "After this turn" : preview}
+          </span>
           <ChevronDown
             aria-hidden
             className={cn("size-3.5 shrink-0 text-subtle-foreground transition-transform", open && "rotate-180")}
@@ -171,14 +176,13 @@ export function QueueDock({
         </button>
       </CollapsibleTrigger>
       <CollapsibleContent className="overflow-hidden duration-200 data-open:animate-accordion-down data-closed:animate-accordion-up">
-        <div className="max-h-[210px] overflow-y-auto px-1 pb-1">
+        <div className="scroll-thin mx-1 max-h-[min(24dvh,210px)] overflow-y-auto border-t border-border/50 py-1">
           {queued.map((message, index) => (
             <QueueRow
               key={message.id}
               threadId={threadId}
               message={message}
               order={index + 1}
-              showOrder={queued.length > 1}
               canSteer={canSteer}
               steeringReason={steeringReason}
             />

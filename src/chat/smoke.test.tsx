@@ -151,7 +151,12 @@ describe("ChatView", () => {
   it("renders the conversation and the queued message", () => {
     renderChat();
     expect(screen.getAllByText("Fix the parser").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("Also rename it").length).toBeGreaterThan(0);
+    const queue = screen.getByRole("button", { name: /Up next/ });
+    expect(screen.getByText("Also rename it")).toBeTruthy();
+    fireEvent.click(queue);
+    expect(queue.textContent).toContain("Also rename it");
+    fireEvent.click(queue);
+    expect(queue.textContent).toContain("After this turn");
   });
 });
 
@@ -238,15 +243,31 @@ describe("ChatTimeline", () => {
     expect(screen.getByText(/Checking the grammar/)).toBeTruthy();
   });
 
-  it("shows a sent message at once, then the host's own in its place", () => {
+  it("keeps earlier words mounted as the answer grows and leaves code intact", () => {
+    const reply = (text: string) => useAppStore.getState().setDetails("t1", {
+      ...detail,
+      entries: [{ User: "Fix the parser" }, { Agent: text }],
+      state: { ...detail.state!, pending: [], queued: [], turnStartedAt: Date.now() },
+    });
+    reply("Checking the");
+    renderChat();
+    const first = screen.getByText("Checking");
+    act(() => reply("Checking the `parse()` **parser function**"));
+    expect(screen.getByText("Checking")).toBe(first);
+    expect(screen.getByText("parse()").tagName).toBe("CODE");
+    expect(screen.getByText("function").closest("strong")).toBeTruthy();
+  });
+
+  it("labels a pending steer before the host acknowledges it", () => {
     useAppStore.getState().setDetails("t1", {
       ...detail,
       summary: { ...detail.summary, status: "idle" },
       entries: [{ User: "Fix the parser" }, { Agent: "Fixed." }],
       state: { ...detail.state!, pending: [], queued: [], turnStartedAt: null },
     });
-    usePendingSends.getState().add({ threadId: "t1", text: "Now the lexer", after: 2 });
+    usePendingSends.getState().add({ threadId: "t1", text: "Now the lexer", after: 2, origin: { kind: "steer" } });
     renderChat();
+    expect(screen.getByText("Steered")).toBeTruthy();
     expect(screen.getAllByText("Now the lexer")).toHaveLength(1);
     act(() => {
       useAppStore.getState().setDetails("t1", {
