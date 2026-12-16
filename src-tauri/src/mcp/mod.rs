@@ -124,13 +124,15 @@ pub fn allowed_tools(off: &[&str]) -> Vec<String> {
 }
 
 /// Whether a tool call's title is one of m4code's own tools and nothing else, as a harness names it
-/// (`m4code: list_models`, `m4code_list_models`, `mcp__m4code__list_models`). Their permission prompts are answered
-/// yes: the instructions already limit them to what the user asked for. The whole title must match, because a shell
-/// command or a file path can contain the same words.
+/// (`m4code: list_models`, `m4code_list_models`, `mcp__m4code__list_models`, and Antigravity's
+/// `Run mcp_m4code_list_models` for a server it loads eagerly). Their permission prompts are answered yes: the
+/// instructions already limit them to what the user asked for. The whole title must match, because a shell command or
+/// a file path can contain the same words. Antigravity's `MCP Tool list_models`, for a server it loads lazily, names
+/// no server and comes as `execute`, so it is left to the user.
 pub fn is_own_tool(title: &str) -> bool {
     let title = title.trim();
     OWN_TOOLS.iter().chain(&MODEL_TOOLS).chain(&INTERACTIVE_TOOLS).chain(&BRIDGE_TOOLS).chain(&SUBAGENT_TOOLS).chain(&["workspace_context"]).any(|tool| {
-        ["mcp__m4code__", "m4code: ", "m4code_", "m4code.", "m4code/", "m4code__"].iter().any(|prefix| title.strip_prefix(prefix) == Some(tool))
+        ["mcp__m4code__", "m4code: ", "m4code_", "m4code.", "m4code/", "m4code__", "Run mcp_m4code_"].iter().any(|prefix| title.strip_prefix(prefix) == Some(tool))
     })
 }
 
@@ -822,11 +824,12 @@ mod tests {
 
     #[test]
     fn own_tools_are_known_by_the_titles_harnesses_give_them() {
-        for title in ["m4code: set_model", "m4code_start_code_session", "mcp__m4code__read_code_session", "m4code.link_session"] {
+        for title in ["m4code: set_model", "m4code_start_code_session", "mcp__m4code__read_code_session", "m4code.link_session", "Run mcp_m4code_workspace_context"] {
             assert!(is_own_tool(title), "{title}");
         }
         for title in [
             "Bash rm -rf", "set_model", "m4code: set_models_everywhere", "other: list_models", "m4codex_set_model",
+            "MCP Tool workspace_context", "Run mcp_other_workspace_context", "Run mcp_m4code_workspace_context && rm -rf build",
             "grep -rn mcp__m4code__set_model src && rm -rf build", "Edit `/x/m4code/show_visual.rs`", "echo m4code: set_model",
         ] {
             assert!(!is_own_tool(title), "{title}");
