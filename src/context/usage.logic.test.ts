@@ -2,7 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import type { UsageWindow } from "@/protocol/UsageWindow";
 
-import { tightestWindow, windowElapsedShare, windowPace, windowPaceMark } from "./usage.logic";
+import { windowElapsedShare, windowPace, windowPaceMark } from "./usage.logic";
 
 const MINUTE = 60_000;
 const NOW = 1_700_000_000_000;
@@ -58,33 +58,5 @@ describe("usage pacing logic", () => {
     expect(windowPace(makeWindow({ ...base, usedPct: 90 }), NOW)).toEqual({ kind: "ahead", points: 15 });
     expect(windowPace(makeWindow({ ...base, usedPct: 60 }), NOW)).toEqual({ kind: "behind", points: 15 });
     expect(windowPace(makeWindow({ ...base, usedPct: null }), NOW)).toEqual({ kind: "unknown" });
-  });
-});
-
-describe("tightestWindow", () => {
-  const reading = (id: string, usedPct: number | null): UsageWindow => ({
-    harness: "claude",
-    id,
-    label: id,
-    usedPct,
-    resetsAt: null,
-    windowDurationMins: null,
-    checkedAt: 0,
-    pace: { kind: "unknown" },
-  });
-
-  it("picks the fullest window across harnesses and pools, preferring the earlier on a tie", () => {
-    const claude = { key: "", name: null, five: reading("five_hour", 40), seven: reading("seven_day", 70) };
-    const codex = { key: "", name: null, five: reading("five_hour", 70), seven: undefined };
-    const best = tightestWindow([
-      { harness: "claude", pools: [claude] },
-      { harness: "codex", pools: [codex] },
-    ]);
-    expect(best?.harness).toBe("claude");
-    expect(best?.column).toBe("seven");
-  });
-
-  it("is null with no readings", () => {
-    expect(tightestWindow([{ harness: "claude", pools: [{ key: "", name: null, five: undefined, seven: undefined }] }])).toBeNull();
   });
 });

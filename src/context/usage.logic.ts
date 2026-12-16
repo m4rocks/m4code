@@ -1,5 +1,4 @@
 import type { ContextUse } from "@/protocol/ContextUse";
-import type { Harness } from "@/protocol/Harness";
 import type { Pace } from "@/protocol/Pace";
 import type { UsageWindow } from "@/protocol/UsageWindow";
 
@@ -84,32 +83,4 @@ export function usagePools(windows: UsageWindow[]): UsagePool[] {
 /** `Gemini Models 5-hour` → `Gemini Models`. */
 function groupName(label: string): string {
   return label.replace(/\s+(5-hour|7-day)$/, "");
-}
-
-/** The window a collapsed footer stands for: one pool's five-hour or seven-day window, and the harness it belongs to. */
-export interface TightestWindow {
-  harness: Harness;
-  pool: UsagePool;
-  column: "five" | "seven";
-  window: UsageWindow;
-}
-
-/**
- * The window closest to its limit across every harness's pools, so one line can stand for them all. A tie goes to the
- * first harness and the five-hour window, which resets sooner; null when nothing has a reading yet.
- */
-export function tightestWindow(pools: { harness: Harness; pools: UsagePool[] }[]): TightestWindow | null {
-  let best: TightestWindow | null = null;
-  for (const { harness, pools: list } of pools) {
-    for (const pool of list) {
-      for (const column of ["five", "seven"] as const) {
-        const window = pool[column];
-        if (window === undefined) continue;
-        if (best === null || windowFraction(window.usedPct) > windowFraction(best.window.usedPct)) {
-          best = { harness, pool, column, window };
-        }
-      }
-    }
-  }
-  return best;
 }
