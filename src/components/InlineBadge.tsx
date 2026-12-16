@@ -104,7 +104,7 @@ export interface BadgePicture {
 }
 
 /** The picture's URL, fetched once per attachment when this page holds no blob for it; null while there is none. */
-export function usePicture(picture: BadgePicture | undefined): string | null {
+function usePicture(picture: BadgePicture | undefined): string | null {
   const attachment = picture?.preview === "" ? picture.attachment : undefined;
   const fetched = useQuery({
     queryKey: ["attachment-picture", attachment?.id],

@@ -49,7 +49,7 @@ export interface SubagentGroupData {
 }
 
 export type FoldedItem =
-  | { kind: "row"; key: string; row: TimelineRow; streaming?: boolean }
+  | { kind: "row"; key: string; row: TimelineRow }
   | { kind: "activity"; key: string; block: ActivityBlockData }
   | { kind: "subagents"; key: string; group: SubagentGroupData };
 
@@ -250,9 +250,7 @@ export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
           },
         });
       }
-      for (const row of seg.outside) {
-        out.push({ kind: "row", key: row.key, row, streaming: live && row.kind === "agent" });
-      }
+      for (const row of seg.outside) out.push({ kind: "row", key: row.key, row });
       if (seg.notice !== null) {
         if (parsedNotice !== null && seg.notice.kind === "notice") {
           out.push({

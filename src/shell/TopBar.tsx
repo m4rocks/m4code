@@ -93,10 +93,7 @@ export function TopBar({ narrow, onOpenLeft, onOpenRight, onCloseOverlay }: TopB
 
       {/* First in the bar, so it is in reach whether the session list is shown or hidden. */}
       {narrow ? (
-        <IconButton
-          label={onCloseOverlay ? "Back to conversation" : "Back to sessions"}
-          onClick={onCloseOverlay ?? onOpenLeft}
-        >
+        <IconButton label="Back to sessions" onClick={onOpenLeft}>
           <ArrowLeft className="size-[17px]" />
         </IconButton>
       ) : (

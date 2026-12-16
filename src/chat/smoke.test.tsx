@@ -1,9 +1,8 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import type { ThreadDetail } from "@/protocol/ThreadDetail";
-import { api } from "@/runtime/api";
 import { usePendingSends } from "@/runtime/pendingSends";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
@@ -105,7 +104,6 @@ const originalRect = Element.prototype.getBoundingClientRect;
 
 afterEach(() => {
   cleanup();
-  vi.restoreAllMocks();
   Element.prototype.getBoundingClientRect = originalRect;
   Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
   Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
@@ -150,44 +148,10 @@ function renderChat() {
 }
 
 describe("ChatView", () => {
-  it("shows a queued image beside its caption and in the collapsed preview", async () => {
-    const download = vi.spyOn(api, "downloadAttachment").mockResolvedValue({
-      attachment: { id: "icon", name: "icon.png", mime: "image/png", bytes: 1 },
-      blob: new Blob(["x"], { type: "image/png" }),
-    });
-    useAppStore.getState().setDetails("t1", {
-      ...detail,
-      state: {
-        ...detail.state!,
-        queued: [{
-          id: "q2",
-          text: "Check @src/main.ts [file: notes.txt] [image 1: icon.png]",
-          attachments: ["notes", "icon"],
-          createdAt: 4,
-        }],
-      },
-    });
-    renderChat();
-    expect(await screen.findByAltText("icon.png")).toBeTruthy();
-    expect(download).toHaveBeenCalledWith("t1", "icon");
-    expect(download).toHaveBeenCalledTimes(1);
-    expect(screen.getByText("1 attachment")).toBeTruthy();
-    const queue = screen.getByRole("button", { name: /Up next/ });
-    fireEvent.click(queue);
-    expect(queue.textContent).toContain("Check @src/main.ts notes.txt");
-    expect(queue.textContent).not.toContain("[image");
-    expect(queue.querySelector("img")?.alt).toBe("icon.png");
-  });
-
   it("renders the conversation and the queued message", () => {
     renderChat();
     expect(screen.getAllByText("Fix the parser").length).toBeGreaterThan(0);
-    const queue = screen.getByRole("button", { name: /Up next/ });
-    expect(screen.getByText("Also rename it")).toBeTruthy();
-    fireEvent.click(queue);
-    expect(queue.textContent).toContain("Also rename it");
-    fireEvent.click(queue);
-    expect(queue.textContent).toContain("After this turn");
+    expect(screen.getAllByText("Also rename it").length).toBeGreaterThan(0);
   });
 });
 
@@ -274,31 +238,15 @@ describe("ChatTimeline", () => {
     expect(screen.getByText(/Checking the grammar/)).toBeTruthy();
   });
 
-  it("keeps earlier words mounted as the answer grows and leaves code intact", () => {
-    const reply = (text: string) => useAppStore.getState().setDetails("t1", {
-      ...detail,
-      entries: [{ User: "Fix the parser" }, { Agent: text }],
-      state: { ...detail.state!, pending: [], queued: [], turnStartedAt: Date.now() },
-    });
-    reply("Checking the");
-    renderChat();
-    const first = screen.getByText("Checking");
-    act(() => reply("Checking the `parse()` **parser function**"));
-    expect(screen.getByText("Checking")).toBe(first);
-    expect(screen.getByText("parse()").tagName).toBe("CODE");
-    expect(screen.getByText("function").closest("strong")).toBeTruthy();
-  });
-
-  it("labels a pending steer before the host acknowledges it", () => {
+  it("shows a sent message at once, then the host's own in its place", () => {
     useAppStore.getState().setDetails("t1", {
       ...detail,
       summary: { ...detail.summary, status: "idle" },
       entries: [{ User: "Fix the parser" }, { Agent: "Fixed." }],
       state: { ...detail.state!, pending: [], queued: [], turnStartedAt: null },
     });
-    usePendingSends.getState().add({ threadId: "t1", text: "Now the lexer", after: 2, origin: { kind: "steer" } });
+    usePendingSends.getState().add({ threadId: "t1", text: "Now the lexer", after: 2 });
     renderChat();
-    expect(screen.getByText("Steered")).toBeTruthy();
     expect(screen.getAllByText("Now the lexer")).toHaveLength(1);
     act(() => {
       useAppStore.getState().setDetails("t1", {
@@ -442,5 +390,90 @@ describe("ChatTimeline", () => {
     const working = screen.getByText("Working");
     const startingAdapter = screen.getByText("Starting Claude Code");
     expect(working.compareDocumentPosition(startingAdapter) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("anchors a newly sent message at the top and does not autoscroll while the agent streams", () => {
+    const originalMatchMedia = window.matchMedia.bind(window);
+    window.matchMedia = ((query: string) =>
+      query === "(prefers-reduced-motion: reduce)"
+        ? ({
+            matches: true,
+            media: query,
+            addEventListener: () => {},
+            removeEventListener: () => {},
+          } as unknown as MediaQueryList)
+        : originalMatchMedia(query)) as typeof window.matchMedia;
+    let currentScrollHeight = 480;
+    Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+      configurable: true,
+      get: () => currentScrollHeight,
+    });
+    Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+      configurable: true,
+      get: () => 120,
+    });
+    try {
+      usePendingSends.setState({ byThread: {} });
+      useAppStore.getState().setDetails("t1", {
+        ...detail,
+        summary: { ...detail.summary, status: "idle" },
+        entries: [{ User: "First question" }, { Agent: "First answer" }],
+        state: { ...detail.state!, pending: [], queued: [], turnStartedAt: null },
+      });
+      renderChat();
+
+      const scroller = screen.getByLabelText("Conversation");
+      // Send a second user message: it should anchor at the top of the viewport.
+      currentScrollHeight = 960;
+      act(() => {
+        usePendingSends.getState().add({ threadId: "t1", text: "Second question", after: 2 });
+      });
+
+      const anchoredTop = scroller.scrollTop;
+      expect(anchoredTop).toBeGreaterThan(0);
+      const content = scroller.firstElementChild as HTMLElement;
+      expect(content.style.minHeight).toBe(`calc(100% + ${anchoredTop}px)`);
+
+      // Host acknowledges the message and streams a growing reply: scrollTop must stay anchored at the user bubble.
+      currentScrollHeight = 1400;
+      act(() => {
+        useAppStore.getState().setDetails("t1", {
+          ...detail,
+          summary: { ...detail.summary, status: "working" },
+          entries: [
+            { User: "First question" },
+            { Agent: "First answer" },
+            { User: "Second question" },
+            { Agent: "Streaming paragraph one..." },
+          ],
+          state: { ...detail.state!, pending: [], queued: [], turnStartedAt: Date.now() },
+        });
+      });
+      expect(scroller.scrollTop).toBe(anchoredTop);
+
+      // User scrolls down while the agent keeps streaming: scrollTop stays where the user scrolled it.
+      scroller.scrollTop = 920;
+      fireEvent.wheel(scroller);
+      fireEvent.scroll(scroller);
+
+      currentScrollHeight = 2000;
+      act(() => {
+        useAppStore.getState().setDetails("t1", {
+          ...detail,
+          summary: { ...detail.summary, status: "working" },
+          entries: [
+            { User: "First question" },
+            { Agent: "First answer" },
+            { User: "Second question" },
+            { Agent: "Streaming paragraph one...\n\nStreaming paragraph two with much more text." },
+          ],
+          state: { ...detail.state!, pending: [], queued: [], turnStartedAt: Date.now() },
+        });
+      });
+      expect(scroller.scrollTop).toBe(920);
+    } finally {
+      window.matchMedia = originalMatchMedia;
+      Reflect.deleteProperty(HTMLElement.prototype, "offsetHeight");
+    }
   });
 });

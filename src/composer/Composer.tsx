@@ -423,11 +423,10 @@ export function Composer({
     cleared();
     requestAnimationFrame(() => editorRef.current?.focus());
     const pendingId =
-      intent !== "queue" && text.trim().length > 0
+      text.trim().length > 0
         ? usePendingSends.getState().add({
             threadId,
             text,
-            origin: intent === "steer" ? { kind: "steer" } : undefined,
             after: useAppStore.getState().details[threadId]?.entries.length ?? 0,
           })
         : null;
