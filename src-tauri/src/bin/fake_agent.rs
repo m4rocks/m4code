@@ -514,7 +514,7 @@ impl Agent {
         } else if text.contains("approve") {
             self.turn_approve(&session_id, &cwd)
         } else if text.contains("question") {
-            self.turn_question(&session_id)
+            self.turn_question(&session_id, text.contains("long"))
         } else if text.contains("slow") {
             self.turn_slow(&session_id)
         } else if text.contains("limit") {
@@ -719,24 +719,47 @@ impl Agent {
         }
     }
 
-    fn turn_question(&mut self, session_id: &str) -> Turn {
+    /// "Which colour?", or with `long` a long title over a form with enough described options to overflow the client's
+    /// question card.
+    fn turn_question(&mut self, session_id: &str, long: bool) -> Turn {
         let request_id = self.next_request_id();
+        let mut message = "Which colour?";
+        let mut properties = json!({
+            "colour": {"type": "string", "title": "Which colour?", "enum": ["red", "blue"]}
+        });
+        if long {
+            message = "Before I restyle the settings dialog, the sidebar and the composer chips, which accent colour \
+                       should the new theme use, and which finishes should its surfaces offer? The accent shows on \
+                       links, focus rings, the selected session, toggles, the send button and every progress bar, so \
+                       it needs to read well on both the light and the dark background, and stay distinct from the \
+                       red, amber and green that already mean error, warning and success.";
+            let option = |value: &str, title: &str, description: &str| {
+                json!({"const": value, "title": title, "description": description})
+            };
+            properties["colour"] = json!({"type": "string", "title": "Which colour?", "oneOf": [
+                option("red", "Red", "Warm and loud; reads as an error in most themes."),
+                option("blue", "Blue", "Calm and neutral; the safest default for links and focus rings."),
+                option("green", "Green", "Success and confirmation; pairs well with blue."),
+                option("amber", "Amber", "Warnings and pending states; hard to read on white."),
+                option("violet", "Violet", "A distinctive accent that rarely clashes with status colours."),
+                option("slate", "Slate", "A muted grey-blue for chrome and secondary text."),
+            ]});
+            properties["finish"] = json!({"type": "array", "title": "Which finishes?", "items": {"anyOf": [
+                option("matte", "Matte", "No sheen."),
+                option("gloss", "Gloss", "A bright, reflective coat."),
+                option("satin", "Satin", "Somewhere in between."),
+            ]}});
+        }
         self.send(&json!({
             "jsonrpc": "2.0",
             "id": request_id,
             "method": "elicitation/create",
             "params": {
                 "sessionId": session_id,
-                "message": "Which colour?",
+                "message": message,
                 "requestedSchema": {
                     "type": "object",
-                    "properties": {
-                        "colour": {
-                            "type": "string",
-                            "title": "Which colour?",
-                            "enum": ["red", "blue"]
-                        }
-                    },
+                    "properties": properties,
                     "required": ["colour"]
                 }
             }
