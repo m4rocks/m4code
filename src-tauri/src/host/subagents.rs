@@ -21,18 +21,55 @@ const MAX_PROMPT: usize = 20_000;
 /// How long a child may take to start its turn before its silence counts as the end of it.
 const START_PATIENCE: Duration = Duration::from_secs(60);
 
-/// Per child, the turn being watched: the entry count when its message went in, and whether its report was taken.
+/// Per child, the turn being watched: the entry count when its message went in, whether its report was taken, and the
+/// message the watcher queued to the parent with it.
 static TURNS: Mutex<Option<HashMap<String, Turn>>> = Mutex::new(None);
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Turn {
     since: usize,
     claimed: bool,
+    queued: Option<String>,
+}
+
+impl Turn {
+    fn new(since: usize) -> Self {
+        Turn { since, claimed: false, queued: None }
+    }
 }
 
 fn with_turns<T>(f: impl FnOnce(&mut HashMap<String, Turn>) -> T) -> T {
     let mut turns = TURNS.lock().unwrap_or_else(|e| e.into_inner());
     f(turns.get_or_insert_with(HashMap::new))
+}
+
+/// The watcher's claim on the report of `id`'s turn from `since`: queues it with `deliver` unless the turn was claimed,
+/// and remembers the message. `deliver` runs under the lock, so a `wait_subagent` that ends at the same moment finds
+/// the message already queued and takes it back (`take_for_wait`).
+fn hand_off(id: &str, since: usize, message: String, deliver: impl FnOnce()) -> bool {
+    with_turns(|turns| match turns.get_mut(id) {
+        Some(turn) if turn.since == since && !turn.claimed => {
+            turn.claimed = true;
+            turn.queued = Some(message);
+            deliver();
+            true
+        }
+        _ => false,
+    })
+}
+
+/// `wait_subagent`'s claim on the report of `id`'s turn from `since`, which it returns itself: the message the watcher
+/// queued with it, if it got there first, to take back out of the parent's queue. A newer turn, from a follow-up sent
+/// meanwhile, keeps its own report.
+fn take_for_wait(id: &str, since: usize) -> Option<String> {
+    with_turns(|turns| {
+        let turn = turns.entry(id.to_string()).or_insert_with(|| Turn::new(since));
+        if turn.since != since {
+            return None;
+        }
+        turn.claimed = true;
+        turn.queued.take()
+    })
 }
 
 /// The harnesses a session on `parent` may run as subagents: enabled, turned on, and allowed across harnesses.
@@ -171,7 +208,13 @@ async fn wait(host: &Arc<Host>, asking: &str, args: &Value, deadline: i64) -> Re
         let status = host.db.thread(&child.id).map(|t| t.status);
         return Ok(format!("{} is still working ({status:?}). Its report arrives as a message when its turn ends.", child.id));
     }
-    with_turns(|turns| turns.entry(child.id.clone()).or_insert(Turn { since, claimed: false }).claimed = true);
+    // The watcher may have seen the turn end first and queued the report. This call returns it, so take that back,
+    // unless an earlier turn of the parent already took it in: that one is sent, not cancelled.
+    if let Some(queued) = take_for_wait(&child.id, since)
+        && host.db.queued(asking).iter().any(|message| message.id == queued)
+    {
+        host.session(asking).send(Command::RemoveQueued(queued));
+    }
     let latest = host.db.thread(&child.id).unwrap_or(child);
     Ok(outcome_body(host, &latest, since))
 }
@@ -205,25 +248,21 @@ fn stop(host: &Host, asking: &str, args: &Value) -> Result<String, String> {
 
 /// Report the turn of `id` that began at entry `since` to its parent once it ends.
 fn watch(host: &Arc<Host>, id: &str, since: usize) {
-    with_turns(|turns| turns.insert(id.to_string(), Turn { since, claimed: false }));
+    with_turns(|turns| turns.insert(id.to_string(), Turn::new(since)));
     let (host, id) = (host.clone(), id.to_string());
     tokio::spawn(async move {
         if !turn_done(&host, &id, since, HANDOFF_PATIENCE).await {
             return;
         }
-        let mine = with_turns(|turns| match turns.get_mut(&id) {
-            Some(turn) if turn.since == since && !turn.claimed => {
-                turn.claimed = true;
-                true
-            }
-            _ => false,
-        });
-        let Some(child) = host.db.thread(&id).filter(|_| mine) else { return };
+        let Some(child) = host.db.thread(&id) else { return };
         let Some(parent) = child.parent_id.clone() else { return };
         // The spawn notice updates in-place from the live child thread; deliver only the hidden prompt to wake the parent.
         let prompt = parent_report_prompt(&host, &child, since);
         let message = QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text: prompt, attachments: vec![], created_at: now_ms(), origin: None };
-        host.session(&parent).send(Command::Send(message, false));
+        let queued = message.id.clone();
+        hand_off(&id, since, queued, || {
+            host.session(&parent).send(Command::Send(message, false));
+        });
     });
 }
 
@@ -289,12 +328,31 @@ pub(super) async fn turn_done(host: &Host, id: &str, since: usize, patience: Dur
     }
 }
 
-/// The last thing the child wrote since entry `since`.
+/// What the child said in its latest turn since entry `since`: every message after the last prompt it was given, in
+/// order. One answer can come in pieces, split by a tool call that ended while it streamed (a harness's own background
+/// agent finishing), and its last piece alone lost the rest.
 pub(super) fn report(host: &Host, id: &str, since: usize) -> Option<String> {
-    host.db.entries(id).into_iter().skip(since).rev().find_map(|entry| match entry {
-        Entry::Agent(text) if !text.trim().is_empty() => Some(text),
-        _ => None,
-    })
+    said_in_last_turn(&host.db.entries(id), since)
+}
+
+/// The pieces go back together as they came, since a split can fall mid-sentence or inside a code block; only two
+/// pieces with no whitespace between them get a line break, so separate messages do not run into one word.
+fn said_in_last_turn(entries: &[Entry], since: usize) -> Option<String> {
+    let tail = entries.get(since..).unwrap_or_default();
+    let turn = tail.iter().rposition(|e| matches!(e, Entry::User(_))).map_or(tail, |at| &tail[at + 1..]);
+    let mut said = String::new();
+    for entry in turn {
+        let Entry::Agent(text) = entry else { continue };
+        if text.trim().is_empty() {
+            continue;
+        }
+        if !said.is_empty() && !said.ends_with(char::is_whitespace) && !text.starts_with(char::is_whitespace) {
+            said.push('\n');
+        }
+        said.push_str(text);
+    }
+    let said = said.trim();
+    (!said.is_empty()).then(|| said.to_string())
 }
 
 #[cfg(test)]
@@ -312,6 +370,54 @@ mod tests {
         assert!(!targets(&settings, Harness::Claude).contains(&"antigravity"));
         assert!(targets(&settings, Harness::Antigravity).contains(&"antigravity"));
         assert!(!targets(&settings, Harness::Antigravity).contains(&"claude"));
+    }
+
+    #[test]
+    fn a_report_reaches_the_parent_once_whichever_of_wait_and_the_watcher_sees_the_turn_end_first() {
+        // The watcher first: it queues the report, and the wait that returns it takes that message back.
+        with_turns(|turns| turns.insert("child-a".into(), Turn::new(3)));
+        let mut queued = 0;
+        assert!(hand_off("child-a", 3, "m1".into(), || queued += 1));
+        assert_eq!(queued, 1);
+        assert_eq!(take_for_wait("child-a", 3), Some("m1".into()));
+        assert_eq!(take_for_wait("child-a", 3), None, "taken back once");
+
+        // The wait first: the watcher then queues nothing.
+        with_turns(|turns| turns.insert("child-b".into(), Turn::new(0)));
+        assert_eq!(take_for_wait("child-b", 0), None);
+        assert!(!hand_off("child-b", 0, "m2".into(), || panic!("queued a report the wait returned")));
+
+        // A wait on an older turn leaves the newer turn a follow-up started to its own report.
+        with_turns(|turns| turns.insert("child-c".into(), Turn::new(5)));
+        assert_eq!(take_for_wait("child-c", 2), None);
+        assert!(hand_off("child-c", 5, "m3".into(), || {}));
+    }
+
+    #[test]
+    fn a_report_is_everything_the_child_said_in_its_last_turn() {
+        // Any call between the pieces, as the harness's own subagent finishing mid-answer was.
+        let tool = |name: &str| Entry::adapter_started(name);
+        let entries = [
+            Entry::User("review this".into()),
+            Entry::Agent("Old answer".into()),
+            Entry::User("and this".into()),
+            Entry::Agent("I'll read the diff.".into()),
+            tool("t1"),
+            // Split mid-sentence, the way the lost blocker was, and again inside a code block.
+            Entry::Agent("**One blocker.** Nit: Light-theme ".into()),
+            tool("t2"),
+            Entry::Agent("`row-hover` is translucent.\n```rust\nfn a() {\n".into()),
+            tool("t3"),
+            Entry::Agent("    b();\n}\n```".into()),
+            Entry::Agent(" ".into()),
+        ];
+        assert_eq!(
+            said_in_last_turn(&entries, 0).as_deref(),
+            Some("I'll read the diff.\n**One blocker.** Nit: Light-theme `row-hover` is translucent.\n```rust\nfn a() {\n    b();\n}\n```")
+        );
+        assert_eq!(said_in_last_turn(&entries, 7).as_deref(), Some("`row-hover` is translucent.\n```rust\nfn a() {\n    b();\n}\n```"));
+        assert_eq!(said_in_last_turn(&entries, 20), None);
+        assert_eq!(said_in_last_turn(&entries[..3], 0), None, "nothing said since the last prompt");
     }
 
     #[test]
