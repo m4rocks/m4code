@@ -53,6 +53,8 @@ interface MountedHost {
   token: string | null;
   connection: Connection;
   resyncing: Promise<void> | null;
+  /** A resync asked for while one was running, which may have read the host before what it was asked for. */
+  resyncAgain: boolean;
   probingAuth: boolean;
   detach: () => void;
 }
@@ -194,8 +196,19 @@ async function reloadHost(entry: MountedHost, platform: Platform): Promise<void>
 }
 
 function resyncHost(entry: MountedHost, platform: Platform): Promise<void> {
-  entry.resyncing ??= reloadHost(entry, platform).finally(() => {
+  if (entry.resyncing !== null) {
+    entry.resyncAgain = true;
+    return entry.resyncing;
+  }
+  entry.resyncing = (async () => {
+    // One more pass for a resync asked for mid-way: the pass running may already hold a snapshot from before it.
+    do {
+      entry.resyncAgain = false;
+      await reloadHost(entry, platform);
+    } while (entry.resyncAgain && findMounted(entry.realId) === entry);
+  })().finally(() => {
     entry.resyncing = null;
+    entry.resyncAgain = false;
   });
   return entry.resyncing;
 }
@@ -332,6 +345,7 @@ function mountHost(
     token: opts.token,
     connection,
     resyncing: null,
+    resyncAgain: false,
     probingAuth: false,
     detach: () => {},
   };
@@ -495,6 +509,29 @@ function rememberSessions(): () => void {
   };
 }
 
+/** How long the app may be out of sight before coming back reloads every host, rather than trusting its socket. */
+export const RESUME_RELOAD_AFTER_MS = 30_000;
+
+/**
+ * Tracks how long the app was out of sight. `visible` takes each visibility change and says whether this one brings
+ * the app back after at least `RESUME_RELOAD_AFTER_MS` away. A suspended phone may have slept through the end of a
+ * turn, and a socket that survived the sleep can still hold an out-of-date picture.
+ */
+export function createAwayClock(now: () => number): { visible: (visible: boolean) => boolean } {
+  let hiddenAt: number | null = null;
+  return {
+    visible: (visible) => {
+      if (!visible) {
+        hiddenAt ??= now();
+        return false;
+      }
+      const back = hiddenAt !== null && now() - hiddenAt >= RESUME_RELOAD_AFTER_MS;
+      hiddenAt = null;
+      return back;
+    },
+  };
+}
+
 /** Starts the multi-host runtime once; later calls (React StrictMode mounts twice) return the same instance. */
 export async function startRuntime(): Promise<Runtime> {
   if (running) return running;
@@ -537,11 +574,22 @@ async function start(): Promise<Runtime> {
   // A phone freezes a backgrounded page's sockets; on its way back every host's socket proves it is alive or is
   // replaced, instead of the conversation sitting stale until the silence check notices. Also tell every host
   // whether the app is open so it skips web push while the user is already looking at it.
+  const away = createAwayClock(() => Date.now());
+  away.visible(document.visibilityState === "visible");
   const reportVisibility = () => {
     const visible = document.visibilityState === "visible";
+    const wasAway = away.visible(visible);
     for (const [hostId, entry] of mounted.entries()) {
       void api.setVisibility(visible, hostId).catch(() => {});
-      if (visible) entry.connection.check();
+      if (!visible) continue;
+      entry.connection.check();
+      // Back after a while on a socket that still looks open: reload what it shows anyway, as a fresh launch would.
+      // A socket that is not open reloads on its own once it opens again.
+      if (wasAway && entry.connection.getStatus() === "open") {
+        resyncHost(entry, platform).catch((error: unknown) => {
+          console.error("resync on resume failed", error);
+        });
+      }
     }
   };
   const restored = (event: PageTransitionEvent) => {

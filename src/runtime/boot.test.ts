@@ -6,7 +6,7 @@ import type { ThreadDetail } from "@/protocol/ThreadDetail";
 import type { ThreadState } from "@/protocol/ThreadState";
 import type { Welcome } from "@/protocol/Welcome";
 
-import { attachRuntime } from "./boot";
+import { attachRuntime, createAwayClock, RESUME_RELOAD_AFTER_MS } from "./boot";
 import { Connection, type SocketLike } from "./rpc";
 import { useSelection } from "./selection";
 import { useAppStore } from "./store";
@@ -287,5 +287,25 @@ describe("runtime wiring", () => {
 
     expect(useSelection.getState().threadId).toBeNull();
     stop();
+  });
+});
+
+describe("createAwayClock", () => {
+  it("asks for a reload only when the app comes back after being out of sight long enough", () => {
+    let now = 0;
+    const away = createAwayClock(() => now);
+    expect(away.visible(true)).toBe(false);
+
+    away.visible(false);
+    now += RESUME_RELOAD_AFTER_MS - 1;
+    expect(away.visible(true)).toBe(false);
+
+    away.visible(false);
+    now += 1_000;
+    // A second hidden report while still away keeps the first time it went out of sight.
+    away.visible(false);
+    now += RESUME_RELOAD_AFTER_MS - 1_000;
+    expect(away.visible(true)).toBe(true);
+    expect(away.visible(true)).toBe(false);
   });
 });

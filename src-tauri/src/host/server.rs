@@ -366,27 +366,7 @@ async fn connection(host: Arc<Host>, socket: WebSocket, identity: Identity, toke
         tokio::spawn(async move {
             // The socket missed events and has not yet been told to reload: nothing else goes out until it has.
             let mut behind = false;
-            loop {
-                let published = match events.recv().await {
-                    Ok(published) => published,
-                    // A client that fell behind reloads everything rather than missing events.
-                    Err(RecvError::Lagged(_)) => {
-                        match resync_after_gap(&out).await {
-                            Some(sent) => behind = !sent,
-                            None => break,
-                        }
-                        continue;
-                    }
-                    Err(RecvError::Closed) => break,
-                };
-                if behind {
-                    // Still owed a resync from an earlier gap: it covers this event too.
-                    match resync_after_gap(&out).await {
-                        Some(sent) => behind = !sent,
-                        None => break,
-                    }
-                    continue;
-                }
+            while let Some(published) = next_event(&mut events, &out, &mut behind).await {
                 if published.native_only {
                     continue;
                 }
@@ -404,10 +384,7 @@ async fn connection(host: Arc<Host>, socket: WebSocket, identity: Identity, toke
                     Ok(()) => {}
                     // The socket is not reading: dropping the backlog and asking it to reload costs less memory than
                     // queueing a slow client's events, which this loop cannot bound otherwise.
-                    Err(TrySendError::Full(_)) => match resync_after_gap(&out).await {
-                        Some(sent) => behind = !sent,
-                        None => break,
-                    },
+                    Err(TrySendError::Full(_)) => behind = true,
                     Err(TrySendError::Closed(_)) => break,
                 }
             }
@@ -499,14 +476,38 @@ fn resync() -> String {
     json!({"jsonrpc": "2.0", "method": "resync", "params": {}}).to_string()
 }
 
-/// Tell a client that missed events to reload. The queue that refused the event is full too, so this waits for room
-/// rather than trying once and losing the resync as well, which would leave the client quietly out of date. `None`
-/// when the socket is gone, `Some(false)` when it did not take the resync in time and is still owed one.
-async fn resync_after_gap(out: &tokio::sync::mpsc::Sender<String>) -> Option<bool> {
-    match tokio::time::timeout(SEND_TIMEOUT, out.send(resync())).await {
-        Ok(Ok(())) => Some(true),
-        Ok(Err(_)) => None,
-        Err(_) => Some(false),
+/// The next event to forward to one socket, or `None` once the socket or the event bus is gone.
+///
+/// A socket that missed events (`behind`) is owed a `resync`. Until it is sent, this waits for room in the socket's
+/// queue and drops the events that arrive meanwhile, which the reload covers. It never waits for another event to try
+/// again: a phone suspended in the middle of a turn reads its backlog on waking, and if the turn ended while it slept
+/// nothing else may ever be published, so a resync that waited for one would leave it showing the turn still running.
+async fn next_event<T: Clone>(
+    events: &mut tokio::sync::broadcast::Receiver<T>,
+    out: &tokio::sync::mpsc::Sender<String>,
+    behind: &mut bool,
+) -> Option<T> {
+    loop {
+        if *behind {
+            tokio::select! {
+                permit = out.reserve() => {
+                    permit.ok()?.send(resync());
+                    *behind = false;
+                }
+                received = events.recv() => {
+                    if let Err(RecvError::Closed) = received {
+                        return None;
+                    }
+                }
+            }
+            continue;
+        }
+        match events.recv().await {
+            Ok(event) => return Some(event),
+            // A client that fell behind reloads everything rather than missing events.
+            Err(RecvError::Lagged(_)) => *behind = true,
+            Err(RecvError::Closed) => return None,
+        }
     }
 }
 
@@ -794,23 +795,50 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_full_queue_still_gets_its_resync_once_the_client_reads() {
+    async fn an_owed_resync_goes_out_once_the_client_reads_with_nothing_else_published() {
         let (out, mut rx) = tokio::sync::mpsc::channel::<String>(1);
         out.try_send("an event the client has not read".into()).unwrap();
-        let reader = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-            let mut seen = vec![];
-            while let Some(message) = rx.recv().await {
-                seen.push(message);
-                if seen.len() == 2 {
-                    break;
-                }
-            }
-            seen
+        let (bus, mut events) = tokio::sync::broadcast::channel::<u32>(4);
+        let forward = tokio::spawn(async move {
+            let mut behind = true;
+            let next = next_event(&mut events, &out, &mut behind).await;
+            (next, behind)
         });
-        assert_eq!(resync_after_gap(&out).await, Some(true), "the resync was lost to the full queue");
-        let seen = reader.await.unwrap();
-        assert_eq!(seen[1], resync());
+        // The client wakes and reads its backlog; the turn already ended, so nothing more is published.
+        assert_eq!(rx.recv().await.unwrap(), "an event the client has not read");
+        let owed = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await;
+        assert_eq!(owed.ok().flatten(), Some(resync()), "the resync waited for another event");
+        bus.send(7).unwrap();
+        let (next, behind) = tokio::time::timeout(Duration::from_secs(5), forward).await.unwrap().unwrap();
+        assert_eq!(next, Some(7));
+        assert!(!behind);
+    }
+
+    #[tokio::test]
+    async fn events_while_owed_a_resync_are_covered_by_it() {
+        let (out, mut rx) = tokio::sync::mpsc::channel::<String>(1);
+        out.try_send("unread".into()).unwrap();
+        let (bus, mut events) = tokio::sync::broadcast::channel::<u32>(4);
+        bus.send(1).unwrap();
+        bus.send(2).unwrap();
+        let forward = tokio::spawn(async move {
+            let mut behind = true;
+            next_event(&mut events, &out, &mut behind).await
+        });
+        // The queue stays full until the events published so far have been taken off the bus and dropped.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !bus.is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the owed events were never drained");
+        assert_eq!(rx.recv().await.unwrap(), "unread");
+        let owed = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await;
+        assert_eq!(owed.ok().flatten(), Some(resync()));
+        bus.send(3).unwrap();
+        let next = tokio::time::timeout(Duration::from_secs(5), forward).await.unwrap().unwrap();
+        assert_eq!(next, Some(3), "an event the resync covered went out after it");
     }
 
     #[test]
@@ -827,7 +855,9 @@ mod tests {
     async fn a_closed_socket_ends_the_wait_for_room() {
         let (out, rx) = tokio::sync::mpsc::channel::<String>(1);
         drop(rx);
-        assert_eq!(resync_after_gap(&out).await, None);
+        let (_bus, mut events) = tokio::sync::broadcast::channel::<u32>(4);
+        let mut behind = true;
+        assert_eq!(next_event(&mut events, &out, &mut behind).await, None);
     }
 
     #[test]

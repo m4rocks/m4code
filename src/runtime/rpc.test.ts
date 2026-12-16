@@ -237,10 +237,27 @@ describe("Connection", () => {
     sockets[0].open();
 
     connection.check(3_000);
-    sockets[0].receive({ jsonrpc: "2.0", id: null, result: "pong" });
+    const ping = JSON.parse(sockets[0].sent.at(-1) ?? "{}") as { id: unknown };
+    sockets[0].receive({ jsonrpc: "2.0", id: ping.id, result: "pong" });
     vi.advanceTimersByTime(10_000);
     expect(sockets).toHaveLength(1);
     expect(connection.getStatus()).toBe("open");
+
+    connection.close();
+    vi.useRealTimers();
+  });
+
+  it("replaces a socket that wakes up delivering old frames but never answers the resume ping", () => {
+    vi.useFakeTimers();
+    const { connection, sockets } = connect();
+    sockets[0].open();
+
+    connection.check(3_000);
+    // What the old socket took in before the phone slept is no proof that it still works.
+    sockets[0].receive({ jsonrpc: "2.0", method: "event", params: { type: "state" } });
+    sockets[0].receive({ jsonrpc: "2.0", id: null, result: "pong" });
+    vi.advanceTimersByTime(3_000);
+    expect(sockets).toHaveLength(2);
 
     connection.close();
     vi.useRealTimers();

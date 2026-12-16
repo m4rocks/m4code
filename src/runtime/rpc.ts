@@ -128,6 +128,9 @@ export class Connection {
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private checkTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The id of the ping `check()` is waiting on, answered by the host like any request. */
+  private checkId: string | null = null;
+  private nextCheck = 1;
   private connectTimer: ReturnType<typeof setTimeout> | null = null;
 
   private readonly inFlight = new Map<number, InFlight>();
@@ -215,11 +218,14 @@ export class Connection {
       this.connect();
       return;
     }
-    this.send(JSON.stringify({ jsonrpc: "2.0", method: "ping" }));
+    // Only the answer to this ping proves the socket alive. A phone that wakes up can still be handed frames the old
+    // socket took in before it died, which say nothing about whether it is alive now.
+    this.checkId = `check-${this.nextCheck++}`;
+    this.send(JSON.stringify({ jsonrpc: "2.0", id: this.checkId, method: "ping" }));
     if (this.checkTimer !== null) clearTimeout(this.checkTimer);
-    // Any frame from the host clears this timer (`onmessage`), so it only fires on a socket that stayed silent.
     this.checkTimer = setTimeout(() => {
       this.checkTimer = null;
+      this.checkId = null;
       if (this.socket === socket) this.connect();
     }, deadline);
   }
@@ -298,8 +304,6 @@ export class Connection {
     socket.onmessage = (event) => {
       if (this.socket !== socket) return;
       this.lastMessageAt = this.now();
-      if (this.checkTimer !== null) clearTimeout(this.checkTimer);
-      this.checkTimer = null;
       this.receive(event.data);
     };
     socket.onerror = () => {
@@ -339,7 +343,7 @@ export class Connection {
     }
     if (typeof message !== "object" || message === null) return;
     const frame = message as {
-      id?: number;
+      id?: number | string | null;
       method?: string;
       params?: unknown;
       error?: { code?: number; message?: string; data?: { code?: string } };
@@ -347,6 +351,12 @@ export class Connection {
     };
     if (frame.method) {
       for (const listener of this.eventListeners) listener(frame.method, frame.params);
+      return;
+    }
+    if (this.checkId !== null && frame.id === this.checkId) {
+      if (this.checkTimer !== null) clearTimeout(this.checkTimer);
+      this.checkTimer = null;
+      this.checkId = null;
       return;
     }
     if (typeof frame.id !== "number") return;
@@ -444,6 +454,7 @@ export class Connection {
     this.connectTimer = null;
     if (this.checkTimer !== null) clearTimeout(this.checkTimer);
     this.checkTimer = null;
+    this.checkId = null;
     if (this.retryTimer !== null) clearTimeout(this.retryTimer);
     this.retryTimer = null;
   }
