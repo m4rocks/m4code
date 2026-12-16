@@ -59,10 +59,14 @@ fn hand_off(id: &str, since: usize, message: String, deliver: impl FnOnce()) -> 
 }
 
 /// `wait_subagent`'s claim on the report of `id`'s turn from `since`, which it returns itself: the message the watcher
-/// queued with it, if it got there first, to take back out of the parent's queue.
+/// queued with it, if it got there first, to take back out of the parent's queue. A newer turn, from a follow-up sent
+/// meanwhile, keeps its own report.
 fn take_for_wait(id: &str, since: usize) -> Option<String> {
     with_turns(|turns| {
         let turn = turns.entry(id.to_string()).or_insert_with(|| Turn::new(since));
+        if turn.since != since {
+            return None;
+        }
         turn.claimed = true;
         turn.queued.take()
     })
@@ -204,8 +208,11 @@ async fn wait(host: &Arc<Host>, asking: &str, args: &Value, deadline: i64) -> Re
         let status = host.db.thread(&child.id).map(|t| t.status);
         return Ok(format!("{} is still working ({status:?}). Its report arrives as a message when its turn ends.", child.id));
     }
-    // The watcher may have seen the turn end first and queued the report. This call returns it, so take that back.
-    if let Some(queued) = take_for_wait(&child.id, since) {
+    // The watcher may have seen the turn end first and queued the report. This call returns it, so take that back,
+    // unless an earlier turn of the parent already took it in: that one is sent, not cancelled.
+    if let Some(queued) = take_for_wait(&child.id, since)
+        && host.db.queued(asking).iter().any(|message| message.id == queued)
+    {
         host.session(asking).send(Command::RemoveQueued(queued));
     }
     let latest = host.db.thread(&child.id).unwrap_or(child);
@@ -328,17 +335,24 @@ pub(super) fn report(host: &Host, id: &str, since: usize) -> Option<String> {
     said_in_last_turn(&host.db.entries(id), since)
 }
 
+/// The pieces go back together as they came, since a split can fall mid-sentence or inside a code block; only two
+/// pieces with no whitespace between them get a line break, so separate messages do not run into one word.
 fn said_in_last_turn(entries: &[Entry], since: usize) -> Option<String> {
     let tail = entries.get(since..).unwrap_or_default();
     let turn = tail.iter().rposition(|e| matches!(e, Entry::User(_))).map_or(tail, |at| &tail[at + 1..]);
-    let said: Vec<&str> = turn
-        .iter()
-        .filter_map(|entry| match entry {
-            Entry::Agent(text) if !text.trim().is_empty() => Some(text.trim()),
-            _ => None,
-        })
-        .collect();
-    (!said.is_empty()).then(|| said.join("\n\n"))
+    let mut said = String::new();
+    for entry in turn {
+        let Entry::Agent(text) = entry else { continue };
+        if text.trim().is_empty() {
+            continue;
+        }
+        if !said.is_empty() && !said.ends_with(char::is_whitespace) && !text.starts_with(char::is_whitespace) {
+            said.push('\n');
+        }
+        said.push_str(text);
+    }
+    let said = said.trim();
+    (!said.is_empty()).then(|| said.to_string())
 }
 
 #[cfg(test)]
@@ -372,6 +386,11 @@ mod tests {
         with_turns(|turns| turns.insert("child-b".into(), Turn::new(0)));
         assert_eq!(take_for_wait("child-b", 0), None);
         assert!(!hand_off("child-b", 0, "m2".into(), || panic!("queued a report the wait returned")));
+
+        // A wait on an older turn leaves the newer turn a follow-up started to its own report.
+        with_turns(|turns| turns.insert("child-c".into(), Turn::new(5)));
+        assert_eq!(take_for_wait("child-c", 2), None);
+        assert!(hand_off("child-c", 5, "m3".into(), || {}));
     }
 
     #[test]
@@ -384,16 +403,19 @@ mod tests {
             Entry::User("and this".into()),
             Entry::Agent("I'll read the diff.".into()),
             tool("t1"),
-            Entry::Agent("**One blocker.** Blocker: cold starts".into()),
+            // Split mid-sentence, the way the lost blocker was, and again inside a code block.
+            Entry::Agent("**One blocker.** Nit: Light-theme ".into()),
             tool("t2"),
-            Entry::Agent("  Design advice.  ".into()),
+            Entry::Agent("`row-hover` is translucent.\n```rust\nfn a() {\n".into()),
+            tool("t3"),
+            Entry::Agent("    b();\n}\n```".into()),
             Entry::Agent(" ".into()),
         ];
         assert_eq!(
             said_in_last_turn(&entries, 0).as_deref(),
-            Some("I'll read the diff.\n\n**One blocker.** Blocker: cold starts\n\nDesign advice.")
+            Some("I'll read the diff.\n**One blocker.** Nit: Light-theme `row-hover` is translucent.\n```rust\nfn a() {\n    b();\n}\n```")
         );
-        assert_eq!(said_in_last_turn(&entries, 7).as_deref(), Some("Design advice."));
+        assert_eq!(said_in_last_turn(&entries, 7).as_deref(), Some("`row-hover` is translucent.\n```rust\nfn a() {\n    b();\n}\n```"));
         assert_eq!(said_in_last_turn(&entries, 20), None);
         assert_eq!(said_in_last_turn(&entries[..3], 0), None, "nothing said since the last prompt");
     }
