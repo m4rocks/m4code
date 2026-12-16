@@ -76,25 +76,27 @@ function OptionRow({
         checked ? "bg-row-active ring-ring" : "bg-background ring-transparent",
       )}
     >
+      {/* The keycap, the title's first line and the indicator share one 20px line, so they centre on each other. */}
       <Kbd className={cn("shrink-0", checked && "bg-primary text-primary-foreground")}>
         {String(index + 1)}
       </Kbd>
-      <span className="flex min-w-0 flex-1 flex-col gap-[2px] pt-[1px]">
-        <span className="text-[13.5px] leading-[18px] font-medium text-foreground">{title}</span>
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="text-[13.5px] leading-5 font-medium text-foreground">{title}</span>
         {description ? (
           <span className="text-[12.5px] text-muted-foreground">{description}</span>
         ) : null}
       </span>
       {/* A square that fills for a multi-select; a single choice shows only its check. */}
-      <span
-        className={cn(
-          "mt-[3px] flex size-[14px] shrink-0 items-center justify-center rounded-[4px]",
-          multi && (checked ? "bg-primary text-primary-foreground" : "bg-input"),
-          !multi && "text-foreground",
-        )}
-        aria-hidden
-      >
-        {checked ? <Check className="size-[11px]" strokeWidth={3} /> : null}
+      <span className="flex h-5 shrink-0 items-center" aria-hidden>
+        <span
+          className={cn(
+            "flex size-4 items-center justify-center rounded-[4px]",
+            multi && (checked ? "bg-primary text-primary-foreground" : "bg-input"),
+            !multi && "text-foreground",
+          )}
+        >
+          {checked ? <Check className={multi ? "size-3" : "size-4"} strokeWidth={multi ? 3 : 2.5} /> : null}
+        </span>
       </span>
     </button>
   );
