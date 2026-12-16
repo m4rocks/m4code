@@ -550,7 +550,7 @@ impl Actor {
         self.connection = Some(connection.clone());
         let initialized = deadline(
             "starting the agent",
-            connection.request("initialize", acp::initialize_params()),
+            connection.request("initialize", acp::initialize_params_with(&(adapter.protocol.client_meta)())),
         )
         .await
         .map_err(|e| format!("{} didn't start: {e}", self.harness.name()))?;
@@ -659,6 +659,7 @@ impl Actor {
         let mut deferred = vec![];
         while let Ok(event) = self.events.try_recv() {
             match event {
+                AcpEvent::Update { session_id, .. } if session_id.as_deref() != self.session_id.as_deref() => {}
                 AcpEvent::Update { update, .. } if is_conversation_update(&update) => {}
                 AcpEvent::Update { update, .. } => {
                     self.thread.apply(&update);
@@ -679,6 +680,7 @@ impl Actor {
         let mut deferred = vec![];
         while let Ok(event) = self.events.try_recv() {
             match event {
+                AcpEvent::Update { session_id, .. } if session_id.as_deref() != self.session_id.as_deref() => {}
                 AcpEvent::Update { update, .. } if !is_conversation_update(&update) => {
                     self.thread.apply(&update);
                 }
@@ -1379,18 +1381,30 @@ impl Actor {
     // ---- agent events -------------------------------------------------------------------------------------------
 
     async fn on_event(&mut self, event: AcpEvent) {
-        if event
+        if let Some(sid) = event
             .session_id()
-            .is_some_and(|id| Some(id) != self.session_id.as_deref())
+            .filter(|id| Some(*id) != self.session_id.as_deref())
+            .map(str::to_string)
         {
-            if let Some(c) = &self.connection {
+            if self.native_subagents.contains_key(&sid) {
                 match event {
-                    AcpEvent::Permission { id, .. } => c.respond(id, acp::permission_outcome(None)),
-                    AcpEvent::Elicitation { id, .. } => c.respond(id, acp::elicitation_cancel()),
-                    _ => {}
+                    AcpEvent::Update { update, .. } => {
+                        self.on_native_subagent_session_update(&sid, update);
+                        return;
+                    }
+                    AcpEvent::Permission { .. } | AcpEvent::Elicitation { .. } => {}
+                    _ => return,
                 }
+            } else {
+                if let Some(c) = &self.connection {
+                    match event {
+                        AcpEvent::Permission { id, .. } => c.respond(id, acp::permission_outcome(None)),
+                        AcpEvent::Elicitation { id, .. } => c.respond(id, acp::elicitation_cancel()),
+                        _ => {}
+                    }
+                }
+                return;
             }
-            return;
         }
         match event {
             AcpEvent::Extension { method, params } => {
@@ -1421,6 +1435,13 @@ impl Actor {
                     return;
                 }
                 self.heard(&update);
+                if update["sessionUpdate"] == "subagent_update" {
+                    self.apply_acp_subagent_update(&update);
+                    return;
+                }
+                if update["sessionUpdate"] == "session_message" {
+                    return;
+                }
                 if let Some(subagent_call_id) = update
                     .pointer("/_meta/m4code/subagentCallId")
                     .and_then(Value::as_str)
@@ -1428,6 +1449,14 @@ impl Actor {
                     .map(str::to_string)
                 {
                     self.apply_native_subagent_update(&subagent_call_id, &update);
+                    return;
+                }
+                if self.harness == Harness::Antigravity
+                    && !self.native_subagents.is_empty()
+                    && matches!(update["sessionUpdate"].as_str(), Some("tool_call" | "tool_call_update"))
+                    && let Some(forwarded_call_id) = self.antigravity_forwarded_subagent_call(&update)
+                {
+                    self.apply_native_subagent_update(&forwarded_call_id, &update);
                     return;
                 }
                 let title = self.thread.title.clone();
@@ -1493,10 +1522,18 @@ impl Actor {
                     }
                     return;
                 }
+                let child_sid = params["sessionId"]
+                    .as_str()
+                    .filter(|id| Some(*id) != self.session_id.as_deref());
                 let tool = params
                     .pointer("/toolCall/toolCallId")
                     .and_then(Value::as_str)
-                    .and_then(|t| self.thread.tool(t))
+                    .and_then(|t| {
+                        child_sid
+                            .and_then(|sid| self.native_subagents.get(sid))
+                            .and_then(|child| child.thread.tool(t))
+                            .or_else(|| self.thread.tool(t))
+                    })
                     .cloned();
                 let options = params["options"]
                     .as_array()
@@ -2084,6 +2121,162 @@ impl Actor {
         }
     }
 
+    /// Routes an ACP `session/update` addressed directly to a native child session (ACP subagent sessions contract,
+    /// e.g. `codex-acp` when `clientCapabilities.subagents` is negotiated).
+    fn on_native_subagent_session_update(&mut self, child_sid: &str, mut update: Value) {
+        let protocol = &self.harness.adapter().protocol;
+        if (protocol.ignore_update)(&update) {
+            return;
+        }
+        (protocol.rewrite_update)(&mut update);
+        match update["sessionUpdate"].as_str() {
+            Some("subagent_update") => self.apply_acp_subagent_update(&update),
+            Some("session_message") => self.apply_acp_session_message(child_sid, &update),
+            Some("config_option_update") => {
+                let Some(child_id) = self.native_subagents.get(child_sid).map(|c| c.thread_id.clone()) else {
+                    return;
+                };
+                let mut model = None;
+                let mut effort = None;
+                if let Some(options) = update["configOptions"].as_array() {
+                    for opt in options {
+                        let value = opt["currentValue"].as_str().map(str::trim).filter(|v| !v.is_empty());
+                        match (opt["category"].as_str(), opt["id"].as_str()) {
+                            (Some("model"), _) | (_, Some("model")) => model = value,
+                            (Some("thought_level"), _) | (_, Some("reasoning_effort" | "effort")) => effort = value,
+                            _ => {}
+                        }
+                    }
+                }
+                if model.is_some() || effort.is_some() {
+                    self.host.db.set_options(&child_id, model, effort, None);
+                    self.host.publish_row(&child_id);
+                }
+            }
+            Some("session_info_update") => {
+                if let Some(title) = update["title"].as_str().map(str::trim).filter(|t| !t.is_empty())
+                    && let Some(child_id) = self.native_subagents.get(child_sid).map(|c| c.thread_id.clone())
+                {
+                    let short: String = title.chars().take(120).collect();
+                    if self.host.db.set_title(&child_id, &short) {
+                        self.host.publish_row(&child_id);
+                    }
+                }
+            }
+            _ => self.apply_native_subagent_update(child_sid, &update),
+        }
+    }
+
+    /// Projects a standard ACP `subagent_update` (announced on the root or an intermediate child session) into a
+    /// native child thread so it appears in the right sidebar with live state.
+    fn apply_acp_subagent_update(&mut self, update: &Value) {
+        let Some(child_sid) = update["sessionId"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return;
+        };
+        let title = update["title"]
+            .as_str()
+            .or_else(|| update["description"].as_str())
+            .map(str::trim)
+            .filter(|t| !t.is_empty());
+        let child_id = self.ensure_native_subagent(child_sid, title, None);
+        if let Some(title) = title {
+            let short: String = title.chars().take(120).collect();
+            if self.host.db.set_title(&child_id, &short) {
+                self.host.publish_row(&child_id);
+            }
+        }
+        let state_obj = &update["state"];
+        let Some(state) = state_obj["state"].as_str() else {
+            // An announcement without a `state` keeps the child alive across parent turns until state arrives.
+            if let Some(child) = self.native_subagents.get_mut(child_sid) {
+                child.background = true;
+            }
+            return;
+        };
+        let stop_reason = state_obj["stopReason"].as_str();
+        let error_msg = state_obj
+            .pointer("/error/message")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let (new_status, reason): (ThreadStatus, Option<&str>) = match state {
+            "running" => (ThreadStatus::Working, None),
+            "requires_action" => (ThreadStatus::NeedsYou, None),
+            "idle" => match stop_reason {
+                Some("error") => (ThreadStatus::Failed, error_msg.or(Some("Subagent failed."))),
+                Some(r @ ("refusal" | "max_tokens" | "max_turn_requests")) => {
+                    (ThreadStatus::Failed, error_msg.or(Some(r)))
+                }
+                Some("cancelled") => (ThreadStatus::Closed, None),
+                _ => (ThreadStatus::Idle, None),
+            },
+            "unknown" => (ThreadStatus::Closed, None),
+            _ => return,
+        };
+        let mut status_changed = false;
+        if let Some(child) = self.native_subagents.get_mut(child_sid) {
+            child.background = matches!(new_status, ThreadStatus::Working | ThreadStatus::NeedsYou);
+            if child.status != new_status {
+                child.status = new_status;
+                status_changed = true;
+            }
+        }
+        if status_changed {
+            self.host.db.set_status(&child_id, new_status, reason, false);
+            if !matches!(new_status, ThreadStatus::Starting | ThreadStatus::Working) {
+                self.host.set_current_step(&child_id, None);
+            }
+            self.host.publish_row(&child_id);
+        }
+    }
+
+    /// Records an incoming ACP `session_message` addressed to a native child session as a user prompt entry.
+    fn apply_acp_session_message(&mut self, child_sid: &str, update: &Value) {
+        let sender = update["senderSessionId"].as_str();
+        let recipient = update["recipientSessionId"].as_str();
+        if sender == Some(child_sid) || recipient.is_some_and(|r| r != child_sid) {
+            return;
+        }
+        let prompt = update["content"]
+            .as_array()
+            .map(|blocks| {
+                blocks
+                    .iter()
+                    .filter(|b| b["type"].as_str() == Some("text"))
+                    .filter_map(|b| b["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default();
+        let prompt = prompt.trim();
+        if prompt.is_empty() {
+            return;
+        }
+        if let Some(child) = self.native_subagents.get_mut(child_sid) {
+            let idx = child.thread.entries.len();
+            child.thread.entries.push(Entry::User(prompt.to_string()));
+            child.dirty = Some(child.dirty.map_or(idx, |d| d.min(idx)));
+            self.schedule_publish();
+        }
+    }
+
+    /// `agy acp` forwards concurrent child tool calls onto the root session with
+    /// `toolCallId = "<childConversationId>:<toolCallId>"`. Matches the prefix to a tracked child's `external_id`.
+    fn antigravity_forwarded_subagent_call(&self, update: &Value) -> Option<String> {
+        let (prefix, rest) = update["toolCallId"].as_str()?.split_once(':')?;
+        if prefix.is_empty() || rest.is_empty() {
+            return None;
+        }
+        self.native_subagents
+            .iter()
+            .find(|(_, child)| child.external_id.as_deref() == Some(prefix))
+            .map(|(call_id, _)| call_id.clone())
+    }
+
     fn sync_native_subagent_call(&mut self, at: usize, update: &Value) {
         let Some(Entry::Tool(call)) = self.thread.entries.get(at) else { return };
         let call_id = call.id.clone();
@@ -2116,7 +2309,21 @@ impl Actor {
             .filter(|s| !s.is_empty())
             .map(String::from);
         let model = raw_input["model"].as_str();
-        let generic_title = matches!(title.as_str(), "" | "Agent" | "Task" | "spawnAgent" | "Subagent");
+        let generic_title = matches!(
+            title.as_str(),
+            "" | "Agent"
+                | "Task"
+                | "spawnAgent"
+                | "Subagent"
+                | "invoke_subagent"
+                | "Run invoke_subagent"
+                | "Running invoke_subagent"
+                | "Run invoke_subagent?"
+                | "start_subagent"
+                | "Run start_subagent"
+                | "Running start_subagent"
+                | "Run start_subagent?"
+        );
         let display_title = if !generic_title {
             Some(title.as_str())
         } else {
@@ -2214,7 +2421,11 @@ impl Actor {
         if let Some(id) = update["toolCallId"].as_str()
             && let Some(call) = self.thread.tool(id)
         {
-            if call.title == "manage_subagents" && matches!(update["rawInput"]["Action"].as_str(), Some("kill" | "kill_all")) {
+            if matches!(
+                call.title.as_str(),
+                "manage_subagents" | "Run manage_subagents" | "Running manage_subagents" | "Run manage_subagents?"
+            ) && matches!(update["rawInput"]["Action"].as_str(), Some("kill" | "kill_all"))
+            {
                 self.pending_stops.insert(id.to_string(), update["rawInput"].clone());
             }
             match call.status {
@@ -2672,6 +2883,8 @@ fn is_conversation_update(update: &Value) -> bool {
                 | "tool_call"
                 | "tool_call_update"
                 | "plan"
+                | "subagent_update"
+                | "session_message"
         )
     )
 }
@@ -3401,5 +3614,200 @@ mod tests {
             })))
             .await;
         assert_eq!(host.db.thread(&child_id).unwrap().status, ThreadStatus::Idle);
+    }
+
+    #[tokio::test]
+    async fn codex_acp_standard_subagent_sessions_project_into_live_child_threads() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::open(dir.path().to_path_buf()).unwrap();
+        let summary = session_thread(&host, Harness::Codex);
+        let mut actor = actor(&host, &summary);
+        let _agent = connect(&mut actor);
+
+        let child_sid = "acp-session:subagent:worker";
+        // 1. Codex announces a subagent via ACP `subagent_update` on the parent session.
+        actor
+            .on_event(update(json!({
+                "sessionUpdate": "subagent_update",
+                "sessionId": child_sid,
+                "title": "Explorer",
+                "description": "explorer",
+                "capabilities": {}
+            })))
+            .await;
+        actor
+            .on_event(update(json!({
+                "sessionUpdate": "subagent_update",
+                "sessionId": child_sid,
+                "state": { "state": "running" }
+            })))
+            .await;
+
+        let child_row = host
+            .db
+            .threads()
+            .into_iter()
+            .find(|t| t.parent_id.as_deref() == Some(summary.id.as_str()))
+            .expect("projected Codex subagent child thread");
+        assert!(child_row.native);
+        assert_eq!(child_row.harness, Harness::Codex);
+        assert_eq!(child_row.title, "Explorer");
+        assert_eq!(child_row.status, ThreadStatus::Working);
+
+        // 2. Child receives delegation prompt, model config, tool call and reply on its own ACP sessionId.
+        let child_update = |payload: Value| AcpEvent::Update {
+            session_id: Some(child_sid.into()),
+            update: payload,
+        };
+        actor
+            .on_event(child_update(json!({
+                "sessionUpdate": "session_message",
+                "messageId": "m-1",
+                "senderSessionId": "acp-session",
+                "recipientSessionId": child_sid,
+                "content": [{ "type": "text", "text": "Inspect the sidebar code" }]
+            })))
+            .await;
+        actor
+            .on_event(child_update(json!({
+                "sessionUpdate": "config_option_update",
+                "configOptions": [{
+                    "id": "model",
+                    "category": "model",
+                    "type": "select",
+                    "currentValue": "gpt-5.3-codex"
+                }]
+            })))
+            .await;
+        actor
+            .on_event(child_update(json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "c-tool-1",
+                "title": "Read session.rs",
+                "kind": "read",
+                "status": "in_progress"
+            })))
+            .await;
+        actor
+            .on_event(child_update(json!({
+                "sessionUpdate": "agent_message_chunk",
+                "content": { "type": "text", "text": "Found the root cause." }
+            })))
+            .await;
+        actor.flush_publish();
+        actor.save();
+
+        assert_eq!(host.db.thread(&child_row.id).unwrap().model.as_deref(), Some("gpt-5.3-codex"));
+        let child_entries = host.db.entries(&child_row.id);
+        assert!(child_entries.iter().any(|e| matches!(e, Entry::User(t) if t == "Inspect the sidebar code")));
+        assert!(child_entries.iter().any(|e| matches!(e, Entry::Tool(c) if c.id == "c-tool-1")));
+        assert!(child_entries.iter().any(|e| matches!(e, Entry::Agent(t) if t == "Found the root cause.")));
+        assert!(!actor.thread.entries.iter().any(|e| matches!(e, Entry::Tool(c) if c.id == "c-tool-1")));
+
+        // 3. Parent turn ending while the child is still running must not close the child.
+        actor.settle_running_tools(false);
+        assert_eq!(host.db.thread(&child_row.id).unwrap().status, ThreadStatus::Working);
+
+        // 4. Child completes, then runs a follow-up turn that fails.
+        actor
+            .on_event(update(json!({
+                "sessionUpdate": "subagent_update",
+                "sessionId": child_sid,
+                "state": { "state": "idle", "stopReason": "end_turn" }
+            })))
+            .await;
+        assert_eq!(host.db.thread(&child_row.id).unwrap().status, ThreadStatus::Idle);
+
+        actor
+            .on_event(update(json!({
+                "sessionUpdate": "subagent_update",
+                "sessionId": child_sid,
+                "state": { "state": "running" }
+            })))
+            .await;
+        assert_eq!(host.db.thread(&child_row.id).unwrap().status, ThreadStatus::Working);
+
+        actor
+            .on_event(update(json!({
+                "sessionUpdate": "subagent_update",
+                "sessionId": child_sid,
+                "state": { "state": "idle", "stopReason": "error", "error": { "message": "Timed out" } }
+            })))
+            .await;
+        let failed = host.db.thread(&child_row.id).unwrap();
+        assert_eq!(failed.status, ThreadStatus::Failed);
+        assert_eq!(failed.status_reason.as_deref(), Some("Timed out"));
+    }
+
+    #[tokio::test]
+    async fn antigravity_prefixed_titles_and_forwarded_child_tools_project_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::open(dir.path().to_path_buf()).unwrap();
+        let summary = session_thread(&host, Harness::Antigravity);
+        let mut actor = actor(&host, &summary);
+        let _agent = connect(&mut actor);
+
+        actor
+            .on_event(update(json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "agy_sub_2",
+                "title": "Run invoke_subagent",
+                "kind": "other",
+                "status": "in_progress",
+                "rawInput": { "Role": "Diff Reviewer", "Prompt": "Review changes." }
+            })))
+            .await;
+        actor
+            .on_event(update(json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "agy_sub_2",
+                "status": "completed",
+                "content": [{
+                    "type": "content",
+                    "content": { "type": "text", "text": "Created the following subagent:\n{\"conversationId\":\"conv-agy-999\"}" }
+                }]
+            })))
+            .await;
+        // Forwarded child tool call arrives on root with `<conversationId>:<toolCallId>`.
+        actor
+            .on_event(update(json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "conv-agy-999:read-1",
+                "title": "Read lib.rs",
+                "kind": "read",
+                "status": "in_progress"
+            })))
+            .await;
+        actor.flush_publish();
+        actor.save();
+
+        let child = host
+            .db
+            .threads()
+            .into_iter()
+            .find(|t| t.parent_id.as_deref() == Some(summary.id.as_str()))
+            .expect("projected Antigravity subagent");
+        assert_eq!(child.title, "Diff Reviewer");
+        assert!(host.db.entries(&child.id).iter().any(|e| matches!(e, Entry::Tool(c) if c.id == "conv-agy-999:read-1")));
+        assert!(!actor.thread.entries.iter().any(|e| matches!(e, Entry::Tool(c) if c.id == "conv-agy-999:read-1")));
+
+        // Prefixed `Run manage_subagents` settles the child.
+        actor
+            .on_event(update(json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "kill-1",
+                "title": "Run manage_subagents",
+                "status": "in_progress",
+                "rawInput": { "Action": "kill", "ConversationIds": ["conv-agy-999"] }
+            })))
+            .await;
+        actor
+            .on_event(update(json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "kill-1",
+                "status": "completed"
+            })))
+            .await;
+        assert_eq!(host.db.thread(&child.id).unwrap().status, ThreadStatus::Closed);
     }
 }
