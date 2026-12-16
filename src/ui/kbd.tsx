@@ -1,6 +1,6 @@
 import { cn } from "@/lib/utils"
 
-function Kbd({ className, ...props }: React.ComponentProps<"kbd">) {
+function Kbd({ className, children, ...props }: React.ComponentProps<"kbd">) {
   return (
     <kbd
       data-slot="kbd"
@@ -11,7 +11,11 @@ function Kbd({ className, ...props }: React.ComponentProps<"kbd">) {
         className
       )}
       {...props}
-    />
+    >
+      {/* Geist's line box sits lower than its capitals, which drew every key label high. Trimming the label to cap
+          height and baseline centres the glyphs themselves; a browser without text-box keeps the old position. */}
+      <span className="[text-box:trim-both_cap_alphabetic]">{children}</span>
+    </kbd>
   )
 }
 
