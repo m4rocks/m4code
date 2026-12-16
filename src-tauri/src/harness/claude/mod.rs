@@ -1,4 +1,4 @@
-//! Claude Code through `@anthropic-ai/claude-agent-sdk`, driven by m4code's bundled Node helper (`claude-sdk/`).
+//! Claude Code through `@anthropic-ai/claude-agent-sdk`, driven by m4code's bundled Node helper (`sdk/`).
 //! The adapter runs the user's `claude` CLI, preserving their sign-in, settings and plugins.
 
 pub mod costly;

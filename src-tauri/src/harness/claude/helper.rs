@@ -1,4 +1,4 @@
-//! The bundled Claude Agent SDK helper (`claude-sdk/` -> `helper.mjs`), embedded in the binary and written to the
+//! The bundled Claude Agent SDK helper (`sdk/` -> `helper.mjs`), embedded in the binary and written to the
 //! data folder so every Claude session runs it through Node without needing `claude-agent-acp`.
 
 use std::path::{Path, PathBuf};

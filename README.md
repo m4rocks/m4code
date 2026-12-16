@@ -113,7 +113,6 @@ just check    # everything CI checks
 | --- | --- |
 | `src-tauri/` | The Rust host, the desktop shell, and the agent adapters |
 | `src/` | The React interface |
-| `claude-sdk/` | The Node helper built on `@anthropic-ai/claude-agent-sdk` |
 
 See [AGENTS.md](AGENTS.md) for the code layout and conventions, and `src-tauri/src/host/CONTRACT.md` for the host's API. `just dev` runs as "m4code Dev", with its own identifier, data folder and `m4code-dev://` link scheme, so it runs alongside an installed m4code without taking over its window, sessions or links. App and standalone-host startup ignore an inherited `M4CODE_DATA_DIR`, so launching development from an agent in the installed app cannot attach to its host. Use `--data <folder>` to explicitly choose another app or host data folder; child helpers still inherit their owning host. That lets you work on m4code from an installed copy of it.
 

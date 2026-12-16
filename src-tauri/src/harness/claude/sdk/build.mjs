@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const entry = join(here, "index.ts");
-const outfile = join(here, "..", "src-tauri", "src", "harness", "claude", "helper.mjs");
+const outfile = join(here, "..", "helper.mjs");
 
 await build({
   entryPoints: [entry],

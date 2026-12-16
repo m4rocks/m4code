@@ -25,7 +25,7 @@ export default defineConfig({
     env: {
       builtin: true,
     },
-    ignorePatterns: ["dist", "node_modules", "src-tauri", "claude-sdk", "scripts", "src/protocol"],
+    ignorePatterns: ["dist", "node_modules", "src-tauri", "scripts", "src/protocol"],
     rules: {
       "no-array-constructor": "error",
       "no-unused-expressions": "error",
@@ -159,6 +159,6 @@ export default defineConfig({
   },
   test: {
     environment: "happy-dom",
-    include: ["src/**/*.test.ts", "src/**/*.test.tsx", "claude-sdk/**/*.test.ts"],
+    include: ["src/**/*.test.ts", "src/**/*.test.tsx", "src-tauri/src/harness/claude/sdk/**/*.test.ts"],
   },
 });

@@ -23,6 +23,8 @@ alone, for a browser or a paired device. The repository is `m4rocks/m4code`, and
   - `thread.rs`: turns ACP updates into conversation entries.
   - `runner/`: drives a session.
   - `claude/`, `codex/`, `antigravity/`, `opencode.rs`: the adapters.
+  - `claude/sdk/`: the TypeScript source of the Node helper Claude runs through, on `@anthropic-ai/claude-agent-sdk`.
+    `just claude-sdk` bundles it into `claude/helper.mjs`, which the binary embeds; commit both.
 - `protocol/`: the wire types. ts-rs exports them to `src/protocol/*.ts`, and the exported files are committed.
 - `store/db.rs`: SQLite. Migrations are a list of `("NNNN_name", sql)` pairs, applied in order.
 - `mcp/`: the MCP server that m4code gives its agents.
@@ -62,7 +64,6 @@ alone, for a browser or a paired device. The repository is `m4rocks/m4code`, and
 
 **Other folders:**
 
-- `claude-sdk/`: the Node helper built on `@anthropic-ai/claude-agent-sdk` (bundled into `src-tauri/src/harness/claude/helper.mjs` with `just claude-sdk`).
 - `scripts/`:
   - `rpc.ts`: the host demo.
   - `module-edges.ts`: the Rust layering rules.

@@ -9,7 +9,7 @@
     "typecheck": "tsc --noEmit -p .",
     "lint": "vp lint .",
     "test": "vp test run",
-    "build:claude-sdk": "node claude-sdk/build.mjs",
+    "build:claude-sdk": "node src-tauri/src/harness/claude/sdk/build.mjs",
     "tauri": "tauri"
   },
   "dependencies": {
