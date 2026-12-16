@@ -1,6 +1,9 @@
-import { ChevronDown, ListOrdered, Paperclip, Pencil, Send, X } from "lucide-react";
+import { ChevronDown, ImageIcon, ListOrdered, Paperclip, Pencil, Send, X } from "lucide-react";
 import { useState } from "react";
 
+import { ImageViewer } from "@/components/ImageViewer";
+import { usePicture } from "@/components/InlineBadge";
+import { parseReferences } from "@/composer/editor/references.logic";
 import { cn } from "@/lib/utils";
 import type { QueuedMessage } from "@/protocol/QueuedMessage";
 import { api } from "@/runtime/api";
@@ -13,11 +16,63 @@ import { firstLine } from "../markdown/markdown.logic";
 import { shownText } from "../message/retry.logic";
 import { isHiddenPrompt } from "../timeline/report.logic";
 
-/**
- * Messages waiting for the running turn, rendered as a single compact collapsible card right above the composer.
- * Shows the queue count and next message preview when collapsed; when open, lists each queued message with
- * always-legible Send now (steer), Edit, and Remove controls plus attachment counts.
- */
+// MessageEditor serializes the attachment IDs in document order, including non-image
+// files. Use the queued IDs so previews also work on a different device.
+function queueContent(message: QueuedMessage) {
+  const text = shownText(message.text, message.origin).trim();
+  const images: { id: string; name: string }[] = [];
+  if (!message.attachments.length) return { text, images };
+  let at = 0;
+  const parts = parseReferences(text, { attachmentsOnly: true });
+  const caption = parts.map((part) => {
+    if (typeof part === "string") return part;
+    if (part.kind !== "attachment") return "";
+    const id = message.attachments[at++];
+    if (!id || !part.mime.startsWith("image/")) return part.name;
+    images.push({ id, name: part.name });
+    return "";
+  }).join("").trim();
+  return { text: caption, images };
+}
+
+function QueueImage({ threadId, id, name, compact = false }: {
+  threadId: string;
+  id: string;
+  name: string;
+  compact?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const src = usePicture({ preview: "", attachment: { threadId, id } });
+  const image = src ? (
+    <img src={src} alt={name} className="size-full rounded-[inherit] object-cover" />
+  ) : (
+    <ImageIcon className="size-4" aria-label={name} />
+  );
+  if (compact) return <span className="grid size-5 shrink-0 place-items-center rounded">{image}</span>;
+  return (
+    <>
+      <button
+        type="button"
+        className="grid size-11 shrink-0 cursor-pointer place-items-center rounded-lg bg-secondary ring-1 ring-border hover:ring-ring"
+        aria-label={`Preview ${name}`}
+        disabled={!src}
+        onClick={() => setOpen(true)}
+      >
+        {image}
+      </button>
+      {open && src ? (
+        <ImageViewer
+          open={open}
+          onOpenChange={setOpen}
+          src={src}
+          alt={name}
+          className="w-auto max-w-[90vw] p-2 sm:max-w-[90vw]"
+          imageClassName="max-h-[85vh] max-w-full rounded-[6px] object-contain"
+        />
+      ) : null}
+    </>
+  );
+}
 
 const iconAction =
   "flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-subtle-foreground transition-colors outline-none hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40";
@@ -58,8 +113,8 @@ function QueueRow({
     }
   };
 
-  const trimmed = shownText(message.text, message.origin).trim();
-  const attachmentCount = message.attachments.length;
+  const { text, images } = queueContent(message);
+  const attachmentCount = message.attachments.length - images.length;
 
   return (
     <div className="flex items-center gap-2 rounded-lg px-2 py-1.5 transition-colors hover:bg-row-hover/70 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-1">
@@ -67,10 +122,18 @@ function QueueRow({
         {order}
       </span>
 
+      {images.length === 1 ? <QueueImage threadId={threadId} {...images[0]!} /> : null}
       <div className="flex min-w-0 flex-1 flex-col gap-1">
-        <span className="line-clamp-3 whitespace-pre-wrap break-words text-[13.5px] leading-snug text-foreground/90">
-          {trimmed.length > 0 ? trimmed : firstLine(message.text)}
-        </span>
+        {text ? (
+          <span className="line-clamp-3 whitespace-pre-wrap break-words text-[13.5px] leading-snug text-foreground/90">
+            {text}
+          </span>
+        ) : null}
+        {images.length > 1 ? (
+          <div className="flex flex-wrap gap-2 py-1">
+            {images.map((image, index) => <QueueImage key={index} threadId={threadId} {...image} />)}
+          </div>
+        ) : null}
         {attachmentCount > 0 ? (
           <Badge
             variant="secondary"
@@ -90,12 +153,12 @@ function QueueRow({
           disabled={busy || !canSteer}
           onClick={() => void sendQueuedNow(threadId, message)}
           className={cn(
-            "inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md bg-secondary px-2 text-[12px] text-muted-foreground transition-colors outline-none",
+            "inline-flex h-6 shrink-0 cursor-pointer items-center justify-center gap-1 rounded-md bg-secondary px-2 text-[12px] text-muted-foreground transition-colors outline-none",
             "hover:border-ring hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring",
             "disabled:pointer-events-none disabled:opacity-40",
           )}
         >
-          <Send className="size-3" aria-hidden />
+          <Send className="size-3.5" aria-hidden />
           <span className="hidden sm:inline">Send now</span>
         </button>
         <button
@@ -148,7 +211,7 @@ export function QueueDock({
   if (queued.length === 0) return null;
   const open = tray.open;
   const next = queued[0]!;
-  const preview = firstLine(shownText(next.text, next.origin)) || "Attachment";
+  const preview = open ? null : queueContent(next);
 
   return (
     <Collapsible
@@ -166,8 +229,9 @@ export function QueueDock({
           <span className="rounded-md bg-secondary px-1.5 text-xs tabular-nums" aria-label={`${queued.length} queued`}>
             {queued.length}
           </span>
+          {preview?.images[0] ? <QueueImage threadId={threadId} {...preview.images[0]} compact /> : null}
           <span className="min-w-0 flex-1 truncate text-subtle-foreground">
-            {open ? "After this turn" : preview}
+            {preview ? firstLine(preview.text) || preview.images[0]?.name || "Attachment" : "After this turn"}
           </span>
           <ChevronDown
             aria-hidden
