@@ -122,7 +122,7 @@ export function GeneralSection({
         />
         <SettingRow
           label="Keep running in tray"
-          description="Closing the window hides m4code to the system tray so sessions keep running."
+          description="Show the tray icon and keep sessions running when you close the window. Turn this off to hide the icon and quit on close."
           onReset={!closeToTray ? () => writeSetting("close_to_tray", true, hostId) : undefined}
           control={
             <Switch

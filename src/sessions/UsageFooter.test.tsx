@@ -56,6 +56,7 @@ afterEach(() => {
   cleanup();
   useAppStore.setState({ environments: {}, primaryHostId: null, usageHostId: null });
   vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 describe("UsageFooter", () => {
@@ -100,6 +101,15 @@ describe("UsageFooter", () => {
     expect(screen.queryByText("The line marks even spending across the window.")).toBeNull();
     const content = document.querySelector<HTMLElement>("[data-slot='hover-card-content']");
     expect(content?.className).toContain("select-none!");
+  });
+
+  it("opens usage details on a tap without hover", () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    useAppStore.setState({ usage: [usageWindow()] });
+    render(<UsageFooter />);
+    fireEvent.click(screen.getByRole("button", { name: /Claude Code 5-hour/ }));
+    expect(screen.getByText("45% (55% left)")).toBeTruthy();
+    expect(screen.getByText("Ahead (+25%)")).toBeTruthy();
   });
 
   it("shows a clean popover for a window with no reading yet", () => {

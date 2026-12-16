@@ -15,6 +15,8 @@ import {
   windowPaceMark,
   type UsagePool,
 } from "@/context/usage.logic";
+import { useMediaQuery } from "@/hooks/useMediaQuery";
+import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
 import { useNow } from "@/hooks/useNow";
 import { messageOf } from "@/lib/errors";
 import type { Harness } from "@/protocol/Harness";
@@ -116,6 +118,10 @@ function Meter({
   left: boolean;
   now: number;
 }) {
+  const touch = useMediaQuery("(max-width: 767px), (pointer: coarse)");
+  const Card = touch ? Popover : HoverCard;
+  const Trigger = touch ? PopoverTrigger : HoverCardTrigger;
+  const Content = touch ? PopoverContent : HoverCardContent;
   const used = window === undefined ? null : windowFraction(window.usedPct);
   const stale = window !== undefined && now - window.checkedAt > STALE_AFTER_MS;
   const shown = used === null ? null : left ? 1 - used : used;
@@ -135,8 +141,8 @@ function Meter({
       : `${heading} ${windowLabel}: ${left ? `${leftPct}% left` : `${usedPct}% used`}${resetFull === null ? "" : resetFull === "now" ? ", resets now" : `, resets in ${resetFull}`}`;
 
   return (
-    <HoverCard>
-      <HoverCardTrigger asChild>
+    <Card>
+      <Trigger asChild>
         <MeterBar
           fraction={shown}
           severity={used}
@@ -144,12 +150,19 @@ function Meter({
           tone={harnessMeterTone(harness)}
           dimmed={stale}
           mark={mark}
+          role={touch ? "button" : undefined}
+          onKeyDown={touch ? (event) => {
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              event.currentTarget.click();
+            }
+          } : undefined}
           tabIndex={0}
           aria-label={ariaLabel}
           className="cursor-default outline-none focus-visible:ring-1 focus-visible:ring-ring"
         />
-      </HoverCardTrigger>
-      <HoverCardContent side="right" align="end" className="w-64 p-3 text-xs">
+      </Trigger>
+      <Content side={touch ? "top" : "right"} align="end" className="w-64 max-md:w-full p-3 text-xs" aria-label={ariaLabel}>
         <div className="flex items-center justify-between gap-2">
           <span className="flex min-w-0 items-center gap-1.5 font-medium text-foreground">
             <span className="flex shrink-0 items-center gap-[3px]">
@@ -192,8 +205,8 @@ function Meter({
             </PopoverRow>
           </div>
         )}
-      </HoverCardContent>
-    </HoverCard>
+      </Content>
+    </Card>
   );
 }
 

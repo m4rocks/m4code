@@ -492,7 +492,7 @@ fn exit(app: &AppHandle) {
     });
 }
 
-/// Closing the window keeps the host alive (lifetime rules 1 and 2); only Quit ends sessions.
+/// The local background setting decides whether closing the window ends sessions.
 fn on_close(app: &AppHandle) {
     let window = app.get_webview_window("main");
     let attached = app.state::<ShellState>().host.is_none();
@@ -544,8 +544,20 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show, &quit_item])?;
     let host = app.state::<ShellState>().host.clone();
+    let icon = app.default_window_icon().cloned().expect("bundle icon");
+    // Extract the white lettering from the dark tile. macOS tints its alpha mask to match the menu bar.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let icon = {
+        let mut pixels = icon.rgba().to_vec();
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            let ink = pixel[0].saturating_sub(18) as u16;
+            pixel[3] = (ink * pixel[3] as u16 / 237) as u8;
+            pixel[..3].fill(255);
+        }
+        tauri::image::Image::new_owned(pixels, icon.width(), icon.height())
+    };
     let tray = TrayIconBuilder::with_id("main")
-        .icon(app.default_window_icon().cloned().expect("bundle icon"))
+        .icon_templated(icon)
         .tooltip(tray_tooltip(host.as_deref()))
         .menu(&menu)
         .on_menu_event(|app, event| match event.id.as_ref() {
@@ -558,14 +570,23 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     // end the loop would freeze the tooltip for the rest of the run.
     if let Some(host) = host {
         let mut events = host.subscribe();
+        let mut visible = host.settings().close_to_tray;
+        if !visible {
+            tray.set_visible(false)?;
+        }
         tauri::async_runtime::spawn(async move {
             loop {
                 match events.recv().await {
                     Ok(published) if matches!(published.event, Event::Thread { .. } | Event::ThreadRemoved { .. }) => {
                         let _ = tray.set_tooltip(Some(tray_tooltip(Some(&host))));
                     }
-                    Ok(_) => {}
-                    Err(RecvError::Lagged(_)) => {}
+                    Ok(published) if !matches!(published.event, Event::Settings { .. }) => continue,
+                    Ok(_) | Err(RecvError::Lagged(_)) => {
+                        let next = host.settings().close_to_tray;
+                        if visible != next && tray.set_visible(next).is_ok() {
+                            visible = next;
+                        }
+                    }
                     Err(RecvError::Closed) => break,
                 }
             }

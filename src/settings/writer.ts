@@ -23,6 +23,7 @@ const SHARED_SETTING_PATHS = new Set<string>([
   "auto_compact_threshold",
   "follow_up",
   "limit_policy",
+  "disable_agent_attribution",
   "notify_finished",
   "notify_needs_you",
   "notify_failed",

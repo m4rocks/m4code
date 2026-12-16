@@ -14,6 +14,16 @@ export function collectAnswers(
 ): Record<string, Answer> {
   const out: Record<string, Answer> = {};
   for (const field of fields) {
+    const note = field.note;
+    const custom = note && answers[note.field];
+    if (note && typeof custom === "string" && custom.trim()) {
+      // The host maps a free-form choice onto its ACP note. Multi-select keeps any checked options too.
+      if (field.kind === "Choice") {
+        out[field.field] = custom;
+        continue;
+      }
+      out[note.field] = custom;
+    }
     const value = answers[field.field];
     if (value === undefined) {
       if (field.kind === "Boolean") out[field.field] = false;

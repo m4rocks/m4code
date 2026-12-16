@@ -34,14 +34,14 @@ function chosenCount(fields: ElicitationField[], answers: Record<string, Answer>
   return fields.reduce((total, field) => {
     const value = answers[field.field];
     if (Array.isArray(value)) return total + value.length;
-    if (typeof value === "string" && value !== "") return total + 1;
+    if (typeof value === "string" && value.trim() !== "") return total + 1;
     return total;
   }, 0);
 }
 
 function Hints({ children }: { children: React.ReactNode }) {
   return (
-    <div className="flex flex-wrap items-center gap-[6px] text-[12.5px] text-subtle-foreground">
+    <div className="hidden flex-wrap items-center gap-[6px] text-[12.5px] md:flex text-subtle-foreground">
       {children}
     </div>
   );
@@ -70,14 +70,14 @@ function OptionRow({
       className={cn(
         "flex w-full items-start gap-[8px] rounded-[6px] border px-[10px] py-[8px] text-left outline-none transition-colors",
         "hover:bg-accent focus-visible:bg-accent",
-        checked ? "border-ring bg-row-active" : "border-panel-border bg-background",
+        checked ? "border-foreground/50 bg-foreground/5" : "border-panel-border bg-background",
       )}
     >
       {multi ? (
         <span
           className={cn(
             "mt-[2px] flex size-[13px] shrink-0 items-center justify-center rounded-[3px] border",
-            checked ? "border-ring bg-primary text-primary-foreground" : "border-panel-border",
+            checked ? "border-foreground bg-foreground text-background" : "border-panel-border",
           )}
           aria-hidden
         >
@@ -111,7 +111,7 @@ function SubmitButton({
       type="button"
       disabled={disabled}
       onClick={onClick}
-      className="flex h-[26px] shrink-0 items-center gap-[6px] rounded-[6px] border border-primary bg-primary px-[10px] text-[13px] font-medium text-primary-foreground outline-none hover:bg-primary-hover disabled:pointer-events-none disabled:opacity-50"
+      className="flex h-[26px] shrink-0 items-center gap-[6px] rounded-[6px] bg-foreground px-[10px] text-[13px] font-medium text-background outline-none hover:opacity-85 focus-visible:ring-2 disabled:pointer-events-none disabled:opacity-50"
     >
       <Check className="size-[13px]" aria-hidden />
       {count === 0 ? "Submit" : `Submit (${count})`}
@@ -192,7 +192,8 @@ export function PendingRequestCard({
   const fields = request.kind === "question" ? request.fields : [];
   const choiceFields = fields.filter(isChoice);
   const plainFields = fields.filter((field) => !isChoice(field));
-  const multi = choiceFields.some((field) => field.kind === "MultiChoice");
+  const response = collectAnswers(fields, answers);
+  const canSubmit = Object.keys(response).length > 0;
 
   /** Every option the card offers, in key order: permissions first, then each question's options. */
   const numbered: { field: string | null; value: string }[] = [
@@ -213,12 +214,16 @@ export function PendingRequestCard({
       if (picked !== undefined) void respondApproval(threadId, request.id, picked);
       return;
     }
-    void respondQuestion(threadId, request.id, collectAnswers(fields, answers));
+    if (canSubmit) void respondQuestion(threadId, request.id, response);
   };
 
   const choose = (field: ElicitationField, value: string) => {
     setAnswers((current) => {
-      if (field.kind !== "MultiChoice") return { ...current, [field.field]: value };
+      if (field.kind !== "MultiChoice") {
+        const next = { ...current, [field.field]: value };
+        if (field.note) delete next[field.note.field];
+        return next;
+      }
       const existing = Array.isArray(current[field.field]) ? (current[field.field] as string[]) : [];
       return {
         ...current,
@@ -234,7 +239,6 @@ export function PendingRequestCard({
     threadId,
     numbered,
     choiceFields,
-    multi,
     decline,
     submit,
     choose,
@@ -245,7 +249,6 @@ export function PendingRequestCard({
       threadId,
       numbered,
       choiceFields,
-      multi,
       decline,
       submit,
       choose,
@@ -258,7 +261,7 @@ export function PendingRequestCard({
       const current = latestKeyRef.current;
       if (!current.request) return;
       const target = event.target as HTMLElement | null;
-      if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return;
+      if (target?.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target?.tagName ?? "")) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (event.key === "Escape") {
         event.preventDefault();
@@ -277,7 +280,7 @@ export function PendingRequestCard({
         if (field) current.choose(field, picked.value);
         return;
       }
-      if (event.key === "Enter" && current.request.kind === "question" && current.multi) {
+      if (event.key === "Enter" && current.request.kind === "question" && target?.tagName !== "BUTTON") {
         event.preventDefault();
         current.submit();
       }
@@ -289,18 +292,14 @@ export function PendingRequestCard({
 
   if (!request) return null;
 
-  const selected = chosenCount(choiceFields, answers);
-  const typed = plainFields.filter((field) => {
-    const value = answers[field.field];
-    return typeof value === "boolean" ? true : typeof value === "string" && value.trim() !== "";
-  }).length;
+  const selected = chosenCount(choiceFields, response);
 
   // A one-question form often names its field with the question itself (m4code's own ask tools always do); the card's
   // title already says it.
   const repeatsTitle = (label: string) => label.trim() === request.title.trim();
 
   return (
-    <div className="flex w-full flex-col gap-[8px] rounded-[8px] bg-card bg-linear-to-b from-info/8 to-transparent px-[12px] pt-[10px] pb-[8px]">
+    <div className="max-h-[45dvh] space-y-2 overflow-y-auto overscroll-contain rounded-t-[14px] border-b border-panel-border p-3 break-words">
       <div className="flex flex-col gap-[4px]">
         <p className="text-[14px] font-semibold text-foreground">{request.title}</p>
         {requests.length > 1 ? (
@@ -311,7 +310,7 @@ export function PendingRequestCard({
       </div>
 
       {choices.length > 0 ? (
-        <div className="max-h-[240px] overflow-y-auto">
+        <div className="min-w-0">
           <div className="flex flex-col gap-[6px]">
             {choices.map((choice, index) => (
               <OptionRow
@@ -328,11 +327,13 @@ export function PendingRequestCard({
       ) : null}
 
       {choiceFields.length > 0 ? (
-        <div className="max-h-[240px] overflow-y-auto">
+        <div className="min-w-0">
           <div className="flex flex-col gap-[10px]">
             {choiceFields.map((field) => {
               const base = numbered.findIndex((entry) => entry.field === field.field);
               const value = answers[field.field];
+              const note = field.note?.field;
+              const custom = note ? answers[note] : undefined;
               return (
                 <div key={field.field} className="flex flex-col gap-[6px]">
                   {repeatsTitle(field.title) ? null : (
@@ -353,20 +354,23 @@ export function PendingRequestCard({
                       onChoose={() => choose(field, option.value)}
                     />
                   ))}
-                  {field.note === null ? null : (
-                    // The host keeps a typed answer in the note's own field, so the choice above stays a choice.
+                  {note === undefined ? null : (
                     <Input
-                      value={
-                        typeof answers[field.note.field] === "string"
-                          ? (answers[field.note.field] as string)
-                          : ""
-                      }
-                      onChange={(event) =>
-                        setAnswers((current) => ({
-                          ...current,
-                          [field.note!.field]: event.currentTarget.value,
-                        }))
-                      }
+                      value={typeof custom === "string" ? custom : ""}
+                      onChange={(event) => {
+                        const text = event.currentTarget.value;
+                        setAnswers((current) => {
+                          const next = { ...current, [note]: text };
+                          if (field.kind === "Choice") delete next[field.field];
+                          return next;
+                        });
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                          event.preventDefault();
+                          submit();
+                        }
+                      }}
                       placeholder="Or type your own answer"
                       aria-label={`${field.title}: your own answer`}
                       className="h-[28px] text-[13.5px]"
@@ -399,43 +403,19 @@ export function PendingRequestCard({
       {request.kind === "question" ? (
         <div className="flex items-center justify-between gap-[8px]">
           <Hints>
-            {multi ? (
-              <>
-                <Kbd>↑↓</Kbd>
-                <Kbd>Space</Kbd>
-                <span>or</span>
-                <Kbd>1-9</Kbd>
-                <span>to toggle</span>
-                <Kbd>Enter</Kbd>
-                <span>to submit</span>
-                <Kbd>Esc</Kbd>
-                <span>to decline</span>
-                <span>· or type below</span>
-              </>
-            ) : choiceFields.length > 0 ? (
-              <>
-                <Kbd>↑↓</Kbd>
-                <Kbd>Enter</Kbd>
-                <span>or</span>
-                <Kbd>1-9</Kbd>
-                <span>to choose</span>
-                <Kbd>Esc</Kbd>
-                <span>to decline</span>
-                <span>· or type your own answer below</span>
-              </>
-            ) : (
-              <>
-                <Kbd>Esc</Kbd>
-                <span>to dismiss</span>
-                <span>· type your answer below</span>
-              </>
-            )}
+            {choiceFields.length > 0 && <><Kbd>1–9</Kbd> to choose</>}
+            <Kbd>Enter</Kbd> to submit
           </Hints>
-          <SubmitButton
-            count={selected}
-            disabled={selected + typed === 0}
-            onClick={submit}
-          />
+          <div className="ml-auto flex items-center gap-3">
+            <button type="button" className="text-[13px] text-muted-foreground hover:text-foreground" onClick={decline}>
+              Decline
+            </button>
+            <SubmitButton
+              count={selected}
+              disabled={!canSubmit}
+              onClick={submit}
+            />
+          </div>
         </div>
       ) : (
         <Hints>

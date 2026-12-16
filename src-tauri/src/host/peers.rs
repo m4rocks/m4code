@@ -40,6 +40,7 @@ pub const SHARED_SETTINGS: &[&str] = &[
     "auto_compact_threshold",
     "follow_up",
     "limit_policy",
+    "disable_agent_attribution",
     "notify_finished",
     "notify_needs_you",
     "notify_failed",

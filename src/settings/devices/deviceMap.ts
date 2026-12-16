@@ -2,7 +2,7 @@ import type { ClientKind } from "@/protocol/ClientKind";
 import type { Device } from "@/protocol/Device";
 import type { PeerSummary } from "@/protocol/PeerSummary";
 import { api } from "@/runtime/api";
-import { displayHostAddress, linkedHostName } from "@/runtime/hosts";
+import { clientId, displayHostAddress, linkedHostName } from "@/runtime/hosts";
 import type { EnvironmentState } from "@/runtime/store";
 
 export type HostConnectionStatus = EnvironmentState["status"];
@@ -161,6 +161,7 @@ export function buildNetworkSnapshot(
   inputs: HostScanInput[],
   cachedFallback: NetworkScanSnapshot | null = null,
   now: number = Date.now(),
+  selfId?: string,
 ): NetworkScanSnapshot {
   const hostMap = new Map<string, ScannedHost>();
   const hostNamesLower = new Set<string>();
@@ -270,7 +271,7 @@ export function buildNetworkSnapshot(
       name: device.name,
       kind: inferClientKind(device),
       online: Boolean(device.online || device.current),
-      current: Boolean(device.current),
+      current: Boolean(device.current || key === selfId),
       pairedAt: Number(device.pairedAt),
       lastSeenAt,
       scopes: device.scopes ?? [],
@@ -322,7 +323,7 @@ export function buildNetworkSnapshot(
           hostName: env.name,
           pairings: [offlinePairing],
           online: false,
-          current: false,
+          current: cached.current || cached.key === selfId,
         };
         byKey.set(cached.key, client);
         clients.push(client);
@@ -357,7 +358,7 @@ export function buildNetworkSnapshot(
  */
 export async function scanNetwork(
   environments: Record<string, EnvironmentState>,
-  options: { forceSync?: boolean; cachedFallback?: NetworkScanSnapshot | null } = {},
+  options: { forceSync?: boolean } = {},
 ): Promise<NetworkScanSnapshot> {
   const envs = Object.values(environments);
   if (envs.length === 0) {
@@ -381,7 +382,7 @@ export async function scanNetwork(
     }),
   );
 
-  const snapshot = buildNetworkSnapshot(inputs, options.cachedFallback ?? loadDeviceMapCache());
+  const snapshot = buildNetworkSnapshot(inputs, loadDeviceMapCache(), Date.now(), clientId());
   saveDeviceMapCache(snapshot);
   return snapshot;
 }

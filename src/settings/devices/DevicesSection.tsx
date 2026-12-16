@@ -179,7 +179,7 @@ export function DevicesSection() {
 
   const networkQuery = useQuery<NetworkScanSnapshot>({
     queryKey: ["network-device-map", envSignature],
-    queryFn: () => scanNetwork(useAppStore.getState().environments, { forceSync: true, cachedFallback: initialCached }),
+    queryFn: () => scanNetwork(useAppStore.getState().environments, { forceSync: true }),
     // The scan syncs every host's peers before it returns, so until then draw the hosts the store already knows.
     placeholderData: (prev) =>
       prev ?? initialCached ?? buildNetworkSnapshot(orderedEnvs.map((env) => ({ env, devices: null, peers: env.peers }))),
@@ -357,9 +357,9 @@ export function DevicesSection() {
 
   const selectedHost = selected?.kind === "host" ? snapshot.hosts.find((h) => h.id === selected.hostId) ?? null : null;
   const selectedClient = selected?.kind === "client" ? snapshot.clients.find((c) => c.key === selected.clientKey) ?? null : null;
-  const visibleClientsCount = isDesktop ? snapshot.clients.length : snapshot.clients.filter((c) => !c.current).length;
+  const clientCount = snapshot.clients.length + Number(!isDesktop && !snapshot.clients.some((c) => c.current));
+  const desktopCount = snapshot.hosts.length;
   const connectedHostsCount = snapshot.hosts.filter((h) => h.connected && h.status === "open").length;
-  const discoveredHostsCount = snapshot.hosts.filter((h) => h.discovered).length;
   const defaultPairHost = (localEnv?.status === "open" ? localEnv : null) ?? orderedEnvs.find((e) => e.status === "open") ?? null;
   const pairingExpired = pairingState !== null && pairingState.pairing.expiresAt <= now;
 
@@ -388,7 +388,7 @@ export function DevicesSection() {
               </>
             )}
             <span className="text-subtle-foreground">
-              · {snapshot.clients.filter((c) => c.pairings.some((p) => p.hostId === selectedHost.id) && (isDesktop || !c.current)).length} paired clients
+              · {snapshot.clients.filter((c) => c.pairings.some((p) => p.hostId === selectedHost.id)).length} paired clients
             </span>
           </div>
         </>
@@ -540,12 +540,11 @@ export function DevicesSection() {
         <div className="flex flex-wrap items-center gap-1.5 text-[12.5px] text-muted-foreground">
           <Badge variant="secondary" className="h-5 gap-1 px-2 text-[12px] font-normal">
             <Laptop aria-hidden className="size-[13px]" />
-            {connectedHostsCount} {connectedHostsCount === 1 ? "desktop" : "desktops"}
-            {discoveredHostsCount > 0 && ` (+${discoveredHostsCount})`}
+            {desktopCount} {desktopCount === 1 ? "desktop" : "desktops"}
           </Badge>
           <Badge variant="secondary" className="h-5 gap-1 px-2 text-[12px] font-normal">
             <Globe aria-hidden className="size-[13px]" />
-            {visibleClientsCount} {visibleClientsCount === 1 ? "client" : "clients"}
+            {clientCount} {clientCount === 1 ? "client" : "clients"}
           </Badge>
         </div>
 

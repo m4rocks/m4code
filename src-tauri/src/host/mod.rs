@@ -34,6 +34,7 @@ use crate::store::db::{Db, now_ms};
 pub struct Published {
     pub thread: Option<String>,
     pub event: Event,
+    pub native_only: bool,
 }
 
 pub struct Host {
@@ -71,8 +72,8 @@ pub struct Host {
     discovered_peers: Mutex<HashMap<String, peers::DiscoveredPeer>>,
     /// Active WebSocket connections mapped to their paired device id.
     active_connections: Mutex<HashMap<String, String>>,
-    /// Active connections whose client page is currently hidden/backgrounded.
-    hidden_connections: Mutex<HashSet<String>>,
+    /// Windows reporting foreground presence, including unpaired local desktops. Peer sync sockets never report it.
+    visible_connections: Mutex<HashSet<String>>,
     /// Threads each live socket currently has open (`threads.get` / `threads.unsubscribe`).
     thread_viewers: Mutex<HashMap<String, HashSet<String>>>,
     /// Threads whose automatic GitHub cleanup or archive is waiting for those viewers to leave.
@@ -134,7 +135,7 @@ impl Host {
             skill_sync: Default::default(),
             discovered_peers: Default::default(),
             active_connections: Default::default(),
-            hidden_connections: Default::default(),
+            visible_connections: Default::default(),
             thread_viewers: Default::default(),
             deferred_github: Default::default(),
             github_recheck: Default::default(),
@@ -238,7 +239,7 @@ impl Host {
 
     pub fn unregister_device_connection(&self, connection_id: &str) {
         self.active_connections.lock().unwrap().remove(connection_id);
-        self.hidden_connections.lock().unwrap().remove(connection_id);
+        self.visible_connections.lock().unwrap().remove(connection_id);
     }
 
     /// Record that `connection_id` is (or is no longer) showing `thread_id`.
@@ -312,23 +313,12 @@ impl Host {
     }
 
     pub fn set_connection_visible(&self, connection_id: &str, visible: bool) {
+        let mut windows = self.visible_connections.lock().unwrap();
         if visible {
-            self.hidden_connections.lock().unwrap().remove(connection_id);
-        } else if self.active_connections.lock().unwrap().contains_key(connection_id) {
-            self.hidden_connections.lock().unwrap().insert(connection_id.to_string());
+            windows.insert(connection_id.to_string());
+        } else {
+            windows.remove(connection_id);
         }
-    }
-
-    /// Paired devices that currently have an open, visible client window connected to this host.
-    pub fn visible_devices(&self) -> HashSet<String> {
-        let hidden = self.hidden_connections.lock().unwrap();
-        self.active_connections
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(conn, _)| !hidden.contains(conn.as_str()))
-            .map(|(_, device)| device.clone())
-            .collect()
     }
 
     pub fn devices_with_status(&self, current_device: Option<&str>) -> Vec<Device> {
@@ -401,11 +391,11 @@ impl Host {
     }
 
     pub fn publish(&self, event: Event) {
-        let _ = self.events.send(Published { thread: None, event });
+        let _ = self.events.send(Published { thread: None, event, native_only: false });
     }
 
     pub fn publish_thread(&self, event: Event, thread: &str) {
-        let _ = self.events.send(Published { thread: Some(thread.to_string()), event });
+        let _ = self.events.send(Published { thread: Some(thread.to_string()), event, native_only: false });
     }
 
     // ---- settings -----------------------------------------------------------------------------------------------
@@ -809,9 +799,13 @@ impl Host {
         if !wanted {
             return;
         }
-        self.publish(Event::Notify { thread_id: thread_id.map(String::from), title: title.into(), body: body.into(), kind });
-        // Paired browsers hear it even while closed; an `Info` notice is only for a window that is open.
-        if kind != NotifyKind::Info {
+        // Decide once for both delivery paths. The native shell handles its own focus and notification policy.
+        let native_only = kind != NotifyKind::Info && (!self.visible_connections.lock().unwrap().is_empty()
+            || (kind == NotifyKind::Finished && thread_id.and_then(|id| self.db.thread(id))
+                .is_some_and(|thread| thread.parent_id.is_some() && !thread.side)));
+        let event = Event::Notify { thread_id: thread_id.map(String::from), title: title.into(), body: body.into(), kind };
+        let _ = self.events.send(Published { thread: None, event, native_only });
+        if !native_only && kind != NotifyKind::Info {
             push::deliver(self, thread_id, title, body, kind);
         }
     }
@@ -1292,6 +1286,29 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let host = Host::open(dir.path().to_path_buf()).unwrap();
         (host, dir)
+    }
+
+    #[test]
+    fn web_notices_wait_for_the_last_window_and_skip_child_completions() {
+        let (host, _dir) = host();
+        let mut events = host.subscribe();
+        let mut child = new_thread("/tmp", None, crate::harness::Harness::Claude);
+        child.parent_id = Some("parent".into());
+        host.db.insert_thread(&child).unwrap();
+        let mut delivered = |id: Option<&str>, kind| {
+            host.notify(id, "Session", "Notice", kind);
+            !events.try_recv().unwrap().native_only
+        };
+        host.register_device_connection("peer", "mesh");
+        assert!(delivered(None, NotifyKind::Finished));
+        host.set_connection_visible("local", true);
+        host.set_connection_visible("phone", true);
+        host.set_connection_visible("phone", false);
+        assert!(!delivered(None, NotifyKind::NeedsYou));
+        host.unregister_device_connection("local");
+        assert!(delivered(None, NotifyKind::NeedsYou));
+        assert!(!delivered(Some(&child.id), NotifyKind::Finished));
+        assert!(delivered(Some(&child.id), NotifyKind::Failed));
     }
 
     #[test]

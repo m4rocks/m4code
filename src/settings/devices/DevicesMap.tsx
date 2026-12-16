@@ -188,7 +188,7 @@ function buildGraph(
   let anchorNodeId: string | null = null;
   if (!isDesktop) {
     anchorNodeId = "self";
-    const connectedCount = snapshot.hosts.filter((h) => h.connected && h.status === "open").length;
+    const linked = snapshot.hosts.filter((h) => h.connected);
     nodes.push({
       id: "self",
       type: "deviceBadge",
@@ -196,8 +196,8 @@ function buildGraph(
       data: {
         target: { kind: "self" },
         label: selfLabel,
-        subtitle: connectedCount > 0 ? `this client · ${connectedCount} linked` : "this client",
-        dotTone: connectedCount > 0 ? "online" : "offline",
+        subtitle: linked.length > 0 ? `this client · ${linked.length} linked` : "this client",
+        dotTone: linked.some((host) => host.status === "open") ? "online" : "offline",
         iconKind: "browser",
         isSelf: true,
         selected: selected?.kind === "self",

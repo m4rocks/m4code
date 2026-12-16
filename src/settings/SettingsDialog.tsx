@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   FolderOpen,
+  GitBranch,
   Info,
   LayoutGrid,
   MessagesSquare,
@@ -31,6 +32,7 @@ import { ignoreNextNavPop, setSettingsHistoryActive } from "@/shell/useMobileNav
 import { Button } from "@/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/ui/dialog";
 import { Input } from "@/ui/input";
+import { Switch } from "@/ui/switch";
 import { Spinner } from "@/ui/spinner";
 
 import { AboutSection } from "./AboutSection";
@@ -41,12 +43,13 @@ import { SessionsSection } from "./SessionsSection";
 import { WorktreesSection } from "./WorktreesSection";
 import { HarnessSection } from "./harness/HarnessSection";
 import { DeviceScopeSelect, ScopeBadge, SettingRow, SettingsSection, type SettingsEnv } from "./rows";
-import { applyTheme, themeSetting } from "./settings.logic";
+import { writeSetting } from "./writer";
+import { applyTheme, settingFlag, themeSetting } from "./settings.logic";
 import { SkillsSection } from "./skills/SkillsSection";
 
 const DevicesSection = lazy(() => import("./devices/DevicesSection").then((m) => ({ default: m.DevicesSection })));
 
-type PageId = "general" | "sessions" | "harnesses" | "projects" | "skills" | "notifications" | "devices" | "updates" | "about";
+type PageId = "general" | "sessions" | "sourceControl" | "harnesses" | "projects" | "skills" | "notifications" | "devices" | "updates" | "about";
 
 type PageScope = "synced" | "perDevice" | "local" | "mixed" | "none";
 
@@ -62,6 +65,7 @@ const PAGES: Page[] = [
   { id: "general", label: "General", blurb: "Appearance syncs across all connected devices; system and terminal settings stay local.", icon: Settings2, scope: "mixed" },
   { id: "sessions", label: "Sessions", blurb: "What a new session starts with, how a running one behaves, and what happens at a usage limit.", icon: MessagesSquare, scope: "synced" },
   { id: "harnesses", label: "Harnesses", blurb: "Which coding agents this device runs, their models, and what each one can do.", icon: Bot, scope: "perDevice" },
+  { id: "sourceControl", label: "Source Control", blurb: "How agents credit their work in Git and pull requests.", icon: GitBranch, scope: "synced" },
   { id: "projects", label: "Projects", blurb: "The folders sessions run in on this device, the name each one shows, and the worktrees m4code made.", icon: FolderOpen, scope: "perDevice" },
   { id: "skills", label: "Skills", blurb: "The skill packages installed for your agents, synced globally across every connected device.", icon: LayoutGrid, scope: "synced" },
   { id: "notifications", label: "Notifications", blurb: "Which notices hosts send when a session finishes, needs you, fails, or hits a limit.", icon: Bell, scope: "synced" },
@@ -82,6 +86,25 @@ function pageScopeLabel(scope: PageScope, multiDevice: boolean): string | null {
     case "none":
       return null;
   }
+}
+
+function SourceControlSection() {
+  const disabled = useAppStore((s) => settingFlag(s.settings, "disable_agent_attribution", false));
+  return (
+    <SettingsSection title="Attribution">
+      <SettingRow
+        label="Disable agent credits"
+        description="Remove agent credits from commits and pull requests made through m4code. Ask every agent to omit credits when running its own commands."
+        control={
+          <Switch
+            aria-label="Disable agent credits"
+            checked={disabled}
+            onCheckedChange={(next) => writeSetting("disable_agent_attribution", next)}
+          />
+        }
+      />
+    </SettingsSection>
+  );
 }
 
 function ProjectsPage({ hostId }: { hostId?: string | null }) {
@@ -186,6 +209,7 @@ function PageContent({
 }) {
   switch (page) {
     case "general": return <GeneralSection key={hostId ?? "primary"} envs={envs} hostId={hostId} onPickHost={onPickHost} />;
+    case "sourceControl": return <SourceControlSection />;
     case "sessions": return <SessionsSection />;
     case "harnesses": return <HarnessSection key={hostId ?? "primary"} hostId={hostId} />;
     case "projects": return <ProjectsPage key={hostId ?? "primary"} hostId={hostId} />;

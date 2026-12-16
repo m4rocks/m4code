@@ -1,3 +1,4 @@
+import { PendingRequestCard } from "@/chat/dock/PendingRequests";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Editor, JSONContent } from "@tiptap/react";
 import { ArrowUp, Clock, CornerDownRight, Paperclip, Square, WifiOff } from "lucide-react";
@@ -588,6 +589,9 @@ export function Composer({
               />
             )}
 
+            {threadId !== null && state?.pending.length ? (
+              <PendingRequestCard threadId={threadId} requests={state.pending} />
+            ) : null}
             {threadId !== null && <SessionStatusNotice thread={summary} />}
 
             {offlineHostName !== null && (

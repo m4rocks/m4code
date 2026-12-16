@@ -963,6 +963,18 @@ impl Actor {
                         Some(answers) => {
                             let mut content = Map::new();
                             for field in &waiting.fields {
+                                if field.kind == ElicitationKind::MultiChoice
+                                    && let Some(note) = &field.note
+                                    && let Some(typed) = answers.get(&note.field).and_then(Value::as_str)
+                                {
+                                    let mut selected = answers.get(&field.field).and_then(Value::as_array).cloned().unwrap_or_default();
+                                    if let Some(other) = &note.value && !selected.contains(&json!(other)) {
+                                        selected.push(json!(other));
+                                    }
+                                    content.insert(field.field.clone(), Value::Array(selected));
+                                    content.insert(note.field.clone(), json!(typed));
+                                    continue;
+                                }
                                 // An answer of the user's own to a choice goes to the field the agent gave for it, and
                                 // the choice takes the option that says so ("None of the above").
                                 if let (Some(note), Some(Value::String(typed))) =
@@ -1154,6 +1166,14 @@ impl Actor {
         self.connection.is_some() && !self.gone
     }
 
+    fn prompt_blocks(&self, text: &str) -> Vec<Value> {
+        let mut blocks = vec![json!({"type": "text", "text": text})];
+        if !text.starts_with('/') && self.host.settings().disable_agent_attribution {
+            blocks.push(json!({"type": "text", "text": "\n\nSource control preference: omit AI co-author trailers, generated-by footers and agent credits from commits, pull requests and merge messages. Preserve human attribution."}));
+        }
+        blocks
+    }
+
     async fn steer(&mut self, message: QueuedMessage) {
         let adapter = self.harness.adapter();
         match decide_steer(adapter, !message.attachments.is_empty()) {
@@ -1170,7 +1190,7 @@ impl Actor {
                 else {
                     return;
                 };
-                let mut prompt = vec![json!({"type": "text", "text": message.text})];
+                let mut prompt = self.prompt_blocks(&message.text);
                 if adapter.steering_accepts_attachments {
                     for attachment in &message.attachments {
                         if let Some(block) = self.host.attachment_block(attachment, &self.id) {
@@ -1347,7 +1367,7 @@ impl Actor {
         } else {
             message.text.clone()
         };
-        let mut prompt = vec![json!({"type": "text", "text": text})];
+        let mut prompt = self.prompt_blocks(&text);
         for attachment in &message.attachments {
             if let Some(block) = self.host.attachment_block(attachment, &self.id) {
                 prompt.push(block);

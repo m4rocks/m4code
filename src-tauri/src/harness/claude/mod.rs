@@ -237,6 +237,9 @@ pub fn prepare_session(
     let mut allowed = crate::mcp::allowed_tools(tools_off);
     allowed.push("mcp__m4code__workspace_context".into());
     let mut session_settings = trim::session_settings(&settings.limits);
+    if settings.disable_agent_attribution {
+        session_settings["attribution"] = json!({"commit": "", "pr": ""});
+    }
     if !settings.auto_compact
         && let Some(obj) = session_settings.as_object_mut()
     {
@@ -478,6 +481,13 @@ mod tests {
 
         fs::write(home.path().join("settings.json"), r#"{"env":{"CLAUDE_CODE_ENTRYPOINT":"custom-entry"}}"#).unwrap();
         assert_eq!(entrypoint_from(Some(home.path())), "custom-entry");
+    }
+
+    #[test]
+    fn disabled_credits_override_both_claude_attribution_defaults() {
+        let settings = crate::store::Settings { disable_agent_attribution: true, ..Default::default() };
+        let (_, meta) = prepare_session(Path::new("claude"), None, false, &[], &settings);
+        assert_eq!(meta["claudeCode"]["options"]["settings"]["attribution"], json!({"commit": "", "pr": ""}));
     }
 
     #[test]

@@ -71,13 +71,7 @@ fn clip(text: &str) -> &str {
 /// Sends a notice to every subscribed browser, off the caller's thread. A subscription the push service no longer
 /// knows (the browser unsubscribed, or the app was removed) is dropped.
 pub fn deliver(host: &Arc<Host>, thread_id: Option<&str>, title: &str, body: &str, kind: NotifyKind) {
-    let visible = host.visible_devices();
-    let subscriptions: Vec<_> = host
-        .db
-        .push_subscriptions()
-        .into_iter()
-        .filter(|s| !visible.contains(&s.device_id))
-        .collect();
+    let subscriptions = host.db.push_subscriptions();
     if subscriptions.is_empty() {
         return;
     }

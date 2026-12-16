@@ -3,7 +3,6 @@ import { useScreenAwake } from "@/hooks/useScreenAwake";
 import { useAppStore } from "@/runtime/store";
 
 import { ChatTimeline } from "./timeline/ChatTimeline";
-import { PendingRequestCard } from "./dock/PendingRequests";
 import { QueueDock } from "./dock/QueueDock";
 
 /**
@@ -15,23 +14,18 @@ import { QueueDock } from "./dock/QueueDock";
  */
 export function ChatView({ threadId }: { threadId: string }) {
   const state = useAppStore((store) => store.details[threadId]?.state) ?? null;
-  const pending = state?.pending ?? [];
   const queued = state?.queued ?? [];
-  const dock = pending.length > 0 || queued.length > 0;
   // A phone stays lit while the open session works, so its turn can be watched through.
   useScreenAwake(useAppStore((store) => store.threads[threadId]?.status === "working"));
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
       <ChatTimeline threadId={threadId} />
-      {dock ? (
+      {queued.length > 0 ? (
         <div className="shrink-0 px-6">
           <div className="mx-auto flex w-full max-w-3xl flex-col gap-[6px] pb-[6px]">
             {/* The old app's order: the queue's chip and tray, then the question card, then where you type. */}
             <QueueDock threadId={threadId} queued={queued} />
-            {pending.length > 0 ? (
-              <PendingRequestCard threadId={threadId} requests={pending} />
-            ) : null}
           </div>
         </div>
       ) : null}

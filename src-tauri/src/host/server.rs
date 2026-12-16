@@ -387,6 +387,9 @@ async fn connection(host: Arc<Host>, socket: WebSocket, identity: Identity, toke
                     }
                     continue;
                 }
+                if published.native_only {
+                    continue;
+                }
                 if let Some(thread) = &published.thread
                     && !client.lock().await.subscriptions.contains(thread)
                 {
@@ -458,7 +461,9 @@ async fn connection(host: Arc<Host>, socket: WebSocket, identity: Identity, toke
         let out = out_tx.clone();
         let caller = terminals::Caller { connection: connection.clone(), scopes: scopes.clone() };
         // Each call runs on its own task so a slow one (a git push) never holds up the socket.
-        tokio::spawn(terminals::as_caller(caller, async move {
+        // Visibility must be applied in socket order and cannot outlive the disconnect guard.
+        let presence = method == "host.visibility";
+        let call = terminals::as_caller(caller, async move {
             let result = {
                 let mut client = client.lock().await;
                 // Subscriptions change the client; everything else only reads it, so release it before long work.
@@ -475,7 +480,12 @@ async fn connection(host: Arc<Host>, socket: WebSocket, identity: Identity, toke
                 Err(RpcError { code, message }) => json!({"jsonrpc": "2.0", "id": id, "error": {"code": code.rpc_code(), "message": message, "data": {"code": code}}}),
             };
             send(&out, reply.to_string()).await;
-        }));
+        });
+        if presence {
+            call.await;
+        } else {
+            tokio::spawn(call);
+        }
     }
     forward.abort();
     // Its terminals belong to this socket: close them so no PTY outlives the connection that drove it.

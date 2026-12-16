@@ -129,7 +129,10 @@ describe("buildNetworkSnapshot", () => {
       [{ env: env("a", "Alpha", "offline"), devices: null, peers: [] }],
       cache,
       9000,
+      "phone",
     );
+    expect(allOffline.clients[0]?.current).toBe(true);
+    expect(allOffline.clients[0]?.online).toBe(false);
     expect(allOffline.scannedAt).toBe(1000);
     expect(allOffline.clients[0]?.pairings).toEqual([{ hostId: "a", hostName: "Alpha", deviceId: "a-1", canRevoke: false }]);
   });

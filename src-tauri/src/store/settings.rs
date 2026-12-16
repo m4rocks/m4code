@@ -122,6 +122,8 @@ pub struct Settings {
     /// Whether m4code sends a one-time notice to the working model when usage reaches 90% (Settings → General).
     #[serde(default = "default_auto_compact")]
     pub notify_model_on_limit: bool,
+    #[serde(default)]
+    pub disable_agent_attribution: bool,
     /// Whether the host tells the desktop it finished a turn (`notify_finished`). The four switches are the
     /// Notifications page; `Host::notify` reads them, so a kind that is off is never sent at all.
     #[serde(default = "default_notify")]
@@ -182,6 +184,7 @@ impl Default for Settings {
             auto_compact_threshold: default_auto_compact_threshold(),
             usage_display: Default::default(),
             notify_model_on_limit: true,
+            disable_agent_attribution: false,
             notify_finished: true,
             notify_needs_you: true,
             notify_failed: true,
