@@ -103,13 +103,37 @@ describe("UsageFooter", () => {
     expect(content?.className).toContain("select-none!");
   });
 
-  it("opens usage details on a tap without hover", () => {
+  it("folds to the window closest to its limit on a touch screen, and opens to rows that each show both windows", () => {
     vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    useAppStore.setState({
+      usage: [
+        usageWindow(),
+        usageWindow({ id: "seven_day", label: "7-day", usedPct: 80, resetsAt: NOW + 3 * 24 * 60 * MINUTE, windowDurationMins: 7 * 24 * 60 }),
+      ],
+    });
+    render(<UsageFooter />);
+
+    const summary = screen.getByRole("button", { name: /Show usage limits.*Claude Code 7-day: 80% used/ });
+    expect(screen.getByText("7d 80%")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Refresh usage limits/ })).toBeNull();
+
+    fireEvent.click(summary);
+    expect(localStorage.getItem("m4code.usageFooterOpen")).toBe("1");
+    fireEvent.click(screen.getByRole("button", { name: /Claude Code 5-hour: 45% used.*7-day: 80% used/ }));
+    expect(screen.getByText("45% (55% left)")).toBeTruthy();
+    expect(screen.getByText("80% (20% left)")).toBeTruthy();
+    expect(screen.getByText("Ahead (+25%)")).toBeTruthy();
+  });
+
+  it("folds again when hidden on a touch screen", () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    localStorage.setItem("m4code.usageFooterOpen", "1");
     useAppStore.setState({ usage: [usageWindow()] });
     render(<UsageFooter />);
-    fireEvent.click(screen.getByRole("button", { name: /Claude Code 5-hour/ }));
-    expect(screen.getByText("45% (55% left)")).toBeTruthy();
-    expect(screen.getByText("Ahead (+25%)")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Hide usage limits" }));
+    expect(screen.getByRole("button", { name: /Show usage limits/ })).toBeTruthy();
+    expect(localStorage.getItem("m4code.usageFooterOpen")).toBe("0");
   });
 
   it("shows a clean popover for a window with no reading yet", () => {
