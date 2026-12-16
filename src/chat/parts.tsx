@@ -27,7 +27,8 @@ export function MessageActionButton({
   );
 }
 
-/** `dock::chip`: the pill above the message box that folds live state into one line. */
+/** `dock::chip`: the pill above the message box that folds live state into one line. It floats over the conversation,
+ * so it is raised like a popover. */
 export function DockChip({
   children,
   lead,
@@ -45,11 +46,12 @@ export function DockChip({
       aria-expanded={open}
       onClick={onClick}
       className={cn(
-        "flex h-7 shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] outline-none transition-colors",
+        "flex h-7 shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] shadow-xl ring-1 ring-foreground/10 outline-none transition-colors",
         open
           ? "bg-accent text-foreground"
-          : "bg-card text-muted-foreground hover:bg-row-hover hover:text-foreground",
-        "focus-visible:bg-row-hover focus-visible:text-foreground",
+          : "bg-popover text-muted-foreground hover:text-foreground",
+        // Kept opaque under a pointer or focus: `row-hover` is translucent and would show the conversation through it.
+        "focus-visible:text-foreground focus-visible:ring-ring",
       )}
     >
       <span className="flex shrink-0 items-center">{lead}</span>

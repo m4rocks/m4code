@@ -1,5 +1,7 @@
 import { create } from "zustand";
 
+import { NARROW_QUERY } from "@/hooks/useMediaQuery";
+
 import { api } from "./api";
 import { loadThread, releaseThread } from "./details";
 import { patchThreadOptimistic, useAppStore } from "./store";
@@ -28,6 +30,13 @@ const LAST_THREAD_KEY = "m4code.selection.threadId";
 
 let selectionRestored = false;
 let userSelected = false;
+/** The session a launch asked for (`restoreToThread`), which a phone opens too. */
+let launchThreadId: string | null = null;
+
+/** A phone opens on its session list, so it reopens no session behind it: that would also mark it read unseen. */
+function opensOnList(): boolean {
+  return typeof matchMedia === "function" && matchMedia(NARROW_QUERY).matches;
+}
 
 function readLastThreadId(): string | null {
   try {
@@ -48,8 +57,9 @@ function writeLastThreadId(id: string | null): void {
 }
 
 /**
- * Restores the session that was open when the app was last closed, once a host welcome brings it in. Does nothing if
- * the user has already picked a session (or navigated to Home) since startup.
+ * Restores the session that was open when the app was last closed, or the one a launch named, once a host welcome
+ * brings it in. A phone restores only a named one. Does nothing if the user has already picked a session (or
+ * navigated to Home) since startup.
  */
 export function tryRestoreSelection(): void {
   if (selectionRestored || userSelected) return;
@@ -57,7 +67,7 @@ export function tryRestoreSelection(): void {
     selectionRestored = true;
     return;
   }
-  const lastId = readLastThreadId();
+  const lastId = launchThreadId ?? (opensOnList() ? null : readLastThreadId());
   if (lastId === null) {
     selectionRestored = true;
     return;
@@ -73,13 +83,14 @@ export function tryRestoreSelection(): void {
  * any host said hello cannot be routed to the host that has it.
  */
 export function restoreToThread(id: string): void {
-  writeLastThreadId(id);
+  launchThreadId = id;
 }
 
 /** Resets the one-shot startup restore state, for unit tests. */
 export function resetSelectionRestore(): void {
   selectionRestored = false;
   userSelected = false;
+  launchThreadId = null;
 }
 
 export const useSelection = create<SelectionState>()((set, get) => ({

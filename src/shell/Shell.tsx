@@ -5,7 +5,6 @@ import { ContextPanel } from "@/context/ContextPanel";
 import { Home } from "@/home/Home";
 import { useNarrow, useWindowMinWidth } from "@/hooks/useMediaQuery";
 import { useVisualViewport } from "@/hooks/useVisualViewport";
-import { isIos } from "@/lib/pwa";
 import { cn } from "@/lib/utils";
 import { currentRuntime } from "@/runtime/boot";
 import { useSelection } from "@/runtime/selection";
@@ -51,10 +50,9 @@ export function Shell() {
   const split = useShellLayout((state) => state.split);
   const threadId = useSelection((state) => state.threadId);
 
-  // A launch from the "New session" shortcut or another app's share sheet lands on the new session's box.
-  const [mobilePage, setMobilePage] = useState<MobilePage>(() =>
-    threadId === null && launchIntent === null ? "sessions" : "thread",
-  );
+  // A phone opens on the session list (which is also why it restores no session behind it, `tryRestoreSelection`).
+  // Only a launch that names where to go skips it: a tapped notice opens its session, and the "New session" shortcut or a share lands on the new box.
+  const [mobilePage, setMobilePage] = useState<MobilePage>(() => (launchIntent === null ? "sessions" : "thread"));
   const narrowRef = useRef(narrow);
   useEffect(() => {
     narrowRef.current = narrow;
@@ -246,7 +244,6 @@ export function Shell() {
       )}
       // The bottom inset is `[data-shell]` in theme.css: it gives way while the keyboard is up.
       data-shell=""
-      data-ios={narrow && isIos() ? "" : undefined}
       data-keyboard={narrow && viewport.keyboardOpen ? "" : undefined}
       style={{
         ...(narrow && viewport.height !== null ? { height: `${viewport.height}px` } : undefined),
@@ -310,7 +307,10 @@ export function Shell() {
           <div
             inert={mobilePage !== "sessions"}
             className={cn(
-              "absolute inset-0 z-10 flex min-h-0 flex-col bg-sidebar",
+              // The conversation's colour, not the desktop sidebar's, for the page and every row on it: iOS tints the
+              // status bar from whatever lies at the top when it samples, which lagged a page behind, and the shell's
+              // bottom inset below is this colour too.
+              "absolute inset-0 z-10 flex min-h-0 flex-col bg-background [--sidebar:var(--background)]",
               pageMotion === "push" && "animate-[page-push-under_280ms_cubic-bezier(0.32,0.72,0,1)_both]",
               pageMotion === "pop" && "animate-[page-pop-under_240ms_cubic-bezier(0.32,0.72,0,1)_both]",
             )}
