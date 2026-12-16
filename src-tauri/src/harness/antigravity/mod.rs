@@ -113,13 +113,30 @@ pub const ADAPTER: Adapter = Adapter {
     tidy: || {},
 };
 
+/// The release from which agy loads a client's MCP server up front when `_meta` names it eager.
+const EAGER_MCP_SERVERS_RELEASE: [u64; 3] = [1, 5, 26];
+
 /// agy writes an MCP server's instructions to `instructions.md` and only points its prompt at the file, which the model
 /// rarely opens, so m4code's instructions (links, generative UI, its tools) go into the system prompt itself. agy says
-/// at `initialize` that it takes them (`agentCapabilities._meta.antigravity.systemPrompt.append`, 1.5 and later), as
-/// T3 Code found; an agy that does not say so is sent nothing.
+/// at `initialize` that it takes them (`agentCapabilities._meta.antigravity.systemPrompt.append`, 1.5 and later); an
+/// agy that does not say so is sent none. From 1.5.26 it also loads m4code's MCP server eagerly, so the model sees
+/// m4code's tools themselves rather than reaching them through `call_mcp_tool`. Both as T3 Code does.
 fn system_prompt_append(initialized: &serde_json::Value, instructions: &str) -> Option<serde_json::Value> {
-    let offered = initialized["agentCapabilities"]["_meta"]["antigravity"]["systemPrompt"]["append"] == true;
-    offered.then(|| serde_json::json!({ "antigravity": { "systemPrompt": { "append": instructions } } }))
+    let mut antigravity = serde_json::Map::new();
+    if initialized["agentCapabilities"]["_meta"]["antigravity"]["systemPrompt"]["append"] == true {
+        antigravity.insert("systemPrompt".into(), serde_json::json!({ "append": instructions }));
+    }
+    if version_of(initialized).is_some_and(|version| version >= EAGER_MCP_SERVERS_RELEASE) {
+        antigravity.insert("eagerMcpServers".into(), serde_json::json!(["m4code"]));
+    }
+    (!antigravity.is_empty()).then(|| serde_json::json!({ "antigravity": antigravity }))
+}
+
+/// `1.5.29` from `agentInfo.version`, ignoring anything after the third number (`1.5.29-beta`).
+fn version_of(initialized: &serde_json::Value) -> Option<[u64; 3]> {
+    let text = initialized["agentInfo"]["version"].as_str()?;
+    let mut parts = text.trim().trim_start_matches('v').split(['.', '-', '+']).map(str::parse::<u64>);
+    Some([parts.next()?.ok()?, parts.next()?.ok()?, parts.next()?.ok()?])
 }
 
 pub(crate) fn spawned_subagent_id(text: &str) -> Option<String> {
