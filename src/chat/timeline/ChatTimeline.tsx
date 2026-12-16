@@ -58,7 +58,7 @@ const EMPTY_SPANS: TurnSpan[] = [];
 const EMPTY_QUEUED: QueuedMessage[] = [];
 
 type TimelineItem =
-  | { kind: "row"; key: string; row: TimelineRow }
+  | { kind: "row"; key: string; row: TimelineRow; streaming?: boolean }
   | { kind: "activity"; key: string; block: ActivityBlockData }
   | { kind: "subagents"; key: string; group: SubagentGroupData }
   | { kind: "starting"; key: string };
@@ -109,11 +109,13 @@ interface StepRowProps {
   checkpoints: Checkpoint[];
   config: ConfigOption[];
   readOnly: boolean;
+  streaming: boolean;
 }
 
 function areStepRowPropsEqual(prev: StepRowProps, next: StepRowProps): boolean {
   return (
     prev.threadId === next.threadId &&
+    prev.streaming === next.streaming &&
     prev.readOnly === next.readOnly &&
     prev.checkpoints === next.checkpoints &&
     prev.config === next.config &&
@@ -127,6 +129,7 @@ const StepRow = memo(function StepRow({
   checkpoints,
   config,
   readOnly,
+  streaming,
 }: StepRowProps) {
   switch (row.kind) {
     case "user":
@@ -140,7 +143,7 @@ const StepRow = memo(function StepRow({
         />
       );
     case "agent":
-      return <AgentMessageRow threadId={threadId} row={row} readOnly={readOnly} />;
+      return <AgentMessageRow streaming={streaming} threadId={threadId} row={row} readOnly={readOnly} />;
     case "notice":
       return <NoticeRow row={row} />;
     case "boundary":
@@ -277,6 +280,8 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
     });
   }
   const anchor = turn.anchored ? latestUserIndex : undefined;
+  // The sent bubble rises in once per turn: a row remounted by the virtualizer must not play it again.
+  const [animated, setAnimated] = useState<number | null>(null);
 
   // Opening an existing session lands at the bottom once across its initial measurements, then never autoscrolls
   // as the agent streams.
@@ -501,6 +506,10 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
                     // and redrawing those as a footer fades in under a quick pointer could leave a row blank.
                     top: virtual.start,
                   }}
+                  data-sent={(virtual.index === anchor && animated !== turn.count) || undefined}
+                  onAnimationEnd={virtual.index === anchor ? (event) => {
+                    if (event.animationName === "sent-message") setAnimated(turn.count);
+                  } : undefined}
                   className={`px-6 ${lastEntryRow ? "pb-8" : "pb-4"}`}
                 >
                   <div
@@ -536,6 +545,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
                       <StepRow
                         threadId={threadId}
                         row={item.row}
+                        streaming={item.streaming === true}
                         checkpoints={item.row.kind === "user" ? checkpoints : EMPTY_CHECKPOINTS}
                         config={item.row.kind === "user" ? config : EMPTY_CONFIG}
                         readOnly={readOnly}

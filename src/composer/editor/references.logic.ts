@@ -49,7 +49,7 @@ const REFERENCE =
 const FENCE = /(```[\s\S]*?(?:```|$))/;
 
 /** A message split into its text and the references in it, in order. Fenced code is left as text. */
-export function parseReferences(text: string): (string | InlineReference)[] {
+export function parseReferences(text: string, { attachmentsOnly = false }: { attachmentsOnly?: boolean } = {}): (string | InlineReference)[] {
   const out: (string | InlineReference)[] = [];
   const push = (part: string | InlineReference) => {
     if (typeof part === "string" && typeof out[out.length - 1] === "string") out[out.length - 1] += part;
@@ -65,7 +65,8 @@ export function parseReferences(text: string): (string | InlineReference)[] {
       push(chunk.slice(at, match.index));
       at = match.index + match[0].length;
       const [whole, name, symbolPath, symbolLine, title, id, attachmentKind, imageIndex, attachmentName, file] = match;
-      if (name !== undefined) push({ kind: "symbol", path: symbolPath!, line: Number(symbolLine), name });
+      if (attachmentsOnly && attachmentKind === undefined) push(whole);
+      else if (name !== undefined) push({ kind: "symbol", path: symbolPath!, line: Number(symbolLine), name });
       else if (title !== undefined) push({ kind: "session", id: id!, title });
       else if (attachmentKind !== undefined)
         push({

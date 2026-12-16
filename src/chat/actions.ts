@@ -5,8 +5,9 @@ import type { Checkpoint } from "@/protocol/Checkpoint";
 import type { ConfigOption } from "@/protocol/ConfigOption";
 import type { QueuedMessage } from "@/protocol/QueuedMessage";
 import { api, call } from "@/runtime/api";
+import { usePendingSends } from "@/runtime/pendingSends";
 import { useSelection } from "@/runtime/selection";
-import { patchThreadOptimistic, patchThreadStateOptimistic } from "@/runtime/store";
+import { patchThreadOptimistic, patchThreadStateOptimistic, useAppStore } from "@/runtime/store";
 import { useShellLayout } from "@/shell/layout";
 
 import { clipQuote, useComposerDraft } from "@/composer/composerDraft";
@@ -123,10 +124,17 @@ export async function sendQueuedNow(threadId: string, message: QueuedMessage): P
     ...state,
     queued: state.queued.filter((item) => item.id !== id),
   }));
+  const pendingId = usePendingSends.getState().add({
+    threadId,
+    text,
+    origin: origin ?? { kind: "steer" },
+    after: useAppStore.getState().details[threadId]?.entries.length ?? 0,
+  });
   try {
     await api.sendMessage({ threadId, text, attachments, steer: true, origin });
     await api.removeQueued(threadId, id);
   } catch (error) {
+    usePendingSends.getState().remove(threadId, [pendingId]);
     rollback?.();
     notifyFailure("Could not send the queued message", error);
   }

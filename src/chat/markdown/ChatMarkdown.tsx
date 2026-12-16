@@ -1,5 +1,5 @@
 import { Check, Copy, FileCode, Link as LinkIcon } from "lucide-react";
-import { Children, createContext, memo, useContext, useEffect, useState, type MouseEvent, type ReactNode } from "react";
+import { Children, createContext, memo, useCallback, useContext, useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
@@ -136,7 +136,7 @@ const Anchor: NonNullable<Components["a"]> = ({ node: _node, href, children, ...
   // plain text instead of a link that swallows the click.
   const target = linkTarget(href ?? "", selectedCwd());
   if (target.kind === "none") {
-    return <span className="text-foreground">{children}</span>;
+    return <span className="text-foreground"><Prose>{children}</Prose></span>;
   }
   return (
     <a
@@ -145,10 +145,35 @@ const Anchor: NonNullable<Components["a"]> = ({ node: _node, href, children, ...
       className="text-foreground underline underline-offset-2 hover:text-muted-foreground"
     >
       {target.kind === "file" ? <FileCode aria-hidden className="mr-1 inline size-[0.9em] align-[-0.1em]" /> : <LinkIcon aria-hidden className="mr-1 inline size-[0.9em] align-[-0.1em]" />}
-      {children}
+      <Prose>{children}</Prose>
     </a>
   );
 };
+
+const Streaming = createContext(false);
+
+// Keep each word mounted as tokens extend it. Markdown elements (especially code and
+// references) retain their own renderers, and completed replies go back to plain text.
+function Prose({ children }: { children: ReactNode }) {
+  const streaming = useContext(Streaming);
+  // A chunk may bring several words at once. Stagger only newly mounted spans
+  // and cap the delay so a long paste never leaves the reader waiting.
+  const nextWord = useRef(0);
+  const stagger = useCallback((word: HTMLSpanElement | null) => {
+    if (!word) return;
+    const now = performance.now();
+    const delay = Math.min(120, Math.max(0, nextWord.current - now));
+    word.style.animationDelay = `${delay}ms`;
+    nextWord.current = now + delay + 24;
+  }, []);
+  if (!streaming) return children;
+  return Children.map(children, (child) => {
+    if (typeof child !== "string") return child;
+    return child.split(/(\s+)/).map((part, index) =>
+      index % 2 || !part ? part : <span ref={stagger} className="reply-word" key={index}>{part}</span>,
+    );
+  });
+}
 
 const components: Components = {
   pre: ({ node: _node, children }) => <CodeFence>{children}</CodeFence>,
@@ -160,18 +185,22 @@ const components: Components = {
       {children}
     </code>
   ),
-  p: ({ node: _node, ...props }) => <p className="my-4 leading-[1.6] first:mt-0 last:mb-0" {...props} />,
+  p: ({ node: _node, children, ...props }) => (
+    <p className="my-4 leading-[1.6] first:mt-0 last:mb-0" {...props}><Prose>{children}</Prose></p>
+  ),
   a: Anchor,
+  strong: ({ children }) => <strong><Prose>{children}</Prose></strong>,
+  em: ({ children }) => <em><Prose>{children}</Prose></em>,
   ul: ({ node: _node, ...props }) => (
     <ul className="my-4 list-disc space-y-1 pl-[1.1em] marker:text-inherit" {...props} />
   ),
   ol: ({ node: _node, ...props }) => (
     <ol className="my-4 list-decimal space-y-1 pl-[1.4em] marker:text-inherit" {...props} />
   ),
-  li: ({ node: _node, ...props }) => <li className="leading-[1.6]" {...props} />,
-  h1: ({ node: _node, ...props }) => <h1 className="mt-4 mb-2 text-[1.3em] leading-[1.35] font-semibold" {...props} />,
-  h2: ({ node: _node, ...props }) => <h2 className="mt-4 mb-2 text-[1.15em] leading-[1.4] font-semibold" {...props} />,
-  h3: ({ node: _node, ...props }) => <h3 className="mt-3 mb-1.5 text-[1.05em] leading-[1.4] font-semibold" {...props} />,
+  li: ({ node: _node, children, ...props }) => <li className="leading-[1.6]" {...props}><Prose>{children}</Prose></li>,
+  h1: ({ children }) => <h1 className="mt-4 mb-2 text-[1.3em] leading-[1.35] font-semibold"><Prose>{children}</Prose></h1>,
+  h2: ({ children }) => <h2 className="mt-4 mb-2 text-[1.15em] leading-[1.4] font-semibold"><Prose>{children}</Prose></h2>,
+  h3: ({ children }) => <h3 className="mt-3 mb-1.5 text-[1.05em] leading-[1.4] font-semibold"><Prose>{children}</Prose></h3>,
   blockquote: ({ node: _node, ...props }) => (
     <blockquote {...props} className="my-4 border-l-[3px] border-muted-foreground pl-4 text-muted-foreground" />
   ),
@@ -322,11 +351,13 @@ function selectedCwd(): string | null {
 export const ChatMarkdown = memo(function ChatMarkdown({
   text: source,
   inline = false,
+  streaming = false,
   sentIn = null,
   className,
 }: {
   text: string;
   inline?: boolean;
+  streaming?: boolean;
   /** For the user's own message, the session it was sent in: its references and quotes are drawn as the composer drew them. */
   sentIn?: string | null;
   className?: string;
@@ -352,9 +383,11 @@ export const ChatMarkdown = memo(function ChatMarkdown({
         onClick={handleLinkClick}
         className={cn("min-w-0 text-[15px] leading-[1.6] break-words text-foreground select-text", className)}
       >
-        {blocks.map((block, index) => (
-          <MarkdownBlock key={index} text={block} sent={sent} />
-        ))}
+        <Streaming.Provider value={streaming}>
+          {blocks.map((block, index) => (
+            <MarkdownBlock key={index} text={block} sent={sent} />
+          ))}
+        </Streaming.Provider>
       </div>
     </SentIn.Provider>
   );

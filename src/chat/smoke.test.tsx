@@ -1,8 +1,9 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { ThreadDetail } from "@/protocol/ThreadDetail";
+import { api } from "@/runtime/api";
 import { usePendingSends } from "@/runtime/pendingSends";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
@@ -104,6 +105,7 @@ const originalRect = Element.prototype.getBoundingClientRect;
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   Element.prototype.getBoundingClientRect = originalRect;
   Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
   Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
@@ -159,14 +161,64 @@ describe("ChatView", () => {
     expect(screen.queryByText(/queued/i)).toBeNull();
   });
 
+  it("shows a queued image beside its caption and in the collapsed preview", async () => {
+    const download = vi.spyOn(api, "downloadAttachment").mockResolvedValue({
+      attachment: { id: "icon", name: "icon.png", mime: "image/png", bytes: 1 },
+      blob: new Blob(["x"], { type: "image/png" }),
+    });
+    useAppStore.getState().setDetails("t1", {
+      ...detail,
+      state: {
+        ...detail.state!,
+        queued: [{
+          id: "q2",
+          text: "Check @src/main.ts [file: notes.txt] [image 1: icon.png]",
+          attachments: ["notes", "icon"],
+          createdAt: 4,
+        }],
+      },
+    });
+    renderChat();
+    expect(await screen.findByAltText("icon.png")).toBeTruthy();
+    expect(download).toHaveBeenCalledWith("t1", "icon");
+    expect(download).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("1 attachment")).toBeTruthy();
+    const queue = screen.getByRole("button", { name: /Up next/ });
+    fireEvent.click(queue);
+    expect(queue.textContent).toContain("Check @src/main.ts notes.txt");
+    expect(queue.textContent).not.toContain("[image");
+    expect(queue.querySelector("img")?.alt).toBe("icon.png");
+  });
+
   it("renders the conversation and the queued message", () => {
     renderChat();
     expect(screen.getAllByText("Fix the parser").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("Also rename it").length).toBeGreaterThan(0);
+    const queue = screen.getByRole("button", { name: /Up next/ });
+    expect(screen.getByText("Also rename it")).toBeTruthy();
+    fireEvent.click(queue);
+    expect(queue.textContent).toContain("Also rename it");
+    fireEvent.click(queue);
+    expect(queue.textContent).toContain("After this turn");
   });
 });
 
 describe("ChatTimeline", () => {
+  it("keeps earlier words mounted as the answer grows and leaves code intact", () => {
+    const reply = (text: string) => useAppStore.getState().setDetails("t1", {
+      ...detail,
+      entries: [{ User: "Fix the parser" }, { Agent: text }],
+      state: { ...detail.state!, pending: [], queued: [], turnStartedAt: Date.now() },
+    });
+    reply("Checking the");
+    renderChat();
+    const first = screen.getByText("Checking");
+    expect(first.className).toContain("reply-word");
+    act(() => reply("Checking the `parse()` **parser function**"));
+    expect(screen.getByText("Checking")).toBe(first);
+    expect(screen.getByText("parse()").tagName).toBe("CODE");
+    expect(screen.getByText("function").closest("strong")).toBeTruthy();
+  });
+
   it("opens a single tool call's output when its row is clicked", () => {
     useAppStore.getState().setDetails("t1", {
       ...detail,
