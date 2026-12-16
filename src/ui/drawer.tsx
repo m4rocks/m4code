@@ -106,7 +106,7 @@ function useSwipeToDismiss(onDismiss: () => void) {
 
 /** Shared bottom-drawer surface classes so `Dialog` and `AlertDialog` match `DrawerContent` pixel for pixel. */
 export const drawerSurfaceClassName =
-  "fixed inset-x-0 bottom-0 z-50 flex max-h-[85dvh] w-full max-w-none flex-col overflow-hidden rounded-t-2xl border-t border-panel-border bg-popover text-popover-foreground shadow-xl outline-none pb-[env(safe-area-inset-bottom)] data-[state=open]:animate-[drawer-slide-up_220ms_cubic-bezier(0.32,0.72,0,1)] data-[state=closed]:animate-[drawer-slide-down_180ms_cubic-bezier(0.32,0.72,0,1)]"
+  "fixed inset-x-0 bottom-0 z-50 flex max-h-[85dvh] w-full max-w-none flex-col overflow-hidden rounded-t-2xl bg-popover text-popover-foreground shadow-xl outline-none pb-[env(safe-area-inset-bottom)] data-[state=open]:animate-[drawer-slide-up_220ms_cubic-bezier(0.32,0.72,0,1)] data-[state=closed]:animate-[drawer-slide-down_180ms_cubic-bezier(0.32,0.72,0,1)]"
 
 function DrawerHandle({
   dragHandleProps,

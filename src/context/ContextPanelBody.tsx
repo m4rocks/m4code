@@ -38,7 +38,6 @@ import { Button } from "@/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/ui/collapsible";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/ui/dropdown-menu";
 import { Panel, PanelLabel, PanelRow, PanelRows } from "@/ui/panel";
-import { Separator } from "@/ui/separator";
 import { Spinner } from "@/ui/spinner";
 
 import { formatTokens } from "./format.logic";
@@ -210,8 +209,8 @@ function Actions() {
   return (
     <Panel>
       <PanelLabel>Actions</PanelLabel>
-      {!narrow && (
-        <>
+      <div className="flex flex-col gap-2.5">
+        {!narrow && (
           <PanelRows>
             <OpenInEditor cwd={cwd} hostId={hostId} />
             <ActionRow
@@ -228,57 +227,55 @@ function Actions() {
               onClick={() => cwd !== null && void attempt(() => api.revealFolder(cwd, hostId), "Could not open the folder")}
             />
           </PanelRows>
-          <Separator className="mx-2.5 data-[orientation=horizontal]:w-auto" />
-        </>
-      )}
-      <PanelRows>
-        {showsGit && (
-          <>
-            <ActionRow
-              icon={GitCommitHorizontal}
-              label={
-                busy === "commit" ? (
-                  "Committing…"
-                ) : nothing ? (
-                  <>
-                    Commit &amp; Push <span className="text-subtle-foreground">· nothing to commit or push</span>
-                  </>
-                ) : (
-                  "Commit & Push"
-                )
-              }
-              busy={busy === "commit"}
-              disabled={!isRepo || busy !== null || nothing}
-              onClick={() => void commitAndPush(cwd)}
-            />
-            <ActionRow
-              icon={ArrowDownToLine}
-              label={busy === "pull" ? "Pulling…" : "Pull"}
-              busy={busy === "pull"}
-              disabled={!isRepo || busy !== null}
-              onClick={() => void run("pull", () => api.pull(cwd, hostId), "Could not pull")}
-            />
-          </>
         )}
-        <ActionRow
-          icon={GitPullRequest}
-          label="GitHub"
-          active={split?.kind === "github"}
-          disabled={cwd === null}
-          onClick={() => useShellLayout.getState().toggleSplit({ kind: "github", cwd })}
-        />
-      </PanelRows>
-      <Separator className="mx-2.5 data-[orientation=horizontal]:w-auto" />
-      <PanelRows>
-        <ActionRow icon={Search} label="Find in session" disabled={threadId === null} onClick={() => useFind.getState().openFind()} />
-        <ActionRow
-          icon={CornerDownRight}
-          label={continuing ? "Continuing in fresh session…" : "Continue in fresh session"}
-          busy={continuing}
-          disabled={threadId === null}
-          onClick={() => threadId !== null && void continueFresh(threadId)}
-        />
-      </PanelRows>
+        <PanelRows>
+          {showsGit && (
+            <>
+              <ActionRow
+                icon={GitCommitHorizontal}
+                label={
+                  busy === "commit" ? (
+                    "Committing…"
+                  ) : nothing ? (
+                    <>
+                      Commit &amp; Push <span className="text-subtle-foreground">· nothing to commit or push</span>
+                    </>
+                  ) : (
+                    "Commit & Push"
+                  )
+                }
+                busy={busy === "commit"}
+                disabled={!isRepo || busy !== null || nothing}
+                onClick={() => void commitAndPush(cwd)}
+              />
+              <ActionRow
+                icon={ArrowDownToLine}
+                label={busy === "pull" ? "Pulling…" : "Pull"}
+                busy={busy === "pull"}
+                disabled={!isRepo || busy !== null}
+                onClick={() => void run("pull", () => api.pull(cwd, hostId), "Could not pull")}
+              />
+            </>
+          )}
+          <ActionRow
+            icon={GitPullRequest}
+            label="GitHub"
+            active={split?.kind === "github"}
+            disabled={cwd === null}
+            onClick={() => useShellLayout.getState().toggleSplit({ kind: "github", cwd })}
+          />
+        </PanelRows>
+        <PanelRows>
+          <ActionRow icon={Search} label="Find in session" disabled={threadId === null} onClick={() => useFind.getState().openFind()} />
+          <ActionRow
+            icon={CornerDownRight}
+            label={continuing ? "Continuing in fresh session…" : "Continue in fresh session"}
+            busy={continuing}
+            disabled={threadId === null}
+            onClick={() => threadId !== null && void continueFresh(threadId)}
+          />
+        </PanelRows>
+      </div>
     </Panel>
   );
 }

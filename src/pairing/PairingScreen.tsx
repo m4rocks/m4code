@@ -255,7 +255,7 @@ export function PairingScreen({ url = null, savedHosts = [], onSelectSaved, onPa
         </div>
 
         {error === null ? null : (
-          <p id="pairing-error" role="alert" className="flex items-start gap-2 rounded-lg border border-destructive-subtle-border bg-destructive-subtle px-3 py-2.5 text-sm text-destructive">
+          <p id="pairing-error" role="alert" className="flex items-start gap-2 rounded-lg bg-destructive-subtle px-3 py-2.5 text-sm text-destructive">
             <TriangleAlert aria-hidden className="mt-0.5 size-[15px] shrink-0" />
             <span>{error}</span>
           </p>
@@ -267,7 +267,7 @@ export function PairingScreen({ url = null, savedHosts = [], onSelectSaved, onPa
         </Button>
 
         {savedHosts.length > 0 && onSelectSaved ? (
-          <div className="flex flex-col gap-2 border-t border-border pt-4">
+          <div className="flex flex-col gap-2 pt-2">
             <span className="text-xs font-medium text-subtle-foreground">Saved desktops</span>
             {savedHosts.map((host) => (
               <Button

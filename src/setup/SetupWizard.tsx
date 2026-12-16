@@ -395,7 +395,7 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
                 <p role="alert" className="text-xs text-destructive">Could not check tools: {messageOf(checksQuery.error)}</p>
               ) : checks ? (
                 <div className="flex flex-col gap-3">
-                  <div className="flex flex-col divide-y divide-border rounded-lg border border-border bg-background/50">
+                  <div className="flex flex-col rounded-lg bg-background">
                     {checks.tools.map((tool) => {
                       const fullyReady = tool.installed && tool.authenticated !== false;
                       const needsAuth = tool.installed && tool.authenticated === false;
@@ -422,7 +422,7 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
                       );
                     })}
                   </div>
-                  <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-background/50 px-3.5 py-2.5">
+                  <div className="flex items-center justify-between gap-2 rounded-lg bg-background px-3.5 py-2.5">
                     <div className="flex items-center gap-2">
                       <Laptop aria-hidden className="size-4 text-muted-foreground" />
                       <span className="text-sm font-medium text-foreground">Editors</span>
@@ -453,7 +453,7 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
                 </div>
               ) : tailscale ? (
                 <div className="flex flex-col gap-3">
-                  <div className="flex flex-col divide-y divide-border rounded-lg border border-border bg-background/50">
+                  <div className="flex flex-col rounded-lg bg-background">
                     <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
                       <div className="flex flex-col gap-0.5">
                         <span className="text-sm font-medium text-foreground">Tailscale CLI</span>

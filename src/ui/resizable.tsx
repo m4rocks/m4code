@@ -39,7 +39,7 @@ function ResizableHandle({
       {...props}
     >
       {withHandle && (
-        <div className="z-10 flex h-4 w-3 items-center justify-center rounded-xs border bg-border">
+        <div className="z-10 flex h-4 w-3 items-center justify-center rounded-xs bg-card-header text-muted-foreground">
           <GripVerticalIcon className="size-[11px]" />
         </div>
       )}

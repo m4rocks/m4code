@@ -76,7 +76,7 @@ export function GithubDetailColumn({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex shrink-0 flex-col gap-2 border-b border-border px-3 py-2.5">
+      <div className="flex shrink-0 flex-col gap-2 bg-card-header/50 px-3 py-2.5">
         <div className="flex items-start gap-1.5">
           {stacked && (
             <Button
@@ -101,7 +101,7 @@ export function GithubDetailColumn({
           <span className="text-[13px] text-muted-foreground">{openedLine(item, now)}</span>
           {pr && (
             <>
-              <span className="inline-flex h-[22px] max-w-full items-center gap-1 rounded-[6px] border border-border bg-inset px-[7px] font-mono text-[12.5px] text-muted-foreground">
+              <span className="inline-flex h-[22px] max-w-full items-center gap-1 rounded-[6px] bg-inset px-[7px] font-mono text-[12.5px] text-muted-foreground">
                 <GitBranch aria-hidden size={12} className="shrink-0" />
                 <span className="truncate">
                   {pr.crossRepo && pr.headRepo.includes("/") ? `${pr.headRepo.split("/")[0]}:` : ""}
@@ -141,7 +141,7 @@ export function GithubDetailColumn({
           </Button>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="outline" size="sm" aria-label="More actions" className="size-8 justify-center border-panel-border p-0">
+              <Button variant="outline" size="sm" aria-label="More actions" className="size-8 justify-center p-0">
                 <Ellipsis />
               </Button>
             </DropdownMenuTrigger>
@@ -179,7 +179,7 @@ export function GithubDetailColumn({
           <>
             <MetaCard detail={detail} />
             {pr && (
-              <div role="group" aria-label="Pull request" className="flex gap-1 overflow-x-auto border-b border-panel-border px-1.5 py-1">
+              <div role="group" aria-label="Pull request" className="flex gap-1 overflow-x-auto bg-card-header/40 px-1.5 py-1">
                 <PaneTab active={tab === "conversation"} onClick={() => setTab("conversation")}>Conversation</PaneTab>
                 <PaneTab active={tab === "commits"} count={pr.commits} onClick={() => setTab("commits")}>Commits</PaneTab>
                 <PaneTab active={tab === "files"} count={pr.files} onClick={() => setTab("files")}>Files changed</PaneTab>
@@ -201,9 +201,9 @@ export function GithubDetailColumn({
   );
 }
 
-function Card({ children, outline }: { children: ReactNode; outline?: string }) {
+function Card({ children }: { children: ReactNode; outline?: string }) {
   return (
-    <div className="flex flex-col overflow-hidden rounded-[8px] border bg-card" style={{ borderColor: outline ?? "var(--border)" }}>
+    <div className="flex flex-col overflow-hidden rounded-[8px] bg-background">
       {children}
     </div>
   );
@@ -211,7 +211,7 @@ function Card({ children, outline }: { children: ReactNode; outline?: string }) 
 
 function CardHeader({ children }: { children: ReactNode }) {
   return (
-    <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-2 border-b border-border bg-card-header px-3 py-1.5">
+    <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-2 bg-card-header/70 px-3 py-1.5">
       {children}
     </div>
   );
@@ -313,7 +313,7 @@ function CommentCard({
         <span className="text-[14px] font-semibold text-foreground">{author}</span>
         <span className="text-[13px] text-muted-foreground">{meta}</span>
         {badge && (
-          <span className="rounded-full border border-panel-border px-[7px] py-px text-[12px] font-medium text-muted-foreground">
+          <span className="rounded-full bg-secondary px-[7px] py-px text-[12px] font-medium text-muted-foreground">
             {badge}
           </span>
         )}
@@ -452,14 +452,14 @@ function TimelineEntry({ entry, now }: { entry: GithubEntry; now: number }) {
             </div>
           )}
           {review.comments.map((comment, i) => (
-            <div key={`${comment.path}-${i}`} className="flex flex-col border-t border-border">
-              <div className="flex flex-wrap items-center gap-2 px-3 py-1.5">
+            <div key={`${comment.path}-${i}`} className="flex flex-col">
+              <div className="flex flex-wrap items-center gap-2 bg-card-header/40 px-3 py-1.5">
                 <span className="font-mono text-[12.5px] text-muted-foreground">
                   {comment.path}
                   {comment.line === null ? "" : `:${comment.line}`}
                 </span>
                 {comment.outdated && (
-                  <span className="rounded-full border border-panel-border px-1.5 py-px text-[11.5px] text-muted-foreground">
+                  <span className="rounded-full bg-secondary px-1.5 py-px text-[11.5px] text-muted-foreground">
                     Outdated
                   </span>
                 )}
@@ -494,7 +494,7 @@ function Hunk({ hunk }: { hunk: string }) {
   const lines = hunk.split("\n").slice(-6).filter(Boolean);
   if (lines.length === 0) return null;
   return (
-    <div className="overflow-hidden border-y border-border bg-inset py-1 font-mono text-[12.5px]">
+    <div className="overflow-hidden bg-inset py-1 font-mono text-[12.5px]">
       {lines.map((line, i) => (
         <div
           key={i}
@@ -549,7 +549,7 @@ function CommentBox({ onComment }: { onComment: (body: string) => Promise<unknow
           className="min-h-16 text-[14.5px]"
         />
       </div>
-      <div className="flex flex-wrap items-center justify-end gap-1.5 border-t border-border px-3 py-2.5">
+      <div className="flex flex-wrap items-center justify-end gap-1.5 px-3 pb-2.5">
         <Button size="sm" onClick={() => void submit()} disabled={body.trim() === "" || sending} className="h-[26px] px-2.5 text-xs">
           {sending ? "Commenting…" : "Comment"}
         </Button>
@@ -613,7 +613,7 @@ function FileCard({ file, open, onToggle, url }: { file: GithubFile; open: boole
       <button
         type="button"
         onClick={onToggle}
-        className="flex h-8 w-full items-center gap-2 border-b border-border bg-card-header px-3 text-left transition-colors hover:bg-row-hover"
+        className="flex h-8 w-full items-center gap-2 bg-card-header/70 px-3 text-left transition-colors hover:bg-row-hover"
       >
         {open ? (
           <ChevronDown aria-hidden size={12} className="shrink-0 text-subtle-foreground" />
@@ -622,7 +622,7 @@ function FileCard({ file, open, onToggle, url }: { file: GithubFile; open: boole
         )}
         <span className="min-w-0 flex-1 truncate font-mono text-[13px] text-foreground">{file.path}</span>
         {file.status && file.status !== "modified" && (
-          <span className="rounded-full border border-panel-border px-1.5 py-px text-[11.5px] text-muted-foreground">{file.status}</span>
+          <span className="rounded-full bg-secondary px-1.5 py-px text-[11.5px] text-muted-foreground">{file.status}</span>
         )}
         <span className="text-[12.5px] text-state-open">+{file.additions}</span>
         <span className="text-[12.5px] text-state-closed">−{file.deletions}</span>

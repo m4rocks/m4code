@@ -49,22 +49,20 @@ export interface PaneLayoutProps {
   className?: string;
 }
 
-// The separator's grab area is wider than its 1px line, so the pointer is rarely over the line itself: the library's
-// own `data-separator="hover"` lights it instead of `:hover`. Every separator carries shadcn's grip, shown only while
-// the pointer is on it or it is being dragged, so a pane reads as movable without the grips standing in the way.
+// Every pane is separated by tonal surface color or a gutter rather than a permanent 1px hairline. The separator's
+// grab area stays invisible at rest and lights up faintly with its grip only while hovered or dragged.
 const grip =
   "[&>div]:opacity-0 [&>div]:transition-opacity data-[separator=hover]:[&>div]:opacity-100 data-[separator=active]:[&>div]:opacity-100";
-const line = cn(
-  "bg-border transition-colors hover:bg-resize-handle-hover data-[separator=hover]:bg-resize-handle-hover data-[separator=active]:bg-resize-handle-hover",
+const edgeHandle = cn(
+  "w-px bg-transparent transition-colors hover:bg-resize-handle-hover data-[separator=hover]:bg-resize-handle-hover data-[separator=active]:bg-resize-handle-hover",
   grip,
 );
-
-/**
- * The right column's own edge: no hairline, because the cards draw their own outlines. The 6px gutter lights up
- * faintly under the pointer, with the grip in it, so the column shows it can be moved only when asked.
- */
-const rightHandle = cn(
+const verticalGutter = cn(
   "w-[6px] bg-transparent transition-colors data-[separator=hover]:bg-resize-handle-hover/40 data-[separator=active]:bg-resize-handle-hover/60",
+  grip,
+);
+const horizontalGutter = cn(
+  "h-[6px] w-full bg-transparent transition-colors data-[separator=hover]:bg-resize-handle-hover/40 data-[separator=active]:bg-resize-handle-hover/60",
   grip,
 );
 
@@ -222,9 +220,9 @@ export function PaneLayout({
           groupResizeBehavior="preserve-pixel-size"
           className="min-w-0"
         >
-          <div inert={!showLeft} className="h-full min-h-0 overflow-hidden bg-background">{left}</div>
+          <div inert={!showLeft} className="h-full min-h-0 overflow-hidden bg-sidebar">{left}</div>
         </ResizablePanel>
-        <ResizableHandle withHandle disabled={!showLeft} className={cn(line, !showLeft && "hidden")} />
+        <ResizableHandle withHandle disabled={!showLeft} className={cn(edgeHandle, !showLeft && "hidden")} />
 
         <ResizablePanel id="center" minSize="30" className="min-w-0">
           {/* The session list runs the window's full height; the top bar and everything under it sit beside it. */}
@@ -254,7 +252,7 @@ export function PaneLayout({
                         <ResizablePanel id="main" minSize="35" className="min-w-0">
                           <div className="h-full min-h-0 overflow-hidden bg-background">{main}</div>
                         </ResizablePanel>
-                        <ResizableHandle withHandle disabled={!showSplit} className={cn(line, !showSplit && "hidden")} />
+                        <ResizableHandle withHandle disabled={!showSplit} className={cn(verticalGutter, !showSplit && "hidden")} />
                         <ResizablePanel
                           id="split"
                           panelRef={splitPanel}
@@ -267,12 +265,12 @@ export function PaneLayout({
                           maxSize="65"
                           className="min-w-0"
                         >
-                          <div inert={!showSplit} className="h-full min-h-0 overflow-hidden bg-background">{split}</div>
+                          <div inert={!showSplit} className="h-full min-h-0 overflow-hidden bg-background pr-[var(--panel-gap)] pb-[var(--panel-gap)]">{split}</div>
                         </ResizablePanel>
                       </ResizablePanelGroup>
                     </ResizablePanel>
 
-                    <ResizableHandle withHandle disabled={!showRight} className={cn(rightHandle, !showRight && "hidden")} />
+                    <ResizableHandle withHandle disabled={!showRight} className={cn(verticalGutter, !showRight && "hidden")} />
                     <ResizablePanel
                       id="right"
                       panelRef={rightPanel}
@@ -289,7 +287,7 @@ export function PaneLayout({
                     </ResizablePanel>
                   </ResizablePanelGroup>
                 </ResizablePanel>
-                <ResizableHandle withHandle disabled={!showTerminal} className={cn(line, !showTerminal && "hidden")} />
+                <ResizableHandle withHandle disabled={!showTerminal} className={cn(horizontalGutter, !showTerminal && "hidden")} />
                 <ResizablePanel
                   id="terminal"
                   panelRef={terminalPanel}
@@ -300,7 +298,7 @@ export function PaneLayout({
                   minSize="12"
                   className="min-h-0"
                 >
-                  <div inert={!showTerminal} className="h-full min-h-0 overflow-hidden bg-background">{bottom}</div>
+                  <div inert={!showTerminal} className="h-full min-h-0 overflow-hidden bg-background px-[var(--panel-gap)] pb-[var(--panel-gap)]">{bottom}</div>
                 </ResizablePanel>
               </ResizablePanelGroup>
               {overlay}

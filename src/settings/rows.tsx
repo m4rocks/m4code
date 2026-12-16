@@ -37,7 +37,7 @@ export function SettingsSection({
         </h3>
         {action === undefined ? null : <div className="flex shrink-0 items-center gap-1.5">{action}</div>}
       </div>
-      <div className="divide-y divide-border">{children}</div>
+      <div className="mx-4 overflow-hidden rounded-[var(--panel-radius)] bg-card md:mx-6">{children}</div>
       {footnote === undefined ? null : (
         <p className="mt-2 px-4 text-[12.5px] text-subtle-foreground md:px-6">{footnote}</p>
       )}
@@ -66,7 +66,7 @@ export function SettingRow({
   return (
     <div
       className={cn(
-        "flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5 px-4 py-4 md:gap-y-2 md:px-6 md:py-3",
+        "flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5 px-4 py-3.5 md:gap-y-2 md:px-4 md:py-3",
         "max-sm:has-[[aria-haspopup],input:not([type=checkbox])]:grid max-sm:grid-cols-[minmax(0,1fr)_auto]",
         className,
       )}
@@ -124,7 +124,7 @@ export function SettingSelect<T extends string = string>({
 }) {
   return (
     <Select value={value} onValueChange={(next) => onPick(next as T)} disabled={disabled}>
-      <SelectTrigger size="sm"aria-label={label} className={cn("min-w-40 max-w-full bg-card max-sm:col-span-full max-sm:w-full", className)}>
+      <SelectTrigger size="sm" aria-label={label} className={cn("min-w-40 max-w-full bg-background hover:bg-row-hover max-sm:col-span-full max-sm:w-full", className)}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
@@ -292,7 +292,7 @@ export function ScopeBadge({
     <span
       title={title}
       className={cn(
-        "inline-flex items-center gap-1.5 rounded-md border border-dashed border-border text-muted-foreground",
+        "inline-flex items-center gap-1.5 rounded-md bg-muted text-muted-foreground",
         compact ? "h-6 px-2 text-[11.5px]" : "h-8 px-2.5 text-[13px]",
         className,
       )}

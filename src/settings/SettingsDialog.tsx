@@ -326,7 +326,7 @@ function SettingsDialogBody({
         className="flex min-h-0 min-w-0 flex-col pt-[env(safe-area-inset-top)]"
         style={{ height: "var(--vvh, 100dvh)" }}
       >
-        <header className="flex min-h-14 shrink-0 items-center gap-1.5 border-b border-border px-2.5 py-1.5">
+        <header className="flex min-h-14 shrink-0 items-center gap-1.5 px-2.5 py-1.5">
           {browsing ? (
             <h2 className="px-2 text-[17px] font-semibold tracking-tight text-foreground">Settings</h2>
           ) : (
@@ -355,7 +355,7 @@ function SettingsDialogBody({
                     key={entry.id}
                     type="button"
                     onClick={() => onSelectPage(entry.id)}
-                    className="flex min-h-[60px] w-full items-center gap-3.5 border-b border-border px-4 py-3.5 text-left transition-colors last:border-b-0 active:bg-row-active"
+                    className="flex min-h-[60px] w-full items-center gap-3.5 px-4 py-3.5 text-left transition-colors active:bg-row-active"
                   >
                     <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted">
                       <entry.icon aria-hidden className="size-[18px] text-muted-foreground" />
@@ -390,7 +390,7 @@ function SettingsDialogBody({
 
   return (
     <div className="flex h-[min(620px,calc(100dvh-6rem))] min-h-0 min-w-0">
-      <nav aria-label="Settings pages" className="flex w-[220px] shrink-0 flex-col border-r border-border bg-inset px-3.5 pt-4 pb-3.5">
+      <nav aria-label="Settings pages" className="flex w-[220px] shrink-0 flex-col bg-sidebar px-3.5 pt-4 pb-3.5">
         <p className="mb-3 flex h-8 items-center px-2.5 text-[15px] font-semibold tracking-tight text-foreground">Settings</p>
         <div className="flex flex-col gap-1">
           {PAGES.map((entry) => {
@@ -412,13 +412,13 @@ function SettingsDialogBody({
             );
           })}
         </div>
-        <div className="mt-auto border-t border-border px-2.5 pt-2 text-[12px] font-medium text-subtle-foreground">
+        <div className="mt-auto px-2.5 pt-2 text-[12px] font-medium text-subtle-foreground">
           m4code {hostVersion}
         </div>
       </nav>
 
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <header className="flex shrink-0 flex-col gap-1 border-b border-border px-6 pt-4 pb-3.5">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+        <header className="flex shrink-0 flex-col gap-1 px-6 pt-4 pb-2.5">
           <div className="flex h-8 items-center justify-between gap-3">
             <h2 className="min-w-0 truncate text-[18px] font-semibold tracking-tight text-foreground">{current.label}</h2>
             <div className="flex shrink-0 items-center gap-2">
@@ -447,9 +447,9 @@ function SettingsDialogBody({
           {content}
         </div>
 
-        <footer className="flex shrink-0 items-center gap-3 border-t border-border px-6 py-3 text-[12px] text-subtle-foreground">
+        <footer className="flex shrink-0 items-center gap-3 px-6 py-3 text-[12px] text-subtle-foreground">
           <span className="inline-flex items-center gap-1">
-            <kbd className="rounded border border-border bg-muted px-1 py-px font-mono text-[11px]">Esc</kbd>
+            <kbd className="rounded bg-muted px-1 py-px font-mono text-[11px]">Esc</kbd>
             close
           </span>
           <span className="ms-auto">

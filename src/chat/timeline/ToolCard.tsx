@@ -101,7 +101,7 @@ function ToolImage({ part, onOpen }: { part: { mime: string; data: string }; onO
     <button
       type="button"
       onClick={onOpen}
-      className="w-[240px] max-w-full overflow-hidden rounded-[6px] border border-panel-border"
+      className="w-[240px] max-w-full overflow-hidden rounded-[6px] bg-card"
     >
       <img
         src={`data:${part.mime};base64,${part.data}`}

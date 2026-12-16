@@ -106,7 +106,7 @@ export function EmptyState({
   return (
     <div className="flex h-full items-center justify-center px-8">
       <div className="flex max-w-[480px] flex-col items-center justify-center gap-1.5 p-6 text-center">
-        <div className="mb-1 flex size-9 items-center justify-center rounded-[8px] border border-border bg-accent text-muted-foreground">
+        <div className="mb-1 flex size-9 items-center justify-center rounded-[8px] bg-accent text-muted-foreground">
           {lead}
         </div>
         <h2 className="text-sm font-semibold text-foreground">{title}</h2>

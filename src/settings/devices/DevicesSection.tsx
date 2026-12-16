@@ -89,7 +89,7 @@ function DetailCard({
   return (
     <div className="flex flex-col gap-3">
       <div className="flex min-w-0 flex-1 items-center gap-3">
-        <div className="relative grid size-8 shrink-0 place-items-center rounded-md border border-border bg-background text-foreground">
+        <div className="relative grid size-8 shrink-0 place-items-center rounded-md bg-background text-foreground">
           {icon}
           <span aria-hidden className={cn("absolute -right-0.5 -bottom-0.5 size-2 rounded-full ring-2 ring-card", dotClass)} />
         </div>
@@ -125,7 +125,7 @@ function PairingPanel({ pairing }: { pairing: Pairing }) {
             </span>
           </>
         ) : (
-          <div className="flex size-44 items-center rounded-lg border border-dashed border-border p-3 text-center text-[12px] text-muted-foreground">
+          <div className="flex size-44 items-center rounded-lg bg-inset p-3 text-center text-[12px] text-muted-foreground">
             Turn on Tailscale HTTPS for this machine to pair a phone by scanning.
           </div>
         )}

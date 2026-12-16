@@ -261,9 +261,9 @@ function RepositoryPane({ cwd, hostId, threadId, requestedRepo }: { cwd: string 
         if (activeNumber !== null) setSelected(null);
         else closeGithub();
       }}
-      className="flex h-full min-h-0 flex-col overflow-hidden bg-background outline-none"
+      className="flex h-full min-h-0 flex-col overflow-hidden bg-card outline-none"
     >
-      <header className="@container shrink-0 border-b border-panel-border">
+      <header className="@container shrink-0 bg-card-header">
         <div className="flex items-center gap-1 px-2.5 pt-1">
           <button
             type="button"
@@ -336,7 +336,7 @@ function RepositoryPane({ cwd, hostId, threadId, requestedRepo }: { cwd: string 
           <div className="flex min-h-0 flex-1">
             {(wide || activeNumber === null) && (
               <div
-                className={cn("min-h-0 min-w-0", wide ? "shrink-0 border-r border-border" : "flex-1")}
+                className={cn("min-h-0 min-w-0", wide ? "shrink-0 bg-card-header/40" : "flex-1")}
                 style={wide ? { width: LIST_WIDTH } : undefined}
               >
                 <GithubList

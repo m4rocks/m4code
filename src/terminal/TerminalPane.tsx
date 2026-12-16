@@ -68,8 +68,8 @@ function TabButton({ tab, active }: { tab: TerminalTab; active: boolean }) {
   return (
     <div
       className={cn(
-        "group flex h-6 max-w-48 min-w-0 items-center gap-1 rounded-md pr-0.5 pl-2 text-xs",
-        active ? "bg-row-active text-foreground" : "text-muted-foreground hover:bg-row-hover",
+        "group flex h-6 max-w-48 min-w-0 items-center gap-1 rounded-md pr-0.5 pl-2 text-xs transition-colors",
+        active ? "bg-card text-foreground" : "text-muted-foreground hover:bg-row-hover",
       )}
     >
       <button
@@ -137,8 +137,8 @@ export function TerminalPane() {
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-background">
-      <div className="flex h-8 shrink-0 items-center gap-1 border-b border-border px-1.5">
+    <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-[var(--panel-radius)] bg-card">
+      <div className="flex h-8 shrink-0 items-center gap-1 bg-card-header px-1.5">
         <div
           role="tablist"
           aria-label="Terminals"

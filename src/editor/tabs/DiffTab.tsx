@@ -105,7 +105,7 @@ const DiffFile = memo(function DiffFile({
   const options = useMemo(() => diffOptions(mode, style), [mode, style]);
 
   return (
-    <div ref={onMountSection} className="border-b border-border/60">
+    <div ref={onMountSection} className="mb-2">
       <button
         type="button"
         onClick={onToggle}
@@ -201,7 +201,7 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex h-8 shrink-0 items-center gap-2 border-b border-panel-border px-2 text-xs text-muted-foreground">
+      <div className="flex h-8 shrink-0 items-center gap-2 bg-card-header px-2 text-xs text-muted-foreground">
         {view.kind === "ready" ? (
           <>
             <span className="truncate">{summary}</span>
@@ -250,7 +250,7 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
 
       <div className="flex min-h-0 flex-1">
         {entries.length > 1 && (
-          <nav aria-label="Changed files" className="w-56 shrink-0 overflow-auto border-r border-panel-border py-1">
+          <nav aria-label="Changed files" className="w-56 shrink-0 overflow-auto bg-card-header/60 py-1">
             {entries.map((entry) => (
               <button
                 key={entry.path}

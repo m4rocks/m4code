@@ -42,7 +42,7 @@ export function ComposerNotice({
   return (
     <div
       role="status"
-      className="flex items-center gap-2 border-b border-border/60 px-3.5 py-1.5 text-[12.5px] text-muted-foreground"
+      className="flex items-center gap-2 rounded-t-[14px] bg-card-header/70 px-3.5 py-1.5 text-[12.5px] text-muted-foreground"
     >
       <span aria-hidden className={cn("flex shrink-0 items-center [&_svg]:size-3.5", TONE_ICON[tone])}>
         {icon}

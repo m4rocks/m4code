@@ -151,7 +151,7 @@ function ProjectBrowser({
           />
         </div>
 
-        <div className="h-56 overflow-y-auto rounded-md border border-panel-border bg-inset p-1">
+        <div className="h-56 overflow-y-auto rounded-md bg-inset p-1">
           {directories.length === 0 ? (
             <p className="px-2 py-1 text-xs text-subtle-foreground">No folders here.</p>
           ) : (

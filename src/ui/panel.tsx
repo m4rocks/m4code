@@ -3,9 +3,8 @@ import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
 /**
- * A card in the right sidebar: an 8px radius, a 1px outline, 4px of padding, and cards separated by the 6px gutter
- * rather than by hairlines. The sidebar has no fill of its own; a card is one step lighter than the page, with a
- * faint shadow, so it reads as raised above it.
+ * A flat card in the right sidebar: rounded corners, no border and no shadow, separated from the canvas by its
+ * surface colour (`bg-card`) and from neighbouring cards by the panel gutter.
  */
 export function Panel({
   children,
@@ -19,7 +18,7 @@ export function Panel({
   return (
     <Tag
       className={cn(
-        "flex min-h-0 min-w-0 shrink-0 flex-col gap-1.5 overflow-hidden rounded-[var(--panel-radius)] bg-card p-2 shadow-xs",
+        "flex min-h-0 min-w-0 shrink-0 flex-col gap-1.5 overflow-hidden rounded-[var(--panel-radius)] bg-card p-2",
         className,
       )}
     >

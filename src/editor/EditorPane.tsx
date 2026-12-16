@@ -56,14 +56,14 @@ export function EditorPane() {
   const file = tab?.kind === "file" ? <FileTab key={tabKey(tab)} tab={tab} root={root} /> : null;
 
   return (
-    <div data-editor-pane className="flex h-full min-h-0 overflow-hidden">
+    <div data-editor-pane className="flex h-full min-h-0 overflow-hidden bg-card">
       {root === null ? null : (
-        <div className="w-[220px] shrink-0 border-r border-border">
+        <div className="w-[220px] shrink-0 bg-card-header">
           <FileTree root={root} />
         </div>
       )}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        <div className="flex h-9 shrink-0 items-stretch border-b border-panel-border bg-background">
+        <div className="flex h-9 shrink-0 items-stretch bg-card-header">
           <EditorTabs />
           <div className="flex shrink-0 items-center px-1.5">
             <Button

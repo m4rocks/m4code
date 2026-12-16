@@ -246,9 +246,8 @@ export const SubagentNoticeGroup = memo(function SubagentNoticeGroup({
         role="note"
         data-subagent-notice="single"
         className={cn(
-          "overflow-hidden rounded-lg border border-border/60 bg-background transition-colors",
-          item.threadId !== null && "hover:border-border",
-          active && "border-border",
+          "overflow-hidden rounded-[var(--panel-radius)] bg-card transition-colors",
+          active && "bg-row-active",
         )}
       >
         <SubagentItemRow
@@ -269,7 +268,7 @@ export const SubagentNoticeGroup = memo(function SubagentNoticeGroup({
     <div
       role="note"
       data-subagent-notice="group"
-      className="overflow-hidden rounded-lg border border-border/60 bg-background transition-colors hover:border-border"
+      className="overflow-hidden rounded-[var(--panel-radius)] bg-card transition-colors"
     >
       <button
         type="button"

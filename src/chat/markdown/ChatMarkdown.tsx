@@ -68,8 +68,8 @@ function FencedCode({ language, code }: { language: string; code: string }) {
   const html = cached ?? (highlighted?.key === key ? highlighted.html : null);
 
   return (
-    <div className="group/code my-4 flex flex-col overflow-hidden rounded-lg border border-panel-border bg-window">
-      <div className="flex items-center justify-between gap-2 border-b border-border bg-card px-3.5 py-1.5">
+    <div className="group/code my-4 flex flex-col overflow-hidden rounded-lg bg-card">
+      <div className="flex items-center justify-between gap-2 bg-card-header px-3.5 py-1.5">
         <span className="truncate font-mono text-[12px] text-muted-foreground">{language}</span>
         <button
           type="button"
@@ -125,7 +125,7 @@ function CodeFence({ children, allowGenerativeUi = true }: { children?: ReactNod
     return <FencedCode language={language} code={code} />;
   }
   return (
-    <pre className="my-4 overflow-x-auto rounded-lg border border-panel-border bg-window px-3.5 py-2.5 font-mono text-[13px]">
+    <pre className="my-4 overflow-x-auto rounded-lg bg-card px-3.5 py-2.5 font-mono text-[13px]">
       {children}
     </pre>
   );
@@ -155,7 +155,7 @@ const components: Components = {
   code: ({ node: _node, children, ...props }) => (
     <code
       {...props}
-      className="rounded-[4px] border border-border bg-secondary px-[4px] py-[1px] font-mono text-[0.92em] text-foreground"
+      className="rounded-[4px] bg-secondary px-[5px] py-[1px] font-mono text-[0.92em] text-foreground"
     >
       {children}
     </code>

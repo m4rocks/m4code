@@ -58,11 +58,11 @@ export function xtermTheme(tokens: TokenReader): ITheme {
   };
 
   const theme: ITheme = {
-    background: read("--background", FALLBACK.background as string),
+    background: read("--card", FALLBACK.background as string),
     foreground: read("--foreground", FALLBACK.foreground as string),
     cursor: read("--primary", FALLBACK.cursor as string),
     // The cursor sits on the terminal's own background; a light page needs the inverse of the cursor.
-    cursorAccent: read("--background", FALLBACK.cursorAccent as string),
+    cursorAccent: read("--card", FALLBACK.cursorAccent as string),
     selectionBackground: read("--selection", FALLBACK.selectionBackground as string),
   };
 

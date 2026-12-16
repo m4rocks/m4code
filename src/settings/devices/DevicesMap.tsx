@@ -371,7 +371,7 @@ export function DevicesMap({ snapshot, isDesktop, selfLabel, selected, onSelect,
   return (
     <div
       ref={frame}
-      className="relative min-h-[280px] w-full flex-1 overflow-hidden rounded-xl border border-border bg-inset/60"
+      className="relative min-h-[280px] w-full flex-1 overflow-hidden rounded-xl bg-card"
     >
       <ReactFlowProvider>
         <ReactFlow

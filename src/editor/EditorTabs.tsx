@@ -49,7 +49,7 @@ export function EditorTabs() {
     <>
       <div
         aria-label="Open editors"
-        className="flex min-w-0 flex-1 items-stretch overflow-x-auto bg-background"
+        className="flex min-w-0 flex-1 items-stretch overflow-x-auto bg-card-header"
       >
         {tabs.map((tab, index) => {
           const title = tabTitle(tab);
@@ -65,8 +65,8 @@ export function EditorTabs() {
                 requestClose(index);
               }}
               className={cn(
-                "group flex max-w-[240px] min-w-0 shrink-0 items-center gap-1 border-r border-panel-border pr-1 pl-2.5",
-                isActive ? "bg-row-active text-foreground" : "text-muted-foreground hover:bg-row-hover",
+                "group flex max-w-[240px] min-w-0 shrink-0 items-center gap-1 pr-1 pl-2.5 transition-colors",
+                isActive ? "bg-card text-foreground" : "text-muted-foreground hover:bg-row-hover",
               )}
             >
               <button

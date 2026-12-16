@@ -310,7 +310,7 @@ export function Shell() {
           <div
             inert={mobilePage !== "sessions"}
             className={cn(
-              "absolute inset-0 z-10 flex min-h-0 flex-col bg-background",
+              "absolute inset-0 z-10 flex min-h-0 flex-col bg-sidebar",
               pageMotion === "push" && "animate-[page-push-under_280ms_cubic-bezier(0.32,0.72,0,1)_both]",
               pageMotion === "pop" && "animate-[page-pop-under_240ms_cubic-bezier(0.32,0.72,0,1)_both]",
             )}

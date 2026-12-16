@@ -19,8 +19,8 @@ export function DiffView({
 }) {
   const mode = useThemeMode();
   return (
-    <div className="my-[2px] flex flex-col overflow-hidden rounded-[6px] border border-panel-border bg-window">
-      <div className="flex items-center gap-[6px] border-b border-border bg-card px-[9px] py-[4px]">
+    <div className="my-[2px] flex flex-col overflow-hidden rounded-[8px] bg-card">
+      <div className="flex items-center gap-[6px] bg-card-header px-[9px] py-[4px]">
         <FileText className="size-[12px] shrink-0 text-muted-foreground" aria-hidden />
         <span className="truncate font-mono text-[12px] text-muted-foreground">{path}</span>
       </div>

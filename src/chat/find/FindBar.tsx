@@ -26,8 +26,8 @@ export function FindBar() {
   if (!open) return null;
 
   return (
-    <div className="shrink-0 border-b border-panel-border bg-background p-2">
-      <InputGroup className="h-8">
+    <div className="shrink-0 bg-background px-3 pt-2 pb-1">
+      <InputGroup className="h-8 bg-card">
         <InputGroupInput
           ref={field}
           aria-label="Find in session"

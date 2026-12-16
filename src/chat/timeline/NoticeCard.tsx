@@ -190,7 +190,7 @@ export function NoticeCard({
         {action ? <div className="flex shrink-0 items-center gap-1">{action}</div> : null}
       </div>
       {children ? (
-        <div className="border-t border-border/50 px-2.5 py-2">{children}</div>
+        <div className="px-2.5 pb-2 pt-1">{children}</div>
       ) : null}
     </div>
   );

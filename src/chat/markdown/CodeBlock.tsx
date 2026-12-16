@@ -23,12 +23,12 @@ export function CodeBlock({
   return (
     <div
       className={cn(
-        "flex flex-col overflow-hidden rounded-[6px] border border-panel-border bg-window font-mono text-[13px]",
+        "flex flex-col overflow-hidden rounded-[8px] bg-card font-mono text-[13px]",
         className,
       )}
     >
       {label ? (
-        <div className="border-b border-border bg-card px-[9px] py-[4px] text-[12px] text-muted-foreground">
+        <div className="bg-card-header px-[9px] py-[4px] text-[12px] text-muted-foreground">
           {label}
         </div>
       ) : null}

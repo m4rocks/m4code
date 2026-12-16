@@ -176,9 +176,9 @@ function Meter({
         </div>
 
         {window === undefined || usedPct === null || leftPct === null ? (
-          <p className="mt-2 border-t border-border/60 pt-2 text-muted-foreground">No reading yet.</p>
+          <p className="mt-2 pt-1 text-muted-foreground">No reading yet.</p>
         ) : (
-          <div className="mt-2 flex flex-col gap-1 border-t border-border/60 pt-2">
+          <div className="mt-2 flex flex-col gap-1 pt-1">
             <PopoverRow label={left ? "Left" : "Used"}>
               {left ? `${leftPct}% (${usedPct}% used)` : `${usedPct}% (${leftPct}% left)`}
             </PopoverRow>
@@ -275,7 +275,7 @@ export function UsageFooter() {
   if (rows.length === 0 && devices.length < 2) return null;
 
   return (
-    <footer className="flex shrink-0 flex-col gap-1.5 border-t border-border px-3.5 py-3">
+    <footer className="mx-2 mb-2 flex shrink-0 flex-col gap-2 rounded-[var(--panel-radius)] bg-background px-2.5 py-2.5">
       {source && devices.length > 1 && (
         <DeviceScopeSelect envs={devices} hostId={source.id} onPickHost={(usageHostId) => useAppStore.setState({ usageHostId })}
           ariaLabel="Usage device" compact className="w-full" />
@@ -295,9 +295,8 @@ export function UsageFooter() {
         </span>
       </div>}
 
-      {rows.map((row, index) => (
+      {rows.map((row) => (
         <Fragment key={row.harness}>
-          {index === 0 ? null : <div className="my-[2px] h-px w-full bg-border" />}
           {row.bars ? (
             <div className="flex flex-col gap-1.5">
               {poolsOf(row.harness).map((pool) => (
@@ -313,7 +312,7 @@ export function UsageFooter() {
                 type="button"
                 data-touch="off"
                 onClick={() => void platform?.openExternal(row.dashboard ?? "")}
-                className="flex h-6 min-w-0 flex-1 items-center justify-between gap-1 rounded-[5px] border border-panel-border bg-background px-2 text-[12px] text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+                className="flex h-6 min-w-0 flex-1 items-center justify-between gap-1 rounded-[5px] bg-secondary px-2 text-[12px] text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
               >
                 <span className="min-w-0 truncate">Usage dashboard</span>
                 <ExternalLink aria-hidden className="size-[11.5px] shrink-0" />

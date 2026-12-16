@@ -9,6 +9,7 @@ import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { cn } from "@/lib/utils";
 import { hostOffline, useAppStore, type HostAway } from "@/runtime/store";
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/ui/context-menu";
+import { ScrollArea } from "@/ui/scroll-area";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -113,7 +114,11 @@ function ShelfSessions({ rows, draw }: { rows: SessionThreadRow[]; draw: (row: R
     overscan: 8,
   });
   return (
-    <div ref={scrollRef} className="max-h-[min(36dvh,320px)] overflow-x-hidden overflow-y-auto overscroll-contain">
+    <ScrollArea
+      viewportRef={scrollRef}
+      className="max-h-[min(36dvh,320px)]"
+      viewportClassName="overscroll-contain"
+    >
       <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
         {virtualizer.getVirtualItems().map((item) => (
           <div
@@ -127,7 +132,7 @@ function ShelfSessions({ rows, draw }: { rows: SessionThreadRow[]; draw: (row: R
           </div>
         ))}
       </div>
-    </div>
+    </ScrollArea>
   );
 }
 
@@ -394,7 +399,7 @@ export function SessionList({
         }}
       >
         <div className="flex h-full min-h-0 flex-1 flex-col">
-          <div aria-label="Sessions" className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-2 pb-2">
+          <ScrollArea aria-label="Sessions" className="min-h-0 flex-1" viewportClassName="px-2 pb-2">
             {rows.length === 0 ? (
               loaded ? (
                 <p className="px-2 py-3 text-[13px] text-subtle-foreground">
@@ -432,7 +437,7 @@ export function SessionList({
                 </SortableContext>
               </DndContext>
             )}
-          </div>
+          </ScrollArea>
 
           {rows.length === 0 || folded.length === 0 ? null : (
             <div aria-label="Shelves" className="flex shrink-0 flex-col px-2 py-1">

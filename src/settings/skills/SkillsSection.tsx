@@ -236,8 +236,8 @@ export function SkillsSection() {
 
   return (
     <div className="flex flex-col">
-      <div className="flex flex-wrap items-end justify-between gap-2 border-b border-border px-4 md:px-6">
-        <div role="tablist" aria-label="Skills view" className="flex items-center gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 pb-2 md:px-6">
+        <div role="tablist" aria-label="Skills view" className="inline-flex items-center gap-1 rounded-lg bg-card p-1">
           {(
             [
               ["installed", `Installed (${installed.length})`],
@@ -251,15 +251,15 @@ export function SkillsSection() {
               aria-selected={tab === id}
               onClick={() => setTab(id)}
               className={cn(
-                "-mb-px flex h-8 items-center border-b-2 text-[13.5px] font-medium transition-colors",
-                tab === id ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:text-foreground",
+                "flex h-7 items-center rounded-md px-2.5 text-[13px] font-medium transition-colors",
+                tab === id ? "bg-background text-foreground" : "text-muted-foreground hover:text-foreground",
               )}
             >
               {label}
             </button>
           ))}
         </div>
-        <span className="pb-2 text-[12.5px] text-subtle-foreground">Syncs to all harnesses</span>
+        <span className="text-[12.5px] text-subtle-foreground">Syncs to all harnesses</span>
       </div>
 
       <SettingsSection title="Scope">

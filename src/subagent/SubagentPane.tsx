@@ -87,7 +87,7 @@ function NativeSubagentBody({ call, cwd }: { call: ToolCall; cwd: string | null 
 
   return (
     <div className="scroll-thin flex h-full min-h-0 flex-col gap-4 overflow-y-auto px-5 py-5">
-      <div className="flex flex-col gap-1 rounded-lg bg-card/70 px-3.5 py-2.5">
+      <div className="flex flex-col gap-1 rounded-lg bg-background px-3.5 py-2.5">
         <span className="text-[11px] font-semibold tracking-wide text-subtle-foreground uppercase">
           {call.subagent ?? "Subagent"}
         </span>
@@ -97,14 +97,14 @@ function NativeSubagentBody({ call, cwd }: { call: ToolCall; cwd: string | null 
       {hasBody ? (
         <div className="flex flex-col gap-3">
           {textParts.map((part, index) => (
-            <div key={index} className="rounded-lg bg-card/50 px-3.5 py-3 text-[13.5px]">
+            <div key={index} className="rounded-lg bg-background px-3.5 py-3 text-[13.5px]">
               <ChatMarkdown text={part} />
             </div>
           ))}
           {labeled.map(([label, text]) => (
             <div key={label} className="flex flex-col gap-1.5">
               <span className="text-[11.5px] font-semibold text-subtle-foreground uppercase">{label}</span>
-              <pre className="overflow-x-auto rounded-lg border border-panel-border bg-inset p-3 font-mono text-[12px] leading-[1.5] whitespace-pre-wrap text-foreground">
+              <pre className="overflow-x-auto rounded-lg bg-inset p-3 font-mono text-[12px] leading-[1.5] whitespace-pre-wrap text-foreground">
                 {text}
               </pre>
             </div>
@@ -224,10 +224,10 @@ export function SubagentPane({
           </div>
         )}
         {phase === "limited" ? (
-          <div className="shrink-0 border-t border-border/60 bg-background px-4 py-2.5">
+          <div className="shrink-0 bg-card px-4 py-2.5">
             <div
               role="status"
-              className="flex items-start gap-2.5 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-[12.5px] leading-[1.4]"
+              className="flex items-start gap-2.5 rounded-lg bg-warning/12 px-3 py-2 text-[12.5px] leading-[1.4]"
             >
               <Gauge aria-hidden className="mt-0.5 size-3.5 shrink-0 text-warning" />
               <div className="min-w-0 flex-1">

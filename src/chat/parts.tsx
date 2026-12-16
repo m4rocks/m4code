@@ -45,10 +45,10 @@ export function DockChip({
       aria-expanded={open}
       onClick={onClick}
       className={cn(
-        "flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-3 text-[13px] shadow-xs outline-none transition-colors",
+        "flex h-7 shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] outline-none transition-colors",
         open
-          ? "border-ring bg-accent text-foreground"
-          : "border-panel-border bg-background text-muted-foreground hover:bg-row-hover hover:text-foreground",
+          ? "bg-accent text-foreground"
+          : "bg-card text-muted-foreground hover:bg-row-hover hover:text-foreground",
         "focus-visible:bg-row-hover focus-visible:text-foreground",
       )}
     >

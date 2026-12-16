@@ -25,7 +25,7 @@ export function SplitPaneFrame({
   className?: string;
 }) {
   return (
-    <div className={cn("flex h-full min-h-0 flex-col overflow-hidden bg-background", className)}>
+    <div className={cn("flex h-full min-h-0 flex-col overflow-hidden bg-card", className)}>
       {header}
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{children}</div>
     </div>
@@ -52,7 +52,7 @@ export function SplitPaneHeader({
 }) {
   const close = onClose ?? (() => useShellLayout.getState().closeSplit());
   return (
-    <div className="flex min-h-9 shrink-0 items-center gap-2 border-b border-panel-border bg-background px-2.5 py-1">
+    <div className="flex min-h-9 shrink-0 items-center gap-2 bg-card-header px-2.5 py-1">
       {icon ? <span className="flex shrink-0 items-center text-muted-foreground">{icon}</span> : null}
       <div className="flex min-w-0 flex-1 items-center gap-2">
         <span className="min-w-0 truncate text-[13.5px] font-medium text-foreground">{title}</span>
@@ -89,7 +89,7 @@ export function SplitPaneRoot() {
   if (editing && !editorMounted) setEditorMounted(true);
 
   return (
-    <div className="relative h-full min-h-0 overflow-hidden border-t border-panel-border bg-background">
+    <div className="relative h-full min-h-0 overflow-hidden rounded-[var(--panel-radius)] bg-card max-md:rounded-none">
       {editorMounted ? (
         <div inert={!editing} className={cn("h-full min-h-0", !editing && "hidden")}>
           <Suspense fallback={null}>

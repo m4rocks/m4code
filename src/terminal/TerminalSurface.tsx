@@ -342,7 +342,7 @@ export function TerminalSurface({
       ref={containerRef}
       aria-label={ariaLabel}
       aria-hidden={!active}
-      className={cn("overflow-hidden bg-background px-2 py-1", !active && "invisible", className)}
+      className={cn("overflow-hidden bg-card px-2 py-1", !active && "invisible", className)}
     />
   );
 }

@@ -88,7 +88,7 @@ const THEMES: Record<ThemeMode, string> = { dark: "m4code-dark", light: "m4code-
  * not define is left out, and the base theme's color stands.
  */
 const CHROME: ReadonlyArray<readonly [string, string]> = [
-  ["editor.background", "--background"],
+  ["editor.background", "--card"],
   ["editor.foreground", "--foreground"],
   ["editorCursor.foreground", "--foreground"],
   ["editor.lineHighlightBackground", "--row-hover"],
@@ -96,7 +96,7 @@ const CHROME: ReadonlyArray<readonly [string, string]> = [
   ["editor.inactiveSelectionBackground", "--row-active"],
   ["editorLineNumber.foreground", "--subtle-foreground"],
   ["editorLineNumber.activeForeground", "--muted-foreground"],
-  ["editorGutter.background", "--background"],
+  ["editorGutter.background", "--card"],
   ["editorIndentGuide.background1", "--border"],
   ["editorIndentGuide.activeBackground1", "--selection"],
   ["editorWidget.background", "--popover"],

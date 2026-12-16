@@ -96,7 +96,7 @@ export function GithubList({
             <SearchBox key={formatQuery(query)} query={query} onAction={onAction} />
           </div>
           <Button variant="outline" size="sm" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}
-            className="h-8 gap-1.5 rounded-md border-panel-border text-[13px] aria-expanded:bg-accent">
+            className="h-8 gap-1.5 rounded-md text-[13px] aria-expanded:bg-accent">
             <SlidersHorizontal aria-hidden size={14} />
             Filters
           </Button>
@@ -115,7 +115,7 @@ export function GithubList({
             )}
           </div>
         )}
-        <div className="flex items-center justify-between gap-1 border-b border-panel-border px-2 py-1">
+        <div className="flex items-center justify-between gap-1 px-2 py-1">
           <StateTabs query={query} page={page} onAction={onAction} />
           {sort && <ChipButton chip={sort} query={query} page={page} onAction={onAction} />}
         </div>
@@ -141,7 +141,7 @@ export function GithubList({
       </div>
 
       {items.length > 0 && page ? (
-        <div className="flex shrink-0 items-center justify-between border-t border-border px-3 py-1.5 text-[12px] text-subtle-foreground">
+        <div className="flex shrink-0 items-center justify-between bg-card-header/60 px-3 py-1.5 text-[12px] text-subtle-foreground">
           {page.next === null ? `${plural(page.total, "result")}` : `Showing ${items.length} of ${page.total}`}
           {page.next && onLoadMore ? (
             <Button size="sm" variant="outline" className="h-7" disabled={loadingMore} onClick={onLoadMore}>
@@ -259,10 +259,10 @@ function ChipButton({ chip, query, page, onAction }: { chip: Chip; query: ListQu
         <button
           type="button"
           className={cn(
-            "inline-flex h-7 max-w-full items-center gap-1 rounded-[5px] border px-2 text-[12.5px] font-medium transition-colors",
-            chip.id === "sort" ? "min-w-0 border-transparent px-1 text-muted-foreground hover:text-foreground" : chip.active
-              ? "border-ring bg-accent text-foreground"
-              : "border-panel-border bg-background text-muted-foreground hover:bg-secondary-hover hover:text-foreground",
+            "inline-flex h-7 max-w-full items-center gap-1 rounded-[5px] px-2 text-[12.5px] font-medium transition-colors",
+            chip.id === "sort" ? "min-w-0 px-1 text-muted-foreground hover:text-foreground" : chip.active
+              ? "bg-row-active text-foreground"
+              : "bg-secondary text-muted-foreground hover:bg-secondary-hover hover:text-foreground",
           )}
         >
           <span className="truncate">{chip.label}</span>
@@ -324,7 +324,7 @@ function ItemRow({ item, now, selected, onOpen }: { item: GithubItem; now: numbe
         <span className="flex min-w-0 items-center gap-1.5">
           <span className="min-w-0 flex-1 text-[13.5px] font-medium wrap-anywhere text-foreground">{item.title}</span>
           {item.draft ? (
-            <span className="shrink-0 rounded-full border border-panel-border px-[7px] py-px text-[12px] font-medium text-muted-foreground">
+            <span className="shrink-0 rounded-full bg-secondary px-[7px] py-px text-[12px] font-medium text-muted-foreground">
               Draft
             </span>
           ) : null}
@@ -365,7 +365,7 @@ function ListSkeleton() {
   return (
     <div aria-hidden className="animate-pulse">
       {Array.from({ length: 7 }, (_, index) => (
-        <div key={index} className="flex items-start gap-2.5 border-b border-border px-3.5 py-[11px]">
+        <div key={index} className="flex items-start gap-2.5 px-3.5 py-[11px]">
           <div className="size-3.5 shrink-0 rounded-full bg-muted" />
           <div className="flex min-w-0 flex-1 flex-col gap-[7px]">
             <div className="h-2.5 rounded-[4px] bg-muted" style={{ width: `${55 + (index % 3) * 12}%` }} />
@@ -392,7 +392,7 @@ function EmptyList({ query, issuesEnabled }: { query: ListQuery; issuesEnabled: 
 export function ListError({ error }: { error: unknown }) {
   return (
     <div className="p-3">
-      <div className="flex flex-wrap items-center gap-2 rounded-[6px] border border-destructive-subtle-border bg-destructive-subtle px-2.5 py-1.5 text-xs text-destructive">
+      <div className="flex flex-wrap items-center gap-2 rounded-[6px] bg-destructive-subtle px-2.5 py-1.5 text-xs text-destructive">
         <span className="font-semibold">Could not load</span>
         <span className="min-w-0 break-words">{messageOf(error)}</span>
       </div>

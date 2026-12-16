@@ -99,7 +99,7 @@ function HarnessTerminalSession({
     <div className="flex h-full min-h-0 w-full min-w-0 flex-col">
       <header
         className={cn(
-          "flex min-w-0 shrink-0 flex-col gap-1 border-b border-border pr-12 pb-3.5",
+          "flex min-w-0 shrink-0 flex-col gap-1 pr-12 pb-3",
           narrow ? "px-4 pt-[max(1rem,env(safe-area-inset-top))]" : "px-5 pt-4",
         )}
       >
@@ -149,7 +149,7 @@ function HarnessTerminalSession({
           connected={connectionStatus === "open"}
           ariaLabel={`${titleOf(action)} terminal`}
           className={cn(
-            "w-full min-w-0 rounded-md border border-border",
+            "w-full min-w-0 overflow-hidden rounded-[var(--panel-radius)] bg-card",
             narrow ? "min-h-0 flex-1" : "h-[min(320px,calc(100dvh-14rem))]",
           )}
         />
@@ -157,7 +157,7 @@ function HarnessTerminalSession({
 
       <footer
         className={cn(
-          "flex min-w-0 shrink-0 items-center justify-between gap-3 border-t border-border py-3",
+          "flex min-w-0 shrink-0 items-center justify-between gap-3 py-3",
           narrow ? "px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))]" : "px-5",
         )}
       >

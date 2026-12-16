@@ -12,6 +12,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/ui/dialog"
+import { ScrollArea } from "@/ui/scroll-area"
 
 function Command({
   className,
@@ -84,17 +85,22 @@ function CommandInput({
 
 function CommandList({
   className,
+  children,
   ...props
 }: React.ComponentProps<typeof CommandPrimitive.List>) {
   return (
-    <CommandPrimitive.List
-      data-slot="command-list"
-      className={cn(
-        "max-h-[300px] scroll-py-1 overflow-x-hidden overflow-y-auto",
-        className
-      )}
-      {...props}
-    />
+    <ScrollArea
+      className={cn("max-h-[300px]", className)}
+      viewportClassName="scroll-py-1"
+    >
+      <CommandPrimitive.List
+        data-slot="command-list"
+        className="overflow-visible"
+        {...props}
+      >
+        {children}
+      </CommandPrimitive.List>
+    </ScrollArea>
   )
 }
 

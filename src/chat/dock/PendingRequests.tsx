@@ -68,16 +68,16 @@ function OptionRow({
       aria-pressed={checked}
       onClick={onChoose}
       className={cn(
-        "flex w-full items-start gap-[8px] rounded-[6px] border px-[10px] py-[8px] text-left outline-none transition-colors",
+        "flex w-full items-start gap-[8px] rounded-[6px] px-[10px] py-[8px] text-left outline-none transition-colors",
         "hover:bg-accent focus-visible:bg-accent",
-        checked ? "border-foreground/50 bg-foreground/5" : "border-panel-border bg-background",
+        checked ? "bg-row-active" : "bg-background",
       )}
     >
       {multi ? (
         <span
           className={cn(
-            "mt-[2px] flex size-[13px] shrink-0 items-center justify-center rounded-[3px] border",
-            checked ? "border-foreground bg-foreground text-background" : "border-panel-border",
+            "mt-[2px] flex size-[13px] shrink-0 items-center justify-center rounded-[3px]",
+            checked ? "bg-primary text-primary-foreground" : "bg-input",
           )}
           aria-hidden
         >
@@ -111,7 +111,7 @@ function SubmitButton({
       type="button"
       disabled={disabled}
       onClick={onClick}
-      className="flex h-[26px] shrink-0 items-center gap-[6px] rounded-[6px] bg-foreground px-[10px] text-[13px] font-medium text-background outline-none hover:opacity-85 focus-visible:ring-2 disabled:pointer-events-none disabled:opacity-50"
+      className="flex h-[26px] shrink-0 items-center gap-[6px] rounded-[6px] bg-primary px-[10px] text-[13px] font-medium text-primary-foreground outline-none hover:bg-primary-hover disabled:pointer-events-none disabled:opacity-50"
     >
       <Check className="size-[13px]" aria-hidden />
       {count === 0 ? "Submit" : `Submit (${count})`}
