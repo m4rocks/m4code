@@ -132,16 +132,17 @@ export function UserMessageRow({
             </BubbleContent>
           </Bubble>
         )}
-      {/* A message the host has not taken yet has no place in the conversation to rewind or fork from. */}
-      {readOnly ? null : row.pending ? <div aria-hidden className="h-6" /> : <MessageFooter timestamp={row.timestamp} side="end">
-        <UserMessageActions
-          threadId={threadId}
-          entryIndex={row.index}
-          text={shown}
-          checkpoints={checkpoints}
-          config={config}
-        />
-      </MessageFooter>}
+        {readOnly ? null : (
+          <MessageFooter timestamp={row.timestamp} side="end">
+            <UserMessageActions
+              threadId={threadId}
+              entryIndex={row.pending ? null : row.index}
+              text={shown}
+              checkpoints={checkpoints}
+              config={config}
+            />
+          </MessageFooter>
+        )}
       </MessageContent>
     </Message>
   );
