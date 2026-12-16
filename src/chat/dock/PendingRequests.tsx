@@ -5,6 +5,7 @@ import { cn } from "@/lib/utils";
 import type { ElicitationField } from "@/protocol/ElicitationField";
 import type { PendingRequest } from "@/protocol/PendingRequest";
 import { Input } from "@/ui/input";
+import { ScrollArea } from "@/ui/scroll-area";
 import { Switch } from "@/ui/switch";
 import { Textarea } from "@/ui/textarea";
 
@@ -65,33 +66,35 @@ function OptionRow({
   return (
     <button
       type="button"
+      data-option={index}
       aria-pressed={checked}
       onClick={onChoose}
       className={cn(
-        "flex w-full items-start gap-[8px] rounded-[6px] px-[10px] py-[8px] text-left outline-none transition-colors",
-        "hover:bg-accent focus-visible:bg-accent",
-        checked ? "bg-row-active" : "bg-background",
+        "flex w-full items-start gap-[10px] rounded-[8px] px-[10px] py-[8px] text-left outline-none transition-colors",
+        // Focus draws heavier than selection so a selected row still shows where the keyboard is.
+        "ring-1 ring-inset hover:bg-accent focus-visible:ring-2 focus-visible:ring-muted-foreground",
+        checked ? "bg-row-active ring-ring" : "bg-background ring-transparent",
       )}
     >
-      {multi ? (
-        <span
-          className={cn(
-            "mt-[2px] flex size-[13px] shrink-0 items-center justify-center rounded-[3px]",
-            checked ? "bg-primary text-primary-foreground" : "bg-input",
-          )}
-          aria-hidden
-        >
-          {checked ? <Check className="size-[10px]" /> : null}
-        </span>
-      ) : null}
-      <span className="pt-[1px]">
-        <Kbd>{String(index + 1)}</Kbd>
-      </span>
-      <span className="flex min-w-0 flex-1 flex-col gap-[2px]">
-        <span className="text-[13.5px] font-medium text-foreground">{title}</span>
+      <Kbd className={cn("shrink-0", checked && "bg-primary text-primary-foreground")}>
+        {String(index + 1)}
+      </Kbd>
+      <span className="flex min-w-0 flex-1 flex-col gap-[2px] pt-[1px]">
+        <span className="text-[13.5px] leading-[18px] font-medium text-foreground">{title}</span>
         {description ? (
           <span className="text-[12.5px] text-muted-foreground">{description}</span>
         ) : null}
+      </span>
+      {/* A square that fills for a multi-select; a single choice shows only its check. */}
+      <span
+        className={cn(
+          "mt-[3px] flex size-[14px] shrink-0 items-center justify-center rounded-[4px]",
+          multi && (checked ? "bg-primary text-primary-foreground" : "bg-input"),
+          !multi && "text-foreground",
+        )}
+        aria-hidden
+      >
+        {checked ? <Check className="size-[11px]" strokeWidth={3} /> : null}
       </span>
     </button>
   );
@@ -255,6 +258,8 @@ export function PendingRequestCard({
     };
   });
 
+  const cardRef = useRef<HTMLDivElement>(null);
+
   // Digits, Enter and Esc, as the old app's chat scope handled them; a focused field keeps its own keys.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -278,6 +283,10 @@ export function PendingRequestCard({
         }
         const field = current.choiceFields.find((entry) => entry.field === picked.field);
         if (field) current.choose(field, picked.value);
+        // The key may pick an option scrolled out of the list; bring it into view so the choice is seen.
+        cardRef.current
+          ?.querySelector(`[data-option="${Number(event.key) - 1}"]`)
+          ?.scrollIntoView({ block: "nearest" });
         return;
       }
       if (event.key === "Enter" && current.request.kind === "question" && target?.tagName !== "BUTTON") {
@@ -299,112 +308,121 @@ export function PendingRequestCard({
   const repeatsTitle = (label: string) => label.trim() === request.title.trim();
 
   return (
-    <div className="max-h-[45dvh] space-y-2 overflow-y-auto overscroll-contain rounded-t-[14px] border-b border-panel-border p-3 break-words">
-      <div className="flex flex-col gap-[4px]">
-        <p className="text-[14px] font-semibold text-foreground">{request.title}</p>
-        {requests.length > 1 ? (
-          <p className="text-[12.5px] text-muted-foreground">
-            {`${requests.length - 1} more requests`}
-          </p>
-        ) : null}
-      </div>
-
-      {choices.length > 0 ? (
-        <div className="min-w-0">
-          <div className="flex flex-col gap-[6px]">
-            {choices.map((choice, index) => (
-              <OptionRow
-                key={choice.id}
-                index={index}
-                title={choice.name}
-                checked={false}
-                multi={false}
-                onChoose={() => void respondApproval(threadId, request.id, choice.id)}
-              />
-            ))}
-          </div>
+    // The title and the actions stay put; only the options scroll, on the app's own scrollbar. A long title scrolls
+    // within its own third of the card, so it can never squeeze the options out.
+    <div ref={cardRef} className="flex max-h-[45dvh] flex-col rounded-t-[14px] border-b border-panel-border break-words">
+      <ScrollArea className="max-h-[15dvh] shrink-0" viewportClassName="overscroll-contain">
+        <div className="flex items-baseline gap-[8px] px-3 pt-3 pb-2">
+          <p className="min-w-0 flex-1 text-[14px] font-semibold text-foreground">{request.title}</p>
+          {requests.length > 1 ? (
+            <p className="shrink-0 text-[12.5px] text-muted-foreground">
+              {`${requests.length - 1} more ${requests.length === 2 ? "request" : "requests"}`}
+            </p>
+          ) : null}
         </div>
-      ) : null}
+      </ScrollArea>
 
-      {choiceFields.length > 0 ? (
-        <div className="min-w-0">
-          <div className="flex flex-col gap-[10px]">
-            {choiceFields.map((field) => {
-              const base = numbered.findIndex((entry) => entry.field === field.field);
-              const value = answers[field.field];
-              const note = field.note?.field;
-              const custom = note ? answers[note] : undefined;
-              return (
-                <div key={field.field} className="flex flex-col gap-[6px]">
-                  {repeatsTitle(field.title) ? null : (
-                    <span className="text-[12.5px] text-muted-foreground">{field.title}</span>
-                  )}
-                  {field.options.map((option, index) => (
-                    <OptionRow
-                      key={option.value}
-                      index={base + index}
-                      title={option.label}
-                      description={option.description}
-                      checked={
-                        Array.isArray(value)
-                          ? value.includes(option.value)
-                          : value === option.value
-                      }
-                      multi={field.kind === "MultiChoice"}
-                      onChoose={() => choose(field, option.value)}
-                    />
-                  ))}
-                  {note === undefined ? null : (
-                    <Input
-                      value={typeof custom === "string" ? custom : ""}
-                      onChange={(event) => {
-                        const text = event.currentTarget.value;
-                        setAnswers((current) => {
-                          const next = { ...current, [note]: text };
-                          if (field.kind === "Choice") delete next[field.field];
-                          return next;
-                        });
-                      }}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter" && !event.nativeEvent.isComposing) {
-                          event.preventDefault();
-                          submit();
-                        }
-                      }}
-                      placeholder="Or type your own answer"
-                      aria-label={`${field.title}: your own answer`}
-                      className="h-[28px] text-[13.5px]"
-                    />
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      ) : null}
-
-      {plainFields.length > 0 ? (
-        <div className="flex flex-col gap-[10px]">
-          {plainFields.map((field) => (
-            <div key={field.field} className="flex flex-col gap-[4px]">
-              {repeatsTitle(field.title) ? null : (
-                <span className="text-[12.5px] text-muted-foreground">{field.title}</span>
-              )}
-              <FieldControl
-                field={field}
-                value={answers[field.field]}
-                onChange={(next) => setAnswers((current) => ({ ...current, [field.field]: next }))}
-              />
+      <ScrollArea className="flex min-h-0 flex-1 flex-col" viewportClassName="overscroll-contain">
+        <div className="space-y-3 px-3 pb-3">
+          {choices.length > 0 ? (
+            <div className="min-w-0">
+              <div className="flex flex-col gap-[6px]">
+                {choices.map((choice, index) => (
+                  <OptionRow
+                    key={choice.id}
+                    index={index}
+                    title={choice.name}
+                    checked={false}
+                    multi={false}
+                    onChoose={() => void respondApproval(threadId, request.id, choice.id)}
+                  />
+                ))}
+              </div>
             </div>
-          ))}
+          ) : null}
+
+          {choiceFields.length > 0 ? (
+            <div className="min-w-0">
+              <div className="flex flex-col gap-[10px]">
+                {choiceFields.map((field) => {
+                  const base = numbered.findIndex((entry) => entry.field === field.field);
+                  const value = answers[field.field];
+                  const note = field.note?.field;
+                  const custom = note ? answers[note] : undefined;
+                  return (
+                    <div key={field.field} className="flex flex-col gap-[6px]">
+                      {repeatsTitle(field.title) ? null : (
+                        <span className="text-[12.5px] font-medium text-muted-foreground">{field.title}</span>
+                      )}
+                      {field.options.map((option, index) => (
+                        <OptionRow
+                          key={option.value}
+                          index={base + index}
+                          title={option.label}
+                          description={option.description}
+                          checked={
+                            Array.isArray(value)
+                              ? value.includes(option.value)
+                              : value === option.value
+                          }
+                          multi={field.kind === "MultiChoice"}
+                          onChoose={() => choose(field, option.value)}
+                        />
+                      ))}
+                      {note === undefined ? null : (
+                        <Input
+                          value={typeof custom === "string" ? custom : ""}
+                          onChange={(event) => {
+                            const text = event.currentTarget.value;
+                            setAnswers((current) => {
+                              const next = { ...current, [note]: text };
+                              if (field.kind === "Choice") delete next[field.field];
+                              return next;
+                            });
+                          }}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                              event.preventDefault();
+                              submit();
+                            }
+                          }}
+                          placeholder="Or type your own answer"
+                          aria-label={`${field.title}: your own answer`}
+                          className="h-[28px] text-[13.5px]"
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+
+          {plainFields.length > 0 ? (
+            <div className="flex flex-col gap-[10px]">
+              {plainFields.map((field) => (
+                <div key={field.field} className="flex flex-col gap-[4px]">
+                  {repeatsTitle(field.title) ? null : (
+                    <span className="text-[12.5px] font-medium text-muted-foreground">{field.title}</span>
+                  )}
+                  <FieldControl
+                    field={field}
+                    value={answers[field.field]}
+                    onChange={(next) => setAnswers((current) => ({ ...current, [field.field]: next }))}
+                  />
+                </div>
+              ))}
+            </div>
+          ) : null}
         </div>
-      ) : null}
+      </ScrollArea>
 
       {request.kind === "question" ? (
-        <div className="flex items-center justify-between gap-[8px]">
+        <div className="flex items-center justify-between gap-[8px] border-t border-panel-border px-3 py-2">
           <Hints>
             {choiceFields.length > 0 && <><Kbd>1–9</Kbd> to choose</>}
             <Kbd>Enter</Kbd> to submit
+            <Kbd>Esc</Kbd> to decline
           </Hints>
           <div className="ml-auto flex items-center gap-3">
             <button type="button" className="text-[13px] text-muted-foreground hover:text-foreground" onClick={decline}>
@@ -418,15 +436,13 @@ export function PendingRequestCard({
           </div>
         </div>
       ) : (
-        <Hints>
-          <Kbd>↑↓</Kbd>
-          <Kbd>Enter</Kbd>
-          <span>or</span>
-          <Kbd>1-9</Kbd>
-          <span>to choose</span>
-          <Kbd>Esc</Kbd>
-          <span>to decline</span>
-        </Hints>
+        // Only the digits and Esc act on an approval; a row is a button, so Tab and Enter work as they would anywhere.
+        <div className="px-3 pb-3">
+          <Hints>
+            <Kbd>1–9</Kbd> to choose
+            <Kbd>Esc</Kbd> to decline
+          </Hints>
+        </div>
       )}
     </div>
   );
