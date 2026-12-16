@@ -508,11 +508,13 @@ impl Actor {
         let targets = super::subagents::targets(&settings, self.harness);
         let tools =
             crate::mcp::session::SessionTools::new(&self.id, &self.cwd, None, &plan.off, &targets);
+        let mut instructions = None;
         if override_server.is_none()
             && let Ok(mut tools) = tools
         {
             tools.load_workspace();
             (adapter.configure_mcp)(&tools, &mut plan)?;
+            instructions = Some(tools.instructions());
         }
         let mut options: Vec<(String, String)> = vec![];
         if let Some(model) = summary.model.clone().filter(|m| !m.is_empty()) {
@@ -557,6 +559,13 @@ impl Actor {
         self.capabilities = initialized["agentCapabilities"].clone();
         let mut params =
             json!({"cwd": self.cwd, "mcpServers": plan.mcp_servers, "_meta": plan.meta});
+        // The same params open a new, loaded or resumed session, so the agent gets the instructions every time.
+        if let Some(extra) = instructions
+            .as_deref()
+            .and_then(|text| (adapter.protocol.session_meta)(&initialized, text))
+        {
+            merge_meta(&mut params["_meta"], extra);
+        }
         acp::set_initial_mode(
             &mut params,
             &self.capabilities,
@@ -2641,6 +2650,19 @@ fn answer_message(shown: &PendingRequest, answers: &Map<String, Value>) -> Optio
     })
 }
 
+/// Adds `extra`'s fields to a session setup's `_meta`, object into object, so an adapter's own fields (Claude's
+/// options) and the instructions an agent takes for its system prompt sit side by side.
+fn merge_meta(meta: &mut Value, extra: Value) {
+    match (meta.as_object_mut(), extra) {
+        (Some(fields), Value::Object(more)) => {
+            for (key, value) in more {
+                merge_meta(fields.entry(key).or_insert(Value::Null), value);
+            }
+        }
+        (_, extra) => *meta = extra,
+    }
+}
+
 /// New words, thoughts or tool calls: what starts a turn the agent takes up unprompted (`Actor::heard`). A notice that
 /// claude-agent-acp writes into the transcript for a client without its notice capability ("Task stopped by user", a
 /// model change) arrives as a message chunk set off as its own blockquote (`transcriptBlock`), and is not work.
@@ -2731,6 +2753,20 @@ fn current_step_of(entries: &[Entry], cwd: &str, working: bool) -> Option<String
 mod tests {
     use super::*;
     use crate::harness::Harness;
+
+    #[test]
+    fn session_meta_keeps_the_adapters_fields_beside_the_instructions() {
+        let mut meta = json!({ "claudeCode": { "options": { "persistSession": false } }, "antigravity": { "tier": true } });
+        merge_meta(&mut meta, json!({ "antigravity": { "systemPrompt": { "append": "Links." } } }));
+        assert_eq!(meta, json!({
+            "claudeCode": { "options": { "persistSession": false } },
+            "antigravity": { "tier": true, "systemPrompt": { "append": "Links." } },
+        }));
+
+        let mut empty = Value::Null;
+        merge_meta(&mut empty, json!({ "antigravity": { "systemPrompt": { "append": "Links." } } }));
+        assert_eq!(empty["antigravity"]["systemPrompt"]["append"], "Links.");
+    }
 
     fn host() -> (tempfile::TempDir, Arc<Host>) {
         let dir = tempfile::tempdir().unwrap();

@@ -336,6 +336,10 @@ pub struct ProtocolHooks {
     /// For a form field the agent offers to hold a typed answer to another field: that field, and the value the
     /// answered field then takes (`acp::ElicitationNote`).
     pub elicitation_note: acp::NoteField,
+    /// Fields for a session setup's `_meta` (`session/new`, `load` or `resume`), given the agent's `initialize` reply
+    /// and m4code's instructions: for an agent that leaves MCP server instructions out of the model's context but
+    /// takes text for its system prompt itself.
+    pub session_meta: fn(&Value, &str) -> Option<Value>,
 }
 
 impl ProtocolHooks {
@@ -348,6 +352,7 @@ impl ProtocolHooks {
         rewrite_update: |_| {},
         extension: |_, _| Vec::new(),
         elicitation_note: |_, _| None,
+        session_meta: |_, _| None,
     };
 }
 

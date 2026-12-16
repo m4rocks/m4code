@@ -169,12 +169,20 @@ and never tell the user to run harness-specific CLI flags or slash commands such
 const INTRO_KEEPING_NATIVE: &str = "You are running inside m4code, a desktop app that hosts this coding-agent session. \
 Treat m4code as your environment: never tell the user to run harness-specific CLI flags or slash commands such as `/resume` or `/login`.";
 
-/// File links are how the model turns a path it mentions into an editor tab the user can click.
-const FILE_LINK_INSTRUCTIONS: &str = " File links: whenever you mention a workspace file in prose, a review, a summary, or a list, \
-make it a clickable Markdown link to its workspace-relative path instead of a bare path or backticked filename, \
-e.g. `[src/chat/actions.ts:27](src/chat/actions.ts#L27)` or `[README.md](README.md)`. \
-Use `:line` or `:line-endline` in the link text and `#Lline` or `#Lline-Lendline` in the target when pointing at specific lines. \
-Link every file you reference so the user can open it straight in m4code's editor.";
+/// Links are how the model turns a path, an image or a URL it mentions into something the user can click: an editor
+/// tab, an inline picture, the GitHub pane or the browser. The chat opens absolute paths under the user's home, the
+/// projects and m4code's data folder, so files made for the user belong there rather than in a system temp folder.
+const FILE_LINK_INSTRUCTIONS: &str = " Links: m4code's chat turns Markdown links into things the user can click, so link \
+everything you point the user to instead of naming it as a bare path, a backticked filename or plain text. \
+Workspace files: link the workspace-relative path, e.g. `[src/chat/actions.ts:27](src/chat/actions.ts#L27)` or `[README.md](README.md)`; \
+use `:line` or `:line-endline` in the link text and `#Lline` or `#Lline-Lendline` in the target when pointing at specific lines. \
+Files outside the workspace (screenshots, logs, reports, generated output) open too when they sit under the user's home folder: \
+link their absolute path, e.g. `[shot.png](/Users/me/shots/shot.png)` or `[shot.png](C:/Users/me/shots/shot.png)`; \
+when you save a file for the user to look at, save it under their home folder (not a system temp folder such as /tmp) so the link opens. \
+Images: write `![what it shows](path)` with a workspace-relative or absolute path, or an https URL, to show the picture inline; \
+the user can click it to view it full size. Show screenshots and other images you made this way rather than only describing where they are. \
+Web pages: link URLs with a short label rather than pasting them bare; GitHub issue and pull request links open in m4code's GitHub pane. \
+Every file, image or page you mention, made or changed should be one click away, without the user having to ask for links.";
 
 /// An entry in a session's off list, not a tool: the instructions stop telling the agent to prefer m4code's tools over
 /// its own swarm and workflow commands. An adapter turns it off for an agent whose terms point multi-agent work to
@@ -233,6 +241,17 @@ fn instructions(off: &[&str]) -> String {
         text += " To ask the user a question in m4code's UI, use m4code's ask tools instead of any built-in question tool: \
 ask_user waits for the answer; ask_user_async shows the question and returns at once, and the answer arrives later as the user's next message, \
 so use it when you can go on without the answer or the user may take a while. The user can always type an answer of their own instead of an option.";
+    }
+    text
+}
+
+/// Everything the server tells the model at `initialize`: the instructions for the tools that are on, then the
+/// workspace the session started in. An adapter whose agent leaves MCP instructions out of the model's context hands
+/// the same text to the agent itself (`ProtocolHooks::session_meta`).
+pub fn session_instructions(off: &[&str], workspace: Option<&Value>) -> String {
+    let mut text = instructions(off);
+    if let Some(workspace) = workspace {
+        text.push_str(&format!(" Your workspace at session start is {workspace}. Use workspace_context to check its current branch and worktree."));
     }
     text
 }
@@ -302,10 +321,7 @@ fn serve_with_cancel(
         }
     }
     let targets = launch.targets.take().unwrap_or_else(|| crate::harness::Harness::registered().map(|h| h.key().into()).collect());
-    let mut instructions = instructions(off);
-    if let Some(workspace) = &launch.workspace {
-        instructions.push_str(&format!(" Your workspace at session start is {workspace}. Use workspace_context to check its current branch and worktree."));
-    }
+    let instructions = session_instructions(off, launch.workspace.as_ref());
     let available = |tool: &str| !is_off(off, tool) && (tool != "spawn_subagent" || !targets.is_empty());
     let mut tools = own_tools().into_iter().chain(model_tools()).chain(interactive_tools()).chain(bridge_tools())
         .chain(subagent_tools(&targets)).filter(|t| available(t["name"].as_str().unwrap_or_default())).collect::<Vec<_>>();
@@ -784,10 +800,24 @@ mod tests {
     fn instructions_encourage_file_links_and_generative_ui() {
         for off in [&[][..], &[PREFER_OWN_TOOLS][..]] {
             let text = instructions(off);
-            assert!(text.contains("File links:"), "{text}");
+            assert!(text.contains(" Links:"), "{text}");
+            assert!(text.contains("![what it shows](path)"), "{text}");
+            assert!(text.contains("under the user's home folder"), "{text}");
             assert!(text.contains("Generative UI:"), "{text}");
             assert!(text.contains("open_file"), "{text}");
         }
+    }
+
+    #[test]
+    fn session_tools_give_the_instructions_their_server_will() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tools = session::SessionTools::new("r1", dir.path(), None, &["ask_user"], &[]).unwrap();
+        tools.load_workspace();
+        let text = tools.instructions();
+        assert!(text.contains(" Links:"), "{text}");
+        assert!(!text.contains("ask_user waits"), "{text}");
+        assert!(text.contains("Your workspace at session start is"), "{text}");
+        assert_eq!(text, session_instructions(&["ask_user"], Some(&session::workspace(dir.path(), None))));
     }
 
     #[test]

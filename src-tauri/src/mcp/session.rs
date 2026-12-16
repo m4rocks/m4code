@@ -55,6 +55,14 @@ impl SessionTools {
         }
     }
 
+    /// The instructions the server will give at `initialize`, read from the same environment it is started with.
+    pub fn instructions(&self) -> String {
+        let value = |name: &str| self.env.iter().find(|(key, _)| *key == name).map(|(_, value)| value.as_str());
+        let off: Vec<&str> = value(TOOLS_OFF_ENV).unwrap_or_default().split(',').map(str::trim).filter(|n| !n.is_empty()).collect();
+        let workspace = value(WORKSPACE_ENV).and_then(|text| serde_json::from_str::<Value>(text).ok());
+        super::session_instructions(&off, workspace.as_ref())
+    }
+
     pub fn stdio(&self) -> Value {
         crate::harness::stdio_server("m4code", &self.executable, &[FLAG], &self.env)
     }

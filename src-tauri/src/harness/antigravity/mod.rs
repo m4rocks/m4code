@@ -82,6 +82,7 @@ pub const ADAPTER: Adapter = Adapter {
     protocol: super::ProtocolHooks {
         background: Some(super::BackgroundHooks { from_update: background_update, finished: task_finished }),
         live_execute_tools: true,
+        session_meta: system_prompt_append,
         ..super::ProtocolHooks::DEFAULT
     },
     sign_in: super::SignIn {
@@ -111,6 +112,15 @@ pub const ADAPTER: Adapter = Adapter {
     native_sessions: None,
     tidy: || {},
 };
+
+/// agy writes an MCP server's instructions to `instructions.md` and only points its prompt at the file, which the model
+/// rarely opens, so m4code's instructions (links, generative UI, its tools) go into the system prompt itself. agy says
+/// at `initialize` that it takes them (`agentCapabilities._meta.antigravity.systemPrompt.append`, 1.5 and later), as
+/// T3 Code found; an agy that does not say so is sent nothing.
+fn system_prompt_append(initialized: &serde_json::Value, instructions: &str) -> Option<serde_json::Value> {
+    let offered = initialized["agentCapabilities"]["_meta"]["antigravity"]["systemPrompt"]["append"] == true;
+    offered.then(|| serde_json::json!({ "antigravity": { "systemPrompt": { "append": instructions } } }))
+}
 
 pub(crate) fn spawned_subagent_id(text: &str) -> Option<String> {
     let rest = text.split_once("Created the following subagent:")?.1;
@@ -198,6 +208,16 @@ pub const PROVIDER: Provider = Provider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn instructions_go_into_the_system_prompt_only_when_agy_offers_it() {
+        let offered = serde_json::json!({ "agentInfo": { "version": "1.5.29" }, "agentCapabilities": { "_meta": { "antigravity": { "systemPrompt": { "append": true } } } } });
+        let meta = (ADAPTER.protocol.session_meta)(&offered, "Links: link everything.").unwrap();
+        assert_eq!(meta["antigravity"]["systemPrompt"]["append"], "Links: link everything.");
+
+        let silent = serde_json::json!({ "agentInfo": { "version": "1.4.0" }, "agentCapabilities": {} });
+        assert!((ADAPTER.protocol.session_meta)(&silent, "Links: link everything.").is_none());
+    }
 
     #[test]
     fn text_generation_uses_an_isolated_hook_that_denies_tools() {
