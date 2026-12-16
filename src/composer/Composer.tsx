@@ -560,7 +560,8 @@ export function Composer({
 
   return (
     <TooltipProvider delayDuration={200}>
-      <div className={cn("w-full px-3 pb-2.5 md:px-4 md:pb-4", hideContextStrip && "px-2 pb-1")}>
+      {/* On a phone the strip's finger-sized chips already leave room under their labels, above the home indicator. */}
+      <div className={cn("w-full px-3 pb-1 md:px-4 md:pb-4", hideContextStrip && "px-2")}>
         <div className="mx-auto w-full max-w-3xl">
           <div
             onDragOver={(e) => {

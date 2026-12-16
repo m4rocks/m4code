@@ -4,7 +4,7 @@ import type { Entry } from "@/protocol/Entry";
 import type { ThreadDetail } from "@/protocol/ThreadDetail";
 import type { ThreadState } from "@/protocol/ThreadState";
 
-import { resetSelectionRestore, tryRestoreSelection, useSelection } from "./selection";
+import { resetSelectionRestore, restoreToThread, tryRestoreSelection, useSelection } from "./selection";
 import { useAppStore } from "./store";
 
 const mocks = vi.hoisted(() => ({
@@ -172,5 +172,26 @@ describe("selection", () => {
     useAppStore.setState({ threads: { t1: detail("t1", []).summary } });
     tryRestoreSelection();
     expect(useSelection.getState().threadId).toBeNull();
+  });
+
+  it("opens a phone on its list, reopening only the session a launch named", async () => {
+    useSelection.getState().select("t1");
+    await settle();
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(max-width: 767px)", media: query }));
+    try {
+      useSelection.setState({ threadId: null });
+      useAppStore.setState({ threads: { t1: detail("t1", []).summary, t2: detail("t2", []).summary } });
+      resetSelectionRestore();
+      tryRestoreSelection();
+      expect(useSelection.getState().threadId).toBeNull();
+
+      resetSelectionRestore();
+      restoreToThread("t2");
+      tryRestoreSelection();
+      await settle();
+      expect(useSelection.getState().threadId).toBe("t2");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

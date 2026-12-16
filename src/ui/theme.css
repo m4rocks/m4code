@@ -801,10 +801,6 @@
 }
 
 @media (max-width: 767px) {
-  [data-shell][data-ios] {
-    padding-bottom: calc(env(safe-area-inset-bottom) + 8px);
-  }
-
   [data-shell][data-keyboard],
   [data-shell]:has(:is(input:not([type="checkbox"], [type="radio"], [type="range"]), textarea, [contenteditable="true"]):focus) {
     padding-bottom: 0;
