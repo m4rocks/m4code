@@ -291,7 +291,7 @@ pub fn initialize_params() -> Value {
     initialize_params_with(&Value::Null)
 }
 
-/// `initialize_params` with `meta` in `clientCapabilities._meta`: extensions an adapter's agent offers on request.
+/// `initialize_params` with `meta` merged into `clientCapabilities._meta`: extensions an adapter's agent offers on request.
 pub fn initialize_params_with(meta: &Value) -> Value {
     let mut params = json!({
         "protocolVersion": 1,
@@ -299,12 +299,17 @@ pub fn initialize_params_with(meta: &Value) -> Value {
             "fs": { "readTextFile": false, "writeTextFile": false },
             "terminal": false,
             "elicitation": { "form": {} },
+            "subagents": {},
             "_meta": { "terminal_output": true, "terminal_output_delta": true },
         },
         "clientInfo": { "name": "m4code", "title": "m4code", "version": env!("CARGO_PKG_VERSION") },
     });
-    if meta.is_object() {
-        params["clientCapabilities"]["_meta"] = meta.clone();
+    if let Some(extra) = meta.as_object()
+        && let Some(target) = params["clientCapabilities"]["_meta"].as_object_mut()
+    {
+        for (key, value) in extra {
+            target.insert(key.clone(), value.clone());
+        }
     }
     params
 }
@@ -676,5 +681,17 @@ mod tests {
         assert_eq!(fields[0].options, [ElicitationOption { value: "pg".into(), label: "PostgreSQL".into(), description: Some("Relational".into()) }]);
         assert_eq!(fields[1].options.len(), 1);
         assert!(fields[2].options.is_empty());
+    }
+
+    #[test]
+    fn initialize_params_advertise_subagents_and_merge_client_meta() {
+        let base = initialize_params();
+        assert_eq!(base["clientCapabilities"]["subagents"], json!({}));
+        assert_eq!(base["clientCapabilities"]["_meta"]["terminal_output"], true);
+
+        let merged = initialize_params_with(&json!({ "opencode/child-session-updates": true }));
+        assert_eq!(merged["clientCapabilities"]["subagents"], json!({}));
+        assert_eq!(merged["clientCapabilities"]["_meta"]["terminal_output"], true);
+        assert_eq!(merged["clientCapabilities"]["_meta"]["opencode/child-session-updates"], true);
     }
 }

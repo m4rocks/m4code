@@ -735,7 +735,10 @@ fn subagent_type(update: &Value) -> Option<String> {
     if input["Subagents"].is_array() {
         return Some("antigravity".to_string());
     }
-    (update["kind"] == "think" && input["description"].is_string() && input["prompt"].is_string()).then(|| "general-purpose".to_string())
+    (update["kind"] == "think"
+        && input["prompt"].is_string()
+        && (input["description"].is_string() || matches!(update["title"].as_str(), Some("Agent" | "Task"))))
+        .then(|| "general-purpose".to_string())
 }
 
 fn tool_content(item: &Value) -> Option<ToolContent> {

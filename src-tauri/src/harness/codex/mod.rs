@@ -145,7 +145,11 @@ fn rewrite_update(update: &mut Value) {
         update["_meta"]["m4code"]["mcpServer"] = json!(server);
         return;
     }
-    if update["title"] == "spawnAgent" && input["receiverThreadIds"].is_array() && input["subagent_type"].is_null() {
+    let is_spawn = (update["title"] == "spawnAgent" && input["receiverThreadIds"].is_array())
+        || update.pointer("/_meta/codex/collaboration/tool").and_then(Value::as_str) == Some("spawnAgent");
+    let is_started_activity = update.pointer("/_meta/codex/subagent/activity").and_then(Value::as_str) == Some("started")
+        || input["activityKind"].as_str() == Some("started");
+    if (is_spawn || is_started_activity) && input["subagent_type"].is_null() {
         update["rawInput"]["subagent_type"] = json!("codex");
     }
 }
@@ -477,6 +481,12 @@ mod tests {
             "rawInput": {"prompt": "Review", "senderThreadId": "t0", "receiverThreadIds": [], "agentsStates": {}}});
         rewrite_update(&mut spawn);
         assert_eq!(spawn["rawInput"]["subagent_type"], "codex");
+
+        let mut activity = json!({"sessionUpdate": "tool_call", "toolCallId": "act-1", "kind": "other", "title": "Start subagent weather",
+            "rawInput": {"activityKind": "started", "agentPath": "/root/weather", "agentThreadId": "child-1"},
+            "_meta": {"codex": {"subagent": {"activity": "started", "path": "/root/weather", "threadId": "child-1"}}}});
+        rewrite_update(&mut activity);
+        assert_eq!(activity["rawInput"]["subagent_type"], "codex");
 
         let mut shell = json!({"sessionUpdate": "tool_call", "toolCallId": "x", "kind": "execute", "title": "ls", "rawInput": {"command": "ls"}});
         let before = shell.clone();
