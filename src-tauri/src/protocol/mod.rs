@@ -20,7 +20,7 @@ pub const PROTOCOL_VERSION: u32 = 1;
 
 /// What this host can do. A client hides what a host lacks rather than failing on it.
 pub const CAPABILITIES: &[&str] = &[
-    "threads", "turn-steering", "turn-steer-restart", "turn-queue", "approvals", "questions", "plans", "attachments", "compaction",
+    "threads", "turn-steering", "turn-steer-follow-up", "turn-queue", "approvals", "questions", "plans", "attachments", "compaction",
     "thread.snooze", "thread.pin", "thread.archive", "usage.windows", "usage.pace",
     "git.status", "git.diff", "git.commit", "git.push", "git.checkpoints", "git.worktrees", "worktrees.switch", "files.read",
     "files.write", "files.search", "terminal", "skills", "github", "platform", "devices.pair", "peers", "handoff", "side-chat",
@@ -245,6 +245,12 @@ pub struct QueuedMessage {
     pub origin: Option<EntryOrigin>,
 }
 
+impl QueuedMessage {
+    pub(crate) fn is_follow_up(&self) -> bool {
+        matches!(self.origin, Some(EntryOrigin::Steer | EntryOrigin::Answer))
+    }
+}
+
 /// How a user message reached the conversation, when it was not typed into the composer and sent the usual way. The
 /// client draws it as a small note above the message.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -320,7 +326,7 @@ pub struct HarnessInfo {
     /// Whether active steering interrupts in-flight tool calls.
     #[serde(default)]
     pub steering_interrupts_tools: bool,
-    /// Whether active steering accepts attachments; when false, steering with attachments restarts the turn.
+    /// Whether active steering accepts attachments; when false, attachments wait for the next prompt.
     #[serde(default)]
     pub steering_accepts_attachments: bool,
     /// Shown in the composer when `steering` is `queueOnly`.

@@ -69,11 +69,11 @@ pub struct CatalogModel {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum SteeringMode {
-    /// Injects into the running turn via `_session/steering`, falling back to cancel-and-restart if refused.
+    /// Injects into the running turn via `_session/steering`, falling back to a follow-up if refused.
     Active,
-    /// Cancels the running turn (`session/cancel`) and starts a replacement attempt with the steering message.
+    /// Sends the next prompt as soon as the current one finishes.
     #[default]
-    InterruptRestart,
+    FollowUp,
     /// Steering is unavailable; messages wait in the queue.
     QueueOnly,
 }
@@ -121,7 +121,7 @@ pub struct Adapter {
     pub steering: SteeringMode,
     /// Whether active steering cancels in-flight tool calls.
     pub steering_interrupts_tools: bool,
-    /// Whether active steering accepts image/file attachments; if false, steering with attachments restarts the turn.
+    /// Whether active steering accepts image/file attachments; if false, attachments wait for the next prompt.
     pub steering_accepts_attachments: bool,
     /// Shown in the composer when `steering` is `QueueOnly`.
     pub steering_reason: Option<&'static str>,

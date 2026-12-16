@@ -230,7 +230,7 @@ export function Composer({
   const staged = rawStaged !== null && summary !== undefined && rawStaged.harness !== summary.harness ? rawStaged : null;
   const effectiveHarness = threadId === null ? newSession.harness : (staged?.harness ?? summary?.harness ?? null);
   const activeHarnessInfo = harnesses.find((info) => info.harness === effectiveHarness);
-  const canSteer = staged !== null || (activeHarnessInfo?.steering ?? "interruptRestart") !== "queueOnly";
+  const canSteer = staged !== null || (activeHarnessInfo?.steering ?? "followUp") !== "queueOnly";
   const steeringReason = staged !== null ? null : (activeHarnessInfo?.steeringReason ?? null);
   const primaryFollowUp: "queue" | "steer" = !canSteer || isSlash ? "queue" : followUp;
   const modHeld = useModifierHeld();

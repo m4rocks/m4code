@@ -148,6 +148,17 @@ function renderChat() {
 }
 
 describe("ChatView", () => {
+  it("shows a deferred steer in chat without queue controls", () => {
+    useAppStore.getState().setDetails("t1", {
+      ...detail,
+      state: { ...detail.state, queued: [{ ...detail.state.queued[0]!, origin: { kind: "steer" } }] },
+    });
+    renderChat();
+    expect(screen.getByText("Steered")).toBeTruthy();
+    expect(screen.getByText(/Waiting for agent to read/)).toBeTruthy();
+    expect(screen.queryByText(/queued/i)).toBeNull();
+  });
+
   it("renders the conversation and the queued message", () => {
     renderChat();
     expect(screen.getAllByText("Fix the parser").length).toBeGreaterThan(0);

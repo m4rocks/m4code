@@ -547,7 +547,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             let outcome = if busy && steer {
                 match super::session::decide_steer(thread.harness.adapter(), !p.attachments.is_empty()) {
                     super::session::SteerPlan::Active => "steered",
-                    super::session::SteerPlan::InterruptRestart => "restarted",
+                    super::session::SteerPlan::FollowUp => "steered",
                     super::session::SteerPlan::Refuse(reason) => {
                         return Err(RpcError::new(ErrorCode::Unsupported, reason));
                     }

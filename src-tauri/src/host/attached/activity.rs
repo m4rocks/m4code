@@ -1,4 +1,4 @@
-//! Only observe live, successful tool calls. A transcript, search result or quoted command is not an action.
+//! Observe successful tool calls and completed agent messages.
 use std::path::Path;
 
 use serde_json::Value;
@@ -32,6 +32,41 @@ pub(crate) fn observe(host: &Host, id: &str, cwd: &Path, entry: Option<&Entry>) 
         }
     }
     host.attach_github(id, &item);
+}
+
+pub(crate) fn mentions(host: &Host, id: &str, cwd: &Path, text: &str) {
+    if !(text.contains("github.com/") || text.contains('#'))
+        || host.settings().m4code_tools_off.contains(&Feature::Github)
+    {
+        return;
+    }
+    let local = local_slug(cwd);
+    // A Markdown link's destination identifies the repository, even if its label says "PR #123".
+    let parts = text.split('[').map(|part| match part.split_once("](") {
+        Some((_, url)) if url.starts_with("https://github.com/") => url,
+        _ => part,
+    });
+    let mut previous = "";
+    let mut before = "";
+    for token in parts.flat_map(|part| part.split(|c: char| c.is_whitespace() || "[]<>()`,;*".contains(c))).filter(|s| !s.is_empty()) {
+        let word = token.trim_end_matches(['.', ':', '!', '?']);
+        let mut target = github_url(word);
+        if word.starts_with('#') {
+            let pull = previous.eq_ignore_ascii_case("pr")
+                || (before.eq_ignore_ascii_case("pull") && previous.eq_ignore_ascii_case("request"));
+            if pull || previous.eq_ignore_ascii_case("issue") {
+                target = item(None, pull, word);
+            }
+        }
+        if let Some(mut item) = target {
+            if local.as_ref().zip(item.repo.as_ref()).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b)) {
+                item.repo = None;
+            }
+            host.attach_github(id, &item);
+        }
+        before = previous;
+        previous = word;
+    }
 }
 
 fn local_slug(cwd: &Path) -> Option<String> {

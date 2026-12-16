@@ -44,10 +44,10 @@ const HOLD_LIMIT: Duration = Duration::from_secs(30 * 60);
 /// How a steering request executes for a given adapter and message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SteerPlan {
-    /// Inject into the running turn via `_session/steering` (restarting if the agent refuses).
+    /// Inject into the running turn via `_session/steering`.
     Active,
-    /// Cancel the running turn and send the message as a replacement attempt.
-    InterruptRestart,
+    /// Deliver before ordinary queued messages at the next prompt boundary.
+    FollowUp,
     /// Steering is unavailable for this adapter; refuse with the adapter's explanation.
     Refuse(&'static str),
 }
@@ -60,10 +60,10 @@ pub(crate) fn decide_steer(adapter: &Adapter, has_attachments: bool) -> SteerPla
                 .steering_reason
                 .unwrap_or("This harness does not support steering a running turn."),
         ),
-        SteeringMode::InterruptRestart => SteerPlan::InterruptRestart,
+        SteeringMode::FollowUp => SteerPlan::FollowUp,
         SteeringMode::Active => {
             if has_attachments && !adapter.steering_accepts_attachments {
-                SteerPlan::InterruptRestart
+                SteerPlan::FollowUp
             } else {
                 SteerPlan::Active
             }
@@ -199,8 +199,6 @@ struct Turn {
     from: usize,
     /// The prompt has answered but the agent is still working (`Hold`); the turn ends when the hold lets go.
     hold: Option<Hold>,
-    /// Cancelled to make room for a steered replacement turn, rather than stopped by the user.
-    steered_restart: bool,
 }
 
 /// A turn whose prompt answered while the agent still had work going, kept open until that work settles so the session
@@ -907,9 +905,6 @@ impl Actor {
                 }
             }
             Command::Interrupt => {
-                if let Some(turn) = self.turn.as_mut() {
-                    turn.steered_restart = false;
-                }
                 self.interrupt();
                 // A held turn has no prompt left for the cancel to answer, so it ends here, as stopped.
                 if self.holding()
@@ -1170,7 +1165,7 @@ impl Actor {
         }
     }
 
-    /// Whether this actor has a live agent session to steer or cancel-restart.
+    /// Whether this actor has a live agent session to steer.
     fn can_steer(&self) -> bool {
         self.connection.is_some() && !self.gone
     }
@@ -1190,8 +1185,8 @@ impl Actor {
                 self.host.db.enqueue(&self.id, &message);
                 self.queue.push_back(message);
             }
-            SteerPlan::InterruptRestart => {
-                self.restart_steer(message).await;
+            SteerPlan::FollowUp => {
+                self.defer_steer(message);
             }
             SteerPlan::Active => {
                 let (Some(connection), Some(sid)) =
@@ -1224,31 +1219,18 @@ impl Actor {
                             true,
                         );
                     }
-                    // A refused active steer cancels the running turn and starts a replacement attempt rather than
-                    // silently dropping back into the queue.
-                    _ => self.restart_steer(message).await,
+                    _ => self.defer_steer(message),
                 }
             }
         }
     }
 
-    /// Cancels the running turn and places the steering message at the front of the queue so it runs immediately
-    /// as a replacement attempt, tagged with `EntryOrigin::Steer`.
-    async fn restart_steer(&mut self, mut message: QueuedMessage) {
-        if let Some(turn) = self.turn.as_mut() {
-            turn.steered_restart = true;
-        }
-        message.origin = Some(message.origin.unwrap_or(EntryOrigin::Steer));
+    fn defer_steer(&mut self, mut message: QueuedMessage) {
+        message.origin.get_or_insert(EntryOrigin::Steer);
         self.host.db.enqueue(&self.id, &message);
-        self.queue.push_front(message);
+        let at = self.queue.iter().take_while(|m| m.is_follow_up()).count();
+        self.queue.insert(at, message);
         self.publish_state();
-        self.interrupt();
-        if self.holding()
-            && let Some(hold) = self.turn.as_mut().and_then(|turn| turn.hold.as_mut())
-        {
-            hold.result = json!({"stopReason": "cancelled"});
-            self.let_go().await;
-        }
     }
 
     fn interrupt(&mut self) {
@@ -1355,7 +1337,6 @@ impl Actor {
             generation,
             from: entry_index,
             hold: None,
-            steered_restart: false,
         });
         let text = if self.seed_history && !compact {
             self.seed_history = false;
@@ -1753,7 +1734,6 @@ impl Actor {
             generation: self.generation,
             from,
             hold: Some(hold),
-            steered_restart: false,
         });
         self.turn_started_at = Some(now_ms());
         self.set_status(ThreadStatus::Working, None);
@@ -1799,6 +1779,12 @@ impl Actor {
     async fn finish_turn(&mut self, result: Result<Value, String>) {
         let Some(turn) = self.turn.take() else { return };
         self.turn_started_at = None;
+        // A streamed #123 must never attach #1 or #12.
+        for entry in self.thread.entries.iter().skip(turn.from) {
+            if let Entry::Agent(text) = entry {
+                super::attached::mentions(&self.host, &self.id, &self.cwd, text);
+            }
+        }
         self.thread.turn_over();
         self.settle_running_tools(false);
         self.waiting.retain(|w| matches!(w.asker, Asker::Message));
@@ -1852,7 +1838,7 @@ impl Actor {
                     None,
                 );
                 self.spans = self.host.db.turn_spans(&self.id);
-                if cancelled && !turn.steered_restart {
+                if cancelled {
                     let at = self.thread.notice("Stopped.", false);
                     self.changed(at);
                 }
@@ -2897,7 +2883,6 @@ mod tests {
             generation: 7,
             from: 0,
             hold: None,
-            steered_restart: false,
         });
         actor.turn_ended(6, Err("the agent stopped".into())).await;
         assert!(
@@ -3138,7 +3123,7 @@ mod tests {
         let summary = session_thread(&host, Harness::Claude);
         let mut actor = actor(&host, &summary);
         let _agent = connect(&mut actor);
-        actor.turn = Some(Turn { run: 1, ordinal: 1, generation: 1, from: 0, hold: None, steered_restart: false });
+        actor.turn = Some(Turn { run: 1, ordinal: 1, generation: 1, from: 0, hold: None });
 
         actor.on_command(Command::Send(message("/compact"), true)).await;
 
@@ -3148,14 +3133,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn interrupt_restart_harness_cancels_and_queues_steer_at_front_without_stopped_notice() {
+    async fn steers_wait_in_order_without_cancelling_the_running_prompt() {
         let (_dir, host) = host();
         let summary = session_thread(&host, Harness::Codex);
         let mut actor = actor(&host, &summary);
         let agent = connect(&mut actor);
         let run = host.db.start_run(&summary.id, "codex", None, None, None, Some(0));
         actor.generation = 1;
-        actor.turn = Some(Turn { run, ordinal: 1, generation: 1, from: 0, hold: None, steered_restart: false });
+        actor.turn = Some(Turn { run, ordinal: 1, generation: 1, from: 0, hold: None });
         // An already-queued message waits behind the promoted steer.
         let earlier = message("later");
         host.db.enqueue(&summary.id, &earlier);
@@ -3167,25 +3152,31 @@ mod tests {
         assert_eq!(actor.queue[0].text, "switch course");
         assert_eq!(actor.queue[0].origin, Some(EntryOrigin::Steer));
         assert_eq!(actor.queue[1].text, "later");
-        // Verify session/cancel was sent to the running turn.
-        use std::io::BufRead;
-        agent.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
-        let mut line = String::new();
-        std::io::BufReader::new(agent).read_line(&mut line).unwrap();
-        let cancel: Value = serde_json::from_str(&line).unwrap();
-        assert_eq!(cancel["method"], "session/cancel");
-
-        // When the cancelled turn finishes, it must not emit a "Stopped." notice before the steered message.
-        actor.turn_ended(1, Ok(json!({"stopReason": "cancelled"}))).await;
-        assert!(
-            !actor
-                .thread
-                .entries
-                .iter()
-                .any(|e| matches!(e, Entry::Notice { text, .. } if text == "Stopped.")),
-            "a forced steer emitted a Stopped. notice"
-        );
+        actor.on_command(Command::Send(message("second"), true)).await;
+        assert_eq!(actor.queue[1].text, "second");
+        let restored = host.db.queued(&summary.id);
+        assert_eq!(restored.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["switch course", "second", "later"]);
+        agent.set_nonblocking(true).unwrap();
+        let mut byte = [0];
+        assert_eq!(agent.peek(&mut byte).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        actor.turn_ended(1, Ok(json!({"stopReason": "end_turn"}))).await;
         assert_eq!(actor.origins.get(&0), Some(&EntryOrigin::Steer));
+    }
+
+    #[tokio::test]
+    async fn agent_mentions_attach_after_streaming() {
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::Antigravity);
+        let mut actor = actor(&host, &summary);
+        let _agent = connect(&mut actor);
+        for text in ["[PR #123 details](https://github.com/org/repo/pull/1", "23) fixes issue #42."] {
+            actor.on_event(update(json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}))).await;
+        }
+        actor.finish_turn(Ok(json!({"stopReason":"end_turn"}))).await;
+        let items = host.db.attached_github(&summary.id);
+        assert_eq!(items.len(), 2);
+        assert!(items.iter().any(|i| i.pull && i.number == 123 && i.repo.as_deref() == Some("org/repo")));
+        assert!(items.iter().any(|i| !i.pull && i.number == 42));
     }
 
     #[tokio::test]

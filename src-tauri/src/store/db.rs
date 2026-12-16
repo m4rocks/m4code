@@ -1143,14 +1143,16 @@ impl Db {
 
     pub fn queued(&self, thread_id: &str) -> Vec<QueuedMessage> {
         let connection = self.lock();
-        let mut statement = connection.prepare("SELECT id, text, attachments, created_at, origin FROM queued_messages WHERE thread_id = ?1 AND state = 'queued' ORDER BY created_at").unwrap();
-        statement.query_map([thread_id], |r| Ok(QueuedMessage {
+        let mut statement = connection.prepare("SELECT id, text, attachments, created_at, origin FROM queued_messages WHERE thread_id = ?1 AND state = 'queued' ORDER BY created_at, rowid").unwrap();
+        let mut queued: Vec<_> = statement.query_map([thread_id], |r| Ok(QueuedMessage {
             id: r.get(0)?,
             text: r.get(1)?,
             attachments: serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default(),
             created_at: r.get(3)?,
             origin: r.get::<_, Option<String>>(4)?.and_then(|text| serde_json::from_str(&text).ok()),
-        })).unwrap().filter_map(Result::ok).collect()
+        })).unwrap().filter_map(Result::ok).collect();
+        queued.sort_by_key(|message| !message.is_follow_up());
+        queued
     }
 
     pub fn enqueue(&self, thread_id: &str, message: &QueuedMessage) {

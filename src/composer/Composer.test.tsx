@@ -515,7 +515,7 @@ describe("Composer", () => {
           efforts: ["medium", "high"],
           permissions: ["read-only", "auto"],
           capabilities: [],
-          steering: "interruptRestart",
+          steering: "followUp",
           steeringInterruptsTools: false,
           steeringAcceptsAttachments: true,
           commands: [],

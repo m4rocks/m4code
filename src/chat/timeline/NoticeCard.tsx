@@ -6,7 +6,7 @@ import { cn } from "@/lib/utils";
 import type { NoticeTone } from "./notice.logic";
 
 /**
- * Compact outlined notice card matching `ChatView`'s background (`bg-background`). Renders a single line when given
+ * Centered notice with hairlines matching `ChatView`'s background (`bg-background`). Renders a single line when given
  * only `description`, or `title` and `description` stacked vertically (e.g. subagent name and current step).
  */
 
@@ -174,18 +174,18 @@ export function NoticeCard({
         className,
       )}
     >
-      <div className="flex min-w-0 items-center gap-2 px-2.5 py-1">
+      <div className="flex min-w-0 items-center justify-center gap-3 py-1 before:h-px before:min-w-3 before:flex-1 before:bg-border after:h-px after:min-w-3 after:flex-1 after:bg-border">
         {onClick !== undefined ? (
           <button
             type="button"
             onClick={onClick}
             aria-label={clickLabel}
-            className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left outline-none focus-visible:underline"
+            className="flex min-w-0 cursor-pointer items-center gap-2 text-left outline-none focus-visible:underline"
           >
             {mainContent}
           </button>
         ) : (
-          <div className="flex min-w-0 flex-1 items-center gap-2">{mainContent}</div>
+          <div className="flex min-w-0 items-center gap-2">{mainContent}</div>
         )}
         {action ? <div className="flex shrink-0 items-center gap-1">{action}</div> : null}
       </div>

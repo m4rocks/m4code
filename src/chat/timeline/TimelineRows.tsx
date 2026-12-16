@@ -31,7 +31,7 @@ import type { TimelineRow } from "./timeline.logic";
  * between, and a subagent's report. Messages are shadcn's AI Elements (`Message`, `Bubble`): the user's words in a
  * muted bubble at the right, under the note that says how they arrived when not from the composer; the agent's
  * answer as plain markdown at the left. Each keeps its time and actions in the footer under it,
- * shown on hover. A notice is a bordered pill, a report a trace line, and a worktree boundary draws nothing.
+ * shown on hover. A notice is centered between hairlines, a report a trace line, and a worktree boundary draws nothing.
  */
 
 const SAME_DAY_TIME = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
@@ -123,6 +123,7 @@ export function UserMessageRow({
         {row.origin ? (
           <MessageHeader className="px-1 font-normal">
             <EntryNote origin={row.origin} />
+            {row.pending && row.origin.kind === "steer" ? " \u00b7 Waiting for agent to read" : null}
           </MessageHeader>
         ) : null}
         {text.length === 0 ? null : (

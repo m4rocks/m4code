@@ -20,7 +20,7 @@ steering: SteeringMode,
  */
 steeringInterruptsTools: boolean, 
 /**
- * Whether active steering accepts attachments; when false, steering with attachments restarts the turn.
+ * Whether active steering accepts attachments; when false, attachments wait for the next prompt.
  */
 steeringAcceptsAttachments: boolean, 
 /**

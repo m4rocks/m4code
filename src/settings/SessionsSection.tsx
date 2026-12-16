@@ -201,7 +201,7 @@ export function SessionsSection() {
       <SettingsSection title="While a session runs">
         <SettingRow
           label="Messages sent while the agent works"
-          description="Steer reaches the agent in the turn it is on; Queue waits for it to finish. Cmd/Ctrl+Enter does the other one for a single message."
+          description="Steer sends during the turn when supported or goes first afterward. Queue waits its turn. Cmd/Ctrl+Enter does the other one for a single message."
           onReset={followUp !== "queue" ? () => writeSetting("follow_up", "queue") : undefined}
           control={
             <SettingSelect

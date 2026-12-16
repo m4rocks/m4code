@@ -46,7 +46,7 @@ pub struct Provider {
     pub environment: fn(&super::runner::Request) -> Vec<(&'static str, String)>,
     /// ACP config options (`session/set_config_option`) set before the task, for agents that take them that way.
     pub config_options: fn(&super::runner::Request) -> Vec<(&'static str, String)>,
-    /// How this agent handles messages sent mid-task (`Active`, `InterruptRestart`, or `QueueOnly`).
+    /// How this agent handles messages sent mid-task (`Active`, `FollowUp`, or `QueueOnly`).
     pub steering: super::SteeringMode,
     /// Whether a tool call can start with only the tool's name, its target arriving in the first update.
     pub deferred_tool_target: bool,

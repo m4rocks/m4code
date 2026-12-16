@@ -3,4 +3,4 @@
 /**
  * How a harness takes a message sent while a turn is running.
  */
-export type SteeringMode = "active" | "interruptRestart" | "queueOnly";
+export type SteeringMode = "active" | "followUp" | "queueOnly";

@@ -119,25 +119,37 @@ export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
     turns[turns.length - 1]!.push(row);
   }
 
+  // A steer only splits the work once the agent produces something after it.
+  const waiting: TimelineRow[] = [];
+  while (input.running && turns.length > 0) {
+    const tail = turns[turns.length - 1]!;
+    const row = tail[0]!;
+    if (tail.length !== 1 || row.kind !== "user" || row.origin?.kind !== "steer") break;
+    waiting.unshift({ ...row, pending: true });
+    turns.pop();
+  }
+
   const out: FoldedItem[] = [];
   turns.forEach((turn, at) => {
     const opener = turn[0]!.kind === "user" ? turn[0]! : null;
     const body = opener === null ? turn : turn.slice(1);
     const start = turn[0]!.index;
     const next = turns[at + 1];
-    const end = next === undefined ? Number.POSITIVE_INFINITY : next[0]!.index;
+    const end = next?.[0]?.index ?? waiting[0]?.index ?? Number.POSITIVE_INFINITY;
     const timing = turnTiming(start, end, input.spans, input.timestamps);
     // A run with no end is still going, whichever turn it sits in.
     const open = timing.startedAt !== null && timing.endedAt === null;
     // The last turn is the live one only once the host has started it: a session that is still starting, with the
     // message waiting in its queue, has not reopened the turn before it.
-    const live = input.running && at === turns.length - 1 && (input.turnStartedAt !== null || open);
+    const live = input.running && at === turns.length - 1 &&
+      (open || (input.turnStartedAt !== null && (waiting.length === 0 || input.spans.length === 0)));
 
     if (opener !== null) out.push({ kind: "row", key: opener.key, row: opener });
 
     // Words written before a steer are not the turn's answer when the agent wrote more after it.
     const steeredPast =
-      next !== undefined && next[0]!.kind === "user" && next[0]!.origin?.kind === "steer" && next.some(hasText);
+      next !== undefined && next[0]!.kind === "user" && next[0]!.origin?.kind === "steer" &&
+      !input.spans.some((span) => span.entryIndex === end) && next.some(hasText);
     const answer = steeredPast ? -1 : terminalAgentIndex(body);
 
     const segments: Array<{
@@ -315,5 +327,6 @@ export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
     item.group.notices = nextNotices;
   }
 
+  for (const row of waiting) out.push({ kind: "row", key: row.key, row });
   return out;
 }

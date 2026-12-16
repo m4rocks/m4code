@@ -138,7 +138,7 @@ export function QueueDock({
   const harnessInfo = useAppStore((state) =>
     harness === null ? undefined : state.harnesses.find((info) => info.harness === harness),
   );
-  const canSteer = (harnessInfo?.steering ?? "interruptRestart") !== "queueOnly";
+  const canSteer = (harnessInfo?.steering ?? "followUp") !== "queueOnly";
   const steeringReason = harnessInfo?.steeringReason ?? null;
 
   // A message joining the queue opens the tray, so a queued send is never silent. Adjusted here rather than in an

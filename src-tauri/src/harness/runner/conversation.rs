@@ -86,7 +86,7 @@ fn run(from_agent: impl BufRead + Send + 'static, mut to_agent: impl Write, requ
     let initialized = answer(&mut to_agent, 0, &mut messages, emit)?;
     let supports_steering = initialized["_meta"]["steering"]["supported"] == true;
     let mut steer = supports_steering;
-    let needs_prompt_followup = agent.provider().steering == crate::harness::SteeringMode::InterruptRestart;
+    let needs_prompt_followup = agent.provider().steering == crate::harness::SteeringMode::FollowUp;
     if !needs_prompt_followup && !supports_steering {
         inbox = None; // Claude Code keeps its usual queued delivery on older OpenCode versions.
     }

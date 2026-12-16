@@ -47,7 +47,8 @@ import { StartingRow } from "./TurnHeader";
  * turn is over (`fold.logic.ts`).
  */
 
-const TOP_INSET = 24;
+// Keep the previous row outside the viewport when a user bubble is anchored (pb-4 below).
+const TOP_INSET = 16;
 const COLUMN = "mx-auto w-full max-w-3xl";
 
 const EMPTY_ENTRIES: Entry[] = [];
@@ -193,23 +194,25 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
   );
   // Drawn after the fold, not folded with the turns: a message sent while a turn runs waits for the host, and must not
   // become the last turn and take the running one's header.
-  const pendingRows = useMemo<TimelineRow[]>(
+  const pendingRows = useMemo<Extract<TimelineRow, { kind: "user" }>[]>(
     () =>
-      pending
-        .filter((send) => !settled.has(send.id))
-        .map((send, at) => ({
-          kind: "user",
-          // Keyed as the host's own row for it will be (`timeline.logic`), so the virtualizer keeps the height it
-          // measured when that row takes this one's place.
-          key: `user-${entries.length + at}`,
-          index: entries.length + at,
-          text: send.text,
-          ordinal: -1,
-          timestamp: send.at,
-          origin: null,
-          pending: true,
-        })),
-    [pending, settled, entries.length],
+      [
+        ...queued.filter((message) => busy && message.origin?.kind === "steer")
+          .map((message) => ({ text: message.text, at: message.createdAt, origin: message.origin })),
+        ...pending.filter((send) => !settled.has(send.id)).map((send) => ({ ...send, origin: null })),
+      ].map((send, at) => ({
+        kind: "user",
+        // Keyed as the host's own row for it will be (`timeline.logic`), so the virtualizer keeps the height it
+        // measured when that row takes this one's place.
+        key: `user-${entries.length + at}`,
+        index: entries.length + at,
+        text: send.text,
+        ordinal: -1,
+        timestamp: send.at,
+        origin: send.origin ?? null,
+        pending: true,
+      })),
+    [pending, settled, entries.length, queued, busy],
   );
   // Find in session: only active on the main interactive conversation, never hijacked by read-only subagent panes.
   const findOpen = useFind((state) => !readOnly && state.open);
@@ -230,7 +233,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
     // Until the host starts the turn (which can take seconds while the agent's CLI loads), say that something is
     // happening; the turn's live Activity Block takes over at the exact same key once it starts.
     const lastPending = pendingRows[pendingRows.length - 1];
-    if (lastPending !== undefined && turnStartedAt === null) folded.push({ kind: "starting", key: `turn-${lastPending.index}` });
+    if (lastPending !== undefined && !lastPending.origin && turnStartedAt === null) folded.push({ kind: "starting", key: `turn-${lastPending.index}` });
     return folded;
   }, [rows, pendingRows, spans, entryTimestamps, busy, turnStartedAt, expand, finding]);
 

@@ -2,6 +2,7 @@ import { Composer } from "@/composer/Composer";
 import { useScreenAwake } from "@/hooks/useScreenAwake";
 import { useAppStore } from "@/runtime/store";
 
+import { turnIsRunning } from "./timeline/status.logic";
 import { ChatTimeline } from "./timeline/ChatTimeline";
 import { QueueDock } from "./dock/QueueDock";
 
@@ -14,9 +15,11 @@ import { QueueDock } from "./dock/QueueDock";
  */
 export function ChatView({ threadId }: { threadId: string }) {
   const state = useAppStore((store) => store.details[threadId]?.state) ?? null;
-  const queued = state?.queued ?? [];
+  const status = useAppStore((store) => store.threads[threadId]?.status);
+  const busy = turnIsRunning(status, state?.turnStartedAt);
+  const queued = state?.queued.filter((message) => !busy || message.origin?.kind !== "steer") ?? [];
   // A phone stays lit while the open session works, so its turn can be watched through.
-  useScreenAwake(useAppStore((store) => store.threads[threadId]?.status === "working"));
+  useScreenAwake(status === "working");
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">

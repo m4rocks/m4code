@@ -2,7 +2,7 @@
 //! Titles and states always come from GitHub, never from the model.
 
 mod activity;
-pub(super) use activity::observe;
+pub(super) use activity::{mentions, observe};
 
 use std::collections::HashMap;
 use std::path::PathBuf;

@@ -85,6 +85,23 @@ describe("foldTurns", () => {
     expect(block.kind === "activity" && block.block.durationMs).toBe(42_000);
   });
 
+  it("keeps live work above unanswered steers", () => {
+    const rows = buildTimeline([{ User: "first" }, tool("a"), { User: "also" }, { User: "and" }],
+      undefined, [null, null, { kind: "steer" }, { kind: "steer" }]);
+    expect(shape(foldTurns(rows, { ...closed, running: true, turnStartedAt: 1 }))).toEqual([
+      "user", "activity:live[tool]", "user", "user",
+    ]);
+  });
+
+  it("leaves a completed prompt closed while its follow-up waits", () => {
+    const rows = buildTimeline([{ User: "first" }, tool("a"), { User: "also" }],
+      undefined, [null, null, { kind: "steer" }]);
+    const spans = [{ entryIndex: 0, startedAt: 1, endedAt: 2 }, { entryIndex: 2, startedAt: 3, endedAt: null }];
+    expect(shape(foldTurns(rows, { ...closed, spans, running: true, turnStartedAt: 3 }))).toEqual([
+      "user", "activity:done[tool]", "user",
+    ]);
+  });
+
   it("folds the words before a steer once the agent has answered after it", () => {
     const steered: Entry[] = [
       { User: "fix it" },
