@@ -9,7 +9,7 @@ import { referenceFromHref, referenceLinks, type InlineReference } from "@/compo
 import { sentImage } from "@/composer/sentImages";
 import { cn } from "@/lib/utils";
 import { getPlatform } from "@/platform";
-import { api } from "@/runtime/api";
+import { useImageFile } from "@/hooks/useImageFile";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
 import { useShellLayout } from "@/shell/layout";
@@ -202,28 +202,8 @@ function isDirectImageUrl(src: string | undefined): boolean {
 function MarkdownImage({ src, alt }: { src?: string; alt: string }) {
   const [open, setOpen] = useState(false);
   const localPath = localImagePathOf(src);
-  const [loaded, setLoaded] = useState<{ path: string; url: string } | null>(null);
-
-  useEffect(() => {
-    if (localPath === null) return;
-    let cancelled = false;
-    let objectUrl: string | null = null;
-    void api
-      .downloadImageFile(localPath)
-      .then((blob) => {
-        if (cancelled) return;
-        objectUrl = URL.createObjectURL(blob);
-        setLoaded({ path: localPath, url: objectUrl });
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-      if (objectUrl !== null) URL.revokeObjectURL(objectUrl);
-    };
-  }, [localPath]);
-
-  const resolvedSrc =
-    localPath !== null ? (loaded?.path === localPath ? loaded.url : null) : isDirectImageUrl(src) ? src! : null;
+  const loaded = useImageFile(localPath);
+  const resolvedSrc = localPath !== null ? loaded?.url : isDirectImageUrl(src) ? src : null;
   if (!resolvedSrc) {
     return alt ? <span className="text-[13px] text-muted-foreground">{alt}</span> : null;
   }

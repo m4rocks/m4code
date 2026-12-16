@@ -149,6 +149,7 @@ export default defineConfig({
     proxy: {
       "/ws": { target: host, ws: true },
       "/attachments": { target: host },
+      "/files/image": { target: host },
       "/pair": { target: host },
       "/.well-known": { target: host },
     },

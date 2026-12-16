@@ -7,12 +7,13 @@ import { resolveNewSessionTarget, useNewSessionTarget } from "@/sessions/newSess
 import { useShellLayout } from "@/shell/layout";
 import { Button } from "@/ui/button";
 
+import { ImageTab } from "./tabs/ImageTab";
 import { DiffTab } from "./tabs/DiffTab";
 import { EditorEmptyState } from "./EditorEmptyState";
 import { EditorTabs } from "./EditorTabs";
 import { FileTree } from "./FileTree";
 import { QuickOpen } from "./QuickOpen";
-import { tabKey } from "./editor.logic";
+import { isImagePath, tabKey } from "./editor.logic";
 import "./editorCommands";
 import { useEditor } from "./editorStore";
 
@@ -52,6 +53,8 @@ export function EditorPane() {
     null;
   const tab = tabs[active] ?? tabs[tabs.length - 1];
 
+  const file = tab?.kind === "file" ? <FileTab key={tabKey(tab)} tab={tab} root={root} /> : null;
+
   return (
     <div data-editor-pane className="flex h-full min-h-0 overflow-hidden">
       {root === null ? null : (
@@ -84,7 +87,7 @@ export function EditorPane() {
             <Suspense
               fallback={<div className="flex h-full items-center justify-center text-xs text-subtle-foreground">Loading editor…</div>}
             >
-              <FileTab key={tabKey(tab)} tab={tab} root={root} />
+              {isImagePath(tab.path) ? <ImageTab key={tabKey(tab)} tab={tab}>{file}</ImageTab> : file}
             </Suspense>
           ) : (
             <DiffTab key={tabKey(tab)} tab={tab} />

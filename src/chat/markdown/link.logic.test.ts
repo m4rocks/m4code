@@ -12,6 +12,11 @@ describe("linkTarget", () => {
     expect(linkTarget("file:///home/me/a.ts", null)).toEqual({ kind: "file", path: "/home/me/a.ts" });
   });
 
+  it("decodes image names once and keeps literal percent signs", () => {
+    expect(linkTarget("art/My%20icon.png", "/app")).toEqual({ kind: "file", path: "/app/art/My icon.png" });
+    expect(linkTarget("/art/50%.jpg", null)).toEqual({ kind: "file", path: "/art/50%.jpg" });
+  });
+
   it("resolves a relative link against the session's folder", () => {
     expect(linkTarget("src/a.ts#L10-L20", "C:/w/tree")).toEqual({ kind: "file", path: "C:/w/tree/src/a.ts" });
   });

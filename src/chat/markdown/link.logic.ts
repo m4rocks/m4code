@@ -33,7 +33,13 @@ export function filePathOf(href: string): string | null {
   const line = /:(\d+)(?::\d+)?$/.exec(path);
   if (line) path = path.slice(0, line.index);
   path = path.replace(/^\.\//, "");
-  return path === "" ? null : path;
+  if (!path) return null;
+  try {
+    return decodeURIComponent(path);
+  } catch {
+    // A literal percent in a file name need not start a URL escape.
+    return path;
+  }
 }
 
 /** The path of a `file://` URL, `/C:/…` read as `C:/…`; null when it does not parse. */

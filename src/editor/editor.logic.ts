@@ -188,6 +188,11 @@ export function normalizePath(path: string): string {
   return path.replace(/\\/g, "/").replace(/\/+$/, "").replace(/^([a-z]):/, (drive) => drive.toUpperCase());
 }
 
+/** Formats available from the host's /files/image endpoint. */
+export function isImagePath(path: string): boolean {
+  return /\.(?:png|jpe?g|gif|webp|bmp|ico|avif|svg)$/i.test(path);
+}
+
 /** A readable size for the notices about files the editor will not open. */
 export function formatBytes(size: number): string {
   if (size < 1024) return `${size} B`;

@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { isTransientLspError, scopeCapabilities, tabKey } from "./editor.logic";
+import { isImagePath, isTransientLspError, scopeCapabilities, tabKey } from "./editor.logic";
+
+it("previews supported image extensions without matching directories or unrelated binaries", () => {
+  for (const ext of ["PNG", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "avif", "svg"]) {
+    expect(isImagePath(`assets/Icon.${ext}`)).toBe(true);
+  }
+  expect(isImagePath("logo.svg/index.ts")).toBe(false);
+  expect(isImagePath("archive.zip")).toBe(false);
+});
 
 describe("tabKey", () => {
   it("gives one file one tab, whichever separator named it", () => {
