@@ -506,6 +506,23 @@ impl Host {
         Ok(())
     }
 
+    /// Register or remove each start-with-the-computer switch these updates change, before they are saved: a switch the
+    /// system refused (a declined administrator prompt, say) stays off. Blocking: Windows may ask for approval.
+    pub fn sync_autostart(&self, updates: &[(String, Value)]) -> Result<(), String> {
+        let settings = self.settings();
+        for (path, value) in updates {
+            let (Some(start), Some(on)) = (crate::autostart::Start::from_setting(path), value.as_bool()) else { continue };
+            let current = match start {
+                crate::autostart::Start::Login => settings.start_on_login,
+                crate::autostart::Start::Boot => settings.start_before_login,
+            };
+            if on != current {
+                crate::autostart::set(start, on)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Acquire or release the OS idle-sleep lock to match `settings.wake_lock`.
     pub fn sync_wake_lock(&self, enabled: bool) {
         if std::env::var_os("M4CODE_ACP_SERVER").is_some() || cfg!(test) {
@@ -1207,6 +1224,14 @@ pub async fn start(options: Options) -> Result<Launch, String> {
         }
     }
     host.sync_wake_lock(host.settings().wake_lock);
+    // Point the sign-in entry at this binary again, in case the app moved since it was registered.
+    if host.settings().start_on_login {
+        std::thread::spawn(|| {
+            if let Err(why) = crate::autostart::set(crate::autostart::Start::Login, true) {
+                tracing::warn!("could not refresh the sign-in entry: {why}");
+            }
+        });
+    }
     Ok(Launch::Started(Started { host, addr: bound.addr, server, _lock: lock }))
 }
 

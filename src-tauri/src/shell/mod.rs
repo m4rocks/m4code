@@ -149,9 +149,10 @@ fn give_link_handler_an_icon(share: &std::path::Path) {
 /// macOS keeps its traffic lights over the content, centred on the 40px top bar: tao keeps each button where it sat in
 /// AppKit's own title bar, about 7px above its foot, and makes that bar the button's height plus `y` tall. `hiddenTitle` only exists on the
 /// builder, and the per-platform config files cannot carry it because `--config` replaces the whole window list.
-fn build_main_window(app: &AppHandle) -> tauri::Result<()> {
+/// An invisible window loads the client all the same, exactly as one hidden behind the tray does.
+fn build_main_window(app: &AppHandle, visible: bool) -> tauri::Result<()> {
     let config = app.config().app.windows.iter().find(|w| w.label == "main").expect("a main window in the config");
-    let builder = tauri::WebviewWindowBuilder::from_config(app, config)?;
+    let builder = tauri::WebviewWindowBuilder::from_config(app, config)?.visible(visible);
     #[cfg(target_os = "macos")]
     let builder = builder
         .decorations(true)
@@ -262,7 +263,7 @@ fn rebuild_main_window(app: &AppHandle) {
             .run_on_main_thread(move || {
                 let state = create_app.state::<ShellState>();
                 if !*state.quitting.lock().unwrap() {
-                    match build_main_window(&create_app) {
+                    match build_main_window(&create_app, true) {
                         Ok(()) => {
                             if !was_visible
                                 && let Some(window) = create_app.get_webview_window("main")
@@ -431,7 +432,7 @@ fn install_shortcut_monitor(app: &AppHandle) {
 
 fn show_window(app: &AppHandle) {
     if app.get_webview_window("main").is_none() && !*app.state::<ShellState>().rebuilding.lock().unwrap() {
-        let _ = build_main_window(app);
+        let _ = build_main_window(app, true);
     }
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
@@ -625,6 +626,8 @@ pub fn run(args: &[String]) {
             std::process::exit(2);
         }
     };
+    // Started at sign-in: the window waits hidden behind the tray until the user opens it.
+    let hidden = args.iter().any(|a| a == crate::autostart::HIDDEN_FLAG);
     host::use_data_dir(&options.data);
     crate::logging::init(&options.data, "app");
     crate::platform::prepare_child_env();
@@ -648,6 +651,9 @@ pub fn run(args: &[String]) {
     let app = tauri::Builder::default()
         // Must come first: a second launch hands its arguments here and exits (it reattaches to this window).
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            if argv.iter().any(|a| a == crate::autostart::HIDDEN_FLAG) {
+                return;
+            }
             show_window(app);
             if let Some(url) = argv.iter().find(|a| a.starts_with("m4code://") || a.starts_with("m4code-dev://")) {
                 let _ = app.emit("deep-link", url.clone());
@@ -655,10 +661,11 @@ pub fn run(args: &[String]) {
         }))
         .plugin(tauri_plugin_deep_link::init())
         // Decorations are a platform choice (overlay title bar on macOS, frameless elsewhere), not user state:
-        // restoring an older state file's `decorated: false` would strip macOS's traffic light buttons.
+        // restoring an older state file's `decorated: false` would strip macOS's traffic light buttons. A hidden start
+        // must not restore the last run's visibility either.
         .plugin(
             tauri_plugin_window_state::Builder::default()
-                .with_state_flags(StateFlags::all() - StateFlags::DECORATIONS)
+                .with_state_flags(StateFlags::all() - StateFlags::DECORATIONS - if hidden { StateFlags::VISIBLE } else { StateFlags::empty() })
                 .build(),
         )
         .plugin(tauri_plugin_notification::init())
@@ -680,7 +687,9 @@ pub fn run(args: &[String]) {
         .invoke_handler(tauri::generate_handler![update::check_update, update::install_update, host_connection, register_shortcuts, notify, pick_folder, open_external])
         .setup(move |app| {
             let handle = app.handle().clone();
-            build_main_window(&handle)?;
+            // Without a tray icon to open it from, a hidden window could only be reached by launching m4code again.
+            let tray = tray_visible() && host.as_ref().is_none_or(|host| host.settings().close_to_tray);
+            build_main_window(&handle, !hidden || !tray)?;
             #[cfg(target_os = "macos")]
             install_shortcut_monitor(&handle);
             #[cfg(windows)]

@@ -638,6 +638,11 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             if updates.is_empty() {
                 return Err(RpcError::new(ErrorCode::BadRequest, "settings.set requires at least one update"));
             }
+            let (registrar, pending) = (host.clone(), updates.clone());
+            tokio::task::spawn_blocking(move || registrar.sync_autostart(&pending))
+                .await
+                .map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()))?
+                .map_err(|e| RpcError::new(ErrorCode::BadRequest, e))?;
             host.set_settings(&updates).map_err(|e| RpcError::new(ErrorCode::BadRequest, e))?;
             if updates.iter().any(|(path, _)| super::peers::is_shared_setting(path)) {
                 super::peers::schedule_push(host.clone());

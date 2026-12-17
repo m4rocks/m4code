@@ -152,6 +152,12 @@ pub struct Settings {
     /// Automatically check for new m4code releases in the background (machine-local).
     #[serde(default = "default_true")]
     pub auto_update: bool,
+    /// Start the app in the tray when the user signs in (machine-local; `autostart.rs` registers it with the system).
+    #[serde(default)]
+    pub start_on_login: bool,
+    /// Start the host at boot, before anyone signs in, so sessions keep working unattended (machine-local).
+    #[serde(default)]
+    pub start_before_login: bool,
 }
 
 impl Default for Settings {
@@ -195,6 +201,8 @@ impl Default for Settings {
             close_to_tray: true,
             tailscale_serve: true,
             auto_update: true,
+            start_on_login: false,
+            start_before_login: false,
         }
     }
 }

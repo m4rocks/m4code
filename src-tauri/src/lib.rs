@@ -2,6 +2,7 @@
 //! Module edges are checked by `scripts/module-edges.ts`: `protocol` does no I/O, nothing uses `shell`, and only
 //! `shell` compiles against Tauri.
 
+pub mod autostart;
 pub mod datadir;
 pub mod files;
 pub mod git;

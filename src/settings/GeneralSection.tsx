@@ -38,6 +38,8 @@ export function GeneralSection({
   const wakeLock = settingFlag(hostSettings, "wake_lock", true);
   const closeToTray = settingFlag(hostSettings, "close_to_tray", true);
   const tailscaleServe = settingFlag(hostSettings, "tailscale_serve", true);
+  const startOnLogin = settingFlag(hostSettings, "start_on_login", false);
+  const startBeforeLogin = settingFlag(hostSettings, "start_before_login", false);
   const shell = settingText(hostSettings, "shell");
 
   const localAction = (ariaLabel: string) => (
@@ -129,6 +131,30 @@ export function GeneralSection({
               aria-label="Keep running in tray"
               checked={closeToTray}
               onCheckedChange={(next) => writeSetting("close_to_tray", next, hostId)}
+            />
+          }
+        />
+        <SettingRow
+          label="Start at sign-in"
+          description="Open m4code in the tray when you sign in, without showing the window."
+          onReset={startOnLogin ? () => writeSetting("start_on_login", false, hostId) : undefined}
+          control={
+            <Switch
+              aria-label="Start at sign-in"
+              checked={startOnLogin}
+              onCheckedChange={(next) => writeSetting("start_on_login", next, hostId)}
+            />
+          }
+        />
+        <SettingRow
+          label="Start before sign-in"
+          description="Run sessions and paired devices unattended from the moment this machine boots. The window joins them when you sign in. Windows asks for administrator approval."
+          onReset={startBeforeLogin ? () => writeSetting("start_before_login", false, hostId) : undefined}
+          control={
+            <Switch
+              aria-label="Start before sign-in"
+              checked={startBeforeLogin}
+              onCheckedChange={(next) => writeSetting("start_before_login", next, hostId)}
             />
           }
         />
