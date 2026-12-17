@@ -24,7 +24,7 @@ import {
 } from "./hosts";
 import { Connection } from "./rpc";
 import { tryRestoreSelection, useSelection } from "./selection";
-import { forgetHost, rememberedHosts, rememberHost } from "./sessionCache";
+import { forgetHost, rememberedHosts, rememberHost, syncArchives } from "./sessionCache";
 import { installAppBadge } from "./appBadge";
 import { pushEnabled, registerPush } from "./push";
 import { useAppStore } from "./store";
@@ -176,6 +176,7 @@ async function reloadHost(entry: MountedHost, platform: Platform): Promise<void>
     address: welcome.host.address ?? displayHostAddress(entry.url),
   });
   entry.slotId = entry.realId;
+  void syncArchives(entry.realId, welcome.threads, api.triageThread);
   tryRestoreSelection();
 
   // Re-fetch any open conversations owned by this host (subscriptions are per-socket).

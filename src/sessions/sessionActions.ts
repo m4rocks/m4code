@@ -4,6 +4,7 @@ import { compactThread } from "@/chat/actions";
 import { api } from "@/runtime/api";
 import { evictCachedThread } from "@/runtime/details";
 import { useSelection } from "@/runtime/selection";
+import { queueArchive } from "@/runtime/sessionCache";
 import { patchThreadOptimistic, useAppStore } from "@/runtime/store";
 
 import { sendOff } from "./sendOff";
@@ -51,10 +52,24 @@ export function setArchived(id: string, archived: boolean): void {
   // An archived session is finished with, so its pane gives way to Home at once.
   if (archived && useSelection.getState().threadId === id) useSelection.getState().select(null);
   const write = () => {
+    const { threadHosts, environments, threads } = useAppStore.getState();
+    const owner = threadHosts[id];
+    const thread = threads[id];
+    const archivedAt = archived ? Date.now() : null;
+    const offline = owner && (environments[owner]?.status !== "open" || !environments[owner]?.welcome);
+    if (owner && thread && offline) {
+      try {
+        queueArchive(owner, thread, archivedAt);
+      } catch (error) {
+        report("Cannot save the offline archive choice", error);
+        return;
+      }
+    }
     const rollback = patchThreadOptimistic(id, {
-      archivedAt: archived ? Date.now() : null,
+      archivedAt,
       ...(archived ? { snoozedUntil: null } : {}),
     });
+    if (offline) return;
     call(api.triageThread(id, archived ? "archive" : "unarchive"), "Cannot archive the session", rollback);
   };
   // A session leaving the live list drops into the Archived shelf before the list closes over it.
