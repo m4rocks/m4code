@@ -1,6 +1,7 @@
 import { Check, CircleAlert, Eye, Gauge, PauseCircle } from "lucide-react";
 import { useEffect } from "react";
 
+import { PendingRequestCard } from "@/chat/dock/PendingRequests";
 import { ChatMarkdown } from "@/chat/markdown/ChatMarkdown";
 import { ChatTimeline } from "@/chat/timeline/ChatTimeline";
 import { labeledOutput, titleInCwd, toolTextContent } from "@/chat/timeline/timeline.logic";
@@ -16,7 +17,7 @@ import { Spinner } from "@/ui/spinner";
 import { harnessColorClass, nativeToolPhase, subagentCurrentStep, subagentPhaseOfStatus, type SubagentPhase } from "./subagent.logic";
 
 /**
- * Non-interactable splitscreen pane for inspecting a subagent's live activity and transcript beside the parent
+ * Read-only transcript with controls for requests from the child beside the parent
  * conversation. Supports both m4code child sessions (`toolCallId === null`) and native harness subagent tool calls
  * (`toolCallId !== null`).
  */
@@ -190,6 +191,7 @@ export function SubagentPane({
   const phase = thread ? subagentPhaseOfStatus(thread.status) : "stopped";
   const step = thread ? subagentCurrentStep(thread, detail) : null;
   const hasEntries = (detail?.entries.length ?? 0) > 0;
+  const pending = selected ? [] : detail?.state?.pending ?? [];
 
   return (
     <SplitPaneFrame
@@ -201,7 +203,7 @@ export function SubagentPane({
           badge={
             <span className="flex items-center gap-1.5">
               <StatusPill phase={phase} />
-              <ReadOnlyBadge />
+              {pending.length === 0 && <ReadOnlyBadge />}
             </span>
           }
           closeLabel="Close subagent pane"
@@ -223,6 +225,11 @@ export function SubagentPane({
             </div>
           </div>
         )}
+        {pending.length > 0 ? (
+          <div className="shrink-0 border-t border-panel-border bg-background">
+            <PendingRequestCard key={threadId} threadId={threadId} requests={pending} embedded />
+          </div>
+        ) : null}
         {phase === "limited" ? (
           <div className="shrink-0 bg-card px-4 py-2.5">
             <div

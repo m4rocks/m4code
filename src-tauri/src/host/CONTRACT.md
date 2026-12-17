@@ -48,6 +48,7 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `files.copy` | `{ from, into }` | `string`: the copy's path, under the first free `name`, `name copy`, `name copy 2`… in `into` |
 | `files.delete` | `{ path }` | `null`: a file, or a folder and its contents; a link goes, not its target; `Forbidden` for home, the data folder or a project |
 | `files.search` | `{ root, query, limit? }` | `string[]` (paths relative to root) |
+| `files.architecture` | `{ root }` | Source snapshot with relative files, definition lines, candidate local imports and scan limits. |
 | `files.symbols` | `{ root, query, limit? }` | `CodeSymbol[]`: definitions (`fn`, `class`, `struct`, `interface`, `def`, …) whose name holds `query`, exact and prefix matches first |
 | `git.status` | `{ cwd }` | `GitStatus` |
 | `git.diff` | `{ cwd, path?, staged?: boolean }` | `FileDiff[]` |

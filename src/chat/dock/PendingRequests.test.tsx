@@ -1,11 +1,24 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
-import { respondQuestion } from "../actions";
+import { respondApproval, respondQuestion } from "../actions";
 import { PendingRequestCard } from "./PendingRequests";
 
-vi.mock("../actions", () => ({ respondQuestion: vi.fn() }));
+vi.mock("../actions", () => ({ respondQuestion: vi.fn(), respondApproval: vi.fn() }));
 afterEach(cleanup);
+
+it("routes shortcuts only to the focused request when a child and parent are waiting", () => {
+  const permission = { kind: "permission" as const, id: "p", title: "Run?", tool: null,
+    options: [{ id: "yes", name: "Allow", kind: "allow_once" }] };
+  render(<>
+    <PendingRequestCard threadId="parent" requests={[permission]} />
+    <PendingRequestCard threadId="child" requests={[{ ...permission, id: "c" }]} embedded />
+  </>);
+  fireEvent.keyDown(document.body, { key: "1" });
+  expect(respondApproval).not.toHaveBeenCalled();
+  fireEvent.keyDown(screen.getAllByRole("button", { name: /Allow/ })[1]!, { key: "1" });
+  expect(respondApproval).toHaveBeenCalledExactlyOnceWith("child", "c", "yes");
+});
 
 it("submits a custom answer after editing it more than once", () => {
   render(<PendingRequestCard threadId="t" requests={[{

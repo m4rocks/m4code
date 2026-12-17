@@ -14,6 +14,7 @@ pub struct Node {
 pub struct Listing {
     pub root: PathBuf,
     pub nodes: Vec<Node>,
+    pub at_limit: bool,
 }
 
 /// List `root`, at most `limit` entries, skipping `.git` and git-ignored paths (including nested repos).
@@ -22,7 +23,7 @@ pub fn list(root: &Path, limit: usize) -> Listing {
     let outer = Repository::discover(&root).ok().and_then(Repo::new);
     let mut budget = limit;
     let nodes = walk(&root, outer.as_ref(), &mut budget);
-    Listing { root, nodes }
+    Listing { root, nodes, at_limit: budget == 0 }
 }
 
 struct Repo {

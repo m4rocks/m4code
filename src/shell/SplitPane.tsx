@@ -7,6 +7,7 @@ import { Button } from "@/ui/button";
 import { useShellLayout } from "./layout";
 
 // Heavy panes code-split out of the initial bundle and mount on first use.
+const ArchitecturePane = lazy(() => import("@/architecture/ArchitecturePane"));
 const EditorPane = lazy(() => import("@/editor/EditorPane").then((m) => ({ default: m.EditorPane })));
 const GithubView = lazy(() => import("@/github/GithubView").then((m) => ({ default: m.GithubView })));
 const SubagentPane = lazy(() => import("@/subagent/SubagentPane").then((m) => ({ default: m.SubagentPane })));
@@ -96,6 +97,12 @@ export function SplitPaneRoot() {
             <EditorPane />
           </Suspense>
         </div>
+      ) : null}
+
+      {split?.kind === "architecture" ? (
+        <Suspense fallback={null}>
+          <ArchitecturePane />
+        </Suspense>
       ) : null}
 
       {split?.kind === "github" ? (

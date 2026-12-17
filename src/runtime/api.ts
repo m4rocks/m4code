@@ -1,3 +1,4 @@
+import type { Architecture } from "@/protocol/Architecture";
 import type { CodeSymbol } from "@/protocol/CodeSymbol";
 import type { CreateThread } from "@/protocol/CreateThread";
 import type { Device } from "@/protocol/Device";
@@ -336,6 +337,8 @@ export const api = {
   listFiles: (root: string, path?: string, hostId?: string | null) =>
     callForSession<DirEntry[]>("files.list", path === undefined ? { root } : { root, path }, hostId),
   readFile: (path: string, hostId?: string | null) => callForSession<FileText>("files.read", { path }, hostId),
+  architecture: (root: string, hostId?: string | null) =>
+    callForSession<Architecture>("files.architecture", { root }, hostId),
   writeFile: (path: string, text: string, hostId?: string | null) =>
     callForSession<null>("files.write", { path, text }, hostId),
   createFile: (path: string, dir: boolean, hostId?: string | null) =>

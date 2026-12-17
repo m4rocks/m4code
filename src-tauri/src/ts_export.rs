@@ -49,6 +49,7 @@ fn export_protocol() {
     crate::protocol::SendMessage::export_all().unwrap();
     crate::protocol::Attachment::export_all().unwrap();
     crate::protocol::DirEntry::export_all().unwrap();
+    crate::protocol::Architecture::export_all().unwrap();
     crate::protocol::CodeSymbol::export_all().unwrap();
     crate::protocol::GitStatus::export_all().unwrap();
     crate::protocol::GitFile::export_all().unwrap();
