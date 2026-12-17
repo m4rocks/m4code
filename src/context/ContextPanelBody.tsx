@@ -13,6 +13,7 @@ import {
   GitCommitHorizontal,
   GitMerge,
   GitPullRequest,
+  Network,
   Search,
   X,
   type LucideIcon,
@@ -266,6 +267,13 @@ function Actions() {
           />
         </PanelRows>
         <PanelRows>
+          <ActionRow
+            icon={Network}
+            label="Architecture"
+            active={split?.kind === "architecture"}
+            disabled={threadId === null || cwd === null}
+            onClick={() => useShellLayout.getState().toggleSplit({ kind: "architecture" })}
+          />
           <ActionRow icon={Search} label="Find in session" disabled={threadId === null} onClick={() => useFind.getState().openFind()} />
           <ActionRow
             icon={CornerDownRight}

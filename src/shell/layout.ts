@@ -13,6 +13,7 @@ import { create } from "zustand";
  * yields the left sidebar, and whether it persists across reloads (`SPLIT_PANE_CONFIG`).
  */
 export type SplitPane =
+  | { kind: "architecture" }
   | { kind: "editor" }
   | { kind: "github"; cwd: string | null; repo?: string | null; item?: { pull: boolean; number: number } | null }
   | { kind: "subagent"; threadId: string; toolCallId?: string | null };
@@ -31,6 +32,7 @@ export interface SplitPaneConfig {
 }
 
 export const SPLIT_PANE_CONFIG: Record<SplitPaneKind, SplitPaneConfig> = {
+  architecture: { minWidth: 420, defaultPercent: 46, hidesLeft: true, persisted: false },
   editor: { minWidth: 460, defaultPercent: 44, hidesLeft: true, persisted: true },
   github: { minWidth: 420, defaultPercent: 42, hidesLeft: false, persisted: false },
   subagent: { minWidth: 380, defaultPercent: 40, hidesLeft: false, persisted: false },
@@ -50,6 +52,7 @@ export function splitMinWidth(pane: SplitPane | null): number {
 export function sameSplitPane(a: SplitPane | null, b: SplitPane): boolean {
   if (a === null || a.kind !== b.kind) return false;
   switch (a.kind) {
+    case "architecture":
     case "editor":
       return true;
     case "github":

@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 use crate::host::Host;
 use crate::protocol::{CodeSymbol, DirEntry, ErrorCode, RpcError};
 
+mod architecture;
+
 /// The most text `files.read` hands back. A larger file is reported with no text, so a client never waits on it.
 const MAX_TEXT: u64 = 5 * 1024 * 1024;
 
@@ -33,6 +35,7 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
         "files.delete" => delete(host, params).await,
         "files.search" => search(host, params).await,
         "files.symbols" => symbols(host, params).await,
+        "files.architecture" => architecture::scan(host, params).await,
         _ => Err(super::unsupported(method)),
     }
 }

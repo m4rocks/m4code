@@ -170,6 +170,13 @@ export function Shell() {
           },
         },
         {
+          id: "architecture.toggle",
+          title: "Toggle architecture",
+          group: "View",
+          when: () => useSelection.getState().threadId !== null,
+          run: () => useShellLayout.getState().toggleSplit({ kind: "architecture" }),
+        },
+        {
           id: "terminal.toggle",
           title: "Toggle terminal",
           group: "View",

@@ -552,6 +552,26 @@ pub struct DirEntry {
     pub ignored: bool,
 }
 
+/// Saved source indexed for the architecture pane. Paths use project-relative forward slashes.
+#[derive(Default, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Architecture {
+    pub files: std::collections::BTreeSet<String>,
+    pub symbols: Vec<CodeSymbol>,
+    pub imports: Vec<SourceImport>,
+    pub truncated: bool,
+    pub skipped: u32,
+}
+
+/// A candidate import whose target exists in this snapshot. Line numbers start at one.
+#[derive(Serialize, TS)]
+pub struct SourceImport {
+    pub from: String,
+    pub to: String,
+    pub line: u32,
+    pub specifier: String,
+}
+
 /// A definition `files.symbols` found: a function, type or constant, where it is, and what kind it is.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]

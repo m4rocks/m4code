@@ -1,0 +1,95 @@
+import type { Architecture } from "@/protocol/Architecture";
+
+export type Connection = Architecture["imports"][number];
+
+/** Shortest directed import chain. A path through modules does not imply a runtime call. */
+export function trace(map: Architecture, from: string, to: string) {
+  const adjacency = new Map<string, Connection[]>();
+  for (const edge of map.imports) {
+    const edges = adjacency.get(edge.from) ?? [];
+    edges.push(edge);
+    adjacency.set(edge.from, edges);
+  }
+  const queue = [from];
+  const previous = new Map<string, Connection>();
+  for (const file of queue) {
+    if (file === to) break;
+    for (const edge of adjacency.get(file) ?? []) {
+      if (edge.to === from || previous.has(edge.to)) continue;
+      previous.set(edge.to, edge);
+      queue.push(edge.to);
+    }
+  }
+  const path: Connection[] = [];
+  for (let edge = previous.get(to); edge; edge = previous.get(edge.from)) path.push(edge);
+  return path.reverse();
+}
+
+// At folder level, collapse a neighbouring subtree to the first folder
+// outside the focus. For a file, keep direct file-to-file relationships.
+function neighbour(scope: string, file: string) {
+  if (!scope.endsWith("/")) return file;
+  const parts = scope.split("/");
+  const target = file.split("/");
+  const first = target.findIndex((part, i) => parts[i] !== part);
+  return first < 0 || first === target.length - 1 ? file : target.slice(0, first + 1).join("/") + "/";
+}
+
+export function ranked(groups: Map<string, Connection[]>) {
+  return [...groups].sort(([a, x], [b, y]) => y.length - x.length || a.localeCompare(b));
+}
+
+// Find a connected entry point even when the top level only contains
+// independent source roots. Prefer a shallow folder with many distinct peers.
+export function startingScope(map: Architecture) {
+  const peers = new Map<string, Set<string>>();
+  for (const { from, to } of map.imports) {
+    const parts = from.split("/");
+    for (let i = 1; i < parts.length; i++) {
+      const path = parts.slice(0, i).join("/") + "/";
+      if (to.startsWith(path)) continue;
+      const targets = peers.get(path) ?? new Set<string>();
+      targets.add(neighbour(path, to));
+      peers.set(path, targets);
+      break;
+    }
+  }
+  return [...peers].sort((a, b) => b[1].size - a[1].size)[0]?.[0] ?? map.imports[0]?.from ?? "";
+}
+
+// Folders end in / so "chat/" can never include "chatbot/".
+export function contents(map: Architecture, scope: string) {
+  const members = new Map<string, number>();
+  for (const file of map.files) {
+    if (!file.startsWith(scope)) continue;
+    const slash = file.indexOf("/", scope.length);
+    const child = slash < 0 ? file : file.slice(0, slash + 1);
+    members.set(child, (members.get(child) ?? 0) + 1);
+  }
+  return [...members].sort(([a, n], [b, m]) => m - n || a.localeCompare(b));
+}
+
+export function connections(map: Architecture, scope: string) {
+  const inside = (file: string) => scope.endsWith("/") ? file.startsWith(scope) : file === scope;
+  const incoming = new Map<string, Connection[]>();
+  const outgoing = new Map<string, Connection[]>();
+  for (const edge of map.imports) {
+    const source = inside(edge.from);
+    if (source === inside(edge.to)) continue;
+    const groups = source ? outgoing : incoming;
+    const other = neighbour(scope, source ? edge.to : edge.from);
+    const group = groups.get(other) ?? [];
+    group.push(edge);
+    groups.set(other, group);
+  }
+  return { incoming, outgoing };
+}
+
+export function search(map: Architecture, query: string) {
+  const needle = query.trim().toLowerCase();
+  const matches = (name: string) => name.toLowerCase().includes(needle);
+  return [
+    ...map.symbols.filter((s) => matches(s.name)).map(({ path, name, line }) => ({ path, name, line })),
+    ...map.files.filter(matches).map((path) => ({ path, name: path, line: null })),
+  ].sort((a, b) => a.name.length - b.name.length);
+}

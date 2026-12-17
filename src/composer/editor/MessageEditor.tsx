@@ -279,7 +279,7 @@ export function MessageEditor({
             : item.kind === "files"
               ? [{ type: "paragraph", content: attachmentNodes(item.files, nextImageNumber(editor.getJSON())) }]
               : item.kind === "file"
-                ? insertContent({ kind: "file", path: item.path, line: null, endLine: null })
+                ? insertContent({ kind: "file", path: item.path, line: item.line ?? null, endLine: null })
                 : markdownBlocks(editor, item.text),
         );
         if (editor.isEmpty) editor.commands.setContent({ type: "doc", content: [...content, { type: "paragraph" }] });

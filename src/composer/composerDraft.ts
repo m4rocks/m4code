@@ -45,7 +45,7 @@ export type ComposerInsert =
   /** Files already on the host, as attachment chips; `preview` is an image's object URL, or empty. */
   | { kind: "files"; files: { attachment: Attachment; preview: string }[] }
   /** A file or folder of the session's project, as a reference chip. */
-  | { kind: "file"; path: string };
+  | { kind: "file"; path: string; line?: number };
 
 function isEmpty(item: ComposerInsert): boolean {
   if (item.kind === "files") return item.files.length === 0;

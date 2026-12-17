@@ -56,6 +56,7 @@ const READS: &[&str] = &[
     "files.read",
     "files.search",
     "files.symbols",
+    "files.architecture",
     "fs.browse",
     "git.status",
     "git.diff",
