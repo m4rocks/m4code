@@ -75,6 +75,12 @@ pub(crate) fn decide_steer(adapter: &Adapter, has_attachments: bool) -> SteerPla
 pub enum Command {
     Send(QueuedMessage, bool),
     Interrupt,
+    /// Only decline a specific outstanding request; never grant a permission on the parent's behalf.
+    RedirectChild {
+        request_id: String,
+        message: QueuedMessage,
+        accepted: oneshot::Sender<bool>,
+    },
     Approve {
         request_id: String,
         option_id: Option<String>,
@@ -957,6 +963,25 @@ impl Actor {
                     self.let_go().await;
                 }
             }
+            Command::RedirectChild { request_id, message, accepted } => {
+                if accepted.is_closed() || self.turn.is_none() {
+                    let _ = accepted.send(false);
+                    return;
+                }
+                let Some(request) = self.waiting.iter().find(|w| w.shown.id() == request_id) else {
+                    let _ = accepted.send(false);
+                    return;
+                };
+                let decline = match request.shown {
+                    PendingRequest::Permission { .. } => Command::Approve { request_id, option_id: None },
+                    PendingRequest::Question { .. } => Command::Answer { request_id, answers: None },
+                };
+                Box::pin(self.on_command(decline)).await;
+                // Steering can wait on an adapter. The caller only needs to know
+                // whether this actor accepted the redirect before a user answered.
+                let _ = accepted.send(true);
+                Box::pin(self.on_command(Command::Send(message, true))).await;
+            }
             Command::Approve {
                 request_id,
                 option_id,
@@ -1828,12 +1853,13 @@ impl Actor {
             asker,
         });
         self.set_status(ThreadStatus::NeedsYou, None);
-        let thread_title = self
-            .host
-            .db
-            .thread(&self.id)
-            .map(|t| t.title)
-            .unwrap_or_default();
+        let summary = self.host.db.thread(&self.id);
+        if let Some(child) = summary.as_ref().filter(|s| s.is_subagent() && !s.native)
+            && let Some(request) = self.waiting.last()
+        {
+            super::subagents::notify_blocked(&self.host, child, &request.shown);
+        }
+        let thread_title = summary.map(|t| t.title).unwrap_or_default();
         self.host
             .notify(Some(&self.id), &thread_title, &title, NotifyKind::NeedsYou);
     }
@@ -3379,6 +3405,59 @@ mod tests {
         actor.finish_turn(Ok(json!({"stopReason":"end_turn"}))).await;
         assert_eq!(host.db.thread(&summary.id).unwrap().status, ThreadStatus::Idle);
         assert!(matches!(actor.thread.entries.as_slice(), [Entry::Notice { error: true, .. }]));
+    }
+
+    #[tokio::test]
+    async fn blocked_child_notifies_parent_and_only_redirects_a_live_request() {
+        let (_dir, host) = host();
+        let parent = session_thread(&host, Harness::Codex);
+        let mut child = crate::host::new_thread(&parent.cwd, None, Harness::Codex);
+        child.parent_id = Some(parent.id.clone());
+        host.db.insert_thread(&child).unwrap();
+        let mut actor = actor(&host, &child);
+        let _agent = connect(&mut actor);
+        actor.queue.push_back(message("review"));
+        actor.send_next().await;
+        let register = |id: &str| {
+            let (tx, rx) = mpsc::unbounded_channel();
+            host.sessions.lock().unwrap().insert(id.into(), Handle { tx, waiters: Default::default() });
+            rx
+        };
+        let mut notices = register(&parent.id);
+        let mut commands = register(&child.id);
+        actor.wait_on(PendingRequest::Permission {
+            id: "request-1".into(), title: "Count files".into(), tool: None, options: vec![],
+        }, json!(12), vec![], Asker::Agent);
+        actor.publish_state();
+        let Command::Send(notice, true) = notices.try_recv().unwrap() else { panic!("missing parent notice") };
+        assert!(notice.text.contains("Count files") && notice.text.contains("request-1"));
+        assert!(matches!(notice.origin, Some(EntryOrigin::Session { id, .. }) if id == child.id));
+        let args = json!({"id":child.id, "decline_request_id":"request-1", "prompt":"Use the available file list."});
+        let call = |tool| crate::host::subagents::handle(&host, &parent.id, tool, &args, crate::store::now() + 10);
+        let blocked = call("wait_subagent").await.unwrap();
+        assert_eq!(blocked, notice.text);
+        for expected in [true, false] {
+            let (result, ()) = tokio::join!(call("send_subagent_message"), async {
+                actor.on_command(commands.recv().await.unwrap()).await;
+            });
+            assert_eq!(result.is_ok(), expected);
+            assert!(actor.waiting.is_empty());
+        }
+        assert_eq!(actor.queue.len(), 1);
+        assert_eq!(actor.queue[0].text, "Use the available file list.");
+        use std::io::BufRead;
+        let mut reader = std::io::BufReader::new(_agent);
+        reader.get_ref().set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut line = String::new();
+        loop {
+            line.clear();
+            assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+            let response: Value = serde_json::from_str(&line).unwrap();
+            if response["id"] == 12 {
+                assert_eq!(response["result"]["outcome"]["outcome"], "cancelled");
+                break;
+            }
+        }
     }
 
     #[tokio::test]
