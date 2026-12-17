@@ -61,7 +61,7 @@ export function ranked(groups: Map<string, Connection[]>) {
 }
 
 // Find a connected entry point even when the top level only contains
-// independent source roots. Prefer a shallow folder with many distinct peers.
+// independent source roots. Prefer the folder with the most distinct peers, and the shallower one on a tie.
 export function startingScope(map: SourceMap) {
   const peers = new Map<string, Set<string>>();
   for (const { from, to } of map.imports) {
@@ -75,7 +75,9 @@ export function startingScope(map: SourceMap) {
       break;
     }
   }
-  return [...peers].sort((a, b) => b[1].size - a[1].size)[0]?.[0] ?? map.imports[0]?.from ?? "";
+  const depth = (path: string) => path.split("/").length;
+  return [...peers].sort((a, b) => b[1].size - a[1].size || depth(a[0]) - depth(b[0]) || a[0].localeCompare(b[0]))[0]?.[0]
+    ?? map.imports[0]?.from ?? "";
 }
 
 // Folders end in / so "chat/" can never include "chatbot/".
@@ -106,11 +108,20 @@ export function connections(map: SourceMap, scope: string) {
   return { incoming, outgoing };
 }
 
+/** Exact names first, then prefixes, then other matches, shortest first. Files are ranked by their file name. */
 export function search(map: SourceMap, query: string) {
   const needle = query.trim().toLowerCase();
   const matches = (name: string) => name.toLowerCase().includes(needle);
+  const rank = (name: string) => {
+    const lower = name.toLowerCase();
+    const stem = lower.replace(/\.[^.]*$/, "");
+    return lower === needle || stem === needle ? 0 : lower.startsWith(needle) ? 1 : 2;
+  };
+  const fileName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
   return [
-    ...map.symbols.filter((s) => matches(s.name)).map(({ path, name, line }) => ({ path, name, line })),
-    ...map.files.filter(matches).map((path) => ({ path, name: path, line: null })),
-  ].sort((a, b) => a.name.length - b.name.length);
+    ...map.symbols.filter((s) => matches(s.name)).map(({ path, name, line }) => ({ path, name, line, key: name })),
+    ...map.files.filter(matches).map((path) => ({ path, name: path, line: null, key: fileName(path) })),
+  ]
+    .sort((a, b) => rank(a.key) - rank(b.key) || a.key.length - b.key.length || a.path.localeCompare(b.path))
+    .map(({ path, name, line }) => ({ path, name, line }));
 }

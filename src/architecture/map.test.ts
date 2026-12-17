@@ -47,3 +47,20 @@ it("expands indexed paths and drops rows that point past the file list", () => {
     skipped: 1,
   });
 });
+
+it("ranks exact and prefix matches first and files by their own name", () => {
+  const map = {
+    files: ["src/deep/folder/send.ts", "src/sendHelpers.ts"],
+    symbols: [{ path: "src/a.ts", name: "resend", kind: "function", line: 1 }, { path: "src/b.ts", name: "send", kind: "function", line: 2 }],
+    imports: [],
+    truncated: false,
+    skipped: 0,
+  };
+  expect(search(map, "send").map((hit) => hit.name)).toEqual(["send", "src/deep/folder/send.ts", "src/sendHelpers.ts", "resend"]);
+});
+
+it("breaks a tie between starting folders towards the shallower one", () => {
+  const edge = (from: string, to: string) => ({ from, to, line: 1, specifier: "./x" });
+  const map = { files: [], symbols: [], imports: [edge("b/c/x.ts", "z/1.ts"), edge("a/x.ts", "z/2.ts")], truncated: false, skipped: 0 };
+  expect(startingScope(map)).toBe("a/");
+});
