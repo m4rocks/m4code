@@ -91,6 +91,7 @@ describe("SettingsDialog", () => {
     fireEvent.click(screen.getAllByRole("button", { name: "Sessions" })[0] as HTMLElement);
     expect(screen.getByRole("switch", { name: "Auto-compact" }).getAttribute("aria-checked")).toBe("false");
     expect(screen.queryByLabelText("Auto-compact threshold")).toBeNull();
+    expect(screen.getByRole("switch", { name: "Compact when idle" }).getAttribute("aria-checked")).toBe("false");
     expect(document.documentElement.dataset.theme).toBe("light");
   });
 

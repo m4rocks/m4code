@@ -595,6 +595,11 @@ export function Composer({
               <PendingRequestCard threadId={threadId} requests={state.pending} />
             ) : null}
             {threadId !== null && <SessionStatusNotice thread={summary} />}
+            {state?.cacheExpired && !working && staged === null && (
+              <ComposerNotice icon={<Clock />} tone="warning">
+                The prompt cache may have expired. Your next message may cost more.
+              </ComposerNotice>
+            )}
 
             {offlineHostName !== null && (
               <ComposerNotice

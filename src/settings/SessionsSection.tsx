@@ -139,6 +139,7 @@ export function SessionsSection() {
     thinking: null,
   };
 
+  const idleCompact = settingFlag(settings, "idle_compact", false);
   const autoCompact = settingFlag(settings, "auto_compact", true);
   const threshold = settingCount(settings, "auto_compact_threshold", 90, { min: 50, max: 95 });
   const followUp = settingChoice(settings, "follow_up", ["queue", "steer"] as const, "queue");
@@ -244,6 +245,41 @@ export function SessionsSection() {
             }
           />
         ) : null}
+        <SettingRow
+          label="Compact when idle"
+          description="Summarize once, 30 seconds before estimated prompt cache expiry. This uses tokens and can lose detail."
+          onReset={idleCompact ? () => writeSetting("idle_compact", false) : undefined}
+          control={
+            <Switch
+              aria-label="Compact when idle"
+              checked={idleCompact}
+              onCheckedChange={(next) => writeSetting("idle_compact", next)}
+            />
+          }
+        />
+        {idleCompact && known.map((harness) => {
+          const path = `cache_minutes.${harness}`;
+          const minutes = settingCount(settings, path, 0, { min: 0, max: 1440 });
+          const label = `${harnessLabel(harness)} cache estimate`;
+          return (
+            <SettingRow
+              key={harness}
+              label={label}
+              description="Fallback on this host when the agent reports no lifetime. Zero skips the timer."
+              onReset={minutes ? () => writeSetting(path, 0) : undefined}
+              control={
+                <SettingNumber
+                  label={label}
+                  value={minutes}
+                  min={0}
+                  max={1440}
+                  suffix=" min"
+                  onCommit={(next) => writeSetting(path, next)}
+                />
+              }
+            />
+          );
+        })}
       </SettingsSection>
 
       <SettingsSection title="Archiving">

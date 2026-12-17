@@ -186,6 +186,10 @@ pub struct ThreadState {
     pub queued: Vec<QueuedMessage>,
     /// When the running turn started, for the live elapsed timer.
     pub turn_started_at: Option<i64>,
+    /// Present when the estimated prompt cache window has passed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cache_expired: Option<bool>,
     pub checkpoints: Vec<Checkpoint>,
     /// When each turn ran, oldest first, for the "Worked for 42s" a finished turn folds under.
     pub turns: Vec<TurnSpan>,
