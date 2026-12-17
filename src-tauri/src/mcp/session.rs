@@ -60,7 +60,7 @@ impl SessionTools {
         let value = |name: &str| self.env.iter().find(|(key, _)| *key == name).map(|(_, value)| value.as_str());
         let off: Vec<&str> = value(TOOLS_OFF_ENV).unwrap_or_default().split(',').map(str::trim).filter(|n| !n.is_empty()).collect();
         let workspace = value(WORKSPACE_ENV).and_then(|text| serde_json::from_str::<Value>(text).ok());
-        super::session_instructions(&off, workspace.as_ref())
+        super::session_instructions(&off, workspace.as_ref(), value(TARGETS_ENV).is_some_and(|s| !s.is_empty()))
     }
 
     pub fn stdio(&self) -> Value {

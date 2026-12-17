@@ -113,6 +113,10 @@ pub struct Settings {
     /// Whether m4code automatically compacts conversation context between turns (Settings → General).
     #[serde(default = "default_auto_compact")]
     pub auto_compact: bool,
+    #[serde(default)]
+    pub idle_compact: bool,
+    #[serde(default)]
+    pub cache_minutes: BTreeMap<String, u64>,
     /// Context usage percentage at which automatic compaction runs (50..=95, default 90).
     #[serde(default = "default_auto_compact_threshold")]
     pub auto_compact_threshold: u64,
@@ -187,6 +191,8 @@ impl Default for Settings {
             skills: Default::default(),
             follow_up: Default::default(),
             auto_compact: default_auto_compact(),
+            idle_compact: false,
+            cache_minutes: BTreeMap::new(),
             auto_compact_threshold: default_auto_compact_threshold(),
             usage_display: Default::default(),
             notify_model_on_limit: true,

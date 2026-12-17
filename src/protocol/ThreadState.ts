@@ -16,7 +16,11 @@ export type ThreadState = { plan: Array<PlanItem>, commands: Array<Command>, con
 /**
  * When the running turn started, for the live elapsed timer.
  */
-turnStartedAt: number | null, checkpoints: Array<Checkpoint>, 
+turnStartedAt: number | null, 
+/**
+ * Present when the estimated prompt cache window has passed.
+ */
+cacheExpired?: boolean, checkpoints: Array<Checkpoint>, 
 /**
  * When each turn ran, oldest first, for the "Worked for 42s" a finished turn folds under.
  */

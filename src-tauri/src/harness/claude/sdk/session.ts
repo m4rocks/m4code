@@ -447,6 +447,8 @@ export class ClaudeSession {
           if (typeof msg.permissionMode === "string") {
             this.currentMode = msg.permissionMode as PermissionMode;
           }
+        } else if (msg.subtype === "compact_boundary") {
+          this.emitUpdate({ sessionUpdate: "_m4code/compacted" });
         } else if (msg.subtype === "task_started") {
           if (msg.ambient === true || msg.skip_transcript === true) {
             break;
@@ -675,6 +677,7 @@ export class ClaudeSession {
             inputTokens: rawInput + cachedRead + cachedWrite,
             cachedReadTokens: cachedRead,
             cachedWriteTokens: cachedWrite,
+            cacheCreation: usageObj?.cache_creation,
             outputTokens,
             ...(costUsd !== undefined ? { costUsd } : {}),
           },

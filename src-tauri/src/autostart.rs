@@ -6,7 +6,9 @@
 //! The setting is what the user chose; this module makes the system match it. A debug build registers under its own
 //! names, so it never replaces what the installed app registered (`datadir::DEV`).
 
-use std::path::{Path, PathBuf};
+#[cfg(any(not(target_os = "macos"), test))]
+use std::path::Path;
+use std::path::PathBuf;
 
 /// The flag the sign-in entry starts the app with: no window, only the tray.
 pub const HIDDEN_FLAG: &str = "--hidden";
@@ -31,6 +33,7 @@ impl Start {
 }
 
 /// The name each registration goes by.
+#[cfg(any(not(target_os = "macos"), test))]
 const NAME: &str = if crate::datadir::DEV { "m4code Dev" } else { "m4code" };
 
 /// Register or remove `start`. Idempotent: turning on rewrites the entry with this binary's current path. Starting

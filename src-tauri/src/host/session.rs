@@ -15,7 +15,7 @@ use crate::harness::acp::{
     self, Connection, ElicitationField, ElicitationKind, Event as AcpEvent, Launch,
 };
 use crate::harness::permission::Permission;
-use crate::harness::thread::{Entry, Thread, ToolStatus};
+use crate::harness::thread::{Entry, NoticeEvent, NoticeKind, Thread, ToolStatus};
 use crate::harness::{Adapter, Harness, Reopen, SteeringMode};
 use crate::protocol::{
     Checkpoint, ContextUse, EntryOrigin, Event, NotifyKind, PendingRequest, PermissionOption,
@@ -265,6 +265,12 @@ struct NativeSubagent {
     external_id: Option<String>,
 }
 
+struct Compaction {
+    at: usize,
+    automatic: bool,
+    reply: String,
+}
+
 struct Actor {
     host: Arc<Host>,
     id: String,
@@ -280,6 +286,10 @@ struct Actor {
     queue: VecDeque<QueuedMessage>,
     turn: Option<Turn>,
     turn_started_at: Option<i64>,
+    compaction: Option<Compaction>,
+    cache_deadline: Option<i64>,
+    idle_due: Option<tokio::time::Instant>,
+    reported_minutes: Option<i64>,
     /// Entries changed since the last save.
     dirty: Option<usize>,
     /// Entries below `published_len` changed since the last publish. Rows past it go out as appends.
@@ -314,6 +324,9 @@ struct Actor {
     seed_history: bool,
     /// The adapter started since the last turn: the next turn records it as its first tool call.
     started_adapter: bool,
+    /// Included before deferred MCP tools are visible, including after a context reset.
+    model_routing: Option<String>,
+    routing_pending: bool,
     /// The permission the user last picked. An agent's mode alone can't say Full Access where the mode it maps to
     /// is the adapter's ordinary prompting one (Antigravity's `default`), so prompts are approved only on this.
     chosen_permission: Option<Permission>,
@@ -374,6 +387,10 @@ async fn run(
         queue: host.db.queued(&id).into(),
         turn: None,
         turn_started_at: None,
+        compaction: None,
+        cache_deadline: None,
+        idle_due: None,
+        reported_minutes: None,
         dirty: None,
         pub_dirty: BTreeSet::new(),
         published_len,
@@ -392,6 +409,8 @@ async fn run(
         finished: false,
         seed_history: false,
         started_adapter: false,
+        model_routing: None,
+        routing_pending: true,
         chosen_permission: None,
         runway: Default::default(),
         native_subagents: HashMap::new(),
@@ -422,6 +441,7 @@ async fn run(
         loop {
             let due = actor.publish_due;
             let hold_due = actor.hold_due();
+            let idle_due = actor.idle_due;
             tokio::select! {
                 command = commands.recv() => {
                     let Some(command) = command else { break };
@@ -441,6 +461,12 @@ async fn run(
                 }
                 _ = limits.tick() => actor.nudge_near_limit().await,
                 _ = flush.tick() => actor.save(),
+                _ = tokio::time::sleep_until(idle_due.unwrap_or_else(tokio::time::Instant::now)), if idle_due.is_some() => {
+                    actor.idle_due = None;
+                    if commands.is_empty() {
+                        actor.check_idle(now_ms()).await;
+                    }
+                }
                 _ = tokio::time::sleep_until(due.unwrap_or_else(tokio::time::Instant::now)), if due.is_some() => actor.flush_publish(),
                 _ = tokio::time::sleep_until(hold_due.unwrap_or_else(tokio::time::Instant::now)), if hold_due.is_some() => actor.check_hold().await,
             }
@@ -514,6 +540,10 @@ impl Actor {
             (adapter.configure_mcp)(&tools, &mut plan)?;
             instructions = Some(tools.instructions());
         }
+        self.routing_pending = true;
+        self.model_routing = override_server.is_none().then(|| {
+            crate::mcp::model_routing(&plan.off, instructions.is_some() && !targets.is_empty())
+        });
         let mut options: Vec<(String, String)> = vec![];
         if let Some(model) = summary.model.clone().filter(|m| !m.is_empty()) {
             options.push(("model".into(), model));
@@ -890,7 +920,7 @@ impl Actor {
                     return;
                 }
                 // A slash command is never steered into a running turn: it queues behind it for every harness.
-                let steer = steer && !message.text.trim_start().starts_with('/');
+                let steer = steer && self.compaction.is_none() && !message.text.trim_start().starts_with('/');
                 // A held turn's prompt has answered, so there is nothing to steer into: the message goes to the queue,
                 // and the hold lets go so it is sent now.
                 if self.turn.is_some() && steer && self.can_steer() && !self.holding() {
@@ -1029,6 +1059,11 @@ impl Actor {
             }
             Command::SetOption { category, value } => {
                 if self.connection.is_some() {
+                    if matches!(category.as_str(), "model" | "thought_level") {
+                        self.idle_due = None;
+                        self.cache_deadline = None;
+                        self.reported_minutes = None;
+                    }
                     // A harness can reset the thinking level to the new model's own default; the user's level stays
                     // wherever the new model offers it, as it does when a session starts (model first, then effort).
                     let effort = (category == "model")
@@ -1052,18 +1087,7 @@ impl Actor {
                     self.sync_summary_options();
                 }
             }
-            Command::Compact => {
-                let command = self.harness.adapter().compact_command.unwrap_or("/compact");
-                let message = QueuedMessage {
-                    id: uuid::Uuid::now_v7().to_string(),
-                    text: command.into(),
-                    attachments: vec![],
-                    created_at: now_ms(),
-                    origin: None,
-                };
-                self.queue.push_front(message);
-                self.send_next().await;
-            }
+            Command::Compact => self.compact().await,
             Command::Rename(title) => {
                 if self.harness == Harness::Claude
                     && let (Some(connection), Some(sid)) = (self.connection.clone(), self.session_id.clone())
@@ -1096,6 +1120,9 @@ impl Actor {
                 if let Some(turn) = self.turn.take() {
                     self.host.db.end_run(turn.run, "cancelled", None, None);
                 }
+                self.end_compaction(false);
+                self.idle_due = None;
+                self.cache_deadline = None;
                 self.host.db.unplace_runs_from(&self.id, len);
                 self.spans = self.host.db.turn_spans(&self.id);
                 self.turn_started_at = None;
@@ -1172,9 +1199,19 @@ impl Actor {
         self.connection.is_some() && !self.gone
     }
 
-    fn prompt_blocks(&self, text: &str) -> Vec<Value> {
+    fn prompt_blocks(&mut self, text: &str) -> Vec<Value> {
         let mut blocks = vec![json!({"type": "text", "text": text})];
-        if !text.starts_with('/') && self.host.settings().disable_agent_attribution {
+        if text.starts_with('/') {
+            if text.split_whitespace().next() == Some("/clear") {
+                self.routing_pending = true;
+            }
+            return blocks;
+        }
+        if self.routing_pending && let Some(routing) = &self.model_routing {
+            self.routing_pending = false;
+            blocks.push(json!({"type": "text", "text": format!("\n\nm4code: {routing}")}));
+        }
+        if self.host.settings().disable_agent_attribution {
             blocks.push(json!({"type": "text", "text": "\n\nSource control preference: omit AI co-author trailers, generated-by footers and agent credits from commits, pull requests and merge messages. Preserve human attribution."}));
         }
         blocks
@@ -1267,6 +1304,79 @@ impl Actor {
         }
     }
 
+    async fn compact(&mut self) {
+        let Some(command) = self.harness.adapter().compact_command else { return };
+        let message = QueuedMessage {
+            id: uuid::Uuid::now_v7().to_string(),
+            text: format!("/{command}"),
+            attachments: vec![],
+            created_at: now_ms(),
+            origin: None,
+        };
+        self.queue.push_front(message);
+        self.send_next().await;
+    }
+
+    fn begin_compaction(&mut self) {
+        let at = self.thread.entries.len();
+        self.thread.entries.push(Entry::Notice {
+            text: "Compacting context...".into(),
+            error: false,
+            event: Some(NoticeEvent { kind: NoticeKind::Compaction, active: true }),
+            thread_id: None,
+        });
+        self.compaction = Some(Compaction { at, automatic: false, reply: String::new() });
+        self.changed(at);
+    }
+
+    fn end_compaction(&mut self, success: bool) {
+        if let Some(Compaction { at, .. }) = self.compaction.take()
+            && let Some(Entry::Notice { text, error, event: Some(event), .. }) = self.thread.entries.get_mut(at)
+        {
+            if success {
+                self.routing_pending = true;
+            }
+            event.active = false;
+            *error = !success;
+            *text = if success { "Context compacted." } else { "Context compaction did not finish." }.into();
+            self.changed(at);
+        }
+    }
+
+    fn arm_cache(&mut self, usage: &Value, schedule: bool) {
+        use crate::harness::compaction::cache_minutes;
+        let reported = cache_minutes(usage, None);
+        if reported.is_some() || usage["cachedReadTokens"].as_u64().unwrap_or(0) == 0 {
+            self.reported_minutes = reported;
+        }
+        let minutes = self.reported_minutes.or_else(|| {
+            let settings = self.host.settings();
+            cache_minutes(usage, settings.cache_minutes.get(self.harness.key()).copied())
+        });
+        if let Some(minutes) = minutes {
+            let ttl = minutes * 60_000;
+            self.cache_deadline = Some(now_ms() + ttl);
+            self.idle_due = schedule.then(|| tokio::time::Instant::now() + Duration::from_millis((ttl - 30_000) as u64));
+        }
+    }
+
+    async fn check_idle(&mut self, now: i64) {
+        let Some(deadline) = self.cache_deadline else { return };
+        if now >= deadline || now < deadline - 30_000 || self.turn.is_some()
+            || !self.queue.is_empty() || !self.waiting.is_empty() || self.gone
+            || self.connection.is_none() || self.session_id.is_none()
+            || !self.host.settings().idle_compact
+        {
+            return;
+        }
+        if self.host.db.thread(&self.id).is_some_and(|row| row.status == ThreadStatus::Idle && row.archived_at.is_none()) {
+            self.compact().await;
+            if let Some(compaction) = &mut self.compaction {
+                compaction.automatic = true;
+            }
+        }
+    }
+
     /// Start the next queued message when no turn is running.
     async fn send_next(&mut self) {
         if self.turn.is_some() || self.gone {
@@ -1283,20 +1393,30 @@ impl Actor {
         };
         self.host.db.set_queued(&message.id, "sent", None);
         let entry_index = self.thread.entries.len();
-        let compact = message.text.starts_with('/');
-        self.sent(message.text.clone(), message.origin.clone(), false);
+        let slash = message.text.starts_with('/');
+        let mut words = message.text.split_whitespace();
+        let command = words.next().and_then(|s| s.strip_prefix('/'));
+        let compact = slash && command.is_some() && command == self.harness.adapter().compact_command;
+        if !compact || words.next().is_some() {
+            self.sent(message.text.clone(), message.origin.clone(), false);
+        }
+        if compact {
+            self.begin_compaction();
+        }
         if std::mem::take(&mut self.started_adapter) {
             let at = self.thread.harness_started(self.harness.name());
             self.changed(at);
         }
         // Working from the moment the message is taken: the checkpoint below can take seconds in a large repository,
         // and the session must not read as idle, or finished, with its message already on screen.
+        self.idle_due = None;
+        self.cache_deadline = None;
         self.turn_started_at = Some(now_ms());
         self.set_status(ThreadStatus::Working, None);
         self.publish_state();
         let ordinal = self.checkpoints.last().map_or(1, |c| c.ordinal + 1);
         // A checkpoint is captured before the turn starts, never mid-turn (invariant 6).
-        if !compact {
+        if !slash {
             let cwd = self.cwd.clone();
             let session = format!("{}-{ordinal}", self.id);
             if let Ok(Ok(git_ref)) =
@@ -1340,7 +1460,7 @@ impl Actor {
             from: entry_index,
             hold: None,
         });
-        let text = if self.seed_history && !compact {
+        let text = if self.seed_history && !slash {
             self.seed_history = false;
             let mut meta = self.host.db.thread_meta(&self.id);
             let from = meta["seedFrom"].as_str().unwrap_or("previous").to_string();
@@ -1373,7 +1493,7 @@ impl Actor {
         tokio::spawn(async move {
             let _ = turns.send((generation, request.await));
         });
-        if !compact {
+        if !slash {
             self.host.maybe_title(&self.id, &message.text);
         }
     }
@@ -1458,6 +1578,27 @@ impl Actor {
                 {
                     self.apply_native_subagent_update(&forwarded_call_id, &update);
                     return;
+                }
+                if update["sessionUpdate"] == "_m4code/compacted" {
+                    if self.compaction.is_none() {
+                        self.begin_compaction();
+                        self.end_compaction(true);
+                    }
+                    return;
+                }
+                // A compact command owns its response, including OpenCode's streamed summary.
+                if let Some(compaction) = &mut self.compaction {
+                    match update["sessionUpdate"].as_str() {
+                        Some("agent_message_chunk") => {
+                            // Keep enough to recognize a provider limit, without saving a summary as a reply.
+                            if compaction.reply.len() < 4096 {
+                                compaction.reply.push_str(update["content"]["text"].as_str().unwrap_or_default());
+                            }
+                            return;
+                        }
+                        Some("agent_thought_chunk" | "user_message_chunk") => return,
+                        _ => {}
+                    }
                 }
                 let title = self.thread.title.clone();
                 let context = self.thread.context;
@@ -1772,6 +1913,8 @@ impl Actor {
             from,
             hold: Some(hold),
         });
+        self.idle_due = None;
+        self.cache_deadline = None;
         self.turn_started_at = Some(now_ms());
         self.set_status(ThreadStatus::Working, None);
     }
@@ -1816,6 +1959,10 @@ impl Actor {
     async fn finish_turn(&mut self, result: Result<Value, String>) {
         let Some(turn) = self.turn.take() else { return };
         self.turn_started_at = None;
+        let compacted = self.compaction.is_some();
+        let automatic = self.compaction.as_ref().is_some_and(|c| c.automatic);
+        let compact_limit = self.compaction.as_ref()
+            .and_then(|c| crate::harness::limits::usage_limit_message(&c.reply));
         // A streamed #123 must never attach #1 or #12.
         for entry in self.thread.entries.iter().skip(turn.from) {
             if let Entry::Agent(text) = entry {
@@ -1832,15 +1979,21 @@ impl Actor {
             .map(|t| t.title)
             .unwrap_or_default();
         let result = match result {
-            Ok(value) if value["stopReason"] != "cancelled" => match self.thread.take_limit_reply() {
+            Err(why) => Err(compact_limit.unwrap_or(why)),
+            Ok(value) if value["stopReason"] != "cancelled" => match compact_limit.or_else(|| self.thread.take_limit_reply()) {
                 Some(limit) => Err(limit),
                 None => Ok(value),
             },
             other => other,
         };
+        let completed = result.as_ref().is_ok_and(|value| value["stopReason"] == "end_turn");
+        self.end_compaction(completed);
         match result {
             Ok(value) => {
                 let usage = value.get("usage").cloned();
+                if completed && (compacted || matches!(self.thread.entries.get(turn.from), Some(Entry::User(text)) if !text.starts_with('/'))) {
+                    self.arm_cache(&value["usage"], !compacted);
+                }
                 if let Some(usage) = &usage
                     && let Some(turn_usage) = self.thread.record_usage(usage)
                 {
@@ -1875,7 +2028,7 @@ impl Actor {
                     None,
                 );
                 self.spans = self.host.db.turn_spans(&self.id);
-                if cancelled {
+                if cancelled && !compacted {
                     let at = self.thread.notice("Stopped.", false);
                     self.changed(at);
                 }
@@ -1898,7 +2051,7 @@ impl Actor {
                     },
                     None,
                 );
-                if !cancelled && self.queue.is_empty() && self.waiting.is_empty() {
+                if !automatic && !cancelled && self.queue.is_empty() && self.waiting.is_empty() {
                     if value["stopReason"] == "end_turn"
                         && matches!(self.origins.get(&turn.from), Some(EntryOrigin::GithubCleanup))
                         && !self.thread.entries.iter().skip(turn.from + 1).any(|e| matches!(e, Entry::User(_)))
@@ -1933,6 +2086,14 @@ impl Actor {
                     Some((if limited { "usage_limit" } else { "error" }, &why)),
                 );
                 self.spans = self.host.db.turn_spans(&self.id);
+                if automatic {
+                    self.save();
+                    Box::pin(self.send_next()).await;
+                    if self.turn.is_none() {
+                        self.set_status(ThreadStatus::Idle, None);
+                    }
+                    return;
+                }
                 if limited {
                     // The status strip above the composer shows the limit; keep the transcript free of a duplicate
                     // notice, while still flushing any truncation from `take_limit_reply`.
@@ -2511,6 +2672,9 @@ impl Actor {
         self.connection = None;
         // The connection cannot come back, so the actor stops once this is handled: the next send starts a fresh actor
         // that reopens the stored session.
+        self.end_compaction(false);
+        self.idle_due = None;
+        self.cache_deadline = None;
         self.finished = true;
         if let Some(turn) = self.turn.take() {
             self.host.db.end_run(
@@ -2727,6 +2891,7 @@ impl Actor {
             pending: self.waiting.iter().map(|w| w.shown.clone()).collect(),
             queued: self.queue.iter().cloned().collect(),
             turn_started_at: self.turn_started_at,
+            cache_expired: self.cache_deadline.filter(|&at| now_ms() >= at).map(|_| true),
             checkpoints: self.checkpoints.clone(),
             turns: self.spans.clone(),
             config_errors: self.config_errors.clone(),
@@ -2776,6 +2941,9 @@ impl Actor {
     }
 
     fn shutdown(&mut self) {
+        self.end_compaction(false);
+        self.idle_due = None;
+        self.cache_deadline = None;
         self.interrupt();
         self.flush_publish();
         self.save();
@@ -3010,6 +3178,10 @@ mod tests {
             queue: host.db.queued(&summary.id).into(),
             turn: None,
             turn_started_at: None,
+            compaction: None,
+            cache_deadline: None,
+            idle_due: None,
+            reported_minutes: None,
             dirty: None,
             pub_dirty: BTreeSet::new(),
             published_len: 0,
@@ -3028,10 +3200,98 @@ mod tests {
             finished: false,
             seed_history: false,
             started_adapter: false,
+            model_routing: None,
+            routing_pending: true,
             chosen_permission: None,
             runway: Default::default(),
             native_subagents: HashMap::new(),
             pending_stops: HashMap::new(),
+        }
+    }
+
+    #[test]
+    fn prompts_route_reviews_before_tool_discovery_without_changing_commands() {
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::Codex);
+        let mut actor = actor(&host, &summary);
+        actor.model_routing = Some(crate::mcp::model_routing(&[], true));
+        let blocks = actor.prompt_blocks("ask Opus for a review");
+        assert_eq!(blocks[0]["text"], "ask Opus for a review");
+        assert!(blocks[1]["text"].as_str().unwrap().contains("spawn_subagent"));
+        assert_eq!(actor.prompt_blocks("/compact"), [json!({"type":"text","text":"/compact"})]);
+        assert!(!json!(actor.prompt_blocks("continue")).to_string().contains("spawn_subagent"));
+        actor.begin_compaction();
+        actor.end_compaction(true);
+        assert!(json!(actor.prompt_blocks("continue")).to_string().contains("spawn_subagent"));
+    }
+
+    #[tokio::test]
+    async fn idle_compaction_runs_once_inside_the_cache_window() {
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::OpenCode);
+        let mut actor = actor(&host, &summary);
+        let _agent = connect(&mut actor);
+        host.set_setting("cache_minutes.opencode", json!(5)).unwrap();
+        actor.queue.push_back(message("hello"));
+        actor.send_next().await;
+        actor.finish_turn(Ok(json!({"stopReason":"end_turn"}))).await;
+        let deadline = actor.cache_deadline.unwrap();
+        actor.check_idle(deadline - 30_000).await;
+        assert!(actor.turn.is_none(), "opt-in only");
+        host.set_setting("idle_compact", json!(true)).unwrap();
+        actor.queue.push_back(message("waiting"));
+        actor.check_idle(deadline - 30_000).await;
+        assert!(actor.turn.is_none(), "queued work takes priority");
+        actor.queue.clear();
+        actor.check_idle(deadline).await;
+        actor.check_idle(deadline - 30_001).await;
+        assert!(actor.turn.is_none(), "never late or early");
+        actor.check_idle(deadline - 30_000).await;
+        assert!(actor.compaction.is_some());
+        actor.finish_turn(Ok(json!({"stopReason":"end_turn"}))).await;
+        assert!(actor.idle_due.is_none());
+        actor.cache_deadline = Some(now_ms() - 1);
+        assert_eq!(actor.state().cache_expired, Some(true));
+        actor.queue.push_back(message("again"));
+        actor.send_next().await;
+        assert_eq!(actor.state().cache_expired, None);
+    }
+
+    #[tokio::test]
+    async fn idle_compaction_limit_does_not_fail_the_user_turn() {
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::Codex);
+        let mut actor = actor(&host, &summary);
+        let _agent = connect(&mut actor);
+        host.set_setting("idle_compact", json!(true)).unwrap();
+        actor.set_status(ThreadStatus::Idle, None);
+        actor.cache_deadline = Some(60_000);
+        actor.check_idle(30_000).await;
+        actor.on_event(update(json!({
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "You've hit your usage limit. Your limit resets at 5pm."}
+        }))).await;
+        actor.finish_turn(Ok(json!({"stopReason":"end_turn"}))).await;
+        assert_eq!(host.db.thread(&summary.id).unwrap().status, ThreadStatus::Idle);
+        assert!(matches!(actor.thread.entries.as_slice(), [Entry::Notice { error: true, .. }]));
+    }
+
+    #[tokio::test]
+    async fn compaction_is_one_notice_across_adapters() {
+        for harness in [Harness::OpenCode, Harness::Claude, Harness::Codex, Harness::Antigravity] {
+            let (_dir, host) = host();
+            let summary = session_thread(&host, harness);
+            let mut actor = actor(&host, &summary);
+            let _agent = connect(&mut actor);
+            actor.on_command(Command::Compact).await;
+            assert!(actor.checkpoints.is_empty());
+            if harness == Harness::Claude {
+                actor.on_event(update(json!({"sessionUpdate":"_m4code/compacted"}))).await;
+            }
+            assert!(matches!(actor.thread.entries.as_slice(), [Entry::Notice { event: Some(event), .. }] if event.active));
+            actor.on_event(update(json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"summary"}}))).await;
+            actor.finish_turn(Ok(json!({"stopReason":"end_turn"}))).await;
+            assert!(matches!(actor.thread.entries.as_slice(), [Entry::Notice { error: false, event: Some(event), .. }] if !event.active));
         }
     }
 

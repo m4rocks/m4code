@@ -1,1 +1,25 @@
 pub const THRESHOLD_PERCENT: u64 = 90;
+
+/// Use the shortest reported write lifetime for mixed prefixes. ACP cache hit counts alone
+/// give no retention guarantee, so an unknown provider needs a user-supplied estimate.
+pub fn cache_minutes(usage: &serde_json::Value, fallback: Option<u64>) -> Option<i64> {
+    let writes = &usage["cacheCreation"];
+    if writes["ephemeral_5m_input_tokens"].as_u64().unwrap_or(0) > 0 {
+        Some(5)
+    } else if writes["ephemeral_1h_input_tokens"].as_u64().unwrap_or(0) > 0 {
+        Some(60)
+    } else {
+        fallback.filter(|n| (1..=1440).contains(n)).map(|n| n as i64)
+    }
+}
+
+#[test]
+fn shortest_reported_cache_write_wins() {
+    use serde_json::json;
+    let mut usage = json!({"cacheCreation": {"ephemeral_1h_input_tokens": 200}});
+    assert_eq!(cache_minutes(&usage, Some(10)), Some(60));
+    usage["cacheCreation"]["ephemeral_5m_input_tokens"] = json!(50);
+    assert_eq!(cache_minutes(&usage, Some(10)), Some(5));
+    assert_eq!(cache_minutes(&json!({}), Some(0)), None);
+    assert_eq!(cache_minutes(&json!({}), None), None);
+}
