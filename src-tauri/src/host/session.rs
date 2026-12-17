@@ -324,6 +324,9 @@ struct Actor {
     seed_history: bool,
     /// The adapter started since the last turn: the next turn records it as its first tool call.
     started_adapter: bool,
+    /// Included before deferred MCP tools are visible, including after a context reset.
+    model_routing: Option<String>,
+    routing_pending: bool,
     /// The permission the user last picked. An agent's mode alone can't say Full Access where the mode it maps to
     /// is the adapter's ordinary prompting one (Antigravity's `default`), so prompts are approved only on this.
     chosen_permission: Option<Permission>,
@@ -406,6 +409,8 @@ async fn run(
         finished: false,
         seed_history: false,
         started_adapter: false,
+        model_routing: None,
+        routing_pending: true,
         chosen_permission: None,
         runway: Default::default(),
         native_subagents: HashMap::new(),
@@ -535,6 +540,10 @@ impl Actor {
             (adapter.configure_mcp)(&tools, &mut plan)?;
             instructions = Some(tools.instructions());
         }
+        self.routing_pending = true;
+        self.model_routing = override_server.is_none().then(|| {
+            crate::mcp::model_routing(&plan.off, instructions.is_some() && !targets.is_empty())
+        });
         let mut options: Vec<(String, String)> = vec![];
         if let Some(model) = summary.model.clone().filter(|m| !m.is_empty()) {
             options.push(("model".into(), model));
@@ -1050,6 +1059,11 @@ impl Actor {
             }
             Command::SetOption { category, value } => {
                 if self.connection.is_some() {
+                    if matches!(category.as_str(), "model" | "thought_level") {
+                        self.idle_due = None;
+                        self.cache_deadline = None;
+                        self.reported_minutes = None;
+                    }
                     // A harness can reset the thinking level to the new model's own default; the user's level stays
                     // wherever the new model offers it, as it does when a session starts (model first, then effort).
                     let effort = (category == "model")
@@ -1185,9 +1199,19 @@ impl Actor {
         self.connection.is_some() && !self.gone
     }
 
-    fn prompt_blocks(&self, text: &str) -> Vec<Value> {
+    fn prompt_blocks(&mut self, text: &str) -> Vec<Value> {
         let mut blocks = vec![json!({"type": "text", "text": text})];
-        if !text.starts_with('/') && self.host.settings().disable_agent_attribution {
+        if text.starts_with('/') {
+            if text.split_whitespace().next() == Some("/clear") {
+                self.routing_pending = true;
+            }
+            return blocks;
+        }
+        if self.routing_pending && let Some(routing) = &self.model_routing {
+            self.routing_pending = false;
+            blocks.push(json!({"type": "text", "text": format!("\n\nm4code: {routing}")}));
+        }
+        if self.host.settings().disable_agent_attribution {
             blocks.push(json!({"type": "text", "text": "\n\nSource control preference: omit AI co-author trailers, generated-by footers and agent credits from commits, pull requests and merge messages. Preserve human attribution."}));
         }
         blocks
@@ -1309,6 +1333,9 @@ impl Actor {
         if let Some(Compaction { at, .. }) = self.compaction.take()
             && let Some(Entry::Notice { text, error, event: Some(event), .. }) = self.thread.entries.get_mut(at)
         {
+            if success {
+                self.routing_pending = true;
+            }
             event.active = false;
             *error = !success;
             *text = if success { "Context compacted." } else { "Context compaction did not finish." }.into();
@@ -3173,11 +3200,29 @@ mod tests {
             finished: false,
             seed_history: false,
             started_adapter: false,
+            model_routing: None,
+            routing_pending: true,
             chosen_permission: None,
             runway: Default::default(),
             native_subagents: HashMap::new(),
             pending_stops: HashMap::new(),
         }
+    }
+
+    #[test]
+    fn prompts_route_reviews_before_tool_discovery_without_changing_commands() {
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::Codex);
+        let mut actor = actor(&host, &summary);
+        actor.model_routing = Some(crate::mcp::model_routing(&[], true));
+        let blocks = actor.prompt_blocks("ask Opus for a review");
+        assert_eq!(blocks[0]["text"], "ask Opus for a review");
+        assert!(blocks[1]["text"].as_str().unwrap().contains("spawn_subagent"));
+        assert_eq!(actor.prompt_blocks("/compact"), [json!({"type":"text","text":"/compact"})]);
+        assert!(!json!(actor.prompt_blocks("continue")).to_string().contains("spawn_subagent"));
+        actor.begin_compaction();
+        actor.end_compaction(true);
+        assert!(json!(actor.prompt_blocks("continue")).to_string().contains("spawn_subagent"));
     }
 
     #[tokio::test]

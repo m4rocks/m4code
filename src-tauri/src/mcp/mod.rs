@@ -148,6 +148,21 @@ list_worktrees shows the git worktrees of this session's project and which one t
 switch_worktree moves this session into one of them, back to main, or into a new worktree; call it only when the user asks to work in a worktree \
 or to switch, and end your turn after it; m4code then continues the session in the new folder, so you carry on with the task there.";
 
+/// Some clients defer MCP tool discovery until the model asks for a tool by name.
+const MODEL_ROUTING: &str = "Never invoke another model through a CLI, script or direct API for advice or delegated work. \
+Use only m4code MCP for that. If unavailable, report the limitation.";
+
+const DELEGATION: &str = " Discover and use spawn_subagent for reviews, second opinions and other delegated tasks. \
+Use list_models when available to identify a requested model.";
+
+pub fn model_routing(off: &[&str], has_targets: bool) -> String {
+    let mut text = MODEL_ROUTING.to_string();
+    if has_targets && !is_off(off, "spawn_subagent") {
+        text += DELEGATION;
+    }
+    text
+}
+
 const SUBAGENT_INSTRUCTIONS: &str = " Subagents are model-owned workers for delegated work within the current session. \
 Use subagents when you need another agent to help with your task; their reports return here. Sessions are for the user, subagents are for the model. \
 Subagents run through m4code on enabled adapters. Use spawn_subagent to delegate a task, list_subagents to inspect children, \
@@ -220,9 +235,11 @@ and `send_message` (params `text`) to send a follow-up back into this session. \
 Use `open_file` to make workspace files clickable in the UI too. Keep the block focused and scannable, and use plain Markdown for simple prose or code where a card adds nothing.";
 
 /// The `initialize` reply's instructions: the opening, then the text of each feature that is not off.
-fn instructions(off: &[&str]) -> String {
+fn instructions(off: &[&str], has_targets: bool) -> String {
     let on = |name: &str| !off.contains(&name);
     let mut text = if on(PREFER_OWN_TOOLS) { INTRO } else { INTRO_KEEPING_NATIVE }.to_string();
+    text.push(' ');
+    text += &model_routing(off, has_targets);
     text += FILE_LINK_INSTRUCTIONS;
     text += GENERATIVE_UI_INSTRUCTIONS;
     if on("model") {
@@ -233,7 +250,9 @@ fn instructions(off: &[&str]) -> String {
     }
     if on("sessions") {
         text += BRIDGE_INSTRUCTIONS;
-        text += SUBAGENT_INSTRUCTIONS;
+        if has_targets && !is_off(off, "spawn_subagent") {
+            text += SUBAGENT_INSTRUCTIONS;
+        }
         let single: Vec<&str> = BRIDGE_TOOLS.iter().copied().filter(|tool| off.contains(tool)).collect();
         if !single.is_empty() {
             text += &format!(" This session doesn't have {}.", single.join(" or "));
@@ -250,8 +269,8 @@ so use it when you can go on without the answer or the user may take a while. Th
 /// Everything the server tells the model at `initialize`: the instructions for the tools that are on, then the
 /// workspace the session started in. An adapter whose agent leaves MCP instructions out of the model's context hands
 /// the same text to the agent itself (`ProtocolHooks::session_meta`).
-pub fn session_instructions(off: &[&str], workspace: Option<&Value>) -> String {
-    let mut text = instructions(off);
+pub fn session_instructions(off: &[&str], workspace: Option<&Value>, can_spawn: bool) -> String {
+    let mut text = instructions(off, can_spawn);
     if let Some(workspace) = workspace {
         text.push_str(&format!(" Your workspace at session start is {workspace}. Use workspace_context to check its current branch and worktree."));
     }
@@ -323,7 +342,7 @@ fn serve_with_cancel(
         }
     }
     let targets = launch.targets.take().unwrap_or_else(|| crate::harness::Harness::registered().map(|h| h.key().into()).collect());
-    let instructions = session_instructions(off, launch.workspace.as_ref());
+    let instructions = session_instructions(off, launch.workspace.as_ref(), !targets.is_empty());
     let available = |tool: &str| !is_off(off, tool) && (tool != "spawn_subagent" || !targets.is_empty());
     let mut tools = own_tools().into_iter().chain(model_tools()).chain(interactive_tools()).chain(bridge_tools())
         .chain(subagent_tools(&targets)).filter(|t| available(t["name"].as_str().unwrap_or_default())).collect::<Vec<_>>();
@@ -799,9 +818,19 @@ mod tests {
     }
 
     #[test]
+    fn reviews_never_fall_back_to_agent_clis() {
+        for off in [&[][..], &[PREFER_OWN_TOOLS][..], &["sessions"][..], &["model"][..]] {
+            let text = instructions(off, true);
+            assert!(text.contains("Never invoke another model through a CLI"));
+            assert_eq!(text.contains("spawn_subagent for reviews"), !off.contains(&"sessions"));
+            assert!(!instructions(off, false).contains("spawn_subagent"));
+        }
+    }
+
+    #[test]
     fn instructions_encourage_file_links_and_generative_ui() {
         for off in [&[][..], &[PREFER_OWN_TOOLS][..]] {
-            let text = instructions(off);
+            let text = instructions(off, true);
             assert!(text.contains(" Links:"), "{text}");
             assert!(text.contains("![what it shows](path)"), "{text}");
             assert!(text.contains("under the user's home folder"), "{text}");
@@ -819,7 +848,8 @@ mod tests {
         assert!(text.contains(" Links:"), "{text}");
         assert!(!text.contains("ask_user waits"), "{text}");
         assert!(text.contains("Your workspace at session start is"), "{text}");
-        assert_eq!(text, session_instructions(&["ask_user"], Some(&session::workspace(dir.path(), None))));
+        assert!(!text.contains("spawn_subagent"));
+        assert_eq!(text, session_instructions(&["ask_user"], Some(&session::workspace(dir.path(), None)), false));
     }
 
     #[test]
@@ -851,6 +881,7 @@ mod tests {
         let mut out = Vec::new();
         serve(input.as_bytes(), &mut out, "record", data.path(), &[], context, |_, _| panic!("disabled target reached the app"));
         let replies: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert!(replies[0]["result"]["instructions"].as_str().unwrap().contains(DELEGATION));
         let schema = replies[1]["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "spawn_subagent").unwrap();
         assert_eq!(schema["inputSchema"]["properties"]["harness"]["enum"], json!(["codex"]));
         assert_eq!(serde_json::from_str::<Value>(replies[2]["result"]["content"][0]["text"].as_str().unwrap()).unwrap(), workspace);
