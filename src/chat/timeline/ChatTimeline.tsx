@@ -279,15 +279,13 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
       anchored: newTurn || (turn.anchored && userCount === turn.count),
     });
   }
-  const anchor = turn.anchored ? latestUserIndex : undefined;
+  const anchor = readOnly ? undefined : latestUserIndex;
   // The sent bubble rises in once per turn: a row remounted by the virtualizer must not play it again.
   const [animated, setAnimated] = useState<number | null>(null);
 
-  // Opening an existing session lands at the bottom once across its initial measurements, then never autoscrolls
-  // as the agent streams.
-  const initialLoadRef = useRef(pendingRows.length === 0);
-  const loadedEntriesRef = useRef<Entry[] | null>(loaded ? entries : null);
-  const followingTurn = useRef(false);
+  // A virtualizer correction can reach the end too. Only a user scroll or Jump to latest opts into following.
+  const follow = useRef<"opening" | "sending" | "latest" | "idle">("opening");
+  const userScrolling = useRef(false);
 
   const virtualizer = useVirtualizer({
     count: items.length,
@@ -311,17 +309,16 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
   const slide = useRef<{ count: number; from: number; started: number } | null>(null);
   useLayoutEffect(() => {
     const scroller = scrollRef.current;
-    if (!scroller || anchorTarget === undefined) {
-      followingTurn.current = false;
+    if (!scroller || !turn.anchored || anchorTarget === undefined) {
       slide.current = null;
       return;
     }
     if (slide.current?.count !== turn.count) {
-      initialLoadRef.current = false;
-      followingTurn.current = true;
+      userScrolling.current = false;
+      follow.current = "sending";
       slide.current = { count: turn.count, from: scroller.scrollTop, started: performance.now() };
     }
-    if (!followingTurn.current) return;
+    if (follow.current !== "sending") return;
     const { from, started } = slide.current;
     const reduced =
       typeof window !== "undefined" &&
@@ -329,26 +326,31 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
       window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     let frame = 0;
     const move = () => {
-      if (!followingTurn.current) return;
+      if (follow.current !== "sending") return;
       const progress = reduced ? 1 : Math.min(1, (performance.now() - started) / 320);
       scroller.scrollTop = anchorTarget + (from - anchorTarget) * (1 - progress) ** 3;
       if (progress < 1) {
         frame = requestAnimationFrame(move);
       } else {
-        followingTurn.current = false;
+        follow.current = "idle";
       }
     };
     move();
     return () => cancelAnimationFrame(frame);
-  }, [anchorTarget, turn.count]);
+  }, [anchorTarget, turn.anchored, turn.count]);
+
+  const beginScroll = () => {
+    userScrolling.current = true;
+    if (follow.current !== "latest") follow.current = "idle";
+  };
 
   // The cursor's match scrolls into view; the query or the match set changing is what moves it, not every render.
   useEffect(() => {
     if (!findOpen || matchKey === "") return;
     const found = matchKey.split(",");
     const at = Number(found[Math.min(findCursor, found.length - 1)]);
-    initialLoadRef.current = false;
-    followingTurn.current = false;
+    userScrolling.current = false;
+    follow.current = "idle";
     virtualizer.scrollToIndex(at, { align: "center" });
   }, [findOpen, findCursor, matchKey, virtualizer]);
 
@@ -364,8 +366,8 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
               title: "Go to the top of the conversation",
               group: "View",
               run: () => {
-                initialLoadRef.current = false;
-                followingTurn.current = false;
+                userScrolling.current = false;
+                follow.current = "idle";
                 setAtEnd(false);
                 scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
               },
@@ -373,43 +375,16 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
           ]),
     [readOnly],
   );
-  const cancelAutoScroll = useCallback(() => {
-    initialLoadRef.current = false;
-    followingTurn.current = false;
-  }, []);
 
-  // Settle at the bottom once when an existing session loads, then stop as soon as entries stream or settle.
+  // Keep the opening bubble in place as estimates become measurements, even if the mobile pane
+  // starts hidden. A keyboard resize or streaming reply should move only an explicitly pinned view.
   useLayoutEffect(() => {
-    if (!initialLoadRef.current) return;
-    if (!loaded || items.length === 0) return;
-    if (loadedEntriesRef.current === null) {
-      loadedEntriesRef.current = entries;
-    } else if (loadedEntriesRef.current !== entries) {
-      initialLoadRef.current = false;
-      return;
-    }
-    const scroller = scrollRef.current;
-    if (scroller !== null) {
-      scroller.scrollTop = scroller.scrollHeight;
-    }
-  }, [entries, items.length, loaded]);
-
-  useEffect(() => {
-    if (!loaded || !initialLoadRef.current) return;
-    const timer = window.setTimeout(() => {
-      initialLoadRef.current = false;
-    }, 150);
-    return () => window.clearTimeout(timer);
-  }, [loaded]);
-
-  useEffect(() => {
     const scroller = scrollRef.current;
     const content = contentRef.current;
-    if (scroller === null || content === null) return;
+    if (!scroller || !content || !loaded) return;
     const syncEnd = () => {
-      if (initialLoadRef.current) {
-        scroller.scrollTop = scroller.scrollHeight;
-      }
+      if (follow.current === "latest") scroller.scrollTop = scroller.scrollHeight;
+      if (follow.current === "opening") scroller.scrollTop = anchorTarget ?? scroller.scrollHeight;
       setAtEnd(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 1);
     };
     syncEnd();
@@ -417,7 +392,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
     sizes.observe(content);
     sizes.observe(scroller);
     return () => sizes.disconnect();
-  }, []);
+  }, [anchorTarget, loaded]);
 
   const onToggleFold = useCallback((key: string) => dispatch({ type: "toggle", key }), []);
   const onStopTurn = useCallback(() => {
@@ -461,12 +436,21 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
           onScroll={(event) => {
             const scroller = event.currentTarget;
             const distance = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+            if (userScrolling.current) follow.current = distance <= 1 ? "latest" : "idle";
             setAtEnd(distance <= 1);
           }}
-          onWheel={cancelAutoScroll}
-          onTouchStart={cancelAutoScroll}
-          onPointerDown={cancelAutoScroll}
-          onKeyDown={cancelAutoScroll}
+          onScrollEnd={() => { userScrolling.current = false; }}
+          onWheel={(event) => {
+            if (event.deltaY > 0 && atEnd) follow.current = "latest";
+            else beginScroll();
+          }}
+          onTouchMove={beginScroll}
+          onPointerDown={(event) => {
+            if (event.pointerType === "mouse" && event.target === event.currentTarget) beginScroll();
+          }}
+          onKeyDown={(event) => {
+            if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) beginScroll();
+          }}
           aria-label={readOnly ? "Subagent conversation" : "Conversation"}
           // On desktop, a click anywhere in the conversation puts the caret back in the message box, unless it was a
           // click on a control or the end of a text selection. Disabled on mobile so tapping to read never opens the
@@ -506,7 +490,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
                     // and redrawing those as a footer fades in under a quick pointer could leave a row blank.
                     top: virtual.start,
                   }}
-                  data-sent={(virtual.index === anchor && animated !== turn.count) || undefined}
+                  data-sent={(turn.anchored && virtual.index === anchor && animated !== turn.count) || undefined}
                   onAnimationEnd={virtual.index === anchor ? (event) => {
                     if (event.animationName === "sent-message") setAnimated(turn.count);
                   } : undefined}
@@ -574,8 +558,8 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
               <DockChip
                 lead={<ArrowDownToLine className="size-[13px]" aria-hidden />}
                 onClick={() => {
-                  initialLoadRef.current = false;
-                  followingTurn.current = false;
+                  userScrolling.current = false;
+                  follow.current = "latest";
                   const scroller = scrollRef.current;
                   if (scroller !== null) scroller.scrollTop = scroller.scrollHeight;
                   setAtEnd(true);

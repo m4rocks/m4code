@@ -455,6 +455,70 @@ describe("ChatTimeline", () => {
     expect(working.compareDocumentPosition(startingAdapter) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
+  it("opens on the last user bubble and follows the bottom only after a jump or manual scroll", () => {
+    let resize: () => void = () => { throw new Error("Missing timeline observer"); };
+    vi.stubGlobal("ResizeObserver", class extends ResizeObserver {
+      private callback: ResizeObserverCallback;
+      constructor(callback: ResizeObserverCallback) {
+        super(callback);
+        this.callback = callback;
+      }
+      override observe(element: Element) {
+        if (element.getAttribute("aria-label") === "Conversation") resize = () => this.callback([], this);
+      }
+    });
+    try {
+      let height = 480;
+      let total = 1800;
+      Object.defineProperty(HTMLElement.prototype, "offsetHeight", { configurable: true, get: () => 120 });
+      Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get: () => height });
+      Object.defineProperty(HTMLElement.prototype, "scrollHeight", { configurable: true, get: () => total });
+      useAppStore.getState().setDetails("t1", {
+        ...detail,
+        entries: [{ User: "First" }, { Agent: "Reply" }, { User: "Last" }, { Agent: "Long reply" }],
+      });
+      renderChat();
+      const box = screen.getByLabelText("Conversation");
+      const opening = box.scrollTop;
+      expect(opening).toBeGreaterThan(0);
+      expect(opening).toBeLessThan(total - height);
+      expect(box.querySelector("[data-sent]")).toBeNull();
+      let top = opening;
+      Object.defineProperty(box, "scrollTop", {
+        configurable: true,
+        get: () => top,
+        set: (value: number) => { top = Math.min(value, total - height); },
+      });
+      fireEvent.click(screen.getByText("Jump to latest"));
+      height = 240;
+      act(resize);
+      expect(top).toBe(total - height);
+      fireEvent.touchMove(box);
+      box.scrollTop = 500;
+      fireEvent.scroll(box);
+      total += 300;
+      act(resize);
+      expect(top).toBe(500);
+      fireEvent.touchMove(box);
+      box.scrollTop = total - height;
+      fireEvent.scroll(box);
+      for (height of [480, 240]) {
+        act(resize);
+        fireEvent.scroll(box);
+        expect(top).toBe(total - height);
+      }
+      act(() => { usePendingSends.getState().add({ threadId: "t1", text: "Next", after: 4 }); });
+      const sent = box.scrollTop;
+      total += 600;
+      act(resize);
+      expect(box.scrollTop).toBe(sent);
+    } finally {
+      vi.unstubAllGlobals();
+      Reflect.deleteProperty(HTMLElement.prototype, "offsetHeight");
+      usePendingSends.setState({ byThread: {} });
+    }
+  });
+
   it("anchors a newly sent message at the top and does not autoscroll while the agent streams", () => {
     const originalMatchMedia = window.matchMedia.bind(window);
     window.matchMedia = ((query: string) =>
