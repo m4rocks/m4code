@@ -1,5 +1,9 @@
 pub const THRESHOLD_PERCENT: u64 = 90;
 
+/// Below this many context tokens an uncached re-read costs little, and the system prompt and tools, which a summary
+/// cannot shrink, make up most of it. Idle compaction would trade detail for almost nothing.
+pub const MIN_IDLE_TOKENS: u64 = 40_000;
+
 /// Use the shortest reported write lifetime for mixed prefixes. ACP cache hit counts alone
 /// give no retention guarantee, so an unknown provider needs a user-supplied estimate.
 pub fn cache_minutes(usage: &serde_json::Value, fallback: Option<u64>) -> Option<i64> {

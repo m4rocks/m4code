@@ -136,6 +136,13 @@ pub struct ThreadSummary {
     pub native: bool,
 }
 
+impl ThreadSummary {
+    /// A thread an agent started for its own work, as opposed to a side chat the user opened from another.
+    pub fn is_subagent(&self) -> bool {
+        self.parent_id.is_some() && !self.side
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ContextUse {

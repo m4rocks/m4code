@@ -160,6 +160,7 @@ pub const ADAPTER: Adapter = Adapter {
     global_skills: |home| config_root(home).join("skills"),
     project_skills: ".opencode/skills",
     hidden_commands: &["models", "connect", "share", "unshare", "sessions"],
+    reset_commands: &["new", "clear"],
     worktree: super::WorktreeHooks::DEFAULT,
     protocol: super::ProtocolHooks {
         client_meta,

@@ -105,6 +105,8 @@ pub struct Adapter {
     pub global_skills: fn(&Path) -> PathBuf,
     pub project_skills: &'static str,
     pub hidden_commands: &'static [&'static str],
+    /// Slash commands, without the slash, that start an empty context, leaving no cache worth keeping.
+    pub reset_commands: &'static [&'static str],
     pub worktree: WorktreeHooks,
     pub protocol: ProtocolHooks,
     pub sign_in: SignIn,
@@ -418,6 +420,7 @@ static UNAVAILABLE_ADAPTER: Adapter = Adapter {
     global_skills: |home| home.join("skills"),
     project_skills: "",
     hidden_commands: &[],
+    reset_commands: &[],
     worktree: WorktreeHooks::DEFAULT,
     protocol: ProtocolHooks::DEFAULT,
     sign_in: SignIn {

@@ -449,6 +449,13 @@ export class ClaudeSession {
           }
         } else if (msg.subtype === "compact_boundary") {
           this.emitUpdate({ sessionUpdate: "_m4code/compacted" });
+        } else if (msg.subtype === "status") {
+          // Claude compacts on its own when the context fills; show it while it runs, and say why if it fails.
+          if (msg.status === "compacting") {
+            this.emitUpdate({ sessionUpdate: "_m4code/compacting" });
+          } else if (msg.compact_result === "failed") {
+            this.emitUpdate({ sessionUpdate: "_m4code/compacted", error: msg.compact_error ?? "" });
+          }
         } else if (msg.subtype === "task_started") {
           if (msg.ambient === true || msg.skip_transcript === true) {
             break;
