@@ -272,7 +272,20 @@ export function MessageEditor({
         else editor.chain().insertContentAt(0, doc.content ?? []).run();
         editor.commands.focus("end");
       },
-      receive: (items) => {
+      receive: (received) => {
+        // A file or line already referenced in the draft is not added again, so adding a traced path twice is harmless.
+        const seen = new Set<string>();
+        editor.state.doc.descendants((node) => {
+          if (node.type.name === "fileRef" && !node.attrs.endLine) seen.add(node.attrs.path + ":" + (node.attrs.line ?? ""));
+        });
+        const items = received.filter((item) => {
+          if (item.kind !== "file") return true;
+          const key = item.path + ":" + (item.line ?? "");
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        });
+        if (items.length === 0) return;
         const content = items.flatMap((item): JSONContent[] =>
           item.kind === "citation"
             ? [{ type: "citation", attrs: { text: item.text } }]

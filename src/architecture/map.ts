@@ -1,9 +1,30 @@
 import type { Architecture } from "@/protocol/Architecture";
 
-export type Connection = Architecture["imports"][number];
+export type Connection = { from: string; to: string; line: number; specifier: string };
+export type SourceMap = {
+  files: string[];
+  symbols: { path: string; name: string; kind: string; line: number }[];
+  imports: Connection[];
+  truncated: boolean;
+  skipped: number;
+};
+
+/** The host sends each path once and refers to it by index. Rows with a bad index are dropped. */
+export function expand(wire: Architecture): SourceMap {
+  const { files } = wire;
+  const symbols = wire.symbols.flatMap(({ file, name, kind, line }) => {
+    const path = files[file];
+    return path === undefined ? [] : [{ path, name, kind, line }];
+  });
+  const imports = wire.imports.flatMap(({ from, to, line, specifier }) => {
+    const a = files[from], b = files[to];
+    return a === undefined || b === undefined ? [] : [{ from: a, to: b, line, specifier }];
+  });
+  return { files, symbols, imports, truncated: wire.truncated, skipped: wire.skipped };
+}
 
 /** Shortest directed import chain. A path through modules does not imply a runtime call. */
-export function trace(map: Architecture, from: string, to: string) {
+export function trace(map: SourceMap, from: string, to: string) {
   const adjacency = new Map<string, Connection[]>();
   for (const edge of map.imports) {
     const edges = adjacency.get(edge.from) ?? [];
@@ -41,7 +62,7 @@ export function ranked(groups: Map<string, Connection[]>) {
 
 // Find a connected entry point even when the top level only contains
 // independent source roots. Prefer a shallow folder with many distinct peers.
-export function startingScope(map: Architecture) {
+export function startingScope(map: SourceMap) {
   const peers = new Map<string, Set<string>>();
   for (const { from, to } of map.imports) {
     const parts = from.split("/");
@@ -58,7 +79,7 @@ export function startingScope(map: Architecture) {
 }
 
 // Folders end in / so "chat/" can never include "chatbot/".
-export function contents(map: Architecture, scope: string) {
+export function contents(map: SourceMap, scope: string) {
   const members = new Map<string, number>();
   for (const file of map.files) {
     if (!file.startsWith(scope)) continue;
@@ -69,7 +90,7 @@ export function contents(map: Architecture, scope: string) {
   return [...members].sort(([a, n], [b, m]) => m - n || a.localeCompare(b));
 }
 
-export function connections(map: Architecture, scope: string) {
+export function connections(map: SourceMap, scope: string) {
   const inside = (file: string) => scope.endsWith("/") ? file.startsWith(scope) : file === scope;
   const incoming = new Map<string, Connection[]>();
   const outgoing = new Map<string, Connection[]>();
@@ -85,7 +106,7 @@ export function connections(map: Architecture, scope: string) {
   return { incoming, outgoing };
 }
 
-export function search(map: Architecture, query: string) {
+export function search(map: SourceMap, query: string) {
   const needle = query.trim().toLowerCase();
   const matches = (name: string) => name.toLowerCase().includes(needle);
   return [

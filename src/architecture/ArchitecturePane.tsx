@@ -19,7 +19,7 @@ import { Input } from "@/ui/input";
 
 import { DependencyGraph } from "./DependencyGraph";
 import { SourceLine } from "./SourceLine";
-import { connections, contents, ranked, search, startingScope, trace, type Connection } from "./map";
+import { connections, contents, expand, ranked, search, startingScope, trace, type Connection } from "./map";
 
 export default function ArchitecturePane() {
   const id = useSelection((s) => s.threadId);
@@ -45,7 +45,7 @@ function Explorer({ id, root, host }: { id: string; root: string; host: string |
   const activity = useAppStore((s) => s.threads[id]?.lastActivity ?? 0);
   const scan = useQuery({
     queryKey: ["architecture", host, root],
-    queryFn: () => api.architecture(root, host),
+    queryFn: () => api.architecture(root, host).then(expand),
     retry: false,
     staleTime: 30_000,
     refetchOnWindowFocus: false,
@@ -147,7 +147,7 @@ function Explorer({ id, root, host }: { id: string; root: string; host: string |
             {detail && (
               <div className="mb-3 rounded-xl border border-info/50 p-3">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="break-all">{detail.incoming ? "Imported by" : "Imports"} {detail.path}</span>
+                  <span className="min-w-0 [overflow-wrap:anywhere]">{detail.incoming ? "Imported by" : "Imports"} {detail.path}</span>
                   <Button size="icon-xs" variant="ghost" aria-label="Close references" onClick={() => setDetail(null)}><X /></Button>
                 </div>
                 <Evidence key={detail.path + String(detail.incoming)} expanded root={root} host={host}
@@ -157,7 +157,7 @@ function Explorer({ id, root, host }: { id: string; root: string; host: string |
             <div className="rounded-xl border bg-background/60 p-3">
               <div className="flex items-center gap-2">
                 {folder ? <Folder size={18} /> : <FileCode size={18} />}
-                <h3 className="min-w-0 flex-1 break-all text-sm font-semibold">{scope || "Project overview"}</h3>
+                <h3 className="min-w-0 flex-1 text-sm font-semibold [overflow-wrap:anywhere]">{scope || "Project overview"}</h3>
                 {scope && add({ path: scope.replace(/\/$/, "") })}
                 {!folder && !narrow && <Button variant="secondary" size="xs" onClick={() => openFile(joinPath(root, scope))}>Open file</Button>}
               </div>
@@ -173,7 +173,7 @@ function Explorer({ id, root, host }: { id: string; root: string; host: string |
                 </div>
               ) : (
                 <Section title={symbols.length + " possible definitions"} items={symbols} render={(s) => (
-                  <div key={s.line} className="flex items-center gap-2 py-1">
+                  <div key={s.line} className="flex items-start gap-2 py-1">
                     <Excerpt root={root} host={host} path={scope} line={s.line} match={s.name}
                       title={<><code>{s.kind} {s.name}</code> · L{s.line}</>} />
                     {add({ path: scope, line: s.line })}
@@ -187,7 +187,7 @@ function Explorer({ id, root, host }: { id: string; root: string; host: string |
                   <Section key={title} title={<>{groups === graph.incoming ? <ArrowUp size={14} /> : <ArrowDown size={14} />}{title} · {groups.size}</>} items={ranked(groups)} render={([path, edges]) => (
                     <div className="border-b py-1" key={path}>
                       <button className={row + " w-full"} onClick={() => visit(path)}>
-                        <CodeXml size={15} /><span className="min-w-0 flex-1 break-all">{path}</span><ChevronRight size={14} />
+                        <CodeXml size={15} /><span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{path}</span><ChevronRight size={14} />
                       </button>
                       <Evidence edges={edges} root={root} host={host} add={add} />
                     </div>
@@ -204,7 +204,7 @@ function Explorer({ id, root, host }: { id: string; root: string; host: string |
             <details className="mb-2 max-h-36 overflow-auto text-xs">
               <summary className="cursor-pointer">Import path · {route.length} {route.length === 1 ? "step" : "steps"}</summary>
               {route.map((edge) => (
-                <div key={edge.from} className="flex items-center justify-between gap-2 break-all py-1">
+                <div key={edge.from} className="py-1 [overflow-wrap:anywhere]">
                   {edge.from}:{edge.line} → {edge.to}
                 </div>
               ))}
@@ -263,7 +263,7 @@ function Excerpt({ title, ...source }: React.ComponentProps<typeof SourceLine> &
   const [open, setOpen] = useState(false);
   return (
     <details className="min-w-0 flex-1" onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary className="cursor-pointer break-all py-1">{title}</summary>
+      <summary className="cursor-pointer py-1 [overflow-wrap:anywhere]">{title}</summary>
       {open && <SourceLine {...source} />}
     </details>
   );
@@ -280,7 +280,7 @@ function Evidence({ edges, root, host, add, expanded }: {
     <details open={expanded} className="px-2 text-xs text-muted-foreground">
       <summary className="cursor-pointer py-1">{edges.length} source {edges.length === 1 ? "line" : "lines"}</summary>
       <Section items={edges} render={(edge) => (
-        <div className="flex items-center gap-1" key={edge.from + ":" + edge.line}>
+        <div className="flex items-start gap-1" key={edge.from + ":" + edge.line}>
           <Excerpt root={root} host={host} path={edge.from} line={edge.line} match={edge.specifier}
             title={<>{edge.from}:{edge.line}<code className="block text-foreground">{edge.specifier} → {edge.to}</code></>} />
           {add({ path: edge.from, line: edge.line })}

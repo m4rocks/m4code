@@ -24,12 +24,14 @@ export function SourceLine({ root, host, path, line, match }: {
   }
   const first = Math.max(0, line - 3);
   return (
-    <pre className="scroll-thin my-2 overflow-auto rounded-lg bg-background p-2 text-xs">
+    <pre className="my-2 rounded-lg bg-background p-2 text-xs">
       {lines.slice(first, line + 2).map((text, i) => {
         const n = first + i + 1;
+        // Wrap rather than scroll sideways: on a phone the line would otherwise be cut off.
         return (
-          <span key={n} className={n === line ? "block bg-info/10 text-info" : "block text-muted-foreground"}>
-            {n}  {text.slice(0, 500)}
+          <span key={n} className={"grid grid-cols-[4ch_1fr] gap-2 " + (n === line ? "bg-info/10 text-info" : "text-muted-foreground")}>
+            <span className="select-none text-right opacity-60">{n}</span>
+            <span className="whitespace-pre-wrap [overflow-wrap:anywhere]">{text.slice(0, 500) || " "}</span>
           </span>
         );
       })}

@@ -1,6 +1,6 @@
 import { expect, it } from "vite-plus/test";
 
-import { connections, contents, search, startingScope, trace } from "./map";
+import { connections, contents, expand, search, startingScope, trace } from "./map";
 
 const files = ["src/chat/view.ts", "src/chat/send.ts", "src/chatbot/bot.ts", "src/api/call.ts", "index.ts"];
 const edge = (from: number, to: number) => ({ from: files[from]!, to: files[to]!, line: 3, specifier: "./example" });
@@ -29,4 +29,21 @@ it("retains definition locations and does not invent a path from an isolated nod
 it("takes the shortest directed path through cycles", () => {
   expect(trace(map, "index.ts", "src/api/call.ts")).toEqual([edge(4, 0), edge(0, 1), edge(1, 3)]);
   expect(trace(map, "src/chat/view.ts", "index.ts")).toEqual([]);
+});
+
+it("expands indexed paths and drops rows that point past the file list", () => {
+  const wire = {
+    files: ["a.ts", "b.ts"],
+    symbols: [{ file: 1, line: 2, name: "b", kind: "function" }, { file: 9, line: 1, name: "lost", kind: "const" }],
+    imports: [{ from: 0, to: 1, line: 1, specifier: "./b" }, { from: 0, to: 5, line: 2, specifier: "./gone" }],
+    truncated: true,
+    skipped: 1,
+  };
+  expect(expand(wire)).toEqual({
+    files: ["a.ts", "b.ts"],
+    symbols: [{ path: "b.ts", name: "b", kind: "function", line: 2 }],
+    imports: [{ from: "a.ts", to: "b.ts", line: 1, specifier: "./b" }],
+    truncated: true,
+    skipped: 1,
+  });
 });
