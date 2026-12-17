@@ -335,8 +335,8 @@ struct Actor {
     /// The adapter started since the last turn: the next turn records it as its first tool call.
     started_adapter: bool,
     /// Included before deferred MCP tools are visible, including after a context reset.
-    model_routing: Option<String>,
-    routing_pending: bool,
+    prompt_guidance: Option<String>,
+    guidance_pending: bool,
     /// The permission the user last picked. An agent's mode alone can't say Full Access where the mode it maps to
     /// is the adapter's ordinary prompting one (Antigravity's `default`), so prompts are approved only on this.
     chosen_permission: Option<Permission>,
@@ -419,8 +419,8 @@ async fn run(
         finished: false,
         seed_history: false,
         started_adapter: false,
-        model_routing: None,
-        routing_pending: true,
+        prompt_guidance: None,
+        guidance_pending: true,
         chosen_permission: None,
         runway: Default::default(),
         native_subagents: HashMap::new(),
@@ -550,9 +550,10 @@ impl Actor {
             (adapter.configure_mcp)(&tools, &mut plan)?;
             instructions = Some(tools.instructions());
         }
-        self.routing_pending = true;
-        self.model_routing = override_server.is_none().then(|| {
-            crate::mcp::model_routing(&plan.off, instructions.is_some() && !targets.is_empty())
+        self.guidance_pending = true;
+        self.prompt_guidance = override_server.is_none().then(|| {
+            let off = if instructions.is_some() { plan.off.as_slice() } else { &["sessions"] };
+            crate::mcp::prompt_guidance(off, !targets.is_empty())
         });
         let mut options: Vec<(String, String)> = vec![];
         if let Some(model) = summary.model.clone().filter(|m| !m.is_empty()) {
@@ -1218,13 +1219,13 @@ impl Actor {
         let mut blocks = vec![json!({"type": "text", "text": text})];
         if text.starts_with('/') {
             if self.resets_context(text) {
-                self.routing_pending = true;
+                self.guidance_pending = true;
             }
             return blocks;
         }
-        if self.routing_pending && let Some(routing) = &self.model_routing {
-            self.routing_pending = false;
-            blocks.push(json!({"type": "text", "text": format!("\n\nm4code: {routing}")}));
+        if self.guidance_pending && let Some(guidance) = &self.prompt_guidance {
+            self.guidance_pending = false;
+            blocks.push(json!({"type": "text", "text": format!("\n\nm4code: {guidance}")}));
         }
         if self.host.settings().disable_agent_attribution {
             blocks.push(json!({"type": "text", "text": "\n\nSource control preference: omit AI co-author trailers, generated-by footers and agent credits from commits, pull requests and merge messages. Preserve human attribution."}));
@@ -1350,7 +1351,7 @@ impl Actor {
             && let Some(Entry::Notice { text, error, event: Some(event), .. }) = self.thread.entries.get_mut(at)
         {
             if failure.is_none() {
-                self.routing_pending = true;
+                self.guidance_pending = true;
             }
             event.active = false;
             *error = failure.is_some();
@@ -3295,8 +3296,8 @@ mod tests {
             finished: false,
             seed_history: false,
             started_adapter: false,
-            model_routing: None,
-            routing_pending: true,
+            prompt_guidance: None,
+            guidance_pending: true,
             chosen_permission: None,
             runway: Default::default(),
             native_subagents: HashMap::new(),
@@ -3309,15 +3310,19 @@ mod tests {
         let (_dir, host) = host();
         let summary = session_thread(&host, Harness::Codex);
         let mut actor = actor(&host, &summary);
-        actor.model_routing = Some(crate::mcp::model_routing(&[], true));
+        actor.prompt_guidance = Some(crate::mcp::prompt_guidance(&[], true));
         let blocks = actor.prompt_blocks("ask Opus for a review");
         assert_eq!(blocks[0]["text"], "ask Opus for a review");
-        assert!(blocks[1]["text"].as_str().unwrap().contains("spawn_subagent"));
+        let guidance = blocks[1]["text"].as_str().unwrap();
+        assert!(guidance.contains("spawn_subagent"));
+        assert!(guidance.contains("switch_worktree"));
+        assert!(guidance.contains("Markdown table"));
+        assert!(guidance.contains("json-render"));
         assert_eq!(actor.prompt_blocks("/compact"), [json!({"type":"text","text":"/compact"})]);
         assert!(!json!(actor.prompt_blocks("continue")).to_string().contains("spawn_subagent"));
         actor.begin_compaction(false);
         actor.end_compaction(None);
-        assert!(json!(actor.prompt_blocks("continue")).to_string().contains("spawn_subagent"));
+        assert_eq!(actor.prompt_blocks("continue")[1], blocks[1]);
     }
 
     #[tokio::test]

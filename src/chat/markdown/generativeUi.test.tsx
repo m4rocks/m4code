@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import replies from "../../../src-tauri/src/mcp/replies.md?raw";
 import { useEditor } from "@/editor/editorStore";
 import { useSelection } from "@/runtime/selection";
 
@@ -28,6 +29,20 @@ beforeEach(() => {
 });
 
 afterEach(cleanup);
+
+it("renders the agent prompt examples and sends the suggested follow-up", async () => {
+  render(<ChatMarkdown text={replies} />);
+  expect(screen.getByText("3 of 4 checks complete")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Explain failures" }));
+  await waitFor(() => {
+    expect(host.sendMessage).toHaveBeenCalledWith({
+      threadId: "t1",
+      text: "Explain the failed checks.",
+      attachments: [],
+      steer: false,
+    });
+  });
+});
 
 describe("parseGenerativeUiSpec", () => {
   it("recognises json-render and spec fences only", () => {

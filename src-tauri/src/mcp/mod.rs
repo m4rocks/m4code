@@ -143,10 +143,7 @@ send_session_message sends a message to another session (local or on a linked de
 start_code_session creates a conversation for the user (not a worker for the model), optionally on another linked device, with a project, model and effort; \
 only create a session when the user wants a new one, name a model, effort or device only when the user did, and never ask the user to confirm a session they already requested. \
 set_session_device moves this session or another session to a linked device with its conversation history; call it only when the user asks to move a session to another device (and end your turn if moving this session). \
-archive_session archives or unarchives a session; call it only when the user asks. \
-list_worktrees shows the git worktrees of this session's project and which one this session is in. \
-switch_worktree moves this session into one of them, back to main, or into a new worktree; call it only when the user asks to work in a worktree \
-or to switch, and end your turn after it; m4code then continues the session in the new folder, so you carry on with the task there.";
+archive_session archives or unarchives a session; call it only when the user asks.";
 
 /// Some clients defer MCP tool discovery until the model asks for a tool by name.
 const MODEL_ROUTING: &str = "Never invoke another model through a CLI, script or direct API for advice or delegated work. \
@@ -155,11 +152,21 @@ Use only m4code MCP for that. If unavailable, report the limitation.";
 const DELEGATION: &str = " Discover and use spawn_subagent for reviews, second opinions and other delegated tasks. \
 Use list_models when available to identify a requested model.";
 
-pub fn model_routing(off: &[&str], has_targets: bool) -> String {
+pub fn prompt_guidance(off: &[&str], has_targets: bool) -> String {
     let mut text = MODEL_ROUTING.to_string();
     if has_targets && !is_off(off, "spawn_subagent") {
         text += DELEGATION;
     }
+    if !is_off(off, "list_worktrees") {
+        text += " Use list_worktrees to check the current worktree and find existing ones.";
+    }
+    if !is_off(off, "switch_worktree") {
+        text += " When the user asks to work in another worktree or return to main, call m4code's switch_worktree before starting work there. \
+It can create a new worktree by name. Running git worktree add or changing directories leaves this session behind. \
+Switch only on request. After a successful switch, end your turn immediately. m4code resumes the task in the new folder.";
+    }
+    text.push_str("\n\n");
+    text.push_str(include_str!("replies.md"));
     text
 }
 
@@ -217,16 +224,12 @@ set_model can target this session or another session by `id`; switching to anoth
 }
 
 /// Generative UI instructions: lets any model emit native shadcn UI blocks inline via `json-render`.
-const GENERATIVE_UI_INSTRUCTIONS: &str = " Generative UI: m4code renders a fenced ```json-render block as live native shadcn UI inline in the conversation. \
-Prefer it proactively whenever a visual or interactive layout makes your answer clearer or more actionable; don't wait for the user to ask for UI. \
-It fits plans, progress and status summaries, comparisons, dashboards, tables, checklists, tabbed views, and quick action forms. \
-Render a compact json-render spec (`{\"root\":\"main\",\"elements\":{\"main\":{\"type\":\"Card\",\"props\":{\"title\":\"...\"},\"children\":[...]}},\"state\":{...}}`) \
-or JSONL RFC 6902 patch lines (`{\"op\":\"add\",\"path\":\"/root\",\"value\":\"main\"}`). \
+const GENERATIVE_UI_INSTRUCTIONS: &str = " Generative UI: m4code renders a fenced json-render block as live native shadcn UI inline in the conversation. \
 Available shadcn components: Card (title, description), Stack (direction: vertical|horizontal, gap: sm|md|lg), \
 Grid (columns, gap), Separator, Tabs (tabs:[{label,value}], defaultValue), Accordion (items:[{title,content}]), \
 Collapsible (title), Table (columns, rows, caption), Heading (text, level: h1..h4), Text (text, variant: body|muted|lead|caption|code), \
 Badge (text, variant: default|secondary|destructive|outline), Alert (title, message, type: info|success|warning|error), \
-Progress (value, max, label), Button (label, variant: primary|secondary|danger), Link (label, href), \
+Progress (value: 0..100, label), Button (label, variant: primary|secondary|danger), Link (label, href), \
 Input, Textarea, Select, Checkbox, Switch, Slider, Radio, Toggle, ToggleGroup, Tooltip, Popover, Avatar, Image. \
 Bind interactive inputs with `{\"$bindState\":\"/key\"}` and read state with `{\"$state\":\"/key\"}`. \
 Wire buttons and controls as `\"on\":{\"press\":{\"action\":\"open_file\",\"params\":{\"path\":\"src/a.ts\"}}}`. \
@@ -239,7 +242,8 @@ fn instructions(off: &[&str], has_targets: bool) -> String {
     let on = |name: &str| !off.contains(&name);
     let mut text = if on(PREFER_OWN_TOOLS) { INTRO } else { INTRO_KEEPING_NATIVE }.to_string();
     text.push(' ');
-    text += &model_routing(off, has_targets);
+    text += &prompt_guidance(off, has_targets);
+    text.push(' ');
     text += FILE_LINK_INSTRUCTIONS;
     text += GENERATIVE_UI_INSTRUCTIONS;
     if on("model") {
@@ -824,6 +828,20 @@ mod tests {
             assert!(text.contains("Never invoke another model through a CLI"));
             assert_eq!(text.contains("spawn_subagent for reviews"), !off.contains(&"sessions"));
             assert!(!instructions(off, false).contains("spawn_subagent"));
+        }
+    }
+
+    #[test]
+    fn worktree_guidance_matches_available_tools_before_discovery() {
+        let text = prompt_guidance(&[], false);
+        assert!(text.contains("switch_worktree"));
+        assert!(text.contains("git worktree add"));
+        assert!(text.contains("list_worktrees"));
+        let switch_only = prompt_guidance(&["list_worktrees"], false);
+        assert!(switch_only.contains("switch_worktree"));
+        assert!(!switch_only.contains("list_worktrees"));
+        for off in ["sessions", "switch_worktree"] {
+            assert!(!prompt_guidance(&[off], true).contains("switch_worktree"));
         }
     }
 
