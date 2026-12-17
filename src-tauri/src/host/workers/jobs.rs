@@ -27,7 +27,7 @@ pub fn apply_limit_policy(host: &Arc<Host>, id: &str) {
     let Some(thread) = host.db.thread(id) else {
         return;
     };
-    if thread.parent_id.is_some() && !thread.side {
+    if thread.is_subagent() {
         return;
     }
     // Capture the exhausted window before the post-turn refresh rolls it forward.
@@ -103,7 +103,7 @@ fn resume_limited(host: &Arc<Host>) {
         return;
     }
     for thread in host.db.threads() {
-        if thread.status != ThreadStatus::Limited || (thread.parent_id.is_some() && !thread.side) {
+        if thread.status != ThreadStatus::Limited || thread.is_subagent() {
             continue;
         }
         if !reset_deadline(host, &thread).is_some_and(|at| at <= now_ms())

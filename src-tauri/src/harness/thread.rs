@@ -486,7 +486,7 @@ impl Thread {
                 event.active = false;
                 *error = true;
                 *text = match event.kind {
-                    NoticeKind::Compaction => "Context compaction did not finish.",
+                    NoticeKind::Compaction => "Context compaction failed: the session closed before it finished.",
                     NoticeKind::Handoff => "Handoff did not finish.",
                 }.into();
             }

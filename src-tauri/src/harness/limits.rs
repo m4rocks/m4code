@@ -201,7 +201,8 @@ pub fn usage_limit_message(text: &str) -> Option<String> {
     loop {
         let before = message;
         message = message.trim_start_matches(|c: char| !c.is_alphanumeric()).trim_start();
-        for prefix in ["internal error:", "api error:", "error:"] {
+        // Codex wraps the limit in the task that hit it when `/compact` runs out.
+        for prefix in ["internal error:", "api error:", "error running remote compact task:", "error:"] {
             if message.len() >= prefix.len()
                 && message.is_char_boundary(prefix.len())
                 && message[..prefix.len()].eq_ignore_ascii_case(prefix)
@@ -328,6 +329,10 @@ mod tests {
             Some("Provider request failed with HTTP 429: {\"error\":{\"code\":\"GoUsageLimitError\"}}"),
         );
         assert!(limit("Provider request failed with HTTP 429").is_some());
+        assert_eq!(
+            limit("Error running remote compact task: You’ve hit your usage limit. Try again at 7:25 PM.").as_deref(),
+            Some("You’ve hit your usage limit. Try again at 7:25 PM."),
+        );
         assert!(limit("429 {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"slow down\"}}").is_some());
         assert!(limit("Build succeeded.").is_none());
         assert!(limit("429 tests passed.").is_none());

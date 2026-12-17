@@ -77,6 +77,7 @@ pub const ADAPTER: Adapter = Adapter {
     global_skills: |home| home.join(".claude/skills"),
     project_skills: ".claude/skills",
     hidden_commands: &["autocompact", "usage", "resume", "model", "permissions", "login", "logout"],
+    reset_commands: &["clear", "reset", "new"],
     protocol: super::ProtocolHooks {
         live_execute_tools: true,
         ignore_update,

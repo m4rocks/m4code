@@ -78,6 +78,7 @@ pub const ADAPTER: Adapter = Adapter {
     global_skills: |home| home.join(".gemini/config/skills"),
     project_skills: ".agents/skills",
     hidden_commands: &["grill-me", "browser", "goal", "schedule", "learn", "boost"],
+    reset_commands: &["clear"],
     worktree: super::WorktreeHooks::DEFAULT,
     protocol: super::ProtocolHooks {
         background: Some(super::BackgroundHooks { from_update: background_update, finished: task_finished }),

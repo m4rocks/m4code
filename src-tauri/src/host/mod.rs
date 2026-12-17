@@ -819,7 +819,7 @@ impl Host {
         // Decide once for both delivery paths. The native shell handles its own focus and notification policy.
         let native_only = kind != NotifyKind::Info && (!self.visible_connections.lock().unwrap().is_empty()
             || (kind == NotifyKind::Finished && thread_id.and_then(|id| self.db.thread(id))
-                .is_some_and(|thread| thread.parent_id.is_some() && !thread.side)));
+                .is_some_and(|thread| thread.is_subagent())));
         let event = Event::Notify { thread_id: thread_id.map(String::from), title: title.into(), body: body.into(), kind };
         let _ = self.events.send(Published { thread: None, event, native_only });
         if !native_only && kind != NotifyKind::Info {

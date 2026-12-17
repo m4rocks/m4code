@@ -123,8 +123,17 @@ fn ignore_update(update: &Value) -> bool {
 /// - An MCP tool call comes as `kind: "execute"` titled `mcp.<server>.<tool>`, with its result only in `rawOutput` and
 ///   `_meta.is_mcp_tool_call`. It is an MCP call here, named `<server>: <tool>`, whose result shows.
 /// - A subagent starts with a `spawnAgent` collaboration call (`rawInput.receiverThreadIds`); it counts as one.
+/// - A compaction comes as a `Compact conversation` call; it is the compaction notice, ended by its call's update.
 fn rewrite_update(update: &mut Value) {
     if !matches!(update["sessionUpdate"].as_str(), Some("tool_call" | "tool_call_update")) {
+        return;
+    }
+    if update["title"] == "Compact conversation" {
+        *update = match update["status"].as_str() {
+            Some("completed") => json!({"sessionUpdate": "_m4code/compacted"}),
+            Some("failed") => json!({"sessionUpdate": "_m4code/compacted", "error": ""}),
+            _ => json!({"sessionUpdate": "_m4code/compacting", "toolCallId": update["toolCallId"]}),
+        };
         return;
     }
     let input = update["rawInput"].clone();
@@ -243,6 +252,7 @@ pub const ADAPTER: Adapter = Adapter {
     global_skills: |home| home.join(".agents/skills"),
     project_skills: ".agents/skills",
     hidden_commands: &["approvals", "logout", "resume", "fork", "mcp", "model", "permissions"],
+    reset_commands: &["new", "clear"],
     worktree: super::WorktreeHooks::DEFAULT,
     protocol: super::ProtocolHooks {
         async_ask: Some(decode_async_ask),
