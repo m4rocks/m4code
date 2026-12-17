@@ -59,3 +59,56 @@ export function forgetHost(id: string): void {
   remembered = rest;
   persist();
 }
+
+/** Keep offline choices separate from snapshots, which any linked desktop can replace. */
+interface PendingArchive {
+  id: string;
+  archivedAt: number | null;
+  lastActivity: number;
+}
+
+const archiveKey = (host: string) => `m4code.archives.${host}`;
+
+export function pendingArchives(host: string): PendingArchive[] {
+  try {
+    const rows: unknown = JSON.parse(localStorage.getItem(archiveKey(host)) ?? "[]");
+    return Array.isArray(rows) ? rows.filter((row) =>
+      typeof row?.id === "string" && Number.isFinite(row.lastActivity) &&
+      (row.archivedAt === null || Number.isFinite(row.archivedAt))) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveArchives(host: string, rows: PendingArchive[]): void {
+  if (rows.length) localStorage.setItem(archiveKey(host), JSON.stringify(rows));
+  else localStorage.removeItem(archiveKey(host));
+}
+
+export function queueArchive(host: string, thread: ThreadSummary, archivedAt: number | null): void {
+  const remaining = pendingArchives(host).filter((row) => row.id !== thread.id);
+  saveArchives(host, [...remaining, { id: thread.id, archivedAt, lastActivity: thread.lastActivity }]);
+}
+
+export async function syncArchives(
+  host: string,
+  threads: readonly ThreadSummary[],
+  triage: (id: string, action: "archive" | "unarchive") => Promise<null>,
+): Promise<void> {
+  const pending = pendingArchives(host);
+  if (!pending.length) return;
+  await Promise.all(pending.map(async ({ id, archivedAt, lastActivity }) => {
+    const thread = threads.find((item) => item.id === id);
+    try {
+      // Never hide work that arrived while this desktop was away.
+      if (thread && thread.lastActivity <= lastActivity && (thread.archivedAt === null) !== (archivedAt === null)) {
+        await triage(id, archivedAt === null ? "unarchive" : "archive");
+      }
+      // A newer choice may have been saved while the request was in flight.
+      saveArchives(host, pendingArchives(host).filter((row) =>
+        row.id !== id || row.archivedAt !== archivedAt || row.lastActivity !== lastActivity));
+    } catch {
+      // Keep the choice for the next welcome if the connection dropped during the write.
+    }
+  }));
+}

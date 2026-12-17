@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { Entry } from "@/protocol/Entry";
 import type { Project } from "@/protocol/Project";
@@ -6,8 +6,10 @@ import type { ThreadState } from "@/protocol/ThreadState";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import type { Welcome } from "@/protocol/Welcome";
 
-import { forgetHost, rememberHost } from "./sessionCache";
-import { createAppStore, placeEntry } from "./store";
+import { setArchived } from "@/sessions/sessionActions";
+
+import { forgetHost, pendingArchives, queueArchive, rememberHost, syncArchives } from "./sessionCache";
+import { createAppStore, placeEntry, useAppStore } from "./store";
 
 function thread(overrides: Partial<ThreadSummary> = {}): ThreadSummary {
   return {
@@ -212,6 +214,35 @@ describe("workspace store", () => {
     store.getState().removeEnvironment("env-b");
     expect(Object.keys(store.getState().threads)).toEqual(["tA"]);
     expect(store.getState().threadHosts).toEqual({ tA: "env-a" });
+  });
+
+  it("keeps an offline archive across fresh session lists until undone", async () => {
+    rememberHost("away", "Away", [thread({ id: "offline" })]);
+    useAppStore.getState().applyEnvironmentWelcome("env-a", welcome());
+    setArchived("offline", true);
+    const fresh = createAppStore();
+    fresh.getState().applyEnvironmentWelcome("env-a", welcome());
+    expect(fresh.getState().threads.offline?.archivedAt).toEqual(expect.any(Number));
+    setArchived("offline", false);
+    fresh.getState().applyEnvironmentWelcome("env-a", welcome());
+    expect(fresh.getState().threads.offline?.archivedAt).toBeNull();
+    const triage = vi.fn(async () => null);
+    await syncArchives("away", [thread({ id: "offline" })], triage);
+    expect(triage).not.toHaveBeenCalled();
+    expect(pendingArchives("away")).toEqual([]);
+    forgetHost("away");
+  });
+
+  it("retries an offline archive on reconnect but leaves newer work alone", async () => {
+    const rows = [thread(), thread({ id: "busy" })];
+    for (const row of rows) queueArchive("away", row, 100);
+    const triage = vi.fn(async () => null).mockRejectedValueOnce(new Error("disconnected"));
+    const updated = [thread(), thread({ id: "busy", lastActivity: 3 })];
+    await syncArchives("away", updated, triage);
+    expect(triage.mock.calls).toEqual([["t1", "archive"]]);
+    await syncArchives("away", updated, triage);
+    expect(triage).toHaveBeenCalledTimes(2);
+    expect(pendingArchives("away")).toEqual([]);
   });
 
   it("lists the sessions of a desktop it is not connected to, as a peer passed them on or as remembered", () => {

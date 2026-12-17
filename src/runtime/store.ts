@@ -15,7 +15,7 @@ import type { Welcome } from "@/protocol/Welcome";
 
 import type { ConnectionStatus } from "./rpc";
 import { reachableSocketUrl, useHosts } from "./hosts";
-import { rememberedHosts } from "./sessionCache";
+import { pendingArchives, rememberedHosts } from "./sessionCache";
 
 /**
  * The workspace across every connected host. Each host fills its own `EnvironmentState` via `host.hello` and live
@@ -222,7 +222,12 @@ function projectEnvironments(
         if (environments[hostId]?.welcome != null || filled.has(hostId) || list.length === 0) return;
         filled.add(hostId);
         if (environments[hostId] === undefined) remoteHosts[hostId] = { name, away: "offline" };
-        for (const thread of list) {
+        const pending = pendingArchives(hostId);
+        for (const summary of list) {
+          const choice = pending.find((row) => row.id === summary.id && row.lastActivity >= summary.lastActivity);
+          const thread = choice
+            ? { ...summary, archivedAt: choice.archivedAt, ...(choice.archivedAt === null ? {} : { snoozedUntil: null }) }
+            : summary;
           if (threads[thread.id] !== undefined) continue;
           threads[thread.id] = STALE_BUSY.has(thread.status) ? { ...thread, status: "closed" } : thread;
           threadHosts[thread.id] = hostId;
@@ -694,7 +699,7 @@ export function patchThreadOptimistic(
       const ownerEnv = owner ? state.environments[owner] : undefined;
       return {
         threads: { ...state.threads, [id]: target },
-        ...(owner && ownerEnv
+        ...(owner && ownerEnv?.threads[id]
           ? {
               environments: {
                 ...state.environments,
