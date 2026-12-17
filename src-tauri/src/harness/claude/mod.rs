@@ -238,6 +238,8 @@ pub fn prepare_session(
     let mut allowed = crate::mcp::allowed_tools(tools_off);
     allowed.push("mcp__m4code__workspace_context".into());
     let mut session_settings = trim::session_settings(&settings.limits);
+    // m4code schedules idle compaction itself, opt-in and against its own cache estimate (`host::session`).
+    session_settings["idleCompaction"] = json!(false);
     if settings.disable_agent_attribution {
         session_settings["attribution"] = json!({"commit": "", "pr": ""});
     }
@@ -482,6 +484,12 @@ mod tests {
 
         fs::write(home.path().join("settings.json"), r#"{"env":{"CLAUDE_CODE_ENTRYPOINT":"custom-entry"}}"#).unwrap();
         assert_eq!(entrypoint_from(Some(home.path())), "custom-entry");
+    }
+
+    #[test]
+    fn claude_never_compacts_idle_sessions_on_its_own() {
+        let (_, meta) = prepare_session(Path::new("claude"), None, false, &[], &Default::default());
+        assert_eq!(meta["claudeCode"]["options"]["settings"]["idleCompaction"], json!(false));
     }
 
     #[test]
