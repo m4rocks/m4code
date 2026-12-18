@@ -37,7 +37,7 @@ Sign in through the CLI of each agent you plan to use. m4code uses your existing
 | **Codex** | Node, `codex login` | Runs through its ACP adapter from npm, downloaded on first run. |
 | **OpenCode** | `opencode` on `PATH` | Uses the providers configured in OpenCode. |
 | **Google Antigravity** | `agy` CLI, signed in | Runs the unmodified CLI through ACP. |
-| **Mistral Vibe** | [Vibe CLI](https://docs.mistral.ai/vibe/code/use-vibe-in-other-ides) with `vibe-acp` on `PATH` | Run `vibe-acp --setup` to sign in. Vibe uses its configured models and skills. Ask and Auto Approve are available. Vibe cannot guarantee read-only access. |
+| **Mistral Vibe** | [Vibe CLI](https://docs.mistral.ai/vibe/code/use-vibe-in-other-ides) with `vibe-acp` on `PATH` | Run `vibe-acp --setup` to sign in. Vibe uses its configured models and skills. Ask and Auto Approve are available. Vibe cannot guarantee read-only access. Selecting a model or effort for a session or subagent can change Vibe's saved defaults. Listing models leaves them alone. |
 
 m4code instructs agents to use its MCP tools when consulting another model. Reviews and second opinions run as subagents. If a model or tool is unavailable, agents should report that instead of calling a provider CLI or API directly.
 

@@ -478,7 +478,12 @@ function HarnessDetail({
         />
       </SettingsSection>
 
-      <SettingsSection title="Models">
+      <SettingsSection
+        title="Models"
+        footnote={harness === "vibe"
+          ? "Choosing a model or thinking level for a session or subagent can change Vibe's saved defaults."
+          : undefined}
+      >
         <ModelsRow config={config} name={name} hostId={hostId} onChanged={onChanged} />
       </SettingsSection>
 
