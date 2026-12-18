@@ -161,6 +161,17 @@ describe("ChatView", () => {
     expect(screen.queryByText(/queued/i)).toBeNull();
   });
 
+  it("does not show a steered usage notice as the user's message", () => {
+    const text = "[m4code usage notice] You are approaching your 5-hour usage limit (92% used).";
+    useAppStore.getState().setDetails("t1", {
+      ...detail,
+      state: { ...detail.state, queued: [{ ...detail.state.queued[0]!, text, origin: { kind: "steer" } }] },
+    });
+    renderChat();
+    expect(screen.queryByText("Steered")).toBeNull();
+    expect(screen.queryByText(/usage notice/)).toBeNull();
+  });
+
   it("shows a queued image beside its caption and in the collapsed preview", async () => {
     const download = vi.spyOn(api, "downloadAttachment").mockResolvedValue({
       attachment: { id: "icon", name: "icon.png", mime: "image/png", bytes: 1 },
