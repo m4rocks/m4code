@@ -16,7 +16,8 @@ import { useShellLayout } from "@/shell/layout";
 
 import { copyText, openFile } from "../actions";
 import { GenerativeUiBlock, GenerativeUiStreaming } from "./GenerativeUi";
-import { isGenerativeUiLanguage, parseGenerativeUiSpec } from "./generativeUi.logic";
+import { isFollowUpOnlySpec, isGenerativeUiLanguage, parseGenerativeUiSpec } from "./generativeUi.logic";
+import { stripSuggestionsFences } from "./suggestions.logic";
 import { getCachedHighlight, highlightCode } from "./highlight";
 import { githubItem, isLocalFileHref, linkTarget } from "./link.logic";
 import { markdownBlocks } from "./markdown.logic";
@@ -113,6 +114,7 @@ function CodeFence({ children, allowGenerativeUi = true }: { children?: ReactNod
       const parsed = parseGenerativeUiSpec(code);
       if (parsed.kind === "streaming") return <GenerativeUiStreaming />;
       if (parsed.kind === "spec") {
+        if (isFollowUpOnlySpec(parsed.spec)) return null;
         return (
           <GenerativeUiBlock
             spec={parsed.spec}
@@ -363,7 +365,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   className?: string;
 }) {
   const sent = sentIn !== null;
-  const text = sent ? referenceLinks(source) : source;
+  const text = sent ? referenceLinks(source) : stripSuggestionsFences(source);
   if (inline) {
     return (
       <span onClick={handleLinkClick} className={cn("min-w-0 select-text [&>p]:inline", className)}>

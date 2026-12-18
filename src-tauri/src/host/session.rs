@@ -3368,6 +3368,7 @@ mod tests {
         assert!(guidance.contains("switch_worktree"));
         assert!(guidance.contains("Markdown table"));
         assert!(guidance.contains("json-render"));
+        assert!(guidance.contains("suggestions"));
         assert!(guidance.contains("ask_user"));
         assert_eq!(actor.prompt_blocks("/compact"), [json!({"type":"text","text":"/compact"})]);
         assert!(!json!(actor.prompt_blocks("continue")).to_string().contains("spawn_subagent"));

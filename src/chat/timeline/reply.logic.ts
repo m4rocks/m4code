@@ -1,5 +1,6 @@
 import type { ToolCall } from "@/protocol/ToolCall";
 
+import { stripSuggestionsFences } from "../markdown/suggestions.logic";
 import type { TimelineRow } from "./timeline.logic";
 
 /**
@@ -80,7 +81,10 @@ type Step =
 function flatten(body: ReadonlyArray<TimelineRow>): Step[] {
   const steps: Step[] = [];
   body.forEach((row, at) => {
-    if (row.kind === "agent" && row.text.trim().length > 0) steps.push({ kind: "agent", at, text: row.text.trim() });
+    if (row.kind === "agent") {
+      const cleaned = stripSuggestionsFences(row.text).trim();
+      if (cleaned.length > 0) steps.push({ kind: "agent", at, text: cleaned });
+    }
     if (row.kind === "work") {
       for (const item of row.items) steps.push(item.kind === "tool" ? { kind: "tool", call: item.call } : { kind: "thought" });
     }

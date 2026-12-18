@@ -172,3 +172,59 @@ export function parseGenerativeUiSpec(source: string): ParsedGenerativeUi {
 
   return { kind: "invalid" };
 }
+
+const FOLLOW_UP_CONTAINERS = new Set(["Stack", "Grid", "Card"]);
+
+function actionNamesOf(on: unknown): string[] {
+  if (!isRecord(on)) return [];
+  const names: string[] = [];
+  for (const handler of Object.values(on)) {
+    const list = Array.isArray(handler) ? handler : [handler];
+    for (const item of list) {
+      if (isRecord(item) && typeof item.action === "string") names.push(item.action);
+    }
+  }
+  return names;
+}
+
+/**
+ * Whether a `json-render` spec is solely standalone follow-up button(s) wired to `send_message` (with optional
+ * layout containers like `Stack`, `Grid`, or `Card`). m4code provides native suggestion chips above the composer
+ * for follow-ups, so follow-up-only generative UI blocks are suppressed to prevent duplication.
+ */
+export function isFollowUpOnlySpec(spec: Spec): boolean {
+  const elements = spec.elements as unknown as Record<string, Record<string, unknown>>;
+  if (!isRecord(elements) || typeof spec.root !== "string" || !isRecord(elements[spec.root])) return false;
+
+  const visited = new Set<string>();
+  const queue: string[] = [spec.root];
+  let hasSendMessageButton = false;
+
+  while (queue.length > 0) {
+    const id = queue.shift()!;
+    if (visited.has(id)) continue;
+    visited.add(id);
+
+    const el = elements[id];
+    if (!isRecord(el)) continue;
+    const type = typeof el.type === "string" ? el.type : "";
+
+    if (type === "Button") {
+      const actions = actionNamesOf(el.on);
+      if (actions.length === 0 || actions.some((action) => action !== "send_message")) return false;
+      hasSendMessageButton = true;
+    } else if (FOLLOW_UP_CONTAINERS.has(type)) {
+      // Container wrapping follow-up buttons.
+    } else {
+      return false;
+    }
+
+    if (Array.isArray(el.children)) {
+      for (const child of el.children) {
+        if (typeof child === "string") queue.push(child);
+      }
+    }
+  }
+
+  return hasSendMessageButton;
+}

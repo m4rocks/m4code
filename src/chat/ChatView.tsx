@@ -1,10 +1,18 @@
+import { useMemo } from "react";
+
 import { Composer } from "@/composer/Composer";
 import { useScreenAwake } from "@/hooks/useScreenAwake";
-import { useAppStore } from "@/runtime/store";
+import type { Entry } from "@/protocol/Entry";
+import { pendingFor, usePendingSends } from "@/runtime/pendingSends";
+import { hostOffline, useAppStore } from "@/runtime/store";
 
+import { suggestionsFromEntries } from "./markdown/suggestions.logic";
 import { turnIsRunning } from "./timeline/status.logic";
 import { ChatTimeline } from "./timeline/ChatTimeline";
 import { QueueDock } from "./dock/QueueDock";
+import { SuggestionsDock } from "./dock/SuggestionsDock";
+
+const EMPTY_ENTRIES: Entry[] = [];
 
 /**
  * One session's pane: the conversation, then what the message box needs to say before it can be typed in — a
@@ -15,9 +23,22 @@ import { QueueDock } from "./dock/QueueDock";
  */
 export function ChatView({ threadId }: { threadId: string }) {
   const state = useAppStore((store) => store.details[threadId]?.state) ?? null;
+  const entries = useAppStore((store) => store.details[threadId]?.entries) ?? EMPTY_ENTRIES;
   const status = useAppStore((store) => store.threads[threadId]?.status);
+  const offline = useAppStore((store) => {
+    const hostId = store.threadHosts[threadId] ?? store.primaryHostId;
+    if (hostId === null) return false;
+    const env = store.environments[hostId];
+    return env === undefined || hostOffline(env.status);
+  });
+  const pendingSends = usePendingSends(pendingFor(threadId));
   const busy = turnIsRunning(status, state?.turnStartedAt);
   const queued = state?.queued.filter((message) => !busy || message.origin?.kind !== "steer") ?? [];
+  const hasPendingRequest = (state?.pending.length ?? 0) > 0;
+  const suggestions = useMemo(
+    () => (busy || offline || queued.length > 0 || hasPendingRequest || pendingSends.length > 0 ? [] : suggestionsFromEntries(entries)),
+    [busy, offline, queued.length, hasPendingRequest, pendingSends.length, entries],
+  );
   // A phone stays lit while the open session works, so its turn can be watched through.
   useScreenAwake(status === "working");
 
@@ -29,6 +50,13 @@ export function ChatView({ threadId }: { threadId: string }) {
           <div className="mx-auto flex w-full max-w-3xl flex-col gap-[6px] pb-[6px]">
             {/* The old app's order: the queue's chip and tray, then the question card, then where you type. */}
             <QueueDock threadId={threadId} queued={queued} />
+          </div>
+        </div>
+      ) : null}
+      {suggestions.length > 0 ? (
+        <div className="shrink-0 px-3 pb-1.5 md:px-4">
+          <div className="mx-auto w-full max-w-3xl">
+            <SuggestionsDock threadId={threadId} suggestions={suggestions} />
           </div>
         </div>
       ) : null}

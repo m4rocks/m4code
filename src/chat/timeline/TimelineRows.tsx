@@ -22,6 +22,7 @@ import { EntryNote } from "./EntryNote";
 import { AgentMessageActions, UserMessageActions } from "../message/MessageActions";
 import { shownText } from "../message/retry.logic";
 import { keepLineBreaks } from "../markdown/markdown.logic";
+import { stripSuggestionsFences } from "../markdown/suggestions.logic";
 import { NoticeCard } from "./NoticeCard";
 import { classifyNotice, type NoticeKindKey } from "./notice.logic";
 import type { TimelineRow } from "./timeline.logic";
@@ -164,16 +165,17 @@ export function AgentMessageRow({
   config?: ConfigOption[];
   readOnly?: boolean;
 }) {
+  const visibleText = stripSuggestionsFences(row.text);
   return (
     <Message className="group">
       <MessageContent className="gap-2 px-[2px]">
-      <ChatMarkdown text={row.text} streaming={streaming} />
-      {row.text.trim().length === 0 || readOnly ? null : (
+      <ChatMarkdown text={visibleText} streaming={streaming} />
+      {visibleText.trim().length === 0 || readOnly ? null : (
         <MessageFooter timestamp={row.timestamp} side="start">
           <AgentMessageActions
             threadId={threadId}
             entryIndex={row.index}
-            text={row.text}
+            text={visibleText}
             prompt={prompt}
             config={config}
           />

@@ -6,7 +6,8 @@ import { useEditor } from "@/editor/editorStore";
 import { useSelection } from "@/runtime/selection";
 
 import { ChatMarkdown } from "./ChatMarkdown";
-import { isGenerativeUiLanguage, parseGenerativeUiSpec } from "./generativeUi.logic";
+import { isFollowUpOnlySpec, isGenerativeUiLanguage, parseGenerativeUiSpec } from "./generativeUi.logic";
+import { extractSuggestions } from "./suggestions.logic";
 
 const host = vi.hoisted(() => ({
   sendMessage: vi.fn(() => Promise.resolve({ queued: false })),
@@ -30,18 +31,13 @@ beforeEach(() => {
 
 afterEach(cleanup);
 
-it("renders the agent prompt examples and sends the suggested follow-up", async () => {
+it("renders the agent prompt progress example and extracts native suggestions without rendering them inline", () => {
   render(<ChatMarkdown text={replies} />);
   expect(screen.getByText("3 of 4 checks complete")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Explain failures" }));
-  await waitFor(() => {
-    expect(host.sendMessage).toHaveBeenCalledWith({
-      threadId: "t1",
-      text: "Explain the failed checks.",
-      attachments: [],
-      steer: false,
-    });
-  });
+  expect(screen.queryByRole("button", { name: "Explain failures" })).toBeNull();
+  expect(extractSuggestions(replies)).toEqual([
+    { label: "Explain failures", text: "Explain the failed checks." },
+  ]);
 });
 
 describe("parseGenerativeUiSpec", () => {
@@ -103,6 +99,45 @@ describe("parseGenerativeUiSpec", () => {
     expect(parseGenerativeUiSpec('{"root":"card","elements":{"card":')).toEqual({ kind: "streaming" });
     expect(parseGenerativeUiSpec('{"hello":"world"}')).toEqual({ kind: "invalid" });
     expect(parseGenerativeUiSpec("not json at all")).toEqual({ kind: "invalid" });
+  });
+
+  it("identifies follow-up-only send_message button specs", () => {
+    const single = parseGenerativeUiSpec(
+      JSON.stringify({
+        root: "next",
+        elements: {
+          next: {
+            type: "Button",
+            props: { label: "Commit & push" },
+            on: { press: { action: "send_message", params: { text: "Commit and push." } } },
+          },
+        },
+      }),
+    );
+    expect(single.kind).toBe("spec");
+    if (single.kind === "spec") expect(isFollowUpOnlySpec(single.spec)).toBe(true);
+
+    const wrapped = parseGenerativeUiSpec(
+      JSON.stringify({
+        root: "card",
+        elements: {
+          card: { type: "Card", props: { title: "Next steps" }, children: ["row"] },
+          row: { type: "Stack", props: { direction: "horizontal" }, children: ["a", "b"] },
+          a: {
+            type: "Button",
+            props: { label: "Run tests" },
+            on: { press: { action: "send_message", params: { text: "Run the test suite." } } },
+          },
+          b: {
+            type: "Button",
+            props: { label: "Push" },
+            on: { press: { action: "send_message", params: { text: "Push to main." } } },
+          },
+        },
+      }),
+    );
+    expect(wrapped.kind).toBe("spec");
+    if (wrapped.kind === "spec") expect(isFollowUpOnlySpec(wrapped.spec)).toBe(true);
   });
 });
 
@@ -209,5 +244,32 @@ describe("ChatMarkdown generative UI", () => {
       expect(openSpy).toHaveBeenCalled();
     });
     openSpy.mockRestore();
+  });
+
+  it("suppresses follow-up-only send_message json-render blocks so they cannot duplicate native suggestions", () => {
+    const spec = {
+      root: "row",
+      elements: {
+        row: { type: "Stack", props: { direction: "horizontal" }, children: ["btn"] },
+        btn: {
+          type: "Button",
+          props: { label: "Commit & push" },
+          on: { press: { action: "send_message", params: { text: "Commit and push." } } },
+        },
+      },
+    };
+    render(<ChatMarkdown text={`Done.\n\n\`\`\`json-render\n${JSON.stringify(spec)}\n\`\`\``} />);
+    expect(screen.getByText("Done.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Commit & push" })).toBeNull();
+  });
+
+  it("strips suggestions fences from assistant replies but keeps them as code when user-sent", () => {
+    const body = 'All checks passed.\n\n```suggestions\n[{"label":"Ship it","text":"Commit and push."}]\n```';
+    const { rerender } = render(<ChatMarkdown text={body} />);
+    expect(screen.getByText("All checks passed.")).toBeTruthy();
+    expect(screen.queryByText(/Ship it/)).toBeNull();
+
+    rerender(<ChatMarkdown sentIn="t1" text={body} />);
+    expect(screen.getByText("suggestions")).toBeTruthy();
   });
 });
