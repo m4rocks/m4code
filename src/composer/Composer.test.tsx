@@ -233,7 +233,7 @@ describe("Composer", () => {
     useSelection.setState({ threadId: null });
   });
 
-  it("queues on Enter and steers on Mod+Enter while the session works", async () => {
+  it("steers on Enter and queues on Mod+Enter while the session works", async () => {
     seed({ status: "working" });
     renderComposer();
     const box = screen.getByLabelText("Message the agent");
@@ -241,12 +241,12 @@ describe("Composer", () => {
     type(box, "one more thing");
     fireEvent.keyDown(box, { key: "Enter" });
     await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
-    expect(sendMessage.mock.calls[0][0]).toMatchObject({ steer: false });
+    expect(sendMessage.mock.calls[0][0]).toMatchObject({ steer: true });
 
     type(box, "actually");
     fireEvent.keyDown(box, { key: "Enter", metaKey: true });
     await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(2));
-    expect(sendMessage.mock.calls[1][0]).toMatchObject({ text: "actually", steer: true });
+    expect(sendMessage.mock.calls[1][0]).toMatchObject({ text: "actually", steer: false });
   });
 
   it("sends once when Enter is pressed twice", async () => {
@@ -327,20 +327,20 @@ describe("Composer", () => {
 
     expect(screen.getByLabelText("Stop the turn")).toBeTruthy();
     type(box, "go ahead");
-    expect(screen.getByLabelText("Queue message")).toBeTruthy();
+    expect(screen.getByLabelText("Steer message")).toBeTruthy();
     // Holding the command key shows what Mod+Enter would do.
     fireEvent.keyDown(window, { key: "Meta", metaKey: true });
-    expect(screen.getByLabelText("Steer message")).toBeTruthy();
-    fireEvent.keyUp(window, { key: "Meta", metaKey: false });
     expect(screen.getByLabelText("Queue message")).toBeTruthy();
+    fireEvent.keyUp(window, { key: "Meta", metaKey: false });
+    expect(screen.getByLabelText("Steer message")).toBeTruthy();
     fireEvent.keyDown(box, { key: "Enter" });
     await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
-    expect(sendMessage.mock.calls[0][0]).toMatchObject({ steer: false });
+    expect(sendMessage.mock.calls[0][0]).toMatchObject({ steer: true });
 
     type(box, "actually, wait");
     fireEvent.keyDown(box, { key: "Enter", metaKey: true });
     await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(2));
-    expect(sendMessage.mock.calls[1][0]).toMatchObject({ steer: true });
+    expect(sendMessage.mock.calls[1][0]).toMatchObject({ steer: false });
   });
 
   it("searches the chosen project for @ mentions on home", async () => {

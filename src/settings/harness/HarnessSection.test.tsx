@@ -1,4 +1,6 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render as renderPlain, screen, waitFor } from "@testing-library/react";
+import type { ReactElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { HarnessConfig } from "@/protocol/HarnessConfig";
@@ -108,6 +110,15 @@ const infos: HarnessInfo[] = [
   },
 ];
 
+let queries = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+/** Renders with the query cache the page keeps its answers in, shared until `afterEach` starts a new one. */
+function render(ui: ReactElement) {
+  const wrap = (node: ReactElement) => <QueryClientProvider client={queries}>{node}</QueryClientProvider>;
+  const result = renderPlain(wrap(ui));
+  return { ...result, rerender: (next: ReactElement) => result.rerender(wrap(next)) };
+}
+
 function setup(configs: HarnessConfig[]) {
   vi.mocked(readHarness).mockImplementation(async (harness) => {
     const found = configs.find((config) => config.harness === harness);
@@ -123,6 +134,7 @@ function setup(configs: HarnessConfig[]) {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  queries = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   useAppStore.setState({ settings: null, harnesses: [] });
 });
 
@@ -133,9 +145,15 @@ describe("HarnessSection", () => {
     expect(screen.getByText("Enabled · couldn't load models (codex is not installed)")).toBeDefined();
   });
 
-  it("asks the harnesses for their models again when it opens", async () => {
+  it("asks the harnesses for their models on the first visit only, and reopens on the kept answers", async () => {
     setup([claude, codex]);
     await screen.findByText("Enabled · 2 models · cross-harness subagents on");
+    expect(refreshHarnesses).toHaveBeenCalledTimes(1);
+    cleanup();
+    vi.mocked(readHarness).mockReturnValue(new Promise(() => {}));
+    render(<HarnessSection />);
+    expect(screen.getByText("Enabled · 2 models · cross-harness subagents on")).toBeDefined();
+    expect(screen.queryByText("Loading…")).toBeNull();
     expect(refreshHarnesses).toHaveBeenCalledTimes(1);
   });
 

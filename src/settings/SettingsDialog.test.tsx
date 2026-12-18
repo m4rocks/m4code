@@ -66,7 +66,7 @@ describe("SettingsDialog", () => {
     renderDialog();
     runCommand("settings.open");
     await waitFor(() => expect(screen.getByRole("heading", { name: "General" })).toBeDefined());
-    for (const page of ["Sessions", "Harnesses", "Projects", "Notifications", "Devices", "Updates", "About", "General"]) {
+    for (const page of ["Sessions", "Harnesses", "Projects", "Notifications", "Devices", "About", "General"]) {
       fireEvent.click(screen.getAllByRole("button", { name: page })[0] as HTMLElement);
       expect(screen.getByRole("heading", { name: page })).toBeDefined();
     }
@@ -82,7 +82,7 @@ describe("SettingsDialog", () => {
 
   it("draws the host's settings once they arrive", async () => {
     useAppStore.setState({
-      settings: { auto_compact: false, follow_up: "steer", client: { theme: "light" } },
+      settings: { auto_compact: false, idle_compact: false, follow_up: "steer", client: { theme: "light" } },
     });
     renderDialog();
     runCommand("settings.open");

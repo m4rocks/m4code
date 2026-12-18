@@ -1,11 +1,12 @@
 import { ArrowLeft, Check, ChevronDown, Download, LogIn, LogOut, RefreshCw, X } from "lucide-react";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { toast } from "sonner";
 
 import { HarnessLogo } from "@/components/HarnessLogo";
 import type { HarnessTerminalAction } from "@/components/HarnessTerminalDialog";
 import { messageOf } from "@/lib/errors";
-import { HARNESSES, harnessLabel, isHarness } from "@/lib/harness";
+import { HARNESSES, harnessLabel } from "@/lib/harness";
 import { cn } from "@/lib/utils";
 import type { Harness } from "@/protocol/Harness";
 import type { HarnessConfig } from "@/protocol/HarnessConfig";
@@ -28,7 +29,10 @@ import {
   type RowTone,
 } from "./harness.logic";
 import { readHarness, refreshHarnesses, signOutHarness, writeHarness } from "./harnessApi";
-import { ScopeBadge, SettingRow, SettingsSection, SettingText } from "../rows";
+import { ScopeBadge, SettingNumber, SettingRow, SettingsSection, SettingText } from "../rows";
+import { settingCount, settingFlag } from "../settings.logic";
+import { agentUpdate, CheckUpdatesButton, checkUpdates, useUpdateReport } from "../updates";
+import { writeSetting } from "../writer";
 
 // xterm comes with it, so it loads when an install or sign-in first opens a terminal, not with the app.
 const HarnessTerminalDialog = lazy(() =>
@@ -53,6 +57,30 @@ function HarnessName({ harness, name, enabled }: { harness: Harness; name: strin
 
 // ---- the list -------------------------------------------------------------------------------------------------------
 
+/** The one terminal action a row offers: install, sign in or update, in that order of need. */
+function RowAction({
+  action,
+  label,
+  aria,
+  icon: Icon,
+  onAction,
+  disabled,
+}: {
+  action: HarnessTerminalAction;
+  label: string;
+  aria: string;
+  icon: typeof Download;
+  onAction: (action: HarnessTerminalAction) => void;
+  disabled?: boolean;
+}) {
+  return (
+    <Button variant="outline" size="xs" aria-label={aria} disabled={disabled} onClick={() => onAction(action)} className="gap-1">
+      <Icon aria-hidden className="size-3" />
+      {label}
+    </Button>
+  );
+}
+
 /** One harness's row: its mark and name, what it is doing, the models it offers, the way into its page and its switch. */
 function HarnessRow({
   harness,
@@ -61,6 +89,7 @@ function HarnessRow({
   onOpen,
   onToggle,
   onAction,
+  version,
 }: {
   harness: Harness;
   /** Missing while its settings load: the row is named, with nothing to flip yet. */
@@ -69,6 +98,8 @@ function HarnessRow({
   onOpen: () => void;
   onToggle: () => void;
   onAction: (action: HarnessTerminalAction) => void;
+  /** The last update check's answer for this harness, from `updates.tsx`. */
+  version: ReturnType<typeof agentUpdate>;
 }) {
   if (config === undefined) {
     return (
@@ -125,32 +156,22 @@ function HarnessRow({
             </span>
           ) : null}
           {showPicked ? <span className="block truncate">{names.join(" · ")}</span> : null}
+          {setup?.installed !== false && version.status !== null ? (
+            <span className="block truncate tabular-nums text-subtle-foreground">{version.status}</span>
+          ) : null}
+          {version.update?.command ? (
+            <code className="block text-xs break-all text-muted-foreground">{version.update.command}</code>
+          ) : null}
         </>
       }
       control={
         <>
           {setup !== undefined && !setup.installed ? (
-            <Button
-              variant="outline"
-              size="xs"
-              aria-label={`Install ${name}`}
-              onClick={() => onAction({ harness, name, kind: "install" })}
-              className="gap-1"
-            >
-              <Download aria-hidden className="size-3" />
-              Install
-            </Button>
+            <RowAction action={{ harness, name, kind: "install" }} label="Install" aria={`Install ${name}`} icon={Download} onAction={onAction} />
           ) : setup?.installed && setup.authenticated === false ? (
-            <Button
-              variant="outline"
-              size="xs"
-              aria-label={`Sign in to ${name}`}
-              onClick={() => onAction({ harness, name, kind: "signIn" })}
-              className="gap-1"
-            >
-              <LogIn aria-hidden className="size-3" />
-              Sign in
-            </Button>
+            <RowAction action={{ harness, name, kind: "signIn" }} label="Sign in" aria={`Sign in to ${name}`} icon={LogIn} onAction={onAction} />
+          ) : version.update?.command ? (
+            <RowAction action={{ harness, name, kind: "update" }} label="Update" aria={`Update ${name}`} icon={Download} onAction={onAction} disabled={version.checking} />
           ) : null}
           <Button variant="outline" size="xs" aria-label={`Configure ${name}`} onClick={onOpen}>
             Configure
@@ -257,6 +278,34 @@ function FeatureRow({ feature }: { feature: HarnessConfig["features"][number] })
       }
       control={<span className="text-[12.5px] text-subtle-foreground">{feature.status}</span>}
     />
+  );
+}
+
+/** The prompt cache lifetime this host assumes for a harness that reports none, for Compact when idle. */
+function CacheSection({ harness, name, hostId }: { harness: Harness; name: string; hostId?: string | null }) {
+  const settings = useAppStore((state) => (hostId ? state.environments[hostId]?.settings ?? null : state.settings));
+  const path = `cache_minutes.${harness}`;
+  const minutes = settingCount(settings, path, 0, { min: 0, max: 1440 });
+  const label = `${name} cache estimate`;
+  return (
+    <SettingsSection title="Prompt cache">
+      <SettingRow
+        label="Cache estimate"
+        description="Compact when idle uses this on this device when the agent reports no cache lifetime. Zero skips the timer."
+        onReset={minutes ? () => writeSetting(path, 0, hostId) : undefined}
+        resetLabel={`Revert ${label} to default`}
+        control={
+          <SettingNumber
+            label={label}
+            value={minutes}
+            min={0}
+            max={1440}
+            suffix=" min"
+            onCommit={(next) => writeSetting(path, next, hostId)}
+          />
+        }
+      />
+    </SettingsSection>
   );
 }
 
@@ -478,6 +527,8 @@ function HarnessDetail({
         />
       </SettingsSection>
 
+      <CacheSection harness={harness} name={name} hostId={hostId} />
+
       <SettingsSection
         title="Models"
         footnote={harness === "vibe"
@@ -577,43 +628,51 @@ export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
   const targetReady = env === undefined || env.status === "open";
   const [open, setOpen] = useState<Harness | null>(null);
   const [terminalAction, setTerminalAction] = useState<HarnessTerminalAction | null>(null);
-  const [configs, setConfigs] = useState<Partial<Record<Harness, HarnessConfig>>>({});
-  const [failure, setFailure] = useState<string | null>(null);
-  const [reloads, setReloads] = useState(0);
+  const target = useAppStore((state) => hostId ?? state.primaryHostId);
+  const targetOpen = useAppStore((state) => target !== null && state.environments[target]?.status === "open");
+  const automatic = useAppStore((state) =>
+    settingFlag(target ? state.environments[target]?.settings ?? null : state.settings, "auto_update", true),
+  );
+  const report = useUpdateReport(target);
+  const client = useQueryClient();
 
   const known: Harness[] = infos.length > 0 ? infos.map((info) => info.harness) : [...HARNESSES];
-  const key = known.join(",");
+  const host = hostId ?? null;
 
-  // Opening the page asks each harness for its models again, as the old app did, so a sign-in or an update made
-  // since the host started shows here.
-  useEffect(() => {
-    if (!targetReady) return;
-    refreshHarnesses(hostId).catch((error: unknown) => setFailure(String(error)));
-  }, [hostId, targetReady]);
+  // The first visit to a host asks each harness for its models again, so a sign-in made outside m4code since the host
+  // started shows. It is kept for the app's life; a failed one asks again on the next visit.
+  const doctor = useQuery({
+    queryKey: ["harnessDoctor", host],
+    queryFn: () => refreshHarnesses(hostId),
+    enabled: targetReady,
+    staleTime: Infinity,
+    gcTime: Infinity,
+    retry: false,
+  });
 
   // Every harness's page reads one answer each, and every write asks for them again: the host holds the rules. A new
-  // `harnesses` event (a model lookup finished) reads them again too.
-  useEffect(() => {
-    if (!targetReady) return;
-    let live = true;
-    const ids = key.split(",").filter(isHarness);
-    void Promise.all(ids.map((harness) => readHarness(harness, hostId)))
-      .then((list) => {
-        if (!live) return;
-        setConfigs(
-          Object.fromEntries(list.map((config) => [config.harness, config])) as Partial<Record<Harness, HarnessConfig>>,
-        );
-        setFailure(null);
-      })
-      .catch((error: unknown) => {
-        if (live) setFailure(String(error));
-      });
-    return () => {
-      live = false;
-    };
-  }, [key, reloads, infos, hostId, targetReady]);
+  // `harnesses` event (a model lookup finished) changes `infos` and reads them again too. The last answers stay
+  // cached, so reopening the page draws them at once while it reads them behind.
+  const read = useQuery({
+    queryKey: ["harnessConfigs", host, JSON.stringify(infos)],
+    queryFn: async () => {
+      const list = await Promise.all(known.map((harness) => readHarness(harness, hostId)));
+      return Object.fromEntries(list.map((config) => [config.harness, config])) as Partial<Record<Harness, HarnessConfig>>;
+    },
+    enabled: targetReady,
+    gcTime: Infinity,
+    placeholderData: keepPreviousData,
+  });
+  const configs = read.data ?? {};
+  const failure = read.error ?? doctor.error;
 
-  const reload = () => setReloads((count) => count + 1);
+  // Versions are checked on the first visit while the app runs, unless automatic checks are off, then by the
+  // six-hourly check or the button.
+  useEffect(() => {
+    if (automatic && targetOpen && target !== null && report === undefined) void checkUpdates(target);
+  }, [automatic, target, targetOpen, report]);
+
+  const reload = () => void client.invalidateQueries({ queryKey: ["harnessConfigs", host] });
 
   const enabled = known.filter((harness) => configs[harness]?.enabled === true);
   const nameOf = (harness: Harness) => harnessLabel(harness, infos.find((info) => info.harness === harness));
@@ -648,7 +707,8 @@ export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
         <div>
           <SettingsSection
             title="Connected harnesses"
-            footnote="Install a coding agent globally, sign in or switch accounts, and configure its models."
+            footnote="Install or update a coding agent globally, sign in or switch accounts, and configure its models. For custom paths or other package managers, update with the original installer."
+            action={target !== null && targetOpen ? <CheckUpdatesButton hostId={target} /> : undefined}
           >
             {known.map((harness) => (
               <HarnessRow
@@ -659,6 +719,7 @@ export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
                 onOpen={() => setOpen(harness)}
                 onToggle={() => flipEnabled(harness)}
                 onAction={setTerminalAction}
+                version={agentUpdate(report, harness)}
               />
             ))}
           </SettingsSection>
@@ -667,7 +728,7 @@ export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
               {env?.name ?? "This device"} is currently {env?.status === "offline" ? "offline" : "connecting"}. Connect to it to configure its harnesses.
             </p>
           ) : failure === null ? null : (
-            <p className="mt-1.5 px-6 text-[12.5px] text-warning">Couldn't read the harness settings: {failure}</p>
+            <p className="mt-1.5 px-6 text-[12.5px] text-warning">Couldn't read the harness settings: {String(failure)}</p>
           )}
         </div>
       )}
@@ -677,7 +738,10 @@ export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
             action={terminalAction}
             hostId={hostId}
             onClose={() => setTerminalAction(null)}
-            onFinished={reload}
+            onFinished={() => {
+              reload();
+              if (terminalAction.kind === "update" && target !== null) void checkUpdates(target);
+            }}
           />
         </Suspense>
       )}

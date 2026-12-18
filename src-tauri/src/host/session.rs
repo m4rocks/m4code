@@ -3373,12 +3373,13 @@ mod tests {
         let mut actor = actor(&host, &summary);
         let _agent = connect(&mut actor);
         host.set_setting("cache_minutes.opencode", json!(5)).unwrap();
+        host.set_setting("idle_compact", json!(false)).unwrap();
         actor.queue.push_back(message("hello"));
         actor.send_next().await;
         actor.finish_turn(Ok(json!({"stopReason":"end_turn"}))).await;
         let deadline = actor.cache_deadline.unwrap();
         actor.check_idle(deadline - 30_000).await;
-        assert!(actor.turn.is_none(), "opt-in only");
+        assert!(actor.turn.is_none(), "switched off, it never runs");
         host.set_setting("idle_compact", json!(true)).unwrap();
         actor.queue.push_back(message("waiting"));
         actor.check_idle(deadline - 30_000).await;

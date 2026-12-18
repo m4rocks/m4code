@@ -2,10 +2,12 @@ import { usePlatform } from "@/platform/usePlatform";
 import { useAppStore } from "@/runtime/store";
 
 import { SettingRow, SettingsSection } from "./rows";
+import { AppUpdatesSection } from "./updates";
 
-/** Settings → About: this host, from `host.hello`, and the client running it. */
+/** Settings → About: m4code's own updates, this host from `host.hello`, and the client running it. */
 export function AboutSection() {
   const welcome = useAppStore((state) => state.welcome);
+  const primary = useAppStore((state) => state.primaryHostId);
   const platform = usePlatform();
 
   if (welcome === null) {
@@ -20,6 +22,7 @@ export function AboutSection() {
 
   return (
     <div>
+      {primary === null ? null : <AppUpdatesSection hostId={primary} />}
       <SettingsSection title="This host">
         <SettingRow label="Name" control={<span className="min-w-0 break-all text-sm">{host.hostName}</span>} />
         {host.address ? (

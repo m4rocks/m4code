@@ -23,6 +23,7 @@ import {
   PERMISSIONS,
   decodeModel,
   effortLabel,
+  followUpSetting,
   permissionLabel,
   readSetting,
   settingChoice,
@@ -138,13 +139,13 @@ export function SessionsSection() {
     thinking: null,
   };
 
-  const idleCompact = settingFlag(settings, "idle_compact", false);
+  const idleCompact = settingFlag(settings, "idle_compact", true);
   const autoCompact = settingFlag(settings, "auto_compact", true);
   const threshold = settingCount(settings, "auto_compact_threshold", 90, { min: 50, max: 95 });
-  const followUp = settingChoice(settings, "follow_up", ["queue", "steer"] as const, "queue");
+  const followUp = followUpSetting(settings);
   const notifyModelOnLimit = settingFlag(settings, "notify_model_on_limit", true);
   const autoArchive = settingFlag(settings, "auto_archive_github", true);
-  const removeMerged = settingFlag(settings, "remove_merged_worktrees", false);
+  const removeMerged = settingFlag(settings, "remove_merged_worktrees", true);
   const limit = (readSetting(settings, "limit_policy") as LimitPolicy | null) ?? { kind: "pause" };
   const pickLimit = (kind: LimitKind) => {
     const policy = toPolicy(kind, limit.kind === "handoff" ? limit : defaultHandoffTarget(infos));
@@ -202,7 +203,7 @@ export function SessionsSection() {
         <SettingRow
           label="Messages sent while the agent works"
           description="Steer sends during the turn when supported or goes first afterward. Queue waits its turn. Cmd/Ctrl+Enter does the other one for a single message."
-          onReset={followUp !== "queue" ? () => writeSetting("follow_up", "queue") : undefined}
+          onReset={followUp !== "steer" ? () => writeSetting("follow_up", "steer") : undefined}
           control={
             <SettingSelect
               label="While the agent is working"
@@ -246,8 +247,8 @@ export function SessionsSection() {
         ) : null}
         <SettingRow
           label="Compact when idle"
-          description="Summarize once, 30 seconds before estimated prompt cache expiry. This uses tokens and can lose detail."
-          onReset={idleCompact ? () => writeSetting("idle_compact", false) : undefined}
+          description="Summarize once, 30 seconds before estimated prompt cache expiry. This uses tokens and can lose detail. Each harness's fallback cache lifetime is under Harnesses."
+          onReset={!idleCompact ? () => writeSetting("idle_compact", true) : undefined}
           control={
             <Switch
               aria-label="Compact when idle"
@@ -256,29 +257,6 @@ export function SessionsSection() {
             />
           }
         />
-        {idleCompact && known.map((harness) => {
-          const path = `cache_minutes.${harness}`;
-          const minutes = settingCount(settings, path, 0, { min: 0, max: 1440 });
-          const label = `${harnessLabel(harness)} cache estimate`;
-          return (
-            <SettingRow
-              key={harness}
-              label={label}
-              description="Fallback on this host when the agent reports no lifetime. Zero skips the timer."
-              onReset={minutes ? () => writeSetting(path, 0) : undefined}
-              control={
-                <SettingNumber
-                  label={label}
-                  value={minutes}
-                  min={0}
-                  max={1440}
-                  suffix=" min"
-                  onCommit={(next) => writeSetting(path, next)}
-                />
-              }
-            />
-          );
-        })}
       </SettingsSection>
 
       <SettingsSection title="Archiving">
@@ -297,7 +275,7 @@ export function SessionsSection() {
         <SettingRow
           label="Remove its worktree once merged"
           description="Archiving a session deletes the worktree m4code made for it, without asking, when it has no changed files and its commits or its pull request are merged. Worktrees another open session uses stay."
-          onReset={removeMerged ? () => writeSetting("remove_merged_worktrees", false) : undefined}
+          onReset={!removeMerged ? () => writeSetting("remove_merged_worktrees", true) : undefined}
           control={
             <Switch
               aria-label="Remove its worktree once merged"
