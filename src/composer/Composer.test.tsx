@@ -397,6 +397,31 @@ describe("Composer", () => {
     expect(sendMessage).not.toHaveBeenCalled();
   });
 
+  it("renders the composer menu in a custom ScrollArea and keeps slash command names from shrinking", async () => {
+    seed();
+    useAppStore.setState((current) => ({
+      threads: { ...current.threads, t9: summary({ id: "t9", title: "A very long session title about menus" }) },
+    }));
+    renderComposer();
+    const box = screen.getByLabelText("Message the agent");
+
+    type(box, "/comp");
+    const slashOption = await screen.findByRole("option", { name: /\/compact/ });
+    expect(slashOption.closest('[data-slot="scroll-area-viewport"]')).toBeTruthy();
+    const [slashTitle, slashSubtitle] = slashOption.querySelectorAll("span");
+    expect(slashTitle?.className).toContain("shrink-0");
+    expect(slashSubtitle?.className).toContain("min-w-0");
+    expect(slashSubtitle?.className).toContain("flex-1");
+
+    type(box, "@menus");
+    const sessionOption = await screen.findByRole("option", { name: /A very long session title/ });
+    expect(sessionOption.closest('[data-slot="scroll-area-viewport"]')).toBeTruthy();
+    const [sessionTitle, sessionSubtitle] = sessionOption.querySelectorAll("span");
+    expect(sessionTitle?.className).toContain("min-w-0");
+    expect(sessionTitle?.className).not.toContain("shrink-0");
+    expect(sessionSubtitle?.className).toContain("shrink-0");
+  });
+
   it("searches project files for an @ mention", async () => {
     seed();
     searchFiles.mockResolvedValue(["src/main.ts"]);
