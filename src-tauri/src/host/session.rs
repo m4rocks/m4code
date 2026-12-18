@@ -1894,8 +1894,10 @@ impl Actor {
             return;
         }
         // agy and Claude Code can answer a prompt while a background command or subagent is still running, then resume
-        // on their own once it finishes: keep the turn held (and the session Working) until that work settles.
+        // on their own once it finishes: keep the turn held (and the session Working) until that work settles. A steer
+        // waiting for this answer is sent now instead, as one sent during a hold is: the hold could outlast the work.
         if let Ok(value) = &result
+            && !self.queue.front().is_some_and(QueuedMessage::is_follow_up)
             && value["stopReason"].as_str().unwrap_or("end_turn") == "end_turn"
             && self.works_unprompted()
             && let Some(from) = self.turn.as_ref().map(|turn| turn.from)
@@ -4033,6 +4035,28 @@ mod tests {
             generation + 1,
             "the message did not start a turn of its own"
         );
+        assert!(actor.queue.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_steer_sent_before_the_prompt_answers_is_not_held_behind_background_work() {
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::Antigravity);
+        let mut actor = actor(&host, &summary);
+        let _agent = connect(&mut actor);
+        actor.queue.push_back(message("run the tests"));
+        actor.send_next().await;
+        actor.on_event(update(json!({
+            "sessionUpdate": "tool_call", "toolCallId": "gut", "kind": "execute", "status": "in_progress",
+            "rawInput": {"command": "godot -s gut_cmdln.gd"}
+        }))).await;
+        actor.on_command(Command::Send(message("after phase b ask for a review"), true)).await;
+        assert_eq!(actor.queue.len(), 1, "the steer did not wait for the prompt to answer");
+        let generation = actor.generation;
+        // agy answers the prompt while the command it moved to the background still runs.
+        actor.turn_ended(generation, Ok(json!({"stopReason": "end_turn"}))).await;
+        assert!(!actor.holding(), "the steer waited on the hold");
+        assert_eq!(actor.generation, generation + 1, "the steer was not sent as the next prompt");
         assert!(actor.queue.is_empty());
     }
 
