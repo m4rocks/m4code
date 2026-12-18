@@ -1,7 +1,7 @@
 import { defineCatalog, type Spec } from "@json-render/core";
-import { defineRegistry, JSONUIProvider, Renderer, schema } from "@json-render/react";
+import { defineRegistry, JSONUIProvider, Renderer, schema, useBoundProp } from "@json-render/react";
 import { shadcnComponentDefinitions, shadcnComponents } from "@json-render/shadcn";
-import { Component, memo, useMemo, type ReactNode } from "react";
+import { Component, memo, useMemo, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
 
@@ -148,6 +148,37 @@ const { registry: generativeUiRegistry } = defineRegistry(generativeUiCatalog, {
       const gap = STACK_GAPS[props.gap ?? "md"] ?? "gap-3";
       return <div className={cn("grid w-full min-w-0", cols, gap, props.className)}>{children}</div>;
     },
+    // Stock ButtonGroup is one `inline-flex` row of joined buttons, so many or long options ran past the block. Let
+    // them wrap, each label on as many lines as it needs.
+    ButtonGroup: ({ props, bindings, emit }) => {
+      const buttons = props.buttons ?? [];
+      const [boundSelected, setBoundSelected] = useBoundProp<string>(props.selected ?? undefined, bindings?.selected);
+      const [localValue, setLocalValue] = useState(buttons[0]?.value ?? "");
+      const isBound = !!bindings?.selected;
+      const value = isBound ? (boundSelected ?? "") : localValue;
+      const setValue = isBound ? setBoundSelected : setLocalValue;
+      return (
+        <div className="flex max-w-full min-w-0 flex-wrap overflow-hidden rounded-md border border-border">
+          {buttons.map((btn, i) => (
+            <button
+              key={btn.value}
+              type="button"
+              className={cn(
+                "min-w-0 px-3 py-1.5 text-center text-sm transition-colors",
+                value === btn.value ? "bg-primary text-primary-foreground" : "bg-background hover:bg-muted",
+                i > 0 && "border-l border-border",
+              )}
+              onClick={() => {
+                setValue(btn.value);
+                emit("change");
+              }}
+            >
+              {btn.label}
+            </button>
+          ))}
+        </div>
+      );
+    },
   },
   actions: {
     send_message: handleSendMessage,
@@ -207,7 +238,10 @@ export const GenerativeUiBlock = memo(function GenerativeUiBlock({
 
   return (
     <GenerativeUiBoundary fallback={fallback}>
-      <div className="@container my-4 w-full min-w-0 max-w-full text-[14px] leading-normal text-foreground [&_[data-slot=card]]:min-w-0 [&_[data-slot=card-content]]:min-w-0 [&_[data-slot=table-container]]:w-full [&_[data-slot=table-container]]:max-w-full [&_[data-slot=table-container]]:overflow-x-auto [&_[data-slot=tabs-list]]:max-w-full [&_[data-slot=tabs-list]]:overflow-x-auto">
+      <div
+        data-generative-ui
+        className="@container my-4 w-full min-w-0 max-w-full text-[14px] leading-normal text-foreground [&_[data-slot=card]]:min-w-0 [&_[data-slot=card-content]]:min-w-0 [&_[data-slot=table-container]]:w-full [&_[data-slot=table-container]]:max-w-full [&_[data-slot=table-container]]:overflow-x-auto [&_[data-slot=tabs-list]]:max-w-full [&_[data-slot=tabs-list]]:overflow-x-auto"
+      >
         <JSONUIProvider registry={generativeUiRegistry} initialState={initialState} handlers={ACTION_HANDLERS}>
           <Renderer spec={spec} registry={generativeUiRegistry} loading={streaming} />
         </JSONUIProvider>
