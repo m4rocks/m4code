@@ -2,8 +2,8 @@
 //! (`parent_id`) on the harness the model picked, in the parent's folder. When a child's turn ends its last message goes
 //! back to the parent as a message, unless `wait_subagent` already returned it.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -189,16 +189,59 @@ fn blocked_prompt(id: &str, request: &PendingRequest) -> String {
     )
 }
 
+/// How long the user has to answer a child's request in its pane before the parent hears about it.
+const BLOCKED_GRACE: Duration = if cfg!(test) { Duration::ZERO } else { Duration::from_secs(20) };
+
+fn notice_id(request_id: &str) -> String {
+    format!("blocked:{request_id}")
+}
+
+/// Requests a `wait_subagent` already returned to the parent, so the delayed notice is not sent as well.
+fn reported() -> &'static Mutex<HashSet<String>> {
+    static REPORTED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    REPORTED.get_or_init(Default::default)
+}
+
+fn still_pending(host: &Host, child: &str, request_id: &str) -> bool {
+    host.live_state(child).pending.iter().any(|p| p.id() == request_id)
+}
+
+/// Tell a running parent that its child is blocked, after a grace period in which the user may answer it.
+/// Nothing is sent if the request has been answered, or a wait already returned it.
 pub(super) fn notify_blocked(host: &Arc<Host>, child: &ThreadSummary, request: &PendingRequest) {
-    let Some(parent) = child.parent_id.as_deref().and_then(|id| host.running_session(id)) else { return };
+    let Some(parent_id) = child.parent_id.clone() else { return };
     let message = QueuedMessage {
-        id: request.id().to_owned(),
+        id: notice_id(request.id()),
         text: blocked_prompt(&child.id, request),
         attachments: vec![],
         created_at: now_ms(),
         origin: Some(EntryOrigin::Session { id: child.id.clone(), title: child.title.clone() }),
     };
-    parent.send(Command::Send(message, true));
+    if BLOCKED_GRACE.is_zero() {
+        if let Some(parent) = host.running_session(&parent_id) {
+            parent.send(Command::Send(message, true));
+        }
+        return;
+    }
+    let (host, child, request_id) = (host.clone(), child.id.clone(), request.id().to_owned());
+    tokio::spawn(async move {
+        tokio::time::sleep(BLOCKED_GRACE).await;
+        let returned = reported().lock().unwrap().remove(&request_id);
+        if returned || !still_pending(&host, &child, &request_id) {
+            return;
+        }
+        if let Some(parent) = host.running_session(&parent_id) {
+            parent.send(Command::Send(QueuedMessage { created_at: now_ms(), ..message }, true));
+        }
+    });
+}
+
+/// A queued blocked notice whose request is no longer pending, so it should not be delivered.
+pub(super) fn blocked_notice_is_stale(host: &Host, message: &QueuedMessage) -> bool {
+    let (Some(request_id), Some(EntryOrigin::Session { id: child, .. })) = (message.id.strip_prefix("blocked:"), &message.origin) else {
+        return false;
+    };
+    !still_pending(host, child, request_id)
 }
 
 async fn send(host: &Arc<Host>, asking: &str, args: &Value, deadline: i64) -> Result<String, String> {
@@ -208,12 +251,17 @@ async fn send(host: &Arc<Host>, asking: &str, args: &Value, deadline: i64) -> Re
     }
     let prompt = prompt_of(args)?;
     let origin = host.db.thread(asking).map(|p| EntryOrigin::Session { id: p.id, title: p.title });
-    let message = QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text: prompt, attachments: vec![], created_at: now_ms(), origin };
-    if let Some(request) = args.get("decline_request_id") {
+    let message = |prompt: String| QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text: prompt, attachments: vec![], created_at: now_ms(), origin: origin.clone() };
+    // Models often send null or "" for an optional field. Treat both as a plain follow-up.
+    let decline = args.get("decline_request_id").filter(|v| !v.is_null() && v.as_str() != Some(""));
+    if let Some(request) = decline {
         if !target.is_subagent() {
             return Err("Only a delegated subagent can be redirected.".into());
         }
         let request_id = request.as_str().ok_or("Pass the exact request id.")?.to_owned();
+        let message = message(prompt);
+        // Track the turn the guidance starts, as a plain send does, so a later wait returns its report.
+        let since = host.db.entries(&target.id).len();
         let stale = "That request is no longer pending. Nothing was sent.";
         let session = host.running_session(&target.id).ok_or(stale)?;
         let (accepted, reply) = tokio::sync::oneshot::channel();
@@ -226,7 +274,8 @@ async fn send(host: &Arc<Host>, asking: &str, args: &Value, deadline: i64) -> Re
         if !accepted.unwrap_or(false) {
             return Err(stale.into());
         }
-        return Ok(format!("Declined the request and sent guidance to {}.", target.id));
+        watch(host, &target.id, since);
+        return Ok(format!("Declined the request and sent guidance to {}. Its report arrives as a message when its turn ends.", target.id));
     }
     // Do not acknowledge a follow-up until the actor accepts it. Leave time to return a useful error to MCP.
     let left = u64::try_from(deadline - crate::store::now() - 2).unwrap_or(0);
@@ -236,7 +285,7 @@ async fn send(host: &Arc<Host>, asking: &str, args: &Value, deadline: i64) -> Re
     }
     let child = child(host, asking, args)?;
     let since = host.db.entries(&child.id).len();
-    if !host.session(&child.id).send(Command::Send(message, false)) {
+    if !host.session(&child.id).send(Command::Send(message(prompt), false)) {
         return Err("The subagent stopped before the message could be sent.".into());
     }
     watch(host, &child.id, since);
@@ -255,7 +304,15 @@ async fn wait(host: &Arc<Host>, asking: &str, args: &Value, deadline: i64) -> Re
             // Take back an undelivered notice on queue-only harnesses. The
             // final report is still owed, so don't claim the watched turn.
             if let Some(parent) = host.running_session(asking) {
-                parent.send(Command::RemoveQueued(request.id().to_owned()));
+                parent.send(Command::RemoveQueued(notice_id(request.id())));
+            }
+            if !BLOCKED_GRACE.is_zero() {
+                let mut reported = reported().lock().unwrap();
+                // Entries leave when their notice's grace ends; this only guards against a pile-up.
+                if reported.len() > 1000 {
+                    reported.clear();
+                }
+                reported.insert(request.id().to_owned());
             }
             return Ok(blocked_prompt(&child.id, request));
         }

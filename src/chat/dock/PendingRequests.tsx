@@ -242,6 +242,7 @@ export function PendingRequestCard({
   };
 
   const latestKeyRef = useRef({
+    embedded,
     request,
     threadId,
     numbered,
@@ -252,6 +253,7 @@ export function PendingRequestCard({
   });
   useEffect(() => {
     latestKeyRef.current = {
+      embedded,
       request,
       threadId,
       numbered,
@@ -270,10 +272,12 @@ export function PendingRequestCard({
       const current = latestKeyRef.current;
       if (!current.request) return;
       const target = event.target as HTMLElement | null;
-      // When both panes are waiting, only a focused card owns shortcuts.
-      // A child never takes global shortcuts away from the conversation.
-      if ((embedded || document.querySelectorAll("[data-pending-request]").length > 1)
-        && !(target instanceof Node && cardRef.current?.contains(target))) return;
+      // A card in a subagent's pane only takes keys while focused, so one keystroke never answers both it and the
+      // conversation's card, which keeps Esc and the digits. Two conversation cards also need focus to choose.
+      const focused = target instanceof Node && cardRef.current?.contains(target);
+      if (!focused && (current.embedded || document.querySelectorAll('[data-pending-request="chat"]').length > 1)) return;
+      // A key pressed inside another card belongs to that card alone.
+      if (!focused && target instanceof Element && target.closest("[data-pending-request]")) return;
       if (target?.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target?.tagName ?? "")) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (event.key === "Escape") {
@@ -305,7 +309,7 @@ export function PendingRequestCard({
     // Capture phase: the old app declined a pending question before Escape reached the turn that queued it.
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [embedded]);
+  }, []);
 
   if (!request) return null;
 
@@ -318,7 +322,7 @@ export function PendingRequestCard({
   return (
     // The title and the actions stay put; only the options scroll, on the app's own scrollbar. A long title scrolls
     // within its own third of the card, so it can never squeeze the options out.
-    <div data-pending-request ref={cardRef} className="flex max-h-[45dvh] flex-col rounded-t-[14px] border-b border-panel-border break-words">
+    <div data-pending-request={embedded ? "pane" : "chat"} ref={cardRef} className="flex max-h-[45dvh] flex-col rounded-t-[14px] border-b border-panel-border break-words">
       <ScrollArea className="max-h-[15dvh] shrink-0" viewportClassName="overscroll-contain">
         <div className="flex items-baseline gap-[8px] px-3 pt-3 pb-2">
           <p className="min-w-0 flex-1 text-[14px] font-semibold text-foreground">{request.title}</p>
@@ -447,10 +451,10 @@ export function PendingRequestCard({
         // Only the digits and Esc act on an approval; a row is a button, so Tab and Enter work as they would anywhere.
         <div className="flex items-center justify-between px-3 pb-3">
           <Hints>
-            <Kbd>1–9</Kbd> to choose
+            {embedded && "Focused: "}<Kbd>1–9</Kbd> to choose
             <Kbd>Esc</Kbd> to decline
           </Hints>
-          {embedded && <button type="button" className="ml-auto text-[13px] text-muted-foreground hover:text-foreground" onClick={decline}>Decline</button>}
+          {embedded && <button type="button" className="text-[13px] text-muted-foreground hover:text-foreground" onClick={decline}>Decline</button>}
         </div>
       )}
     </div>

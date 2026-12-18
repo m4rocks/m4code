@@ -972,8 +972,14 @@ impl Actor {
                     let _ = accepted.send(false);
                     return;
                 };
-                let decline = match request.shown {
-                    PendingRequest::Permission { .. } => Command::Approve { request_id, option_id: None },
+                // Only ever decline. A one-time rejection when the agent offers one, so the turn carries on with the
+                // guidance; otherwise "cancelled". Never an allow option, and never reject_always, which would change
+                // the user's saved choice.
+                let decline = match &request.shown {
+                    PendingRequest::Permission { options, .. } => Command::Approve {
+                        option_id: options.iter().find(|o| o.kind == "reject_once").map(|o| o.id.clone()),
+                        request_id,
+                    },
                     PendingRequest::Question { .. } => Command::Answer { request_id, answers: None },
                 };
                 Box::pin(self.on_command(decline)).await;
@@ -1442,6 +1448,13 @@ impl Actor {
         let Some(message) = self.queue.pop_front() else {
             return;
         };
+        // A child's request may have been answered or declined while its notice waited here. Drop the notice then:
+        // a turn spent on it could only end in "no longer pending".
+        if super::subagents::blocked_notice_is_stale(&self.host, &message) {
+            self.host.db.set_queued(&message.id, "cancelled", None);
+            self.publish_state();
+            return Box::pin(self.send_next()).await;
+        }
         self.host.db.set_queued(&message.id, "sent", None);
         let entry_index = self.thread.entries.len();
         let slash = message.text.starts_with('/');
@@ -3432,6 +3445,7 @@ mod tests {
         let Command::Send(notice, true) = notices.try_recv().unwrap() else { panic!("missing parent notice") };
         assert!(notice.text.contains("Count files") && notice.text.contains("request-1"));
         assert!(matches!(notice.origin, Some(EntryOrigin::Session { id, .. }) if id == child.id));
+        assert_eq!(notice.id, "blocked:request-1");
         let args = json!({"id":child.id, "decline_request_id":"request-1", "prompt":"Use the available file list."});
         let call = |tool| crate::host::subagents::handle(&host, &parent.id, tool, &args, crate::store::now() + 10);
         let blocked = call("wait_subagent").await.unwrap();
@@ -3457,6 +3471,117 @@ mod tests {
                 assert_eq!(response["result"]["outcome"]["outcome"], "cancelled");
                 break;
             }
+        }
+    }
+
+    /// The ACP response the child's agent received for request `id`, read from the fake agent's side of the pipe.
+    fn acp_response(agent: std::net::TcpStream, id: i64) -> Value {
+        use std::io::BufRead;
+        let mut reader = std::io::BufReader::new(agent);
+        reader.get_ref().set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut line = String::new();
+        loop {
+            line.clear();
+            assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+            let response: Value = serde_json::from_str(&line).unwrap();
+            if response["id"] == id {
+                return response;
+            }
+        }
+    }
+
+    /// Block a child on `request`, then redirect it from the parent with `args`. Returns the tool result, the
+    /// child actor and its fake agent.
+    async fn redirect_child(request: PendingRequest, decline: Value) -> (Result<String, String>, Actor, std::net::TcpStream) {
+        let (_dir, host) = host();
+        let parent = session_thread(&host, Harness::Codex);
+        let mut child = crate::host::new_thread(&parent.cwd, None, Harness::Codex);
+        child.parent_id = Some(parent.id.clone());
+        host.db.insert_thread(&child).unwrap();
+        let mut actor = actor(&host, &child);
+        let agent = connect(&mut actor);
+        actor.queue.push_back(message("review"));
+        actor.send_next().await;
+        // Stand-in handles: commands meant for the parent and child land in these channels instead of real actors.
+        let register = |id: &str| {
+            let (tx, rx) = mpsc::unbounded_channel();
+            host.sessions.lock().unwrap().insert(id.into(), Handle { tx, waiters: Default::default() });
+            rx
+        };
+        let _notices = register(&parent.id);
+        let mut commands = register(&child.id);
+        actor.wait_on(request, json!(12), vec![], Asker::Agent);
+        actor.publish_state();
+        let args = json!({"id": child.id, "decline_request_id": decline, "prompt": "Use the available file list."});
+        let (result, ()) = tokio::join!(
+            crate::host::subagents::handle(&host, &parent.id, "send_subagent_message", &args, crate::store::now() + 10),
+            async { actor.on_command(commands.recv().await.unwrap()).await },
+        );
+        std::mem::forget(_dir);
+        (result, actor, agent)
+    }
+
+    fn permission(kinds: &[&str]) -> PendingRequest {
+        PendingRequest::Permission {
+            id: "request-1".into(),
+            title: "Count files".into(),
+            tool: None,
+            options: kinds.iter().map(|kind| crate::protocol::PermissionOption { id: format!("opt-{kind}"), name: kind.to_string(), kind: kind.to_string() }).collect(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_redirect_rejects_once_and_never_picks_an_allow_or_a_saved_rejection() {
+        let (result, actor, agent) = redirect_child(permission(&["allow_once", "allow_always", "reject_always", "reject_once"]), json!("request-1")).await;
+        assert!(result.is_ok());
+        assert!(actor.waiting.is_empty());
+        let response = acp_response(agent, 12);
+        assert_eq!(response["result"]["outcome"], json!({"outcome": "selected", "optionId": "opt-reject_once"}));
+
+        let (result, _actor, agent) = redirect_child(permission(&["allow_once", "allow_always", "reject_always"]), json!("request-1")).await;
+        assert!(result.is_ok());
+        assert_eq!(acp_response(agent, 12)["result"]["outcome"]["outcome"], "cancelled");
+    }
+
+    #[tokio::test]
+    async fn a_redirect_declines_a_question_and_queues_the_guidance() {
+        let question = PendingRequest::Question { id: "request-1".into(), title: "Which folder?".into(), fields: vec![] };
+        let (result, actor, _agent) = redirect_child(question, json!("request-1")).await;
+        assert!(result.is_ok());
+        assert!(actor.waiting.is_empty());
+        assert_eq!(actor.queue.back().map(|m| m.text.as_str()), Some("Use the available file list."));
+    }
+
+    #[tokio::test]
+    async fn a_null_decline_id_is_a_plain_follow_up_and_a_stale_notice_is_dropped() {
+        let (_dir, host) = host();
+        let parent = session_thread(&host, Harness::Codex);
+        let mut child = crate::host::new_thread(&parent.cwd, None, Harness::Codex);
+        child.parent_id = Some(parent.id.clone());
+        host.db.insert_thread(&child).unwrap();
+        // The child has no pending request, so a notice about one is stale and never reaches the parent's agent.
+        let mut actor = actor(&host, &parent);
+        let _agent = connect(&mut actor);
+        let notice = QueuedMessage {
+            id: "blocked:gone".into(),
+            text: "[m4code notice] stale".into(),
+            attachments: vec![],
+            created_at: 0,
+            origin: Some(EntryOrigin::Session { id: child.id.clone(), title: child.title.clone() }),
+        };
+        actor.queue.push_back(notice);
+        actor.queue.push_back(message("next"));
+        actor.send_next().await;
+        assert!(actor.queue.is_empty());
+        assert!(!format!("{:?}", actor.thread.entries).contains("stale"));
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        host.sessions.lock().unwrap().insert(child.id.clone(), Handle { tx, waiters: Default::default() });
+        for decline in [json!(null), json!("")] {
+            let args = json!({"id": child.id, "decline_request_id": decline, "prompt": "Carry on."});
+            let result = crate::host::subagents::handle(&host, &parent.id, "send_subagent_message", &args, crate::store::now() + 10).await;
+            assert!(result.unwrap().starts_with("Sent to"));
+            assert!(matches!(rx.try_recv(), Ok(Command::Send(m, false)) if m.text == "Carry on."));
         }
     }
 
