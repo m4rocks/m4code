@@ -54,6 +54,9 @@ fn a_thinking_level_the_model_lacks_becomes_the_highest_it_offers() {
     let (result, sent, _) = talk_request(&req, &says);
     assert_eq!(result, Ok("Done".into()));
     assert_eq!((&sent[3]["params"]["configId"], &sent[3]["params"]["value"]), (&json!("thought_level"), &json!("high")));
+    let mut vibe = levels(&["low", "medium", "high"]);
+    vibe[0]["id"] = json!("thinking");
+    assert_eq!(offered_value(&vibe, "thought_level", "xhigh"), Some(("thinking", "high".into())));
     assert_eq!(offered_value(&levels(&["medium", "high"]), "thought_level", "low"), None);
 }
 

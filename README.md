@@ -5,7 +5,7 @@
 <h1 align="center">m4code</h1>
 
 <p align="center">
-  A desktop workspace for running Claude Code, Codex, OpenCode, and Google Antigravity side by side.
+  A desktop workspace for running Claude Code, Codex, OpenCode, Google Antigravity, and Mistral Vibe side by side.
 </p>
 
 <p align="center">
@@ -37,10 +37,11 @@ Sign in through the CLI of each agent you plan to use. m4code uses your existing
 | **Codex** | Node, `codex login` | Runs through its ACP adapter from npm, downloaded on first run. |
 | **OpenCode** | `opencode` on `PATH` | Uses the providers configured in OpenCode. |
 | **Google Antigravity** | `agy` CLI, signed in | Runs the unmodified CLI through ACP. |
+| **Mistral Vibe** | [Vibe CLI](https://docs.mistral.ai/vibe/code/use-vibe-in-other-ides) with `vibe-acp` on `PATH` | Run `vibe-acp --setup` to sign in. Vibe uses its configured models and skills. Ask and Auto Approve are available. Vibe cannot guarantee read-only access. |
 
 m4code instructs agents to use its MCP tools when consulting another model. Reviews and second opinions run as subagents. If a model or tool is unavailable, agents should report that instead of calling a provider CLI or API directly.
 
-Install coding agents globally, sign in or switch accounts, turn agents on or off, choose which of each one's models the pickers offer and whether harnesses may delegate to each other (every agent, Antigravity, Codex and OpenCode included, can start subagents on the others through m4code's `spawn_subagent` tool; the report comes back to its chat), and pick defaults for model, effort, and permission mode, in first-time setup or **Settings** under **Harnesses**. m4code asks each agent you turned on for its models when it starts and whenever that page opens, so the pickers list them before your first session.
+Install coding agents globally, sign in or switch accounts, turn agents on or off, choose which of each one's models the pickers offer and whether harnesses may delegate to each other (each enabled agent can start subagents on the others through m4code's `spawn_subagent` tool; the report comes back to its chat), and pick defaults for model, effort, and permission mode, in first-time setup or **Settings** under **Harnesses**. m4code asks each agent you turned on for its models when it starts and whenever that page opens, so the pickers list them before your first session.
 
 > **Antigravity terms note.** Google's [Antigravity terms (§6)](https://antigravity.google/terms) and [FAQ](https://antigravity.google/docs/faq) permit third-party ACP interfaces and headless CLI tasks around the unmodified runtime. Antigravity credentials stay with its runtime. Using it as a raw model proxy or sharing individual entitlements remains prohibited.
 
@@ -103,7 +104,7 @@ On a phone, the app opens on the session list; only tapping a notice, the **New 
 
 - **Local files and settings**: m4code never sends prompts to a model provider itself and never deletes a transcript. Its data lives in a `v1` folder inside the old app's data folder.
 - **Git refs**: in a Git repository, each turn's snapshot is a commit under `refs/m4code-checkpoints/`. Snapshots never touch your index, branches, or stash, though `git log --all` shows them.
-- **Network**: the host listens on loopback, or on a Tailscale address when you ask it to. Outbound: GitHub (the GitHub pane, through your own `gh`), npm (the Codex ACP adapter and agent versions), Google (Antigravity versions), GitHub Releases (app updates), Anthropic's usage endpoint (Claude's usage limits, with the sign-in Claude Code already holds), and whatever each agent's CLI contacts. No telemetry.
+- **Network**: the host listens on loopback, or on a Tailscale address when you ask it to. Outbound: GitHub (the GitHub pane, through your own `gh`), npm (the Codex ACP adapter and agent versions), PyPI (Vibe versions), Google (Antigravity versions), GitHub Releases (app updates), Anthropic's usage endpoint (Claude's usage limits, with the sign-in Claude Code already holds), and whatever each agent's CLI contacts. No telemetry.
 
 ## Development
 

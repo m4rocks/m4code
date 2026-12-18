@@ -795,10 +795,18 @@ mod tests {
         cfg.set_global("alpha", true);
         cfg.set_project("p1", "beta", true);
 
-        let active = vec![Harness::Claude, Harness::Antigravity];
+        let mut active = vec![Harness::Claude, Harness::Antigravity];
+        // An explicit VIBE_HOME may point outside the temporary home.
+        if global_skills_dir(Harness::Vibe, &home) == home.join(".vibe/skills") {
+            active.push(Harness::Vibe);
+        }
         assert!(sync_all(&store, &home, &active, &cfg, &[("p1".into(), project.clone())]).is_empty());
         assert!(global_skills_dir(Harness::Claude, &home).join("alpha/SKILL.md").is_file());
         assert!(project_skills_dir(Harness::Claude, &project).join("beta/SKILL.md").is_file());
+        if active.contains(&Harness::Vibe) {
+            assert!(home.join(".vibe/skills/alpha/SKILL.md").is_file());
+            assert!(project.join(".vibe/skills/beta/SKILL.md").is_file());
+        }
         assert!(!global_skills_dir(Harness::Codex, &home).exists());
         assert_eq!(fs::read_to_string(user_skill.join("SKILL.md")).unwrap(), "user");
 

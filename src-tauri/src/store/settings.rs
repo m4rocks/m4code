@@ -343,7 +343,7 @@ impl Settings {
         true
     }
 
-    /// The models ticked for `harness` in Settings → Harnesses. For Codex, OpenCode and Antigravity the same ticks are
+    /// The models ticked for `harness` in Settings → Harnesses. For custom agents the same ticks are
     /// the subagents Claude Code gets while "Allow use as subagents" is on.
     pub fn picked_models(&self, harness: crate::harness::Harness) -> &[String] {
         match harness.agent() {

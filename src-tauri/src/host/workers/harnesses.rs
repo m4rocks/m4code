@@ -14,7 +14,7 @@ use serde_json::Value;
 use crate::harness::capabilities::Group;
 use crate::harness::claude::trim::Limits;
 use crate::harness::subagents::{Agent, AgentModel};
-use crate::harness::{Harness, SubagentAccess};
+use crate::harness::{Harness, Installer, SubagentAccess};
 use crate::host::Host;
 use crate::protocol::harness_config::{
     AdapterFeature, ClaudeHarnessConfig, CostlySetting, HarnessActionTerminal, HarnessConfig, HarnessDelegation,
@@ -411,7 +411,7 @@ fn setup_of(settings: &Settings, harness: Harness) -> HarnessSetup {
         executable: discovered.map(|path| path.to_string_lossy().into_owned()),
         authenticated,
         account,
-        install_command: Some(install_display(harness).to_string()),
+        install_command: Some(install_display(harness)),
         can_sign_out: !adapter.sign_in.logout_args.is_empty(),
     }
 }
@@ -437,14 +437,19 @@ fn cached_probe_auth(harness: Harness, executable: &Path) -> AuthReading {
 // An installer must target the CLI we found, not add a second copy earlier or later on PATH.
 fn installer_matches(harness: Harness, exe: &Path) -> bool {
     let Some(dir) = exe.parent() else { return false };
-    match harness {
-        Harness::Antigravity if cfg!(windows) => std::env::var_os("LOCALAPPDATA")
+    match harness.adapter().installer {
+        Installer::Uv(package) => {
+            let Some(uv) = find_installer("uv") else { return false };
+            let Some((true, bin, _)) = run_quiet(&uv, &["tool", "dir", "--bin"]) else { return false };
+            let Some((true, root, _)) = run_quiet(&uv, &["tool", "dir"]) else { return false };
+            dir == Path::new(bin.trim()) && Path::new(root.trim()).join(package).join("uv-receipt.toml").is_file()
+        }
+        Installer::Antigravity if cfg!(windows) => std::env::var_os("LOCALAPPDATA")
             .is_some_and(|local| dir == Path::new(&local).join("agy/bin")),
-        Harness::Claude | Harness::Antigravity => dir == home_cwd().join(".local/bin"),
-        Harness::Codex | Harness::OpenCode => {
+        Installer::Claude | Installer::Antigravity => dir == home_cwd().join(".local/bin"),
+        Installer::Npm(package) => {
             let Some(npm) = find_npm() else { return false };
             let Some((true, root, _)) = run_quiet(&npm, &["root", "-g"]) else { return false };
-            let package = if harness == Harness::Codex { "@openai/codex" } else { "opencode-ai" };
             let root = Path::new(root.trim());
             let package = root.join(package);
             if cfg!(windows) {
@@ -465,49 +470,43 @@ fn check_update(settings: &Settings, harness: Harness) -> Result<Value, RpcError
         return Err(RpcError::new(ErrorCode::Failed, "Could not read the installed version."));
     };
     let current = stdout.split_whitespace().map(|word| word.trim_start_matches('v')).find(|word| word.starts_with(|c: char| c.is_ascii_digit()));
-    let url = match harness {
-        Harness::Claude => "https://registry.npmjs.org/@anthropic-ai%2fclaude-code/latest",
-        Harness::Codex => "https://registry.npmjs.org/@openai%2fcodex/latest",
-        Harness::OpenCode => "https://registry.npmjs.org/opencode-ai/latest",
-        Harness::Antigravity => {
+    let (url, version) = match harness.adapter().installer {
+        Installer::Claude => ("https://registry.npmjs.org/@anthropic-ai%2fclaude-code/latest".into(), "/version"),
+        Installer::Npm(package) => (format!("https://registry.npmjs.org/{}/latest", package.replace('/', "%2f")), "/version"),
+        Installer::Uv(package) => (format!("https://pypi.org/pypi/{package}/json"), "/info/version"),
+        Installer::Antigravity => {
             let os = if cfg!(windows) { "windows" } else if cfg!(target_os = "macos") { "darwin" } else { "linux" };
             let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "amd64" };
-            &format!("https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/{os}_{arch}.json")
+            (format!("https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/{os}_{arch}.json"), "/version")
         }
     };
     let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(15))).build().into();
     let latest = agent.get(url).call().and_then(|mut response| response.body_mut().read_to_string())
         .ok().and_then(|body| serde_json::from_str::<Value>(&body).ok())
-        .and_then(|json| json["version"].as_str().map(str::to_owned));
+        .and_then(|json| json.pointer(version)?.as_str().map(str::to_owned));
     Ok(serde_json::json!({
         "current": current, "latest": latest,
         "command": (configured.is_none() && installer_matches(harness, &exe)).then(|| install_display(harness))
     }))
 }
 
-fn install_display(harness: Harness) -> &'static str {
-    match harness {
-        Harness::Claude => {
-            if cfg!(windows) {
-                "irm https://claude.ai/install.ps1 | iex"
-            } else {
-                "curl -fsSL https://claude.ai/install.sh | bash"
-            }
-        }
-        Harness::Codex => "npm install -g @openai/codex",
-        Harness::OpenCode => "npm install -g opencode-ai",
-        Harness::Antigravity => {
-            if cfg!(windows) {
-                "irm https://antigravity.google/cli/install.ps1 | iex"
-            } else {
-                "curl -fsSL https://antigravity.google/cli/install.sh | bash"
-            }
-        }
+fn install_display(harness: Harness) -> String {
+    match harness.adapter().installer {
+        Installer::Claude if cfg!(windows) => "irm https://claude.ai/install.ps1 | iex".into(),
+        Installer::Claude => "curl -fsSL https://claude.ai/install.sh | bash".into(),
+        Installer::Antigravity if cfg!(windows) => "irm https://antigravity.google/cli/install.ps1 | iex".into(),
+        Installer::Antigravity => "curl -fsSL https://antigravity.google/cli/install.sh | bash".into(),
+        Installer::Npm(package) => format!("npm install -g {package}"),
+        Installer::Uv(package) => format!("uv tool install --upgrade {package}"),
     }
 }
 
 fn find_npm() -> Option<PathBuf> {
     let candidate = if cfg!(windows) { "npm.cmd" } else { "npm" };
+    find_installer(candidate)
+}
+
+fn find_installer(candidate: &str) -> Option<PathBuf> {
     crate::platform::find_executable(candidate).or_else(|| {
         crate::platform::reload_path();
         crate::platform::find_executable(candidate)
@@ -515,9 +514,9 @@ fn find_npm() -> Option<PathBuf> {
 }
 
 fn install_plan(harness: Harness) -> Result<(String, Vec<String>, String), RpcError> {
-    let display = install_display(harness).to_string();
-    match harness {
-        Harness::Claude | Harness::Antigravity => {
+    let display = install_display(harness);
+    match harness.adapter().installer {
+        Installer::Claude | Installer::Antigravity => {
             #[cfg(windows)]
             {
                 let ps = crate::platform::find_executable("powershell.exe")
@@ -534,31 +533,18 @@ fn install_plan(harness: Harness) -> Result<(String, Vec<String>, String), RpcEr
                 Ok(("/bin/bash".into(), vec!["-o".into(), "pipefail".into(), "-c".into(), display.clone()], display))
             }
         }
-        Harness::Codex => {
-            let npm = find_npm().ok_or_else(|| {
-                RpcError::new(
-                    ErrorCode::Unsupported,
-                    "Node.js (npm) is required to install Codex. Install Node.js first.",
-                )
+        Installer::Uv(package) => {
+            let uv = find_installer("uv").ok_or_else(|| {
+                RpcError::new(ErrorCode::Unsupported, "Install uv from https://docs.astral.sh/uv/ first to install Vibe.")
             })?;
-            Ok((
-                npm.to_string_lossy().into_owned(),
-                vec!["install".into(), "-g".into(), "@openai/codex".into()],
-                display,
-            ))
+            let args = vec!["tool".into(), "install".into(), "--upgrade".into(), package.into()];
+            Ok((uv.to_string_lossy().into_owned(), args, display))
         }
-        Harness::OpenCode => {
+        Installer::Npm(package) => {
             let npm = find_npm().ok_or_else(|| {
-                RpcError::new(
-                    ErrorCode::Unsupported,
-                    "Node.js (npm) is required to install OpenCode. Install Node.js first.",
-                )
+                RpcError::new(ErrorCode::Unsupported, format!("Install Node.js and npm first to install {}.", harness.name()))
             })?;
-            Ok((
-                npm.to_string_lossy().into_owned(),
-                vec!["install".into(), "-g".into(), "opencode-ai".into()],
-                display,
-            ))
+            Ok((npm.to_string_lossy().into_owned(), vec!["install".into(), "-g".into(), package.into()], display))
         }
     }
 }
@@ -602,6 +588,8 @@ fn run_quiet(program: &Path, args: &[&str]) -> Option<(bool, String, String)> {
 
 fn probe_auth(harness: Harness, executable: &Path) -> (Option<bool>, Option<String>) {
     match harness {
+        // Vibe has no non-interactive auth status command.
+        Harness::Vibe => (None, None),
         Harness::Claude => {
             let Some((_, stdout, _)) = run_quiet(executable, &["auth", "status"]) else {
                 return (None, None);
@@ -916,6 +904,21 @@ mod tests {
         assert!(err.contains("At least one harness"), "{err}");
         apply(&mut settings, Harness::Claude, "enabled_harnesses", json!(["codex", "antigravity"])).unwrap();
         assert_eq!(settings.enabled_harnesses_list(), vec![Harness::Codex, Harness::Antigravity]);
+    }
+
+    #[test]
+    fn vibe_settings_round_trip_through_the_harness_page() {
+        let mut settings = Settings::default();
+        apply(&mut settings, Harness::Vibe, "enabled_harnesses", json!(["vibe"])).unwrap();
+        apply(&mut settings, Harness::Vibe, "custom_subagents.vibe_catalog", json!([{"id":"devstral","name":"Devstral"}])).unwrap();
+        apply(&mut settings, Harness::Vibe, "custom_subagents.vibe_models", json!(["devstral"])).unwrap();
+        apply(&mut settings, Harness::Vibe, "custom_subagents.vibe", json!(false)).unwrap();
+        let saved: Settings = serde_json::from_value(serde_json::to_value(settings).unwrap()).unwrap();
+        assert_eq!(saved.enabled_harnesses_list(), [Harness::Vibe]);
+        assert_eq!(saved.picked_models(Harness::Vibe), ["devstral"]);
+        assert_eq!(saved.default_model().id, "devstral");
+        assert!(!saved.custom_subagents.get(Agent::Vibe).cross_harness);
+        assert!(apply(&mut Settings::default(), Harness::Codex, "custom_subagents.vibe", json!(true)).is_err());
     }
 
     #[test]

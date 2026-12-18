@@ -1352,7 +1352,7 @@ impl Actor {
     }
 
     async fn compact(&mut self) {
-        let Some(command) = self.harness.adapter().compact_command else { return };
+        let Some(command) = self.harness.adapter().capabilities.compact_command() else { return };
         let message = QueuedMessage {
             id: uuid::Uuid::now_v7().to_string(),
             text: format!("/{command}"),
@@ -1460,7 +1460,7 @@ impl Actor {
         let slash = message.text.starts_with('/');
         let mut words = message.text.split_whitespace();
         let command = words.next().and_then(|s| s.strip_prefix('/'));
-        let compact = slash && command.is_some() && command == self.harness.adapter().compact_command;
+        let compact = slash && command.is_some() && command == self.harness.adapter().capabilities.compact_command();
         if !compact || words.next().is_some() {
             self.sent(message.text.clone(), message.origin.clone(), false);
         }
@@ -1651,11 +1651,7 @@ impl Actor {
                 if let Some(call) = self.compaction.as_ref().and_then(|c| c.call.as_deref())
                     && update["toolCallId"].as_str() == Some(call)
                 {
-                    update = match update["status"].as_str() {
-                        Some("completed") => json!({"sessionUpdate": "_m4code/compacted"}),
-                        Some("failed") => json!({"sessionUpdate": "_m4code/compacted", "error": ""}),
-                        _ => return,
-                    };
+                    crate::harness::compaction::tool_update(&mut update);
                 }
                 match update["sessionUpdate"].as_str() {
                     Some("_m4code/compacting") => {
@@ -2072,7 +2068,12 @@ impl Actor {
         let automatic = self.compaction.as_ref().is_some_and(|c| c.automatic);
         let compact_limit = self.compaction.as_ref()
             .and_then(|c| crate::harness::limits::usage_limit_message(&c.reply));
-        let compact_failure = self.compaction.as_mut().and_then(|c| c.failure.take());
+        let compact_failure = self.compaction.as_mut().and_then(|c| {
+            c.failure.take().or_else(|| {
+                let reply = c.reply.trim();
+                self.harness.adapter().protocol.compact_refusals.contains(&reply).then(|| reply.to_owned())
+            })
+        });
         // A streamed #123 must never attach #1 or #12.
         for entry in self.thread.entries.iter().skip(turn.from) {
             if let Entry::Agent(text) = entry {
@@ -3703,7 +3704,7 @@ mod tests {
 
     #[tokio::test]
     async fn compaction_is_one_notice_across_adapters() {
-        for harness in [Harness::OpenCode, Harness::Claude, Harness::Codex, Harness::Antigravity] {
+        for harness in Harness::registered() {
             let (_dir, host) = host();
             let summary = session_thread(&host, harness);
             let mut actor = actor(&host, &summary);
@@ -3715,6 +3716,11 @@ mod tests {
             }
             assert!(matches!(actor.thread.entries.as_slice(), [Entry::Notice { event: Some(event), .. }] if event.active));
             actor.on_event(update(json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"summary"}}))).await;
+            if harness == Harness::Vibe {
+                actor.on_event(update(json!({"sessionUpdate":"tool_call","toolCallId":"c","title":"Compacting conversation history...","status":"in_progress"}))).await;
+                actor.on_event(update(json!({"sessionUpdate":"tool_call","toolCallId":"checkpoint","_meta":{"checkpoint_kind":"compaction"},"rawInput":{"trigger":"manual"},"status":"in_progress"}))).await;
+                actor.on_event(update(json!({"sessionUpdate":"tool_call_update","toolCallId":"c","status":"completed"}))).await;
+            }
             if harness == Harness::Codex {
                 actor.on_event(update(json!({"sessionUpdate":"tool_call","toolCallId":"c","title":"Compact conversation","kind":"think"}))).await;
                 actor.on_event(update(json!({"sessionUpdate":"tool_call_update","toolCallId":"c","status":"completed"}))).await;

@@ -1,3 +1,17 @@
+use serde_json::{Value, json};
+
+/// Some agents report compaction as a tool call. Later updates may only carry the call id.
+pub fn tool_update(update: &mut Value) {
+    *update = match update["status"].as_str() {
+        Some("completed") => json!({"sessionUpdate": "_m4code/compacted"}),
+        Some("failed") => json!({
+            "sessionUpdate": "_m4code/compacted",
+            "error": update["rawOutput"].as_str().unwrap_or_default(),
+        }),
+        _ => json!({"sessionUpdate": "_m4code/compacting", "toolCallId": update["toolCallId"]}),
+    };
+}
+
 pub const THRESHOLD_PERCENT: u64 = 90;
 
 /// Below this many context tokens an uncached re-read costs little, and the system prompt and tools, which a summary

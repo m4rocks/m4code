@@ -176,9 +176,6 @@ impl Drop for Inbox {
 
 fn run_task(request: &Request, emit: &mut impl FnMut(Event)) -> Result<String, String> {
     let harness = super::Harness::from_agent(request.agent);
-    if !harness.is_registered() {
-        return Err(format!("{} is unavailable in this build.", harness.name()));
-    }
     // Claude Code's mod starts every task this helper runs. Its agent types were listed at launch, so the settings
     // are read again here: a toggle switched off since then holds.
     let settings = crate::store::read_settings(&crate::datadir::data_dir());
@@ -247,7 +244,7 @@ pub(super) fn no_options(_: &Request) -> Vec<(&'static str, String)> {
     vec![]
 }
 
-pub(super) fn antigravity_options(request: &Request) -> Vec<(&'static str, String)> {
+pub(super) fn model_options(request: &Request) -> Vec<(&'static str, String)> {
     let mut options = vec![];
     if let Some(model) = &request.model {
         options.push(("model", model.clone()));
@@ -255,6 +252,11 @@ pub(super) fn antigravity_options(request: &Request) -> Vec<(&'static str, Strin
     if let Some(effort) = effort_level(request.effort.as_deref()) {
         options.push(("thought_level", effort.into()));
     }
+    options
+}
+
+pub(super) fn antigravity_options(request: &Request) -> Vec<(&'static str, String)> {
+    let mut options = model_options(request);
     // Read-only keeps the default mode, where agy asks before each edit or command and m4code refuses.
     if request.edits {
         options.push(("mode", "accept-edits".into()));

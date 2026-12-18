@@ -115,32 +115,30 @@ const OPENCODE_TERMS: super::capabilities::Terms = super::capabilities::Terms::A
 const OPENCODE_CAPABILITIES: super::capabilities::Capabilities = {
     use super::capabilities::{Capabilities, Fact};
     Capabilities {
-        facts: [
-            Fact::supported(OPENCODE_TERMS, "opencode::models_catalog"),
-            Fact::supported(OPENCODE_TERMS, "permission::each_harness_runs_the_three_permissions_in_these_modes"),
-            Fact::supported(OPENCODE_TERMS, "session::effort_options"),
-            Fact::supported(OPENCODE_TERMS, "opencode::configure_mcp"),
-            Fact::supported(OPENCODE_TERMS, "session::image_attachments"),
-            Fact::supported(OPENCODE_TERMS, "session::decide_steer"),
-            Fact::supported(OPENCODE_TERMS, "opencode::managed_compaction_config"),
-            Fact::unsupported("OpenCode does not report subscription usage limits.", OPENCODE_TERMS),
-            Fact::supported(OPENCODE_TERMS, "session::context_usage"),
-            Fact::supported(OPENCODE_TERMS, "rpc::rewind"),
-            Fact::supported(OPENCODE_TERMS, "rpc::fork"),
-            Fact::supported(OPENCODE_TERMS, "capabilities::a_cross_harness_subagent_needs_the_toggle_on_both_sides"),
-            Fact::supported(OPENCODE_TERMS, "opencode::text_generation_launch"),
-            Fact::unsupported("OpenCode does not emit structured plan updates over ACP.", OPENCODE_TERMS),
-        ],
+        models: Fact::supported(OPENCODE_TERMS, "opencode::models_catalog"),
+        modes: Fact::supported(OPENCODE_TERMS, "permission::each_harness_runs_the_three_permissions_in_these_modes"),
+        effort: Fact::supported(OPENCODE_TERMS, "session::effort_options"),
+        mcp: Fact::supported(OPENCODE_TERMS, "opencode::configure_mcp"),
+        images: Fact::supported(OPENCODE_TERMS, "session::image_attachments"),
+        steering: Fact::supported(OPENCODE_TERMS, "session::decide_steer"),
+        compaction: Fact::supported(OPENCODE_TERMS, "opencode::managed_compaction_config"),
+        usage: Fact::unsupported("OpenCode does not report subscription usage limits.", OPENCODE_TERMS),
+        windowing: Fact::supported(OPENCODE_TERMS, "session::context_usage"),
+        rewind: Fact::supported(OPENCODE_TERMS, "rpc::rewind"),
+        fork: Fact::supported(OPENCODE_TERMS, "rpc::fork"),
+        subagents: Fact::supported(OPENCODE_TERMS, "capabilities::a_cross_harness_subagent_needs_the_toggle_on_both_sides"),
+        text_generation: Fact::supported(OPENCODE_TERMS, "opencode::text_generation_launch"),
+        plans: Fact::unsupported("OpenCode does not emit structured plan updates over ACP.", OPENCODE_TERMS),
     }
 };
 
 pub const ADAPTER: Adapter = Adapter {
+    installer: super::Installer::Npm("opencode-ai"),
     name: "OpenCode",
     server_name: "opencode",
     server: || super::subagent_server(Agent::OpenCode),
     reopen: Reopen::Load,
     delete_model_session: true,
-    compact_command: Some("compact"),
     prepare: prepare_launch,
     configure_mcp: super::stdio_mcp,
     launch_args: super::no_launch_args,
@@ -152,7 +150,6 @@ pub const ADAPTER: Adapter = Adapter {
         full_access: super::Mode::HostApproved("build"),
         aliases: &[],
     },
-    native_compaction_managed: true,
     discover: |_| crate::platform::find_executable("opencode"),
     custom_path: false,
     probe_env: super::no_probe_env,
@@ -202,8 +199,6 @@ fn prepare_launch(input: &super::SessionInput<'_>, plan: &mut super::SessionPlan
 /// How this agent runs as a custom subagent (`harness/subagents.rs`).
 pub const PROVIDER: Provider = Provider {
     dashboard_url: Some("https://opencode.ai/console"),
-    name: "OpenCode",
-    key: "opencode",
     task_name: "OpenCode",
     triggers: "OpenCode",
     program: "opencode",

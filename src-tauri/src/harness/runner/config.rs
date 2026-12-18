@@ -3,14 +3,19 @@ use super::*;
 /// The value to set `config` to, given the options the agent `offered`. A thinking level the model doesn't offer
 /// becomes the highest one it does below it, or none, which leaves the model's own default: Claude's effort is a hint,
 /// not worth failing the task for. Anything else is sent as asked, so an unknown model fails with the agent's reason.
-pub(super) fn offered_value(offered: &Value, config: &str, wanted: &str) -> Option<String> {
-    let choices: Option<Vec<&str>> = offered
-        .as_array()
-        .and_then(|options| options.iter().find(|o| o["id"] == config))
-        .map(|option| crate::harness::thread::select_choices(option).filter_map(|c| c["value"].as_str()).collect());
-    let Some(choices) = choices.filter(|_| config == "thought_level") else { return Some(wanted.into()) };
+pub(super) fn offered_value<'a>(offered: &'a Value, config: &'a str, wanted: &str) -> Option<(&'a str, String)> {
+    let option = offered.as_array().and_then(|options| {
+        options.iter().find(|o| o["category"] == config)
+            .or_else(|| options.iter().find(|o| o["id"] == config))
+    });
+    let id = option.and_then(|o| o["id"].as_str()).unwrap_or(config);
+    if config != "thought_level" {
+        return Some((id, wanted.into()));
+    }
+    let choices: Vec<_> = crate::harness::thread::select_choices(option?)
+        .filter_map(|c| c["value"].as_str()).collect();
     let rank = THOUGHT_LEVELS.iter().position(|l| *l == wanted)?;
-    THOUGHT_LEVELS[..=rank].iter().rev().find(|l| choices.contains(l)).map(|l| l.to_string())
+    THOUGHT_LEVELS[..=rank].iter().rev().find(|l| choices.contains(l)).map(|l| (id, l.to_string()))
 }
 
 pub(super) fn effort_level(effort: Option<&str>) -> Option<&str> {
