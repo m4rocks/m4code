@@ -84,6 +84,11 @@ pub(super) fn open_files(resolved: &Resolved, scope: Option<usize>, pinned: &Has
         .collect()
 }
 
+/// How many leading components two chains share.
+pub(super) fn shared(a: &[usize], b: &[usize]) -> usize {
+    a.iter().zip(b).take_while(|(x, y)| x == y).count()
+}
+
 fn matches(member: &str, file: &str) -> bool {
     if member.ends_with('/') { file.starts_with(member) } else { member == file }
 }
@@ -282,7 +287,11 @@ pub(super) fn apply(stored: &Stored, files: &[String], scope: Option<&str>, repl
 
     struct Draft { name: String, purpose: String, members: Vec<String>, named: String, files: HashSet<usize> }
     let mut drafts: Vec<Draft> = Vec::new();
-    for proposed in parse(reply)?.components.into_iter().take(LEVEL_LIMIT.saturating_sub(pinned.len())) {
+    for proposed in parse(reply)?.components {
+        // Only parts that name something count towards the level's limit.
+        if drafts.len() + pinned.len() >= LEVEL_LIMIT {
+            break;
+        }
         let name = clean(&proposed.name, 60);
         let mut seen = HashSet::new();
         let members: Vec<String> = proposed.members.iter().filter_map(|m| member(m, &scope_paths)).filter(|m| seen.insert(m.clone())).collect();
@@ -363,16 +372,13 @@ pub(super) fn apply(stored: &Stored, files: &[String], scope: Option<&str>, repl
 }
 
 /// Name a component as the user wants it; mapping again keeps it as it is.
-pub(super) fn rename(stored: &mut Stored, id: &str, name: &str, purpose: Option<&str>) -> Result<(), String> {
+pub(super) fn rename(stored: &mut Stored, id: &str, name: &str) -> Result<(), String> {
     let node = stored.components.iter_mut().find(|n| n.id == id).ok_or("That component is no longer in the map.")?;
     let name = clean(name, 60);
     if name.is_empty() {
         return Err("Give the component a name.".into());
     }
     node.name = name;
-    if let Some(purpose) = purpose {
-        node.purpose = clean(purpose, 200);
-    }
     node.pinned = true;
     Ok(())
 }
@@ -477,7 +483,7 @@ mod tests {
         assert!(assign(&mut stored, &scan, "nope.rs", "b").is_err());
         let next = apply(&stored, &scan, None, r#"{"components":[{"name":"A","members":["src/a/"]},{"name":"B","members":["src/b/"]}]}"#).unwrap();
         assert_eq!(owner_ids(&resolve(&next, &scan)), expected);
-        rename(&mut stored, "a", "  Alpha  Team ", None).unwrap();
+        rename(&mut stored, "a", "  Alpha  Team ").unwrap();
         assert_eq!((stored.components[0].name.as_str(), stored.components[0].pinned), ("Alpha Team", true));
     }
 

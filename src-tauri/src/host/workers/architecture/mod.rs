@@ -46,8 +46,6 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
         #[serde(default)]
         name: Option<String>,
         #[serde(default)]
-        purpose: Option<String>,
-        #[serde(default)]
         path: Option<String>,
     }
     let params: Params = serde_json::from_value(params).map_err(|e| RpcError::new(ErrorCode::BadRequest, format!("Bad parameters: {e}")))?;
@@ -61,7 +59,7 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
         }
         "architecture.rename" => {
             let (id, name) = params.component.zip(params.name).ok_or_else(|| RpcError::new(ErrorCode::BadRequest, "Name a component and its new name."))?;
-            change(host, &project, |stored| tree::rename(stored, &id, &name, params.purpose.as_deref())).map_err(failed)?;
+            change(host, &project, |stored| tree::rename(stored, &id, &name)).map_err(failed)?;
             Ok(Value::Null)
         }
         "architecture.assign" => {
@@ -208,7 +206,7 @@ fn outline(scan: &Architecture, resolved: &Resolved, only: Option<usize>, files:
     for import in &scan.imports {
         let a = resolved.chain(resolved.owners[import.from as usize]);
         let b = resolved.chain(resolved.owners[import.to as usize]);
-        let split = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+        let split = tree::shared(a, b);
         if let (Some(&x), Some(&y)) = (a.get(split), b.get(split)) {
             *depends[x].entry(y).or_default() += 1;
         }
@@ -271,7 +269,7 @@ fn lookup(scan: &Architecture, resolved: &Resolved, path: &str) -> Result<Value,
         let chain = resolved.chain(Some(owner));
         common = Some(match common {
             None => chain,
-            Some(shared) => &shared[..shared.iter().zip(chain).take_while(|(a, b)| a == b).count()],
+            Some(shared) => &shared[..tree::shared(shared, chain)],
         });
     }
     let common = if unassigned > 0 { &[][..] } else { common.unwrap_or(&[]) };

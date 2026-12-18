@@ -37,6 +37,9 @@ export function ComponentsView({ map, root, host, add, onOpenFile }: {
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [inspected, setInspected] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
+  // Components this pane has asked to break down on open; a failed or empty breakdown is not retried by opening it
+  // again, only by "Break down again".
+  const [asked, setAsked] = useState<ReadonlySet<string>>(() => new Set());
   const [job, setJob] = useState<ArchitectureJob | null>(map.job);
   // A start the host has not confirmed yet; until it has, a fresh scan cannot know about the job.
   const [requesting, setRequesting] = useState(false);
@@ -49,10 +52,11 @@ export function ComponentsView({ map, root, host, add, onOpenFile }: {
   }
   const refresh = () => void queryClient.invalidateQueries({ queryKey: ["architecture", host, root] });
 
-  useEffect(() => subscribeEveryHostEvent((method, params) => {
+  useEffect(() => subscribeEveryHostEvent((method, params, from) => {
     if (method !== "event") return;
     const event = params as Event;
-    if (event.type !== "architecture" || event.project !== map.project) return;
+    // Two hosts can hold a checkout at the same path; only this pane's host speaks for its project.
+    if (event.type !== "architecture" || event.project !== map.project || (from !== null && host !== null && from !== host)) return;
     setJob(event.job);
     if (event.job.state === "finished") void queryClient.invalidateQueries({ queryKey: ["architecture", host, root] });
   }), [map.project, queryClient, host, root]);
@@ -64,8 +68,8 @@ export function ComponentsView({ map, root, host, add, onOpenFile }: {
   const counts = useMemo(() => fileCounts(map, index), [map, index]);
   const view = useMemo(() => level(map, scope, index), [map, scope, index]);
   const inspect = useCallback((l: LevelLink | null) => setInspected(l && linkKey(l)), []);
-  const files = useMemo(() => (node: LevelNode) => node.ghost ? null : node.index === null ? node.files.length : (counts[node.index] ?? 0), [counts]);
-  const opens = useMemo(() => (node: LevelNode) => !node.ghost && node.index !== null && hasChildren(map, node.index), [map]);
+  const files = useCallback((node: LevelNode) => node.ghost ? null : node.index === null ? node.files.length : (counts[node.index] ?? 0), [counts]);
+  const opens = useCallback((node: LevelNode) => !node.ghost && node.index !== null && hasChildren(map, node.index), [map]);
   const running = job?.state === "running";
   const link = view.links.find((l) => linkKey(l) === inspected) ?? null;
   const current = scope === null ? null : map.components[scope]!;
@@ -106,7 +110,8 @@ export function ComponentsView({ map, root, host, add, onOpenFile }: {
       return;
     }
     go(component.id);
-    if (!component.explored && !hasChildren(map, node.index) && (counts[node.index] ?? 0) > SMALL && model.picked && !running) {
+    if (!component.explored && !asked.has(component.id) && !hasChildren(map, node.index) && (counts[node.index] ?? 0) > SMALL && model.picked && !running) {
+      setAsked(new Set(asked).add(component.id));
       void startMapping(component.id);
     }
   }

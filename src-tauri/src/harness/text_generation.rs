@@ -29,11 +29,7 @@ pub async fn complete(
             () = timeout => Err("Text generation timed out.".into()),
         };
     }
-    // A dev or test host's agent (`M4CODE_ACP_SERVER`) answers here too, as it does for sessions and `probe`.
-    let (program, args) = match std::env::var("M4CODE_ACP_SERVER").ok().filter(|s| !s.is_empty()) {
-        Some(server) => (std::path::PathBuf::from(server), Vec::new()),
-        None => (model.harness.adapter().server)()?,
-    };
+    let (program, args) = super::server_command(model.harness)?;
     let launch = Launch { program, args, cwd, env };
     let mut launch = launch;
     let meta = (model.harness.adapter().text_generation_launch)(&mut launch, &data)?;

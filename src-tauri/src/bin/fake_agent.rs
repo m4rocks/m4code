@@ -530,7 +530,8 @@ impl Agent {
             .map(|state| state.cwd.clone())
             .unwrap_or_else(|| PathBuf::from("."));
 
-        let turn = if text.contains("map a software project's architecture") {
+        // The outline the Architecture pane sends opens its task line with this.
+        let turn = if text.contains("\nTask: divide ") {
             let reply = architecture_reply(&text);
             self.send_chunk(&session_id, "agent", &reply);
             Turn::Done(reply)

@@ -77,8 +77,7 @@ fn render(request: &Request, scope: &[usize], limit: usize) -> String {
     // inside it): the first component where its owner chain leaves the scope's chain, or none for an unassigned file.
     let neighbour = |file: usize| -> Option<usize> {
         let chain = resolved.chain(resolved.owners[file]);
-        let split = chain.iter().zip(scope_chain).take_while(|(a, b)| a == b).count();
-        chain.get(split).copied()
+        chain.get(super::tree::shared(chain, scope_chain)).copied()
     };
     let mut pairs: HashMap<(usize, usize), usize> = HashMap::new();
     let mut outside: HashMap<(bool, Option<usize>), usize> = HashMap::new();
@@ -112,13 +111,13 @@ fn render(request: &Request, scope: &[usize], limit: usize) -> String {
     if !request.existing.is_empty() {
         out += "\nComponents at this level now (reuse an id for the part it still describes):\n";
         for node in request.existing {
-            out += &format!("- {}: {} ({}) members {}\n", node.id, node.name, node.purpose, node.members.join(", "));
+            out += &format!("- {}: {} ({}) members {}\n", node.id, node.name, node.purpose, members(node));
         }
     }
     if !request.pinned.is_empty() {
         out += "\nComponents the user named, which stay as they are; their files are not in the outline:\n";
         for node in request.pinned {
-            out += &format!("- {}: {} members {}\n", node.id, node.name, node.members.join(", "));
+            out += &format!("- {}: {} members {}\n", node.id, node.name, members(node));
         }
     }
     out += &format!("\nOutline: {} source files in {} units. Each line: unit, file count, main definitions.\n", scope.len(), units.len());
@@ -149,6 +148,16 @@ fn render(request: &Request, scope: &[usize], limit: usize) -> String {
         }
     }
     out
+}
+
+/// A component's members for the prompt, a dozen at most, so a map of many moved files never crowds out the outline.
+fn members(node: &Node) -> String {
+    const SHOWN: usize = 12;
+    let mut text = node.members.iter().take(SHOWN).map(String::as_str).collect::<Vec<_>>().join(", ");
+    if node.members.len() > SHOWN {
+        text += &format!(" and {} more", node.members.len() - SHOWN);
+    }
+    text
 }
 
 /// Folder units (ending in `/`) and file units that cover the sorted `paths`, each with the run of `paths` it holds,

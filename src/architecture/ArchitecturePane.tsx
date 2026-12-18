@@ -17,6 +17,7 @@ import { SplitPaneFrame, SplitPaneHeader } from "@/shell/SplitPane";
 import { Button } from "@/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/ui/dialog";
 import { Input } from "@/ui/input";
+import { Tabs, TabsList, TabsTrigger } from "@/ui/tabs";
 
 import { ComponentsView } from "./ComponentsView";
 import { DependencyGraph } from "./DependencyGraph";
@@ -120,14 +121,12 @@ function Explorer({ id, root, host }: { id: string; root: string; host: string |
 
   const body = (
     <div className="mx-auto flex h-full min-h-0 w-full max-w-5xl flex-col text-[13px]">
-      <div role="tablist" aria-label="Architecture view" className="flex gap-1 border-b px-2 pt-2">
-        {(["components", "folders"] as const).map((value) => (
-          <button key={value} role="tab" aria-selected={mode === value} onClick={() => setMode(value)}
-            className={"rounded-t-md border-b-2 px-3 py-1.5 text-xs font-medium capitalize " + (mode === value ? "border-info text-foreground" : "border-transparent text-muted-foreground hover:text-foreground")}>
-            {value}
-          </button>
-        ))}
-      </div>
+      <Tabs value={mode} onValueChange={(value) => setMode(value === "folders" ? "folders" : "components")} className="border-b px-2 pt-2 pb-1">
+        <TabsList variant="line" aria-label="Architecture view">
+          <TabsTrigger value="components" className="text-xs">Components</TabsTrigger>
+          <TabsTrigger value="folders" className="text-xs">Folders</TabsTrigger>
+        </TabsList>
+      </Tabs>
       {mode === "components" && map ? (
         <ComponentsView map={map} root={root} host={host} add={add}
           onOpenFile={narrow ? null : (path) => openFile(joinPath(root, path))} />
