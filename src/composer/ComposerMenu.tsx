@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 
 import { cn } from "@/lib/utils";
+import { ScrollArea } from "@/ui/scroll-area";
 
 import type { MenuRow, TriggerKind } from "./composer.logic";
 
@@ -39,45 +40,71 @@ export function ComposerMenu({
         <span>{title}</span>
         <span className="tabular-nums text-subtle-foreground">{rows.length}</span>
       </div>
-      <div
-        ref={listRef}
-        id="composer-menu"
-        role="listbox"
-        aria-label={title}
-        className="max-h-60 overflow-y-auto p-1"
+      <ScrollArea
+        type="auto"
+        className="max-h-60"
+        viewportRef={listRef}
+        viewportClassName="overscroll-contain scroll-py-1"
+        onMouseDown={(event) => event.preventDefault()}
       >
-        {rows.length === 0 ? (
-          <div className="px-2 py-1.5 text-xs text-muted-foreground">
-            {kind === "slash" ? "No command matches." : symbols ? "No symbol matches." : "No file or session matches."}
-          </div>
-        ) : (
-          rows.map((row, position) => (
-            <button
-              key={row.key}
-              type="button"
-              role="option"
-              id={`composer-row-${position}`}
-              aria-selected={position === index}
-              data-row={position}
-              // The pointer picks without blurring, so the caret stays where the trigger was typed.
-              onMouseDown={(event) => {
-                event.preventDefault();
-                onPick(row);
-              }}
-              onMouseEnter={() => onHighlight(position)}
-              className={cn(
-                "flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs outline-none",
-                position === index ? "bg-accent text-accent-foreground" : "text-foreground",
-              )}
-            >
-              <span className="truncate font-mono">{row.title}</span>
-              {row.subtitle ? (
-                <span className="truncate text-subtle-foreground">{row.subtitle}</span>
-              ) : null}
-            </button>
-          ))
-        )}
-      </div>
+        <div
+          id="composer-menu"
+          role="listbox"
+          aria-label={title}
+          className="p-1"
+        >
+          {rows.length === 0 ? (
+            <div className="px-2 py-1.5 text-xs text-muted-foreground">
+              {kind === "slash" ? "No command matches." : symbols ? "No symbol matches." : "No file or session matches."}
+            </div>
+          ) : (
+            rows.map((row, position) => {
+              // Slash commands, file names and symbols stay whole while their description or path truncates;
+              // session titles can be full sentences, so they yield space to the short `session · project` label.
+              const truncateTitle = row.insert.kind === "session";
+              return (
+                <button
+                  key={row.key}
+                  type="button"
+                  role="option"
+                  id={`composer-row-${position}`}
+                  aria-selected={position === index}
+                  data-row={position}
+                  // The pointer picks without blurring, so the caret stays where the trigger was typed.
+                  onMouseDown={(event) => {
+                    event.preventDefault();
+                    onPick(row);
+                  }}
+                  onMouseEnter={() => onHighlight(position)}
+                  className={cn(
+                    "flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs outline-none",
+                    position === index ? "bg-accent text-accent-foreground" : "text-foreground",
+                  )}
+                >
+                  <span
+                    className={cn(
+                      "truncate font-mono",
+                      truncateTitle ? "min-w-0" : "max-w-full shrink-0",
+                    )}
+                  >
+                    {row.title}
+                  </span>
+                  {row.subtitle ? (
+                    <span
+                      className={cn(
+                        "truncate text-subtle-foreground",
+                        truncateTitle ? "max-w-[40%] shrink-0" : "min-w-0 flex-1",
+                      )}
+                    >
+                      {row.subtitle}
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })
+          )}
+        </div>
+      </ScrollArea>
     </div>
   );
 }
