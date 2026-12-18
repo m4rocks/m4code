@@ -105,7 +105,7 @@ fn run(from_agent: impl BufRead + Send + 'static, mut to_agent: impl Write, requ
     // Each answer lists the options as they stand after the change: a new model can offer other thinking levels.
     let mut offered = session["configOptions"].clone();
     for (config, wanted) in (agent.provider().config_options)(request) {
-        let Some(value) = offered_value(&offered, config, &wanted) else { continue };
+        let Some((config, value)) = offered_value(&offered, config, &wanted) else { continue };
         send(&mut to_agent, json!({ "jsonrpc": "2.0", "id": next_id, "method": "session/set_config_option", "params": { "sessionId": session_id, "configId": config, "value": value } }))?;
         let changed = answer(&mut to_agent, next_id, &mut messages, emit).map_err(|reason| format!("{name} could not set {config}: {reason}"))?;
         if changed["configOptions"].is_array() {

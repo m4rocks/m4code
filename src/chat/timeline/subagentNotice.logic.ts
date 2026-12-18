@@ -1,3 +1,4 @@
+import { HARNESSES, harnessLabel } from "@/lib/harness";
 import type { Entry } from "@/protocol/Entry";
 import type { Harness } from "@/protocol/Harness";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
@@ -58,11 +59,7 @@ const STARTED_SUBAGENT_RE = /Started subagent\s+(\S+)\s+on\s+([^.\n]+)/i;
 
 export function harnessFromName(name: string): Harness | null {
   const normalized = name.trim().toLowerCase();
-  if (normalized === "claude" || normalized === "claude code") return "claude";
-  if (normalized === "codex") return "codex";
-  if (normalized === "antigravity") return "antigravity";
-  if (normalized === "opencode") return "opencode";
-  return null;
+  return HARNESSES.find((id) => id === normalized || harnessLabel(id).toLowerCase() === normalized) ?? null;
 }
 
 export function parseSubagentNotice(text: string): ParsedSubagentNotice | null {

@@ -1,18 +1,6 @@
 import type { ComponentPropsWithRef, ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
-import type { Harness } from "@/protocol/Harness";
-
-const HARNESS_TONES: Partial<Record<Harness, string>> = {
-  claude: "bg-harness-claude",
-  codex: "bg-harness-codex",
-  antigravity: "bg-harness-antigravity",
-};
-
-/** Fill colour class for a harness's meter bar, falling back to `fallback` when the harness has no brand tint. */
-export function harnessMeterTone(harness: Harness | null | undefined, fallback = "bg-foreground"): string {
-  return (harness ? HARNESS_TONES[harness] : undefined) ?? fallback;
-}
 
 export interface MeterBarProps extends Omit<ComponentPropsWithRef<"div">, "children"> {
   /** Filled share in `0..1`, or `null` when there is no reading yet. */

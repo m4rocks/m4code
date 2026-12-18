@@ -42,25 +42,6 @@ impl Group {
         Self::Plans,
     ];
 
-    pub const fn index(self) -> usize {
-        match self {
-            Self::Models => 0,
-            Self::Modes => 1,
-            Self::Effort => 2,
-            Self::Mcp => 3,
-            Self::Images => 4,
-            Self::Steering => 5,
-            Self::Compaction => 6,
-            Self::Usage => 7,
-            Self::Windowing => 8,
-            Self::Rewind => 9,
-            Self::Fork => 10,
-            Self::Subagents => 11,
-            Self::TextGeneration => 12,
-            Self::Plans => 13,
-        }
-    }
-
     /// Stable wire identifier in `HarnessInfo.capabilities`.
     pub const fn id(self) -> &'static str {
         match self {
@@ -247,21 +228,40 @@ impl Handoff {
 /// An adapter's complete capability table, indexed by `Group`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Capabilities {
-    pub facts: [Fact; Group::ALL.len()],
+    pub models: Fact,
+    pub modes: Fact,
+    pub effort: Fact,
+    pub mcp: Fact,
+    pub images: Fact,
+    pub steering: Fact,
+    pub compaction: Fact,
+    pub usage: Fact,
+    pub windowing: Fact,
+    pub rewind: Fact,
+    pub fork: Fact,
+    pub subagents: Fact,
+    pub text_generation: Fact,
+    pub plans: Fact,
 }
 
 impl Capabilities {
-    /// For an adapter this build leaves out.
-    pub const NONE: Self = {
-        const GONE: &str = "This adapter is unavailable in this build.";
-        const TERMS: Terms = Terms::Unknown { url: "" };
-        Self {
-            facts: [Fact::unsupported(GONE, TERMS); Group::ALL.len()],
-        }
-    };
-
     pub const fn fact(&self, group: Group) -> Fact {
-        self.facts[group.index()]
+        match group {
+            Group::Models => self.models,
+            Group::Modes => self.modes,
+            Group::Effort => self.effort,
+            Group::Mcp => self.mcp,
+            Group::Images => self.images,
+            Group::Steering => self.steering,
+            Group::Compaction => self.compaction,
+            Group::Usage => self.usage,
+            Group::Windowing => self.windowing,
+            Group::Rewind => self.rewind,
+            Group::Fork => self.fork,
+            Group::Subagents => self.subagents,
+            Group::TextGeneration => self.text_generation,
+            Group::Plans => self.plans,
+        }
     }
 
     pub const fn get(&self, group: Group) -> Capability {
@@ -280,8 +280,8 @@ impl Capabilities {
         self.get(Group::Fork)
     }
 
-    pub const fn compaction_fallback(&self) -> Capability {
-        self.get(Group::Compaction)
+    pub fn compact_command(&self) -> Option<&'static str> {
+        self.get(Group::Compaction).allowed().then_some("compact")
     }
 
     pub const fn text_generation(&self) -> Capability {

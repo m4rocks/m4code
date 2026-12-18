@@ -23,6 +23,7 @@ import { toast } from "sonner";
 import { HarnessLogo } from "@/components/HarnessLogo";
 import type { HarnessTerminalAction } from "@/components/HarnessTerminalDialog";
 import { messageOf } from "@/lib/errors";
+import { HARNESSES, harnessLabel } from "@/lib/harness";
 import { cn } from "@/lib/utils";
 import { usePlatform } from "@/platform/usePlatform";
 import type { Harness } from "@/protocol/Harness";
@@ -33,7 +34,6 @@ import { api } from "@/runtime/api";
 import { useAppStore } from "@/runtime/store";
 import { toggledHarnesses } from "@/settings/harness/harness.logic";
 import { readHarness, refreshHarnesses, writeHarness } from "@/settings/harness/harnessApi";
-import { HARNESSES, harnessLabel } from "@/settings/settings.logic";
 import { Badge } from "@/ui/badge";
 import { Button } from "@/ui/button";
 import { Progress } from "@/ui/progress";
@@ -244,8 +244,8 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
               <div className="flex flex-col gap-1.5">
                 <h1 className="text-lg font-semibold tracking-tight text-foreground">Welcome to m4code</h1>
                 <p className="text-sm text-muted-foreground">
-                  Run Claude Code, Codex, OpenCode, and Google Antigravity side by side using the CLIs and sign-ins you
-                  already have on this machine.
+                  Run Claude Code, Codex, OpenCode, Google Antigravity, and Mistral Vibe side by side using the CLIs
+                  and sign-ins you already have on this machine.
                 </p>
               </div>
               <div className="grid gap-2.5 sm:grid-cols-3">

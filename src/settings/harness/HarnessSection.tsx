@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { HarnessLogo } from "@/components/HarnessLogo";
 import type { HarnessTerminalAction } from "@/components/HarnessTerminalDialog";
 import { messageOf } from "@/lib/errors";
+import { HARNESSES, harnessLabel, isHarness } from "@/lib/harness";
 import { cn } from "@/lib/utils";
 import type { Harness } from "@/protocol/Harness";
 import type { HarnessConfig } from "@/protocol/HarnessConfig";
@@ -28,7 +29,6 @@ import {
 } from "./harness.logic";
 import { readHarness, refreshHarnesses, signOutHarness, writeHarness } from "./harnessApi";
 import { ScopeBadge, SettingRow, SettingsSection, SettingText } from "../rows";
-import { HARNESSES, harnessLabel } from "../settings.logic";
 
 // xterm comes with it, so it loads when an install or sign-in first opens a terminal, not with the app.
 const HarnessTerminalDialog = lazy(() =>
@@ -478,7 +478,12 @@ function HarnessDetail({
         />
       </SettingsSection>
 
-      <SettingsSection title="Models">
+      <SettingsSection
+        title="Models"
+        footnote={harness === "vibe"
+          ? "Choosing a model or thinking level for a session or subagent can change Vibe's saved defaults."
+          : undefined}
+      >
         <ModelsRow config={config} name={name} hostId={hostId} onChanged={onChanged} />
       </SettingsSection>
 
@@ -591,7 +596,7 @@ export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
   useEffect(() => {
     if (!targetReady) return;
     let live = true;
-    const ids = key.split(",").filter((id): id is Harness => (HARNESSES as readonly string[]).includes(id));
+    const ids = key.split(",").filter(isHarness);
     void Promise.all(ids.map((harness) => readHarness(harness, hostId)))
       .then((list) => {
         if (!live) return;

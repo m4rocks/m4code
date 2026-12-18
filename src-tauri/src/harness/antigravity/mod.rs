@@ -28,32 +28,31 @@ const ANTIGRAVITY_TERMS: super::capabilities::Terms = super::capabilities::Terms
 const ANTIGRAVITY_CAPABILITIES: super::capabilities::Capabilities = {
     use super::capabilities::{Capabilities, Fact};
     Capabilities {
-        facts: [
-            Fact::supported(ANTIGRAVITY_TERMS, "antigravity::models_catalog"),
-            Fact::supported(ANTIGRAVITY_TERMS, "permission::each_harness_runs_the_three_permissions_in_these_modes"),
-            Fact::unsupported("Antigravity does not expose a per-turn thinking effort control.", ANTIGRAVITY_TERMS),
-            Fact::supported(ANTIGRAVITY_TERMS, "antigravity::configure_mcp"),
-            Fact::supported(ANTIGRAVITY_TERMS, "session::image_attachments"),
-            Fact::supported(ANTIGRAVITY_TERMS, "session::decide_steer"),
-            Fact::supported(ANTIGRAVITY_TERMS, "session::compact"),
-            Fact::supported(ANTIGRAVITY_TERMS, "antigravity::limits::reads_usage"),
-            Fact::supported(ANTIGRAVITY_TERMS, "session::context_usage"),
-            Fact::supported(ANTIGRAVITY_TERMS, "rpc::rewind"),
-            Fact::supported(ANTIGRAVITY_TERMS, "rpc::fork"),
-            Fact::supported(ANTIGRAVITY_TERMS, "capabilities::antigravity_allows_conversation_actions_and_cross_harness_work"),
-            Fact::supported(ANTIGRAVITY_TERMS, "antigravity::text_generation_launch"),
-            Fact::supported(ANTIGRAVITY_TERMS, "thread::plan_updates"),
-        ],
+        models: Fact::supported(ANTIGRAVITY_TERMS, "antigravity::models_catalog"),
+        modes: Fact::supported(ANTIGRAVITY_TERMS, "permission::each_harness_runs_the_three_permissions_in_these_modes"),
+        effort: Fact::unsupported("Antigravity does not expose a per-turn thinking effort control.", ANTIGRAVITY_TERMS),
+        mcp: Fact::supported(ANTIGRAVITY_TERMS, "antigravity::configure_mcp"),
+        images: Fact::supported(ANTIGRAVITY_TERMS, "session::image_attachments"),
+        steering: Fact::supported(ANTIGRAVITY_TERMS, "session::decide_steer"),
+        compaction: Fact::supported(ANTIGRAVITY_TERMS, "session::compact"),
+        usage: Fact::supported(ANTIGRAVITY_TERMS, "antigravity::limits::reads_usage"),
+        windowing: Fact::supported(ANTIGRAVITY_TERMS, "session::context_usage"),
+        rewind: Fact::supported(ANTIGRAVITY_TERMS, "rpc::rewind"),
+        fork: Fact::supported(ANTIGRAVITY_TERMS, "rpc::fork"),
+        subagents: Fact::supported(ANTIGRAVITY_TERMS, "capabilities::antigravity_allows_conversation_actions_and_cross_harness_work"),
+        text_generation: Fact::supported(ANTIGRAVITY_TERMS, "antigravity::text_generation_launch"),
+        plans: Fact::supported(ANTIGRAVITY_TERMS, "thread::plan_updates"),
     }
 };
 
 pub const ADAPTER: Adapter = Adapter {
+    installer: super::Installer::Antigravity,
     name: "Antigravity",
     server_name: "agy",
     server: || super::subagent_server(Agent::Antigravity),
     reopen: Reopen::Resume,
+    probe_each_model: true,
     delete_model_session: false,
-    compact_command: Some("compact"),
     prepare: |input, plan| {
         if let Some(edits) = input.child_edits {
             plan.args = super::runner::antigravity_args(&super::child_request(Agent::Antigravity, input, edits))?;
@@ -70,7 +69,6 @@ pub const ADAPTER: Adapter = Adapter {
         full_access: super::Mode::HostApproved("default"),
         aliases: &[("accept-edits", super::Permission::Auto)],
     },
-    native_compaction_managed: false,
     discover: |_| super::runner::locate(Agent::Antigravity),
     custom_path: false,
     probe_env: super::no_probe_env,
@@ -204,8 +202,6 @@ mod background {
 /// How this agent runs as a custom subagent (`harness/subagents.rs`).
 pub const PROVIDER: Provider = Provider {
     dashboard_url: Some("https://antigravity.google.com/remote?settingsOpen=true&settingsScreen=Models"),
-    name: "Antigravity",
-    key: "antigravity",
     task_name: "Google Antigravity",
     triggers: "Antigravity, Gemini",
     program: "agy",

@@ -3,10 +3,9 @@ import { Fragment, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import { HarnessLogo } from "@/components/HarnessLogo";
-import { MeterBar, harnessMeterTone, type MeterBarProps } from "@/components/MeterBar";
+import { MeterBar, type MeterBarProps } from "@/components/MeterBar";
 import { RefreshButton } from "@/components/RefreshButton";
 import { formatDuration, formatResetIn } from "@/context/format.logic";
-import { harnessLabel } from "@/context/session.logic";
 import {
   usagePools,
   windowElapsedShare,
@@ -19,6 +18,7 @@ import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
 import { useNow } from "@/hooks/useNow";
 import { messageOf } from "@/lib/errors";
+import { harnessLabel, harnessMeterTone } from "@/lib/harness";
 import { cn } from "@/lib/utils";
 import type { Harness } from "@/protocol/Harness";
 import type { Pace } from "@/protocol/Pace";

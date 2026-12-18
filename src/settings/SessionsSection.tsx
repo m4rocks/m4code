@@ -8,6 +8,7 @@ import {
   toPolicy,
   type LimitKind,
 } from "@/context/session.logic";
+import { HARNESSES, harnessLabel } from "@/lib/harness";
 import type { Effort } from "@/protocol/Effort";
 import type { Harness } from "@/protocol/Harness";
 import type { LimitPolicy } from "@/protocol/LimitPolicy";
@@ -18,12 +19,10 @@ import { Switch } from "@/ui/switch";
 
 import { SettingNumber, SettingRow, SettingSelect, SettingsSection } from "./rows";
 import {
-  HARNESSES,
   MODEL_DEFAULT,
   PERMISSIONS,
   decodeModel,
   effortLabel,
-  harnessLabel,
   permissionLabel,
   readSetting,
   settingChoice,

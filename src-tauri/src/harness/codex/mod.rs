@@ -129,11 +129,7 @@ fn rewrite_update(update: &mut Value) {
         return;
     }
     if update["title"] == "Compact conversation" {
-        *update = match update["status"].as_str() {
-            Some("completed") => json!({"sessionUpdate": "_m4code/compacted"}),
-            Some("failed") => json!({"sessionUpdate": "_m4code/compacted", "error": ""}),
-            _ => json!({"sessionUpdate": "_m4code/compacting", "toolCallId": update["toolCallId"]}),
-        };
+        super::compaction::tool_update(update);
         return;
     }
     let input = update["rawInput"].clone();
@@ -194,26 +190,25 @@ const CODEX_TERMS: super::capabilities::Terms = super::capabilities::Terms::Allo
 const CODEX_CAPABILITIES: super::capabilities::Capabilities = {
     use super::capabilities::{Capabilities, Fact};
     Capabilities {
-        facts: [
-            Fact::supported(CODEX_TERMS, "codex::models_catalog"),
-            Fact::supported(CODEX_TERMS, "permission::each_harness_runs_the_three_permissions_in_these_modes"),
-            Fact::supported(CODEX_TERMS, "session::effort_options"),
-            Fact::supported(CODEX_TERMS, "codex::configure_mcp"),
-            Fact::supported(CODEX_TERMS, "session::image_attachments"),
-            Fact::supported(CODEX_TERMS, "session::decide_steer"),
-            Fact::supported(CODEX_TERMS, "session::compact"),
-            Fact::supported(CODEX_TERMS, "codex::limits::reads_rollout_usage"),
-            Fact::supported(CODEX_TERMS, "session::context_usage"),
-            Fact::supported(CODEX_TERMS, "rpc::rewind"),
-            Fact::supported(CODEX_TERMS, "rpc::fork"),
-            Fact::supported(CODEX_TERMS, "capabilities::a_cross_harness_subagent_needs_the_toggle_on_both_sides"),
-            Fact::supported(CODEX_TERMS, "text_generation::codex_launch"),
-            Fact::supported(CODEX_TERMS, "thread::plan_updates"),
-        ],
+        models: Fact::supported(CODEX_TERMS, "codex::models_catalog"),
+        modes: Fact::supported(CODEX_TERMS, "permission::each_harness_runs_the_three_permissions_in_these_modes"),
+        effort: Fact::supported(CODEX_TERMS, "session::effort_options"),
+        mcp: Fact::supported(CODEX_TERMS, "codex::configure_mcp"),
+        images: Fact::supported(CODEX_TERMS, "session::image_attachments"),
+        steering: Fact::supported(CODEX_TERMS, "session::decide_steer"),
+        compaction: Fact::supported(CODEX_TERMS, "session::compact"),
+        usage: Fact::supported(CODEX_TERMS, "codex::limits::reads_rollout_usage"),
+        windowing: Fact::supported(CODEX_TERMS, "session::context_usage"),
+        rewind: Fact::supported(CODEX_TERMS, "rpc::rewind"),
+        fork: Fact::supported(CODEX_TERMS, "rpc::fork"),
+        subagents: Fact::supported(CODEX_TERMS, "capabilities::a_cross_harness_subagent_needs_the_toggle_on_both_sides"),
+        text_generation: Fact::supported(CODEX_TERMS, "text_generation::codex_launch"),
+        plans: Fact::supported(CODEX_TERMS, "thread::plan_updates"),
     }
 };
 
 pub const ADAPTER: Adapter = Adapter {
+    installer: super::Installer::Npm("@openai/codex"),
     name: "Codex",
     server_name: "codex-acp",
     server: || {
@@ -224,8 +219,8 @@ pub const ADAPTER: Adapter = Adapter {
         }
     },
     reopen: Reopen::Load,
+    probe_each_model: true,
     delete_model_session: false,
-    compact_command: Some("compact"),
     prepare: |input, plan| {
         if let Some(edits) = input.child_edits {
             let request = super::child_request(Agent::Codex, input, edits);
@@ -241,7 +236,6 @@ pub const ADAPTER: Adapter = Adapter {
         full_access: super::Mode::Native("agent-full-access"),
         aliases: &[("workspace-write", super::Permission::Auto)],
     },
-    native_compaction_managed: false,
     discover: |_| crate::platform::find_executable("codex-acp").or_else(|| {
         let codex = crate::platform::find_executable("codex")?;
         crate::platform::find_executable("npx").map(|_| codex)
@@ -457,8 +451,6 @@ fn configure_mcp(tools: &crate::mcp::session::SessionTools, plan: &mut super::Se
 /// How this agent runs as a custom subagent (`harness/subagents.rs`).
 pub const PROVIDER: Provider = Provider {
     dashboard_url: None,
-    name: "Codex",
-    key: "codex",
     task_name: "OpenAI Codex",
     triggers: "Codex, GPT",
     program: "npx",

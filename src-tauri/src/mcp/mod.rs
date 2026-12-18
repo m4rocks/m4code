@@ -574,6 +574,8 @@ fn bridge_tools() -> Vec<Value> {
         "description": description,
         "inputSchema": { "type": "object", "properties": properties, "required": required },
     });
+    let keys = crate::harness::Harness::registered().map(|h| h.key()).collect::<Vec<_>>().join(", ");
+    let harness = json!({ "type": "string", "description": format!("Filter by harness ({keys})") });
     let device = json!({ "type": "string", "description": "Optional device name or host id from list_devices (auto-detected for known sessions; defaults to this device)" });
     let effort = json!({ "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Only when the user named one (optional)" });
     vec![
@@ -589,7 +591,7 @@ fn bridge_tools() -> Vec<Value> {
             json!({
                 "include_archived": { "type": "boolean", "description": "Include archived sessions (default false)" },
                 "project": { "type": "string", "description": "Filter by project name or folder substring" },
-                "harness": { "type": "string", "description": "Filter by harness (claude, codex, opencode, antigravity)" },
+                "harness": harness,
                 "status": { "type": "string", "description": "Filter by status (working, idle, needs_you, closed, failed, limited, active, archived)" },
                 "device": device,
                 "limit": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Max sessions to return (default 50)" },
@@ -613,7 +615,7 @@ fn bridge_tools() -> Vec<Value> {
             json!({
                 "query": { "type": "string", "description": "Words to look for across metadata and conversation messages (optional)" },
                 "project": { "type": "string", "description": "Filter by project name or folder substring" },
-                "harness": { "type": "string", "description": "Filter by harness (claude, codex, opencode, antigravity)" },
+                "harness": harness,
                 "status": { "type": "string", "description": "Filter by status (working, idle, needs_you, closed, failed, limited, active, archived)" },
                 "include_archived": { "type": "boolean", "description": "Include archived sessions (default true)" },
                 "device": device,

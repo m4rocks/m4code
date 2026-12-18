@@ -1,108 +1,25 @@
 import { ChevronRight } from "lucide-react";
 import type { ReactNode } from "react";
 
+import { harnessColorClass, isHarness } from "@/lib/harness";
 import { cn } from "@/lib/utils";
 
-import type { NoticeTone } from "./notice.logic";
+import type { NoticeKindKey, NoticeTone } from "./notice.logic";
 
 /**
  * Centered notice with hairlines matching `ChatView`'s background (`bg-background`). Renders a single line when given
  * only `description`, or `title` and `description` stacked vertically (e.g. subagent name and current step).
  */
 
-interface ToneStyle {
-  border: string;
-  interactive: string;
-  icon: string;
-  title: string;
-  description: string;
-}
-
-const TONE_STYLES: Record<NoticeTone, ToneStyle> = {
-  error: {
-    border: "",
-    interactive: "hover:bg-card/30",
-    icon: "text-destructive",
-    title: "text-destructive",
-    description: "text-destructive",
-  },
-  handoff: {
-    border: "",
-    interactive: "hover:bg-card/30",
-    icon: "text-state-merged",
-    title: "text-foreground",
-    description: "text-muted-foreground",
-  },
-  compaction: {
-    border: "",
-    interactive: "hover:bg-card/30",
-    icon: "text-info",
-    title: "text-foreground",
-    description: "text-muted-foreground",
-  },
-  fresh: {
-    border: "",
-    interactive: "hover:bg-card/30",
-    icon: "text-success",
-    title: "text-foreground",
-    description: "text-muted-foreground",
-  },
-  limit: {
-    border: "",
-    interactive: "hover:bg-card/30",
-    icon: "text-warning",
-    title: "text-foreground",
-    description: "text-muted-foreground",
-  },
-  stopped: {
-    border: "",
-    interactive: "hover:bg-card/30",
-    icon: "text-muted-foreground",
-    title: "text-foreground",
-    description: "text-muted-foreground",
-  },
-  subagent: {
-    border: "",
-    interactive: "hover:bg-card/30",
-    icon: "text-info",
-    title: "text-foreground",
-    description: "text-muted-foreground",
-  },
-  info: {
-    border: "",
-    interactive: "hover:bg-card/30",
-    icon: "text-info",
-    title: "text-foreground",
-    description: "text-muted-foreground",
-  },
-  claude: {
-    border: "",
-    interactive: "hover:bg-card/30",
-    icon: "text-harness-claude",
-    title: "text-foreground",
-    description: "text-muted-foreground",
-  },
-  codex: {
-    border: "",
-    interactive: "hover:bg-card/30",
-    icon: "text-harness-codex",
-    title: "text-foreground",
-    description: "text-muted-foreground",
-  },
-  antigravity: {
-    border: "",
-    interactive: "hover:bg-card/30",
-    icon: "text-harness-antigravity",
-    title: "text-foreground",
-    description: "text-muted-foreground",
-  },
-  opencode: {
-    border: "",
-    interactive: "hover:bg-card/30",
-    icon: "text-foreground",
-    title: "text-foreground",
-    description: "text-muted-foreground",
-  },
+const NOTICE_ICONS: Record<NoticeKindKey, string> = {
+  error: "text-destructive",
+  handoff: "text-state-merged",
+  compaction: "text-info",
+  fresh: "text-success",
+  limit: "text-warning",
+  stopped: "text-muted-foreground",
+  subagent: "text-info",
+  info: "text-info",
 };
 
 export interface NoticeCardProps {
@@ -135,21 +52,23 @@ export function NoticeCard({
   children,
   className,
 }: NoticeCardProps) {
-  const style = TONE_STYLES[tone];
+  const iconColor = isHarness(tone) ? harnessColorClass(tone, "text-foreground") : NOTICE_ICONS[tone];
+  const titleColor = tone === "error" ? "text-destructive" : "text-foreground";
+  const descriptionColor = tone === "error" ? "text-destructive" : "text-muted-foreground";
   const stacked = title !== undefined && title !== null && description !== undefined && description !== null;
 
   const mainContent = (
     <>
-      <span aria-hidden className={cn("flex shrink-0 items-center [&_svg]:size-3", style.icon)}>
+      <span aria-hidden className={cn("flex shrink-0 items-center [&_svg]:size-3", iconColor)}>
         {icon}
       </span>
       {stacked ? (
         <span className="flex min-w-0 flex-1 flex-col text-left">
-          <span className={cn("min-w-0 truncate text-[12px] font-medium leading-[1.35]", style.title)}>{title}</span>
+          <span className={cn("min-w-0 truncate text-[12px] font-medium leading-[1.35]", titleColor)}>{title}</span>
           <span className="min-w-0 truncate text-[11.5px] leading-[1.35] text-muted-foreground">{description}</span>
         </span>
       ) : (
-        <span className={cn("min-w-0 flex-1 truncate text-left text-[12px] leading-[1.35]", title !== undefined && title !== null ? style.title : style.description)}>
+        <span className={cn("min-w-0 flex-1 truncate text-left text-[12px] leading-[1.35]", title !== undefined && title !== null ? titleColor : descriptionColor)}>
           {description ?? title}
         </span>
       )}
@@ -169,8 +88,7 @@ export function NoticeCard({
       data-notice-tone={tone}
       className={cn(
         "group/notice flex w-full min-w-0 flex-col overflow-hidden rounded-md bg-background transition-colors",
-        style.border,
-        onClick !== undefined && style.interactive,
+        onClick !== undefined && "hover:bg-card/30",
         className,
       )}
     >

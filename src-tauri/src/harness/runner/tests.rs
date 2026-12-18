@@ -54,6 +54,9 @@ fn a_thinking_level_the_model_lacks_becomes_the_highest_it_offers() {
     let (result, sent, _) = talk_request(&req, &says);
     assert_eq!(result, Ok("Done".into()));
     assert_eq!((&sent[3]["params"]["configId"], &sent[3]["params"]["value"]), (&json!("thought_level"), &json!("high")));
+    let mut vibe = levels(&["low", "medium", "high"]);
+    vibe[0]["id"] = json!("thinking");
+    assert_eq!(offered_value(&vibe, "thought_level", "xhigh"), Some(("thinking", "high".into())));
     assert_eq!(offered_value(&levels(&["medium", "high"]), "thought_level", "low"), None);
 }
 
@@ -266,4 +269,22 @@ fn catalog_reads_efforts_for_each_model() {
     assert_eq!(models[0].efforts, Some(vec![Effort::High, Effort::Max]));
     assert_eq!(models[1].efforts, Some(vec![Effort::Low]));
     assert_eq!(models[2].efforts, Some(vec![]));
+}
+
+#[test]
+fn listing_vibe_models_does_not_change_the_saved_model() {
+    let replies = [
+        reply(0, json!({})),
+        reply(1, json!({"sessionId":"probe","configOptions":[
+            {"id":"model","category":"model","currentValue":"local","options":[{"value":"local"},{"value":"cloud"}]},
+            {"id":"thinking","category":"thought_level","options":[{"value":"high"}]}
+        ]})),
+        reply(2, json!({})),
+    ];
+    let script: String = replies.iter().map(|m| format!("{m}\n")).collect();
+    let mut sent = Vec::new();
+    let models = list_models(Agent::Vibe, script.as_bytes(), &mut sent, Path::new("/work")).unwrap();
+    assert_eq!(models[0].efforts, Some(vec![crate::harness::defaults::Effort::High]));
+    assert_eq!(models[1].efforts, None);
+    assert!(!String::from_utf8(sent).unwrap().contains("session/set_config_option"));
 }

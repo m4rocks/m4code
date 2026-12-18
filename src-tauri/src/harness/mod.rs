@@ -1,6 +1,5 @@
 //! The coding agents m4code runs sessions in, each through its own ACP server. The core of the app treats them
-//! alike; what is particular to one adapter lives inside its own submodule (`claude/`, `codex/`, `opencode`,
-//! `antigravity/`). No GPUI here.
+//! alike. Each adapter owns its launch and protocol details.
 
 pub mod acp;
 pub mod antigravity;
@@ -16,24 +15,77 @@ pub mod runner;
 pub mod subagents;
 pub mod text_generation;
 pub mod thread;
+pub mod vibe;
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use self::subagents::{Agent, AgentModel};
+use self::subagents::AgentModel;
 use self::permission::{Mode, Modes, Permission};
 use crate::mcp::session::SessionTools;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
-#[serde(rename_all = "lowercase")]
-pub enum Harness {
-    #[default]
-    Claude,
-    Codex,
-    OpenCode,
-    Antigravity,
+// Claude hosts the custom agent types. Each other adapter supplies both a session and a task provider.
+// Keep persisted names, iteration order and both directions of the mapping in one declaration.
+macro_rules! adapters {
+    ($($(#[$attr:meta])* $variant:ident => $module:ident),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
+        #[serde(rename_all = "lowercase")]
+        pub enum Harness {
+            #[default]
+            Claude,
+            $($variant),+
+        }
+
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        #[serde(rename_all = "lowercase")]
+        pub enum Agent { $($(#[$attr])* $variant),+ }
+
+        impl Agent {
+            pub const ALL: [Self; [$(Self::$variant),+].len()] = [$(Self::$variant),+];
+
+            pub fn provider(self) -> &'static subagents::Provider {
+                match self { $(Self::$variant => &$module::PROVIDER),+ }
+            }
+        }
+
+        impl Harness {
+            pub const ALL: [Self; Agent::ALL.len() + 1] = [Self::Claude, $(Self::$variant),+];
+
+            pub fn adapter(self) -> &'static Adapter {
+                match self {
+                    Self::Claude => &claude::ADAPTER,
+                    $(Self::$variant => &$module::ADAPTER),+
+                }
+            }
+
+            pub fn key(self) -> &'static str {
+                match self {
+                    Self::Claude => "claude",
+                    $(Self::$variant => stringify!($module)),+
+                }
+            }
+
+            pub fn from_agent(agent: Agent) -> Self {
+                match agent { $(Agent::$variant => Self::$variant),+ }
+            }
+
+            pub fn agent(self) -> Option<Agent> {
+                match self {
+                    Self::Claude => None,
+                    $(Self::$variant => Some(Agent::$variant)),+
+                }
+            }
+        }
+    };
+}
+
+adapters! {
+    #[default] Codex => codex,
+    OpenCode => opencode,
+    Antigravity => antigravity,
+    Vibe => vibe,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,8 +130,17 @@ pub enum SteeringMode {
     QueueOnly,
 }
 
+#[derive(Clone, Copy)]
+pub enum Installer {
+    Claude,
+    Antigravity,
+    Npm(&'static str),
+    Uv(&'static str),
+}
+
 /// How m4code drives one harness: the parts that differ between them. Each lives in its own file.
 pub struct Adapter {
+    pub installer: Installer,
     pub name: &'static str,
     /// ACP server name shown in error messages when listing models.
     pub server_name: &'static str,
@@ -87,14 +148,14 @@ pub struct Adapter {
     pub server: fn() -> Result<Server, String>,
     /// How a stored session opens again.
     pub reopen: Reopen,
+    /// Only switch models to inspect effort options when selection is local to the probe session.
+    pub probe_each_model: bool,
     /// Whether the empty session opened only to read `configOptions[category == "model"]` should be deleted again.
     pub delete_model_session: bool,
-    pub compact_command: Option<&'static str>,
     pub prepare: fn(&SessionInput<'_>, &mut SessionPlan) -> Result<(), String>,
     pub configure_mcp: fn(&SessionTools, &mut SessionPlan) -> Result<(), String>,
     pub launch_args: fn(Option<&str>) -> Vec<String>,
     pub modes: Modes,
-    pub native_compaction_managed: bool,
     /// Finds the agent's executable, given the path set in Settings for an adapter with `custom_path`.
     pub discover: fn(Option<&Path>) -> Option<PathBuf>,
     /// Whether Settings has a field for the executable's path. Such an executable is found before any session starts;
@@ -328,6 +389,8 @@ pub struct ProtocolHooks {
     pub background: Option<BackgroundHooks>,
     /// Execute tools can continue after a prompt response, until their completion update.
     pub live_execute_tools: bool,
+    /// Replies that decline a compact command even though ACP returns end_turn.
+    pub compact_refusals: &'static [&'static str],
     pub ignore_update: fn(&Value) -> bool,
     /// `clientCapabilities._meta` at `initialize`: the agent's own extensions the adapter asks for.
     pub client_meta: fn() -> Value,
@@ -349,6 +412,7 @@ impl ProtocolHooks {
         async_ask: None,
         background: None,
         live_execute_tools: false,
+        compact_refusals: &[],
         ignore_update: |_| false,
         client_meta: || Value::Null,
         rewrite_update: |_| {},
@@ -396,82 +460,17 @@ fn child_request(agent: Agent, input: &SessionInput<'_>, edits: bool) -> runner:
     }
 }
 
-static UNAVAILABLE_ADAPTER: Adapter = Adapter {
-    name: "Unavailable adapter",
-    server_name: "unavailable",
-    server: || Err("This adapter is unavailable in this build.".into()),
-    reopen: Reopen::Load,
-    delete_model_session: false,
-    compact_command: None,
-    prepare: |_, _| Err("This adapter is unavailable in this build.".into()),
-    configure_mcp: stdio_mcp,
-    launch_args: no_launch_args,
-    modes: Modes {
-        read_only: Mode::Unavailable("This adapter is unavailable in this build."),
-        auto: Mode::Unavailable("This adapter is unavailable in this build."),
-        full_access: Mode::Unavailable("This adapter is unavailable in this build."),
-        aliases: &[],
-    },
-    native_compaction_managed: false,
-    discover: |_| None,
-    custom_path: false,
-    probe_env: no_probe_env,
-    config_root: Path::to_path_buf,
-    global_skills: |home| home.join("skills"),
-    project_skills: "",
-    hidden_commands: &[],
-    reset_commands: &[],
-    worktree: WorktreeHooks::DEFAULT,
-    protocol: ProtocolHooks::DEFAULT,
-    sign_in: SignIn {
-        program: "unavailable",
-        locate: |_| None,
-        args: &[],
-        logout_args: &[],
-        session_hint: "This adapter is unavailable in this build.",
-        run_hint: "This adapter is unavailable in this build.",
-    },
-    text_generation_launch: |_, _| Err("This adapter is unavailable in this build.".into()),
-    usage: None,
-    probe_session_meta: None,
-    copies_skills: false,
-    capabilities: capabilities::Capabilities::NONE,
-    steering: SteeringMode::QueueOnly,
-    steering_interrupts_tools: false,
-    steering_accepts_attachments: false,
-    steering_reason: Some("This adapter is unavailable in this build."),
-    mcp_off: &[],
-    reports: None,
-    native_sessions: None,
-    tidy: || {},
-};
-
 /// One value per harness, indexed exhaustively without hashing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct HarnessMap<T> {
-    claude: T,
-    codex: T,
-    opencode: T,
-    antigravity: T,
-}
+pub struct HarnessMap<T>([T; Harness::ALL.len()]);
 
 impl<T> HarnessMap<T> {
     pub fn get(&self, harness: Harness) -> &T {
-        match harness {
-            Harness::Claude => &self.claude,
-            Harness::Codex => &self.codex,
-            Harness::OpenCode => &self.opencode,
-            Harness::Antigravity => &self.antigravity,
-        }
+        &self.0[harness as usize]
     }
 
     pub fn get_mut(&mut self, harness: Harness) -> &mut T {
-        match harness {
-            Harness::Claude => &mut self.claude,
-            Harness::Codex => &mut self.codex,
-            Harness::OpenCode => &mut self.opencode,
-            Harness::Antigravity => &mut self.antigravity,
-        }
+        &mut self.0[harness as usize]
     }
 }
 
@@ -483,7 +482,7 @@ pub struct HarnessCatalog {
 }
 
 /// Ask `harness`'s ACP adapter for the models and permission modes it offers, using the same
-/// `initialize` -> `session/new` handshake for every harness (Claude Code, Codex, OpenCode, and Antigravity).
+/// `initialize` -> `session/new` handshake for every harness.
 pub fn probe(harness: Harness, cwd: &Path, env: &[(String, String)]) -> Result<HarnessCatalog, String> {
     let (program, args) = match std::env::var("M4CODE_ACP_SERVER").ok().filter(|s| !s.is_empty()) {
         Some(server) => (PathBuf::from(server), Vec::new()),
@@ -502,44 +501,12 @@ pub enum Reopen {
 }
 
 impl Harness {
-    pub const ALL: [Harness; 4] = [Self::Claude, Self::Codex, Self::OpenCode, Self::Antigravity];
-
-    const REGISTRY: &'static [(Self, &'static Adapter)] = &[
-        (Self::Claude, &claude::ADAPTER),
-        (Self::Codex, &codex::ADAPTER),
-        (Self::OpenCode, &opencode::ADAPTER),
-        (Self::Antigravity, &antigravity::ADAPTER),
-    ];
-
-    pub fn is_registered(self) -> bool {
-        Self::registered().any(|h| h == self)
-    }
-
     pub fn registered() -> impl Iterator<Item = Self> {
-        Self::REGISTRY.iter().map(|(id, _)| *id)
-    }
-
-    pub fn adapter(self) -> &'static Adapter {
-        Self::REGISTRY.iter().find(|(id, _)| *id == self)
-            .map_or(&UNAVAILABLE_ADAPTER, |(_, adapter)| *adapter)
+        Self::ALL.into_iter()
     }
 
     pub fn name(self) -> &'static str {
-        if self.is_registered() {
-            self.adapter().name
-        } else {
-            self.key()
-        }
-    }
-
-    /// The harness's short lowercase key, as saved settings and the `set_model` tool spell it.
-    pub fn key(self) -> &'static str {
-        match self {
-            Self::Claude => "claude",
-            Self::Codex => "codex",
-            Self::OpenCode => "opencode",
-            Self::Antigravity => "antigravity",
-        }
+        self.adapter().name
     }
 
     /// m4code owns session naming and navigation, model controls, permissions, and status across harnesses.
@@ -547,23 +514,6 @@ impl Harness {
     pub fn hides_command(self, name: &str) -> bool {
         matches!(name, "rename" | "model" | "effort" | "permissions" | "resume" | "status" | "quit" | "exit")
             || self.adapter().hidden_commands.contains(&name)
-    }
-
-    pub fn from_agent(agent: Agent) -> Self {
-        match agent {
-            Agent::Codex => Self::Codex,
-            Agent::OpenCode => Self::OpenCode,
-            Agent::Antigravity => Self::Antigravity,
-        }
-    }
-
-    pub fn agent(self) -> Option<Agent> {
-        match self {
-            Self::Claude => None,
-            Self::Codex => Some(Agent::Codex),
-            Self::OpenCode => Some(Agent::OpenCode),
-            Self::Antigravity => Some(Agent::Antigravity),
-        }
     }
 }
 
@@ -623,7 +573,12 @@ mod tests {
 
     #[test]
     fn the_store_names_harnesses_in_lowercase() {
-        assert_eq!(serde_json::to_value(Harness::OpenCode).unwrap(), json!("opencode"));
-        assert_eq!(serde_json::from_value::<Harness>(json!("claude")).unwrap(), Harness::Claude);
+        for harness in Harness::registered() {
+            assert_eq!(serde_json::to_value(harness).unwrap(), json!(harness.key()));
+            if let Some(agent) = harness.agent() {
+                assert_eq!(serde_json::to_value(agent).unwrap(), json!(harness.key()));
+                assert_eq!(Harness::from_agent(agent), harness);
+            }
+        }
     }
 }

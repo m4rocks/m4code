@@ -6,7 +6,7 @@ import { ChatMarkdown } from "@/chat/markdown/ChatMarkdown";
 import { ChatTimeline } from "@/chat/timeline/ChatTimeline";
 import { labeledOutput, titleInCwd, toolTextContent } from "@/chat/timeline/timeline.logic";
 import { HarnessLogo } from "@/components/HarnessLogo";
-import { cn } from "@/lib/utils";
+import { harnessColorClass } from "@/lib/harness";
 import type { ToolCall } from "@/protocol/ToolCall";
 import { loadThread, releaseThread } from "@/runtime/details";
 import { useSelection } from "@/runtime/selection";
@@ -14,7 +14,7 @@ import { useAppStore } from "@/runtime/store";
 import { SplitPaneFrame, SplitPaneHeader } from "@/shell/SplitPane";
 import { Spinner } from "@/ui/spinner";
 
-import { harnessColorClass, nativeToolPhase, subagentCurrentStep, subagentPhaseOfStatus, type SubagentPhase } from "./subagent.logic";
+import { nativeToolPhase, subagentCurrentStep, subagentPhaseOfStatus, type SubagentPhase } from "./subagent.logic";
 
 /**
  * Read-only transcript with controls for requests from the child beside the parent
@@ -197,7 +197,7 @@ export function SubagentPane({
     <SplitPaneFrame
       header={
         <SplitPaneHeader
-          icon={<HarnessLogo harness={harness} size={15} className={cn(harnessColorClass(harness))} />}
+          icon={<HarnessLogo harness={harness} size={15} className={harnessColorClass(harness)} />}
           title={thread?.title ?? "Subagent"}
           subtitle={thread?.model ?? undefined}
           badge={

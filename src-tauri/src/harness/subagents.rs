@@ -5,25 +5,12 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-/// A coding agent a custom subagent runs the task in. Its serde name is the key the mod reads in `M4CODE_SUBAGENTS`
-/// and the prefix of its agent types. Adding one takes a variant here, its place in `ALL`, and a `Provider` in its adapter.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Agent {
-    #[default]
-    Codex,
-    OpenCode,
-    Antigravity,
-}
+pub use super::Agent;
 
 /// How an agent runs as a custom subagent and shows in the sidebar. Each adapter holds its own.
 pub struct Provider {
     /// External usage dashboard URL shown in the sidebar when live limits polling is unavailable.
     pub dashboard_url: Option<&'static str>,
-    /// The name the settings page and the subagent's text use.
-    pub name: &'static str,
-    /// The key in `M4CODE_SUBAGENTS` and in the state file, and the start of every agent type name.
-    pub key: &'static str,
     /// The name Claude reads in the agent type's description.
     pub task_name: &'static str,
     /// What the user asks for, besides the model, when Claude should pick this agent.
@@ -37,8 +24,7 @@ pub struct Provider {
     pub server: &'static str,
     /// The failure when `program` can't be found.
     pub missing: &'static str,
-    /// Where "Allow cross-harness subagents" starts, before the user changes it. Kept here rather than in the
-    /// adapter's capabilities so a build without the adapter still saves the right default.
+    /// Where "Allow cross-harness subagents" starts, before the user changes it.
     pub cross_harness_default: bool,
     /// Arguments after `args` for one task's server, made ready here.
     pub task_args: fn(&super::runner::Request) -> Result<Vec<String>, String>,
@@ -65,11 +51,11 @@ impl<T> AgentMap<T> {
     }
 
     pub fn get(&self, agent: Agent) -> &T {
-        &self.0[agent.index()]
+        &self.0[agent as usize]
     }
 
     pub fn get_mut(&mut self, agent: Agent) -> &mut T {
-        &mut self.0[agent.index()]
+        &mut self.0[agent as usize]
     }
 }
 
@@ -80,28 +66,12 @@ impl<T: Default> Default for AgentMap<T> {
 }
 
 impl Agent {
-    /// In the order the settings page lists them.
-    pub const ALL: [Agent; 3] = [Agent::Codex, Agent::OpenCode, Agent::Antigravity];
-
-    pub fn provider(self) -> &'static Provider {
-        match self {
-            Agent::Codex => &super::codex::PROVIDER,
-            Agent::OpenCode => &super::opencode::PROVIDER,
-            Agent::Antigravity => &super::antigravity::PROVIDER,
-        }
-    }
-
-    /// Its place in `ALL`.
-    fn index(self) -> usize {
-        Agent::ALL.iter().position(|a| *a == self).expect("every agent is in ALL")
-    }
-
     pub fn name(self) -> &'static str {
-        self.provider().name
+        super::Harness::from_agent(self).name()
     }
 
     pub fn key(self) -> &'static str {
-        self.provider().key
+        super::Harness::from_agent(self).key()
     }
 }
 

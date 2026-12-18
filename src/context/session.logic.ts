@@ -3,23 +3,10 @@ import type { HarnessInfo } from "@/protocol/HarnessInfo";
 import type { LimitPolicy } from "@/protocol/LimitPolicy";
 
 /**
- * What happens when a usage window runs out (D48), one choice in Settings for every session, and the
- * harnesses' names.
+ * What happens when a usage window runs out (D48), one choice in Settings for every session.
  */
 
 export type LimitKind = "pause" | "autoResume" | "handoff";
-
-const HARNESS_LABELS: Record<Harness, string> = {
-  claude: "Claude Code",
-  codex: "Codex",
-  opencode: "OpenCode",
-  antigravity: "Antigravity",
-};
-
-/** The product name of a harness, as its own brand writes it. */
-export function harnessLabel(harness: Harness): string {
-  return HARNESS_LABELS[harness];
-}
 
 export const LIMIT_KINDS: LimitKind[] = ["pause", "autoResume", "handoff"];
 
