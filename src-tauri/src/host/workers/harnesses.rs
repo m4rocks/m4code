@@ -721,10 +721,13 @@ async fn install(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
     .await
     .map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()))??;
     let host_for_exit = host.clone();
-    let on_exit: Box<dyn FnOnce(Option<i32>) + Send> = Box::new(move |_code| {
+    let on_exit: Box<dyn FnOnce(Option<i32>) + Send> = Box::new(move |code| {
         drop(guard);
         invalidate_auth_cache(Some(harness));
         crate::platform::reload_path();
+        if code == Some(0) {
+            enable_installed_harness(&host_for_exit, harness);
+        }
         host_for_exit.refresh_harnesses();
         host_for_exit.refresh_models();
     });
@@ -824,6 +827,27 @@ async fn prepare_auth(host: &Host, harness: Harness, logout: bool) -> Result<(Ma
     })
     .await
     .map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()))?
+}
+
+fn enable_installed_harness(host: &Host, harness: Harness) {
+    let before = host.settings();
+    if let Some(after) = with_harness_enabled(&before, harness)
+        && let Err(why) = host.save_settings(&before, &after)
+    {
+        tracing::warn!(harness = harness.key(), %why, "installed harness could not be enabled automatically");
+    }
+}
+
+fn with_harness_enabled(settings: &Settings, harness: Harness) -> Option<Settings> {
+    if settings.harness_enabled(harness) {
+        return None;
+    }
+    let mut enabled = settings.enabled_harnesses_list();
+    enabled.push(harness);
+    let ordered: Vec<Harness> = Harness::registered().filter(|candidate| enabled.contains(candidate)).collect();
+    let mut after = settings.clone();
+    after.enabled_harnesses = Some(ordered);
+    Some(after)
 }
 
 #[cfg(test)]
@@ -929,6 +953,14 @@ mod tests {
         assert!(claim_in_flight(Harness::Codex).is_err());
         drop(action);
         assert!(claim_in_flight(Harness::Codex).is_ok());
+    }
+
+    #[test]
+    fn enabling_an_installed_harness_preserves_registered_order() {
+        let settings = Settings { enabled_harnesses: Some(vec![Harness::Claude]), ..Settings::default() };
+        assert!(with_harness_enabled(&settings, Harness::Claude).is_none());
+        let after = with_harness_enabled(&settings, Harness::Codex).unwrap();
+        assert_eq!(after.enabled_harnesses_list(), vec![Harness::Claude, Harness::Codex]);
     }
 
     #[test]

@@ -11,6 +11,7 @@ import { useComposerDraft } from "@/composer/composerDraft";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
 import { usePendingSends } from "@/runtime/pendingSends";
+import { registerCommand } from "@/shell/commands/registry";
 
 import { Composer } from "./Composer";
 import { readDraft, resolveKeyIntent } from "./composer.logic";
@@ -636,5 +637,33 @@ describe("Composer", () => {
         enterNewline: true,
       }),
     ).toBe("menu");
+  });
+
+  it("guides users to set up an agent when starting a chat with no ready harness", () => {
+    const openHarnesses = vi.fn();
+    const off = registerCommand({ id: "settings.harnesses", title: "Manage coding agents", run: openHarnesses });
+    useAppStore.setState({
+      harnesses: [
+        {
+          harness: "claude",
+          name: "Claude Code",
+          enabled: true,
+          problem: "Not signed in",
+          models: [],
+          efforts: [],
+          permissions: [],
+          capabilities: [],
+          steering: "active",
+          steeringInterruptsTools: false,
+          steeringAcceptsAttachments: true,
+          commands: [],
+        },
+      ],
+    });
+    render(<Composer threadId={null} />);
+    expect(screen.getByText(/No coding agent is ready yet/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Set up agents" }));
+    expect(openHarnesses).toHaveBeenCalledTimes(1);
+    off();
   });
 });

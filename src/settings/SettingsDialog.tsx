@@ -594,6 +594,12 @@ export function SettingsDialog() {
           group: "Host",
           run: () => openSettings("devices", false),
         },
+        {
+          id: "settings.harnesses",
+          title: "Manage coding agents",
+          group: "General",
+          run: () => openSettings("harnesses", false),
+        },
       ]),
     [openSettings, page],
   );

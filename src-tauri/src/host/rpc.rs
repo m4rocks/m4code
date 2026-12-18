@@ -656,8 +656,14 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
         }
         "harness.doctor" => {
             super::workers::invalidate_harness_auth(None);
+            let refreshed = host.clone();
+            tokio::task::spawn_blocking(move || {
+                crate::platform::reload_path();
+                refreshed.refresh_harnesses();
+            })
+            .await
+            .map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()))?;
             host.refresh_models();
-            host.refresh_harnesses();
             Ok(serde_json::to_value(host.harnesses())?)
         }
         "devices.list" => {

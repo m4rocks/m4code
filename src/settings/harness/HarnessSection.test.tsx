@@ -271,4 +271,18 @@ describe("HarnessSection", () => {
     fireEvent.click(screen.getByRole("switch", { name: "Enable Claude Code" }));
     await waitFor(() => expect(writeHarness).toHaveBeenCalledWith("claude", "enabled_harnesses", ["codex"], "remote-mac"));
   });
+
+  it("loads each harness independently and disables turning off the last enabled harness", async () => {
+    vi.mocked(readHarness).mockImplementation((harness) => {
+      if (harness === "claude") return Promise.resolve({ ...claude, enabled: true });
+      return Promise.reject(new Error("Probe timed out"));
+    });
+    vi.mocked(refreshHarnesses).mockResolvedValue([]);
+    useAppStore.setState({ settings: null, harnesses: infos });
+    render(<HarnessSection />);
+
+    expect(await screen.findByText("Enabled · 2 models · cross-harness subagents on")).toBeDefined();
+    expect(await screen.findByText(/Probe timed out/)).toBeDefined();
+    expect(screen.getByRole("switch", { name: "Disable Claude Code" })).toHaveProperty("disabled", true);
+  });
 });

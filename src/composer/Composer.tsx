@@ -1,7 +1,7 @@
 import { PendingRequestCard } from "@/chat/dock/PendingRequests";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Editor, JSONContent } from "@tiptap/react";
-import { ArrowUp, Clock, CornerDownRight, Paperclip, Square, WifiOff } from "lucide-react";
+import { ArrowUp, Bot, Clock, CornerDownRight, Paperclip, Square, WifiOff } from "lucide-react";
 import { toast } from "sonner";
 
 import { HarnessLogo } from "@/components/HarnessLogo";
@@ -19,6 +19,8 @@ import { useSelection } from "@/runtime/selection";
 import { hostOffline, patchThreadOptimistic, useAppStore } from "@/runtime/store";
 import { resolveNewSessionTarget, useNewSessionTarget } from "@/sessions/newSession";
 import { followUpSetting, readSetting } from "@/settings/settings.logic";
+import { runCommand } from "@/shell/commands/registry";
+import { Button } from "@/ui/button";
 import { Spinner } from "@/ui/spinner";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/ui/tooltip";
 
@@ -619,6 +621,25 @@ export function Composer({
                     : unreachable
                       ? "is offline. Its conversation opens when it is back."
                       : "is offline. Messages send when it reconnects."}
+              </ComposerNotice>
+            )}
+
+            {threadId === null && !unreachable && harnesses.length > 0 && newSession.harness === null && (
+              <ComposerNotice
+                icon={<Bot />}
+                tone="warning"
+                action={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={() => runCommand("settings.harnesses")}
+                  >
+                    Set up agents
+                  </Button>
+                }
+              >
+                No coding agent is ready yet. Install or sign in to one to start a chat.
               </ComposerNotice>
             )}
 

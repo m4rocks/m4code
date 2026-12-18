@@ -102,7 +102,9 @@ function StepHeader({
 
 export function SetupWizard({ onComplete, hostId = null }: Props) {
   const platform = usePlatform();
-  const harnesses = useAppStore((s) => s.harnesses);
+  const harnesses = useAppStore((s) =>
+    hostId && s.environments[hostId] ? s.environments[hostId].harnesses : s.harnesses,
+  );
   const connected = useAppStore((s) => (hostId ? s.environments[hostId]?.status : s.status) === "open");
   const [step, setStep] = useState(0);
   const [busyHarness, setBusyHarness] = useState<Harness | null>(null);
@@ -557,6 +559,7 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
             hostId={hostId}
             onClose={() => setTerminalAction(null)}
             onFinished={handleRecheckHarnesses}
+            onNextAction={setTerminalAction}
           />
         </Suspense>
       )}

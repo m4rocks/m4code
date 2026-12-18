@@ -1,5 +1,5 @@
 import { ArrowLeft, Check, ChevronDown, Download, LogIn, LogOut, RefreshCw, X } from "lucide-react";
-import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { toast } from "sonner";
 
@@ -85,7 +85,9 @@ function RowAction({
 function HarnessRow({
   harness,
   config,
+  error,
   name,
+  canDisable,
   onOpen,
   onToggle,
   onAction,
@@ -94,7 +96,9 @@ function HarnessRow({
   harness: Harness;
   /** Missing while its settings load: the row is named, with nothing to flip yet. */
   config: HarnessConfig | undefined;
+  error: unknown;
   name: string;
+  canDisable: boolean;
   onOpen: () => void;
   onToggle: () => void;
   onAction: (action: HarnessTerminalAction) => void;
@@ -106,10 +110,14 @@ function HarnessRow({
       <SettingRow
         label={<HarnessName harness={harness} name={name} enabled={false} />}
         description={
-          <span className="inline-flex items-center gap-1.5">
-            <Spinner className="size-[13px]" />
-            Loading…
-          </span>
+          error ? (
+            <span className="text-warning">Couldn't read settings: {messageOf(error)}</span>
+          ) : (
+            <span className="inline-flex items-center gap-1.5">
+              <Spinner className="size-[13px]" />
+              Loading…
+            </span>
+          )
         }
         control={
           <>
@@ -179,6 +187,7 @@ function HarnessRow({
           <Switch
             aria-label={`${config.enabled ? "Disable" : "Enable"} ${name}`}
             checked={config.enabled}
+            disabled={config.enabled && !canDisable}
             onCheckedChange={onToggle}
           />
         </>
@@ -315,6 +324,7 @@ function HarnessDetail({
   name,
   enabled,
   hostId,
+  version,
   onBack,
   onChanged,
   onAction,
@@ -324,6 +334,7 @@ function HarnessDetail({
   /** The harnesses that are on now, which a switch writes back as a list. */
   enabled: Harness[];
   hostId?: string | null;
+  version: ReturnType<typeof agentUpdate>;
   onBack: () => void;
   onChanged: () => void;
   onAction: (action: HarnessTerminalAction) => void;
@@ -398,6 +409,7 @@ function HarnessDetail({
             <Switch
               aria-label={`Enable ${name}`}
               checked={config.enabled}
+              disabled={config.enabled && enabled.length === 1}
               onCheckedChange={() =>
                 write("enabled_harnesses", toggledHarnesses(enabled, harness), "That harness was not changed")
               }
@@ -409,7 +421,15 @@ function HarnessDetail({
             label="CLI installation"
             description={
               setup.installed ? (
-                <span className="block truncate font-mono">{setup.executable ?? "Installed on PATH"}</span>
+                <>
+                  <span className="block truncate font-mono">{setup.executable ?? "Installed on PATH"}</span>
+                  {version.status !== null ? (
+                    <span className="block truncate tabular-nums text-subtle-foreground">{version.status}</span>
+                  ) : null}
+                  {version.update?.command ? (
+                    <code className="block text-xs break-all text-muted-foreground">{version.update.command}</code>
+                  ) : null}
+                </>
               ) : (
                 <>
                   <span className="block">Not installed globally on this machine.</span>
@@ -420,7 +440,21 @@ function HarnessDetail({
               )
             }
             control={
-              setup.installed ? undefined : (
+              setup.installed ? (
+                version.update?.command ? (
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    aria-label={`Update ${name}`}
+                    disabled={version.checking}
+                    onClick={() => onAction({ harness, name, kind: "update" })}
+                    className="gap-1"
+                  >
+                    <Download aria-hidden className="size-3" />
+                    Update
+                  </Button>
+                ) : undefined
+              ) : (
                 <Button
                   variant="default"
                   size="xs"
@@ -651,20 +685,28 @@ export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
   });
 
   // Every harness's page reads one answer each, and every write asks for them again: the host holds the rules. A new
-  // `harnesses` event (a model lookup finished) changes `infos` and reads them again too. The last answers stay
-  // cached, so reopening the page draws them at once while it reads them behind.
-  const read = useQuery({
-    queryKey: ["harnessConfigs", host, JSON.stringify(infos)],
-    queryFn: async () => {
-      const list = await Promise.all(known.map((harness) => readHarness(harness, hostId)));
-      return Object.fromEntries(list.map((config) => [config.harness, config])) as Partial<Record<Harness, HarnessConfig>>;
-    },
-    enabled: targetReady,
-    gcTime: Infinity,
-    placeholderData: keepPreviousData,
+  // `harnesses` event (a model lookup finished) changes `infos` and reads them again too. Each harness loads
+  // independently so one slow probe does not block the rest, and the last answers stay cached across visits.
+  const reads = useQueries({
+    queries: known.map((harness) => {
+      const info = infos.find((item) => item.harness === harness);
+      return {
+        queryKey: ["harnessConfigs", host, harness, JSON.stringify(info)],
+        queryFn: () => readHarness(harness, hostId),
+        enabled: targetReady,
+        gcTime: Infinity,
+        placeholderData: keepPreviousData,
+      };
+    }),
   });
-  const configs = read.data ?? {};
-  const failure = read.error ?? doctor.error;
+  const configs: Partial<Record<Harness, HarnessConfig>> = {};
+  const errors: Partial<Record<Harness, unknown>> = {};
+  known.forEach((harness, index) => {
+    const query = reads[index];
+    if (query?.data !== undefined) configs[harness] = query.data;
+    if (query?.error) errors[harness] = query.error;
+  });
+  const failure = doctor.error;
 
   // Versions are checked on the first visit while the app runs, unless automatic checks are off, then by the
   // six-hourly check or the button.
@@ -699,6 +741,7 @@ export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
           name={nameOf(open)}
           enabled={enabled}
           hostId={hostId}
+          version={agentUpdate(report, open)}
           onBack={() => setOpen(null)}
           onChanged={reload}
           onAction={setTerminalAction}
@@ -715,7 +758,9 @@ export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
                 key={harness}
                 harness={harness}
                 config={configs[harness]}
+                error={errors[harness]}
                 name={nameOf(harness)}
+                canDisable={enabled.length > 1}
                 onOpen={() => setOpen(harness)}
                 onToggle={() => flipEnabled(harness)}
                 onAction={setTerminalAction}
@@ -738,9 +783,15 @@ export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
             action={terminalAction}
             hostId={hostId}
             onClose={() => setTerminalAction(null)}
+            onNextAction={setTerminalAction}
             onFinished={() => {
               reload();
-              if (terminalAction.kind === "update" && target !== null) void checkUpdates(target);
+              if (
+                target !== null &&
+                (terminalAction.kind === "update" || (terminalAction.kind === "install" && report !== undefined))
+              ) {
+                void checkUpdates(target);
+              }
             }}
           />
         </Suspense>

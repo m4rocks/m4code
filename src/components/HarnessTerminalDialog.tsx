@@ -1,4 +1,4 @@
-import { CheckCircle2, CircleAlert, RotateCw } from "lucide-react";
+import { CheckCircle2, CircleAlert, LogIn, RotateCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { HarnessLogo } from "@/components/HarnessLogo";
@@ -70,6 +70,7 @@ function HarnessTerminalSession({
   onFinished,
   onBusyChange,
   onRetry,
+  onNextAction,
   onClose,
 }: {
   action: HarnessTerminalAction;
@@ -78,6 +79,7 @@ function HarnessTerminalSession({
   onFinished: () => void;
   onBusyChange: (busy: boolean) => void;
   onRetry: () => void;
+  onNextAction?: (action: HarnessTerminalAction) => void;
   onClose: () => void;
 }) {
   const commandRef = useRef("");
@@ -201,9 +203,26 @@ function HarnessTerminalSession({
             </Button>
           ) : null}
           {succeeded ? (
-            <Button type="button" size="sm" onClick={onClose}>
-              Done
-            </Button>
+            action.kind === "install" && onNextAction ? (
+              <>
+                <Button type="button" variant="outline" size="sm" onClick={onClose}>
+                  Done
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => onNextAction({ harness: action.harness, name: action.name, kind: "signIn" })}
+                  className="gap-1.5"
+                >
+                  <LogIn aria-hidden className="size-3.5" />
+                  Sign in
+                </Button>
+              </>
+            ) : (
+              <Button type="button" size="sm" onClick={onClose}>
+                Done
+              </Button>
+            )
           ) : (
             <Button type="button" variant="outline" size="sm" onClick={onClose}>
               {busy && !disconnected ? "Cancel" : "Close"}
@@ -224,11 +243,13 @@ export function HarnessTerminalDialog({
   hostId,
   onClose,
   onFinished,
+  onNextAction,
 }: {
   action: HarnessTerminalAction | null;
   hostId?: string | null;
   onClose: () => void;
   onFinished: () => void;
+  onNextAction?: (action: HarnessTerminalAction) => void;
 }) {
   const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -270,6 +291,7 @@ export function HarnessTerminalDialog({
             onFinished={onFinished}
             onBusyChange={setBusy}
             onRetry={() => setAttempt((count) => count + 1)}
+            onNextAction={onNextAction}
             onClose={onClose}
           />
         ) : null}
