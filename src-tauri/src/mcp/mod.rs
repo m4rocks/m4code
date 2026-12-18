@@ -149,11 +149,23 @@ archive_session archives or unarchives a session; call it only when the user ask
 const MODEL_ROUTING: &str = "Never invoke another model through a CLI, script or direct API for advice or delegated work. \
 Use only m4code MCP for that. If unavailable, report the limitation.";
 
-const DELEGATION: &str = " Discover and use spawn_subagent for reviews, second opinions and other delegated tasks. \
-Use list_models when available to identify a requested model.";
+const DELEGATION: &str = " Decide for yourself whether to delegate. When you do (reviews, second opinions or other work), \
+discover and use spawn_subagent rather than your own subagent or task tools. Use list_models when available to identify a requested model.";
+
+/// The model reaches for m4code's own tools before improvising its own way to do the same thing.
+const PREFER_M4CODE: &str = " Decide what to do on your own judgment. When m4code offers a way to do it \
+(its MCP tools, subagents or generative UI), use that over your built-in tools or a workaround of your own.";
+
+/// Choices belong in m4code's question UI, where the user picks one or types their own.
+const CHOICES: &str = " When the user has to choose between options, ask with ask_user or ask_user_async \
+instead of listing the options in your reply.";
 
 pub fn prompt_guidance(off: &[&str], has_targets: bool) -> String {
     let mut text = MODEL_ROUTING.to_string();
+    text += PREFER_M4CODE;
+    if !is_off(off, "ask_user") {
+        text += CHOICES;
+    }
     if has_targets && !is_off(off, "spawn_subagent") {
         text += DELEGATION;
     }
@@ -263,7 +275,7 @@ fn instructions(off: &[&str], has_targets: bool) -> String {
         }
     }
     if on("ask_user") {
-        text += " To ask the user a question in m4code's UI, use m4code's ask tools instead of any built-in question tool: \
+        text += " To ask the user a question or offer a choice, use m4code's ask tools instead of any built-in question tool: \
 ask_user waits for the answer; ask_user_async shows the question and returns at once, and the answer arrives later as the user's next message, \
 so use it when you can go on without the answer or the user may take a while. The user can always type an answer of their own instead of an option.";
     }
@@ -826,7 +838,7 @@ mod tests {
         for off in [&[][..], &[PREFER_OWN_TOOLS][..], &["sessions"][..], &["model"][..]] {
             let text = instructions(off, true);
             assert!(text.contains("Never invoke another model through a CLI"));
-            assert_eq!(text.contains("spawn_subagent for reviews"), !off.contains(&"sessions"));
+            assert_eq!(text.contains("use spawn_subagent rather than your own"), !off.contains(&"sessions"));
             assert!(!instructions(off, false).contains("spawn_subagent"));
         }
     }
@@ -864,7 +876,7 @@ mod tests {
         tools.load_workspace();
         let text = tools.instructions();
         assert!(text.contains(" Links:"), "{text}");
-        assert!(!text.contains("ask_user waits"), "{text}");
+        assert!(!text.contains("ask_user"), "{text}");
         assert!(text.contains("Your workspace at session start is"), "{text}");
         assert!(!text.contains("spawn_subagent"));
         assert_eq!(text, session_instructions(&["ask_user"], Some(&session::workspace(dir.path(), None)), false));
