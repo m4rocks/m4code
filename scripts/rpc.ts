@@ -41,14 +41,16 @@ function startHost(): Promise<{ proc: ChildProcess; url: string; token: string }
   });
   hosts.push(proc);
   return (async () => {
-    let text = "";
-    for await (const chunk of proc.stdout!) {
-      text += String(chunk);
-      if (/listening on http:\/\/\S+/.test(text)) break;
-    }
-    if (!/listening on http:\/\/\S+/.test(text)) throw new Error("host exited before listening: " + text);
-    // Keep reading what the host prints, so a full pipe never stalls it.
-    proc.stdout!.resume();
+    // Listen rather than iterate: leaving a `for await` destroys the stream, and the host's next line would then
+    // hit a closed pipe and kill it. The listener stays, so the pipe keeps draining and never stalls the host.
+    await new Promise<void>((resolve, reject) => {
+      let text = "";
+      proc.stdout!.on("data", (chunk) => {
+        text += String(chunk);
+        if (/listening on http:\/\/\S+/.test(text)) resolve();
+      });
+      proc.once("exit", () => reject(new Error("host exited before listening: " + text)));
+    });
     // The host keeps its token off the console; it writes it, with its address, to host.json in its data folder.
     const { token, url } = JSON.parse(readFileSync(join(data, "host.json"), "utf8")) as { token: string; url: string };
     return { proc, url: `${url}?token=${token}`, token };
