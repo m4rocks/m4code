@@ -56,6 +56,13 @@ export function settingChoice<T extends string>(
     : fallback;
 }
 
+export type FollowUp = "queue" | "steer";
+
+/** What a message sent mid-turn does; steering is what a fresh install does (`store::FollowUp`). */
+export function followUpSetting(settings: JsonValue | null): FollowUp {
+  return settingChoice(settings, "follow_up", ["queue", "steer"] as const, "steer");
+}
+
 export const THEMES: readonly Theme[] = ["system", "dark", "light"];
 
 /** The client's theme; `system` follows the OS, which is what a fresh install shows. */

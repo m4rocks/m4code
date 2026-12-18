@@ -18,7 +18,7 @@ import { usePendingSends } from "@/runtime/pendingSends";
 import { useSelection } from "@/runtime/selection";
 import { hostOffline, patchThreadOptimistic, useAppStore } from "@/runtime/store";
 import { resolveNewSessionTarget, useNewSessionTarget } from "@/sessions/newSession";
-import { readSetting, settingChoice } from "@/settings/settings.logic";
+import { followUpSetting, readSetting } from "@/settings/settings.logic";
 import { Spinner } from "@/ui/spinner";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/ui/tooltip";
 
@@ -191,7 +191,7 @@ export function Composer({
 
   const working = isBusy(summary?.status);
   const sentPending = usePendingSends((s) => threadId !== null && (s.byThread[threadId]?.length ?? 0) > 0);
-  const followUp = settingChoice(settings, "follow_up", ["queue", "steer"] as const, "queue");
+  const followUp = followUpSetting(settings);
 
   const fallback: NewSessionDraft =
     threadId === null

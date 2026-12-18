@@ -61,6 +61,9 @@ interface Asking extends Question {
   act: () => void;
 }
 
+/** How long a folder's branches and worktrees stay cached after its last composer closes. */
+const KEEP = 30 * 60_000;
+
 const BASE_LABEL: Record<WorktreeBase, string> = { main: "Default branch", current: "Current commit" };
 
 type Tab = "worktrees" | "branches";
@@ -102,18 +105,36 @@ export function GitChip({
   const [base, setBase] = useState<WorktreeBase>(choice?.base ?? "main");
   const [asking, setAsking] = useState<Asking | null>(null);
   const client = useQueryClient();
+  // Both lists load with the composer and stay cached per folder, so the picker opens on the last answer and
+  // re-reads them behind it (`openPicker`) instead of starting from a spinner.
+  const branchesKey = ["branches", hostId ?? null, cwd];
+  const worktreesKey = ["worktrees", hostId ?? null, cwd];
   const branches = useQuery<Branches>({
-    queryKey: ["branches", hostId ?? null, cwd],
+    queryKey: branchesKey,
     queryFn: () => api.branches(cwd ?? "", hostId),
     enabled: cwd !== null,
     staleTime: 15_000,
+    gcTime: KEEP,
   });
   const worktrees = useQuery<WorktreeList>({
-    queryKey: ["worktrees", hostId ?? null, cwd],
+    queryKey: worktreesKey,
     queryFn: () => api.worktrees(cwd ?? "", hostId),
-    enabled: cwd !== null && open,
-    staleTime: 5_000,
+    enabled: cwd !== null,
+    staleTime: 15_000,
+    gcTime: KEEP,
   });
+  /**
+   * Draw `change` at once; the returned undo puts the old answer back if the host refuses. A read already on its way
+   * (the picker re-reads on open) is cancelled first so it cannot land over the change.
+   */
+  const patch = async <T,>(key: unknown[], change: (old: T) => T) => {
+    await client.cancelQueries({ queryKey: key });
+    const before = client.getQueryData<T>(key);
+    if (before !== undefined) client.setQueryData<T>(key, change(before));
+    return () => {
+      if (before !== undefined) client.setQueryData<T>(key, before);
+    };
+  };
   const current = branches.data?.current ?? null;
   const linked =
     threadId !== null
@@ -134,9 +155,11 @@ export function GitChip({
     if (cwd === null || name === current) return;
     setOpen(false);
     setSwitching(true);
+    const undo = await patch<Branches>(branchesKey, (old) => ({ ...old, current: name }));
     try {
       toast.success(await api.switchBranch(cwd, name, false, hostId));
     } catch (cause) {
+      undo();
       toast.error(`Could not switch to ${name}`, { description: messageOf(cause) });
     } finally {
       setSwitching(false);
@@ -207,10 +230,17 @@ export function GitChip({
       setAsking({
         ...removalQuestion(left),
         act: () => {
+          const hidden = patch<WorktreeList>(worktreesKey, (old) => ({
+            ...old,
+            worktrees: old.worktrees.filter((other) => other.folder !== row.folder),
+          }));
           void api
             .removeWorktree(row.folder, main, left.files > 0, hostId)
             .then((message) => toast.success(message))
-            .catch((cause: unknown) => toast.error(`Could not remove ${row.label}`, { description: messageOf(cause) }))
+            .catch(async (cause: unknown) => {
+              (await hidden)();
+              toast.error(`Could not remove ${row.label}`, { description: messageOf(cause) });
+            })
             .finally(refresh);
           if (choice && !choice.isNew && choice.name === row.folder) onChoose?.(null);
         },
@@ -244,7 +274,10 @@ export function GitChip({
         open={open}
         onOpenChange={(next) => {
           setOpen(next);
-          if (!next) {
+          if (next) {
+            if (branches.isStale) void branches.refetch();
+            if (worktrees.isStale) void worktrees.refetch();
+          } else {
             setQuery("");
             setDraft("");
           }

@@ -1,0 +1,168 @@
+import { useEffect, useState } from "react";
+import { toast } from "sonner";
+import { create } from "zustand";
+
+import { messageOf } from "@/lib/errors";
+import { usePlatform } from "@/platform/usePlatform";
+import type { Harness } from "@/protocol/Harness";
+import { call } from "@/runtime/api";
+import { useAppStore } from "@/runtime/store";
+import { Button } from "@/ui/button";
+import { Switch } from "@/ui/switch";
+
+import { SettingRow, SettingsSection } from "./rows";
+import { settingFlag } from "./settings.logic";
+import { writeSetting } from "./writer";
+
+export interface Versions {
+  current: string | null;
+  latest: string | null;
+  command: string | null;
+}
+
+/** One host's last check: m4code itself (desktop only) and each coding agent, kept across visits to Settings. */
+interface Report {
+  checking: boolean;
+  app?: string | null;
+  error?: string;
+  agents: Partial<Record<Harness, Versions | null | string>>;
+}
+
+const useReports = create<Record<string, Report>>(() => ({}));
+
+export function useUpdateReport(hostId: string | null | undefined): Report | undefined {
+  return useReports((s) => (hostId ? s[hostId] : undefined));
+}
+
+export function upgradeAvailable({ current, latest }: Versions) {
+  const stable = /^\d+\.\d+\.\d+$/;
+  return current !== null && latest !== null && stable.test(current) && stable.test(latest)
+    && latest.localeCompare(current, "en", { numeric: true }) > 0;
+}
+
+/**
+ * Check every coding agent on `id`, and m4code itself when `desktop` is given. A check without `desktop` keeps the
+ * last m4code answer, so the Harnesses page and About can each run their own.
+ */
+export async function checkUpdates(id: string, desktop?: () => Promise<string | null>) {
+  const env = useAppStore.getState().environments[id];
+  const previous = useReports.getState()[id];
+  if (!env || env.status !== "open" || previous?.checking) return;
+  const result: Report = desktop
+    ? { checking: true, agents: {} }
+    : { checking: true, app: previous?.app, error: previous?.error, agents: {} };
+  const publish = () => useReports.setState({ [id]: { ...result, agents: { ...result.agents } } });
+  publish();
+  const checks = env.harnesses.map(async ({ harness }) => {
+    try {
+      result.agents[harness] = await call<Versions | null>("harness.checkUpdate", { harness }, id);
+    } catch (error) {
+      result.agents[harness] = messageOf(error);
+    }
+    publish();
+  });
+  if (desktop) {
+    try {
+      result.app = await desktop();
+    } catch (error) {
+      result.error = messageOf(error);
+    }
+    publish();
+  }
+  await Promise.all(checks);
+  result.checking = false;
+  useReports.setState({ [id]: result });
+  return result;
+}
+
+/** What a harness row says about its version, and the update it offers when there is one. */
+export function agentUpdate(report: Report | undefined, harness: Harness) {
+  const info = report?.agents[harness];
+  const versions = info !== null && typeof info === "object" ? info : null;
+  const status = typeof info === "string" ? info : info === null ? null
+    : !info ? report?.checking ? "Checking for updates..." : null
+    : !info.current || !info.latest ? `${info.current ?? "Unknown version"} · update check failed`
+    : info.current === info.latest ? `${info.current} · up to date`
+    : `${info.current} · latest ${info.latest}`;
+  return { status, update: versions && upgradeAvailable(versions) ? versions : null, checking: report?.checking === true };
+}
+
+/** The desktop app checks the primary host every six hours and offers the page that has something to install. */
+export function useUpdateChecks(open: (page: "about" | "harnesses") => void) {
+  const platform = usePlatform();
+  const id = useAppStore((s) => s.primaryHostId);
+  const automatic = useAppStore((s) => settingFlag(s.settings, "auto_update", true));
+  const connected = useAppStore((s) => s.status === "open");
+  useEffect(() => {
+    if (!platform?.checkUpdate || !id || !automatic || !connected) return;
+    let active = true;
+    const run = async () => {
+      const result = await checkUpdates(id, platform.checkUpdate);
+      if (!active || !result) return;
+      const agents = Object.values(result.agents).some((v) => v && typeof v !== "string" && upgradeAvailable(v));
+      if (result.app || agents) {
+        toast("Updates available", {
+          id: "updates", duration: 15000,
+          action: { label: "Review", onClick: () => open(result.app ? "about" : "harnesses") },
+        });
+      }
+    };
+    const first = setTimeout(run, 15000);
+    const interval = setInterval(run, 6 * 60 * 60 * 1000);
+    return () => {
+      active = false;
+      clearTimeout(first);
+      clearInterval(interval);
+    };
+  }, [platform, id, automatic, connected, open]);
+}
+
+/** Checks `hostId` now; with `desktop`, m4code itself as well. */
+export function CheckUpdatesButton({ hostId, desktop, disabled }: {
+  hostId: string;
+  desktop?: () => Promise<string | null>;
+  disabled?: boolean;
+}) {
+  const checking = useUpdateReport(hostId)?.checking === true;
+  return (
+    <Button size="sm" variant="outline" onClick={() => void checkUpdates(hostId, desktop)} disabled={checking || disabled}>
+      {checking ? "Checking..." : "Check for updates"}
+    </Button>
+  );
+}
+
+/** Settings → About: m4code's own version on this host, and the signed desktop release that replaces it. */
+export function AppUpdatesSection({ hostId }: { hostId: string }) {
+  const platform = usePlatform();
+  const env = useAppStore((s) => s.environments[hostId]);
+  const report = useUpdateReport(hostId);
+  const [installing, setInstalling] = useState(false);
+  const desktop = platform?.checkUpdate;
+  const automatic = settingFlag(env?.settings ?? null, "auto_update", true);
+  const restart = async () => {
+    setInstalling(true);
+    try {
+      await platform?.installUpdate?.();
+    } catch (error) {
+      toast.error(messageOf(error));
+      setInstalling(false);
+    }
+  };
+  return (
+    <SettingsSection title="Software" action={desktop && <CheckUpdatesButton hostId={hostId} desktop={desktop} disabled={installing} />}>
+      <SettingRow className="md:py-2" label={`m4code ${env?.welcome?.host.version ?? ""}`}
+        description={!desktop ? "Open the desktop app on this device to update m4code."
+          : report?.error ?? (report?.app ? `${report.app} is ready. Finish active sessions before restarting.`
+            : report?.app === null ? "Up to date" : "Check for a signed desktop release.")}
+        control={desktop && report?.app && <Button size="sm" disabled={installing} onClick={restart}>Restart and update</Button>}
+      />
+      {desktop && (
+        <SettingRow className="md:py-2" label="Automatic checks"
+          description="The desktop app checks m4code and your coding agents every six hours. You choose when to install."
+          control={<Switch aria-label="Automatic checks" checked={automatic}
+            onCheckedChange={(next) => writeSetting("auto_update", next, hostId)} />}
+        />
+      )}
+    </SettingsSection>
+  );
+}

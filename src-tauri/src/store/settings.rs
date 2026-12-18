@@ -113,7 +113,8 @@ pub struct Settings {
     /// Whether m4code automatically compacts conversation context between turns (Settings → General).
     #[serde(default = "default_auto_compact")]
     pub auto_compact: bool,
-    #[serde(default)]
+    /// Compact once shortly before the estimated prompt cache expiry after a turn (Settings → Sessions).
+    #[serde(default = "default_true")]
     pub idle_compact: bool,
     #[serde(default)]
     pub cache_minutes: BTreeMap<String, u64>,
@@ -140,7 +141,7 @@ pub struct Settings {
     pub notify_limited: bool,
     /// Archiving a session removes the worktree m4code made for it, without asking, once its changes are merged
     /// (Settings → Sessions; `host::worktrees::remove_if_merged`).
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub remove_merged_worktrees: bool,
     #[serde(default = "default_true")]
     pub auto_archive_github: bool,
@@ -191,7 +192,7 @@ impl Default for Settings {
             skills: Default::default(),
             follow_up: Default::default(),
             auto_compact: default_auto_compact(),
-            idle_compact: false,
+            idle_compact: true,
             cache_minutes: BTreeMap::new(),
             auto_compact_threshold: default_auto_compact_threshold(),
             usage_display: Default::default(),
@@ -201,7 +202,7 @@ impl Default for Settings {
             notify_needs_you: true,
             notify_failed: true,
             notify_limited: true,
-            remove_merged_worktrees: false,
+            remove_merged_worktrees: true,
             auto_archive_github: true,
             wake_lock: true,
             close_to_tray: true,
@@ -227,9 +228,9 @@ pub enum UsageDisplay {
 #[serde(rename_all = "snake_case")]
 pub enum FollowUp {
     /// Wait for the turn to end.
-    #[default]
     Queue,
     /// Reach the agent in the turn it is working on when the harness advertises support.
+    #[default]
     Steer,
 }
 
@@ -465,9 +466,10 @@ mod tests {
     }
 
     #[test]
-    fn messages_mid_turn_queue_unless_the_user_chose_to_steer() {
+    fn messages_mid_turn_steer_unless_the_user_chose_to_queue() {
         let older: super::Settings = serde_json::from_str("{}").unwrap();
-        assert_eq!(older.follow_up, FollowUp::Queue, "the default Enter action queues while a turn is running");
+        assert_eq!(older.follow_up, FollowUp::Steer, "the default Enter action steers while a turn is running");
+        assert!(older.idle_compact && older.remove_merged_worktrees);
         let queue: super::Settings = serde_json::from_str(r#"{"follow_up":"queue"}"#).unwrap();
         assert_eq!(queue.follow_up, FollowUp::Queue);
     }

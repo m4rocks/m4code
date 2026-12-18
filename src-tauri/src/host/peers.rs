@@ -1177,7 +1177,7 @@ mod tests {
 
         // Simulate settings persisted before peer sync existed: stored in `environment`, nothing in `sync`.
         let mut legacy = crate::store::Settings {
-            follow_up: crate::store::FollowUp::Steer,
+            follow_up: crate::store::FollowUp::Queue,
             auto_compact_threshold: 50,
             shell: Some("/bin/zsh".into()),
             ..crate::store::Settings::default()
@@ -1188,7 +1188,7 @@ mod tests {
         assert!(a.db.settings_in_scope(SYNC_SCOPE).is_empty());
 
         let payload_a = build_sync_payload(&a);
-        assert_eq!(payload_a.settings.get("follow_up").map(|e| (&e.value, e.updated_at)), Some((&json!("steer"), BASELINE_SYNC_TS)));
+        assert_eq!(payload_a.settings.get("follow_up").map(|e| (&e.value, e.updated_at)), Some((&json!("queue"), BASELINE_SYNC_TS)));
         assert_eq!(payload_a.settings.get("auto_compact_threshold").map(|e| e.value.clone()), Some(json!(50)));
         assert_eq!(payload_a.settings.get("new_session.model").map(|e| e.value.clone()), Some(json!("opus")));
         assert_eq!(payload_a.settings.get("client.theme").map(|e| e.value.clone()), Some(json!("dark")));
@@ -1199,7 +1199,7 @@ mod tests {
         b.set_setting("auto_compact_threshold", json!(75)).unwrap();
         let (_reply, changed) = apply_sync_payload(&b, payload_a.clone()).await;
         assert!(changed);
-        assert_eq!(b.settings().follow_up, crate::store::FollowUp::Steer);
+        assert_eq!(b.settings().follow_up, crate::store::FollowUp::Queue);
         assert_eq!(b.settings().new_session.model.as_deref(), Some("opus"));
         assert_eq!(b.settings_value()["client"]["theme"], json!("dark"));
         assert_eq!(b.settings().auto_compact_threshold, 75, "explicit edit on B beats A's baseline");

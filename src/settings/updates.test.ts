@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { upgradeAvailable } from "./UpdatesSection";
+import { upgradeAvailable } from "./updates";
 
 describe("coding agent updates", () => {
   it.each([
