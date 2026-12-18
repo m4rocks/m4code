@@ -202,26 +202,29 @@ pub(super) struct Resolver<'a> {
     alias: Option<&'a str>,
     /// Go module folder (`""` or `dir/`) to its module path from `go.mod`.
     go_modules: &'a HashMap<String, String>,
-    /// Python modules and JVM classes by their path without extension; `__init__.py` under its package's path.
-    modules: SuffixIndex,
+    /// Python modules by their path without extension; `__init__.py` under its package's path.
+    python: SuffixIndex,
+    /// Java and Kotlin classes by their path without extension.
+    jvm: SuffixIndex,
     /// C and C++ files by their full path.
     headers: SuffixIndex,
 }
 
 impl<'a> Resolver<'a> {
     pub(super) fn new(files: &'a BTreeSet<String>, alias: Option<&'a str>, go_modules: &'a HashMap<String, String>) -> Self {
-        let mut modules = SuffixIndex::default();
+        let mut python = SuffixIndex::default();
+        let mut jvm = SuffixIndex::default();
         let mut headers = SuffixIndex::default();
         for file in files {
             let Some((stem, extension)) = file.rsplit_once('.') else { continue };
             match Family::of(extension) {
-                Some(Family::Python) => modules.insert(stem.strip_suffix("/__init__").unwrap_or(stem), file),
-                Some(Family::Jvm) => modules.insert(stem, file),
+                Some(Family::Python) => python.insert(stem.strip_suffix("/__init__").unwrap_or(stem), file),
+                Some(Family::Jvm) => jvm.insert(stem, file),
                 Some(Family::C) => headers.insert(file, file),
                 _ => {}
             }
         }
-        Self { files, alias, go_modules, modules, headers }
+        Self { files, alias, go_modules, python, jvm, headers }
     }
 
     /// `base` is the Rust crate folder or the Go module folder the importing file belongs to.
@@ -231,7 +234,7 @@ impl<'a> Resolver<'a> {
             Family::Rust => resolve_rust(self.files, base?, from, specifier),
             Family::Python => self.resolve_python(from, specifier),
             Family::Go => self.resolve_go(base?, specifier),
-            Family::Jvm => self.resolve_dotted(specifier.split('.').collect(), from),
+            Family::Jvm => resolve_dotted(&self.jvm, specifier.split('.').collect(), from),
             Family::C => {
                 let dir = from.rsplit_once('/').map_or("", |(dir, _)| dir);
                 let local = normalize(&format!("{dir}/{specifier}"));
@@ -241,21 +244,10 @@ impl<'a> Resolver<'a> {
         target.filter(|to| to != from)
     }
 
-    /// The longest leading part of a dotted name that is a module: `a.b.Name` is `a/b`.
-    fn resolve_dotted(&self, mut parts: Vec<&str>, from: &str) -> Option<String> {
-        while !parts.is_empty() {
-            if let Some(file) = self.modules.find(&parts.join("/"), from) {
-                return Some(file);
-            }
-            parts.pop();
-        }
-        None
-    }
-
     fn resolve_python(&self, from: &str, specifier: &str) -> Option<String> {
         let dots = specifier.len() - specifier.trim_start_matches('.').len();
         if dots == 0 {
-            return self.resolve_dotted(specifier.split('.').collect(), from);
+            return resolve_dotted(&self.python, specifier.split('.').collect(), from);
         }
         // One dot is the importer's own package; each further dot climbs one.
         let mut folder: Vec<&str> = from.split('/').collect();
@@ -284,6 +276,19 @@ impl<'a> Resolver<'a> {
             .find(|f| !f[dir.len()..].contains('/') && f.ends_with(".go") && !f.ends_with("_test.go"))
             .cloned()
     }
+}
+
+/// The longest leading part of a dotted name that is a module: `a.b.Name` is `a/b`. A dotted name never shrinks to
+/// one segment, because a bare tail such as `http` in `http.client` would match any project folder of that name.
+fn resolve_dotted(index: &SuffixIndex, mut parts: Vec<&str>, from: &str) -> Option<String> {
+    let shortest = parts.len().min(2);
+    while parts.len() >= shortest {
+        if let Some(file) = index.find(&parts.join("/"), from) {
+            return Some(file);
+        }
+        parts.pop();
+    }
+    None
 }
 
 /// `a/./b/../c` is `a/c`; `None` when it climbs above the root.

@@ -51,7 +51,7 @@ pub(super) async fn scan(host: &std::sync::Arc<Host>, params: Value) -> Result<V
         root: String,
     }
     let root = guarded(host, &parse::<Request>(params)?.root)?;
-    static SCANS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    // The pane asks again rather than queue behind other scans.
     let permit = SCANS.try_acquire().map_err(|_| super::RpcError::new(super::ErrorCode::Failed, "Two scans are running. Try again shortly."))?;
     let host_ref = host.clone();
     run(move || {
@@ -62,9 +62,16 @@ pub(super) async fn scan(host: &std::sync::Arc<Host>, params: Value) -> Result<V
     }).await
 }
 
-/// The scan, indexed for the wire, without the components.
-pub(in crate::host::workers) fn scan_blocking(root: &Path) -> Architecture {
-    snapshot(root).indexed()
+/// At most two scans read source at once, whoever asks: the pane, a mapping, an export or an agent's tool.
+static SCANS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
+/// The scan, indexed for the wire, without the components; it waits for a free scan slot.
+pub(in crate::host::workers) async fn scan_throttled(root: std::path::PathBuf) -> Result<Architecture, String> {
+    let permit = SCANS.acquire().await.map_err(|e| e.to_string())?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        snapshot(&root).indexed()
+    }).await.map_err(|e| e.to_string())
 }
 
 const FILE_LIMIT: usize = 2500;
@@ -414,6 +421,10 @@ mod tests {
             ("py/app/models.py", "class User: pass"),
             ("py/app/views.py", "from .models import User\nfrom . import util\nimport app.models as m\nfrom os import path"),
             ("py/app/util.py", ""),
+            // Standard-library names never resolve to a project folder that shares a segment, nor across languages.
+            ("py/app/net.py", "from http.client import HTTPConnection\nimport logging.handlers\nimport com.shop.Thing"),
+            ("py/app/http/__init__.py", ""),
+            ("jvm/com/shop/Thing.java", ""),
             ("go/go.mod", "module example.com/shop\n\ngo 1.22"),
             ("go/main.go", "package main\n\nimport (\n\t\"fmt\"\n\tcart \"example.com/shop/cart\"\n)"),
             ("go/cart/cart.go", "package cart"),

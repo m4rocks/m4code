@@ -47,6 +47,12 @@ function Box({ data }: NodeProps<BoxNode>) {
       data-touch="off"
       aria-label={(node.ghost ? "Go to " : "Open ") + node.name}
       title={node.purpose}
+      // The click bubbles to the ReactFlow node, which opens it as a pointer click does.
+      onKeyDown={(event) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        event.currentTarget.click();
+      }}
       style={{ width: WIDTH, height: HEIGHT }}
       className={cn(
         // No `backdrop-filter` on transformed ReactFlow nodes: iOS Safari drops child text compositing.
@@ -122,14 +128,11 @@ const EDGE_TYPES: EdgeTypes = { route: Route };
 
 export const linkKey = (link: { from: string; to: string }) => link.from + "\n" + link.to;
 
-/** Top to bottom, importers above what they import. Each level has a dozen boxes or so, which dagre lays out at once. */
-function layout(
-  level: Level,
-  files: (node: LevelNode) => number | null,
-  opens: (node: LevelNode) => boolean,
-  selected: string | null,
-  onInspect: (link: LevelLink) => void,
-) {
+/**
+ * Top to bottom, importers above what they import. Each level has a dozen boxes or so, which dagre lays out at once.
+ * The layout depends on the level alone, so selecting an arrow or any other render reuses it.
+ */
+function layout(level: Level) {
   const graph = new dagre.graphlib.Graph();
   graph.setGraph({ rankdir: "TB", nodesep: 36, ranksep: 70, marginx: 8, marginy: 8 });
   graph.setDefaultEdgeLabel(() => ({}));
@@ -137,40 +140,16 @@ function layout(
   // The label gets room of its own, so counts never sit on a box or on each other.
   for (const link of level.links) graph.setEdge(link.from, link.to, { width: 30, height: 18, labelpos: "c" });
   dagre.layout(graph);
-  const nodes: BoxNode[] = level.nodes.map((node) => {
-    const at = graph.node(node.key);
-    return {
-      id: node.key,
-      type: "component",
-      position: { x: (at?.x ?? 0) - WIDTH / 2, y: (at?.y ?? 0) - HEIGHT / 2 },
-      data: { node, files: files(node), opens: opens(node) },
-      draggable: false,
-      selectable: false,
-    };
-  });
-  const most = Math.max(1, ...level.links.map((l) => l.imports.length));
-  const edges: RouteEdge[] = level.links.map((link) => {
-    const key = linkKey(link);
-    const active = key === selected;
-    const color = active ? "var(--info)" : "var(--muted-foreground)";
-    const route = graph.edge(link.from, link.to);
-    return {
-      id: key,
-      type: "route",
-      source: link.from,
-      target: link.to,
-      data: {
-        points: route?.points ?? [],
-        at: { x: route?.x ?? 0, y: route?.y ?? 0 },
-        count: link.imports.length,
-        active,
-        onPick: () => onInspect(link),
-      },
-      markerEnd: { type: MarkerType.ArrowClosed, color, width: 16, height: 16 },
-      style: { stroke: color, strokeWidth: 1 + 2.5 * Math.log1p(link.imports.length) / Math.log1p(most), strokeOpacity: active ? 1 : 0.6 },
-    };
-  });
-  return { nodes, edges };
+  return {
+    boxes: new Map(level.nodes.map((node) => {
+      const at = graph.node(node.key);
+      return [node.key, { x: (at?.x ?? 0) - WIDTH / 2, y: (at?.y ?? 0) - HEIGHT / 2 }];
+    })),
+    routes: new Map(level.links.map((link) => {
+      const route = graph.edge(link.from, link.to);
+      return [linkKey(link), { points: route?.points ?? [], at: { x: route?.x ?? 0, y: route?.y ?? 0 } }];
+    })),
+  };
 }
 
 export function ComponentGraph({ level, files, opens, selected, onOpen, onInspect }: {
@@ -182,7 +161,32 @@ export function ComponentGraph({ level, files, opens, selected, onOpen, onInspec
   onOpen: (node: LevelNode) => void;
   onInspect: (link: LevelLink | null) => void;
 }) {
-  const { nodes, edges } = useMemo(() => layout(level, files, opens, selected, onInspect), [level, files, opens, selected, onInspect]);
+  const { boxes, routes } = useMemo(() => layout(level), [level]);
+  const nodes = useMemo((): BoxNode[] => level.nodes.map((node) => ({
+    id: node.key,
+    type: "component",
+    position: boxes.get(node.key) ?? { x: 0, y: 0 },
+    data: { node, files: files(node), opens: opens(node) },
+    draggable: false,
+    selectable: false,
+  })), [level, boxes, files, opens]);
+  const edges = useMemo((): RouteEdge[] => {
+    const most = Math.max(1, ...level.links.map((l) => l.imports.length));
+    return level.links.map((link) => {
+      const key = linkKey(link);
+      const active = key === selected;
+      const color = active ? "var(--info)" : "var(--muted-foreground)";
+      return {
+        id: key,
+        type: "route",
+        source: link.from,
+        target: link.to,
+        data: { ...(routes.get(key) ?? { points: [], at: { x: 0, y: 0 } }), count: link.imports.length, active, onPick: () => onInspect(link) },
+        markerEnd: { type: MarkerType.ArrowClosed, color, width: 16, height: 16 },
+        style: { stroke: color, strokeWidth: 1 + 2.5 * Math.log1p(link.imports.length) / Math.log1p(most), strokeOpacity: active ? 1 : 0.6 },
+      };
+    });
+  }, [level, routes, selected, onInspect]);
   const signature = nodes.map((n) => n.id).join("|");
   return (
     <div className="relative h-[min(68vh,760px)] min-h-[300px] w-full overflow-hidden rounded-xl border bg-card">

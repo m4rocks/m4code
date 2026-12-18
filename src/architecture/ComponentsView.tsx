@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { ChevronRight, Download, FileCode, Network, Pencil, RefreshCw, X } from "lucide-react";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import { ModelPicker } from "@/components/ModelPicker";
@@ -15,7 +15,7 @@ import { Input } from "@/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/ui/select";
 
 import { ComponentGraph, linkKey } from "./ComponentGraph";
-import { UNASSIGNED, chains, fileCounts, hasChildren, level, type LevelLink, type LevelNode } from "./components";
+import { UNASSIGNED, fileCounts, hasChildren, indexMap, level, type LevelLink, type LevelNode } from "./components";
 import type { ComponentMap } from "./map";
 import { Evidence, Section, label, row, type Point } from "./parts";
 
@@ -38,10 +38,14 @@ export function ComponentsView({ map, root, host, add, onOpenFile }: {
   const [inspected, setInspected] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [job, setJob] = useState<ArchitectureJob | null>(map.job);
+  // A start the host has not confirmed yet; until it has, a fresh scan cannot know about the job.
+  const [requesting, setRequesting] = useState(false);
   const [seen, setSeen] = useState(map);
   if (seen !== map) {
     setSeen(map);
+    // A fresh scan says what is running, so a missed event never leaves the spinner on.
     if (map.job) setJob(map.job);
+    else if (job?.state === "running" && !requesting) setJob(null);
   }
   const refresh = () => void queryClient.invalidateQueries({ queryKey: ["architecture", host, root] });
 
@@ -55,9 +59,11 @@ export function ComponentsView({ map, root, host, add, onOpenFile }: {
 
   const found = scopeId === null ? -1 : map.components.findIndex((c) => c.id === scopeId);
   const scope = found < 0 ? null : found;
-  const all = useMemo(() => chains(map), [map]);
-  const counts = useMemo(() => fileCounts(map), [map]);
-  const view = useMemo(() => level(map, scope), [map, scope]);
+  const index = useMemo(() => indexMap(map), [map]);
+  const all = index.chains;
+  const counts = useMemo(() => fileCounts(map, index), [map, index]);
+  const view = useMemo(() => level(map, scope, index), [map, scope, index]);
+  const inspect = useCallback((l: LevelLink | null) => setInspected(l && linkKey(l)), []);
   const files = useMemo(() => (node: LevelNode) => node.ghost ? null : node.index === null ? node.files.length : (counts[node.index] ?? 0), [counts]);
   const opens = useMemo(() => (node: LevelNode) => !node.ghost && node.index !== null && hasChildren(map, node.index), [map]);
   const running = job?.state === "running";
@@ -76,9 +82,12 @@ export function ComponentsView({ map, root, host, add, onOpenFile }: {
   async function startMapping(component: string | null) {
     try {
       setJob({ state: "running", component });
+      setRequesting(true);
       await api.mapArchitecture(root, component, host);
     } catch (error) {
       setJob({ state: "failed", component, message: error instanceof Error ? error.message : String(error) });
+    } finally {
+      setRequesting(false);
     }
   }
 
@@ -102,12 +111,15 @@ export function ComponentsView({ map, root, host, add, onOpenFile }: {
     }
   }
 
-  async function act(work: Promise<unknown>) {
+  /** Whether the change went through; a failure is shown and leaves the form as it was. */
+  async function act(work: Promise<unknown>): Promise<boolean> {
     try {
       await work;
       refresh();
+      return true;
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error));
+      return false;
     }
   }
 
@@ -181,7 +193,7 @@ export function ComponentsView({ map, root, host, add, onOpenFile }: {
           {renaming !== null ? (
             <form className="flex flex-1 items-center gap-1" onSubmit={(e) => {
               e.preventDefault();
-              void act(api.renameComponent(root, current.id, renaming, host)).then(() => setRenaming(null));
+              void act(api.renameComponent(root, current.id, renaming, host)).then((done) => done && setRenaming(null));
             }}>
               <Input autoFocus aria-label="Component name" value={renaming} onChange={(e) => setRenaming(e.target.value)} />
               <Button type="submit" size="sm">Save</Button>
@@ -201,13 +213,13 @@ export function ComponentsView({ map, root, host, add, onOpenFile }: {
       )}
       {view.nodes.length > 0 && (
         <ComponentGraph level={view} files={files} opens={opens} selected={inspected}
-          onOpen={open} onInspect={(l) => setInspected(l && linkKey(l))} />
+          onOpen={open} onInspect={inspect} />
       )}
       {link && <Inspector link={link} nodes={view.nodes} root={root} host={host} add={add} onClose={() => setInspected(null)} />}
       {listed && listed.files.length > 0 && (
         <div className="rounded-xl border p-3">
           <h4 className={label}>{listed.name} · {listed.files.length} files</h4>
-          <Section items={listed.files} render={(path) => (
+          <Section key={listed.key} items={listed.files} render={(path) => (
             <div key={path} className="flex items-center gap-1">
               {onOpenFile ? (
                 <button className={row + " min-w-0 flex-1"} onClick={() => onOpenFile(path)} title={path}>

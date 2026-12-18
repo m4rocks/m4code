@@ -1,7 +1,8 @@
 //! What the architecture model reads: the project, or one component of it, outlined as folder and file "units" with
 //! their main definitions and the import counts between them. Raw scans run to hundreds of thousands of tokens, so a
 //! folder is split into its children only while the outline stays within a fixed size.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 use crate::protocol::Architecture;
 
@@ -38,8 +39,8 @@ pub(super) struct Request<'a> {
 }
 
 pub(super) fn prompt(request: &Request) -> String {
-    let scan = request.scan;
-    let scope: Vec<usize> = (0..scan.files.len()).filter(|&i| request.resolved.within(i, request.scope)).collect();
+    let pinned: HashSet<&str> = request.pinned.iter().map(|n| n.id.as_str()).collect();
+    let scope = super::tree::open_files(request.resolved, request.scope, &pinned);
     let mut limit = 160;
     loop {
         let text = render(request, &scope, limit);
@@ -53,53 +54,38 @@ pub(super) fn prompt(request: &Request) -> String {
 fn render(request: &Request, scope: &[usize], limit: usize) -> String {
     let scan = request.scan;
     let resolved = request.resolved;
+    // `scope` keeps the scan's sorted order, so each unit is a contiguous run of it.
     let paths: Vec<&str> = scope.iter().map(|&i| scan.files[i].as_str()).collect();
     let units = units(&paths, limit);
-    let lookup: HashMap<&str, usize> = units.iter().enumerate().map(|(i, u)| (u.as_str(), i)).collect();
-    let unit_of = |path: &str| -> Option<usize> {
-        if let Some(&unit) = lookup.get(path) {
-            return Some(unit);
-        }
-        let mut end = path.len();
-        while let Some(slash) = path[..end].rfind('/') {
-            if let Some(&unit) = lookup.get(&path[..=slash]) {
-                return Some(unit);
-            }
-            end = slash;
-        }
-        lookup.get("").copied()
-    };
-    let mut file_unit: HashMap<usize, usize> = HashMap::new();
+    let mut unit_of: Vec<Option<usize>> = vec![None; scan.files.len()];
     let mut counts = vec![0usize; units.len()];
-    for &file in scope {
-        if let Some(unit) = unit_of(&scan.files[file]) {
-            file_unit.insert(file, unit);
-            counts[unit] += 1;
+    for (unit, (_, range)) in units.iter().enumerate() {
+        counts[unit] = range.len();
+        for position in range.clone() {
+            unit_of[scope[position]] = Some(unit);
         }
     }
     let mut definitions: Vec<Vec<(bool, &str)>> = vec![Vec::new(); units.len()];
+    let mut seen: Vec<HashSet<&str>> = vec![HashSet::new(); units.len()];
     for symbol in &scan.symbols {
-        if let Some(&unit) = file_unit.get(&(symbol.file as usize)) {
-            let list = &mut definitions[unit];
-            if list.len() < 40 && !list.iter().any(|(_, name)| *name == symbol.name) {
-                list.push((!TYPE_KINDS.contains(&symbol.kind.as_str()), symbol.name.as_str()));
-            }
+        if let Some(unit) = unit_of.get(symbol.file as usize).copied().flatten() && seen[unit].insert(symbol.name.as_str()) {
+            definitions[unit].push((!TYPE_KINDS.contains(&symbol.kind.as_str()), symbol.name.as_str()));
         }
     }
-    let mut pairs: HashMap<(usize, usize), usize> = HashMap::new();
-    let mut outside: HashMap<(bool, String), usize> = HashMap::new();
     let scope_chain = request.scope.map(|s| resolved.chain(Some(s as u32))).unwrap_or_default();
-    // The part of the project on the other side of a boundary import: the first component where its owner chain
-    // leaves the scope's chain.
-    let neighbour = |file: usize| -> String {
+    // The part of the project on the other side of a boundary import (outside the scope, or a pinned or moved file
+    // inside it): the first component where its owner chain leaves the scope's chain, or none for an unassigned file.
+    let neighbour = |file: usize| -> Option<usize> {
         let chain = resolved.chain(resolved.owners[file]);
-        let split = chain.iter().zip(&scope_chain).take_while(|(a, b)| a == b).count();
-        chain.get(split).map_or_else(|| "unassigned files".to_owned(), |&c| resolved.components[c].name.clone())
+        let split = chain.iter().zip(scope_chain).take_while(|(a, b)| a == b).count();
+        chain.get(split).copied()
     };
+    let mut pairs: HashMap<(usize, usize), usize> = HashMap::new();
+    let mut outside: HashMap<(bool, Option<usize>), usize> = HashMap::new();
     for import in &scan.imports {
         let (from, to) = (import.from as usize, import.to as usize);
-        match (file_unit.get(&from), file_unit.get(&to)) {
-            (Some(&a), Some(&b)) if a != b => *pairs.entry((a, b)).or_default() += 1,
+        match (unit_of[from], unit_of[to]) {
+            (Some(a), Some(b)) if a != b => *pairs.entry((a, b)).or_default() += 1,
             (Some(_), None) => *outside.entry((true, neighbour(to))).or_default() += 1,
             (None, Some(_)) => *outside.entry((false, neighbour(from))).or_default() += 1,
             _ => {}
@@ -130,17 +116,17 @@ fn render(request: &Request, scope: &[usize], limit: usize) -> String {
         }
     }
     if !request.pinned.is_empty() {
-        out += "\nComponents the user named, which stay as they are (do not list them or their units):\n";
+        out += "\nComponents the user named, which stay as they are; their files are not in the outline:\n";
         for node in request.pinned {
             out += &format!("- {}: {} members {}\n", node.id, node.name, node.members.join(", "));
         }
     }
     out += &format!("\nOutline: {} source files in {} units. Each line: unit, file count, main definitions.\n", scope.len(), units.len());
-    for (unit, path) in units.iter().enumerate() {
+    for (unit, (path, _)) in units.iter().enumerate() {
         let mut names = definitions[unit].clone();
         names.sort_by_key(|(plain, _)| *plain);
         let names: Vec<&str> = names.iter().take(SYMBOLS_PER_UNIT).map(|(_, name)| *name).collect();
-        let label = if path.is_empty() { "./" } else { path.as_str() };
+        let label = if path.is_empty() { "./" } else { path };
         let size = if path.ends_with('/') || path.is_empty() { format!(" ({} files)", counts[unit]) } else { String::new() };
         let names = if names.is_empty() { String::new() } else { format!(": {}", names.join(", ")) };
         out += &format!("- {label}{size}{names}\n");
@@ -150,56 +136,59 @@ fn render(request: &Request, scope: &[usize], limit: usize) -> String {
     if !pairs.is_empty() {
         out += "\nImports between units (importer -> imported: count):\n";
         for ((a, b), count) in pairs.iter().take(EDGE_LINES) {
-            out += &format!("- {} -> {}: {count}\n", units[*a], units[*b]);
+            out += &format!("- {} -> {}: {count}\n", units[*a].0, units[*b].0);
         }
     }
     let mut outside: Vec<_> = outside.into_iter().collect();
     outside.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     if !outside.is_empty() {
         out += "\nImports across this component's boundary:\n";
-        for ((uses, name), count) in outside.iter().take(30) {
+        for ((uses, component), count) in outside.iter().take(30) {
+            let name = component.map_or("unassigned files", |c| resolved.components[c].name.as_str());
             out += &format!("- {} {name}: {count}\n", if *uses { "uses" } else { "used by" });
         }
     }
     out
 }
 
-/// Folder units (ending in `/`) and file units that cover `paths`, at most `limit` of them where it can: the largest
-/// folder is split into its subfolders and files while the count stays within the limit.
-fn units(paths: &[&str], limit: usize) -> Vec<String> {
-    let mut common = paths.first().map_or("", |p| p.rsplit_once('/').map_or("", |(dir, _)| dir)).to_owned();
+/// Folder units (ending in `/`) and file units that cover the sorted `paths`, each with the run of `paths` it holds,
+/// at most `limit` of them where it can: the largest folder is split into its subfolders and files while the count
+/// stays within the limit. A folder only splits along its own run, so a split costs that run and allocates nothing
+/// per file. The first split always happens, so a flat project still gets one unit per entry.
+fn units<'a>(paths: &[&'a str], limit: usize) -> Vec<(&'a str, Range<usize>)> {
+    let Some(first) = paths.first() else { return Vec::new() };
+    let mut common = first.rfind('/').map_or(0, |slash| slash + 1);
     for path in paths {
-        while !common.is_empty() && !path.starts_with(&format!("{common}/")) {
-            common = common.rsplit_once('/').map_or(String::new(), |(dir, _)| dir.to_owned());
+        while common > 0 && !path.starts_with(&first[..common]) {
+            common = first[..common - 1].rfind('/').map_or(0, |slash| slash + 1);
         }
     }
-    let root = if common.is_empty() { String::new() } else { format!("{common}/") };
-    // Each unit with its file count and whether it may still be split.
-    let mut units: Vec<(String, usize, bool)> = vec![(root, paths.len(), true)];
+    // Each unit with its run of `paths` and whether it may still be split.
+    let mut units: Vec<(&'a str, Range<usize>, bool)> = vec![(&first[..common], 0..paths.len(), true)];
     while let Some(largest) = units.iter().enumerate().filter(|(_, u)| u.2)
-        .max_by_key(|(_, u)| (u.1, std::cmp::Reverse(u.0.len()))).map(|(i, _)| i)
+        .max_by_key(|(_, u)| (u.1.len(), std::cmp::Reverse(u.0.len()))).map(|(i, _)| i)
     {
-        let prefix = units[largest].0.clone();
-        let mut children: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
-        for rest in paths.iter().filter_map(|p| p.strip_prefix(prefix.as_str())) {
-            let child = match rest.split_once('/') {
-                Some((folder, _)) => format!("{prefix}{folder}/"),
-                None => format!("{prefix}{rest}"),
-            };
-            *children.entry(child).or_default() += 1;
+        let (prefix, range, _) = units[largest].clone();
+        let mut children: Vec<(&'a str, Range<usize>, bool)> = Vec::new();
+        for position in range.clone() {
+            let path = paths[position];
+            let end = path[prefix.len()..].find('/').map_or(path.len(), |slash| prefix.len() + slash + 1);
+            let child = &path[..end];
+            match children.last_mut() {
+                Some(last) if last.0 == child => last.1.end = position + 1,
+                _ => children.push((child, position..position + 1, child.ends_with('/'))),
+            }
         }
-        if units[largest].1 <= 1 || units.len() - 1 + children.len() > limit {
+        let first_split = units.len() == 1;
+        if range.len() <= 1 || (!first_split && units.len() - 1 + children.len() > limit) {
             units[largest].2 = false;
             continue;
         }
         units.swap_remove(largest);
-        units.extend(children.into_iter().map(|(child, size)| {
-            let folder = child.ends_with('/');
-            (child, size, folder)
-        }));
+        units.extend(children);
     }
-    let mut units: Vec<String> = units.into_iter().map(|(unit, _, _)| unit).collect();
-    units.sort();
+    let mut units: Vec<(&'a str, Range<usize>)> = units.into_iter().map(|(unit, range, _)| (unit, range)).collect();
+    units.sort_by_key(|(_, range)| range.start);
     units
 }
 
@@ -209,10 +198,14 @@ mod tests {
 
     #[test]
     fn units_split_the_largest_folder_while_they_fit() {
-        let paths = ["src/a/x.rs", "src/a/y.rs", "src/a/deep/z.rs", "src/b/w.rs", "src/lib.rs"];
-        assert_eq!(units(&paths, 3), ["src/a/", "src/b/", "src/lib.rs"]);
-        assert_eq!(units(&paths, 6), ["src/a/deep/", "src/a/x.rs", "src/a/y.rs", "src/b/", "src/lib.rs"]);
-        assert_eq!(units(&paths, 1), ["src/"]);
-        assert_eq!(units(&["main.go", "go.sum.go"], 5), ["go.sum.go", "main.go"]);
+        let names = |paths: &[&str], limit| units(paths, limit).into_iter().map(|(unit, range)| format!("{unit} {}", range.len())).collect::<Vec<_>>();
+        let paths = ["src/a/deep/z.rs", "src/a/x.rs", "src/a/y.rs", "src/b/w.rs", "src/lib.rs"];
+        assert_eq!(names(&paths, 3), ["src/a/ 3", "src/b/ 1", "src/lib.rs 1"]);
+        assert_eq!(names(&paths, 6), ["src/a/deep/ 1", "src/a/x.rs 1", "src/a/y.rs 1", "src/b/ 1", "src/lib.rs 1"]);
+        // The first split happens even past the limit, so a flat folder is never one unit.
+        assert_eq!(names(&paths, 1), ["src/a/ 3", "src/b/ 1", "src/lib.rs 1"]);
+        assert_eq!(names(&["go.sum.go", "main.go"], 5), ["go.sum.go 1", "main.go 1"]);
+        // A file beside a folder of the same stem sorts between other entries; each unit is still one run.
+        assert_eq!(names(&["a/b-c.rs", "a/b.rs", "a/b/x.rs", "a/b/y.rs"], 3), ["a/b-c.rs 1", "a/b.rs 1", "a/b/ 2"]);
     }
 }

@@ -2,14 +2,14 @@
 //! components from an outline of the scan; the scan decides which files each one owns and which imports connect them.
 //! Maps are stored per repository, so every worktree of it shares one, under `settings_kv` scope `architecture`.
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::files::{guarded, scan_blocking};
+use super::files::{guarded, scan_throttled};
 use crate::host::Host;
 use crate::protocol::{Architecture, ArchitectureJob, ErrorCode, Event, RpcError};
 
@@ -21,7 +21,20 @@ use tree::{Resolved, Stored};
 /// The mapping running for each project. One per project: a second click waits for the first.
 static RUNNING: Mutex<BTreeMap<String, Option<String>>> = Mutex::new(BTreeMap::new());
 
+/// Held around every read, change and write of a stored map, so a rename, a move and a finished mapping that land
+/// together all keep their change.
+static STORE: Mutex<()> = Mutex::new(());
+
 const MODEL_TIMEOUT: Duration = Duration::from_secs(240);
+
+/// Takes the project off `RUNNING` however the mapping ends, a panic included.
+struct Running(String);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        RUNNING.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);
+    }
+}
 
 pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value, RpcError> {
     #[derive(Deserialize)]
@@ -48,34 +61,35 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
         }
         "architecture.rename" => {
             let (id, name) = params.component.zip(params.name).ok_or_else(|| RpcError::new(ErrorCode::BadRequest, "Name a component and its new name."))?;
-            let mut stored = load(host, &project);
-            tree::rename(&mut stored, &id, &name, params.purpose.as_deref()).map_err(failed)?;
-            save(host, &project, &stored);
+            change(host, &project, |stored| tree::rename(stored, &id, &name, params.purpose.as_deref())).map_err(failed)?;
             Ok(Value::Null)
         }
         "architecture.assign" => {
             let (id, path) = params.component.zip(params.path).ok_or_else(|| RpcError::new(ErrorCode::BadRequest, "Name a component and a path."))?;
-            let files = tokio::task::spawn_blocking(move || scan_blocking(&root).files).await.map_err(|e| failed(e.to_string()))?;
-            let mut stored = load(host, &project);
-            tree::assign(&mut stored, &files, &path, &id).map_err(failed)?;
-            save(host, &project, &stored);
+            let scan = scan_throttled(root).await.map_err(failed)?;
+            change(host, &project, |stored| tree::assign(stored, &scan.files, &path, &id)).map_err(failed)?;
             Ok(Value::Null)
         }
         "architecture.export" => {
             let stored = load(host, &project);
-            let written = tokio::task::spawn_blocking(move || -> Result<String, String> {
-                let scan = scan_blocking(&root);
+            let scan = scan_throttled(root.clone()).await.map_err(failed)?;
+            let written = blocking(move || {
                 let resolved = tree::resolve(&stored, &scan.files);
                 let folder = root.join(".m4code");
                 std::fs::create_dir_all(&folder).map_err(|e| format!("Could not create .m4code: {e}"))?;
                 let text = serde_json::to_string_pretty(&outline(&scan, &resolved, None, true)).map_err(|e| e.to_string())?;
                 std::fs::write(folder.join("architecture.json"), text + "\n").map_err(|e| format!("Could not write the map: {e}"))?;
-                Ok(".m4code/architecture.json".into())
-            }).await.map_err(|e| failed(e.to_string()))?.map_err(failed)?;
+                Ok(".m4code/architecture.json".to_owned())
+            }).await.map_err(failed)?;
             Ok(json!({ "path": written }))
         }
         _ => Err(super::unsupported(method)),
     }
+}
+
+/// CPU work over a whole scan, off the async workers.
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
+    tokio::task::spawn_blocking(work).await.map_err(|e| e.to_string())?
 }
 
 /// The repository's main checkout, so its worktrees share a map; the folder itself outside git.
@@ -88,10 +102,14 @@ fn load(host: &Host, project: &str) -> Stored {
     host.db.setting("architecture", project).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
 }
 
-fn save(host: &Host, project: &str, stored: &Stored) {
-    if let Ok(value) = serde_json::to_value(stored) {
-        host.db.set_setting("architecture", project, &value);
-    }
+/// Read, change and write a stored map under `STORE`; nothing is written when `edit` fails.
+fn change<T>(host: &Host, project: &str, edit: impl FnOnce(&mut Stored) -> Result<T, String>) -> Result<T, String> {
+    let _held = STORE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut stored = load(host, project);
+    let out = edit(&mut stored)?;
+    let value = serde_json::to_value(&stored).map_err(|e| e.to_string())?;
+    host.db.set_setting("architecture", project, &value);
+    Ok(out)
 }
 
 /// Add the stored components, resolved against this scan, to a `files.architecture` reply.
@@ -104,24 +122,25 @@ pub(super) fn attach(host: &Host, root: &Path, scan: &mut Architecture) {
     scan.project = project;
 }
 
-fn derive(host: &Arc<Host>, root: std::path::PathBuf, project: String, component: Option<String>) -> Result<(), RpcError> {
+fn derive(host: &Arc<Host>, root: PathBuf, project: String, component: Option<String>) -> Result<(), RpcError> {
     let model = host.settings().architecture_model
         .ok_or_else(|| RpcError::new(ErrorCode::Failed, "Choose an architecture model in Settings → Sessions first."))?;
     if let Some(id) = &component && !load(host, &project).components.iter().any(|n| n.id == *id) {
         return Err(RpcError::new(ErrorCode::NotFound, "That component is no longer in the map."));
     }
-    {
+    let guard = {
         let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
         if running.contains_key(&project) {
             return Err(RpcError::new(ErrorCode::Conflict, "This project is already being mapped."));
         }
         running.insert(project.clone(), component.clone());
-    }
+        Running(project.clone())
+    };
     host.publish(Event::Architecture { project: project.clone(), job: ArchitectureJob::Running { component: component.clone() } });
     let host = host.clone();
     tokio::spawn(async move {
-        let result = map(&host, &root, &project, component.as_deref(), &model).await;
-        RUNNING.lock().unwrap_or_else(|e| e.into_inner()).remove(&project);
+        let result = map(&host, root, &project, component.clone(), &model).await;
+        drop(guard);
         let job = match result {
             Ok(()) => ArchitectureJob::Finished { component },
             Err(message) => ArchitectureJob::Failed { component, message },
@@ -131,38 +150,41 @@ fn derive(host: &Arc<Host>, root: std::path::PathBuf, project: String, component
     Ok(())
 }
 
-async fn map(host: &Host, root: &Path, project: &str, scope: Option<&str>, model: &crate::store::TextGenerationModel) -> Result<(), String> {
-    let folder = root.to_path_buf();
-    let (scan, readme) = tokio::task::spawn_blocking(move || {
-        let readme = std::fs::read_to_string(folder.join("README.md")).ok().map(|text| text.chars().take(2000).collect::<String>());
-        (scan_blocking(&folder), readme)
-    }).await.map_err(|e| e.to_string())?;
+async fn map(host: &Arc<Host>, root: PathBuf, project: &str, scope: Option<String>, model: &crate::store::TextGenerationModel) -> Result<(), String> {
+    let readme = tokio::fs::read_to_string(root.join("README.md")).await.ok().map(|text| text.chars().take(2000).collect::<String>());
+    let name = root.file_name().map_or_else(|| "project".into(), |n| n.to_string_lossy().into_owned());
+    let scan = Arc::new(scan_throttled(root).await?);
     if scan.files.is_empty() {
         return Err("No supported source files to map.".into());
     }
     let stored = load(host, project);
-    let resolved = tree::resolve(&stored, &scan.files);
-    let scope_index = match scope {
-        Some(id) => Some(resolved.index(id).ok_or("That component is no longer in the map.")?),
-        None => None,
-    };
-    let level: Vec<&tree::Node> = stored.components.iter().filter(|n| n.parent.as_deref() == scope).collect();
-    let (pinned, existing): (Vec<&tree::Node>, Vec<&tree::Node>) = level.into_iter().partition(|n| n.pinned);
-    let name = root.file_name().map_or_else(|| "project".into(), |n| n.to_string_lossy().into_owned());
-    let prompt = digest::prompt(&digest::Request {
-        project: &name,
-        readme: readme.as_deref().filter(|_| scope.is_none()),
-        scan: &scan,
-        resolved: &resolved,
-        scope: scope_index,
-        existing: &existing,
-        pinned: &pinned,
-    });
+    let (outline_scan, outline_scope) = (scan.clone(), scope.clone());
+    let prompt = blocking(move || {
+        let resolved = tree::resolve(&stored, &outline_scan.files);
+        let scope_index = match outline_scope.as_deref() {
+            Some(id) => Some(resolved.index(id).ok_or("That component is no longer in the map.")?),
+            None => None,
+        };
+        let level: Vec<&tree::Node> = stored.components.iter().filter(|n| n.parent.as_deref() == outline_scope.as_deref()).collect();
+        let (pinned, existing): (Vec<&tree::Node>, Vec<&tree::Node>) = level.into_iter().partition(|n| n.pinned);
+        Ok(digest::prompt(&digest::Request {
+            project: &name,
+            readme: readme.as_deref().filter(|_| outline_scope.is_none()),
+            scan: &outline_scan,
+            resolved: &resolved,
+            scope: scope_index,
+            existing: &existing,
+            pinned: &pinned,
+        }))
+    }).await?;
     let reply = crate::harness::text_generation::complete(model, Vec::new(), digest::SYSTEM, &prompt, tokio::time::sleep(MODEL_TIMEOUT)).await?;
-    // Apply to the map as it is now: a rename while the model worked is kept.
-    let next = tree::apply(&load(host, project), &scan.files, scope, &reply)?;
-    save(host, project, &next);
-    Ok(())
+    // Apply to the map as it is now, under the store lock: a rename or move while the model worked is kept.
+    let host = host.clone();
+    let project = project.to_owned();
+    blocking(move || change(&host, &project, |stored| {
+        *stored = tree::apply(stored, &scan.files, scope.as_deref(), &reply)?;
+        Ok(())
+    })).await
 }
 
 /// The map as agents and the export read it: each component with its parent, purpose, size, and the imports to its
@@ -174,7 +196,7 @@ fn outline(scan: &Architecture, resolved: &Resolved, only: Option<usize>, files:
     let mut own: Vec<Vec<&str>> = vec![Vec::new(); count];
     let mut unassigned = Vec::new();
     for (file, owner) in resolved.owners.iter().enumerate() {
-        for c in resolved.chain(*owner) {
+        for &c in resolved.chain(*owner) {
             sizes[c] += 1;
         }
         match owner {
@@ -186,7 +208,7 @@ fn outline(scan: &Architecture, resolved: &Resolved, only: Option<usize>, files:
     for import in &scan.imports {
         let a = resolved.chain(resolved.owners[import.from as usize]);
         let b = resolved.chain(resolved.owners[import.to as usize]);
-        let split = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+        let split = a.iter().zip(b).take_while(|(x, y)| x == y).count();
         if let (Some(&x), Some(&y)) = (a.get(split), b.get(split)) {
             *depends[x].entry(y).or_default() += 1;
         }
@@ -203,7 +225,7 @@ fn outline(scan: &Architecture, resolved: &Resolved, only: Option<usize>, files:
         list.into_iter().map(|(n, id)| json!({ "id": id, "imports": n })).collect::<Vec<_>>()
     };
     let shown: Vec<usize> = match only {
-        Some(c) => (0..count).filter(|&i| i == c || resolved.chain(Some(i as u32)).contains(&c)).collect(),
+        Some(c) => (0..count).filter(|&i| resolved.chain(Some(i as u32)).contains(&c)).collect(),
         None => (0..count).collect(),
     };
     let components: Vec<Value> = shown.iter().map(|&i| {
@@ -229,43 +251,64 @@ fn outline(scan: &Architecture, resolved: &Resolved, only: Option<usize>, files:
     out
 }
 
+/// What `architecture_lookup` says about a file or folder: every component that owns part of it, the deepest one that
+/// holds all of it with its place in the tree, and how much of it no component claims.
+fn lookup(scan: &Architecture, resolved: &Resolved, path: &str) -> Result<Value, String> {
+    let folder = format!("{}/", path.trim_end_matches('/'));
+    let owners: Vec<Option<u32>> = scan.files.iter().enumerate()
+        .filter(|(_, f)| *f == path || f.starts_with(&folder))
+        .map(|(i, _)| resolved.owners[i]).collect();
+    if owners.is_empty() {
+        return Err(format!("{path} is not a scanned source file or folder."));
+    }
+    let mut ids: Vec<&str> = owners.iter().flatten().map(|&o| resolved.components[o as usize].id.as_str()).collect();
+    ids.sort();
+    ids.dedup();
+    let unassigned = owners.iter().filter(|o| o.is_none()).count();
+    // The chain all the assigned files share; it ends at the component holding the whole path.
+    let mut common: Option<&[usize]> = None;
+    for &owner in owners.iter().flatten() {
+        let chain = resolved.chain(Some(owner));
+        common = Some(match common {
+            None => chain,
+            Some(shared) => &shared[..shared.iter().zip(chain).take_while(|(a, b)| a == b).count()],
+        });
+    }
+    let common = if unassigned > 0 { &[][..] } else { common.unwrap_or(&[]) };
+    let chain: Vec<&str> = common.iter().map(|&c| resolved.components[c].id.as_str()).collect();
+    let detail = common.last().map(|&c| outline(scan, resolved, Some(c), false)["components"][0].clone());
+    Ok(json!({ "path": path, "files": owners.len(), "unassignedFiles": unassigned, "components": ids, "chain": chain, "component": detail }))
+}
+
 /// `architecture_map` and `architecture_lookup` for an agent in session `asking`: the map of its own project.
 pub async fn tool(host: &Arc<Host>, asking: &str, tool: &str, args: &Value) -> Result<String, String> {
     let thread = host.db.thread(asking).ok_or("m4code doesn't know this session.")?;
     let root = guarded(host, &thread.cwd).map_err(|e| e.message)?;
-    let project = project_key(&root);
-    let stored = load(host, &project);
+    let stored = load(host, &project_key(&root));
     if stored.components.is_empty() {
         return Err("This project has no architecture map yet. The user can map it in m4code's Architecture pane.".into());
     }
-    let scan = tokio::task::spawn_blocking(move || scan_blocking(&root)).await.map_err(|e| e.to_string())?;
-    let resolved = tree::resolve(&stored, &scan.files);
-    let find = |id: &str| resolved.index(id).ok_or_else(|| format!("No component {id}. architecture_map lists the ids."));
-    let value = match tool {
-        "architecture_map" => match args["component"].as_str().filter(|s| !s.is_empty()) {
-            Some(id) => outline(&scan, &resolved, Some(find(id)?), true),
-            None => outline(&scan, &resolved, None, false),
-        },
-        "architecture_lookup" => {
-            let path = args["path"].as_str().map(|p| p.trim().trim_start_matches("./").replace('\\', "/")).filter(|p| !p.is_empty())
-                .ok_or("Give a path relative to the project root.")?;
-            let owners: Vec<Option<u32>> = scan.files.iter().enumerate()
-                .filter(|(_, f)| **f == path || f.starts_with(&format!("{}/", path.trim_end_matches('/'))))
-                .map(|(i, _)| resolved.owners[i]).collect();
-            if owners.is_empty() {
-                return Err(format!("{path} is not a scanned source file or folder."));
+    let (tool, args) = (tool.to_owned(), args.clone());
+    let scan = scan_throttled(root).await?;
+    blocking(move || {
+        let resolved = tree::resolve(&stored, &scan.files);
+        let value = match tool.as_str() {
+            "architecture_map" => match args["component"].as_str().filter(|s| !s.is_empty()) {
+                Some(id) => {
+                    let index = resolved.index(id).ok_or_else(|| format!("No component {id}. architecture_map lists the ids."))?;
+                    outline(&scan, &resolved, Some(index), true)
+                }
+                None => outline(&scan, &resolved, None, false),
+            },
+            "architecture_lookup" => {
+                let path = args["path"].as_str().map(|p| p.trim().trim_start_matches("./").replace('\\', "/")).filter(|p| !p.is_empty())
+                    .ok_or("Give a path relative to the project root.")?;
+                lookup(&scan, &resolved, &path)?
             }
-            let mut ids: Vec<&str> = owners.iter().flatten().map(|&o| resolved.components[o as usize].id.as_str()).collect();
-            ids.sort();
-            ids.dedup();
-            let owner = owners.first().copied().flatten();
-            let chain: Vec<&str> = resolved.chain(owner).iter().map(|&c| resolved.components[c].id.as_str()).collect();
-            let detail = owner.map(|o| outline(&scan, &resolved, Some(o as usize), false)["components"][0].clone());
-            json!({ "path": path, "files": owners.len(), "components": ids, "chain": chain, "component": detail })
-        }
-        _ => return Err(format!("m4code has no answer for {tool}.")),
-    };
-    serde_json::to_string_pretty(&value).map_err(|e| e.to_string())
+            other => return Err(format!("m4code has no answer for {other}.")),
+        };
+        serde_json::to_string_pretty(&value).map_err(|e| e.to_string())
+    }).await
 }
 
 #[cfg(test)]
@@ -304,5 +347,11 @@ mod tests {
         let ids: Vec<&str> = one["components"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).collect();
         assert_eq!(ids, ["harness", "runner", "claude"]);
         assert_eq!(one["components"][1]["ownFiles"], json!(["harness/runner.rs"]));
+        // A folder spanning two sub-components is held by their parent, not by whichever file sorts first.
+        let folder = lookup(&scan, &resolved, "harness").unwrap();
+        assert_eq!((folder["components"].clone(), folder["chain"].clone()), (json!(["claude", "runner"]), json!(["harness"])));
+        assert_eq!(folder["component"]["id"], "harness");
+        assert_eq!(lookup(&scan, &resolved, "harness/claude.rs").unwrap()["chain"], json!(["harness", "claude"]));
+        assert!(lookup(&scan, &resolved, "missing").is_err());
     }
 }

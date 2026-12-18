@@ -1,6 +1,6 @@
 import { expect, it } from "vite-plus/test";
 
-import { chains, fileCounts, level } from "./components";
+import { fileCounts, indexMap, level } from "./components";
 import type { ComponentMap } from "./map";
 
 const component = (id: string, parent: number | null) => ({ id, name: id.toUpperCase(), purpose: "", parent, explored: false, pinned: false });
@@ -20,7 +20,7 @@ const map: ComponentMap = {
 };
 
 const summary = (scope: number | null) => {
-  const { nodes, links } = level(map, scope);
+  const { nodes, links } = level(map, scope, indexMap(map));
   return {
     nodes: nodes.map((n) => `${n.key}${n.ghost ? " (outside)" : ""}: ${n.files.length}`),
     links: links.map((l) => `${l.from} -> ${l.to}: ${l.imports.length}`),
@@ -29,8 +29,8 @@ const summary = (scope: number | null) => {
 
 it("counts the imports between top-level components and keeps unassigned files visible", () => {
   expect(summary(null)).toEqual({
-    nodes: ["host: 2", "harness: 3", "protocol: 1", "unassigned: 1"],
-    links: ["host -> harness: 2", "harness -> protocol: 1", "host -> protocol: 1", "unassigned -> host: 1"],
+    nodes: ["host: 2", "harness: 3", "protocol: 1", ":unassigned: 1"],
+    links: ["host -> harness: 2", "harness -> protocol: 1", "host -> protocol: 1", ":unassigned -> host: 1"],
   });
 });
 
@@ -39,6 +39,6 @@ it("opens a component into its children, its own files and the neighbours outsid
     nodes: ["host (outside): 0", "runner: 1", "claude: 1", "own:harness: 1", "protocol (outside): 0"],
     links: ["host -> runner: 2", "runner -> protocol: 1", "claude -> runner: 1", "own:harness -> runner: 1"],
   });
-  expect(chains(map)[3]).toEqual([1, 3]);
-  expect(fileCounts(map)).toEqual([2, 3, 1, 1, 1]);
+  expect(indexMap(map).chains[3]).toEqual([1, 3]);
+  expect(fileCounts(map, indexMap(map))).toEqual([2, 3, 1, 1, 1]);
 });

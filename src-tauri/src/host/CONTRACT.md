@@ -51,7 +51,7 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `files.architecture` | `{ root }` | Source snapshot with relative files, definition lines, candidate local imports (TypeScript and JavaScript, Rust, Python, Go, Java and Kotlin, C and C++) and scan limits, plus the project's named `components`, each file's deepest owner (`owners`), the `project` key and any mapping `job` running for it |
 | `architecture.derive` | `{ root, component? }` | `null`: the `architecture_model` setting's model names the project's top-level components, or `component`'s sub-components, in the background; `architecture` events carry `running`, then `finished` or `failed`. `Failed` with no model chosen, `Conflict` while the project is being mapped, `NotFound` for an unknown component. Maps are per repository, shared by its worktrees |
 | `architecture.rename` | `{ root, component, name, purpose? }` | `null`; the component is pinned, so mapping again keeps it |
-| `architecture.assign` | `{ root, path, component }` | `null`: moves a scanned file or folder into the component (and pins it) |
+| `architecture.assign` | `{ root, path, component }` | `null`: moves a scanned file or folder into the component, at any level; it stays there through mapping again until moved again |
 | `architecture.export` | `{ root }` | `{ path }`: writes the map, with each component's files and dependencies, to `.m4code/architecture.json` under `root` |
 | `files.symbols` | `{ root, query, limit? }` | `CodeSymbol[]`: definitions (`fn`, `class`, `struct`, `interface`, `def`, …) whose name holds `query`, exact and prefix matches first |
 | `git.status` | `{ cwd }` | `GitStatus` |

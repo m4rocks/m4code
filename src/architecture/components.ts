@@ -15,24 +15,30 @@ export type LevelNode = {
 export type LevelLink = { from: string; to: string; imports: Connection[] };
 export type Level = { nodes: LevelNode[]; links: LevelLink[] };
 
-export const UNASSIGNED = "unassigned";
+/** Keys for the boxes that are not components. Component ids are slugs, which never hold a colon. */
+export const UNASSIGNED = ":unassigned";
 const OWN = "own:";
 
-/** Each component's chain from the top level down to itself. */
-export function chains(map: ComponentMap): number[][] {
-  const out: number[][] = [];
-  map.components.forEach((c, i) => out.push(c.parent === null ? [i] : [...(out[c.parent] ?? []), i]));
-  return out;
+/** What every level of one map shares, worked out once per map. */
+export type MapIndex = {
+  /** Each component's chain from the top level down to itself. */
+  chains: number[][];
+  /** Each file's position in `files`. */
+  fileIndex: Map<string, number>;
+};
+
+export function indexMap(map: ComponentMap): MapIndex {
+  const chains: number[][] = [];
+  map.components.forEach((c, i) => chains.push(c.parent === null ? [i] : [...(chains[c.parent] ?? []), i]));
+  return { chains, fileIndex: new Map(map.files.map((file, i) => [file, i])) };
 }
 
 /**
  * The boxes and arrows when `scope` is open: its children, the files it keeps itself, and the components outside it
  * that its files import or are imported by. Each arrow carries the import lines behind it, so its count is real.
  */
-export function level(map: ComponentMap, scope: number | null): Level {
-  const all = chains(map);
+export function level(map: ComponentMap, scope: number | null, { chains: all, fileIndex }: MapIndex): Level {
   const inside = scope === null ? [] : (all[scope] ?? []);
-  const fileIndex = new Map(map.files.map((file, i) => [file, i]));
   const nodes = new Map<string, LevelNode>();
   const component = (index: number, ghost: boolean): LevelNode => {
     const c = map.components[index]!;
@@ -67,15 +73,17 @@ export function level(map: ComponentMap, scope: number | null): Level {
     }
     return node;
   };
-  map.files.forEach((file, i) => {
+  // Each file is placed once; the imports below reuse it.
+  const placed = map.files.map((file, i) => {
     const node = place(i);
     if (!node.ghost) node.files.push(file);
+    return node;
   });
   const links = new Map<string, LevelLink>();
   for (const edge of map.imports) {
     const from = fileIndex.get(edge.from), to = fileIndex.get(edge.to);
     if (from === undefined || to === undefined) continue;
-    const a = place(from), b = place(to);
+    const a = placed[from]!, b = placed[to]!;
     if (a.key === b.key || (a.ghost && b.ghost)) continue;
     const id = a.key + "\n" + b.key;
     const link = links.get(id) ?? { from: a.key, to: b.key, imports: [] };
@@ -91,9 +99,8 @@ export function level(map: ComponentMap, scope: number | null): Level {
 }
 
 /** How many files a component owns, its sub-components' included. */
-export function fileCounts(map: ComponentMap): number[] {
+export function fileCounts(map: ComponentMap, { chains: all }: MapIndex): number[] {
   const counts = map.components.map(() => 0);
-  const all = chains(map);
   for (const owner of map.owners) {
     if (owner === null) continue;
     for (const c of all[owner] ?? []) counts[c]!++;
