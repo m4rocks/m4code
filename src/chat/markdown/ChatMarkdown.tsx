@@ -16,7 +16,7 @@ import { useShellLayout } from "@/shell/layout";
 
 import { copyText, openFile } from "../actions";
 import { GenerativeUiBlock, GenerativeUiStreaming } from "./GenerativeUi";
-import { isFollowUpOnlySpec, isGenerativeUiLanguage, parseGenerativeUiSpec } from "./generativeUi.logic";
+import { isFollowUpOnlySpec, isGenerativeUiLanguage, parseGenerativeUiSpec, stripSendMessageButtons } from "./generativeUi.logic";
 import { stripSuggestionsFences } from "./suggestions.logic";
 import { getCachedHighlight, highlightCode } from "./highlight";
 import { githubItem, isLocalFileHref, linkTarget } from "./link.logic";
@@ -117,7 +117,7 @@ function CodeFence({ children, allowGenerativeUi = true }: { children?: ReactNod
         if (isFollowUpOnlySpec(parsed.spec)) return null;
         return (
           <GenerativeUiBlock
-            spec={parsed.spec}
+            spec={stripSendMessageButtons(parsed.spec)}
             streaming={parsed.streaming}
             fallback={<FencedCode language={language} code={code} />}
           />

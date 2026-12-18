@@ -248,8 +248,8 @@ Progress (value: 0..100, label), Button (label, variant: primary|secondary|dange
 Input, Textarea, Select, Checkbox, Switch, Slider, Radio, Toggle, ToggleGroup, Tooltip, Popover, Avatar, Image. \
 Bind interactive inputs with `{\"$bindState\":\"/key\"}` and read state with `{\"$state\":\"/key\"}`. \
 Wire buttons and controls as `\"on\":{\"press\":{\"action\":\"open_file\",\"params\":{\"path\":\"src/a.ts\"}}}`. \
-Built-in actions are `setState` (params `statePath`, `value`), `open_file` (params `path`), `copy` (params `text`), \
-and `send_message` (params `text`) for submitting interactive controls inside a rich widget — never for standalone follow-up or suggestion buttons (use a fenced `suggestions` block for those). \
+Built-in actions are `setState` (params `statePath`, `value`), `open_file` (params `path`), and `copy` (params `text`). \
+Generative UI cannot send messages into the session; use a fenced `suggestions` block for optional follow-up buttons. \
 Use `open_file` to make workspace files clickable in the UI too. Keep the block focused and scannable, and use plain Markdown for simple prose or code where a card adds nothing.";
 
 /// The `initialize` reply's instructions: the opening, then the text of each feature that is not off.

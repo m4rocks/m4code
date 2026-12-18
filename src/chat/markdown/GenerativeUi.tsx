@@ -6,27 +6,19 @@ import { toast } from "sonner";
 import { z } from "zod";
 
 import { cn } from "@/lib/utils";
-import { api } from "@/runtime/api";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
 
-import { copyText, notifyFailure, openFile } from "../actions";
+import { copyText, openFile } from "../actions";
 import { linkTarget } from "./link.logic";
 
 /**
  * m4code's generative UI catalog: all stock shadcn/ui components from `@json-render/shadcn` (styled via `theme.css`)
- * plus m4code actions so generated UI can open files in the editor, copy snippets, or send a follow-up message back
- * into the active conversation.
+ * plus m4code actions so generated UI can open files in the editor or copy snippets.
  */
 export const generativeUiCatalog = defineCatalog(schema, {
   components: shadcnComponentDefinitions,
   actions: {
-    send_message: {
-      params: z.object({
-        text: z.string(),
-      }),
-      description: "Send a follow-up message into the current m4code session",
-    },
     open_file: {
       params: z.object({
         path: z.string(),
@@ -49,25 +41,6 @@ function currentThreadId(): string | null {
 function currentCwd(): string | null {
   const threadId = currentThreadId();
   return threadId === null ? null : (useAppStore.getState().threads[threadId]?.cwd ?? null);
-}
-
-async function handleSendMessage(params?: { text?: string }): Promise<void> {
-  if (!params?.text) return;
-  const threadId = currentThreadId();
-  if (threadId === null) {
-    toast.error("No active session");
-    return;
-  }
-  try {
-    await api.sendMessage({
-      threadId,
-      text: params.text,
-      attachments: [],
-      steer: false,
-    });
-  } catch (error) {
-    notifyFailure("Could not send message", error);
-  }
 }
 
 async function handleOpenFile(params?: { path?: string }): Promise<void> {
@@ -181,15 +154,12 @@ const { registry: generativeUiRegistry } = defineRegistry(generativeUiCatalog, {
     },
   },
   actions: {
-    send_message: handleSendMessage,
     open_file: handleOpenFile,
     copy: handleCopy,
   },
 });
 
 const ACTION_HANDLERS = {
-  send_message: (params: Record<string, unknown>) =>
-    handleSendMessage({ text: typeof params.text === "string" ? params.text : undefined }),
   open_file: (params: Record<string, unknown>) =>
     handleOpenFile({ path: typeof params.path === "string" ? params.path : undefined }),
   copy: (params: Record<string, unknown>) =>

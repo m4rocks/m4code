@@ -228,3 +228,36 @@ export function isFollowUpOnlySpec(spec: Spec): boolean {
 
   return hasSendMessageButton;
 }
+
+/**
+ * Removes individual `Button` elements wired solely to `send_message` from a rich `json-render` spec so no dead
+ * follow-up button ever renders inside a card or widget.
+ */
+export function stripSendMessageButtons(spec: Spec): Spec {
+  const rawElements = spec.elements as unknown as Record<string, Record<string, unknown>>;
+  if (!isRecord(rawElements)) return spec;
+
+  const removed = new Set<string>();
+  for (const [id, el] of Object.entries(rawElements)) {
+    if (!isRecord(el) || el.type !== "Button") continue;
+    const actions = actionNamesOf(el.on);
+    if (actions.length > 0 && actions.every((action) => action === "send_message")) {
+      removed.add(id);
+    }
+  }
+  if (removed.size === 0) return spec;
+
+  const elements: Record<string, Record<string, unknown>> = {};
+  for (const [id, el] of Object.entries(rawElements)) {
+    if (removed.has(id) || !isRecord(el)) continue;
+    if (Array.isArray(el.children)) {
+      elements[id] = {
+        ...el,
+        children: el.children.filter((child) => typeof child !== "string" || !removed.has(child)),
+      };
+    } else {
+      elements[id] = el;
+    }
+  }
+  return { ...spec, elements: elements as unknown as Spec["elements"] };
+}

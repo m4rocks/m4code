@@ -9,23 +9,7 @@ import { ChatMarkdown } from "./ChatMarkdown";
 import { isFollowUpOnlySpec, isGenerativeUiLanguage, parseGenerativeUiSpec } from "./generativeUi.logic";
 import { extractSuggestions } from "./suggestions.logic";
 
-const host = vi.hoisted(() => ({
-  sendMessage: vi.fn(() => Promise.resolve({ queued: false })),
-}));
-
-vi.mock("@/runtime/api", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/runtime/api")>();
-  return {
-    ...actual,
-    api: {
-      ...actual.api,
-      sendMessage: host.sendMessage,
-    },
-  };
-});
-
 beforeEach(() => {
-  host.sendMessage.mockClear();
   useSelection.setState({ threadId: "t1" });
 });
 
@@ -142,7 +126,7 @@ describe("parseGenerativeUiSpec", () => {
 });
 
 describe("ChatMarkdown generative UI", () => {
-  it("renders a json-render fence as native shadcn components and runs m4code actions", async () => {
+  it("renders a json-render fence as native shadcn components, runs open_file, and ignores send_message", async () => {
     const spec = {
       root: "card",
       state: { count: 0 },
@@ -179,16 +163,7 @@ describe("ChatMarkdown generative UI", () => {
 
     expect(screen.getByText("Build Status")).toBeTruthy();
     expect(screen.getByText("Passing")).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("button", { name: "Run again" }));
-    await waitFor(() => {
-      expect(host.sendMessage).toHaveBeenCalledWith({
-        threadId: "t1",
-        text: "Please re-run tests",
-        attachments: [],
-        steer: false,
-      });
-    });
+    expect(screen.queryByRole("button", { name: "Run again" })).toBeNull();
 
     const openSpy = vi.spyOn(useEditor.getState(), "open").mockImplementation(() => undefined);
     fireEvent.click(screen.getByRole("button", { name: "Open config" }));
