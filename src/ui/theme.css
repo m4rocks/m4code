@@ -715,6 +715,47 @@
   }
 }
 
+/* Generative UI. The stock `@json-render/shadcn` controls size to their label on one line (`whitespace-nowrap`,
+   `shrink-0`, a fixed `h-*`, `w-fit`), so an agent's long label pushed the conversation sideways. Inside a block they
+   stay within its width and wrap instead; tables and tab lists scroll on their own (`GenerativeUiBlock`). It sits
+   outside any layer so it beats the components' utilities. */
+[data-generative-ui] {
+  overflow-wrap: anywhere;
+}
+
+[data-generative-ui]
+  :is(
+    [data-slot="button"],
+    [data-slot="badge"],
+    [data-slot="toggle"],
+    [data-slot="toggle-group-item"],
+    [data-slot="select-trigger"]
+  ) {
+  min-width: 0;
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  text-align: center;
+}
+
+[data-generative-ui] :is([data-slot="toggle"], [data-slot="toggle-group-item"]) {
+  padding-block: 0.5rem;
+}
+
+[data-generative-ui] :is([data-slot="select-trigger"], [data-slot="select-value"]) {
+  min-width: 0;
+  text-align: start;
+}
+
+[data-generative-ui] :is([data-slot="toggle-group"], [data-slot="pagination-content"]) {
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+
+[data-generative-ui] :is(img, [style*="width"]) {
+  max-width: 100%;
+}
+
 /* Touch targets. On a small screen (the app's narrow breakpoint, `NARROW_QUERY`) or under a finger, everything pressable
    grows to at least `--touch-target` each way: buttons, icon buttons, menu and list items, tabs, pills, fields. It sits
    outside any layer so it beats a component's own `h-*`, `size-*` or `min-*` classes; content stays centred because the
