@@ -6,6 +6,7 @@ import type { ThreadDetails } from "@/runtime/store";
 
 import {
   extractReportPreview,
+  harnessFromName,
   parseSubagentNotice,
   resolveSubagentNotices,
   summarizeSubagentGroup,
@@ -43,6 +44,11 @@ function thread(overrides: Partial<ThreadSummary> & { id: string; title: string 
 function noticeRow(index: number, text: string, timestamp: number | null = 18_000): Extract<TimelineRow, { kind: "notice" }> {
   return { kind: "notice", key: `notice-${index}`, index, text, error: false, event: null, timestamp };
 }
+
+it("matches Vibe by CLI id and display name", () => {
+  expect(harnessFromName("vibe")).toBe("vibe");
+  expect(harnessFromName("Mistral Vibe")).toBe("vibe");
+});
 
 describe("parseSubagentNotice", () => {
   it("parses spawned and reported-back subagent notices", () => {

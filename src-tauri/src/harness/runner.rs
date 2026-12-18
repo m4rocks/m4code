@@ -488,19 +488,26 @@ fn list_catalog_for(harness: crate::harness::Harness, from_agent: impl BufRead, 
     let real_models: Vec<AgentModel> = raw_models.iter().filter(|m| m.id != "default").cloned().collect();
     let mut models = if real_models.is_empty() { raw_models } else { real_models };
 
-    // Read each model's own effort choices from the adapter.
+    let efforts = |result: &Value| result["configOptions"].as_array().map(|options| {
+        options.iter().find(|option| option["category"] == "thought_level")
+            .into_iter().flat_map(super::thread::select_choices)
+            .filter_map(|choice| serde_json::from_value(choice["value"].clone()).ok()).collect()
+    });
     if let (Some(session_id), Some(picker_id)) = (session["sessionId"].as_str(), picker.and_then(|p| p["id"].as_str())) {
         for (index, model) in models.iter_mut().enumerate() {
+            // Some CLIs persist a selection to the user's config even for a disposable session.
+            if !adapter.probe_each_model {
+                if picker.is_some_and(|p| p["currentValue"] == model.id) {
+                    model.efforts = efforts(&session);
+                }
+                continue;
+            }
             let id = 100 + index as i64;
             send(json!({ "jsonrpc": "2.0", "id": id, "method": "session/set_config_option", "params": {
                 "sessionId": session_id, "configId": picker_id, "value": model.id,
             }}))?;
             if let Ok(result) = reply(id) {
-                model.efforts = result["configOptions"].as_array().map(|options| {
-                    options.iter().find(|option| option["category"] == "thought_level")
-                        .into_iter().flat_map(super::thread::select_choices)
-                        .filter_map(|choice| serde_json::from_value(choice["value"].clone()).ok()).collect()
-                });
+                model.efforts = efforts(&result);
             }
         }
     }

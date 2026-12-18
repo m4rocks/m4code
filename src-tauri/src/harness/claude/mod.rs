@@ -53,6 +53,7 @@ pub const ADAPTER: Adapter = Adapter {
     server_name: "claude-agent-sdk",
     server: helper::server,
     reopen: Reopen::Load,
+    probe_each_model: true,
     delete_model_session: false,
     prepare: prepare_launch,
     configure_mcp: super::stdio_mcp,

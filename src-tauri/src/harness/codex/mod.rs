@@ -219,6 +219,7 @@ pub const ADAPTER: Adapter = Adapter {
         }
     },
     reopen: Reopen::Load,
+    probe_each_model: true,
     delete_model_session: false,
     prepare: |input, plan| {
         if let Some(edits) = input.child_edits {

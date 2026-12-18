@@ -2,12 +2,13 @@ import { ChevronDown, ChevronRight } from "lucide-react";
 import { memo, useEffect, useMemo, useState } from "react";
 
 import { HarnessLogo } from "@/components/HarnessLogo";
+import { harnessColorClass } from "@/lib/harness";
 import { cn } from "@/lib/utils";
 import type { Entry } from "@/protocol/Entry";
 import type { Harness } from "@/protocol/Harness";
 import { useAppStore } from "@/runtime/store";
 import { useShellLayout } from "@/shell/layout";
-import { harnessColorClass, type SubagentPhase } from "@/subagent/subagent.logic";
+import type { SubagentPhase } from "@/subagent/subagent.logic";
 
 import type { SubagentGroupData } from "./fold.logic";
 import { formatDuration } from "./status.logic";

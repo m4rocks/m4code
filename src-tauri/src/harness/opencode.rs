@@ -138,6 +138,7 @@ pub const ADAPTER: Adapter = Adapter {
     server_name: "opencode",
     server: || super::subagent_server(Agent::OpenCode),
     reopen: Reopen::Load,
+    probe_each_model: true,
     delete_model_session: true,
     prepare: prepare_launch,
     configure_mcp: super::stdio_mcp,

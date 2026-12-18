@@ -27,8 +27,8 @@ import {
   type ReactNode,
 } from "react";
 
+import { harnessLabel } from "@/lib/harness";
 import { cn } from "@/lib/utils";
-import type { Harness } from "@/protocol/Harness";
 import { useSelection } from "@/runtime/selection";
 import type { HostAway } from "@/runtime/store";
 import { Button } from "@/ui/button";
@@ -70,13 +70,6 @@ const STATUS_LABEL: Record<SessionStatus, string> = {
   limited: "limited",
   idle: "idle",
   closed: "closed",
-};
-
-const HARNESS_NAME: Record<Harness, string> = {
-  claude: "Claude Code",
-  codex: "Codex",
-  opencode: "OpenCode",
-  antigravity: "Antigravity",
 };
 
 /**
@@ -274,7 +267,7 @@ export const SessionRow = memo(function SessionRow({
   const project = projectName || lastPathSegment(thread.cwd);
 
   const describe =
-    `${thread.title}, ${STATUS_LABEL[status]}, ${HARNESS_NAME[thread.harness]}` +
+    `${thread.title}, ${STATUS_LABEL[status]}, ${harnessLabel(thread.harness)}` +
     `${unread ? ", unread" : ""}, ${timeLabel}`;
 
   // The row's menu is the list's right-click menu (`SessionList`), which finds the row by its `data-session-id`; the

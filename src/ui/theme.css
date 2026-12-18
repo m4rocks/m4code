@@ -298,6 +298,7 @@
   --harness-claude: #d97757;
   --harness-codex: #61afef;
   --harness-antigravity: #c678dd;
+  --harness-vibe: #ff9633;
 
   /* The terminal's 16 colors; also avatars. */
   --ansi-0: #3b3b3b;
@@ -393,6 +394,7 @@
   --harness-claude: #bf5f3c;
   --harness-codex: #2f74b8;
   --harness-antigravity: #9442b8;
+  --harness-vibe: #c44c00;
 
   --ansi-0: #2e2e2e;
   --ansi-1: #c14a52;
@@ -487,6 +489,7 @@
     --harness-claude: #bf5f3c;
     --harness-codex: #2f74b8;
     --harness-antigravity: #9442b8;
+    --harness-vibe: #c44c00;
 
     --ansi-0: #2e2e2e;
     --ansi-1: #c14a52;
@@ -607,6 +610,7 @@
 
   --color-harness-claude: var(--harness-claude);
   --color-harness-codex: var(--harness-codex);
+  --color-harness-vibe: var(--harness-vibe);
   --color-harness-antigravity: var(--harness-antigravity);
 
   --color-ansi-0: var(--ansi-0);

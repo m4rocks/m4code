@@ -51,6 +51,7 @@ pub const ADAPTER: Adapter = Adapter {
     server_name: "agy",
     server: || super::subagent_server(Agent::Antigravity),
     reopen: Reopen::Resume,
+    probe_each_model: true,
     delete_model_session: false,
     prepare: |input, plan| {
         if let Some(edits) = input.child_edits {

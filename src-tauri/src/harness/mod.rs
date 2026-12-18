@@ -148,6 +148,8 @@ pub struct Adapter {
     pub server: fn() -> Result<Server, String>,
     /// How a stored session opens again.
     pub reopen: Reopen,
+    /// Only switch models to inspect effort options when selection is local to the probe session.
+    pub probe_each_model: bool,
     /// Whether the empty session opened only to read `configOptions[category == "model"]` should be deleted again.
     pub delete_model_session: bool,
     pub prepare: fn(&SessionInput<'_>, &mut SessionPlan) -> Result<(), String>,

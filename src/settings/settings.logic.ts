@@ -1,6 +1,6 @@
+import { isHarness } from "@/lib/harness";
 import type { Effort } from "@/protocol/Effort";
 import type { Harness } from "@/protocol/Harness";
-import type { HarnessInfo } from "@/protocol/HarnessInfo";
 import type { Permission } from "@/protocol/Permission";
 import type { JsonValue } from "@/protocol/serde_json/JsonValue";
 
@@ -150,23 +150,6 @@ export function momentLabel(ms: number): string {
   });
 }
 
-/** The four harnesses the host can run, for before `host.hello` fills in the real list. */
-export const HARNESSES: readonly Harness[] = ["claude", "codex", "opencode", "antigravity"];
-
-export function harnessLabel(harness: Harness, info?: HarnessInfo): string {
-  if (info !== undefined) return info.name;
-  switch (harness) {
-    case "claude":
-      return "Claude Code";
-    case "codex":
-      return "Codex";
-    case "opencode":
-      return "OpenCode";
-    case "antigravity":
-      return "Antigravity";
-  }
-}
-
 /** `default` is the harness's own pick, which is what an unset setting means. */
 export const MODEL_DEFAULT = "default";
 
@@ -178,8 +161,8 @@ export function decodeModel(value: string): { harness: Harness; id: string } | n
   const at = value.indexOf(":");
   if (at <= 0 || at === value.length - 1) return null;
   const harness = value.slice(0, at);
-  if (!(HARNESSES as readonly string[]).includes(harness)) return null;
-  return { harness: harness as Harness, id: value.slice(at + 1) };
+  if (!isHarness(harness)) return null;
+  return { harness, id: value.slice(at + 1) };
 }
 
 /** The picker value for a stored `{ harness, id }` model, or `default` when none is stored. */

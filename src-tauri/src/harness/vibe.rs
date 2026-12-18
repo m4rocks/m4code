@@ -71,6 +71,7 @@ pub const ADAPTER: Adapter = Adapter {
     server_name: PROGRAM,
     server: || super::subagent_server(Agent::Vibe),
     reopen: Reopen::Load,
+    probe_each_model: false,
     delete_model_session: true,
     prepare: |input, _| {
         if input.child_edits == Some(false) {

@@ -25,20 +25,6 @@ export interface SubagentItem {
   model: string | null;
 }
 
-/** Accent colour class for a harness icon, matching `theme.css` harness tokens. */
-export function harnessColorClass(harness: Harness): string {
-  switch (harness) {
-    case "claude":
-      return "text-harness-claude";
-    case "codex":
-      return "text-harness-codex";
-    case "antigravity":
-      return "text-harness-antigravity";
-    case "opencode":
-      return "text-muted-foreground";
-  }
-}
-
 export function subagentPhaseOfStatus(status: ThreadStatus): SubagentPhase {
   switch (status) {
     case "starting":
