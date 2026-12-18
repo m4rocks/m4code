@@ -5,7 +5,7 @@ import { api } from "@/runtime/api";
 import { ImageTab } from "./ImageTab";
 
 vi.mock("@/runtime/api", () => ({ api: { downloadImageFile: vi.fn() } }));
-vi.mock("@/runtime/boot", () => ({ currentRuntime: () => null, subscribeHostEvents: () => () => {} }));
+vi.mock("@/runtime/boot", () => ({ subscribeEveryHostEvent: () => () => {} }));
 
 afterEach(() => {
   cleanup();

@@ -72,6 +72,10 @@ pub struct Settings {
     pub new_session: crate::harness::defaults::NewSessionDefaults,
     #[serde(default)]
     pub text_generation_model: Option<TextGenerationModel>,
+    /// The model that maps a project into named components (the Architecture pane). It has no default: mapping waits
+    /// until the user picks one, since it reads the whole project's outline.
+    #[serde(default)]
+    pub architecture_model: Option<TextGenerationModel>,
     /// Parts of m4code's own MCP server switched off for new sessions (`mcp/mod.rs`). Empty means everything is on,
     /// which is also what a state file from before this setting loads as.
     #[serde(default, alias = "claudiu_tools_off", deserialize_with = "deserialize_features")]
@@ -179,6 +183,7 @@ impl Default for Settings {
             enabled_harnesses: None,
             new_session: Default::default(),
             text_generation_model: None,
+            architecture_model: None,
             m4code_tools_off: Vec::new(),
             trimmed_tools: Vec::new(),
             applied_trims: Vec::new(),

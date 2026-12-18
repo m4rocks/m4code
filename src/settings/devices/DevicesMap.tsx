@@ -5,7 +5,6 @@ import {
   Position,
   ReactFlow,
   ReactFlowProvider,
-  useReactFlow,
   type Edge,
   type Node,
   type NodeProps,
@@ -13,9 +12,10 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { Globe, Laptop, Monitor, Smartphone } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 
 import { DeviceIcon } from "@/components/DeviceIcon";
+import { FitViewOnChange } from "@/components/FitViewOnChange";
 import { cn } from "@/lib/utils";
 import type { ClientKind } from "@/protocol/ClientKind";
 import { Popover, PopoverAnchor, PopoverContent } from "@/ui/popover";
@@ -330,17 +330,6 @@ function buildGraph(
   return { nodes, edges };
 }
 
-function FitViewOnChange({ signature }: { signature: string }) {
-  const { fitView } = useReactFlow();
-  useEffect(() => {
-    const id = window.requestAnimationFrame(() => {
-      void fitView({ padding: 0.28, duration: 220, maxZoom: 1.05 });
-    });
-    return () => window.cancelAnimationFrame(id);
-  }, [fitView, signature]);
-  return null;
-}
-
 export interface DevicesMapProps {
   snapshot: NetworkScanSnapshot;
   isDesktop: boolean;
@@ -399,7 +388,7 @@ export function DevicesMap({ snapshot, isDesktop, selfLabel, selected, onSelect,
           className="[&_.react-flow__edge-path]:transition-colors"
         >
           <Background variant={BackgroundVariant.Dots} gap={18} size={1} color="var(--border)" />
-          <FitViewOnChange signature={layoutSignature} />
+          <FitViewOnChange signature={layoutSignature} padding={0.28} maxZoom={1.05} />
         </ReactFlow>
       </ReactFlowProvider>
       <Popover open={selected !== null && anchor !== null} onOpenChange={(open) => (open ? undefined : onSelect(null))}>

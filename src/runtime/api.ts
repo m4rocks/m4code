@@ -339,6 +339,14 @@ export const api = {
   readFile: (path: string, hostId?: string | null) => callForSession<FileText>("files.read", { path }, hostId),
   architecture: (root: string, hostId?: string | null) =>
     callForSession<Architecture>("files.architecture", { root }, hostId),
+  mapArchitecture: (root: string, component: string | null, hostId?: string | null) =>
+    callForSession<null>("architecture.derive", { root, component }, hostId),
+  renameComponent: (root: string, component: string, name: string, hostId?: string | null) =>
+    callForSession<null>("architecture.rename", { root, component, name }, hostId),
+  moveToComponent: (root: string, path: string, component: string, hostId?: string | null) =>
+    callForSession<null>("architecture.assign", { root, path, component }, hostId),
+  exportArchitecture: (root: string, hostId?: string | null) =>
+    callForSession<{ path: string }>("architecture.export", { root }, hostId),
   writeFile: (path: string, text: string, hostId?: string | null) =>
     callForSession<null>("files.write", { path, text }, hostId),
   createFile: (path: string, dir: boolean, hostId?: string | null) =>

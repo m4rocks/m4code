@@ -122,6 +122,7 @@ async fn handle(host: &Arc<Host>, request: &crate::mcp::bridge::Request) -> Resu
         "archive_session" => archive_session(host, asking, args).await,
         "set_tab_title" => set_title(host, asking, args),
         "list_worktrees" => super::worktrees::describe(host, asking).await,
+        "architecture_map" | "architecture_lookup" => super::workers::architecture::tool(host, asking, request.tool.as_str(), args).await,
         "switch_worktree" => {
             let wanted = args["worktree"].as_str().map(str::trim).filter(|w| !w.is_empty())
                 .ok_or("Name the worktree: `main`, one list_worktrees prints, or a new name.")?;

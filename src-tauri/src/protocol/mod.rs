@@ -413,6 +413,8 @@ pub enum Event {
     /// The language server ended; its id is gone.
     LspExit { id: String },
     FilesChanged { root: String, paths: Vec<String> },
+    /// A component mapping for `project` (`Architecture::project`) started or ended.
+    Architecture { project: String, job: ArchitectureJob },
     Notify { thread_id: Option<String>, title: String, body: String, kind: NotifyKind },
 }
 
@@ -564,6 +566,41 @@ pub struct Architecture {
     pub truncated: bool,
     /// Files passed over: links, non-text, too large or unreadable.
     pub skipped: u32,
+    /// The project's named components, parents before their children. Empty until a model has mapped the project.
+    pub components: Vec<Component>,
+    /// For each of `files`, the deepest component that owns it, by index into `components`; `null` is unassigned.
+    /// Every component owns a subset of its parent's files, so the tree partitions the files at every level.
+    pub owners: Vec<Option<u32>>,
+    /// Groups the sessions of one repository, its worktrees included; `architecture` events name it.
+    pub project: String,
+    /// The mapping running for this project, so a pane opened mid-run shows it.
+    pub job: Option<ArchitectureJob>,
+}
+
+/// A part of the project a model named and the scan confirmed: it owns at least one file.
+#[derive(Clone, Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Component {
+    /// A slug that stays the same when the project is mapped again, so references to it survive.
+    pub id: String,
+    pub name: String,
+    pub purpose: String,
+    /// Index into `components`.
+    pub parent: Option<u32>,
+    /// A model has broken it down; its children, if any, follow it.
+    pub explored: bool,
+    /// The user named it; mapping again keeps its name and files.
+    pub pinned: bool,
+}
+
+/// A mapping in progress, or how the last one ended.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "state")]
+pub enum ArchitectureJob {
+    /// `component` is the id being broken down; none maps the whole project.
+    Running { component: Option<String> },
+    Finished { component: Option<String> },
+    Failed { component: Option<String>, message: String },
 }
 
 /// A definition in `files[file]`. Line numbers start at one.

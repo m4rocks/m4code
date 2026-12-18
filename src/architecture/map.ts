@@ -1,4 +1,6 @@
 import type { Architecture } from "@/protocol/Architecture";
+import type { ArchitectureJob } from "@/protocol/ArchitectureJob";
+import type { Component } from "@/protocol/Component";
 
 export type Connection = { from: string; to: string; line: number; specifier: string };
 export type SourceMap = {
@@ -8,9 +10,16 @@ export type SourceMap = {
   truncated: boolean;
   skipped: number;
 };
+/** The named components over a scan: each file's deepest owner, by index into `components` (`null` is unassigned). */
+export type ComponentMap = SourceMap & {
+  components: Component[];
+  owners: (number | null)[];
+  project: string;
+  job: ArchitectureJob | null;
+};
 
 /** The host sends each path once and refers to it by index. Rows with a bad index are dropped. */
-export function expand(wire: Architecture): SourceMap {
+export function expand(wire: Architecture): ComponentMap {
   const { files } = wire;
   const symbols = wire.symbols.flatMap(({ file, name, kind, line }) => {
     const path = files[file];
@@ -20,7 +29,16 @@ export function expand(wire: Architecture): SourceMap {
     const a = files[from], b = files[to];
     return a === undefined || b === undefined ? [] : [{ from: a, to: b, line, specifier }];
   });
-  return { files, symbols, imports, truncated: wire.truncated, skipped: wire.skipped };
+  // Parents come before their children, so a parent index at or past a component's own is treated as none.
+  const components = wire.components.map((c, i) => c.parent !== null && c.parent >= i ? { ...c, parent: null } : c);
+  const owners = files.map((_, i) => {
+    const owner = wire.owners[i] ?? null;
+    return owner !== null && owner < components.length ? owner : null;
+  });
+  return {
+    files, symbols, imports, truncated: wire.truncated, skipped: wire.skipped,
+    components, owners, project: wire.project, job: wire.job,
+  };
 }
 
 /** Shortest directed import chain. A path through modules does not imply a runtime call. */
