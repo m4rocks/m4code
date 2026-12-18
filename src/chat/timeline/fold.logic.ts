@@ -1,6 +1,7 @@
 import type { ToolCall } from "@/protocol/ToolCall";
 import type { TurnSpan } from "@/protocol/TurnSpan";
 
+import { retainedReplies } from "./reply.logic";
 import { extractSpawnToolRef, isSubagentSpawnTool, parseSubagentNotice } from "./subagentNotice.logic";
 import type { TimelineRow } from "./timeline.logic";
 
@@ -12,7 +13,11 @@ import type { TimelineRow } from "./timeline.logic";
  * - Notices (compaction, usage limits, errors, stops, handoffs, fresh sessions) and subagent reports — each notice
  *   separates the trace so work before and after it stays on its own side of the notice
  * - The agent's latest message, while it works as well as once it is done. A newer message takes its place and the
- *   older one goes into the trace. After a steer the agent answered, nothing before the steer stays out.
+ *   older one goes into the trace. After a steer the agent answered, nothing before the steer stays out unless
+ *   `retainedReplies` keeps it.
+ * - Earlier messages `retainedReplies` (reply.logic.ts) keeps: images, inline UI and tables, the words before a
+ *   question, a long reply a steer cut off, and an answer followed by a short sign-off. They sit below the trace, in
+ *   order, before the answer.
  */
 
 export type ActivityStep =
@@ -151,6 +156,7 @@ export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
       next !== undefined && next[0]!.kind === "user" && next[0]!.origin?.kind === "steer" &&
       !input.spans.some((span) => span.entryIndex === end) && next.some(hasText);
     const answer = steeredPast ? -1 : terminalAgentIndex(body);
+    const retained = retainedReplies(body, { steered: steeredPast, settled: !live });
 
     const segments: Array<{
       afterNotice: number | null;
@@ -164,7 +170,7 @@ export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
       if (row.kind === "notice") {
         current.notice = row;
         segments.push({ afterNotice: row.index, steps: [], outside: [], notice: null });
-      } else if (row.kind === "boundary" || row.kind === "user" || idx === answer) {
+      } else if (row.kind === "boundary" || row.kind === "user" || idx === answer || retained.has(idx)) {
         current.outside.push(row);
       } else if (row.kind === "agent") {
         if (hasText(row)) current.steps.push({ kind: "commentary", key: row.key, index: row.index, text: row.text });
@@ -263,7 +269,8 @@ export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
         });
       }
       for (const row of seg.outside) {
-        out.push({ kind: "row", key: row.key, row, streaming: live && row.kind === "agent" });
+        // Only the answer can still be streaming; a kept earlier message is finished.
+        out.push({ kind: "row", key: row.key, row, streaming: live && row.kind === "agent" && row === body[answer] });
       }
       if (seg.notice !== null) {
         if (parsedNotice !== null && seg.notice.kind === "notice") {
