@@ -129,6 +129,33 @@ afterEach(() => {
 });
 
 describe("SetupWizard", () => {
+  it("offers installation while another check is pending and reports failed checks", async () => {
+    const read = vi.mocked(readHarness).getMockImplementation()!;
+    vi.mocked(readHarness).mockImplementation((id) => {
+      if (id === "claude") return new Promise(() => {});
+      if (id === "vibe") return Promise.reject(new Error("Host unavailable"));
+      return read(id);
+    });
+    renderWizard(vi.fn());
+    fireEvent.click(screen.getByRole("button", { name: /Get started/i }));
+    expect(await screen.findByRole("button", { name: "Install Codex" })).toBeTruthy();
+    expect(await screen.findByText(/Host unavailable/)).toBeTruthy();
+    expect(screen.queryByText(/agent ready on this machine/)).toBeNull();
+  });
+
+  it("does not count an unverified sign-in as ready", async () => {
+    const read = vi.mocked(readHarness).getMockImplementation()!;
+    vi.mocked(readHarness).mockImplementation(async (id) => {
+      const config = await read(id);
+      return { ...config, setup: { ...config.setup, authenticated: null, account: null } };
+    });
+    renderWizard(vi.fn());
+    fireEvent.click(screen.getByRole("button", { name: /Get started/i }));
+    expect(await screen.findByText("Installed")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Sign in to Claude Code" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Finish setup" })).toBeNull();
+  });
+
   it("walks through Welcome, Agents, Tools, and Tailscale steps and finishes setup", async () => {
     const onComplete = vi.fn();
     const enableSpy = vi.spyOn(api, "enableTailscaleHttps").mockResolvedValue({
@@ -144,8 +171,8 @@ describe("SetupWizard", () => {
 
     // Step 2: Agents
     expect(screen.getByText("Claude Code")).toBeTruthy();
-    expect(screen.getByText("Ready · 1 model")).toBeTruthy();
-    expect(screen.getByText("codex not found on PATH")).toBeTruthy();
+    expect(await screen.findByText("Ready · 1 model")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Finish setup" })).toBeTruthy();
     await waitFor(() => expect(screen.getByRole("button", { name: "Install Codex" })).toBeTruthy());
     expect(screen.getByRole("button", { name: "Switch Claude Code account" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Install Codex" }));

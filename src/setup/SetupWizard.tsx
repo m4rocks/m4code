@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import {
   ArrowLeft,
   ArrowRight,
@@ -17,7 +17,7 @@ import {
   Terminal,
   Wrench,
 } from "lucide-react";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { toast } from "sonner";
 
 import { HarnessLogo } from "@/components/HarnessLogo";
@@ -27,7 +27,6 @@ import { HARNESSES, harnessLabel } from "@/lib/harness";
 import { cn } from "@/lib/utils";
 import { usePlatform } from "@/platform/usePlatform";
 import type { Harness } from "@/protocol/Harness";
-import type { HarnessConfig } from "@/protocol/HarnessConfig";
 import type { SystemChecks } from "@/protocol/SystemChecks";
 import type { TailscaleCheck } from "@/protocol/TailscaleCheck";
 import { api } from "@/runtime/api";
@@ -104,10 +103,10 @@ function StepHeader({
 export function SetupWizard({ onComplete, hostId = null }: Props) {
   const platform = usePlatform();
   const harnesses = useAppStore((s) => s.harnesses);
+  const connected = useAppStore((s) => (hostId ? s.environments[hostId]?.status : s.status) === "open");
   const [step, setStep] = useState(0);
   const [busyHarness, setBusyHarness] = useState<Harness | null>(null);
   const [recheckingHarnesses, setRecheckingHarnesses] = useState(false);
-  const [harnessConfigs, setHarnessConfigs] = useState<Partial<Record<Harness, HarnessConfig>>>({});
   const [harnessReloads, setHarnessReloads] = useState(0);
   const [terminalAction, setTerminalAction] = useState<HarnessTerminalAction | null>(null);
   const [enablingHttps, setEnablingHttps] = useState(false);
@@ -115,20 +114,13 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
   const [tailscaleError, setTailscaleError] = useState<string | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
 
-  useEffect(() => {
-    let live = true;
-    void Promise.all(HARNESSES.map((harnessId) => readHarness(harnessId, hostId).catch(() => null))).then((results) => {
-      if (!live) return;
-      const next: Partial<Record<Harness, HarnessConfig>> = {};
-      for (const config of results) {
-        if (config !== null) next[config.harness] = config;
-      }
-      setHarnessConfigs(next);
-    });
-    return () => {
-      live = false;
-    };
-  }, [hostId, harnessReloads, harnesses]);
+  const configs = useQueries({
+    queries: HARNESSES.map((harness) => ({
+      queryKey: ["setup", hostId, connected, harness, harnessReloads, harnesses.find((h) => h.harness === harness)?.problem],
+      queryFn: () => readHarness(harness, hostId),
+      retry: false,
+    })),
+  });
 
   const checksQuery = useQuery<SystemChecks>({
     queryKey: ["platform", "checks", hostId],
@@ -139,7 +131,16 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
   const checks = checksQuery.data ?? null;
   const tailscale = tailscaleOverride ?? checks?.tailscale ?? null;
   const enabledHarnesses = harnesses.filter((h) => h.enabled).map((h) => h.harness);
-  const readyHarnessesCount = harnesses.filter((h) => h.problem === null).length;
+  const agents = HARNESSES.map((harnessId, index) => {
+    const info = harnesses.find((item) => item.harness === harnessId);
+    const { data, error } = configs[index];
+    const setup = data?.setup;
+    const enabled = info?.enabled ?? data?.enabled ?? false;
+    const problem = info ? info.problem : data?.problem;
+    const ready = enabled && setup?.installed && setup.authenticated === true && !problem && !error;
+    return { harnessId, info, setup, enabled, problem, ready, error };
+  });
+  const readyHarnessesCount = agents.filter((agent) => agent.ready).length;
   const isLast = step === STEPS.length - 1;
 
   const openLink = (url: string) => {
@@ -160,11 +161,6 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
       .then(() => setHarnessReloads((count) => count + 1))
       .catch((err: unknown) => toast.error("Could not recheck harnesses", { description: messageOf(err) }))
       .finally(() => setRecheckingHarnesses(false));
-  };
-
-  const handleHarnessActionFinished = () => {
-    setHarnessReloads((count) => count + 1);
-    void refreshHarnesses(hostId).catch(() => {});
   };
 
   const handleRecheckTools = () => {
@@ -197,8 +193,8 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col items-center justify-center overflow-y-auto bg-window p-6">
-      <div className="flex w-full max-w-xl flex-col overflow-hidden rounded-xl bg-card shadow-xl ring-1 ring-foreground/10">
+    <div className="flex h-full min-h-0 flex-col items-center overflow-y-auto bg-window p-2 sm:p-6">
+      <div className="my-auto flex w-full max-w-xl shrink-0 flex-col overflow-hidden rounded-xl bg-card shadow-xl ring-1 ring-foreground/10">
         <div className="flex flex-col gap-3 px-6 pt-5 pb-4">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -238,7 +234,7 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
 
         <Separator />
 
-        <div className="flex min-h-[320px] flex-col gap-4 px-6 py-5">
+        <div className="flex min-h-[320px] flex-col gap-4 px-3 py-5 sm:px-6">
           {step === 0 && (
             <div className="flex flex-1 flex-col justify-center gap-4">
               <div className="flex flex-col gap-1.5">
@@ -266,61 +262,48 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
                 title="Coding agents"
                 description={
                   readyHarnessesCount > 0
-                    ? `${readyHarnessesCount} ${readyHarnessesCount === 1 ? "agent" : "agents"} ready on this machine. Toggle the ones you want to use.`
-                    : "Install and sign in to at least one CLI agent, then recheck."
+                    ? `${readyHarnessesCount} ${readyHarnessesCount === 1 ? "agent" : "agents"} ready on this machine. You can finish now or continue to optional tools and remote access.`
+                    : "You only need one agent. Choose one you have an account with, install it, sign in and turn it on."
                 }
                 busy={recheckingHarnesses}
                 onRecheck={handleRecheckHarnesses}
               />
               <div className="flex flex-col divide-y divide-border rounded-lg border border-border bg-background/50">
-                {HARNESSES.map((harnessId) => {
-                  const info = harnesses.find((item) => item.harness === harnessId);
-                  const config = harnessConfigs[harnessId];
-                  const setup = config?.setup;
+                {agents.map(({ harnessId, info, setup, enabled, problem, ready, error }) => {
                   const label = harnessLabel(harnessId, info);
-                  const enabled = info?.enabled ?? false;
-                  const problem = info?.problem ?? null;
-                  const installed = setup ? setup.installed : info !== undefined && problem === null;
+                  const installed = setup?.installed;
                   const signedIn = setup?.authenticated === true;
-                  const needsSignIn = installed && setup?.authenticated === false;
-                  const ready = installed && !needsSignIn && problem === null;
+                  const needsSignIn = installed && setup.authenticated === false;
                   const modelsCount = info?.models.length ?? 0;
-                  const badgeLabel =
-                    ready
-                      ? modelsCount > 0
-                        ? `Ready · ${modelsCount} ${modelsCount === 1 ? "model" : "models"}`
-                        : "Ready"
-                      : needsSignIn
-                        ? "Not signed in"
-                        : setup !== undefined && !setup.installed
-                          ? "Not installed"
-                          : info !== undefined
-                            ? "Not ready"
-                            : "Checking…";
-                  const subtitle =
-                    signedIn && setup?.account
-                      ? `Signed in as ${setup.account}`
-                      : problem
-                        ? problem
-                        : needsSignIn
-                          ? "CLI installed — sign in to start using it."
-                          : setup && !setup.installed && setup.installCommand
-                            ? setup.installCommand
-                            : null;
+                  const badgeLabel = error ? "Check failed"
+                    : !setup ? "Checking…"
+                    : !installed ? "Not installed"
+                    : needsSignIn ? "Not signed in"
+                    : !enabled ? "Off"
+                    : problem ? "Not ready"
+                    : !signedIn ? "Installed"
+                    : modelsCount > 0 ? `Ready · ${modelsCount} ${modelsCount === 1 ? "model" : "models"}`
+                    : "Ready";
+                  const subtitle = error ? `${messageOf(error)}. Select Recheck to try again.`
+                    : !setup ? null
+                    : !installed ? `Install ${label} on this computer.`
+                    : needsSignIn ? `Sign in with your ${label} account.`
+                    : !enabled ? `Turn on ${label} to use it for new chats.`
+                    : problem ?? (!signedIn ? "Sign in if you haven't already." : setup.account ? `Signed in as ${setup.account}` : null);
                   return (
-                    <div key={harnessId} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                    <div key={harnessId} className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 sm:flex-nowrap">
                       <div className="flex min-w-0 flex-col gap-0.5">
                         <div className="flex items-center gap-2">
                           <HarnessLogo harness={harnessId} size={14} className="shrink-0 text-primary" />
                           <span className="text-sm font-medium text-foreground">{label}</span>
                           <StatusBadge
-                            ok={ready}
-                            warn={needsSignIn || (info !== undefined && problem !== null && enabled)}
+                            ok={!!ready}
+                            warn={!!(error || needsSignIn || (installed && problem && enabled))}
                             label={badgeLabel}
                           />
                         </div>
                         {subtitle && (
-                          <span className="truncate text-xs text-muted-foreground" title={subtitle}>
+                          <span className="break-words text-xs text-muted-foreground" title={subtitle}>
                             {subtitle}
                           </span>
                         )}
@@ -367,7 +350,7 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
                         <Switch
                           aria-label={`Enable ${label}`}
                           checked={enabled}
-                          disabled={busyHarness === harnessId}
+                          disabled={!info || busyHarness !== null || (enabled && enabledHarnesses.length === 1)}
                           onCheckedChange={() => handleToggleHarness(harnessId)}
                         />
                       </div>
@@ -400,7 +383,7 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
                       const fullyReady = tool.installed && tool.authenticated !== false;
                       const needsAuth = tool.installed && tool.authenticated === false;
                       return (
-                        <div key={tool.id} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                        <div key={tool.id} className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 sm:flex-nowrap">
                           <div className="flex min-w-0 flex-col gap-0.5">
                             <div className="flex items-center gap-2">
                               <span className="text-sm font-medium text-foreground">{tool.label}</span>
@@ -454,7 +437,7 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
               ) : tailscale ? (
                 <div className="flex flex-col gap-3">
                   <div className="flex flex-col rounded-lg bg-background">
-                    <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 sm:flex-nowrap">
                       <div className="flex flex-col gap-0.5">
                         <span className="text-sm font-medium text-foreground">Tailscale CLI</span>
                         <span className="text-xs text-muted-foreground">
@@ -471,7 +454,7 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
                         label={tailscale.installed ? (tailscale.connected ? "Connected" : "Disconnected") : "Not installed"}
                       />
                     </div>
-                    <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 sm:flex-nowrap">
                       <div className="flex min-w-0 flex-col gap-0.5">
                         <div className="flex items-center gap-1.5">
                           <Lock aria-hidden className="size-3.5 text-muted-foreground" />
@@ -549,7 +532,9 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
           )}
           <div className="flex items-center gap-2">
             {step > 0 && !isLast && (
-              <Button type="button" variant="ghost" size="sm" onClick={onComplete}>Skip</Button>
+              <Button type="button" variant="ghost" size="sm" onClick={onComplete}>
+                {step === 1 && readyHarnessesCount > 0 ? "Finish setup" : "Skip"}
+              </Button>
             )}
             {isLast ? (
               <Button type="button" size="sm" onClick={onComplete} className="gap-1.5">
@@ -571,7 +556,7 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
             action={terminalAction}
             hostId={hostId}
             onClose={() => setTerminalAction(null)}
-            onFinished={handleHarnessActionFinished}
+            onFinished={handleRecheckHarnesses}
           />
         </Suspense>
       )}

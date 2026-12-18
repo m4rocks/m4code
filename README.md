@@ -41,6 +41,8 @@ Sign in through the CLI of each agent you plan to use. m4code uses your existing
 
 m4code instructs agents to use its MCP tools when consulting another model. Reviews and second opinions run as subagents. If a model or tool is unavailable, agents should report that instead of calling a provider CLI or API directly.
 
+You only need one coding agent to start. In setup, choose an agent you have an account with, select **Install** if needed, sign in and turn it on. Once it shows **Ready**, select **Finish setup** or continue to tools and remote access. If the agent cannot confirm your sign-in, it stays marked **Installed**. You can still continue.
+
 Install coding agents globally, sign in or switch accounts, turn agents on or off, choose which of each one's models the pickers offer and whether harnesses may delegate to each other (each enabled agent can start subagents on the others through m4code's `spawn_subagent` tool; the report comes back to its chat), and pick defaults for model, effort, and permission mode, in first-time setup or **Settings** under **Harnesses**. m4code asks each agent you turned on for its models when it starts, after an install or sign-in, and the first time that page opens, so the pickers list them before your first session. The page keeps what it last read, so reopening it shows every agent at once and refreshes behind it.
 
 > **Antigravity terms note.** Google's [Antigravity terms (§6)](https://antigravity.google/terms) and [FAQ](https://antigravity.google/docs/faq) permit third-party ACP interfaces and headless CLI tasks around the unmodified runtime. Antigravity credentials stay with its runtime. Using it as a raw model proxy or sharing individual entitlements remains prohibited.

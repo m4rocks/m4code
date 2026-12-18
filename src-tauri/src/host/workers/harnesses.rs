@@ -382,18 +382,22 @@ pub(super) fn invalidate_auth_cache(harness: Option<Harness>) {
     }
 }
 
-fn claim_in_flight(harness: Harness) -> Result<(), RpcError> {
+struct Maintenance(Harness);
+
+impl Drop for Maintenance {
+    fn drop(&mut self) {
+        in_flight().lock().unwrap().remove(&self.0);
+    }
+}
+
+fn claim_in_flight(harness: Harness) -> Result<Maintenance, RpcError> {
     if !in_flight().lock().unwrap().insert(harness) {
         return Err(RpcError::new(
             ErrorCode::Conflict,
-            format!("An install or sign-in for {} is already running.", harness.name()),
+            format!("Another setup action for {} is running. Wait for it to finish and try again.", harness.name()),
         ));
     }
-    Ok(())
-}
-
-fn release_in_flight(harness: Harness) {
-    in_flight().lock().unwrap().remove(&harness);
+    Ok(Maintenance(harness))
 }
 
 fn setup_of(settings: &Settings, harness: Harness) -> HarnessSetup {
@@ -637,37 +641,29 @@ fn parse_claude_auth(stdout: &str) -> (Option<bool>, Option<String>) {
     (Some(true), account)
 }
 
-fn parse_codex_auth(ok: bool, stdout: &str, stderr: &str) -> (Option<bool>, Option<String>) {
-    if !ok {
-        return (Some(false), None);
+fn parse_codex_auth(ok: bool, stdout: &str, stderr: &str) -> AuthReading {
+    for line in stdout.lines().chain(stderr.lines()).map(str::trim) {
+        if line.starts_with("Not logged in") {
+            return (Some(false), None);
+        }
+        if ok && let Some(account) = line.strip_prefix("Logged in using ").or_else(|| line.strip_prefix("Logged in as ")) {
+            return (Some(true), Some(account.trim().to_owned()));
+        }
     }
-    let line = stdout
-        .lines()
-        .chain(stderr.lines())
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or("");
-    let account = line
-        .strip_prefix("Logged in using ")
-        .or_else(|| line.strip_prefix("Logged in as "))
-        .unwrap_or(line)
-        .trim();
-    (Some(true), (!account.is_empty()).then(|| account.to_string()))
+    (None, None)
 }
 
-fn parse_antigravity_auth(ok: bool, stdout: &str, stderr: &str) -> (Option<bool>, Option<String>) {
-    if !ok {
-        return (Some(false), None);
+fn parse_antigravity_auth(ok: bool, stdout: &str, stderr: &str) -> AuthReading {
+    for line in stdout.lines().chain(stderr.lines()).map(str::trim) {
+        if line.starts_with("Not signed in") {
+            return (Some(false), None);
+        }
+        if ok && let Some(rest) = line.strip_prefix("Signed in as ") {
+            let cleaned = rest.split(" (").next().unwrap_or(rest).trim().trim_end_matches('.');
+            return (Some(true), (!cleaned.is_empty()).then(|| cleaned.to_string()));
+        }
     }
-    let line = stdout
-        .lines()
-        .chain(stderr.lines())
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or("");
-    let rest = line.strip_prefix("Signed in as ").unwrap_or(line).trim();
-    let cleaned = rest.split(" (").next().unwrap_or(rest).trim().trim_end_matches('.');
-    (Some(true), (!cleaned.is_empty()).then(|| cleaned.to_string()))
+    (None, None)
 }
 
 fn parse_opencode_auth(ok: bool, stdout: &str) -> (Option<bool>, Option<String>) {
@@ -711,27 +707,28 @@ async fn install(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
         rows: Option<u16>,
     }
     let P { harness, cols, rows } = parse(params)?;
-    claim_in_flight(harness)?;
-    let plan = tokio::task::spawn_blocking(move || install_plan(harness))
-        .await
-        .map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()))
-        .and_then(|r| r);
-    let (program, args, command) = match plan {
-        Ok(plan) => plan,
-        Err(err) => {
-            release_in_flight(harness);
-            return Err(err);
+    let guard = claim_in_flight(harness)?;
+    let configured = host.settings().executable_path(harness).map(Path::to_path_buf);
+    let (program, args, command) = tokio::task::spawn_blocking(move || {
+        let existing = (harness.adapter().sign_in.locate)(configured.as_deref());
+        if configured.is_some() || existing.is_some_and(|exe| !installer_matches(harness, &exe)) {
+            return Err(RpcError::new(ErrorCode::Conflict, format!(
+                "Use the original installer to update {} or check its configured path.", harness.name()
+            )));
         }
-    };
+        install_plan(harness)
+    })
+    .await
+    .map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()))??;
     let host_for_exit = host.clone();
     let on_exit: Box<dyn FnOnce(Option<i32>) + Send> = Box::new(move |_code| {
-        release_in_flight(harness);
+        drop(guard);
         invalidate_auth_cache(Some(harness));
         crate::platform::reload_path();
         host_for_exit.refresh_harnesses();
         host_for_exit.refresh_models();
     });
-    let terminal_id = match crate::host::terminals::open_command(
+    let terminal_id = crate::host::terminals::open_command(
         host,
         home_cwd(),
         program,
@@ -740,14 +737,7 @@ async fn install(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
         rows.unwrap_or(28),
         Some(on_exit),
     )
-    .await
-    {
-        Ok(id) => id,
-        Err(err) => {
-            release_in_flight(harness);
-            return Err(err);
-        }
-    };
+    .await?;
     Ok(serde_json::to_value(HarnessActionTerminal { terminal_id, command })?)
 }
 
@@ -764,44 +754,8 @@ async fn sign_in(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
         rows: Option<u16>,
     }
     let P { harness, switch_account, cols, rows } = parse(params)?;
-    claim_in_flight(harness)?;
     let adapter = harness.adapter();
-    let configured = host.settings().executable_path(harness).map(Path::to_path_buf);
-    let located = tokio::task::spawn_blocking(move || {
-        (adapter.sign_in.locate)(configured.as_deref()).or_else(|| {
-            crate::platform::reload_path();
-            (adapter.sign_in.locate)(configured.as_deref())
-        })
-    })
-    .await
-    .map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()));
-    let executable = match located {
-        Ok(Some(exe)) => exe,
-        Ok(None) => {
-            release_in_flight(harness);
-            return Err(RpcError::new(
-                ErrorCode::Unsupported,
-                format!("{} is not installed on this machine. Install it first.", adapter.name),
-            ));
-        }
-        Err(err) => {
-            release_in_flight(harness);
-            return Err(err);
-        }
-    };
-
-    // Clear saved credentials first when switching accounts on CLIs whose logout is non-interactive.
-    if switch_account && !adapter.sign_in.logout_args.is_empty() {
-        let exe = executable.clone();
-        let logout_args = adapter.sign_in.logout_args;
-        let logout = tokio::task::spawn_blocking(move || run_quiet(&exe, logout_args)).await;
-        if let Ok(Some((false, _, stderr))) = logout
-            && !stderr.is_empty()
-        {
-            tracing::warn!(harness = harness.key(), %stderr, "logout before account switch returned non-zero");
-        }
-        invalidate_auth_cache(Some(harness));
-    }
+    let (guard, executable) = prepare_auth(host, harness, switch_account && !adapter.sign_in.logout_args.is_empty()).await?;
 
     let args: Vec<String> = adapter.sign_in.args.iter().map(|s| (*s).to_string()).collect();
     let command = if args.is_empty() {
@@ -811,12 +765,12 @@ async fn sign_in(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
     };
     let host_for_exit = host.clone();
     let on_exit: Box<dyn FnOnce(Option<i32>) + Send> = Box::new(move |_code| {
-        release_in_flight(harness);
+        drop(guard);
         invalidate_auth_cache(Some(harness));
         host_for_exit.refresh_harnesses();
         host_for_exit.refresh_models();
     });
-    let terminal_id = match crate::host::terminals::open_command(
+    let terminal_id = crate::host::terminals::open_command(
         host,
         home_cwd(),
         executable.to_string_lossy().into_owned(),
@@ -825,14 +779,7 @@ async fn sign_in(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
         rows.unwrap_or(28),
         Some(on_exit),
     )
-    .await
-    {
-        Ok(id) => id,
-        Err(err) => {
-            release_in_flight(harness);
-            return Err(err);
-        }
-    };
+    .await?;
     Ok(serde_json::to_value(HarnessActionTerminal { terminal_id, command })?)
 }
 
@@ -845,40 +792,38 @@ async fn sign_out(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
             format!("{} does not support signing out from m4code.", adapter.name),
         ));
     }
+    let (_guard, _) = prepare_auth(host, harness, true).await?;
+    host.refresh_harnesses();
+    host.refresh_models();
+    Ok(Value::Null)
+}
+
+async fn prepare_auth(host: &Host, harness: Harness, logout: bool) -> Result<(Maintenance, PathBuf), RpcError> {
+    let guard = claim_in_flight(harness)?;
     let configured = host.settings().executable_path(harness).map(Path::to_path_buf);
-    let host_for_task = host.clone();
-    let result = tokio::task::spawn_blocking(move || {
-        let exe = (adapter.sign_in.locate)(configured.as_deref()).ok_or_else(|| {
-            RpcError::new(
-                ErrorCode::Unsupported,
-                format!("{} is not installed on this machine.", adapter.name),
-            )
-        })?;
-        match run_quiet(&exe, adapter.sign_in.logout_args) {
-            Some((true, _, _)) => {
-                invalidate_auth_cache(Some(harness));
-                host_for_task.refresh_harnesses();
-                host_for_task.refresh_models();
-                Ok(())
+    tokio::task::spawn_blocking(move || {
+        let adapter = harness.adapter();
+        let locate = || (adapter.sign_in.locate)(configured.as_deref());
+        let exe = locate().or_else(|| {
+            crate::platform::reload_path();
+            locate()
+        }).ok_or_else(|| RpcError::new(ErrorCode::Unsupported, format!("Install {} first.", adapter.name)))?;
+        if logout {
+            let result = run_quiet(&exe, adapter.sign_in.logout_args);
+            invalidate_auth_cache(Some(harness));
+            match result {
+                Some((true, _, _)) => {}
+                Some((false, stdout, stderr)) => {
+                    let detail = if stderr.is_empty() { stdout } else { stderr };
+                    return Err(RpcError::new(ErrorCode::Failed, format!("Could not sign out of {}. {detail}", adapter.name)));
+                }
+                None => return Err(RpcError::new(ErrorCode::Failed, format!("Could not run {} logout. Recheck your account.", adapter.name))),
             }
-            Some((false, stdout, stderr)) => {
-                let detail = if !stderr.is_empty() { stderr } else { stdout };
-                Err(RpcError::new(
-                    ErrorCode::Failed,
-                    if detail.is_empty() {
-                        format!("Could not sign out of {}.", adapter.name)
-                    } else {
-                        detail
-                    },
-                ))
-            }
-            None => Err(RpcError::new(ErrorCode::Failed, format!("Could not run {}.", adapter.sign_in.program))),
         }
+        Ok((guard, exe))
     })
     .await
-    .map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()))?;
-    result?;
-    Ok(Value::Null)
+    .map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()))?
 }
 
 #[cfg(test)]
@@ -958,6 +903,9 @@ mod tests {
             (Some(true), Some("ChatGPT".into()))
         );
         assert_eq!(parse_codex_auth(false, "", "Not logged in"), (Some(false), None));
+        assert_eq!(parse_codex_auth(false, "", "Permission denied"), (None, None));
+        assert_eq!(parse_codex_auth(true, "Warning: config", "Logged in using ChatGPT"), (Some(true), Some("ChatGPT".into())));
+        assert_eq!(parse_antigravity_auth(true, "Not signed in", ""), (Some(false), None));
 
         assert_eq!(
             parse_antigravity_auth(true, "Signed in as dev@example.com (Google OAuth).\n", ""),
@@ -973,6 +921,14 @@ mod tests {
             parse_opencode_auth(true, "Credentials ~/.local/share/opencode/auth.json\n0 credentials\n"),
             (Some(false), None)
         );
+    }
+
+    #[test]
+    fn maintenance_is_exclusive_until_the_action_ends() {
+        let action = claim_in_flight(Harness::Codex).unwrap();
+        assert!(claim_in_flight(Harness::Codex).is_err());
+        drop(action);
+        assert!(claim_in_flight(Harness::Codex).is_ok());
     }
 
     #[test]
