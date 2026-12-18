@@ -309,4 +309,44 @@ describe("resolveSubagentNotices & summarizeSubagentGroup", () => {
       subtitle: "All auth checks passed.",
     });
   });
+
+  it("treats closed subagents without a stop reason as done, and closed ones with a reason as stopped", () => {
+    const threads: Record<string, ThreadSummary> = {
+      "parent-1": thread({ id: "parent-1", title: "Parent", parentId: null }),
+      "sub-dormant": thread({
+        id: "sub-dormant",
+        title: "Review plan",
+        harness: "antigravity",
+        status: "closed",
+        statusReason: null,
+      }),
+      "sub-stopped": thread({
+        id: "sub-stopped",
+        title: "Interrupted review",
+        harness: "claude",
+        status: "closed",
+        statusReason: "The host stopped during the last turn.",
+      }),
+    };
+    const resolved = resolveSubagentNotices(
+      [
+        { ...noticeRow(1, "Spawned subagent Review plan (Antigravity).", 10_000), threadId: "sub-dormant" },
+        { ...noticeRow(2, "Spawned subagent Interrupted review (Claude Code).", 10_500), threadId: "sub-stopped" },
+      ],
+      "parent-1",
+      [],
+      threads,
+      {},
+    );
+    expect(resolved[0]).toMatchObject({ threadId: "sub-dormant", phase: "done" });
+    expect(resolved[1]).toMatchObject({
+      threadId: "sub-stopped",
+      phase: "stopped",
+      subtitle: "The host stopped during the last turn.",
+    });
+    expect(summarizeSubagentGroup(resolved)).toMatchObject({
+      breakdown: "1 done · 1 stopped",
+      tone: "done",
+    });
+  });
 });

@@ -188,7 +188,7 @@ export function SubagentPane({
   }
 
   const harness = thread?.harness ?? "claude";
-  const phase = thread ? subagentPhaseOfStatus(thread.status) : "stopped";
+  const phase = thread ? subagentPhaseOfStatus(thread.status, thread.statusReason) : "stopped";
   const step = thread ? subagentCurrentStep(thread, detail) : null;
   const hasEntries = (detail?.entries.length ?? 0) > 0;
   const pending = selected ? [] : detail?.state?.pending ?? [];

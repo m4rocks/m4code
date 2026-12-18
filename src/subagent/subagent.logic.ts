@@ -25,7 +25,7 @@ export interface SubagentItem {
   model: string | null;
 }
 
-export function subagentPhaseOfStatus(status: ThreadStatus): SubagentPhase {
+export function subagentPhaseOfStatus(status: ThreadStatus, statusReason?: string | null): SubagentPhase {
   switch (status) {
     case "starting":
     case "working":
@@ -39,8 +39,14 @@ export function subagentPhaseOfStatus(status: ThreadStatus): SubagentPhase {
     case "idle":
       return "done";
     case "closed":
-      return "stopped";
+      // `closed` means no live agent process; without a stop reason it is a finished thread whose process closed.
+      return statusReason && statusReason.trim().length > 0 ? "stopped" : "done";
   }
+}
+
+/** True while a subagent is still working or waiting on input; every other phase settles under Done. */
+export function isSubagentActive(phase: SubagentPhase): boolean {
+  return phase === "running" || phase === "waiting";
 }
 
 /** Derives the live step label from loaded conversation entries when a subagent is running. */
@@ -66,7 +72,7 @@ export function liveStepFromEntries(entries: Entry[], cwd: string | null): strin
 
 /** Human-readable current step or terminal state shown under a subagent's title in the right sidebar. */
 export function subagentCurrentStep(thread: ThreadSummary, detail: ThreadDetails | undefined): string {
-  const phase = subagentPhaseOfStatus(thread.status);
+  const phase = subagentPhaseOfStatus(thread.status, thread.statusReason);
   if (phase === "running") {
     const fromEntries = detail ? liveStepFromEntries(detail.entries, thread.cwd) : null;
     if (fromEntries) return fromEntries;
@@ -77,7 +83,7 @@ export function subagentCurrentStep(thread: ThreadSummary, detail: ThreadDetails
   if (phase === "limited") return thread.statusReason ?? "Usage limit reached";
   if (phase === "failed") return thread.statusReason ?? "Failed";
   if (phase === "done") return "Completed";
-  return "Stopped";
+  return thread.statusReason?.trim() || "Stopped";
 }
 
 export function nativeToolPhase(call: ToolCall, parentWorking: boolean): SubagentPhase {
@@ -122,7 +128,7 @@ export function subagentsForThread(
     toolCallId: null,
     harness: child.harness,
     title: child.title,
-    phase: subagentPhaseOfStatus(child.status),
+    phase: subagentPhaseOfStatus(child.status, child.statusReason),
     currentStep: subagentCurrentStep(child, details[child.id]),
     model: child.model,
   }));

@@ -40,7 +40,7 @@ function statusDotClass(phase: SubagentPhase): string {
     case "failed":
       return "bg-destructive";
     case "stopped":
-      return "bg-card";
+      return "bg-subtle-foreground/60";
   }
 }
 

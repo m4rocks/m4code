@@ -14,6 +14,7 @@ import {
   GitMerge,
   GitPullRequest,
   Network,
+  PauseCircle,
   Search,
   X,
   type LucideIcon,
@@ -35,7 +36,7 @@ import { patchThreadStateOptimistic, useAppStore } from "@/runtime/store";
 import { resolveNewSessionTarget, useNewSessionTarget } from "@/sessions/newSession";
 import { settingCount, settingFlag } from "@/settings/settings.logic";
 import { useShellLayout } from "@/shell/layout";
-import { subagentsForThread, type SubagentItem } from "@/subagent/subagent.logic";
+import { isSubagentActive, subagentsForThread, type SubagentItem } from "@/subagent/subagent.logic";
 import { Button } from "@/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/ui/collapsible";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/ui/dropdown-menu";
@@ -292,11 +293,11 @@ function Actions() {
 function SubagentStatusIcon({ phase }: { phase: SubagentItem["phase"] }) {
   switch (phase) {
     case "running": return <Spinner className="size-[12px] shrink-0 text-info" />;
-    case "waiting": return <span aria-label="Needs input" className="size-[7px] shrink-0 rounded-full bg-warning" />;
+    case "waiting": return <span aria-label="Needs input" className="block size-[7px] shrink-0 rounded-full bg-warning" />;
     case "done": return <Check aria-hidden className="size-[13px] shrink-0 text-success" />;
     case "limited": return <Gauge aria-hidden className="size-[13px] shrink-0 text-warning" />;
     case "failed": return <CircleAlert aria-hidden className="size-[13px] shrink-0 text-destructive" />;
-    case "stopped": return <span aria-hidden className="size-[7px] shrink-0 rounded-full border border-subtle-foreground/60" />;
+    case "stopped": return <PauseCircle aria-hidden className="size-[13px] shrink-0 text-subtle-foreground" />;
   }
 }
 
@@ -323,7 +324,7 @@ function SubagentRow({ item, active }: { item: SubagentItem; active: boolean }) 
           {item.currentStep}
         </span>
       </span>
-      <span className="mt-1 shrink-0">
+      <span className="mt-1 flex size-[13px] shrink-0 items-center justify-center">
         <SubagentStatusIcon phase={item.phase} />
       </span>
     </button>
@@ -339,8 +340,8 @@ function SubagentsCard() {
   const items = useMemo(() => subagentsForThread(threadId, threads, details), [threadId, threads, details]);
   if (items.length === 0) return null;
 
-  const active = items.filter((item) => item.phase !== "done");
-  const done = items.filter((item) => item.phase === "done");
+  const active = items.filter((item) => isSubagentActive(item.phase));
+  const done = items.filter((item) => !isSubagentActive(item.phase));
   const isActive = (item: SubagentItem) =>
     split?.kind === "subagent" && split.threadId === item.threadId && (split.toolCallId ?? null) === item.toolCallId;
 

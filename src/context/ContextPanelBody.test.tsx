@@ -213,7 +213,7 @@ describe("ContextPanelBody", () => {
     });
   });
 
-  it("folds done subagents under a collapsed Done drop-down while keeping active ones visible", () => {
+  it("folds non-working subagents (done, closed, limited, failed, stopped) under Done while keeping running and waiting visible", () => {
     useSelection.setState({ threadId: "t1" });
     useAppStore.setState({
       threads: {
@@ -226,6 +226,13 @@ describe("ContextPanelBody", () => {
           currentStep: "Editing Shell.tsx",
           createdAt: 10,
         }),
+        "sub-wait": thread({
+          id: "sub-wait",
+          parentId: "t1",
+          title: "Needs approval",
+          status: "needsYou",
+          createdAt: 15,
+        }),
         "sub-done": thread({
           id: "sub-done",
           parentId: "t1",
@@ -233,20 +240,69 @@ describe("ContextPanelBody", () => {
           status: "idle",
           createdAt: 20,
         }),
+        "sub-closed": thread({
+          id: "sub-closed",
+          parentId: "t1",
+          title: "Dormant finished task",
+          status: "closed",
+          statusReason: null,
+          createdAt: 25,
+        }),
+        "sub-limited": thread({
+          id: "sub-limited",
+          parentId: "t1",
+          harness: "codex",
+          title: "Hit usage limit",
+          status: "limited",
+          statusReason: "You've hit your usage limit.",
+          createdAt: 30,
+        }),
+        "sub-failed": thread({
+          id: "sub-failed",
+          parentId: "t1",
+          title: "Errored task",
+          status: "failed",
+          statusReason: "Timed out",
+          createdAt: 35,
+        }),
+        "sub-stopped": thread({
+          id: "sub-stopped",
+          parentId: "t1",
+          title: "Interrupted task",
+          status: "closed",
+          statusReason: "Stopped",
+          createdAt: 40,
+        }),
       },
       details: { t1: { entries: [], state: state() } },
     });
     draw();
 
     expect(screen.getByText("Still working")).toBeTruthy();
+    expect(screen.getByText("Needs approval")).toBeTruthy();
+    expect(screen.getByLabelText("Needs input").className).toContain("block");
     expect(screen.queryByText("Finished task")).toBeNull();
+    expect(screen.queryByText("Dormant finished task")).toBeNull();
+    expect(screen.queryByText("Hit usage limit")).toBeNull();
+    expect(screen.queryByText("Errored task")).toBeNull();
+    expect(screen.queryByText("Interrupted task")).toBeNull();
     const toggle = screen.getByRole("button", { name: /Done/ });
-    expect(toggle.textContent).toContain("1");
+    expect(toggle.textContent).toContain("5");
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
 
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByText("Finished task")).toBeTruthy();
+    expect(screen.getByText("Dormant finished task")).toBeTruthy();
+    expect(screen.getByText("Hit usage limit")).toBeTruthy();
+    expect(screen.getByText("Errored task")).toBeTruthy();
+    expect(screen.getByText("Interrupted task")).toBeTruthy();
+    // Closed without a stop reason displays as Completed, not Stopped.
+    expect(screen.getAllByText("Completed")).toHaveLength(2);
+    expect(screen.getAllByText("Stopped")).toHaveLength(1);
+    // The stopped row renders an SVG icon instead of a collapsed inline span border.
+    const stoppedButton = screen.getByText("Interrupted task").closest("button")!;
+    expect(stoppedButton.querySelectorAll("svg").length).toBeGreaterThanOrEqual(2);
 
     fireEvent.click(screen.getByText("Finished task"));
     expect(useShellLayout.getState().split).toEqual({

@@ -2332,7 +2332,7 @@ impl Actor {
             }
             if matches!(child.status, ThreadStatus::Starting | ThreadStatus::Working) {
                 child.status = ThreadStatus::Closed;
-                self.host.db.set_status(&child.thread_id, ThreadStatus::Closed, None, false);
+                self.host.db.set_status(&child.thread_id, ThreadStatus::Closed, Some("Stopped"), false);
                 self.host.set_current_step(&child.thread_id, None);
                 self.host.publish_row(&child.thread_id);
             }
@@ -2507,7 +2507,7 @@ impl Actor {
                 Some(r @ ("refusal" | "max_tokens" | "max_turn_requests")) => {
                     (ThreadStatus::Failed, error_msg.or(Some(r)))
                 }
-                Some("cancelled") => (ThreadStatus::Closed, None),
+                Some("cancelled") => (ThreadStatus::Closed, Some("Stopped")),
                 _ => (ThreadStatus::Idle, None),
             },
             "unknown" => (ThreadStatus::Closed, None),
@@ -2700,7 +2700,8 @@ impl Actor {
             self.schedule_publish();
         }
         if status_changed {
-            self.host.db.set_status(&child_id, new_status, None, false);
+            let reason = (new_status == ThreadStatus::Closed).then_some("Stopped");
+            self.host.db.set_status(&child_id, new_status, reason, false);
             if !matches!(new_status, ThreadStatus::Starting | ThreadStatus::Working) {
                 self.host.set_current_step(&child_id, None);
             }
@@ -2784,7 +2785,8 @@ impl Actor {
                 child.status = thread_status;
                 child.background = false;
                 let child_id = child.thread_id.clone();
-                self.host.db.set_status(&child_id, thread_status, None, false);
+                let reason = (thread_status == ThreadStatus::Closed).then_some("Stopped");
+                self.host.db.set_status(&child_id, thread_status, reason, false);
                 self.host.set_current_step(&child_id, None);
                 self.host.publish_row(&child_id);
             }
@@ -2811,7 +2813,7 @@ impl Actor {
         self.idle_due = None;
         self.cache_deadline = None;
         self.finished = true;
-        if let Some(turn) = self.turn.take() {
+        let had_turn = if let Some(turn) = self.turn.take() {
             self.host.db.end_run(
                 turn.run,
                 "failed",
@@ -2819,7 +2821,10 @@ impl Actor {
                 Some(("exited", why.as_deref().unwrap_or("the agent stopped"))),
             );
             self.spans = self.host.db.turn_spans(&self.id);
-        }
+            true
+        } else {
+            false
+        };
         self.turn_started_at = None;
         self.waiting.clear();
         self.settle_running_tools(true);
@@ -2834,7 +2839,7 @@ impl Actor {
                 self.changed(at);
                 self.fail(why);
             }
-            None => self.set_status(ThreadStatus::Closed, None),
+            None => self.set_status(ThreadStatus::Closed, had_turn.then(|| "Stopped".into())),
         }
         self.save();
     }
@@ -3085,9 +3090,12 @@ impl Actor {
         if let Some(c) = self.connection.take() {
             c.terminate();
         }
-        if let Some(turn) = self.turn.take() {
+        let had_turn = if let Some(turn) = self.turn.take() {
             self.host.db.end_run(turn.run, "cancelled", None, None);
-        }
+            true
+        } else {
+            false
+        };
         self.turn_started_at = None;
         self.host.set_current_step(&self.id, None);
         // A thread whose agent exited, or never started, keeps that status: closing it would hide why it stopped.
@@ -3097,7 +3105,7 @@ impl Actor {
             .thread(&self.id)
             .is_some_and(|t| matches!(t.status, ThreadStatus::Failed | ThreadStatus::Limited));
         if !kept {
-            self.set_status(ThreadStatus::Closed, None);
+            self.set_status(ThreadStatus::Closed, had_turn.then(|| "Stopped".into()));
         }
     }
 
@@ -4506,6 +4514,8 @@ mod tests {
                 "status": "completed"
             })))
             .await;
-        assert_eq!(host.db.thread(&child.id).unwrap().status, ThreadStatus::Closed);
+        let killed = host.db.thread(&child.id).unwrap();
+        assert_eq!(killed.status, ThreadStatus::Closed);
+        assert_eq!(killed.status_reason.as_deref(), Some("Stopped"));
     }
 }

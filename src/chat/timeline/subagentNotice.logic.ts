@@ -295,7 +295,7 @@ export function resolveSubagentNotices(
 
     const phase: SubagentPhase =
       child !== undefined
-        ? subagentPhaseOfStatus(child.status)
+        ? subagentPhaseOfStatus(child.status, child.statusReason)
         : action === "limited"
           ? "limited"
           : "done";
