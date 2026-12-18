@@ -157,18 +157,21 @@ pub fn enable_tailscale_https(local_port: u16, dns_name: &str) -> Result<String,
     Err(detail)
 }
 
-/// Detects this machine's Tailscale IPv4 address (`100.64.0.0/10`) if the `tailscale` CLI is installed and connected.
-fn tailscale_ipv4() -> Option<std::net::Ipv4Addr> {
-    let exe = locate_tailscale(false)?;
-    let output = tailscale_cmd(&exe).args(["ip", "-4"]).output().ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    stdout
-        .lines()
-        .find_map(|line| line.trim().parse::<std::net::Ipv4Addr>().ok())
-        .filter(|ip| is_safe_bind(&SocketAddr::from((*ip, 0))))
+/// Listens on the machine's Tailscale address as well as loopback, so other desktops and hosted web clients reach a
+/// loopback host over the tailnet without CLI flags. Takes the stable port when it is free, any port otherwise.
+pub async fn serve_tailnet(host: Arc<Host>, ip: std::net::Ipv4Addr) -> std::io::Result<SocketAddr> {
+    let listener = match tokio::net::TcpListener::bind(SocketAddr::from((ip, DEFAULT_TAILNET_PORT))).await {
+        Ok(l) => l,
+        Err(_) => tokio::net::TcpListener::bind(SocketAddr::from((ip, 0))).await?,
+    };
+    let local = listener.local_addr()?;
+    tracing::info!(%local, "listening on Tailscale interface");
+    tokio::spawn(async move {
+        if let Err(error) = axum::serve(listener, router(host).into_make_service_with_connect_info::<SocketAddr>()).await {
+            tracing::error!("tailnet server stopped: {error}");
+        }
+    });
+    Ok(local)
 }
 
 pub async fn serve(host: Arc<Host>, addr: SocketAddr, allow_any_bind: bool) -> Result<(Bound, tokio::task::JoinHandle<()>), String> {
@@ -177,43 +180,10 @@ pub async fn serve(host: Arc<Host>, addr: SocketAddr, allow_any_bind: bool) -> R
     }
     let listener = tokio::net::TcpListener::bind(addr).await.map_err(|e| format!("Could not listen on {addr}: {e}"))?;
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
-    let app = router(host.clone());
-
-    // When bound to loopback, also listen on the machine's Tailscale address (if present) so hosted web clients and
-    // other desktop builds can connect over the tailnet without CLI flags.
-    let mut tailnet_listener = None;
-    let mut remote_addr = if addr.ip().is_loopback() { None } else { Some(addr) };
-    if addr.ip().is_loopback()
-        && let Some(ts_ip) = tokio::task::spawn_blocking(tailscale_ipv4).await.ok().flatten()
-    {
-        let preferred = SocketAddr::from((ts_ip, DEFAULT_TAILNET_PORT));
-        let bound = match tokio::net::TcpListener::bind(preferred).await {
-            Ok(l) => Ok(l),
-            Err(_) => tokio::net::TcpListener::bind(SocketAddr::from((ts_ip, 0))).await,
-        };
-        match bound {
-            Ok(ts) => {
-                if let Ok(local) = ts.local_addr() {
-                    tracing::info!(%local, "listening on Tailscale interface");
-                    remote_addr = Some(local);
-                }
-                tailnet_listener = Some(ts);
-            }
-            Err(error) => {
-                tracing::debug!(%error, "could not bind Tailscale listener");
-            }
-        }
-    }
-
+    let app = router(host);
+    // A loopback host gets its tailnet address later, from `host::expose_on_tailnet`, once Tailscale is up.
+    let remote_addr = if addr.ip().is_loopback() { None } else { Some(addr) };
     let task = tokio::spawn(async move {
-        if let Some(ts) = tailnet_listener {
-            let ts_app = router(host);
-            tokio::spawn(async move {
-                if let Err(error) = axum::serve(ts, ts_app.into_make_service_with_connect_info::<SocketAddr>()).await {
-                    tracing::error!("tailnet server stopped: {error}");
-                }
-            });
-        }
         if let Err(error) = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await {
             tracing::error!("server stopped: {error}");
         }

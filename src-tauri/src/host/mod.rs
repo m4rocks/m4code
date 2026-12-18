@@ -1177,31 +1177,10 @@ pub async fn start(options: Options) -> Result<Launch, String> {
     let (bound, server) = server::serve(host.clone(), options.bind, options.allow_any_bind).await?;
     *host.listen_addr.lock().unwrap() = Some(bound.addr);
     *host.remote_addr.lock().unwrap() = bound.remote_addr;
-    // When running a real host on loopback (skip in fake-agent demos), automatically expose it over Tailscale HTTPS
-    // Serve on port 8734 (8735 for a dev build) so hosted web clients (including mobile Safari and Chrome) get a trusted
-    // Let's Encrypt cert.
-    if host.settings().tailscale_serve && bound.addr.ip().is_loopback() && std::env::var_os("M4CODE_ACP_SERVER").is_none() {
-        let ts_host = host.clone();
-        let local_port = bound.addr.port();
-        tokio::task::spawn_blocking(move || {
-            let info = server::tailscale_info();
-            if info.connected
-                && let Some(dns) = info.dns_name
-            {
-                match server::enable_tailscale_https(local_port, &dns) {
-                    Ok(url) => {
-                        tracing::info!(%url, "serving m4code over Tailscale HTTPS");
-                        ts_host.set_public_url(Some(url), None);
-                        // Peers recorded the plain address this host had until now, which an HTTPS page cannot reach.
-                        peers::schedule_push(ts_host.clone());
-                    }
-                    Err(err) => {
-                        tracing::debug!(%err, "could not enable Tailscale HTTPS serve");
-                        ts_host.set_public_url(None, Some(err));
-                    }
-                }
-            }
-        });
+    if bound.addr.ip().is_loopback() {
+        // HTTPS Serve is skipped in fake-agent demos, so they never repoint the machine's tailnet address.
+        let https = host.settings().tailscale_serve && std::env::var_os("M4CODE_ACP_SERVER").is_none();
+        tokio::spawn(expose_on_tailnet(host.clone(), bound.addr.port(), https));
     }
     let advert = json!({"url": format!("ws://{}/ws", bound.addr), "http": format!("http://{}", bound.addr), "token": host.auth.bootstrap(), "pid": std::process::id()});
     let path = advert_path(&options.data);
@@ -1233,6 +1212,67 @@ pub async fn start(options: Options) -> Result<Launch, String> {
         });
     }
     Ok(Launch::Started(Started { host, addr: bound.addr, server, _lock: lock }))
+}
+
+/// How often a loopback host looks for Tailscale again until it is on the tailnet.
+const TAILNET_RETRY: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Puts a loopback host on the tailnet: a listener on the Tailscale address and, with `https`, `tailscale serve` on
+/// port 8734 (8735 for a dev build) so hosted web clients (including mobile Safari and Chrome) get a trusted
+/// certificate. The boot task starts the host before the network is up, so it keeps looking until Tailscale connects
+/// rather than checking once and staying off the tailnet until the next restart.
+async fn expose_on_tailnet(host: Arc<Host>, local_port: u16, https: bool) {
+    let (mut listening, mut serving) = (false, !https);
+    while !(listening && serving) {
+        let info = tokio::task::spawn_blocking(server::tailscale_info).await.unwrap_or_default();
+        if !info.installed {
+            return;
+        }
+        let mut moved = false;
+        if info.connected {
+            // A tailnet without an IPv4 address for this machine has nothing to bind; one that has it can still refuse a
+            // bind for a moment while the interface comes up, so that is tried again.
+            match info.ipv4.as_deref().and_then(|ip| ip.parse().ok()) {
+                Some(ip) if !listening => match server::serve_tailnet(host.clone(), ip).await {
+                    Ok(local) => {
+                        *host.remote_addr.lock().unwrap() = Some(local);
+                        (listening, moved) = (true, true);
+                    }
+                    Err(error) => tracing::debug!(%error, "could not bind Tailscale listener"),
+                },
+                Some(_) => {}
+                None => listening = true,
+            }
+            // Without MagicDNS there is no name to serve HTTPS on.
+            if !serving && info.dns_name.is_none() {
+                serving = true;
+            }
+            if !serving && let Some(dns) = info.dns_name {
+                // An error here is the tailnet's settings (HTTPS certificates off, say), which a retry will not change:
+                // record it for Settings, where the user can enable Serve again once it is fixed.
+                match tokio::task::spawn_blocking(move || server::enable_tailscale_https(local_port, &dns)).await {
+                    Ok(Ok(url)) => {
+                        tracing::info!(%url, "serving m4code over Tailscale HTTPS");
+                        host.set_public_url(Some(url), None);
+                        moved = true;
+                    }
+                    Ok(Err(err)) => {
+                        tracing::debug!(%err, "could not enable Tailscale HTTPS serve");
+                        host.set_public_url(None, Some(err));
+                    }
+                    Err(_) => {}
+                }
+                serving = true;
+            }
+        }
+        if moved {
+            // Peers recorded the address this host had until now, which they may not be able to reach.
+            peers::schedule_push(host.clone());
+        }
+        if !(listening && serving) {
+            tokio::time::sleep(TAILNET_RETRY).await;
+        }
+    }
 }
 
 /// The settings `probe_harnesses` reads: the harnesses on offer, their executable, their model catalogs and ticks,
