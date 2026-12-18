@@ -27,6 +27,7 @@ import {
   isExpanded,
 } from "./expand.logic";
 import { foldTurns, type ActivityBlockData, type SubagentGroupData } from "./fold.logic";
+import { isHiddenPrompt } from "./report.logic";
 import { turnIsRunning } from "./status.logic";
 import { SubagentNoticeGroup } from "./SubagentNoticeGroup";
 import {
@@ -200,7 +201,8 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
   const pendingRows = useMemo<Extract<TimelineRow, { kind: "user" }>[]>(
     () =>
       [
-        ...queued.filter((message) => busy && message.origin?.kind === "steer")
+        // A notice m4code steers in for the model (a usage warning) shows as its compact notice row, not as the user's words.
+        ...queued.filter((message) => busy && message.origin?.kind === "steer" && !isHiddenPrompt(message.text))
           .map((message) => ({ text: message.text, at: message.createdAt, origin: message.origin })),
         ...pending.filter((send) => !settled.has(send.id)).map((send) => ({ ...send, origin: null })),
       ].map((send, at) => ({
