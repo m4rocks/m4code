@@ -93,6 +93,20 @@ export function subscribeHostEvents(listener: HostEventListener): () => void {
 }
 
 /**
+ * Events from every connected host, the pooled hosts and this window's own connection, with the id of the host that
+ * sent each (the primary host's for the window's own connection).
+ */
+export function subscribeEveryHostEvent(listener: (method: string, params: unknown, hostId: string | null) => void): () => void {
+  const unsubscribePool = subscribeHostEvents(listener);
+  const unsubscribeRuntime = currentRuntime()?.connection.onEvent((method, params) =>
+    listener(method, params, useAppStore.getState().primaryHostId));
+  return () => {
+    unsubscribePool();
+    unsubscribeRuntime?.();
+  };
+}
+
+/**
  * How this client is listed on a host it pairs with on its own (a peer discovered through another host). A browser
  * takes the name a manual pairing gives it ("Safari on iPhone"), so the same phone is recognisable on every host.
  */

@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import {
   ArrowDown, ArrowLeft, ArrowUp, ChevronRight, CodeXml, FileCode, Folder, Maximize2, Network, Plus, RefreshCw, X,
 } from "lucide-react";
-import { useDeferredValue, useMemo, useState, type ReactNode } from "react";
+import { useDeferredValue, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { openFile } from "@/chat/actions";
@@ -17,10 +17,12 @@ import { SplitPaneFrame, SplitPaneHeader } from "@/shell/SplitPane";
 import { Button } from "@/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/ui/dialog";
 import { Input } from "@/ui/input";
+import { Tabs, TabsList, TabsTrigger } from "@/ui/tabs";
 
+import { ComponentsView } from "./ComponentsView";
 import { DependencyGraph } from "./DependencyGraph";
-import { SourceLine } from "./SourceLine";
-import { connections, contents, expand, ranked, search, startingScope, trace, type Connection } from "./map";
+import { connections, contents, expand, ranked, search, startingScope, trace } from "./map";
+import { Evidence, Excerpt, Section, label, row, type Point } from "./parts";
 
 export default function ArchitecturePane() {
   const id = useSelection((s) => s.threadId);
@@ -32,13 +34,11 @@ export default function ArchitecturePane() {
   return <Explorer key={JSON.stringify([id, host, root])} id={id} root={root} host={host} />;
 }
 
-type Point = { path: string; line?: number };
 const EXPLAIN_PROMPT = "Trace how this works in the current source. Cite the relevant code and flag any uncertain links.";
-const row = "flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent focus-visible:bg-accent";
-const label = "flex items-center gap-2 text-xs font-medium text-muted-foreground";
 
 function Explorer({ id, root, host }: { id: string; root: string; host: string | null }) {
   const [full, setFull] = useState(false);
+  const [mode, setMode] = useState<"components" | "folders">("components");
   const [trail, setTrail] = useState<{ path: string; query: string }[]>([]);
   const [query, setQuery] = useState("");
   const [picked, setPicked] = useState<Point[]>([]);
@@ -121,6 +121,16 @@ function Explorer({ id, root, host }: { id: string; root: string; host: string |
 
   const body = (
     <div className="mx-auto flex h-full min-h-0 w-full max-w-5xl flex-col text-[13px]">
+      <Tabs value={mode} onValueChange={(value) => setMode(value === "folders" ? "folders" : "components")} className="border-b px-2 pt-2 pb-1">
+        <TabsList variant="line" aria-label="Architecture view">
+          <TabsTrigger value="components" className="text-xs">Components</TabsTrigger>
+          <TabsTrigger value="folders" className="text-xs">Folders</TabsTrigger>
+        </TabsList>
+      </Tabs>
+      {mode === "components" && map ? (
+        <ComponentsView map={map} root={root} host={host} add={add}
+          onOpenFile={narrow ? null : (path) => openFile(joinPath(root, path))} />
+      ) : <>
       <div className="flex items-center gap-1 border-b p-2">
         <Button size="icon-sm" variant="ghost" aria-label="Back" disabled={!scope && !query && !detail}
           onClick={() => {
@@ -231,6 +241,7 @@ function Explorer({ id, root, host }: { id: string; root: string; host: string |
           </>
         )}
       </div>
+      </>}
       {picked.length > 0 && !scan.isPending && !scan.isError && (
         <div className="border-t p-3">
           {route && (route.length ? (
@@ -282,48 +293,6 @@ function Explorer({ id, root, host }: { id: string; root: string; host: string |
         </>
       ) : <div ref={mount} className="contents" />}
     </SplitPaneFrame>
-  );
-}
-
-function Section<T>({ title, items, render }: { title?: ReactNode; items: T[]; render: (item: T) => ReactNode }) {
-  const [limit, setLimit] = useState(8);
-  return (
-    <div className="min-w-0">
-      {title && <h4 className={label + " mb-2 mt-4"}>{title}</h4>}
-      {items.slice(0, limit).map(render)}
-      {items.length > limit && <Button variant="ghost" size="xs" onClick={() => setLimit(limit + 20)}>Show more ({items.length - limit})</Button>}
-    </div>
-  );
-}
-
-function Excerpt({ title, ...source }: React.ComponentProps<typeof SourceLine> & { title: ReactNode }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <details className="min-w-0 flex-1" onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary className="cursor-pointer py-1 [overflow-wrap:anywhere]">{title}</summary>
-      {open && <SourceLine {...source} />}
-    </details>
-  );
-}
-
-function Evidence({ edges, root, host, add, expanded }: {
-  expanded?: boolean;
-  edges: Connection[];
-  root: string;
-  host: string | null;
-  add: (point: Point) => ReactNode;
-}) {
-  return (
-    <details open={expanded} className="px-2 text-xs text-muted-foreground">
-      <summary className="cursor-pointer py-1">{edges.length} source {edges.length === 1 ? "line" : "lines"}</summary>
-      <Section items={edges} render={(edge) => (
-        <div className="flex items-start gap-1" key={edge.from + ":" + edge.line + ":" + edge.specifier}>
-          <Excerpt root={root} host={host} path={edge.from} line={edge.line} match={edge.specifier}
-            title={<>{edge.from}:{edge.line}<code className="block text-foreground">{edge.specifier} → {edge.to}</code></>} />
-          {add({ path: edge.from, line: edge.line })}
-        </div>
-      )} />
-    </details>
   );
 }
 

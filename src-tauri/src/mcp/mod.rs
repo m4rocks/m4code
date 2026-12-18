@@ -117,10 +117,13 @@ const BRIDGE_TOOLS: [&str; 11] = [
 /// Interactive UI tools served by m4code across every harness (including ones whose native question tool isn't bridged over ACP).
 const INTERACTIVE_TOOLS: [&str; 2] = ["ask_user", "ask_user_async"];
 
+/// Read-only tools over the project's architecture map, which m4code keeps for the Architecture pane.
+const ARCHITECTURE_TOOLS: [&str; 2] = ["architecture_map", "architecture_lookup"];
+
 /// `mcp__<server>__<tool>` names allowed per process so Claude Code adds no prompt of its own: m4code's own tools only
 /// change what m4code shows, and the cross-session tools are limited to what the user asks of the model.
 pub fn allowed_tools(off: &[&str]) -> Vec<String> {
-    OWN_TOOLS.iter().copied().chain(MODEL_TOOLS).chain(INTERACTIVE_TOOLS).chain(BRIDGE_TOOLS).chain(SUBAGENT_TOOLS).filter(|t| !is_off(off, t)).map(|t| format!("mcp__m4code__{t}")).collect()
+    OWN_TOOLS.iter().copied().chain(MODEL_TOOLS).chain(INTERACTIVE_TOOLS).chain(ARCHITECTURE_TOOLS).chain(BRIDGE_TOOLS).chain(SUBAGENT_TOOLS).filter(|t| !is_off(off, t)).map(|t| format!("mcp__m4code__{t}")).collect()
 }
 
 /// Whether a tool call's title is one of m4code's own tools and nothing else, as a harness names it
@@ -131,7 +134,7 @@ pub fn allowed_tools(off: &[&str]) -> Vec<String> {
 /// no server and comes as `execute`, so it is left to the user.
 pub fn is_own_tool(title: &str) -> bool {
     let title = title.trim();
-    OWN_TOOLS.iter().chain(&MODEL_TOOLS).chain(&INTERACTIVE_TOOLS).chain(&BRIDGE_TOOLS).chain(&SUBAGENT_TOOLS).chain(&["workspace_context"]).any(|tool| {
+    OWN_TOOLS.iter().chain(&MODEL_TOOLS).chain(&INTERACTIVE_TOOLS).chain(&ARCHITECTURE_TOOLS).chain(&BRIDGE_TOOLS).chain(&SUBAGENT_TOOLS).chain(&["workspace_context"]).any(|tool| {
         ["mcp__m4code__", "m4code: ", "m4code_", "m4code.", "m4code/", "m4code__", "Run mcp_m4code_"].iter().any(|prefix| title.strip_prefix(prefix) == Some(tool))
     })
 }
@@ -257,6 +260,7 @@ fn instructions(off: &[&str], has_targets: bool) -> String {
     text += &prompt_guidance(off, has_targets);
     text.push(' ');
     text += FILE_LINK_INSTRUCTIONS;
+    text += " When the project has an architecture map, architecture_map and architecture_lookup name its components and how they depend on each other; use them to find where something lives before searching folders.";
     text += GENERATIVE_UI_INSTRUCTIONS;
     if on("model") {
         text += &model_instructions();
@@ -360,7 +364,7 @@ fn serve_with_cancel(
     let targets = launch.targets.take().unwrap_or_else(|| crate::harness::Harness::registered().map(|h| h.key().into()).collect());
     let instructions = session_instructions(off, launch.workspace.as_ref(), !targets.is_empty());
     let available = |tool: &str| !is_off(off, tool) && (tool != "spawn_subagent" || !targets.is_empty());
-    let mut tools = own_tools().into_iter().chain(model_tools()).chain(interactive_tools()).chain(bridge_tools())
+    let mut tools = own_tools().into_iter().chain(model_tools()).chain(interactive_tools()).chain(architecture_tools()).chain(bridge_tools())
         .chain(subagent_tools(&targets)).filter(|t| available(t["name"].as_str().unwrap_or_default())).collect::<Vec<_>>();
     if launch.workspace.is_some() {
         tools.push(json!({
@@ -397,7 +401,7 @@ fn serve_with_cancel(
             let (Some(id), Some(method)) = (msg.get("id").cloned(), msg.get("method").and_then(Value::as_str)) else { continue };
             if method == "tools/call"
                 && let Some(tool) = msg["params"]["name"].as_str().filter(|tool| available(tool))
-                && (INTERACTIVE_TOOLS.contains(&tool) || BRIDGE_TOOLS.contains(&tool) || MODEL_TOOLS.contains(&tool) || SUBAGENT_TOOLS.contains(&tool))
+                && (INTERACTIVE_TOOLS.contains(&tool) || ARCHITECTURE_TOOLS.contains(&tool) || BRIDGE_TOOLS.contains(&tool) || MODEL_TOOLS.contains(&tool) || SUBAGENT_TOOLS.contains(&tool))
                 && !(tool == "spawn_subagent" && !msg["params"]["arguments"]["harness"].as_str().is_some_and(|h| targets.iter().any(|target| target == h)))
             {
                 let tool = tool.to_string();
@@ -699,6 +703,21 @@ fn bridge_tools() -> Vec<Value> {
     ]
 }
 
+fn architecture_tools() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "architecture_map",
+            "description": "The project's architecture as named components (id, name, purpose, parent, file count) with the import counts to sibling components (dependsOn, usedBy), counted from source. Pass a component id for that component and its sub-components with their files. Read-only; the user maps the project in m4code's Architecture pane.",
+            "inputSchema": { "type": "object", "properties": { "component": { "type": "string", "description": "A component id from an earlier call (optional)" } } }
+        }),
+        json!({
+            "name": "architecture_lookup",
+            "description": "Which architecture component owns a file or folder, its place in the component tree, and what that component depends on and is used by. Read-only.",
+            "inputSchema": { "type": "object", "properties": { "path": { "type": "string", "description": "A file or folder relative to the project root" } }, "required": ["path"] }
+        }),
+    ]
+}
+
 fn interactive_tools() -> Vec<Value> {
     let tool = |name: &str, description: &str| json!({
         "name": name,
@@ -957,6 +976,17 @@ mod tests {
     }
 
     #[test]
+    fn architecture_tools_are_listed_and_answered_by_the_host_even_with_sessions_off() {
+        let tmp = tempfile::tempdir().unwrap();
+        let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
+        let call = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"architecture_lookup","arguments":{"path":"src/a.rs"}}});
+        let r = talk_off(&[list, call], "s", tmp.path(), &["sessions"], |tool, args| Ok(format!("{tool} {}", args["path"])));
+        let names: Vec<&str> = r[0]["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+        assert!(names.contains(&"architecture_map") && names.contains(&"architecture_lookup"), "{names:?}");
+        assert_eq!(r[1]["result"]["content"][0]["text"], "architecture_lookup \"src/a.rs\"");
+    }
+
+    #[test]
     fn github_items_are_not_mcp_tools() {
         let tmp = tempfile::tempdir().unwrap();
         let r = talk(&[json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})], "s", tmp.path());
@@ -974,6 +1004,9 @@ mod tests {
             assert_eq!((reply["result"]["isError"].as_bool(), reply["result"]["content"][0]["text"].as_str()), (Some(true), Some("unknown tool")));
         }
         assert!(!tmp.path().join("attach").exists());
-        assert_eq!(allowed_tools(&["github", "sessions", "model"]), ["mcp__m4code__ask_user", "mcp__m4code__ask_user_async"]);
+        assert_eq!(
+            allowed_tools(&["github", "sessions", "model"]),
+            ["mcp__m4code__ask_user", "mcp__m4code__ask_user_async", "mcp__m4code__architecture_map", "mcp__m4code__architecture_lookup"],
+        );
     }
 }

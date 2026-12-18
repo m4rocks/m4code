@@ -29,7 +29,7 @@ pub async fn complete(
             () = timeout => Err("Text generation timed out.".into()),
         };
     }
-    let (program, args) = (model.harness.adapter().server)()?;
+    let (program, args) = super::server_command(model.harness)?;
     let launch = Launch { program, args, cwd, env };
     let mut launch = launch;
     let meta = (model.harness.adapter().text_generation_launch)(&mut launch, &data)?;

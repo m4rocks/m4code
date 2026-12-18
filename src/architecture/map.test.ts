@@ -31,13 +31,20 @@ it("takes the shortest directed path through cycles", () => {
   expect(trace(map, "src/chat/view.ts", "index.ts")).toEqual([]);
 });
 
-it("expands indexed paths and drops rows that point past the file list", () => {
+it("expands indexed paths and drops rows and owners that point past their lists", () => {
   const wire = {
     files: ["a.ts", "b.ts"],
     symbols: [{ file: 1, line: 2, name: "b", kind: "function" }, { file: 9, line: 1, name: "lost", kind: "const" }],
     imports: [{ from: 0, to: 1, line: 1, specifier: "./b" }, { from: 0, to: 5, line: 2, specifier: "./gone" }],
     truncated: true,
     skipped: 1,
+    components: [
+      { id: "a", name: "A", purpose: "", parent: null, explored: false, pinned: false },
+      { id: "b", name: "B", purpose: "", parent: 1, explored: false, pinned: false },
+    ],
+    owners: [1, 7],
+    project: "p",
+    job: null,
   };
   expect(expand(wire)).toEqual({
     files: ["a.ts", "b.ts"],
@@ -45,6 +52,13 @@ it("expands indexed paths and drops rows that point past the file list", () => {
     imports: [{ from: "a.ts", to: "b.ts", line: 1, specifier: "./b" }],
     truncated: true,
     skipped: 1,
+    components: [
+      { id: "a", name: "A", purpose: "", parent: null, explored: false, pinned: false },
+      { id: "b", name: "B", purpose: "", parent: null, explored: false, pinned: false },
+    ],
+    owners: [1, null],
+    project: "p",
+    job: null,
   });
 });
 

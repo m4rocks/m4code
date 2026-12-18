@@ -21,7 +21,6 @@ import { SettingNumber, SettingRow, SettingSelect, SettingsSection } from "./row
 import {
   MODEL_DEFAULT,
   PERMISSIONS,
-  decodeModel,
   effortLabel,
   followUpSetting,
   permissionLabel,
@@ -30,8 +29,8 @@ import {
   settingCount,
   settingFlag,
   settingText,
-  storedModel,
 } from "./settings.logic";
+import { useModelSetting } from "./useModelSetting";
 import { writeSetting, writeSettings } from "./writer";
 
 const EFFORTS: readonly Effort[] = ["low", "medium", "high", "xhigh", "max"];
@@ -116,28 +115,8 @@ export function SessionsSection() {
     thinking: null,
   };
 
-  const generationPicked = decodeModel(storedModel(settings, "text_generation_model"));
-  const generationInfo = generationPicked
-    ? infos.find((candidate) => candidate.harness === generationPicked.harness)
-    : undefined;
-  const generationPickerModel: PickerModel = {
-    models,
-    selected: {
-      harness: generationPicked?.harness ?? null,
-      model: generationPicked?.id ?? null,
-    },
-    modelName: generationPicked
-      ? (generationInfo?.models.find((model) => model.id === generationPicked.id)?.name ?? generationPicked.id)
-      : "Local summary",
-    effortName: null,
-    defaultOption: {
-      label: "Local summary",
-      selected: generationPicked === null,
-      onPick: () => writeSetting("text_generation_model", null),
-    },
-    onPickModel: (choice) => writeSetting("text_generation_model", { harness: choice.harness, id: choice.id }),
-    thinking: null,
-  };
+  const generation = useModelSetting("text_generation_model", "Local summary");
+  const architecture = useModelSetting("architecture_model", null);
 
   const idleCompact = settingFlag(settings, "idle_compact", true);
   const autoCompact = settingFlag(settings, "auto_compact", true);
@@ -334,15 +313,36 @@ export function SessionsSection() {
       >
         <SettingRow
           label="Model"
-          onReset={generationPicked !== null ? () => writeSetting("text_generation_model", null) : undefined}
+          onReset={generation.reset}
           resetLabel="Revert text generation model to default"
           control={
             <ModelPicker
-              picker={generationPickerModel}
+              picker={generation.picker}
               side="bottom"
               align="end"
               modal
               ariaLabel="Text generation model"
+              className="min-w-40 max-sm:col-span-full max-sm:w-full"
+            />
+          }
+        />
+      </SettingsSection>
+
+      <SettingsSection
+        title="Architecture"
+        footnote="This model names a project's components in the Architecture pane. It reads an outline of the source, not the code. A mid-size model is enough."
+      >
+        <SettingRow
+          label="Model"
+          onReset={architecture.reset}
+          resetLabel="Clear the architecture model"
+          control={
+            <ModelPicker
+              picker={architecture.picker}
+              side="bottom"
+              align="end"
+              modal
+              ariaLabel="Architecture model"
               className="min-w-40 max-sm:col-span-full max-sm:w-full"
             />
           }

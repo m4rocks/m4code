@@ -484,11 +484,17 @@ pub struct HarnessCatalog {
 /// Ask `harness`'s ACP adapter for the models and permission modes it offers, using the same
 /// `initialize` -> `session/new` handshake for every harness.
 pub fn probe(harness: Harness, cwd: &Path, env: &[(String, String)]) -> Result<HarnessCatalog, String> {
-    let (program, args) = match std::env::var("M4CODE_ACP_SERVER").ok().filter(|s| !s.is_empty()) {
-        Some(server) => (PathBuf::from(server), Vec::new()),
-        None => (harness.adapter().server)()?,
-    };
+    let (program, args) = server_command(harness)?;
     runner::probe_server(harness, program, args, cwd, env)
+}
+
+/// The ACP server a one-off connection to `harness` runs: a dev or test host's agent (`M4CODE_ACP_SERVER`) when one
+/// is set, as sessions use, otherwise the adapter's own.
+pub fn server_command(harness: Harness) -> Result<Server, String> {
+    match std::env::var("M4CODE_ACP_SERVER").ok().filter(|s| !s.is_empty()) {
+        Some(server) => Ok((PathBuf::from(server), Vec::new())),
+        None => (harness.adapter().server)(),
+    }
 }
 
 /// ACP has two ways to open a stored session: `session/load` replays the conversation into the client, and

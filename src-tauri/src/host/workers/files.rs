@@ -13,6 +13,7 @@ use crate::host::Host;
 use crate::protocol::{CodeSymbol, DirEntry, ErrorCode, RpcError};
 
 mod architecture;
+pub(super) use architecture::scan_throttled;
 
 /// The most text `files.read` hands back. A larger file is reported with no text, so a client never waits on it.
 const MAX_TEXT: u64 = 5 * 1024 * 1024;

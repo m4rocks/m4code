@@ -92,6 +92,27 @@ fn str_field(params: &Value, key: &str) -> String {
         .to_string()
 }
 
+/// An architecture map for the prompt m4code's Architecture pane sends: one component per outline unit, at most eight.
+fn architecture_reply(prompt: &str) -> String {
+    let outline = prompt.split_once("\nOutline:").map_or("", |(_, rest)| rest);
+    // The eight largest units, by the "(N files)" the outline gives folders.
+    let mut units: Vec<(usize, &str)> = outline.lines().skip(1).map_while(|line| line.strip_prefix("- "))
+        .map(|line| {
+            let size = line.split_once(" (").and_then(|(_, rest)| rest.split(' ').next()?.parse().ok()).unwrap_or(1);
+            (size, line.split([' ', ':']).next().unwrap_or(""))
+        })
+        .filter(|(_, unit)| !unit.is_empty()).collect();
+    units.sort_by_key(|(size, _)| std::cmp::Reverse(*size));
+    let units: Vec<&str> = units.into_iter().take(8).map(|(_, unit)| unit).collect();
+    let components: Vec<Value> = units.iter().map(|unit| {
+        let last = unit.trim_end_matches('/').rsplit('/').next().unwrap_or(unit);
+        let name: String = last.split(['_', '-', '.']).filter(|w| !w.is_empty())
+            .map(|w| { let mut chars = w.chars(); chars.next().map(|c| c.to_uppercase().chain(chars).collect::<String>()).unwrap_or_default() }).collect::<Vec<_>>().join(" ");
+        json!({"id": last, "name": name, "purpose": format!("Everything in {unit}."), "members": [unit]})
+    }).collect();
+    json!({"components": components}).to_string()
+}
+
 fn prompt_text(prompt: &Value) -> String {
     match prompt {
         Value::String(text) => text.clone(),
@@ -509,7 +530,12 @@ impl Agent {
             .map(|state| state.cwd.clone())
             .unwrap_or_else(|| PathBuf::from("."));
 
-        let turn = if let Some(call) = text.strip_prefix("mcp ") {
+        // The outline the Architecture pane sends opens its task line with this.
+        let turn = if text.contains("\nTask: divide ") {
+            let reply = architecture_reply(&text);
+            self.send_chunk(&session_id, "agent", &reply);
+            Turn::Done(reply)
+        } else if let Some(call) = text.strip_prefix("mcp ") {
             self.turn_mcp(&session_id, call.trim())
         } else if text.contains("approve") {
             self.turn_approve(&session_id, &cwd)

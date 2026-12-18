@@ -1,0 +1,216 @@
+import dagre from "@dagrejs/dagre";
+import {
+  Background,
+  BackgroundVariant,
+  BaseEdge,
+  EdgeLabelRenderer,
+  Handle,
+  MarkerType,
+  Position,
+  ReactFlow,
+  ReactFlowProvider,
+  type Edge,
+  type EdgeProps,
+  type EdgeTypes,
+  type Node,
+  type NodeProps,
+  type NodeTypes,
+} from "@xyflow/react";
+import "@xyflow/react/dist/style.css";
+import { useMemo } from "react";
+
+import { FitViewOnChange } from "@/components/FitViewOnChange";
+import { cn } from "@/lib/utils";
+
+import type { Level, LevelLink, LevelNode } from "./components";
+
+const WIDTH = 200;
+const HEIGHT = 76;
+
+interface BoxData extends Record<string, unknown> {
+  node: LevelNode;
+  /** Files it owns, sub-components included; ghosts show none. */
+  files: number | null;
+  /** It opens into sub-components. */
+  opens: boolean;
+}
+
+type BoxNode = Node<BoxData, "component">;
+
+function Box({ data }: NodeProps<BoxNode>) {
+  const { node, files, opens } = data;
+  const loose = node.index === null;
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      data-touch="off"
+      aria-label={(node.ghost ? "Go to " : "Open ") + node.name}
+      title={node.purpose}
+      // The click bubbles to the ReactFlow node, which opens it as a pointer click does.
+      onKeyDown={(event) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        event.currentTarget.click();
+      }}
+      style={{ width: WIDTH, height: HEIGHT }}
+      className={cn(
+        // No `backdrop-filter` on transformed ReactFlow nodes: iOS Safari drops child text compositing.
+        "flex cursor-pointer flex-col justify-center rounded-xl border px-3 py-2 text-left shadow-sm transition-colors select-none hover:border-info",
+        node.ghost ? "border-dashed bg-transparent text-muted-foreground" : "bg-card text-foreground",
+        loose && !node.ghost && "bg-muted/40 text-muted-foreground",
+      )}
+    >
+      <Handle type="target" position={Position.Top} className="!size-1.5 !border-0 !bg-transparent" />
+      <Handle type="source" position={Position.Bottom} className="!size-1.5 !border-0 !bg-transparent" />
+      <div className="flex items-center gap-2">
+        <span className="min-w-0 flex-1 truncate text-[13px] font-semibold">{node.name}</span>
+        {files !== null && <span className="shrink-0 text-[10.5px] tabular-nums text-muted-foreground">{files}</span>}
+        {opens && <span aria-hidden className="shrink-0 text-[10.5px] text-info">▸</span>}
+      </div>
+      <span className="line-clamp-2 text-[11px] leading-snug text-muted-foreground">
+        {node.ghost ? "Outside · click to go there" : node.purpose}
+      </span>
+    </div>
+  );
+}
+
+const NODE_TYPES: NodeTypes = { component: Box };
+
+interface RouteData extends Record<string, unknown> {
+  /** dagre's route around the boxes, and where it put the label. */
+  points: { x: number; y: number }[];
+  at: { x: number; y: number };
+  count: number;
+  active: boolean;
+  onPick: () => void;
+}
+
+type RouteEdge = Edge<RouteData, "route">;
+
+/** Through each bend with a quadratic curve, so a route reads as one line rather than a polyline. */
+function smooth(points: { x: number; y: number }[]) {
+  if (points.length < 2) return "";
+  const [first, ...rest] = points;
+  let path = `M${first!.x},${first!.y}`;
+  for (let i = 0; i < rest.length - 1; i++) {
+    const bend = rest[i]!, next = rest[i + 1]!;
+    path += ` Q${bend.x},${bend.y} ${(bend.x + next.x) / 2},${(bend.y + next.y) / 2}`;
+  }
+  const last = rest.at(-1)!;
+  return path + ` L${last.x},${last.y}`;
+}
+
+function Route({ data, markerEnd, style }: EdgeProps<RouteEdge>) {
+  if (!data) return null;
+  return (
+    <>
+      <BaseEdge path={smooth(data.points)} markerEnd={markerEnd} style={style} interactionWidth={18} />
+      <EdgeLabelRenderer>
+        <button
+          data-touch="off"
+          onClick={data.onPick}
+          aria-label={`Show the ${data.count} imports`}
+          style={{ transform: `translate(-50%, -50%) translate(${data.at.x}px, ${data.at.y}px)` }}
+          className={cn(
+            "nodrag nopan pointer-events-auto absolute rounded-full border bg-card px-1.5 text-[10px] tabular-nums",
+            data.active ? "border-info text-info" : "text-foreground hover:border-info",
+          )}
+        >
+          {data.count}
+        </button>
+      </EdgeLabelRenderer>
+    </>
+  );
+}
+
+const EDGE_TYPES: EdgeTypes = { route: Route };
+
+export const linkKey = (link: { from: string; to: string }) => link.from + "\n" + link.to;
+
+/**
+ * Top to bottom, importers above what they import. Each level has a dozen boxes or so, which dagre lays out at once.
+ * The layout depends on the level alone, so selecting an arrow or any other render reuses it.
+ */
+function layout(level: Level) {
+  const graph = new dagre.graphlib.Graph();
+  graph.setGraph({ rankdir: "TB", nodesep: 36, ranksep: 70, marginx: 8, marginy: 8 });
+  graph.setDefaultEdgeLabel(() => ({}));
+  for (const node of level.nodes) graph.setNode(node.key, { width: WIDTH, height: HEIGHT });
+  // The label gets room of its own, so counts never sit on a box or on each other.
+  for (const link of level.links) graph.setEdge(link.from, link.to, { width: 30, height: 18, labelpos: "c" });
+  dagre.layout(graph);
+  return {
+    boxes: new Map(level.nodes.map((node) => {
+      const at = graph.node(node.key);
+      return [node.key, { x: (at?.x ?? 0) - WIDTH / 2, y: (at?.y ?? 0) - HEIGHT / 2 }];
+    })),
+    routes: new Map(level.links.map((link) => {
+      const route = graph.edge(link.from, link.to);
+      return [linkKey(link), { points: route?.points ?? [], at: { x: route?.x ?? 0, y: route?.y ?? 0 } }];
+    })),
+  };
+}
+
+export function ComponentGraph({ level, files, opens, selected, onOpen, onInspect }: {
+  level: Level;
+  files: (node: LevelNode) => number | null;
+  opens: (node: LevelNode) => boolean;
+  /** The inspected arrow, by `linkKey`. */
+  selected: string | null;
+  onOpen: (node: LevelNode) => void;
+  onInspect: (link: LevelLink | null) => void;
+}) {
+  const { boxes, routes } = useMemo(() => layout(level), [level]);
+  const nodes = useMemo((): BoxNode[] => level.nodes.map((node) => ({
+    id: node.key,
+    type: "component",
+    position: boxes.get(node.key) ?? { x: 0, y: 0 },
+    data: { node, files: files(node), opens: opens(node) },
+    draggable: false,
+    selectable: false,
+  })), [level, boxes, files, opens]);
+  const edges = useMemo((): RouteEdge[] => {
+    const most = Math.max(1, ...level.links.map((l) => l.imports.length));
+    return level.links.map((link) => {
+      const key = linkKey(link);
+      const active = key === selected;
+      const color = active ? "var(--info)" : "var(--muted-foreground)";
+      return {
+        id: key,
+        type: "route",
+        source: link.from,
+        target: link.to,
+        data: { ...(routes.get(key) ?? { points: [], at: { x: 0, y: 0 } }), count: link.imports.length, active, onPick: () => onInspect(link) },
+        markerEnd: { type: MarkerType.ArrowClosed, color, width: 16, height: 16 },
+        style: { stroke: color, strokeWidth: 1 + 2.5 * Math.log1p(link.imports.length) / Math.log1p(most), strokeOpacity: active ? 1 : 0.6 },
+      };
+    });
+  }, [level, routes, selected, onInspect]);
+  const signature = nodes.map((n) => n.id).join("|");
+  return (
+    <div className="relative h-[min(68vh,760px)] min-h-[300px] w-full overflow-hidden rounded-xl border bg-card">
+      <ReactFlowProvider>
+        <ReactFlow
+          nodes={nodes}
+          edges={edges}
+          nodeTypes={NODE_TYPES}
+          edgeTypes={EDGE_TYPES}
+          fitView
+          fitViewOptions={{ padding: 0.15, maxZoom: 1.1 }}
+          minZoom={0.25}
+          maxZoom={1.6}
+          nodesConnectable={false}
+          nodesDraggable={false}
+          proOptions={{ hideAttribution: true }}
+          onNodeClick={(_, node) => onOpen((node.data as BoxData).node)}
+          onEdgeClick={(_, edge) => onInspect(level.links.find((link) => linkKey(link) === edge.id) ?? null)}
+          onPaneClick={() => onInspect(null)}
+        >
+          <Background variant={BackgroundVariant.Dots} gap={18} size={1} color="var(--border)" />
+          <FitViewOnChange signature={signature} padding={0.15} maxZoom={1.1} />
+        </ReactFlow>
+      </ReactFlowProvider>
+    </div>
+  );
+}

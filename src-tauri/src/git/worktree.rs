@@ -149,7 +149,7 @@ pub fn stored() -> Vec<Stored> {
 }
 
 /// The main checkout of the repository a worktree folder belongs to, while both still exist.
-fn main_checkout_of(folder: &Path) -> Option<PathBuf> {
+pub(crate) fn main_checkout_of(folder: &Path) -> Option<PathBuf> {
     let common = Repository::open(folder).ok()?.commondir().parent()?.to_path_buf();
     common.is_dir().then_some(common)
 }

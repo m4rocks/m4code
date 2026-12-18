@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
+pub(super) mod architecture;
 mod extras;
 pub(super) mod files;
 mod git;
@@ -23,6 +24,10 @@ pub(crate) fn unsupported(method: &str) -> RpcError {
 
 pub async fn files(host: &Arc<Host>, method: &str, params: Value) -> Result<Value, RpcError> {
     files::call(host, method, params).await
+}
+
+pub async fn architecture(host: &Arc<Host>, method: &str, params: Value) -> Result<Value, RpcError> {
+    architecture::call(host, method, params).await
 }
 
 pub async fn git(host: &Arc<Host>, method: &str, params: Value) -> Result<Value, RpcError> {

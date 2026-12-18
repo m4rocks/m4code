@@ -732,6 +732,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
         }
         m if m.starts_with("files.") || m.starts_with("fs.") => super::workers::files(host, m, params).await,
         m if m.starts_with("git.") => super::workers::git(host, m, params).await,
+        m if m.starts_with("architecture.") => super::workers::architecture(host, m, params).await,
         m if m.starts_with("worktrees.") => super::worktrees::call(host, m, params).await,
         m if m.starts_with("terminal.") => super::terminals::call(host, m, params).await,
         m if m.starts_with("lsp.") => super::lsp::call(host, m, params).await,

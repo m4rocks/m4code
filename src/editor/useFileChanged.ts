@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 
 import type { Event } from "@/protocol/Event";
-import { currentRuntime, subscribeHostEvents } from "@/runtime/boot";
+import { subscribeEveryHostEvent } from "@/runtime/boot";
 
 import { isSamePath, resolvePath } from "./editor.logic";
 
@@ -19,13 +19,7 @@ export function useFileChanged(path: string): number {
       const touched = event.paths.some((changed) => isSamePath(resolvePath(event.root, changed), path));
       if (touched) setRevision((current) => current + 1);
     };
-    const unsubscribePool = subscribeHostEvents(handle);
-    const runtime = currentRuntime();
-    const unsubscribeRuntime = runtime ? runtime.connection.onEvent(handle) : null;
-    return () => {
-      unsubscribePool();
-      unsubscribeRuntime?.();
-    };
+    return subscribeEveryHostEvent(handle);
   }, [path]);
 
   return revision;

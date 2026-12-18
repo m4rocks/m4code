@@ -11,6 +11,9 @@ use super::{CodeSymbol, Host, RpcError, SYMBOL_FILE_LIMIT, WALK_LIMIT, definitio
 
 use crate::protocol::{Architecture, SourceImport, SourceSymbol};
 
+mod imports;
+use imports::{Family, Reader, Resolver};
+
 /// The scan before it is indexed for the wire.
 #[derive(Default)]
 struct Scan {
@@ -38,25 +41,39 @@ impl Scan {
         let imports = self.imports.into_iter()
             .filter_map(|e| Some(SourceImport { from: index(&e.from)?, to: index(&e.to)?, line: e.line, specifier: e.specifier }))
             .collect();
-        Architecture { files, symbols, imports, truncated: self.truncated, skipped: self.skipped }
+        Architecture { files, symbols, imports, truncated: self.truncated, skipped: self.skipped, ..Default::default() }
     }
 }
 
-pub(super) async fn scan(host: &Host, params: Value) -> Result<Value, RpcError> {
+pub(super) async fn scan(host: &std::sync::Arc<Host>, params: Value) -> Result<Value, RpcError> {
     #[derive(Deserialize)]
     struct Request {
         root: String,
     }
     let root = guarded(host, &parse::<Request>(params)?.root)?;
-    static SCANS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    // The pane asks again rather than queue behind other scans.
     let permit = SCANS.try_acquire().map_err(|_| super::RpcError::new(super::ErrorCode::Failed, "Two scans are running. Try again shortly."))?;
+    let host_ref = host.clone();
     run(move || {
         let _permit = permit;
-        Ok(serde_json::to_value(snapshot(&root).indexed())?)
+        let mut map = snapshot(&root).indexed();
+        super::super::architecture::attach(&host_ref, &root, &mut map);
+        Ok(serde_json::to_value(map)?)
     }).await
 }
 
-const SCRIPT: &[&str] = &["ts", "tsx", "js", "jsx", "mjs", "mts", "cjs", "cts"];
+/// At most two scans read source at once, whoever asks: the pane, a mapping, an export or an agent's tool.
+static SCANS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
+/// The scan, indexed for the wire, without the components; it waits for a free scan slot.
+pub(in crate::host::workers) async fn scan_throttled(root: std::path::PathBuf) -> Result<Architecture, String> {
+    let permit = SCANS.acquire().await.map_err(|e| e.to_string())?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        snapshot(&root).indexed()
+    }).await.map_err(|e| e.to_string())
+}
+
 const FILE_LIMIT: usize = 2500;
 const SYMBOL_LIMIT: usize = 8000;
 const IMPORT_LIMIT: usize = 8000;
@@ -64,14 +81,26 @@ const IMPORT_LIMIT: usize = 8000;
 const CANDIDATE_LIMIT: usize = 40_000;
 const GENERATED_DIRS: &[&str] = &["node_modules", "target", "dist", "vendor", ".venv", "build", "out", "coverage", ".next", ".nuxt", ".svelte-kit", "__generated__"];
 const SOURCE_DIRS: &[&str] = &["src", "lib", "app", "crates", "packages"];
+/// Scanned for definitions only: their imports name namespaces or gems rather than files.
+const DEFINITIONS_ONLY: &[&str] = &["swift", "rb", "php", "cs", "dart"];
+
+struct Candidate {
+    family: Family,
+    from: String,
+    line: u32,
+    specifier: String,
+    base: Option<String>,
+}
 
 fn snapshot(root: &Path) -> Scan {
     let listing = crate::files::list(root, WALK_LIMIT);
     let mut map = Scan { truncated: listing.at_limit, ..Default::default() };
-    let mut candidates: Vec<(String, u32, String, Option<String>)> = Vec::new();
+    let mut candidates: Vec<Candidate> = Vec::new();
     let mut budget: u64 = 32 * 1024 * 1024;
     let alias = alias_base(&listing.root);
-    let mut crates: HashMap<String, Option<String>> = HashMap::new();
+    let mut cargo: HashMap<String, Option<String>> = HashMap::new();
+    let mut go: HashMap<String, Option<String>> = HashMap::new();
+    let mut go_modules: HashMap<String, String> = HashMap::new();
     let mut paths = crate::files::files_of(&listing.nodes);
     // When the caps cut the scan short, keep likely source roots rather than docs or examples.
     paths.sort_by_key(|path| {
@@ -80,9 +109,8 @@ fn snapshot(root: &Path) -> Scan {
     });
     for path in paths {
         let extension = path.extension().and_then(|s| s.to_str()).unwrap_or_default();
-        if !SCRIPT.contains(&extension) && !matches!(extension,
-            "rs" | "py" | "go" | "java" | "kt" | "swift" | "rb" | "php" | "cs" | "c" | "cpp" | "h" | "hpp" | "vue" | "svelte" | "dart"
-        ) {
+        let family = Family::of(extension);
+        if family.is_none() && !DEFINITIONS_ONLY.contains(&extension) {
             continue;
         }
         let name = relative(&path, &listing.root);
@@ -110,13 +138,23 @@ fn snapshot(root: &Path) -> Scan {
             map.skipped += 1;
             continue;
         }
-        let crate_base = if extension == "rs" { crate_base(&listing.root, &name, &mut crates) } else { None };
-        let mut in_import = false;
+        let base = match family {
+            Some(Family::Rust) => crate_base(&listing.root, &name, &mut cargo),
+            Some(Family::Go) => {
+                let module = nearest(&listing.root, &name, "go.mod", &mut go);
+                if let Some(dir) = &module && !go_modules.contains_key(dir) && let Some(path) = go_module(&listing.root, dir) {
+                    go_modules.insert(dir.clone(), path);
+                }
+                module
+            }
+            _ => None,
+        };
+        let mut reader = Reader::default();
         for (index, raw) in text.lines().enumerate() {
             let line = (index + 1) as u32;
             // Minified or generated lines produce junk definitions and cost the most to scan.
             if raw.len() > 2048 {
-                in_import = false;
+                reader.skip();
                 continue;
             }
             if let Some((kind, symbol)) = definition(raw)
@@ -129,20 +167,13 @@ fn snapshot(root: &Path) -> Scan {
                     map.truncated = true;
                 }
             }
-            let trimmed = raw.trim();
-            let continuation = in_import && trimmed.starts_with("} from ");
-            if ["import {", "import type {", "export {"].iter().any(|prefix| trimmed.starts_with(prefix)) {
-                in_import = true;
-            }
-            if trimmed.contains('}') || trimmed.ends_with(';') {
-                in_import = false;
-            }
-            for specifier in specifiers(extension, trimmed, continuation) {
+            let Some(family) = family else { continue };
+            for specifier in reader.specifiers(family, raw.trim()) {
                 if specifier.len() > 256 {
                     continue;
                 }
                 if candidates.len() < CANDIDATE_LIMIT {
-                    candidates.push((name.clone(), line, specifier, crate_base.clone()));
+                    candidates.push(Candidate { family, from: name.clone(), line, specifier, base: base.clone() });
                 } else {
                     map.truncated = true;
                 }
@@ -151,45 +182,48 @@ fn snapshot(root: &Path) -> Scan {
         map.files.insert(name);
     }
     // Resolve only against the files actually scanned. Never open a path taken from source text.
-    for (from, line, specifier, crate_base) in candidates {
-        let target = if from.ends_with(".rs") {
-            crate_base.as_deref().and_then(|base| resolve_rust(&map.files, base, &from, &specifier))
-        } else {
-            resolve_script(&map.files, alias.as_deref(), &from, &specifier)
-        };
-        let Some(to) = target.filter(|to| *to != from) else { continue };
-        if map.imports.len() >= IMPORT_LIMIT {
+    let resolver = Resolver::new(&map.files, alias.as_deref(), &go_modules);
+    let mut imports = Vec::new();
+    for Candidate { family, from, line, specifier, base } in candidates {
+        let Some(to) = resolver.resolve(family, &from, &specifier, base.as_deref()) else { continue };
+        if imports.len() >= IMPORT_LIMIT {
             map.truncated = true;
             break;
         }
-        map.imports.push(Edge { from, to, line, specifier });
+        imports.push(Edge { from, to, line, specifier });
     }
+    map.imports = imports;
     map
+}
+
+/// The folder (`""` or `dir/`) of the nearest `manifest` at or above `from`, within the root.
+fn nearest(root: &Path, from: &str, manifest: &str, cache: &mut HashMap<String, Option<String>>) -> Option<String> {
+    let mut dir = from.rsplit_once('/').map_or("", |(dir, _)| dir).to_owned();
+    let mut visited = Vec::new();
+    let found = loop {
+        if let Some(found) = cache.get(&dir) {
+            break found.clone();
+        }
+        visited.push(dir.clone());
+        let prefix = if dir.is_empty() { String::new() } else { format!("{dir}/") };
+        if root.join(&prefix).join(manifest).is_file() {
+            break Some(prefix);
+        }
+        if dir.is_empty() {
+            break None;
+        }
+        dir = dir.rsplit_once('/').map_or(String::new(), |(parent, _)| parent.to_owned());
+    };
+    for dir in visited {
+        cache.insert(dir, found.clone());
+    }
+    found
 }
 
 /// The folder `crate::` paths start from: the `src/` beside the nearest `Cargo.toml`,
 /// or a binary's own folder under `src/bin/`. `None` outside a crate.
 fn crate_base(root: &Path, from: &str, cache: &mut HashMap<String, Option<String>>) -> Option<String> {
-    let mut dir = from.rsplit_once('/').map_or("", |(dir, _)| dir).to_owned();
-    let manifest = loop {
-        if let Some(found) = cache.get(&dir) {
-            break found.clone();
-        }
-        let prefix = if dir.is_empty() { String::new() } else { format!("{dir}/") };
-        if root.join(&prefix).join("Cargo.toml").is_file() {
-            cache.insert(dir.clone(), Some(prefix.clone()));
-            break Some(prefix);
-        }
-        let Some((parent, _)) = dir.rsplit_once('/') else {
-            if dir.is_empty() {
-                cache.insert(dir, None);
-                break None;
-            }
-            dir = String::new();
-            continue;
-        };
-        dir = parent.to_owned();
-    }?;
+    let manifest = nearest(root, from, "Cargo.toml", cache)?;
     let inside = from.strip_prefix(&format!("{manifest}src/"))?;
     // Each file directly in src/bin, and each src/bin/<name>/main.rs, is its own crate.
     // A root file's child modules sit in its own folder, so that folder is the base.
@@ -200,6 +234,13 @@ fn crate_base(root: &Path, from: &str, cache: &mut HashMap<String, Option<String
         });
     }
     Some(format!("{manifest}src/"))
+}
+
+/// The module path a `go.mod` declares.
+fn go_module(root: &Path, dir: &str) -> Option<String> {
+    let mut text = String::new();
+    open_source(&root.join(dir).join("go.mod")).ok()?.take(SYMBOL_FILE_LIMIT).read_to_string(&mut text).ok()?;
+    text.lines().find_map(|line| line.trim().strip_prefix("module ")).map(|m| m.trim().trim_matches('"').to_owned()).filter(|m| !m.is_empty())
 }
 
 /// The folder `@/` points at, from the root tsconfig's `@/*` path when it is plain JSON.
@@ -242,142 +283,6 @@ fn open_source(path: &Path) -> std::io::Result<std::fs::File> {
         return Err(std::io::Error::other("Not a regular source file"));
     }
     Ok(file)
-}
-
-fn specifiers(extension: &str, line: &str, continuation: bool) -> Vec<String> {
-    if extension == "rs" {
-        return rust_specifiers(line);
-    }
-    if !SCRIPT.contains(&extension) && !matches!(extension, "vue" | "svelte") {
-        return Vec::new();
-    }
-    script_specifier(line, continuation).map(str::to_owned).into_iter().collect()
-}
-
-fn rust_specifiers(line: &str) -> Vec<String> {
-    let line = line.strip_prefix("pub ").or_else(|| line.strip_prefix("pub(crate) ")).or_else(|| line.strip_prefix("pub(super) ")).unwrap_or(line);
-    if let Some(module) = line.strip_suffix(';').filter(|s| s.starts_with("mod ")) {
-        return vec![module.to_owned()];
-    }
-    let Some(path) = line.strip_prefix("use ").and_then(|p| p.strip_suffix(';')) else { return Vec::new() };
-    if !["crate::", "super::", "self::"].iter().any(|prefix| path.starts_with(prefix)) {
-        return Vec::new();
-    }
-    // `use crate::a::{b, c::D}` names several modules. Nested groups keep their prefix only.
-    let Some((prefix, group)) = path.split_once('{') else {
-        return vec![path.split(' ').next().unwrap_or("").to_owned()];
-    };
-    let prefix = prefix.trim_end_matches(':');
-    let Some(group) = group.strip_suffix('}') else { return vec![prefix.to_owned()] };
-    let mut out = Vec::new();
-    let mut depth = 0;
-    let mut item = String::new();
-    for c in group.chars().chain([',']) {
-        match c {
-            '{' => depth += 1,
-            '}' => depth -= 1,
-            ',' if depth == 0 => {
-                let name = item.trim().split(['{', ' ']).next().unwrap_or("").trim().trim_end_matches(':');
-                let full = if name.is_empty() || name == "self" { prefix.to_owned() } else { format!("{prefix}::{name}") };
-                if !out.contains(&full) {
-                    out.push(full);
-                }
-                item.clear();
-                continue;
-            }
-            _ => {}
-        }
-        if depth == 0 || c != '}' {
-            item.push(c);
-        }
-    }
-    out
-}
-
-fn script_specifier(line: &str, continuation: bool) -> Option<&str> {
-    let rest = if continuation { line } else { line.strip_prefix("import ").or_else(|| line.strip_prefix("export "))? };
-    let quoted = rest.split_once(" from ").map_or(rest, |(_, tail)| tail).trim_start();
-    let delimiter = quoted.chars().next()?;
-    if !matches!(delimiter, '\'' | '"') {
-        return None;
-    }
-    let (path, _) = quoted[1..].split_once(delimiter)?;
-    ["./", "../", "@/"].iter().any(|prefix| path.starts_with(prefix)).then_some(path)
-}
-
-/// `crate::`, `super::`, `self::` and `mod` resolve to the longest module path that is a scanned file.
-fn resolve_rust(files: &BTreeSet<String>, crate_base: &str, from: &str, specifier: &str) -> Option<String> {
-    let (dir, file) = from.rsplit_once('/').map_or((String::new(), from), |(dir, name)| (format!("{dir}/"), name));
-    let crate_root = matches!(file, "lib.rs" | "main.rs") || dir == crate_base && dir.ends_with("bin/");
-    // The folder this file's own child modules live in.
-    let own = if crate_root || file == "mod.rs" { dir } else { format!("{dir}{}/", file.trim_end_matches(".rs")) };
-    let (mut base, mut module) = if let Some(name) = specifier.strip_prefix("mod ") {
-        (own, name.to_owned())
-    } else if let Some(rest) = specifier.strip_prefix("crate::") {
-        (crate_base.to_owned(), rest.replace("::", "/"))
-    } else if let Some(rest) = specifier.strip_prefix("self::") {
-        (own, rest.replace("::", "/"))
-    } else {
-        let mut base = own;
-        let mut rest = specifier;
-        while let Some(tail) = rest.strip_prefix("super::") {
-            if base.len() <= crate_base.len() {
-                return None;
-            }
-            let trimmed = base.trim_end_matches('/');
-            base = trimmed.rsplit_once('/').map_or(String::new(), |(parent, _)| format!("{parent}/"));
-            rest = tail;
-        }
-        (base, rest.replace("::", "/"))
-    };
-    if !base.starts_with(crate_base) {
-        base = crate_base.to_owned();
-    }
-    while !module.is_empty() {
-        for suffix in [".rs", "/mod.rs"] {
-            let path = format!("{base}{module}{suffix}");
-            if files.contains(&path) {
-                return Some(path);
-            }
-        }
-        module.truncate(module.rfind('/').unwrap_or(0));
-    }
-    None
-}
-
-/// Relative and `@/` specifiers, trying the TypeScript extensions and `index` files.
-/// `@/` uses the root tsconfig's `@/*` path, or else the nearest `src` folder above the importer.
-fn resolve_script(files: &BTreeSet<String>, alias: Option<&str>, from: &str, specifier: &str) -> Option<String> {
-    let mut parts: Vec<_> = from.split('/').collect();
-    parts.pop();
-    for (index, part) in specifier.split('/').enumerate() {
-        match part {
-            "." => {}
-            ".." => { parts.pop()?; }
-            "@" if index == 0 => match alias {
-                Some(alias) => parts = alias.split('/').filter(|p| !p.is_empty()).collect(),
-                None => {
-                    let src = parts.iter().rposition(|p| *p == "src")?;
-                    parts.truncate(src + 1);
-                }
-            },
-            _ => parts.push(part),
-        }
-    }
-    let path = parts.join("/");
-    if files.contains(&path) {
-        return Some(path);
-    }
-    let path = path.strip_suffix(".js").unwrap_or(&path);
-    for extension in SCRIPT {
-        for stem in ["", "/index"] {
-            let candidate = format!("{path}{stem}.{extension}");
-            if files.contains(&candidate) {
-                return Some(candidate);
-            }
-        }
-    }
-    None
 }
 
 #[cfg(test)]
@@ -505,6 +410,44 @@ mod tests {
         assert!(!map.files.contains("web/vendor.min.js"));
         assert!(map.symbols.iter().any(|s| s.name == "kept"));
         assert!(!map.symbols.iter().any(|s| s.name == "x"));
+    }
+
+    #[test]
+    fn follows_python_go_jvm_and_c_imports() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(root, &[
+            ("py/app/__init__.py", ""),
+            ("py/app/models.py", "class User: pass"),
+            ("py/app/views.py", "from .models import User\nfrom . import util\nimport app.models as m\nfrom os import path"),
+            ("py/app/util.py", ""),
+            // Standard-library names never resolve to a project folder that shares a segment, nor across languages.
+            ("py/app/net.py", "from http.client import HTTPConnection\nimport logging.handlers\nimport com.shop.Thing"),
+            ("py/app/http/__init__.py", ""),
+            ("jvm/com/shop/Thing.java", ""),
+            ("go/go.mod", "module example.com/shop\n\ngo 1.22"),
+            ("go/main.go", "package main\n\nimport (\n\t\"fmt\"\n\tcart \"example.com/shop/cart\"\n)"),
+            ("go/cart/cart.go", "package cart"),
+            ("go/cart/cart_test.go", "package cart"),
+            ("jvm/com/shop/Order.java", "import com.shop.billing.Invoice;\nimport static com.shop.billing.Invoice.total;\nimport com.shop.*;\nimport java.util.List;"),
+            ("jvm/com/shop/billing/Invoice.kt", "class Invoice"),
+            ("c/src/main.c", "#include \"util.h\"\n#include <stdio.h>\n#include \"net/socket.h\""),
+            ("c/src/util.h", ""),
+            ("c/include/net/socket.h", ""),
+        ]);
+        let map = snapshot(root);
+        let found = edges(&map);
+        let expected: Vec<(String, String)> = [
+            ("c/src/main.c", "c/include/net/socket.h"),
+            ("c/src/main.c", "c/src/util.h"),
+            ("go/main.go", "go/cart/cart.go"),
+            ("jvm/com/shop/Order.java", "jvm/com/shop/billing/Invoice.kt"),
+            ("jvm/com/shop/Order.java", "jvm/com/shop/billing/Invoice.kt"),
+            ("py/app/views.py", "py/app/models.py"),
+            ("py/app/views.py", "py/app/models.py"),
+            ("py/app/views.py", "py/app/util.py"),
+        ].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+        assert_eq!(found, expected);
     }
 
     #[test]
