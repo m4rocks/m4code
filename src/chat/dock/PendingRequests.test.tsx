@@ -7,7 +7,7 @@ import { PendingRequestCard } from "./PendingRequests";
 vi.mock("../actions", () => ({ respondQuestion: vi.fn(), respondApproval: vi.fn() }));
 afterEach(cleanup);
 
-it("routes shortcuts only to the focused request when a child and parent are waiting", () => {
+it("keeps unfocused shortcuts on the conversation's request when a child is also waiting", () => {
   const permission = { kind: "permission" as const, id: "p", title: "Run?", tool: null,
     options: [{ id: "yes", name: "Allow", kind: "allow_once" }] };
   render(<>
@@ -15,9 +15,17 @@ it("routes shortcuts only to the focused request when a child and parent are wai
     <PendingRequestCard threadId="child" requests={[{ ...permission, id: "c" }]} embedded />
   </>);
   fireEvent.keyDown(document.body, { key: "1" });
-  expect(respondApproval).not.toHaveBeenCalled();
+  expect(respondApproval).toHaveBeenCalledExactlyOnceWith("parent", "p", "yes");
+  vi.mocked(respondApproval).mockClear();
   fireEvent.keyDown(screen.getAllByRole("button", { name: /Allow/ })[1]!, { key: "1" });
   expect(respondApproval).toHaveBeenCalledExactlyOnceWith("child", "c", "yes");
+  vi.mocked(respondApproval).mockClear();
+  // Esc from the page declines the conversation's request, before it can reach the turn and stop it.
+  const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+  document.body.dispatchEvent(escape);
+  expect(escape.defaultPrevented).toBe(true);
+  expect(vi.mocked(respondApproval).mock.calls.every(([thread]) => thread === "parent")).toBe(true);
+  expect(respondApproval).toHaveBeenCalled();
 });
 
 it("submits a custom answer after editing it more than once", () => {
