@@ -519,7 +519,15 @@ fn list_catalog_for(harness: crate::harness::Harness, from_agent: impl BufRead, 
     let raw_models: Vec<AgentModel> = picker
         .into_iter()
         .flat_map(super::thread::select_choices)
-        .filter_map(|o| Some(AgentModel { id: o["value"].as_str()?.to_string(), name: o["name"].as_str().unwrap_or_default().to_string(), efforts: None }))
+        .filter_map(|o| Some(AgentModel {
+            id: o["value"].as_str()?.to_string(),
+            name: o["name"].as_str().unwrap_or_default().to_string(),
+            efforts: if harness == crate::harness::Harness::Vibe {
+                o.pointer("/_meta/thinking_levels").and_then(Value::as_array).map(|levels| {
+                    levels.iter().filter_map(|level| serde_json::from_value(level.clone()).ok()).collect()
+                })
+            } else { None },
+        }))
         .collect();
     let real_models: Vec<AgentModel> = raw_models.iter().filter(|m| m.id != "default").cloned().collect();
     let mut models = if real_models.is_empty() { raw_models } else { real_models };
