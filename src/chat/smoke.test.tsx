@@ -466,7 +466,7 @@ describe("ChatTimeline", () => {
     expect(working.compareDocumentPosition(startingAdapter) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it("opens on the last user bubble and follows the bottom only after a jump or manual scroll", () => {
+  it("opens at the bottom and follows it until the user scrolls away", () => {
     let resize: () => void = () => { throw new Error("Missing timeline observer"); };
     vi.stubGlobal("ResizeObserver", class extends ResizeObserver {
       private callback: ResizeObserverCallback;
@@ -491,8 +491,7 @@ describe("ChatTimeline", () => {
       renderChat();
       const box = screen.getByLabelText("Conversation");
       const opening = box.scrollTop;
-      expect(opening).toBeGreaterThan(0);
-      expect(opening).toBeLessThan(total - height);
+      expect(opening).toBe(total);
       expect(box.querySelector("[data-sent]")).toBeNull();
       let top = opening;
       Object.defineProperty(box, "scrollTop", {
@@ -500,7 +499,6 @@ describe("ChatTimeline", () => {
         get: () => top,
         set: (value: number) => { top = Math.min(value, total - height); },
       });
-      fireEvent.click(screen.getByText("Jump to latest"));
       height = 240;
       act(resize);
       expect(top).toBe(total - height);

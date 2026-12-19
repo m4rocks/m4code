@@ -382,7 +382,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
     [readOnly],
   );
 
-  // Keep the opening bubble in place as estimates become measurements, even if the mobile pane
+  // Keep the bottom in view as estimates become measurements, even if the mobile pane
   // starts hidden. A keyboard resize or streaming reply should move only an explicitly pinned view.
   useLayoutEffect(() => {
     const scroller = scrollRef.current;
@@ -390,7 +390,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
     if (!scroller || !content || !loaded) return;
     const syncEnd = () => {
       if (follow.current === "latest") scroller.scrollTop = scroller.scrollHeight;
-      if (follow.current === "opening") scroller.scrollTop = anchorTarget ?? scroller.scrollHeight;
+      if (follow.current === "opening") scroller.scrollTop = scroller.scrollHeight;
       setAtEnd(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 1);
     };
     syncEnd();
@@ -478,7 +478,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
           <div
             ref={contentRef}
             className="relative w-full"
-            style={{ height, minHeight: anchorTarget === undefined ? undefined : `calc(100% + ${anchorTarget}px)` }}
+            style={{ height, minHeight: !turn.anchored || anchorTarget === undefined ? undefined : `calc(100% + ${anchorTarget}px)` }}
           >
             {virtualizer.getVirtualItems().map((virtual) => {
               const item = items[virtual.index]!;
