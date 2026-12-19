@@ -51,8 +51,9 @@ export function OutcomesSection() {
           finally { input.value = ""; }
         }} /></label>
       </div>} />
-    {rows.length > 0 ? <div className="py-3"><OutcomeSummary rows={rows} /></div>
-      : <p className="py-4 text-sm text-muted-foreground">Finish a turn to see outcomes here.</p>}
+    {rows.length > 0 ? <div className="px-4 pt-1 pb-4"><OutcomeSummary rows={rows} /></div>
+      : <p className="px-4 pb-4 text-sm text-muted-foreground">Finish a turn to see outcomes here.</p>}
+    {rows.length > 0 && <p className="border-t border-border px-4 pt-3.5 text-xs font-medium text-muted-foreground">Recent turns</p>}
     {rows.slice(0, SHOWN).map((r) => <SettingRow key={r.id} label={[r.role,r.model,r.effort].filter(Boolean).join(" · ")} description={r.reason || undefined}
       control={<Select value={r.feedback || undefined} onValueChange={(v) => void rate(r.id, v)}>
         <SelectTrigger size="sm" aria-label="Rate outcome" className="min-w-36 bg-background hover:bg-row-hover max-sm:col-span-full max-sm:w-full"><SelectValue placeholder="Rate" /></SelectTrigger>
@@ -60,6 +61,6 @@ export function OutcomesSection() {
       </Select>}>
       <p className="text-xs text-muted-foreground">{new Date(r.at).toLocaleString()}{r.kind ? " · " + r.kind : ""} · {r.failed ? "Failed" : r.rewound ? "Rewound" : "Completed"}{r.input !== undefined ? ` · ${r.input.toLocaleString()} input` : ""}{r.cached !== undefined ? ` · ${r.cached.toLocaleString()} cached` : ""}</p>
     </SettingRow>)}
-    {rows.length > SHOWN && <p className="py-3 text-xs text-muted-foreground">Showing the latest {SHOWN} of {rows.length} turns. The report has all of them.</p>}
+    {rows.length > SHOWN && <p className="px-4 py-3 text-xs text-muted-foreground">Showing the latest {SHOWN} of {rows.length} turns. The report has all of them.</p>}
   </SettingsSection>;
 }

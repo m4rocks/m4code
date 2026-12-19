@@ -89,7 +89,6 @@ pub(super) fn call(host: &Host, method: &str, p: Value) -> Result<Value, RpcErro
             Ok(json!(true))
         }
         "intelligence.nudge" => Ok(nudge(host, p["id"].as_str(), p["harness"].as_str()).unwrap_or(Value::Null)),
-        "intelligence.forecast" => Ok(forecast(host)),
         "intelligence.history" => Ok(json!(history(host, 10_000))),
         "intelligence.import" => Ok(json!(merge(host, serde_json::from_value(p["rows"].clone()).map_err(|_| invalid())?)?)),
         "intelligence.feedback" => {
@@ -489,15 +488,6 @@ pub(super) fn nudge(host: &Host, id: Option<&str>, harness: Option<&str>) -> Opt
         return None;
     };
     Some(json!({"kind": kind, "text": text, "harness": target.key(), "model": model_on(host, target)}))
-}
-
-fn forecast(host: &Host) -> Value {
-    let now = now_ms();
-    let times: Vec<_> = history(host, 2000).into_iter().filter_map(|row| row["at"].as_i64()).collect();
-    Value::Array(host.db.usage_windows().iter().map(|w| {
-        let turns = w.resets_at.filter(|&end| end > now && !times.is_empty()).map(|end| policy::demand(now,end,&times).ceil());
-        json!({"harness":w.harness,"id":w.id,"turns":turns,"samples":times.len(),"stale":now-w.checked_at>600_000})
-    }).collect())
 }
 
 #[cfg(test)]

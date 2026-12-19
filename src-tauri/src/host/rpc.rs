@@ -82,7 +82,6 @@ const READS: &[&str] = &[
     "usage.windows",
     "intelligence.history",
     "intelligence.session",
-    "intelligence.forecast",
     "intelligence.nudge",
     // A device says where its own notices go: what reaches it is what it may read already.
     "push.subscribe",

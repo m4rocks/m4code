@@ -104,7 +104,7 @@ export function OutcomeSummary({ rows }: { rows: Observation[] }) {
       {groups.length === 0 ? <p className="text-muted-foreground">No turns recorded yet.</p> : (
         <ul className="flex flex-col gap-2">
           {groups.map((g) => (
-            <li key={g.key} className="rounded-lg border border-border bg-card p-3">
+            <li key={g.key} className="rounded-lg border border-border bg-background/40 px-3.5 py-3">
               <div className="flex items-baseline justify-between gap-2">
                 <span className="truncate font-medium" title={g.key}>{g.key}</span>
                 <span className="shrink-0 text-xs text-muted-foreground">{g.n} {g.n === 1 ? "turn" : "turns"} · {confidence(g.n)} confidence</span>
