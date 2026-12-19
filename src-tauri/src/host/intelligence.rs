@@ -137,6 +137,11 @@ pub(super) fn record(host: &Host, id: &str, entry: usize, start: i64, result: Op
             if let Some(context) = thread.context { row["context"] = json!(context.used); }
             meta["observations"][entry.to_string()] = row["id"].clone();
             meta["lastTurnEnd"] = json!(at);
+            // The last few turns, kept apart from the entry map so a rewind (which drops entries) still counts.
+            let mut recent: Vec<Value> = meta["recent"].as_array().cloned().unwrap_or_default();
+            recent.push(row["id"].clone());
+            let skip = recent.len().saturating_sub(4);
+            meta["recent"] = Value::Array(recent.split_off(skip));
         }
         // A compaction rewrites the conversation: whatever comes next starts cold.
         "compact" => { meta["cacheBust"] = json!("compaction"); meta["lastTurnEnd"] = json!(at); }
@@ -263,7 +268,19 @@ pub(super) fn start_auto(host: &Host, id: &str, level: Level) {
 
 /// Whether the session's cache is most likely gone: lost for a known reason, or idle past its lifetime.
 fn cold(host: &Host, thread: &ThreadSummary) -> bool {
-    !host.db.thread_meta(&thread.id)["cacheBust"].is_null() || host.live_state(&thread.id).cache_expired == Some(true)
+    let meta = host.db.thread_meta(&thread.id);
+    if !meta["cacheBust"].is_null() { return true; }
+    match host.live_state(&thread.id).cache_expired {
+        Some(expired) => expired,
+        // No running session to ask (closed, or the host restarted): go by the last turn and the known lifetime.
+        None => meta["lastTurnEnd"].as_i64().zip(lifetime(host, thread.harness)).is_some_and(|(last, minutes)| now_ms() - last > minutes * 60_000),
+    }
+}
+
+/// An agent's cache lifetime when the session cannot report it: the user's setting, else what m4code measured.
+fn lifetime(host: &Host, harness: Harness) -> Option<i64> {
+    host.settings().cache_minutes.get(harness.key()).filter(|n| (1..=1440).contains(*n)).map(|n| *n as i64)
+        .or_else(|| measured_minutes(host, harness))
 }
 
 /// The effort to switch to before this message, if any. Effort moves at a clear change of task, an agent's hint, or
@@ -304,10 +321,8 @@ fn struggling(host: &Host, id: &str) -> bool {
 /// The session's latest turn observations, newest first.
 fn recent(host: &Host, id: &str, n: usize) -> Vec<Value> {
     let meta = host.db.thread_meta(id);
-    let Some(map) = meta["observations"].as_object() else { return vec![] };
-    let mut keys: Vec<(usize, &str)> = map.iter().filter_map(|(i, key)| Some((i.parse().ok()?, key.as_str()?))).collect();
-    keys.sort_unstable_by_key(|(index, _)| std::cmp::Reverse(*index));
-    keys.into_iter().take(n).filter_map(|(_, key)| {
+    let keys: Vec<String> = meta["recent"].as_array().into_iter().flatten().rev().take(n).filter_map(|v| v.as_str().map(str::to_owned)).collect();
+    keys.iter().filter_map(|key| {
         host.db.lock().query_row("SELECT data FROM observations WHERE id=?", [key], |r| r.get::<_, String>(0)).ok()
             .and_then(|raw| serde_json::from_str(&raw).ok())
     }).collect()
@@ -371,10 +386,11 @@ pub(super) fn measured_minutes(host: &Host, harness: Harness) -> Option<i64> {
 struct Room { left: f64, label: String, reset: Option<i64>, ahead: f32 }
 
 /// An agent's tightest usage window, from a reading less than an hour old.
-fn headroom(host: &Host, harness: Harness) -> Option<Room> {
+fn headroom(host: &Host, harness: Harness, model: Option<&str>) -> Option<Room> {
     let now = now_ms();
     let windows = host.db.usage_windows();
-    super::usage::model_windows(&windows, harness, None).into_iter()
+    // The model matters where an agent keeps separate limits per model family.
+    super::usage::model_windows(&windows, harness, model).into_iter()
         .filter(|w| w.resets_at.is_none_or(|end| end > now) && now - w.checked_at < 3_600_000)
         .filter_map(|w| Some(Room {
             left: 100.0 - f64::from(w.used_pct?), label: w.label.clone(), reset: w.resets_at,
@@ -413,11 +429,12 @@ pub(super) fn nudge(host: &Host, id: Option<&str>, harness: Option<&str>) -> Opt
     use crate::protocol::ThreadStatus::{NeedsYou, Starting, Working};
     if thread.as_ref().is_some_and(|t| matches!(t.status, Working | Starting | NeedsYou) || t.is_subagent()) { return None; }
     let current = thread.as_ref().map(|t| t.harness).or_else(|| harness.and_then(|k| Harness::registered().find(|h| h.key() == k)))?;
-    let Room { left, label, reset, ahead } = headroom(host, current)?;
+    let current_model = thread.as_ref().and_then(|t| t.model.clone()).or_else(|| model_on(host, current));
+    let Room { left, label, reset, ahead } = headroom(host, current, current_model.as_deref())?;
     let reserve = c["reserve"].as_f64().unwrap_or(15.0);
     let others: Vec<(Harness, Room)> = host.harnesses().iter()
         .filter(|h| h.enabled && h.problem.is_none() && h.harness != current && !h.models.is_empty())
-        .filter_map(|h| Some((h.harness, headroom(host, h.harness)?))).collect();
+        .filter_map(|h| Some((h.harness, headroom(host, h.harness, model_on(host, h.harness).as_deref())?))).collect();
     let (best, room) = others.iter().max_by(|a, b| a.1.left.total_cmp(&b.1.left)).cloned()?;
     let best_left = room.left;
     let (name, other) = (current.name(), best.name());
@@ -489,6 +506,9 @@ mod tests {
             "effort": "", "reason": "", "kind": "turn", "failed": failed})]).unwrap();
         let mut meta = host.db.thread_meta(&t.id);
         meta["observations"][entry.to_string()] = json!(id);
+        let mut recent = meta["recent"].as_array().cloned().unwrap_or_default();
+        recent.push(json!(id));
+        meta["recent"] = Value::Array(recent);
         host.db.set_thread_meta(&t.id, &meta);
     }
 
@@ -531,9 +551,32 @@ mod tests {
         turn(&host, &t, 1, true);
         turn(&host, &t, 3, true);
         assert_eq!(next_effort(&host, &t, "try again").as_deref(), Some("medium"));
+        // Two rewound turns count as struggling too, although a rewind drops them from the entry map.
+        let t = thread(&host, Harness::Codex, "gpt", Some("low"));
+        turn(&host, &t, 1, false);
+        turn(&host, &t, 3, false);
+        rewound(&host, &t.id, 0);
+        let mut meta = host.db.thread_meta(&t.id);
+        meta.as_object_mut().unwrap().remove("cacheBust");
+        host.db.set_thread_meta(&t.id, &meta);
+        assert!(struggling(&host, &t.id));
         // Off for the session: never touched.
         host.db.set_thread_meta(&t.id, &json!({}));
         assert_eq!(next_effort(&host, &t, "Let's debug the crash"), None);
+    }
+
+    #[test]
+    fn a_closed_session_goes_cold_by_its_last_turn_and_the_known_lifetime() {
+        let (_dir, host) = host(json!({}), vec![]);
+        let t = thread(&host, Harness::Codex, "gpt", None);
+        let mut meta = host.db.thread_meta(&t.id);
+        meta["lastTurnEnd"] = json!(now_ms() - 20 * 60_000);
+        host.db.set_thread_meta(&t.id, &meta);
+        assert!(!cold(&host, &t), "no lifetime known: never guessed");
+        host.set_setting("cache_minutes", json!({"codex": 30})).unwrap();
+        assert!(!cold(&host, &t));
+        host.set_setting("cache_minutes", json!({"codex": 10})).unwrap();
+        assert!(cold(&host, &t));
     }
 
     #[test]

@@ -3,13 +3,13 @@ import type { Observation } from "@/intelligence/report";
 
 const FEEDBACK = ["Helpful", "Too shallow", "Too verbose", "Missed the point"] as const;
 const ADVICE: [string, string][] = [
-  ["Too shallow", "try a higher effort or a Premium choice"],
+  ["Too shallow", "try a higher effort or a stronger model"],
   ["Too verbose", "try a lower effort, or ask for brevity"],
   ["Missed the point", "give the agent more context, or try another model"],
 ];
 type Stats = {
   key: string; n: number; failed: number; tokens: number[]; input: number; cached: number;
-  errors: number[]; durations: number[]; feedback: Record<string, number>; rated: number; trend?: number;
+  durations: number[]; feedback: Record<string, number>; rated: number; trend?: number;
 };
 
 const candidate = (o: Observation) => [o.harness, o.model, o.effort].filter(Boolean).join(" · ");
@@ -34,7 +34,6 @@ function summarize(key: string, rows: Observation[]): Stats {
     rated: FEEDBACK.reduce((sum, f) => sum + feedback[f], 0),
     input: cache.reduce((sum, o) => sum + o.input!, 0),
     cached: cache.reduce((sum, o) => sum + o.cached!, 0),
-    errors: rows.flatMap((o) => (o.forecast === undefined || o.quota === undefined ? [] : [Math.abs(o.forecast - o.quota)])),
     durations: rows.flatMap((o) => (o.durationMs === undefined ? [] : [o.durationMs])),
     trend: half >= 3 && older ? (newer! - older) / older : undefined,
   };
@@ -42,14 +41,12 @@ function summarize(key: string, rows: Observation[]): Stats {
 
 function metrics(g: Stats): [string, string][] {
   const tokens = mean(g.tokens);
-  const error = mean(g.errors);
   const seconds = mean(g.durations);
   return [
     ["Failed or rewound", pct(g.failed / g.n)],
     ["Tokens per turn", tokens === undefined ? "—" : `${count.format(tokens)} (n=${g.tokens.length})`],
     ["Token trend", g.trend === undefined ? "—" : `${g.trend > 0 ? "+" : "−"}${pct(Math.abs(g.trend))}`],
     ["Cached input", g.input ? pct(g.cached / g.input) : "—"],
-    ["Forecast error", error === undefined ? "—" : `±${error.toFixed(1)} pts (n=${g.errors.length})`],
     ["Time per turn", seconds === undefined ? "—" : `${(seconds / 1000).toFixed(1)} s`],
     ["Helpful", g.rated ? `${pct(helpful(g))} of ${g.rated}` : "—"],
   ];
@@ -103,7 +100,7 @@ export function OutcomeSummary({ rows }: { rows: Observation[] }) {
           </select>
         </label>
       </div>
-      {groups.length === 0 ? <p className="text-muted-foreground">No routed turns recorded yet.</p> : (
+      {groups.length === 0 ? <p className="text-muted-foreground">No turns recorded yet.</p> : (
         <ul className="flex flex-col gap-2">
           {groups.map((g) => (
             <li key={g.key} className="rounded-lg border border-border bg-card p-3">

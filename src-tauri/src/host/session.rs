@@ -2146,10 +2146,8 @@ impl Actor {
 
     async fn finish_turn(&mut self, result: Result<Value, String>) {
         let Some(turn) = self.turn.take() else { return };
-        if let Some(start) = self.turn_started_at.take() {
-            let kind = if self.brief.is_some() { "handoff" } else if self.compaction.is_some() { "compact" } else { "turn" };
-            super::intelligence::record(&self.host, &self.id, turn.from, start, result.as_ref().ok(), kind);
-        }
+        let started = self.turn_started_at.take();
+        let kind = if self.brief.is_some() { "handoff" } else if self.compaction.is_some() { "compact" } else { "turn" };
         // The agent's own compaction ends on its signal; one still open when the turn ends never confirmed success, and
         // the turn is not the compaction's to report.
         if self.compaction.as_ref().is_some_and(|c| c.native) {
@@ -2199,6 +2197,10 @@ impl Actor {
             }
         });
         let completed = result.as_ref().is_ok_and(|value| value["stopReason"] == "end_turn");
+        // Recorded once the result is final, so a usage limit the agent replied with counts as a failure.
+        if let Some(start) = started {
+            super::intelligence::record(&self.host, &self.id, turn.from, start, result.as_ref().ok(), kind);
+        }
         if let Some((reply, text)) = brief {
             let summary = text.trim().strip_prefix("HANDOFF:").map(str::trim).filter(|s| {
                 completed && !s.is_empty() && text.len() < 24_000 && self.queue.is_empty()
@@ -2264,7 +2266,8 @@ impl Actor {
                     None,
                 );
                 self.spans = self.host.db.turn_spans(&self.id);
-                if cancelled && !compacted {
+                // A brief m4code asked for and then stopped is not the user's turn to report.
+                if cancelled && !compacted && !automatic {
                     let at = self.thread.notice("Stopped.", false);
                     self.changed(at);
                 }

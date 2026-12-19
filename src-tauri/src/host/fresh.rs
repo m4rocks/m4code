@@ -105,6 +105,8 @@ pub async fn continue_fresh(host: &Arc<Host>, id: &str) -> Result<ThreadSummary,
             worktree: false,
             worktree_name: None,
             worktree_base: None,
+            // The source's Auto effort carries over below, without reading the summary as a first message.
+            auto_effort: None,
             origin: None,
         },
         false,

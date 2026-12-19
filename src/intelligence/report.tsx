@@ -41,23 +41,21 @@ const safeCss = (css: string) => css.replace(/<\/style/gi, "<\\/style");
 export function kpis(rows: Observation[]): [string, string, string][] {
   const ok = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
   const pct = (a: number, b: number) => (b > 0 ? ((a / b) * 100).toFixed(1) + "%" : "—");
-  let fails = 0, rated = 0, input = 0, cached = 0, quota = 0, forecast = 0, fSum = 0, dSum = 0, dN = 0;
+  let fails = 0, rated = 0, input = 0, cached = 0, quota = 0, qSum = 0, dSum = 0, dN = 0;
   const groups = new Set<string>();
   for (const r of rows) {
     groups.add([r.role, r.harness, r.model, r.effort].join("|"));
     if (r.failed || r.rewound) fails++;
     if (typeof r.feedback === "string" && r.feedback.trim()) rated++;
     if (ok(r.input) && ok(r.cached)) { input += r.input; cached += r.cached; }
-    if (ok(r.quota)) quota++;
-    if (ok(r.forecast)) { fSum += r.forecast; forecast++; }
+    if (ok(r.quota)) { qSum += r.quota; quota++; }
     if (ok(r.durationMs)) { dSum += r.durationMs; dN++; }
   }
   return [
     ["Observations", String(rows.length), groups.size + (groups.size === 1 ? " configuration" : " configurations")],
     ["Failed or rewound", pct(fails, rows.length), fails + " of " + rows.length],
     ["Cached input", pct(cached, input), input > 0 ? cached.toLocaleString() + " of " + input.toLocaleString() + " tokens" : "No token data"],
-    ["Usage readings", String(quota), quota ? "Measured after the turn" : "No usage data"],
-    ["Forecast", forecast ? (fSum / forecast).toFixed(1) + " pts" : "—", forecast ? "Average of " + forecast : "No forecasts"],
+    ["Usage per turn", quota ? (qSum / quota).toFixed(1) + " pts" : "—", quota ? "Measured on " + quota + " turns" : "No usage data"],
     ["Rated", String(rated), dN ? "Average turn " + (dSum / dN / 1000).toFixed(1) + " s" : "No timings"],
   ];
 }
@@ -89,8 +87,6 @@ function GroupRow({ group }: { group: Group }) {
   const cache = rows.filter((r) => r.input !== undefined && r.cached !== undefined);
   const input = cache.reduce((s, r) => s + r.input!, 0);
   const cached = cache.reduce((s, r) => s + r.cached!, 0);
-  const paired = rows.filter((r) => r.quota !== undefined && r.forecast !== undefined);
-  const error = paired.length ? paired.reduce((s, r) => s + Math.abs(r.quota! - r.forecast!), 0) / paired.length : null;
   // Per-turn averages count only the turns that reported the figure, so a missing reading never passes for zero.
   const avg = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
   const tokens = avg(rows.flatMap((r) => (r.input === undefined || r.output === undefined ? [] : [r.input + r.output])));
@@ -100,7 +96,6 @@ function GroupRow({ group }: { group: Group }) {
   const confidence = n >= 20 ? "High" : n >= 5 ? "Medium" : "Low";
   const advice = n < 5 ? "Collect more runs before deciding"
     : failed / n >= 0.25 ? "Look into the failures, or try another effort or model"
-    : error !== null && error > 5 ? "Forecasts are off by more than 5 points"
     : failed === 0 ? "Reliable so far" : "Watch the failure rate and ratings";
   const cell = "px-3 py-2.5 align-top";
   return (
@@ -117,7 +112,6 @@ function GroupRow({ group }: { group: Group }) {
       <td className={`${cell} tabular-nums`}>{tokens === null ? "—" : compact.format(tokens)}</td>
       <td className={`${cell} tabular-nums`}>{usage === null ? "—" : `${usage.toFixed(1)} pts`}</td>
       <td className={`${cell} tabular-nums`}>{seconds === null ? "—" : `${seconds.toFixed(1)} s`}</td>
-      <td className={`${cell} tabular-nums`}>{error === null ? "—" : `±${error.toFixed(1)} pts`}</td>
       <td className={cell}>{top(rows.map((r) => r.feedback))}</td>
       <td className={cell}><Badge variant="outline">{confidence} · n={n}</Badge></td>
       <td className={cell}>{advice}</td>
@@ -145,7 +139,7 @@ function ReportBody({ rows }: { rows: Observation[] }) {
     <main className="mx-auto flex max-w-6xl flex-col gap-3 p-4 text-sm text-foreground md:p-6">
       <header className="flex flex-wrap items-baseline justify-between gap-2">
         <h1 className="text-lg font-semibold">Intelligence report</h1>
-        <p className="text-xs text-muted-foreground">m4code · {rows.length} routed turns · prompts and replies are not included</p>
+        <p className="text-xs text-muted-foreground">m4code · {rows.length} turns · prompts and replies are not included</p>
       </header>
       <Panel className="gap-2 p-3">
         <Filter name="role" label="Task" values={values("role")} />
@@ -165,14 +159,14 @@ function ReportBody({ rows }: { rows: Observation[] }) {
         <div className="scroll-thumb overflow-x-auto">
           <table className="w-full min-w-[960px] border-collapse text-left">
             <thead className="text-[11.5px] font-semibold text-subtle-foreground uppercase">
-              <tr>{["Configuration", "Turns", "Failed", "Cached", "Tokens per turn", "Usage per turn", "Time per turn", "Forecast error", "Ratings", "Confidence", "Suggestion"]
+              <tr>{["Configuration", "Turns", "Failed", "Cached", "Tokens per turn", "Usage per turn", "Time per turn", "Ratings", "Confidence", "Suggestion"]
                 .map((h) => <th key={h} scope="col" className="px-3 py-2.5 font-semibold">{h}</th>)}</tr>
             </thead>
             <tbody>
               {groups.map((g) => <GroupRow key={g.key} group={g} />)}
               <tr data-empty hidden={groups.length > 0} className="border-t border-border">
-                <td colSpan={11} className="px-3 py-8 text-center text-muted-foreground">
-                  {rows.length ? "No turns match these filters." : "No routed turns recorded yet."}
+                <td colSpan={10} className="px-3 py-8 text-center text-muted-foreground">
+                  {rows.length ? "No turns match these filters." : "No turns recorded yet."}
                 </td>
               </tr>
             </tbody>

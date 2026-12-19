@@ -247,7 +247,7 @@ export const api = {
 
   getThread: (id: string) => call<ThreadDetail>("threads.get", { id }, hostForThread(id)),
   unsubscribeThread: (id: string) => call<null>("threads.unsubscribe", { id }, hostForThread(id)),
-  createThread: (thread: CreateThread & { autoRole?: string; overrideReserve?: boolean }, hostId?: string | null) =>
+  createThread: (thread: CreateThread, hostId?: string | null) =>
     call<ThreadSummary>("threads.create", { ...thread }, hostId ?? activeSessionHostId()),
   renameThread: (id: string, title: string) => call<null>("threads.rename", { id, title }, hostForThread(id)),
   regenerateThreadTitle: (id: string) => call<string>("threads.regenerateTitle", { id }, hostForThread(id)),
@@ -311,7 +311,7 @@ export const api = {
     call<ThreadSummary>("threads.fork", { id, entryIndex }, hostForThread(id)),
   continueFresh: (id: string) => call<ThreadSummary>("threads.continueFresh", { id }, hostForThread(id)),
 
-  sendMessage: (message: SendMessage & { autoRole?: string; overrideReserve?: boolean }) =>
+  sendMessage: (message: SendMessage) =>
     call<{ queued: boolean; outcome?: "sent" | "queued" | "steered" | "restarted" }>(
       "message.send",
       { ...message },

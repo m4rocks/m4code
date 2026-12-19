@@ -102,8 +102,10 @@ function Insights() {
     {rows.slice(0, 50).map((r) => <SettingRow key={r.id} label={[r.role,r.model,r.effort].filter(Boolean).join(" · ")} description={r.reason || undefined}
       control={<select aria-label="Rate outcome" className={field} value={r.feedback ?? ""} onChange={async (e) => {
         const feedback = e.target.value;
-        await call("intelligence.feedback", { id: r.id, feedback });
-        setRows(rows.map((v) => v.id === r.id ? { ...v, feedback } : v));
+        try {
+          await call("intelligence.feedback", { id: r.id, feedback });
+          setRows(rows.map((v) => v.id === r.id ? { ...v, feedback } : v));
+        } catch { toast.error("Could not save the rating"); }
       }}><option disabled value="">Rate</option>{["Helpful","Too shallow","Too verbose","Missed the point"].map((v) => <option key={v}>{v}</option>)}</select>}>
       <p className="text-xs text-muted-foreground">{new Date(r.at).toLocaleString()} · {r.kind} · {r.failed ? "Failed" : "Completed"} · {r.input ?? "—"} input · {r.cached ?? "—"} cached</p>
     </SettingRow>)}

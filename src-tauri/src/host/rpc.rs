@@ -243,17 +243,8 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             ok()
         }
         "threads.create" => {
-            let auto = params["autoEffort"] == true && super::intelligence::config(host)["autoEffort"] == true;
-            let mut p: CreateThread = parse(params)?;
-            // Auto effort: the first message decides how hard the session starts thinking.
-            let level = auto.then(|| {
-                let harness = p.harness.unwrap_or(host.settings().harness);
-                let (level, effort) = super::intelligence::first_effort(host, harness, p.model.as_deref(), p.prompt.as_deref().unwrap_or_default());
-                if effort.is_some() { p.effort = effort; }
-                level
-            });
+            let p: CreateThread = parse(params)?;
             let thread = create_thread_in(host, p, client.identity.allows("orchestrate")).await?;
-            if let Some(level) = level { super::intelligence::start_auto(host, &thread.id, level); }
             Ok(serde_json::to_value(thread)?)
         }
         "threads.rename" => {
@@ -871,10 +862,18 @@ pub async fn create_thread_in(host: &Arc<Host>, p: CreateThread, anywhere: bool)
     }
     thread.model = p.model.or_else(|| (settings.harness == harness).then(|| settings.new_session.model.clone()).flatten());
     thread.effort = p.effort.or_else(|| settings.new_session.effort.map(|e| e.name().to_string()));
+    // Auto effort: the first message decides how hard the session starts thinking.
+    let auto = (p.auto_effort == Some(true) && super::intelligence::config(host)["autoEffort"] == true).then(|| {
+        let (level, effort) = super::intelligence::first_effort(host, harness, thread.model.as_deref(), p.prompt.as_deref().unwrap_or_default());
+        if effort.is_some() { thread.effort = effort; }
+        level
+    });
     thread.permission = p.permission.or(settings.new_session.permission_mode);
     thread.parent_id = p.parent_id;
     thread.side = p.side;
     host.db.insert_thread(&thread).map_err(RpcError::from)?;
+    // Saved before the session is announced, so a client asking about it right away sees Auto effort on.
+    if let Some(level) = auto { super::intelligence::start_auto(host, &thread.id, level); }
     host.publish(Event::Thread { seq: host.next_seq(), thread: thread.clone() });
     let session = host.session(&thread.id);
     if let Some(prompt) = p.prompt.filter(|t| !t.trim().is_empty()) {
@@ -889,6 +888,8 @@ fn apply_same_harness_options(host: &Arc<Host>, id: &str, model: Option<String>,
         return;
     }
     host.db.set_options(id, model.as_deref(), effort.as_deref(), None);
+    // Either change rereads the conversation on the next turn.
+    super::intelligence::bust(host, id, "settings");
     host.publish_row(id);
     if let Some(session) = host.running_session(id) {
         if let Some(model) = model {
