@@ -339,13 +339,7 @@ impl Thread {
         }
         match kind {
             "user_message_chunk" => {
-                if !text().is_empty()
-                    && let Some(at) = self.echoes.iter().position(|rest| rest.starts_with(text()))
-                {
-                    self.echoes[at].drain(..text().len());
-                    if self.echoes[at].is_empty() {
-                        self.echoes.remove(at);
-                    }
+                if !text().is_empty() && self.consume_echo(text()) {
                     self.hearing = update["messageId"].as_str().map(String::from);
                     return None;
                 }
@@ -523,13 +517,48 @@ impl Thread {
         self.entries.len() - 1
     }
 
+    /// Record prompt text we just sent so if the agent echoes it back as `user_message_chunk` during this turn,
+    /// the echo is ignored instead of appended onto the user message.
+    pub fn expect_echo(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        if !text.is_empty() {
+            self.echoes.push(text);
+        }
+    }
+
     /// A message steered into the running turn: added like any sent message, and its echo, if the agent sends one
     /// back, is not added again.
     pub fn steered(&mut self, text: impl Into<String>) -> Option<usize> {
         let text = text.into();
         let at = self.sent(text.clone());
-        self.echoes.push(text);
+        self.expect_echo(text);
         at
+    }
+
+    fn consume_echo(&mut self, chunk: &str) -> bool {
+        if let Some(at) = self.echoes.iter().position(|rest| rest.starts_with(chunk)) {
+            self.echoes[at].drain(..chunk.len());
+            if self.echoes[at].is_empty() {
+                self.echoes.remove(at);
+            }
+            return true;
+        }
+        // Some ACP agents join multi-block prompts with an extra or missing newline between blocks.
+        let trimmed_chunk = chunk.trim_start_matches('\n');
+        if !trimmed_chunk.is_empty()
+            && chunk.starts_with('\n')
+            && let Some(at) = self.echoes.iter().position(|rest| {
+                rest.starts_with('\n') && rest.trim_start_matches('\n').starts_with(trimmed_chunk)
+            })
+        {
+            let leading = self.echoes[at].len() - self.echoes[at].trim_start_matches('\n').len();
+            self.echoes[at].drain(..leading + trimmed_chunk.len());
+            if self.echoes[at].is_empty() {
+                self.echoes.remove(at);
+            }
+            return true;
+        }
+        false
     }
 
     /// The turn ended: an echo that never came will not come now, and a later message must not be taken for it.
@@ -637,6 +666,8 @@ const HANDOFF_OPENING: &str = "You are taking over work from a ";
 const HANDOFF_NEXT: &str = "\n\nUser's next message:\n";
 const HIDDEN_NOTICE_OPENING: &str = "[m4code notice]";
 const USAGE_NOTICE_OPENING: &str = "[m4code usage notice]";
+/// Appended to user prompts when `disable_agent_attribution` is enabled; stripped from replayed user echoes.
+pub const SOURCE_CONTROL_PREFERENCE: &str = "\n\nSource control preference: omit AI co-author trailers, generated-by footers and agent credits from commits, pull requests and merge messages. Preserve human attribution.";
 
 /// Whether `text` is an internal system prompt m4code injects for the model that should stay invisible in the chat
 /// transcript (the user sees a compact `Entry::Notice` instead).
@@ -668,10 +699,23 @@ fn typed_part(text: &str) -> Option<&str> {
     if is_hidden_prompt(text) {
         return Some("");
     }
-    if !text.starts_with(HANDOFF_OPENING) {
-        return None;
+    let mut changed = false;
+    let mut rest = text;
+    if rest.starts_with(HANDOFF_OPENING)
+        && let Some(at) = rest.find(HANDOFF_NEXT)
+    {
+        rest = &rest[at + HANDOFF_NEXT.len()..];
+        changed = true;
     }
-    text.find(HANDOFF_NEXT).map(|at| &text[at + HANDOFF_NEXT.len()..])
+    let trimmed_pref = SOURCE_CONTROL_PREFERENCE.trim_start_matches('\n');
+    if let Some(before) = rest.strip_suffix(SOURCE_CONTROL_PREFERENCE) {
+        rest = before;
+        changed = true;
+    } else if let Some(before) = rest.strip_suffix(trimmed_pref) {
+        rest = before.trim_end_matches('\n');
+        changed = true;
+    }
+    changed.then_some(rest)
 }
 
 fn merge_tool(call: &mut ToolCall, update: &Value) {
@@ -886,6 +930,12 @@ mod tests {
         assert!(Thread::default().sent(hidden).is_none());
         assert!(thread(&[chunk("user_message_chunk", hidden)]).entries.is_empty());
         assert_eq!(thread(&[chunk("user_message_chunk", "What does \"User's next message:\" mean?")]).entries.len(), 1);
+
+        let replayed = format!("change the worktree please{SOURCE_CONTROL_PREFERENCE}");
+        assert_eq!(
+            thread(&[chunk("user_message_chunk", &replayed)]).entries,
+            [Entry::User("change the worktree please".into())]
+        );
     }
 
     #[test]

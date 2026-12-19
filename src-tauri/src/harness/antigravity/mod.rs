@@ -86,7 +86,7 @@ pub const ADAPTER: Adapter = Adapter {
             if steers_with_prompt(init) {
                 super::LiveSteering::Prompt
             } else {
-                super::LiveSteering::FollowUp
+                super::LiveSteering::InterruptRestart
             }
         },
         ..super::ProtocolHooks::DEFAULT

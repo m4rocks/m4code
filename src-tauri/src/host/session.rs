@@ -44,8 +44,10 @@ const HOLD_LIMIT: Duration = Duration::from_secs(30 * 60);
 /// How a steering request executes for a given adapter and message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SteerPlan {
-    /// Inject into the running turn via `_session/steering`.
+    /// Inject into the running turn via native steering (or fall back to interrupt-restart if negotiated).
     Active,
+    /// Cancel the running turn and immediately start the steered prompt (e.g. attachments on text-only steering).
+    InterruptRestart,
     /// Deliver before ordinary queued messages at the next prompt boundary.
     FollowUp,
     /// Steering is unavailable for this adapter; refuse with the adapter's explanation.
@@ -63,12 +65,20 @@ pub(crate) fn decide_steer(adapter: &Adapter, has_attachments: bool) -> SteerPla
         SteeringMode::FollowUp => SteerPlan::FollowUp,
         SteeringMode::Active => {
             if has_attachments && !adapter.steering_accepts_attachments {
-                SteerPlan::FollowUp
+                SteerPlan::InterruptRestart
             } else {
                 SteerPlan::Active
             }
         }
     }
+}
+
+/// Concatenates the text blocks of a prompt so live `user_message_chunk` echoes can be suppressed.
+fn prompt_text(blocks: &[Value]) -> String {
+    blocks
+        .iter()
+        .filter_map(|b| (b["type"] == "text").then(|| b["text"].as_str()).flatten())
+        .collect()
 }
 
 #[derive(Debug)]
@@ -357,6 +367,8 @@ struct Actor {
     pending_stops: HashMap<String, Value>,
     /// How this agent session executes active mid-turn steering, negotiated at `initialize`.
     live_steering: LiveSteering,
+    /// True when the running turn was cancelled by a steer so `turn_ended` immediately dispatches the steered prompt.
+    steer_restarting: bool,
 }
 
 pub fn spawn(host: Arc<Host>, id: String) -> Handle {
@@ -439,6 +451,7 @@ async fn run(
         native_subagents: HashMap::new(),
         pending_stops: HashMap::new(),
         live_steering: LiveSteering::FollowUp,
+        steer_restarting: false,
     };
     let seeded = host.db.thread_meta(&id)["seedHistory"].as_bool() == Some(true);
     actor.seed_history = seeded;
@@ -1004,6 +1017,7 @@ impl Actor {
                 self.submit(message, steer, false).await;
             }
             Command::Interrupt => {
+                self.steer_restarting = false;
                 self.interrupt();
                 // A held turn has no prompt left for the cancel to answer, so it ends here, as stopped.
                 if self.holding()
@@ -1344,7 +1358,7 @@ impl Actor {
             blocks.push(json!({"type": "text", "text": format!("\n\n{pack}")}));
         }
         if self.host.settings().disable_agent_attribution {
-            blocks.push(json!({"type": "text", "text": "\n\nSource control preference: omit AI co-author trailers, generated-by footers and agent credits from commits, pull requests and merge messages. Preserve human attribution."}));
+            blocks.push(json!({"type": "text", "text": crate::harness::thread::SOURCE_CONTROL_PREFERENCE}));
         }
         blocks
     }
@@ -1359,27 +1373,31 @@ impl Actor {
             SteerPlan::FollowUp => {
                 self.defer_steer(message);
             }
+            SteerPlan::InterruptRestart => {
+                self.interrupt_restart_steer(message);
+            }
             SteerPlan::Active => {
                 let (Some(connection), Some(sid)) =
                     (self.connection.clone(), self.session_id.clone())
                 else {
                     return;
                 };
-                let mut prompt = self.prompt_blocks(&message.text);
-                if adapter.steering_accepts_attachments {
-                    for attachment in &message.attachments {
-                        if let Some(block) = self.host.attachment_block(attachment, &self.id) {
-                            prompt.push(block);
-                        }
-                    }
-                }
                 match self.live_steering {
                     LiveSteering::FollowUp => self.defer_steer(message),
+                    LiveSteering::InterruptRestart => self.interrupt_restart_steer(message),
                     LiveSteering::Prompt => {
                         // agy rejects concurrent prompts while waiting on a permission or question; defer until answered.
                         if !self.waiting.is_empty() || self.turn.is_none() {
                             self.defer_steer(message);
                             return;
+                        }
+                        let mut prompt = self.prompt_blocks(&message.text);
+                        if adapter.steering_accepts_attachments {
+                            for attachment in &message.attachments {
+                                if let Some(block) = self.host.attachment_block(attachment, &self.id) {
+                                    prompt.push(block);
+                                }
+                            }
                         }
                         self.generation += 1;
                         let generation = self.generation;
@@ -1389,7 +1407,7 @@ impl Actor {
                         self.sent(
                             message.text.clone(),
                             Some(message.origin.clone().unwrap_or(EntryOrigin::Steer)),
-                            true,
+                            Some(prompt_text(&prompt)),
                         );
                         let request = connection.request(
                             "session/prompt",
@@ -1401,6 +1419,14 @@ impl Actor {
                         });
                     }
                     LiveSteering::SessionSteering => {
+                        let mut prompt = self.prompt_blocks(&message.text);
+                        if adapter.steering_accepts_attachments {
+                            for attachment in &message.attachments {
+                                if let Some(block) = self.host.attachment_block(attachment, &self.id) {
+                                    prompt.push(block);
+                                }
+                            }
+                        }
                         // Snapshot requests fall back to the store while the adapter answers.
                         self.save();
                         let reply = connection.request(
@@ -1417,14 +1443,29 @@ impl Actor {
                                 self.sent(
                                     message.text.clone(),
                                     Some(message.origin.clone().unwrap_or(EntryOrigin::Steer)),
-                                    true,
+                                    Some(prompt_text(&prompt)),
                                 );
                             }
-                            _ => self.defer_steer(message),
+                            _ => {
+                                if self.turn.is_some() {
+                                    self.interrupt_restart_steer(message);
+                                } else {
+                                    self.defer_steer(message);
+                                    Box::pin(self.send_next()).await;
+                                }
+                            }
                         }
                     }
                 }
             }
+        }
+    }
+
+    fn interrupt_restart_steer(&mut self, message: QueuedMessage) {
+        self.defer_steer(message);
+        if self.turn.is_some() && !self.steer_restarting {
+            self.steer_restarting = true;
+            self.interrupt();
         }
     }
 
@@ -1580,7 +1621,7 @@ impl Actor {
         let command = words.next().and_then(|s| s.strip_prefix('/'));
         let compact = slash && command.is_some() && command == self.harness.adapter().capabilities.compact_command();
         if self.brief.is_none() && (!compact || words.next().is_some()) {
-            self.sent(message.text.clone(), message.origin.clone(), false);
+            self.sent(message.text.clone(), message.origin.clone(), None);
         }
         if compact {
             self.begin_compaction(false);
@@ -1670,6 +1711,7 @@ impl Actor {
             message.text.clone()
         };
         let mut prompt = self.prompt_blocks(&text);
+        self.thread.expect_echo(prompt_text(&prompt));
         for attachment in &message.attachments {
             if let Some(block) = self.host.attachment_block(attachment, &self.id) {
                 prompt.push(block);
@@ -2313,6 +2355,7 @@ impl Actor {
                     );
                     self.host.publish_row(&self.id);
                 }
+                let steer_restart = std::mem::take(&mut self.steer_restarting);
                 let cancelled = value["stopReason"] == "cancelled";
                 self.host.db.end_run(
                     turn.run,
@@ -2321,8 +2364,9 @@ impl Actor {
                     None,
                 );
                 self.spans = self.host.db.turn_spans(&self.id);
-                // A brief m4code asked for and then stopped is not the user's turn to report.
-                if cancelled && !compacted && !automatic {
+                // A brief m4code asked for and then stopped is not the user's turn to report,
+                // and a steer-triggered cancel immediately resumes with the steered message.
+                if cancelled && !steer_restart && !compacted && !automatic {
                     let at = self.thread.notice("Stopped.", false);
                     self.changed(at);
                 }
@@ -2332,8 +2376,9 @@ impl Actor {
                 // A queued message starts before the status is touched, so the session goes from one turn straight to
                 // the next instead of reading idle, or finished, in between. (With a question still open, the queued
                 // message may be its answer.)
-                // Stop leaves unsent messages editable in the queue, including deferred steers.
-                if !cancelled {
+                // Stop leaves unsent messages editable in the queue, including deferred steers; a steer-triggered
+                // interrupt-restart immediately dispatches the steered prompt.
+                if !cancelled || steer_restart {
                     Box::pin(self.send_next()).await;
                 }
                 if self.turn.is_some() {
@@ -2370,6 +2415,7 @@ impl Actor {
                 }
             }
             Err((why, limited)) => {
+                self.steer_restarting = false;
                 self.host.db.end_run(
                     turn.run,
                     "failed",
@@ -2443,7 +2489,9 @@ impl Actor {
             created_at: now_ms(),
             origin: None,
         };
-        self.on_command(Command::Send(message, true)).await;
+        // Don't cancel a running turn just for a usage nudge on an interrupt-restart adapter.
+        let steer = self.live_steering != LiveSteering::InterruptRestart;
+        self.on_command(Command::Send(message, steer)).await;
     }
 
     fn settle_running_tools(&mut self, include_background: bool) {
@@ -3117,14 +3165,12 @@ impl Actor {
     }
 
     /// A user message joins the conversation, saying how it arrived when that was not the composer's usual send.
-    /// `steered` is a message the running turn took in, whose echo the agent may send back.
-    fn sent(&mut self, text: String, origin: Option<EntryOrigin>, steered: bool) {
-        let at = if steered {
-            self.thread.steered(text)
-        } else {
-            self.thread.sent(text)
-        };
-        let Some(at) = at else { return };
+    /// `expected_echo` suppresses any matching `user_message_chunk` the agent echoes back during the turn.
+    fn sent(&mut self, text: String, origin: Option<EntryOrigin>, expected_echo: Option<String>) {
+        let Some(at) = self.thread.sent(text) else { return };
+        if let Some(echo) = expected_echo {
+            self.thread.expect_echo(echo);
+        }
         match origin {
             Some(origin) => self.origins.insert(at, origin),
             None => self.origins.remove(&at),
@@ -3528,6 +3574,7 @@ mod tests {
             native_subagents: HashMap::new(),
             pending_stops: HashMap::new(),
             live_steering: LiveSteering::FollowUp,
+            steer_restarting: false,
         }
     }
 
@@ -4027,7 +4074,7 @@ mod tests {
         let summary = session_thread(&host, Harness::Claude);
         let mut actor = actor(&host, &summary);
         actor.session_id = Some("s".into());
-        actor.sent("hello".into(), None, false);
+        actor.sent("hello".into(), None, None);
         actor.on_event(update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "streaming"}}))).await;
         assert!(
             host.db.entries(&summary.id).is_empty(),
@@ -4353,22 +4400,88 @@ mod tests {
         assert_eq!((Harness::Claude.adapter().protocol.live_steering)(&empty), LiveSteering::SessionSteering);
 
         assert_eq!(decide_steer(Harness::Codex.adapter(), false), SteerPlan::Active);
-        assert_eq!(decide_steer(Harness::Codex.adapter(), true), SteerPlan::FollowUp);
+        assert_eq!(decide_steer(Harness::Codex.adapter(), true), SteerPlan::InterruptRestart);
         assert_eq!((Harness::Codex.adapter().protocol.live_steering)(&steering_advertised), LiveSteering::SessionSteering);
-        assert_eq!((Harness::Codex.adapter().protocol.live_steering)(&empty), LiveSteering::FollowUp);
+        assert_eq!((Harness::Codex.adapter().protocol.live_steering)(&empty), LiveSteering::InterruptRestart);
 
         assert_eq!(decide_steer(Harness::OpenCode.adapter(), false), SteerPlan::Active);
-        assert_eq!(decide_steer(Harness::OpenCode.adapter(), true), SteerPlan::FollowUp);
+        assert_eq!(decide_steer(Harness::OpenCode.adapter(), true), SteerPlan::InterruptRestart);
         assert_eq!((Harness::OpenCode.adapter().protocol.live_steering)(&steering_advertised), LiveSteering::SessionSteering);
-        assert_eq!((Harness::OpenCode.adapter().protocol.live_steering)(&empty), LiveSteering::FollowUp);
+        assert_eq!((Harness::OpenCode.adapter().protocol.live_steering)(&empty), LiveSteering::InterruptRestart);
 
         assert_eq!(decide_steer(Harness::Antigravity.adapter(), false), SteerPlan::Active);
         assert_eq!(decide_steer(Harness::Antigravity.adapter(), true), SteerPlan::Active);
         assert_eq!((Harness::Antigravity.adapter().protocol.live_steering)(&agy_1_5), LiveSteering::Prompt);
-        assert_eq!((Harness::Antigravity.adapter().protocol.live_steering)(&empty), LiveSteering::FollowUp);
+        assert_eq!((Harness::Antigravity.adapter().protocol.live_steering)(&empty), LiveSteering::InterruptRestart);
 
-        assert!(matches!(decide_steer(Harness::Vibe.adapter(), false), SteerPlan::Refuse(_)));
-        assert_eq!((Harness::Vibe.adapter().protocol.live_steering)(&steering_advertised), LiveSteering::FollowUp);
+        assert_eq!(decide_steer(Harness::Vibe.adapter(), false), SteerPlan::Active);
+        assert_eq!(decide_steer(Harness::Vibe.adapter(), true), SteerPlan::Active);
+        assert_eq!((Harness::Vibe.adapter().protocol.live_steering)(&steering_advertised), LiveSteering::InterruptRestart);
+        assert_eq!((Harness::Vibe.adapter().protocol.live_steering)(&empty), LiveSteering::InterruptRestart);
+    }
+
+    #[tokio::test]
+    async fn interrupt_restart_steer_cancels_and_dispatches_immediately_without_stopped_notice() {
+        use std::io::BufRead;
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::OpenCode);
+        let mut actor = actor(&host, &summary);
+        let agent = connect(&mut actor);
+        actor.live_steering = LiveSteering::InterruptRestart;
+        let run = host.db.start_run(&summary.id, "opencode", None, None, None, Some(0));
+        actor.generation = 1;
+        actor.turn = Some(Turn { run, ordinal: 1, generation: 1, from: 0, hold: None, paused_idle: None });
+
+        // Steer mid-turn: enqueues at front and sends session/cancel immediately.
+        actor.on_command(Command::Send(message("change direction"), true)).await;
+        assert!(actor.steer_restarting);
+        assert_eq!(actor.queue.len(), 1);
+        assert_eq!(actor.queue[0].text, "change direction");
+
+        let mut reader = std::io::BufReader::new(agent);
+        reader.get_ref().set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let cancel: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(cancel["method"], "session/cancel");
+
+        // When the cancelled turn settles, no "Stopped." notice is emitted and the steered prompt starts at once.
+        actor.turn_ended(1, Ok(json!({"stopReason": "cancelled"}))).await;
+        assert!(!actor.steer_restarting);
+        assert!(actor.queue.is_empty());
+        assert_eq!(actor.generation, 2);
+        assert!(actor.turn.is_some());
+        assert!(!actor.thread.entries.iter().any(|e| matches!(e, Entry::Notice { text, .. } if text == "Stopped.")));
+        assert_eq!(actor.origins.get(&0), Some(&EntryOrigin::Steer));
+
+        line.clear();
+        reader.read_line(&mut line).unwrap();
+        let prompt: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(prompt["method"], "session/prompt");
+        assert_eq!(prompt["params"]["prompt"][0]["text"], "change direction");
+    }
+
+    #[tokio::test]
+    async fn retry_echo_with_source_control_preference_does_not_duplicate_user_message() {
+        let (_dir, host) = host();
+        host.set_settings(&[("disable_agent_attribution".into(), json!(true))]).unwrap();
+
+        let summary = session_thread(&host, Harness::Antigravity);
+        let mut actor = actor(&host, &summary);
+        let _agent = connect(&mut actor);
+        let retry_text = "Please retry this request:\n\nchange the worktree please";
+        let mut msg = message(retry_text);
+        msg.origin = Some(EntryOrigin::Retry { model: None, thinking: None });
+
+        actor.on_command(Command::Send(msg, false)).await;
+        // Agent echoes the full prompt (retry prefix + user text + injected Source control preference).
+        let echoed = format!("{retry_text}{}", crate::harness::thread::SOURCE_CONTROL_PREFERENCE);
+        actor.on_event(update(json!({
+            "sessionUpdate": "user_message_chunk",
+            "content": { "type": "text", "text": echoed }
+        }))).await;
+
+        assert_eq!(actor.thread.entries, [Entry::User(retry_text.into())]);
     }
 
     #[tokio::test]

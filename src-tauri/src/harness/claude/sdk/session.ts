@@ -149,6 +149,18 @@ export interface SessionStartParams {
   claudeOptions?: Record<string, unknown>;
 }
 
+const STEER_TOOL_GRACE_MS = 3_000;
+const STEER_MOVE_RETRY_MS = 1_000;
+const STEER_MOVE_RETRY_WINDOW_MS = 15_000;
+const BACKGROUNDABLE_TOOLS = new Set(["Bash", "PowerShell", "Task", "Agent"]);
+
+interface ForegroundTool {
+  name: string;
+  startedAt: number;
+  messageId?: string;
+  backgrounded: boolean;
+}
+
 export class ClaudeSession {
   public sessionId: string;
   private readonly cwd: string;
@@ -182,6 +194,12 @@ export class ClaudeSession {
   private readonly backgroundTasks = new Map<string, string>();
   /** Tool call ids running in the background whose initial `tool_result` must not mark them completed. */
   private readonly backgroundToolIds = new Set<string>();
+  /** Steer message uuids pushed into the active turn and not yet echoed back by Claude. */
+  private readonly pendingSteers = new Set<string>();
+  /** Top-level foreground tools that can be moved to the background so a steer is read sooner. */
+  private readonly foregroundTools = new Map<string, ForegroundTool>();
+  /** Pending delayed background-move timers keyed by toolUseId. */
+  private readonly steerMoveTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   private constructor(
     sessionId: string,
@@ -421,12 +439,14 @@ export class ClaudeSession {
           await this.handleMessage(msg);
         }
       } catch (err) {
+        this.resetTurnSteeringState();
         if (!this.closed && this.activeTurn) {
           const turn = this.activeTurn;
           this.activeTurn = null;
           turn.reject(err instanceof Error ? err : new Error(String(err)));
         }
       } finally {
+        this.resetTurnSteeringState();
         if (this.activeTurn) {
           const turn = this.activeTurn;
           this.activeTurn = null;
@@ -462,6 +482,9 @@ export class ClaudeSession {
           }
           const toolCallId = msg.tool_use_id || msg.task_id;
           const hadTool = Boolean(msg.tool_use_id && this.toolNames.has(msg.tool_use_id));
+          if (msg.tool_use_id) {
+            this.clearForegroundTool(msg.tool_use_id);
+          }
           this.backgroundTasks.set(msg.task_id, toolCallId);
           this.backgroundToolIds.add(toolCallId);
           if (hadTool) {
@@ -605,6 +628,9 @@ export class ClaudeSession {
 
       case "user": {
         const parentId = msg.parent_tool_use_id;
+        if (typeof msg.uuid === "string" && this.pendingSteers.delete(msg.uuid) && this.pendingSteers.size === 0) {
+          this.clearSteerBackgroundMoves();
+        }
         const content = (msg.message as { content?: unknown[] })?.content;
         if (Array.isArray(content)) {
           for (const raw of content) {
@@ -612,6 +638,9 @@ export class ClaudeSession {
             const block = raw as Record<string, unknown>;
             if (block.type === "tool_result" && typeof block.tool_use_id === "string") {
               const toolCallId = block.tool_use_id;
+              if (!parentId) {
+                this.clearForegroundTool(toolCallId);
+              }
               const name = this.toolNames.get(toolCallId) ?? "";
               const isError = block.is_error === true;
               const isBackground = !parentId && this.backgroundToolIds.has(toolCallId);
@@ -656,6 +685,7 @@ export class ClaudeSession {
 
         const turn = this.activeTurn;
         this.activeTurn = null;
+        this.resetTurnSteeringState();
 
         // Publish context usage before resolving `session/prompt` so `usage_update` lands inside the turn.
         await Promise.race([
@@ -822,6 +852,22 @@ export class ClaudeSession {
     this.toolNames.set(id, name);
     if (!parentToolUseId && input.run_in_background === true) {
       this.backgroundToolIds.add(id);
+      this.clearForegroundTool(id);
+    } else if (
+      !parentToolUseId
+      && BACKGROUNDABLE_TOOLS.has(name)
+      && !this.backgroundToolIds.has(id)
+      && !this.foregroundTools.has(id)
+    ) {
+      this.foregroundTools.set(id, {
+        name,
+        startedAt: Date.now(),
+        messageId: this.currentMessageId,
+        backgrounded: false,
+      });
+      if (this.pendingSteers.size > 0) {
+        this.scheduleSteerBackgroundMoves();
+      }
     }
     const locations = toolLocations(name, input);
     const diffs = toolDiffContent(name, input);
@@ -919,20 +965,124 @@ export class ClaudeSession {
     if (content.length === 0) {
       return {};
     }
+    const uuid = crypto.randomUUID();
+    const firstText = content.find((b) => b.type === "text")?.text ?? "";
+    // Claude holds slash-prefixed prompts for a separate turn even at "next" priority.
+    // A second slash in the first word identifies a path, so send it literally.
+    const isPathPrompt = /^\/[^\s/]*\//u.test(firstText);
     const userMessage: SDKUserMessage = {
       type: "user",
       message: { role: "user", content },
       parent_tool_use_id: null,
       session_id: this.sessionId,
+      // "now" can interrupt a reply or a tool that cannot move to the background.
+      priority: "next",
+      uuid,
+      ...(isPathPrompt ? { client_composed: true as const } : {}),
     };
+    this.pendingSteers.add(uuid);
     this.queue.push(userMessage);
+    this.scheduleSteerBackgroundMoves();
     return { outcome: "injected" };
+  }
+
+  private hasLaterForegroundToolInBatch(toolUseId: string): boolean {
+    const target = this.foregroundTools.get(toolUseId);
+    if (!target?.messageId) return false;
+    let seen = false;
+    for (const [id, tool] of this.foregroundTools) {
+      if (id === toolUseId) {
+        seen = true;
+        continue;
+      }
+      if (seen && tool.messageId === target.messageId && !tool.backgrounded) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private clearForegroundTool(toolUseId: string): void {
+    this.foregroundTools.delete(toolUseId);
+    const timer = this.steerMoveTimers.get(toolUseId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.steerMoveTimers.delete(toolUseId);
+    }
+  }
+
+  private clearSteerBackgroundMoves(): void {
+    for (const timer of this.steerMoveTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.steerMoveTimers.clear();
+  }
+
+  private resetTurnSteeringState(): void {
+    this.pendingSteers.clear();
+    this.foregroundTools.clear();
+    this.clearSteerBackgroundMoves();
+  }
+
+  /**
+   * Move blocking foreground Bash/PowerShell/Task/Agent tools to the background after a short grace period
+   * so Claude reads a pending steer without waiting for a long command to finish (matching t3code).
+   */
+  private scheduleSteerBackgroundMoves(): void {
+    if (this.pendingSteers.size === 0 || !this.activeTurn || this.activeTurn.cancelled || this.closed) {
+      return;
+    }
+    const now = Date.now();
+    for (const [toolUseId, tool] of this.foregroundTools) {
+      if (tool.backgrounded || this.steerMoveTimers.has(toolUseId)) {
+        continue;
+      }
+      const initialDelay = Math.max(0, tool.startedAt + STEER_TOOL_GRACE_MS - now);
+      const deadline = now + initialDelay + STEER_MOVE_RETRY_WINDOW_MS;
+      const attempt = async () => {
+        this.steerMoveTimers.delete(toolUseId);
+        const current = this.foregroundTools.get(toolUseId);
+        if (
+          this.pendingSteers.size === 0
+          || !this.activeTurn
+          || this.activeTurn.cancelled
+          || this.closed
+          || !current
+          || current.backgrounded
+          || this.hasLaterForegroundToolInBatch(toolUseId)
+        ) {
+          return;
+        }
+        try {
+          const moved = await this.queryRuntime.backgroundTasks(toolUseId);
+          if (moved) {
+            current.backgrounded = true;
+            return;
+          }
+        } catch {
+          return;
+        }
+        if (
+          Date.now() < deadline
+          && this.pendingSteers.size > 0
+          && this.activeTurn
+          && !this.activeTurn.cancelled
+          && !this.closed
+          && this.foregroundTools.get(toolUseId) === current
+          && !current.backgrounded
+        ) {
+          this.steerMoveTimers.set(toolUseId, setTimeout(attempt, STEER_MOVE_RETRY_MS));
+        }
+      };
+      this.steerMoveTimers.set(toolUseId, setTimeout(attempt, initialDelay));
+    }
   }
 
   async cancel(): Promise<void> {
     if (this.activeTurn) {
       this.activeTurn.cancelled = true;
     }
+    this.resetTurnSteeringState();
     this.backgroundTasks.clear();
     this.backgroundToolIds.clear();
     await this.queryRuntime.interrupt();
@@ -1001,6 +1151,7 @@ export class ClaudeSession {
 
   close(): void {
     this.closed = true;
+    this.resetTurnSteeringState();
     this.queue.close();
     this.abortController.abort();
     try {

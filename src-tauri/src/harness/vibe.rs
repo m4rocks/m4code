@@ -10,7 +10,6 @@ use super::{Adapter, Agent, Mode, Modes, Reopen, SteeringMode};
 
 const PROGRAM: &str = "vibe-acp";
 const READ_ONLY: &str = "Vibe's Ask policy can allow writes. Vibe has no read-only ACP mode.";
-const QUEUE: &str = "Vibe does not expose mid-turn steering over ACP.";
 const NO_TEXT: &str = "Vibe has no tool-free ACP launch for background text generation.";
 
 fn config_root(home: &Path) -> PathBuf {
@@ -54,7 +53,7 @@ const CAPABILITIES: Capabilities = Capabilities {
     effort: Fact::supported(TERMS, "vibe::session_options_and_updates"),
     mcp: Fact::supported(TERMS, "vibe::stdio_tools"),
     images: Fact::supported(TERMS, "session::image_attachments"),
-    steering: Fact::unsupported(QUEUE, TERMS),
+    steering: Fact::supported(TERMS, "session::decide_steer"),
     compaction: Fact::supported(TERMS, "vibe::compact_start_keeps_the_call_id"),
     usage: Fact::unsupported("Vibe does not report subscription limits in ACP usage updates.", TERMS),
     windowing: Fact::supported(TERMS, "vibe::session_options_and_updates"),
@@ -104,6 +103,7 @@ pub const ADAPTER: Adapter = Adapter {
         // Only the outer call receives the result and the summary.
         ignore_update: |update| update["_meta"]["checkpoint_kind"] == "compaction"
             && update["rawInput"]["trigger"] == "manual",
+        live_steering: |_| super::LiveSteering::InterruptRestart,
         ..super::ProtocolHooks::DEFAULT
     },
     sign_in: super::SignIn {
@@ -119,10 +119,10 @@ pub const ADAPTER: Adapter = Adapter {
     probe_session_meta: None,
     copies_skills: false,
     capabilities: CAPABILITIES,
-    steering: SteeringMode::QueueOnly,
-    steering_interrupts_tools: false,
-    steering_accepts_attachments: false,
-    steering_reason: Some(QUEUE),
+    steering: SteeringMode::Active,
+    steering_interrupts_tools: true,
+    steering_accepts_attachments: true,
+    steering_reason: None,
     mcp_off: &[],
     reports: None,
     native_sessions: None,

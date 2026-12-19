@@ -118,11 +118,13 @@ pub struct CatalogModel {
 }
 
 /// Standard ACP `_session/steering` negotiation from `initialize`.
+/// When the server does not advertise native `_session/steering`, fall back to interrupt-and-restart
+/// (matching t3code's ACP steering policy) instead of waiting until the entire turn finishes.
 pub(crate) fn advertised_session_steering(initialized: &Value) -> LiveSteering {
     if initialized["_meta"]["steering"]["supported"] == true {
         LiveSteering::SessionSteering
     } else {
-        LiveSteering::FollowUp
+        LiveSteering::InterruptRestart
     }
 }
 
@@ -136,6 +138,8 @@ pub enum LiveSteering {
     SessionSteering,
     /// Send a concurrent `session/prompt` that supersedes the running prompt.
     Prompt,
+    /// Cancel the running turn with `session/cancel` and immediately start the steered prompt.
+    InterruptRestart,
 }
 
 /// How a harness takes a message sent while a turn is running.
