@@ -202,13 +202,30 @@ fn fast(id: &str) -> bool {
     ["haiku", "mini", "flash", "fast", "lite", "nano", "small"].iter().any(|m| id.contains(m))
 }
 
-/// The user's roster, or, while they have none, one suggested from every model their harnesses offer.
+/// The user's roster, or, while they have none, a short one suggested for them: their favorite models when they have
+/// starred any, otherwise each agent's first main model and first small one.
 pub(super) fn roster(host: &Host, c: &Value) -> (Vec<Value>, bool) {
     if let Some(saved) = c["roster"].as_array().filter(|r| !r.is_empty()) { return (saved.clone(), false); }
-    let suggested = host.harnesses().iter().filter(|h| h.enabled && h.problem.is_none()).flat_map(|h| h.models.iter().map(|m| json!({
-        "harness": h.harness.key(), "model": m.id, "effort": "",
-        "roles": if fast(&m.id) { json!(["Quick"]) } else { json!(["Think", "Build", "Review"]) },
-    }))).collect();
+    let infos = host.harnesses();
+    let available: Vec<(&str, &str)> = infos.iter().filter(|h| h.enabled && h.problem.is_none())
+        .flat_map(|h| h.models.iter().map(|m| (h.harness.key(), m.id.as_str()))).collect();
+    let client = host.db.setting("environment", "client").unwrap_or_default();
+    let favorites: Vec<(&str, &str)> = client["favoriteModels"].as_array().into_iter().flatten()
+        .filter_map(|k| k.as_str()?.split_once(':'))
+        .filter_map(|(h, m)| available.iter().copied().find(|&(ah, am)| ah == h && am == m)).collect();
+    let picks = if favorites.is_empty() {
+        let mut picks = Vec::new();
+        for h in infos.iter().filter(|h| h.enabled && h.problem.is_none()) {
+            let key = h.harness.key();
+            picks.extend(h.models.iter().find(|m| !fast(&m.id)).map(|m| (key, m.id.as_str())));
+            picks.extend(h.models.iter().find(|m| fast(&m.id)).map(|m| (key, m.id.as_str())));
+        }
+        picks
+    } else { favorites };
+    let suggested = picks.into_iter().map(|(harness, model)| json!({
+        "harness": harness, "model": model, "effort": "",
+        "roles": if fast(model) { json!(["Quick"]) } else { json!(["Think", "Build", "Review"]) },
+    })).collect();
     (suggested, true)
 }
 
@@ -511,13 +528,19 @@ mod tests {
     }
 
     #[test]
-    fn with_no_roster_every_model_is_suggested_and_small_ones_take_quick_work() {
-        let (_dir, host) = host(json!({}), vec![info("claude", &[("opus", &[]), ("haiku", &[])])]);
+    fn with_no_roster_a_short_one_is_suggested_and_small_models_take_quick_work() {
+        let (_dir, host) = host(json!({}), vec![info("claude", &[("opus", &[]), ("sonnet", &[]), ("haiku", &[]), ("haiku-old", &[])])]);
         reading(&host, "claude", 10.0);
         let (list, suggested) = roster(&host, &config(&host));
-        assert!(suggested && list.len() == 2);
+        // One main model and one small model per agent, not the whole list.
+        assert!(suggested);
+        assert_eq!(list.iter().map(|e| e["model"].as_str().unwrap()).collect::<Vec<_>>(), ["opus", "haiku"]);
         assert_eq!(route(&host, "Auto", "Brainstorm a plan", false, None).unwrap().model, "opus");
         assert_eq!(route(&host, "Auto", "Fix a typo", false, None).unwrap().model, "haiku");
+        // Starred models are the suggestion when there are any.
+        host.db.set_setting("environment", "client", &json!({"favoriteModels": ["claude:sonnet", "claude:gone"]}));
+        let (list, _) = roster(&host, &config(&host));
+        assert_eq!(list.iter().map(|e| e["model"].as_str().unwrap()).collect::<Vec<_>>(), ["sonnet"]);
     }
 
     #[test]

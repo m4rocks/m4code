@@ -79,7 +79,7 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `lsp.stop` | `{ id }` | `null` |
 | `usage.windows` | `{}` | `UsageWindow[]` |
 | `intelligence.session` | `{ id }` | `{ role, reason, hint }`: the Auto role a session runs as, why it was chosen, and the agent's latest `suggest_role` hint (all `null` for a manual session) |
-| `intelligence.roster` | `{}` | `{ roster, suggested }`: the models Auto picks from, in order, each `{ harness, model, effort, roles }`. While the user has saved none, `suggested` is true and the roster holds every enabled model, small ones tagged `Quick` and the rest `Think`, `Build` and `Review` |
+| `intelligence.roster` | `{}` | `{ roster, suggested }`: the models Auto picks from, in order, each `{ harness, model, effort, roles }`. While the user has saved none, `suggested` is true and the roster holds their favorite models, or else each enabled agent's first main model and first small one. Small models are tagged `Quick`, the rest `Think`, `Build` and `Review` |
 | `intelligence.forecast` | `{}` | one row per usage window: `{ harness, id, held, turns, samples, stale }`. `held` is the points reserved for running Auto sessions, `turns` the expected turns before reset from past activity |
 | `intelligence.history` | `{}` | the newest observations (up to 10,000). An observation holds routing metadata and measurements, never prompts or replies |
 | `intelligence.feedback` | `{ id }` or `{ threadId, entry }`, plus `feedback`: `Helpful`, `Too shallow`, `Too verbose` or `Missed the point` | `boolean` (whether anything changed) |

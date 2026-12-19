@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { modelCatalog } from "@/components/ModelPicker";
 import { modelEfforts } from "@/composer/controls.logic";
 import { config, path, ROLES, type Config, type Entry } from "@/intelligence/config";
+import { favoriteModelsSetting } from "@/settings/settings.logic";
 import type { Observation } from "@/intelligence/report";
 import { OutcomeSummary } from "@/intelligence/OutcomeSummary";
 import { call } from "@/runtime/api";
@@ -53,6 +54,7 @@ export function IntelligenceSection() {
 
 function Roster({ c, save }: { c: Config; save: (patch: Partial<Config>) => void }) {
   const infos = useAppStore((s) => s.harnesses);
+  const favorites = favoriteModelsSetting(useAppStore((s) => s.settings)).join(",");
   const catalog = modelCatalog(infos).map((m) => ({ harness: m.harness, model: m.id, name: m.harnessName + " · " + m.name }));
   // While the user has no roster, the host suggests one from every model; editing it saves it as theirs.
   const [suggestion, setSuggestion] = useState<Entry[]>([]);
@@ -62,7 +64,7 @@ function Roster({ c, save }: { c: Config; save: (patch: Partial<Config>) => void
     let active = true;
     void call<{ roster: Entry[] }>("intelligence.roster").then((r) => { if (active) setSuggestion(r.roster); }).catch(() => undefined);
     return () => { active = false; };
-  }, [saved, infos]);
+  }, [saved, infos, favorites]);
   const roster = saved ? c.roster : suggestion;
   const write = (next: Entry[]) => save({ roster: next });
   const patch = (i: number, change: Partial<Entry>) => write(roster.map((e, j) => (i === j ? { ...e, ...change } : e)));
@@ -74,7 +76,7 @@ function Roster({ c, save }: { c: Config; save: (patch: Partial<Config>) => void
   };
   return <SettingsSection title="Roster" footnote="Auto picks from these models, top first, for the work each is tagged with. A role with no model tagged can use any of them.">
     <div className="grid grid-cols-1 gap-3 p-3 text-sm">
-      {!saved && roster.length > 0 && <p className="text-xs text-muted-foreground">Suggested from your models. Change anything to make it your own.</p>}
+      {!saved && roster.length > 0 && <p className="text-xs text-muted-foreground">Suggested from your starred models, or each agent's main and small model. Change anything to make it your own.</p>}
       {roster.length > 0 && <ol className="flex flex-col gap-1">
         {roster.map((v, i) => {
           const match = catalog.find((m) => keyOf(m) === keyOf(v));
