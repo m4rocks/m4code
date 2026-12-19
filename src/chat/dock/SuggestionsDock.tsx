@@ -5,7 +5,7 @@ import { api } from "@/runtime/api";
 import { usePendingSends } from "@/runtime/pendingSends";
 import { useAppStore } from "@/runtime/store";
 
-import { notifyFailure } from "../actions";
+import { continueFreshThread, notifyFailure } from "../actions";
 import type { Suggestion } from "../markdown/suggestions.logic";
 
 /**
@@ -26,6 +26,12 @@ export function SuggestionsDock({
   const send = async (suggestion: Suggestion) => {
     if (sending) return;
     setSending(true);
+    if (suggestion.action === "fresh") {
+      // On success the selection moves to the new session; on failure the chips come back.
+      await continueFreshThread(threadId);
+      setSending(false);
+      return;
+    }
     const pendingId = usePendingSends.getState().add({
       threadId,
       text: suggestion.text,

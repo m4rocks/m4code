@@ -16,7 +16,18 @@ import type { Entry } from "@/protocol/Entry";
 export interface Suggestion {
   label: string;
   text: string;
+  /** What the chip does instead of sending `text`: `fresh` continues the session in a fresh linked one. */
+  action?: SuggestionAction;
 }
+
+export type SuggestionAction = "fresh";
+
+const ACTION_ALIASES: Record<string, SuggestionAction> = {
+  fresh: "fresh",
+  "continue-fresh": "fresh",
+  "continue_fresh": "fresh",
+  "continue-in-fresh-session": "fresh",
+};
 
 const SUGGESTIONS_LANGUAGES = new Set(["suggestions", "followups", "follow-ups", "suggested-replies"]);
 const MAX_SUGGESTIONS = 4;
@@ -70,7 +81,9 @@ function parseJsonItem(item: unknown): Suggestion | null {
   const label = rawLabel ?? rawText;
   const text = rawText ?? rawLabel;
   if (label === null || text === null) return null;
-  return { label, text };
+  const rawAction = asNonEmptyString(record.action);
+  const action = rawAction === null ? undefined : ACTION_ALIASES[rawAction.toLowerCase()];
+  return action === undefined ? { label, text } : { label, text, action };
 }
 
 function parseSuggestionBody(body: string): Suggestion[] {
@@ -118,7 +131,7 @@ function dedupeAndCap(items: Suggestion[]): Suggestion[] {
   const seen = new Set<string>();
   const out: Suggestion[] = [];
   for (const item of items) {
-    const key = `${item.label.toLowerCase()}\u0000${item.text.toLowerCase()}`;
+    const key = `${item.label.toLowerCase()}\u0000${item.text.toLowerCase()}\u0000${item.action ?? ""}`;
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(item);

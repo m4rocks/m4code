@@ -29,6 +29,16 @@ describe("suggestions.logic", () => {
     ]);
   });
 
+  it("keeps a known action and ignores an unknown one", () => {
+    const md =
+      '```suggestions\n[{"label":"Fresh","text":"Continue.","action":"fresh"},{"label":"Odd","text":"Do it.","action":"explode"},{"label":"Fresh","text":"Continue."}]\n```';
+    expect(extractSuggestions(md)).toEqual([
+      { label: "Fresh", text: "Continue.", action: "fresh" },
+      { label: "Odd", text: "Do it." },
+      { label: "Fresh", text: "Continue." },
+    ]);
+  });
+
   it("accepts wrapped objects and pipe-delimited line fallbacks", () => {
     expect(
       extractSuggestions('```follow-ups\n{"suggestions":[{"label":"Retry","text":"Retry the build."}]}\n```'),

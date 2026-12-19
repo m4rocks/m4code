@@ -21,6 +21,7 @@ it("renders the agent prompt progress example and extracts native suggestions wi
   expect(screen.queryByRole("button", { name: "Explain failures" })).toBeNull();
   expect(extractSuggestions(replies)).toEqual([
     { label: "Explain failures", text: "Explain the failed checks." },
+    { label: "Continue in fresh session", text: "Continue in a fresh session.", action: "fresh" },
   ]);
 });
 

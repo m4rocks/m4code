@@ -7,6 +7,7 @@ import { useAppStore } from "@/runtime/store";
 import { SuggestionsDock } from "./SuggestionsDock";
 
 const sendMessage = vi.fn();
+const continueFresh = vi.fn();
 
 vi.mock("@/runtime/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/runtime/api")>();
@@ -15,12 +16,14 @@ vi.mock("@/runtime/api", async (importOriginal) => {
     api: {
       ...actual.api,
       sendMessage: (...args: unknown[]) => sendMessage(...args),
+      continueFresh: (...args: unknown[]) => continueFresh(...args),
     },
   };
 });
 
 beforeEach(() => {
   sendMessage.mockReset();
+  continueFresh.mockReset();
   sendMessage.mockResolvedValue({ queued: false });
   usePendingSends.setState({ byThread: {} });
   useAppStore.setState({ details: {} });
@@ -55,6 +58,22 @@ describe("SuggestionsDock", () => {
         steer: false,
       });
     });
+  });
+
+  it("continues in a fresh session instead of sending text for a fresh action", async () => {
+    continueFresh.mockResolvedValue({ id: "t2" });
+    render(
+      <SuggestionsDock
+        threadId="t1"
+        suggestions={[{ label: "Continue in fresh session", text: "Continue in a fresh session.", action: "fresh" }]}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Continue in fresh session" }));
+
+    await waitFor(() => expect(continueFresh).toHaveBeenCalledWith("t1"));
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(usePendingSends.getState().byThread.t1).toBeUndefined();
   });
 
   it("removes the optimistic pending send and re-enables buttons if sending fails", async () => {

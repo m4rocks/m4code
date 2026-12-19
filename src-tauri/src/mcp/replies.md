@@ -16,3 +16,9 @@ Follow-up suggestions example
 ```suggestions
 [{"label":"Explain failures","text":"Explain the failed checks."}]
 ```
+
+When you would recommend continuing in a fresh session (long or cold context, or a new unrelated task), offer it as a chip with `"action":"fresh"` instead of asking in prose. m4code then summarizes this session into a linked fresh one:
+
+```suggestions
+[{"label":"Continue in fresh session","text":"Continue in a fresh session.","action":"fresh"}]
+```
