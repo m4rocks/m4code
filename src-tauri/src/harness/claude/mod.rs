@@ -79,6 +79,7 @@ pub const ADAPTER: Adapter = Adapter {
     protocol: super::ProtocolHooks {
         live_execute_tools: true,
         ignore_update,
+        live_steering: |_| super::LiveSteering::SessionSteering,
         ..super::ProtocolHooks::DEFAULT
     },
     worktree: super::WorktreeHooks {
@@ -145,12 +146,8 @@ fn prepare_launch(input: &super::SessionInput<'_>, plan: &mut super::SessionPlan
     let exe = input.executable_override.ok_or("Could not find the Claude Code CLI. Install it or set its path in Settings.")?;
     plan.off.extend(trimmed_mcp_tools());
     (plan.env, plan.meta) = prepare_session(exe, input.name.clone(), input.chrome, &plan.off, input.settings);
-    if let Some(edits) = input.child_edits {
-        if edits {
-            plan.options.push(("mode", "acceptEdits".into()));
-        } else {
-            plan.permission = Some(super::Permission::ReadOnly);
-        }
+    if input.child_edits == Some(false) {
+        plan.permission = Some(super::Permission::ReadOnly);
         plan.meta["claudeCode"]["options"]["allowDangerouslySkipPermissions"] = json!(false);
     }
     Ok(())
@@ -501,5 +498,38 @@ mod tests {
     fn probe_env_sets_entrypoint() {
         let env = probe_env(Path::new("/usr/local/bin/claude"));
         assert!(env.iter().any(|(k, v)| k == ENTRYPOINT_ENV && !v.is_empty()));
+    }
+
+    #[test]
+    fn editable_claude_subagent_inherits_parent_permission_and_read_only_stays_locked() {
+        let settings = crate::store::Settings::default();
+        let make_input = |child_edits| crate::harness::SessionInput {
+            record: "child-1",
+            cwd: Path::new("/tmp"),
+            session_id: None,
+            name: None,
+            child_edits,
+            settings: &settings,
+            executable_override: Some(Path::new("/usr/local/bin/claude")),
+            chrome: false,
+        };
+
+        let mut editable = crate::harness::SessionPlan::default();
+        prepare_launch(&make_input(Some(true)), &mut editable).unwrap();
+        assert!(editable.options.iter().all(|(k, _)| *k != "mode"), "must not downgrade to acceptEdits");
+        assert_eq!(editable.permission, None);
+        assert_ne!(
+            editable.meta["claudeCode"]["options"]["allowDangerouslySkipPermissions"],
+            json!(false),
+            "must allow Full Access (bypassPermissions) when inherited from parent"
+        );
+
+        let mut read_only = crate::harness::SessionPlan::default();
+        prepare_launch(&make_input(Some(false)), &mut read_only).unwrap();
+        assert_eq!(read_only.permission, Some(crate::harness::Permission::ReadOnly));
+        assert_eq!(
+            read_only.meta["claudeCode"]["options"]["allowDangerouslySkipPermissions"],
+            json!(false)
+        );
     }
 }

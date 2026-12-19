@@ -82,6 +82,13 @@ pub const ADAPTER: Adapter = Adapter {
         background: Some(super::BackgroundHooks { from_update: background_update, finished: task_finished }),
         live_execute_tools: true,
         session_meta: system_prompt_append,
+        live_steering: |init| {
+            if steers_with_prompt(init) {
+                super::LiveSteering::Prompt
+            } else {
+                super::LiveSteering::FollowUp
+            }
+        },
         ..super::ProtocolHooks::DEFAULT
     },
     sign_in: super::SignIn {
@@ -102,9 +109,9 @@ pub const ADAPTER: Adapter = Adapter {
     probe_session_meta: None,
     copies_skills: true,
     capabilities: ANTIGRAVITY_CAPABILITIES,
-    steering: super::SteeringMode::FollowUp,
+    steering: super::SteeringMode::Active,
     steering_interrupts_tools: false,
-    steering_accepts_attachments: false,
+    steering_accepts_attachments: true,
     steering_reason: None,
     mcp_off: &[crate::mcp::PREFER_OWN_TOOLS],
     reports: None,
@@ -112,8 +119,15 @@ pub const ADAPTER: Adapter = Adapter {
     tidy: || {},
 };
 
+/// The release from which agy treats a concurrent `session/prompt` during a running turn as a mid-turn steer.
+const PROMPT_STEERING_RELEASE: [u64; 3] = [1, 5, 0];
+
 /// The release from which agy loads a client's MCP server up front when `_meta` names it eager.
 const EAGER_MCP_SERVERS_RELEASE: [u64; 3] = [1, 5, 26];
+
+fn steers_with_prompt(initialized: &serde_json::Value) -> bool {
+    version_of(initialized).is_some_and(|version| version >= PROMPT_STEERING_RELEASE)
+}
 
 /// agy writes an MCP server's instructions to `instructions.md` and only points its prompt at the file, which the model
 /// rarely opens, so m4code's instructions (links, generative UI, its tools) go into the system prompt itself. agy says
@@ -273,5 +287,13 @@ The subagent will send you a message when it has completed its task."#;
             Some("eb732883-43cb-4c36-84a6-dc79dcaba14f")
         );
         assert_eq!(spawned_subagent_id("Final answer from subagent"), None);
+    }
+
+    #[test]
+    fn prompt_steering_requires_agy_1_5_or_newer() {
+        assert!(steers_with_prompt(&serde_json::json!({ "agentInfo": { "version": "1.5.0" } })));
+        assert!(steers_with_prompt(&serde_json::json!({ "agentInfo": { "version": "1.5.29" } })));
+        assert!(!steers_with_prompt(&serde_json::json!({ "agentInfo": { "version": "1.4.9" } })));
+        assert!(!steers_with_prompt(&serde_json::json!({})));
     }
 }

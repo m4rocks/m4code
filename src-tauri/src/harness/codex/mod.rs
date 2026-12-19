@@ -222,8 +222,8 @@ pub const ADAPTER: Adapter = Adapter {
     probe_each_model: true,
     delete_model_session: false,
     prepare: |input, plan| {
-        if let Some(edits) = input.child_edits {
-            let request = super::child_request(Agent::Codex, input, edits);
+        if input.child_edits == Some(false) {
+            let request = super::child_request(Agent::Codex, input, false);
             plan.env.extend(super::runner::codex_env(&request).into_iter().map(|(key, value)| (key.into(), value)));
         }
         Ok(())
@@ -258,6 +258,7 @@ pub const ADAPTER: Adapter = Adapter {
         ignore_update,
         rewrite_update,
         elicitation_note,
+        live_steering: super::advertised_session_steering,
         ..super::ProtocolHooks::DEFAULT
     },
     sign_in: super::SignIn {
@@ -282,7 +283,7 @@ pub const ADAPTER: Adapter = Adapter {
     probe_session_meta: None,
     copies_skills: false,
     capabilities: CODEX_CAPABILITIES,
-    steering: super::SteeringMode::FollowUp,
+    steering: super::SteeringMode::Active,
     steering_interrupts_tools: false,
     steering_accepts_attachments: false,
     steering_reason: None,

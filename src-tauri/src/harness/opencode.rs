@@ -163,6 +163,7 @@ pub const ADAPTER: Adapter = Adapter {
     protocol: super::ProtocolHooks {
         client_meta,
         extension: child_update,
+        live_steering: super::advertised_session_steering,
         ..super::ProtocolHooks::DEFAULT
     },
     sign_in: super::SignIn {

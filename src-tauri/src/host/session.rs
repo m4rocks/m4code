@@ -16,7 +16,7 @@ use crate::harness::acp::{
 };
 use crate::harness::permission::Permission;
 use crate::harness::thread::{Entry, NoticeEvent, NoticeKind, Thread, ToolStatus};
-use crate::harness::{Adapter, Harness, Reopen, SteeringMode};
+use crate::harness::{Adapter, Harness, LiveSteering, Reopen, SteeringMode};
 use crate::protocol::{
     Checkpoint, ContextUse, EntryOrigin, Event, NotifyKind, PendingRequest, PermissionOption,
     QueuedMessage, ThreadState, ThreadStatus,
@@ -351,6 +351,8 @@ struct Actor {
     /// Native subagents projected as real child threads, keyed by their parent tool call id.
     native_subagents: HashMap<String, NativeSubagent>,
     pending_stops: HashMap<String, Value>,
+    /// How this agent session executes active mid-turn steering, negotiated at `initialize`.
+    live_steering: LiveSteering,
 }
 
 pub fn spawn(host: Arc<Host>, id: String) -> Handle {
@@ -431,6 +433,7 @@ async fn run(
         runway: Default::default(),
         native_subagents: HashMap::new(),
         pending_stops: HashMap::new(),
+        live_steering: LiveSteering::FollowUp,
     };
     let seeded = host.db.thread_meta(&id)["seedHistory"].as_bool() == Some(true);
     actor.seed_history = seeded;
@@ -602,6 +605,7 @@ impl Actor {
         .await
         .map_err(|e| format!("{} didn't start: {e}", self.harness.name()))?;
         self.capabilities = initialized["agentCapabilities"].clone();
+        self.live_steering = (adapter.protocol.live_steering)(&initialized);
         let mut params =
             json!({"cwd": self.cwd, "mcpServers": plan.mcp_servers, "_meta": plan.meta});
         // The same params open a new, loaded or resumed session, so the agent gets the instructions every time.
@@ -1288,24 +1292,54 @@ impl Actor {
                         }
                     }
                 }
-                let reply = connection.request(
-                    "_session/steering",
-                    json!({
-                        "sessionId": sid,
-                        "prompt": prompt,
-                        "_meta": {"steering": {"idleBehavior": "promptRequired"}}
-                    }),
-                );
-                match deadline("steering the session", reply).await {
-                    Ok(result) if result["outcome"] == "injected" => {
-                        // A message from another session keeps saying so; otherwise it reads as steered in.
+                match self.live_steering {
+                    LiveSteering::FollowUp => self.defer_steer(message),
+                    LiveSteering::Prompt => {
+                        // agy rejects concurrent prompts while waiting on a permission or question; defer until answered.
+                        if !self.waiting.is_empty() || self.turn.is_none() {
+                            self.defer_steer(message);
+                            return;
+                        }
+                        self.generation += 1;
+                        let generation = self.generation;
+                        if let Some(turn) = self.turn.as_mut() {
+                            turn.generation = generation;
+                        }
                         self.sent(
                             message.text.clone(),
                             Some(message.origin.clone().unwrap_or(EntryOrigin::Steer)),
                             true,
                         );
+                        let request = connection.request(
+                            "session/prompt",
+                            json!({"sessionId": sid, "prompt": prompt}),
+                        );
+                        let turns = self.turns_tx.clone();
+                        tokio::spawn(async move {
+                            let _ = turns.send((generation, request.await));
+                        });
                     }
-                    _ => self.defer_steer(message),
+                    LiveSteering::SessionSteering => {
+                        let reply = connection.request(
+                            "_session/steering",
+                            json!({
+                                "sessionId": sid,
+                                "prompt": prompt,
+                                "_meta": {"steering": {"idleBehavior": "promptRequired"}}
+                            }),
+                        );
+                        match deadline("steering the session", reply).await {
+                            Ok(result) if result["outcome"] == "injected" => {
+                                // A message from another session keeps saying so; otherwise it reads as steered in.
+                                self.sent(
+                                    message.text.clone(),
+                                    Some(message.origin.clone().unwrap_or(EntryOrigin::Steer)),
+                                    true,
+                                );
+                            }
+                            _ => self.defer_steer(message),
+                        }
+                    }
                 }
             }
         }
@@ -3352,6 +3386,7 @@ mod tests {
             runway: Default::default(),
             native_subagents: HashMap::new(),
             pending_stops: HashMap::new(),
+            live_steering: LiveSteering::FollowUp,
         }
     }
 
@@ -4079,10 +4114,10 @@ mod tests {
     #[tokio::test]
     async fn steers_wait_in_order_without_cancelling_the_running_prompt() {
         let (_dir, host) = host();
-        let summary = session_thread(&host, Harness::Codex);
+        let summary = session_thread(&host, Harness::Antigravity);
         let mut actor = actor(&host, &summary);
         let agent = connect(&mut actor);
-        let run = host.db.start_run(&summary.id, "codex", None, None, None, Some(0));
+        let run = host.db.start_run(&summary.id, "antigravity", None, None, None, Some(0));
         actor.generation = 1;
         actor.turn = Some(Turn { run, ordinal: 1, generation: 1, from: 0, hold: None, paused_idle: None });
         // An already-queued message waits behind the promoted steer.
@@ -4105,6 +4140,72 @@ mod tests {
         assert_eq!(agent.peek(&mut byte).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
         actor.turn_ended(1, Ok(json!({"stopReason": "end_turn"}))).await;
         assert_eq!(actor.origins.get(&0), Some(&EntryOrigin::Steer));
+    }
+
+    #[tokio::test]
+    async fn antigravity_steers_with_concurrent_prompt_and_defers_while_waiting() {
+        use std::io::BufRead;
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::Antigravity);
+        let mut actor = actor(&host, &summary);
+        let agent = connect(&mut actor);
+        actor.live_steering = LiveSteering::Prompt;
+        let run = host.db.start_run(&summary.id, "antigravity", None, None, None, Some(0));
+        actor.generation = 1;
+        actor.turn = Some(Turn { run, ordinal: 1, generation: 1, from: 0, hold: None, paused_idle: None });
+
+        // Steer mid-turn: sends a concurrent session/prompt and supersedes generation 1.
+        actor.on_command(Command::Send(message("focus on tests"), true)).await;
+        assert!(actor.queue.is_empty());
+        assert_eq!(actor.generation, 2);
+        assert_eq!(actor.turn.as_ref().map(|t| t.generation), Some(2));
+        assert_eq!(actor.origins.get(&0), Some(&EntryOrigin::Steer));
+        let mut reader = std::io::BufReader::new(agent);
+        reader.get_ref().set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let sent: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(sent["method"], "session/prompt");
+        assert_eq!(sent["params"]["prompt"][0]["text"], "focus on tests");
+
+        // The superseded prompt's end_turn does not finish the turn.
+        actor.turn_ended(1, Ok(json!({"stopReason": "end_turn"}))).await;
+        assert!(actor.turn.is_some());
+
+        // While a permission prompt is pending, a steer defers instead of sending a concurrent prompt.
+        actor.wait_on(permission(&["allow_once"]), json!(99), vec![], Asker::Agent);
+        actor.on_command(Command::Send(message("wait for approval"), true)).await;
+        assert_eq!(actor.queue.len(), 1);
+        assert_eq!(actor.queue[0].text, "wait for approval");
+    }
+
+    #[test]
+    fn every_adapter_declares_consistent_steering_and_live_negotiation() {
+        let steering_advertised = json!({"_meta": {"steering": {"supported": true}}});
+        let agy_1_5 = json!({"agentInfo": {"version": "1.5.29"}});
+        let empty = json!({});
+
+        assert_eq!(decide_steer(Harness::Claude.adapter(), false), SteerPlan::Active);
+        assert_eq!(decide_steer(Harness::Claude.adapter(), true), SteerPlan::Active);
+        assert_eq!((Harness::Claude.adapter().protocol.live_steering)(&empty), LiveSteering::SessionSteering);
+
+        assert_eq!(decide_steer(Harness::Codex.adapter(), false), SteerPlan::Active);
+        assert_eq!(decide_steer(Harness::Codex.adapter(), true), SteerPlan::FollowUp);
+        assert_eq!((Harness::Codex.adapter().protocol.live_steering)(&steering_advertised), LiveSteering::SessionSteering);
+        assert_eq!((Harness::Codex.adapter().protocol.live_steering)(&empty), LiveSteering::FollowUp);
+
+        assert_eq!(decide_steer(Harness::OpenCode.adapter(), false), SteerPlan::Active);
+        assert_eq!(decide_steer(Harness::OpenCode.adapter(), true), SteerPlan::FollowUp);
+        assert_eq!((Harness::OpenCode.adapter().protocol.live_steering)(&steering_advertised), LiveSteering::SessionSteering);
+        assert_eq!((Harness::OpenCode.adapter().protocol.live_steering)(&empty), LiveSteering::FollowUp);
+
+        assert_eq!(decide_steer(Harness::Antigravity.adapter(), false), SteerPlan::Active);
+        assert_eq!(decide_steer(Harness::Antigravity.adapter(), true), SteerPlan::Active);
+        assert_eq!((Harness::Antigravity.adapter().protocol.live_steering)(&agy_1_5), LiveSteering::Prompt);
+        assert_eq!((Harness::Antigravity.adapter().protocol.live_steering)(&empty), LiveSteering::FollowUp);
+
+        assert!(matches!(decide_steer(Harness::Vibe.adapter(), false), SteerPlan::Refuse(_)));
+        assert_eq!((Harness::Vibe.adapter().protocol.live_steering)(&steering_advertised), LiveSteering::FollowUp);
     }
 
     #[tokio::test]

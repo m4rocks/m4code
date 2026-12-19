@@ -117,6 +117,27 @@ pub struct CatalogModel {
     pub name: String,
 }
 
+/// Standard ACP `_session/steering` negotiation from `initialize`.
+pub(crate) fn advertised_session_steering(initialized: &Value) -> LiveSteering {
+    if initialized["_meta"]["steering"]["supported"] == true {
+        LiveSteering::SessionSteering
+    } else {
+        LiveSteering::FollowUp
+    }
+}
+
+/// How an active-steering session executes a mid-turn steer, negotiated from `initialize`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LiveSteering {
+    /// Fall back to follow-up at the next prompt boundary.
+    #[default]
+    FollowUp,
+    /// Inject into the running turn via `_session/steering`.
+    SessionSteering,
+    /// Send a concurrent `session/prompt` that supersedes the running prompt.
+    Prompt,
+}
+
 /// How a harness takes a message sent while a turn is running.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
@@ -405,6 +426,8 @@ pub struct ProtocolHooks {
     /// and m4code's instructions: for an agent that leaves MCP server instructions out of the model's context but
     /// takes text for its system prompt itself.
     pub session_meta: fn(&Value, &str) -> Option<Value>,
+    /// How an active-steering session executes mid-turn steering, given the agent's `initialize` reply.
+    pub live_steering: fn(&Value) -> LiveSteering,
 }
 
 impl ProtocolHooks {
@@ -419,6 +442,7 @@ impl ProtocolHooks {
         extension: |_, _| Vec::new(),
         elicitation_note: |_, _| None,
         session_meta: |_, _| None,
+        live_steering: |_| LiveSteering::FollowUp,
     };
 }
 
