@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ArrowDown, ArrowUp, GripVertical, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronRight, GripVertical, MoreHorizontal, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { modelCatalog } from "@/components/ModelPicker";
 import { modelEfforts } from "@/composer/controls.logic";
@@ -9,13 +9,21 @@ import { OutcomeSummary } from "@/intelligence/OutcomeSummary";
 import { call } from "@/runtime/api";
 import { useAppStore } from "@/runtime/store";
 import { Button, buttonVariants } from "@/ui/button";
+import { Checkbox } from "@/ui/checkbox";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/ui/collapsible";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/ui/dropdown-menu";
+import { Input } from "@/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/ui/select";
 import { Switch } from "@/ui/switch";
+import { Textarea } from "@/ui/textarea";
 import { SettingsSection, SettingRow } from "./rows";
 import { writeSetting } from "./writer";
 
 const field = "min-w-0 max-w-full rounded-md border bg-background px-2 py-1.5 text-sm";
 const tabs = ["Roles", "Strategy", "Subscriptions", "Insights"];
 const keyOf = (v: Choice) => v.harness + ":" + v.model;
+// Radix Select cannot hold an empty value, so the harness default gets a stand-in.
+const DEFAULT = "__default";
 
 export function IntelligenceSection() {
   const c = config(useAppStore((s) => s.settings));
@@ -65,50 +73,87 @@ function Roles({ c, save }: { c: Config; save: (patch: Partial<Config>) => void 
     choices.splice(b, 0, ...choices.splice(a, 1));
     update({ choices });
   };
-  const option = (v: typeof catalog[number]) => <option key={keyOf(v)} value={keyOf(v)}>{v.name}</option>;
   const affected = names.filter((n) => c.roles[n]?.choices.some((v) => keyOf(v) === from));
   const replacement = catalog.find((v) => keyOf(v) === to);
+  const pickRole = <Select value={name} onValueChange={select}>
+    <SelectTrigger aria-label="Edit role" className="w-full md:w-56"><SelectValue /></SelectTrigger>
+    <SelectContent>
+      {names.map((n) => <SelectItem key={n} value={n}>{n}{tiers.includes(n) ? ` · ${c.roles[n]?.choices.length ?? 0}` : ""}</SelectItem>)}
+    </SelectContent>
+  </Select>;
   return <SettingsSection title="Model preferences" footnote="Only listed models are eligible. Unavailable choices stay saved across devices.">
     <div className="grid gap-3 p-3 text-sm">
-      <div className="flex flex-wrap gap-1">{tiers.map((t) => <Button size="sm" key={t} variant={t === name ? "secondary" : "ghost"} onClick={() => select(t)}>{t} · {c.roles[t]?.choices.length ?? 0}</Button>)}</div>
-      <select aria-label="Edit role" className={field} value={name} onChange={(e) => select(e.target.value)}>
-        {names.map((n) => <option key={n}>{n}</option>)}
-      </select>
-      {base && <p className="text-muted-foreground">{role.choices.length ? "Overrides " : "Inherits "}{base}. Clear the list to use the default.</p>}
-      {role.choices.map((v, i) => {
-        const match = catalog.find((m) => keyOf(m) === keyOf(v));
-        const efforts = modelEfforts(infos.find((h) => h.harness === v.harness), v.model);
-        return <div key={i} draggable onDragStart={(e) => e.dataTransfer.setData("application/x-role-index", String(i))}
-          onDragOver={(e) => e.preventDefault()} onDrop={(e) => { const index = e.dataTransfer.getData("application/x-role-index"); if (index) move(Number(index), i); }}
-          className="flex flex-wrap items-center gap-1 rounded-lg border p-2">
-          <GripVertical className="size-4 cursor-grab text-muted-foreground" />
-          <span className="min-w-24 flex-1 break-words">{match?.name ?? keyOf(v) + " (unavailable)"}
-            {match && v.effort && efforts.length > 0 && !efforts.some((e) => e === v.effort) &&
-              <span className="block text-xs text-destructive">{v.effort} is not supported here. Auto skips this choice.</span>}</span>
-          <select className={field} aria-label={"Effort for " + v.model} value={v.effort} onChange={(e) => update({ choices: role.choices.map((x, j) => i === j ? { ...x, effort: e.target.value } : x) })}>
-            <option value="">Default</option>{[...new Set([...efforts, v.effort])].filter(Boolean).map((s) => <option key={s}>{s}</option>)}
-          </select>
-          <Button size="sm" variant="ghost" aria-label="Move up" disabled={!i} onClick={() => move(i,i-1)}><ArrowUp /></Button>
-          <Button size="sm" variant="ghost" aria-label="Move down" disabled={i === role.choices.length-1} onClick={() => move(i,i+1)}><ArrowDown /></Button>
-          <Button size="sm" variant="ghost" aria-label="Remove choice" onClick={() => update({ choices: role.choices.filter((_, j) => i !== j) })}><Trash2 /></Button>
-        </div>;
-      })}
-      <select className={field} aria-label="Add model" value="" onChange={(e) => {
-        const v = catalog.find((m) => keyOf(m) === e.target.value);
+      <div className="flex flex-col gap-1">
+        {pickRole}
+        {base && <p className="text-xs text-muted-foreground">{role.choices.length ? "Overrides " : "Inherits "}{base}. Clear the list to use the default.</p>}
+      </div>
+      {role.choices.length > 0 && <ol className="flex flex-col gap-1">
+        {role.choices.map((v, i) => {
+          const match = catalog.find((m) => keyOf(m) === keyOf(v));
+          const efforts = modelEfforts(infos.find((h) => h.harness === v.harness), v.model);
+          const unsupported = match && v.effort && efforts.length > 0 && !efforts.some((e) => e === v.effort);
+          return <li key={i} draggable onDragStart={(e) => e.dataTransfer.setData("application/x-role-index", String(i))}
+            onDragOver={(e) => e.preventDefault()} onDrop={(e) => { const index = e.dataTransfer.getData("application/x-role-index"); if (index) move(Number(index), i); }}
+            className="flex items-center gap-2 rounded-lg bg-card py-1 pr-1 pl-2">
+            <GripVertical aria-hidden className="size-4 shrink-0 cursor-grab text-subtle-foreground max-md:hidden" />
+            <span className="w-4 shrink-0 text-xs text-muted-foreground tabular-nums">{i + 1}</span>
+            <div className="min-w-0 flex-1">
+              <div className="truncate" title={match?.name}>{match?.name ?? keyOf(v) + " (unavailable)"}</div>
+              {unsupported && <div className="text-xs text-destructive">{v.effort} is not supported here. Auto skips it.</div>}
+            </div>
+            <Select value={v.effort || DEFAULT} onValueChange={(effort) => update({ choices: role.choices.map((x, j) => i === j ? { ...x, effort: effort === DEFAULT ? "" : effort } : x) })}>
+              <SelectTrigger size="sm" aria-label={"Effort for " + v.model} className="shrink-0 bg-transparent"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value={DEFAULT}>Default</SelectItem>
+                {[...new Set([...efforts, v.effort])].filter(Boolean).map((s) => <SelectItem key={s} value={s}>{s}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button size="icon-sm" variant="ghost" aria-label={"More for " + (match?.name ?? v.model)}><MoreHorizontal /></Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-40">
+                <DropdownMenuItem disabled={!i} onSelect={() => move(i, i - 1)}><ArrowUp />Move up</DropdownMenuItem>
+                <DropdownMenuItem disabled={i === role.choices.length - 1} onSelect={() => move(i, i + 1)}><ArrowDown />Move down</DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onSelect={() => update({ choices: role.choices.filter((_, j) => i !== j) })}><Trash2 />Remove</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </li>;
+        })}
+      </ol>}
+      <Select value="" onValueChange={(key) => {
+        const v = catalog.find((m) => keyOf(m) === key);
         if (v) update({ choices: [...role.choices, { harness: v.harness, model: v.model, effort: "" }] });
-      }}><option value="">{catalog.length ? "+ Add model" : "Enable a model in Harnesses first"}</option>{catalog.map(option)}</select>
-      <textarea key={name} className={field} aria-label="Role instructions" placeholder="Optional instructions for this role" defaultValue={role.instructions} onBlur={(e) => { if (e.target.value !== (role.instructions ?? "")) update({ instructions: e.target.value }); }} />
-      <div className="flex gap-2"><input className={field + " flex-1"} placeholder="New role name" aria-label="New role name" value={custom} onChange={(e) => setCustom(e.target.value)} />
-        <Button size="sm" variant="outline" disabled={!/^[a-z][a-z0-9 -]{0,47}$/i.test(custom.trim()) || names.some((n) => n.toLowerCase() === custom.trim().toLowerCase())}
-          onClick={() => { save({ roles: { ...c.roles, [custom.trim()]: { choices: [], base: "Standard" } } }); select(custom.trim()); setCustom(""); }}>Create role</Button></div>
-      <details><summary className="cursor-pointer">Replace a model across roles</summary>
-        <div className="mt-2 grid gap-2">
-          <select className={field} aria-label="Replace model" value={from} onChange={(e) => { setFrom(e.target.value); setSelected([]); }}>
-            <option value="">Current model</option>{[...new Set(Object.values(c.roles).flatMap((r) => r.choices.map(keyOf)))].map((k) => <option key={k}>{k}</option>)}
-          </select>
-          <select className={field} aria-label="Replacement" value={to} onChange={(e) => setTo(e.target.value)}><option value="">Replacement</option>{catalog.map(option)}</select>
-          {affected.map((n) => <label key={n}><input type="checkbox" checked={selected.includes(n)} onChange={(e) => setSelected(e.target.checked ? [...selected,n] : selected.filter((s) => s !== n))} /> {n}</label>)}
-          <Button size="sm" disabled={!selected.length || !replacement || from === to} onClick={() => {
+      }} disabled={!catalog.length}>
+        <SelectTrigger aria-label="Add model" className="w-full bg-transparent"><SelectValue placeholder={catalog.length ? "Add a model" : "Enable a model in Harnesses first"} /></SelectTrigger>
+        <SelectContent>{catalog.map((v) => <SelectItem key={keyOf(v)} value={keyOf(v)}>{v.name}</SelectItem>)}</SelectContent>
+      </Select>
+      <Textarea key={name} aria-label="Role instructions" placeholder="Optional instructions for this role" defaultValue={role.instructions} onBlur={(e) => { if (e.target.value !== (role.instructions ?? "")) update({ instructions: e.target.value }); }} />
+      <Collapsible className="border-t border-border pt-2">
+        <CollapsibleTrigger asChild>
+          <Button size="sm" variant="ghost" className="group -ml-2 text-muted-foreground"><ChevronRight className="transition-transform group-data-[state=open]:rotate-90" />Custom roles and bulk changes</Button>
+        </CollapsibleTrigger>
+        <CollapsibleContent className="grid gap-3 pt-2">
+          <div className="flex gap-2">
+            <Input placeholder="New role name" aria-label="New role name" value={custom} onChange={(e) => setCustom(e.target.value)} />
+            <Button size="sm" variant="outline" className="h-9" disabled={!/^[a-z][a-z0-9 -]{0,47}$/i.test(custom.trim()) || names.some((n) => n.toLowerCase() === custom.trim().toLowerCase())}
+              onClick={() => { save({ roles: { ...c.roles, [custom.trim()]: { choices: [], base: "Standard" } } }); select(custom.trim()); setCustom(""); }}>Create role</Button>
+          </div>
+          <p className="text-xs text-muted-foreground">Replace a model in several roles at once.</p>
+          <div className="grid gap-2 md:grid-cols-2">
+            <Select value={from} onValueChange={(v) => { setFrom(v); setSelected([]); }}>
+              <SelectTrigger aria-label="Replace model" className="w-full"><SelectValue placeholder="Current model" /></SelectTrigger>
+              <SelectContent>{[...new Set(Object.values(c.roles).flatMap((r) => r.choices.map(keyOf)))].map((k) => <SelectItem key={k} value={k}>{catalog.find((m) => keyOf(m) === k)?.name ?? k}</SelectItem>)}</SelectContent>
+            </Select>
+            <Select value={to} onValueChange={setTo}>
+              <SelectTrigger aria-label="Replacement" className="w-full"><SelectValue placeholder="Replacement" /></SelectTrigger>
+              <SelectContent>{catalog.map((v) => <SelectItem key={keyOf(v)} value={keyOf(v)}>{v.name}</SelectItem>)}</SelectContent>
+            </Select>
+          </div>
+          {affected.length > 0 && <div className="flex flex-wrap gap-x-4 gap-y-2">{affected.map((n) => <label key={n} className="flex items-center gap-2">
+            <Checkbox checked={selected.includes(n)} onCheckedChange={(on) => setSelected(on === true ? [...selected, n] : selected.filter((s) => s !== n))} />{n}</label>)}</div>}
+          <Button size="sm" className="w-fit" disabled={!selected.length || !replacement || from === to} onClick={() => {
             if (!replacement) return;
             const roles = { ...c.roles };
             for (const n of selected) {
@@ -117,8 +162,8 @@ function Roles({ c, save }: { c: Config; save: (patch: Partial<Config>) => void 
             }
             save({ roles }); setFrom(""); setSelected([]);
           }}>Replace selected</Button>
-        </div>
-      </details>
+        </CollapsibleContent>
+      </Collapsible>
     </div>
   </SettingsSection>;
 }
