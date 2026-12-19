@@ -686,7 +686,7 @@ describe("Composer", () => {
     off();
   });
 
-  it("offers Continue fresh when a large session's prompt cache has expired", () => {
+  it("offers Continue fresh ahead of an agent suggestion when a large session's cache has expired", async () => {
     useAppStore.setState({
       threads: {
         "cold-1": {
@@ -751,8 +751,14 @@ describe("Composer", () => {
         },
       },
     });
+    callForSession.mockImplementation((method: unknown) => Promise.resolve(method === "intelligence.nudge"
+      ? { kind: "cache", text: "Switch agents", harness: "codex", model: "gpt" }
+      : { autoEffort: true }));
     render(<Composer threadId="cold-1" />);
+    await waitFor(() => expect(callForSession).toHaveBeenCalled());
     expect(screen.getByText(/Prompt cache expired \(~85k tokens\)/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Continue fresh" })).toBeTruthy();
+    expect(screen.queryByText("Switch agents")).toBeNull();
+    callForSession.mockImplementation(() => Promise.resolve(null));
   });
 });

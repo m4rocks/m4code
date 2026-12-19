@@ -629,7 +629,7 @@ export function Composer({
               <PendingRequestCard threadId={threadId} requests={state.pending} />
             ) : null}
             {threadId !== null && <SessionStatusNotice thread={summary} />}
-            {shownNudge !== null ? (
+            {shownNudge !== null && !(state?.cacheExpired && state.coldPivot && !working && staged === null && !dismissed.includes(`cache:${threadId ?? "new"}:${summary?.lastActivity ?? 0}`)) ? (
               <ComposerNotice
                 icon={<ArrowLeftRight />}
                 tone="warning"

@@ -180,7 +180,7 @@ pub(super) mod asymmetric;
 pub(super) mod policy;
 
 /// Context size above which an expired prompt cache offers a one-click fresh session pivot.
-pub(super) const COLD_PIVOT_TOKENS: u64 = 60_000;
+pub(super) const COLD_PIVOT_TOKENS: u64 = 50_000;
 
 
 use crate::harness::Harness;

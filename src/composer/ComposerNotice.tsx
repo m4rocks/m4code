@@ -48,7 +48,7 @@ export function ComposerNotice({
       <span aria-hidden className={cn("flex shrink-0 items-center [&_svg]:size-3.5", TONE_ICON[tone])}>
         {icon}
       </span>
-      <span className="min-w-0 flex-1 truncate" title={title}>
+      <span className="min-w-0 flex-1 break-words sm:truncate" title={title}>
         {children}
       </span>
       {action}
