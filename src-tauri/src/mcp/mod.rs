@@ -79,7 +79,7 @@ pub fn tools_off(features: &[Feature], extra_off: &[&'static str]) -> Vec<&'stat
 fn feature_of(tool: &str) -> Option<&'static str> {
     match tool {
         "link_session" | "unlink_session" => Some("sessions"),
-        "set_model" | "list_models" => Some("model"),
+        "set_model" | "list_models" | "suggest_effort" => Some("model"),
         "ask_user" | "ask_user_async" => Some("ask_user"),
         _ if BRIDGE_TOOLS.contains(&tool) || SUBAGENT_TOOLS.contains(&tool) => Some("sessions"),
         _ => None,
@@ -95,7 +95,7 @@ fn is_off(off: &[&str], tool: &str) -> bool {
 const OWN_TOOLS: [&str; 2] = ["link_session", "unlink_session"];
 
 /// Tools that change this session's model; m4code answers them (`app/cross.rs`), whatever the harness.
-const MODEL_TOOLS: [&str; 2] = ["list_models", "set_model"];
+const MODEL_TOOLS: [&str; 3] = ["list_models", "set_model", "suggest_effort"];
 
 /// Tools that reach other sessions (`mcp/bridge.rs`).
 pub(crate) const SUBAGENT_TOOLS: [&str; 5] = ["spawn_subagent", "list_subagents", "send_subagent_message", "wait_subagent", "stop_subagent"];
@@ -528,6 +528,13 @@ fn own_tools() -> Vec<Value> {
 /// `list_models` and `set_model`: this session's or another session's model, on its own harness or another one.
 fn model_tools() -> Vec<Value> {
     vec![
+        json!({
+            "name": "suggest_effort",
+            "description": "When this session runs with Auto effort, suggest how much thinking the next step needs: light for small edits, hard for planning, debugging or review. m4code applies it at the user's next message when that does not lose the prompt cache. It never changes the model.",
+            "inputSchema": {"type":"object", "properties":{
+                "level":{"type":"string", "enum":["light","normal","hard"]}
+            }, "required":["level"]},
+        }),
         json!({
             "name": "list_models",
             "description": "List the models available to switch to with set_model or start_code_session, across every coding agent enabled in m4code. One per line, as harness:model-id, then its name; the current one is marked. Pass `device` to inspect a linked peer device.",

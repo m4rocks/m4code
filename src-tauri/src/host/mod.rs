@@ -5,6 +5,7 @@ pub mod attached;
 pub mod auth;
 pub mod bridge;
 pub mod fresh;
+mod intelligence;
 pub mod lsp;
 pub mod peers;
 pub mod push;

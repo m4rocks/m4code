@@ -80,6 +80,10 @@ const READS: &[&str] = &[
     "threads.get",
     "threads.unsubscribe",
     "usage.windows",
+    "intelligence.history",
+    "intelligence.session",
+    "intelligence.forecast",
+    "intelligence.nudge",
     // A device says where its own notices go: what reaches it is what it may read already.
     "push.subscribe",
     "push.unsubscribe",
@@ -107,6 +111,7 @@ fn scope(method: &str) -> &'static str {
     }
     match method {
         "devices.pair" | "devices.revoke" | "peers.link" | "peers.unlink" | "peers.sync" | "peers.invite" | "settings.set" | "projects.update" => "orchestrate",
+        "intelligence.import" => "orchestrate",
         _ if EXECUTES.contains(&method) => "orchestrate",
         _ if READS.contains(&method) => "read",
         _ => "write",
@@ -281,6 +286,14 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                 "model" => host.db.set_options(&id, Some(&value), None, None),
                 "thought_level" => host.db.set_options(&id, None, Some(&value), None),
                 _ => {}
+            }
+            // Picking an effort by hand turns Auto effort off for the session; either change rereads the conversation.
+            if matches!(category.as_str(), "model" | "thought_level") {
+                super::intelligence::bust(host, &id, "settings");
+                if category == "thought_level" {
+                    let mut meta = host.db.thread_meta(&id);
+                    if meta["autoEffort"] == true { meta["autoEffort"] = json!(false); host.db.set_thread_meta(&id, &meta); }
+                }
             }
             host.publish_row(&id);
             if let Some(session) = host.running_session(&id) {
@@ -501,6 +514,16 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                 return Err(RpcError::new(ErrorCode::BadRequest, "Nothing to send."));
             }
             let busy = matches!(thread.status, ThreadStatus::Working | ThreadStatus::NeedsYou | ThreadStatus::Starting);
+            // Auto effort moves before the message goes, while nothing is running.
+            if !busy && p.handoff.is_none()
+                && let Some(effort) = super::intelligence::next_effort(host, &thread, &p.text)
+            {
+                host.db.set_options(&thread.id, None, Some(&effort), None);
+                host.publish_row(&thread.id);
+                if let Some(session) = host.running_session(&thread.id) {
+                    session.send(Command::SetOption { category: "thought_level".into(), value: effort });
+                }
+            }
             // A slash command is never steered into a running turn: it queues behind it for every harness.
             let steer = p.steer && !p.text.trim_start().starts_with('/');
             let origin = p.origin.filter(crate::protocol::EntryOrigin::from_client);
@@ -623,6 +646,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             ok()
         }
         "settings.get" => Ok(host.settings_value()),
+        m if m.starts_with("intelligence.") => super::intelligence::call(host, m, params),
         "settings.set" => {
             #[derive(Deserialize)]
             struct Update { path: String, value: Value }
@@ -838,10 +862,18 @@ pub async fn create_thread_in(host: &Arc<Host>, p: CreateThread, anywhere: bool)
     }
     thread.model = p.model.or_else(|| (settings.harness == harness).then(|| settings.new_session.model.clone()).flatten());
     thread.effort = p.effort.or_else(|| settings.new_session.effort.map(|e| e.name().to_string()));
+    // Auto effort: the first message decides how hard the session starts thinking.
+    let auto = (p.auto_effort == Some(true) && super::intelligence::config(host)["autoEffort"] == true).then(|| {
+        let (level, effort) = super::intelligence::first_effort(host, harness, thread.model.as_deref(), p.prompt.as_deref().unwrap_or_default());
+        if effort.is_some() { thread.effort = effort; }
+        level
+    });
     thread.permission = p.permission.or(settings.new_session.permission_mode);
     thread.parent_id = p.parent_id;
     thread.side = p.side;
     host.db.insert_thread(&thread).map_err(RpcError::from)?;
+    // Saved before the session is announced, so a client asking about it right away sees Auto effort on.
+    if let Some(level) = auto { super::intelligence::start_auto(host, &thread.id, level); }
     host.publish(Event::Thread { seq: host.next_seq(), thread: thread.clone() });
     let session = host.session(&thread.id);
     if let Some(prompt) = p.prompt.filter(|t| !t.trim().is_empty()) {
@@ -856,6 +888,8 @@ fn apply_same_harness_options(host: &Arc<Host>, id: &str, model: Option<String>,
         return;
     }
     host.db.set_options(id, model.as_deref(), effort.as_deref(), None);
+    // Either change rereads the conversation on the next turn.
+    super::intelligence::bust(host, id, "settings");
     host.publish_row(id);
     if let Some(session) = host.running_session(id) {
         if let Some(model) = model {
@@ -898,6 +932,16 @@ pub async fn handoff(
     if let Some(reason) = capabilities::handoff(thread.harness, harness, Initiator::User).refusal() {
         return Err(RpcError::new(ErrorCode::Unsupported, reason));
     }
+    // With a warm cache, the outgoing session writes the brief itself. It must then stop before anything queued can
+    // start, so the brief still describes where the session is.
+    let brief = super::fresh::live_brief(host, id).await;
+    if brief.is_some() && let Some(actor) = host.running_session(id) {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        actor.send(Command::StopIfIdle(tx));
+        if !matches!(tokio::time::timeout(Duration::from_secs(5), rx).await, Ok(Ok(true))) {
+            return Err(RpcError::new(ErrorCode::Conflict, "The session changed during handoff. Finish the current work first."));
+        }
+    }
     // The old actor must be gone before the row changes: while it lives it keeps saving its own status and turns, and
     // `host.session` would hand back its handle instead of a new one. An actor that will not stop is an error, not a
     // handoff that silently did nothing.
@@ -911,6 +955,8 @@ pub async fn handoff(
     let mut meta = host.db.thread_meta(id);
     meta["seedHistory"] = json!(!entries.is_empty());
     meta["seedFrom"] = json!(from);
+    meta["handoffBrief"] = json!(brief);
+    meta["cacheBust"] = json!("handoff");
     host.db.set_thread_meta(id, &meta);
     entries.push(crate::harness::thread::Entry::notice(format!("Handed off from {from} to {}.", harness.name()), false));
     let len = entries.len();

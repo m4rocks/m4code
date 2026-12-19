@@ -17,6 +17,7 @@ import { writeSetting } from "@/settings/writer";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from "@/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
 import { Slider } from "@/ui/slider";
+import { Switch } from "@/ui/switch";
 
 export interface ModelChoice {
   harness: Harness;
@@ -250,6 +251,7 @@ export function ModelPicker({
   className,
   favorites: favoritesProp,
   onToggleFavorite: onToggleFavoriteProp,
+  autoEffort,
 }: {
   picker: PickerModel;
   disabled?: boolean;
@@ -264,6 +266,8 @@ export function ModelPicker({
   /** Overrides the persisted `client.favoriteModels` list (mainly for tests). */
   favorites?: readonly string[];
   onToggleFavorite?: (key: string) => void;
+  /** Auto effort: m4code sets the thinking level from the task. Picking a level on the slider turns it off. */
+  autoEffort?: { on: boolean; onChange: (on: boolean) => void };
 }) {
   const [open, setOpen] = useState(false);
   const settings = useAppStore((state) => state.settings);
@@ -313,14 +317,14 @@ export function ModelPicker({
             <Bot className="size-3.5 shrink-0 text-muted-foreground max-md:size-[18px]" aria-hidden="true" />
           ) : null}
           <span className={cn("max-w-44 truncate", isComposer && "max-md:hidden")}>{picker.modelName}</span>
-          {picker.effortName ? (
+          {picker.effortName || autoEffort?.on ? (
             <span
               className={cn(
                 "shrink-0 rounded-sm bg-muted px-1 text-[11px] text-muted-foreground",
                 isComposer && "max-md:hidden",
               )}
             >
-              {picker.effortName}
+              {autoEffort?.on ? ["Auto", picker.effortName].filter(Boolean).join(" · ") : picker.effortName}
             </span>
           ) : null}
           <ChevronDown
@@ -417,8 +421,17 @@ export function ModelPicker({
 
         {picker.thinking ? (
           // A rule ends the scrolling list above, so its last heading never runs into the slider.
-          <div className="border-t border-border px-3 pt-3">
-            <ThinkingSlider row={picker.thinking} />
+          <div className="flex flex-col gap-3 border-t border-border px-3 pt-3">
+            {autoEffort && picker.thinking.choices.length > 1 ? (
+              <label className="flex items-center justify-between gap-2 px-1 text-[13px]">
+                <span className="flex flex-col">
+                  <span>Auto effort</span>
+                  <span className="text-[12px] text-subtle-foreground">Thinks more for hard tasks, less for small ones</span>
+                </span>
+                <Switch aria-label="Auto effort" checked={autoEffort.on} onCheckedChange={autoEffort.onChange} />
+              </label>
+            ) : null}
+            <ThinkingSlider row={autoEffort?.on ? { ...picker.thinking, onPick: (value) => { autoEffort.onChange(false); picker.thinking?.onPick(value); } } : picker.thinking} />
           </div>
         ) : null}
       </PopoverContent>

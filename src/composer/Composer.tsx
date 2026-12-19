@@ -1,11 +1,12 @@
 import { PendingRequestCard } from "@/chat/dock/PendingRequests";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Editor, JSONContent } from "@tiptap/react";
-import { ArrowUp, Bot, Clock, CornerDownRight, Paperclip, Square, WifiOff } from "lucide-react";
+import { ArrowLeftRight, ArrowUp, Bot, Clock, CornerDownRight, Paperclip, Square, WifiOff } from "lucide-react";
 import { toast } from "sonner";
 
 import { HarnessLogo } from "@/components/HarnessLogo";
-import { ModelPicker } from "@/components/ModelPicker";
+import { ModelPicker, modelCatalog } from "@/components/ModelPicker";
+import { config as intelligenceConfig } from "@/intelligence/config";
 import { NEW_SESSION_DRAFT, useComposerDraft } from "@/composer/composerDraft";
 import { rememberSentImages } from "@/composer/sentImages";
 import { useNarrow } from "@/hooks/useMediaQuery";
@@ -13,7 +14,7 @@ import { useModifierHeld } from "@/hooks/useModifierHeld";
 import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 import type { CodeSymbol } from "@/protocol/CodeSymbol";
-import { api } from "@/runtime/api";
+import { api, callForSession } from "@/runtime/api";
 import { usePendingSends } from "@/runtime/pendingSends";
 import { useSelection } from "@/runtime/selection";
 import { hostOffline, patchThreadOptimistic, useAppStore } from "@/runtime/store";
@@ -140,6 +141,21 @@ export function Composer({
   const [dragging, setDragging] = useState(false);
   const [focused, setFocused] = useState(false);
   const [picked, setPicked] = useState<Partial<NewSessionDraft>>({});
+  const auto = intelligenceConfig(settings);
+  // Auto effort: on for a new session while it is on in Settings; a session's own choice comes from the host.
+  const [newAutoEffort, setNewAutoEffort] = useState(true);
+  const [sessionAuto, setSessionAuto] = useState<{ id: string; on: boolean } | null>(null);
+  type Nudge = { kind: string; text: string; harness: string; model: string | null };
+  const [nudge, setNudge] = useState<(Nudge & { key: string }) | null>(null);
+  const [dismissed, setDismissed] = useState<string[]>([]);
+  const usageWindows = useAppStore((s) => s.usage);
+  useEffect(() => {
+    if (!threadId) return;
+    let active = true;
+    void callForSession<{ autoEffort: boolean }>("intelligence.session", { id: threadId }, targetHostId)
+      .then((r) => { if (active) setSessionAuto({ id: threadId, on: r.autoEffort }); }).catch(() => undefined);
+    return () => { active = false; };
+  }, [threadId, targetHostId, summary?.effort]);
   const narrow = useNarrow();
 
   const editorRef = useRef<MessageEditorHandle>(null);
@@ -227,6 +243,16 @@ export function Composer({
     worktreeName: picked.worktreeName ?? null,
     worktreeBase: picked.worktreeBase ?? "main",
   };
+
+  const nudgeKey = threadId ?? "new";
+  useEffect(() => {
+    if (!auto.suggestions) return;
+    let active = true;
+    const params = threadId ? { id: threadId } : { harness: newSession.harness };
+    void callForSession<Nudge | null>("intelligence.nudge", params, targetHostId)
+      .then((n) => { if (active) setNudge(n ? { ...n, key: nudgeKey + ":" + n.kind } : null); }).catch(() => undefined);
+    return () => { active = false; };
+  }, [auto.suggestions, threadId, targetHostId, nudgeKey, summary?.status, summary?.harness, state?.cacheExpired, newSession.harness, usageWindows]);
 
   const rawStaged = useComposerDraft((s) => (threadId === null ? null : (s.handoff[threadId] ?? null)));
   const staged = rawStaged !== null && summary !== undefined && rawStaged.harness !== summary.harness ? rawStaged : null;
@@ -372,6 +398,7 @@ export function Composer({
         model: newSession.model,
         effort: newSession.effort,
         permission: newSession.permission,
+        ...(auto.autoEffort && newAutoEffort && { autoEffort: true }),
         prompt,
         attachments: attachmentIds,
         parentId: null,
@@ -536,6 +563,11 @@ export function Composer({
           onStageHandoff: (next) => useComposerDraft.getState().setHandoff(threadId, next),
         });
 
+  const shownNudge = auto.suggestions && nudge !== null && nudge.key.startsWith(nudgeKey + ":") && !dismissed.includes(nudge.key)
+    && !working && staged === null ? nudge : null;
+  const nudgeChoice = shownNudge === null ? undefined
+    : modelCatalog(harnesses).find((m) => m.harness === shownNudge.harness && (shownNudge.model === null || m.id === shownNudge.model));
+
   const sendLabel = working
     ? buttonFollowUp === "steer"
       ? "Steer message"
@@ -597,7 +629,22 @@ export function Composer({
               <PendingRequestCard threadId={threadId} requests={state.pending} />
             ) : null}
             {threadId !== null && <SessionStatusNotice thread={summary} />}
-            {state?.cacheExpired && !working && staged === null && (
+            {shownNudge !== null ? (
+              <ComposerNotice
+                icon={<ArrowLeftRight />}
+                tone="warning"
+                title={shownNudge.text}
+                action={nudgeChoice ? (
+                  <Button size="xs" variant="ghost" onClick={() => { picker.onPickModel(nudgeChoice); setDismissed((d) => [...d, shownNudge.key]); }}>
+                    Switch to {nudgeChoice.harnessName}
+                  </Button>
+                ) : undefined}
+                onDismiss={() => setDismissed((d) => [...d, shownNudge.key])}
+                dismissLabel="Dismiss suggestion"
+              >
+                {shownNudge.text}
+              </ComposerNotice>
+            ) : state?.cacheExpired && !working && staged === null && (
               <ComposerNotice icon={<Clock />} tone="warning">
                 The prompt cache may have expired. Your next message may cost more.
               </ComposerNotice>
@@ -703,7 +750,13 @@ export function Composer({
               }}
               className="flex flex-wrap items-center gap-2 px-2.5 py-1.5 md:px-3 md:py-2.5"
             >
-              <ModelPicker picker={picker} appearance="composer" />
+              <ModelPicker picker={picker} appearance="composer"
+                autoEffort={!auto.autoEffort ? undefined : threadId === null
+                  ? { on: newAutoEffort, onChange: setNewAutoEffort }
+                  : sessionAuto?.id === threadId ? { on: sessionAuto.on, onChange: (on) => {
+                    setSessionAuto({ id: threadId, on });
+                    void callForSession("intelligence.autoEffort", { id: threadId, on }, targetHostId).catch(() => undefined);
+                  } } : undefined} />
               <PermissionChip
                 value={threadId === null ? newSession.permission : (summary?.permission ?? null)}
                 allowed={activeHarnessInfo?.permissions}

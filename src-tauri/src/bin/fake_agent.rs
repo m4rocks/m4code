@@ -350,7 +350,7 @@ impl Agent {
     }
 
     fn log_prompt(&self, session_id: &str, text: &str) {
-        let line = json!({"session": session_id, "prompt": text}).to_string();
+        let line = json!({"session": session_id, "process": std::process::id(), "prompt": text}).to_string();
         let path = self.state_dir.join("prompts.jsonl");
         let Ok(mut file) = std::fs::OpenOptions::new()
             .create(true)
@@ -531,7 +531,11 @@ impl Agent {
             .unwrap_or_else(|| PathBuf::from("."));
 
         // The outline the Architecture pane sends opens its task line with this.
-        let turn = if text.contains("\nTask: divide ") {
+        let turn = if text.starts_with("Prepare a short transfer brief for this session.") {
+            let reply = format!("HANDOFF: Verified transfer from {session_id}");
+            self.send_chunk(&session_id, "agent", &reply);
+            Turn::Done(reply)
+        } else if text.contains("\nTask: divide ") {
             let reply = architecture_reply(&text);
             self.send_chunk(&session_id, "agent", &reply);
             Turn::Done(reply)
