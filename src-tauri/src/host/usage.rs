@@ -67,6 +67,8 @@ pub fn start(host: Arc<Host>) {
     }
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(POLL);
+        // Let startup model lookups and auth probes finish first instead of spawning every CLI simultaneously.
+        tick.tick().await;
         loop {
             tick.tick().await;
             let due = stale(&host, now_ms());
@@ -168,6 +170,22 @@ fn interval_ms(harness: Harness) -> i64 {
         .map_or(STALE_MS, |every| i64::try_from(every.as_millis()).unwrap_or(STALE_MS))
 }
 
+/// Harnesses with a usage refresh currently running, so overlapping turn completions or polls skip duplicates.
+fn refreshing_usage() -> &'static std::sync::Mutex<std::collections::HashSet<Harness>> {
+    use std::collections::HashSet;
+    use std::sync::{Mutex, OnceLock};
+    static SET: OnceLock<Mutex<HashSet<Harness>>> = OnceLock::new();
+    SET.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+struct UsageFlight(Harness);
+
+impl Drop for UsageFlight {
+    fn drop(&mut self) {
+        refreshing_usage().lock().unwrap().remove(&self.0);
+    }
+}
+
 /// Refreshes one harness's usage reading in the background right after a turn finishes (when its adapter asks for it).
 pub fn refresh_after_turn(host: Arc<Host>, harness: Harness) {
     if std::env::var("M4CODE_ACP_SERVER").is_ok_and(|server| !server.is_empty()) {
@@ -185,26 +203,33 @@ pub fn refresh_after_turn(host: Arc<Host>, harness: Harness) {
 /// so one slow or stuck CLI never blocks or discards another harness's reading.
 async fn refresh(host: &Arc<Host>, harnesses: Vec<Harness>) {
     let settings = host.settings();
-    let readers: Vec<(Harness, Reader, Option<PathBuf>)> = harnesses
+    let readers: Vec<(Harness, Reader, Option<PathBuf>, UsageFlight)> = harnesses
         .into_iter()
         .filter_map(|harness| {
             let usage = harness.adapter().usage.as_ref()?;
+            if !refreshing_usage().lock().unwrap().insert(harness) {
+                return None;
+            }
             let executable = settings.executable_path(harness).map(Path::to_path_buf);
-            Some((harness, usage.read, executable))
+            Some((harness, usage.read, executable, UsageFlight(harness)))
         })
         .collect();
     if readers.is_empty() {
         return;
     }
     let now = now_ms();
-    for (harness, _, _) in &readers {
+    for (harness, _, _, _) in &readers {
         host.db.set_setting("usage", harness.key(), &json!(now));
     }
     // Run each harness reader concurrently with its own timeout so one slow CLI cannot discard others.
     let mut tasks = tokio::task::JoinSet::new();
-    for (harness, read, executable) in readers {
+    for (harness, read, executable, flight) in readers {
         tasks.spawn(async move {
-            let handle = tokio::task::spawn_blocking(move || read(executable.as_deref()));
+            let _flight = flight;
+            let handle = tokio::task::spawn_blocking(move || {
+                let _probe = crate::harness::runner::probe_lock(harness).lock().unwrap_or_else(|e| e.into_inner());
+                read(executable.as_deref())
+            });
             match tokio::time::timeout(REFRESH_TIMEOUT, handle).await {
                 Ok(Ok(result)) => (harness, result),
                 Ok(Err(join_err)) => (harness, Err(format!("usage reader panicked: {join_err}"))),

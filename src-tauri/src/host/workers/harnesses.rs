@@ -355,7 +355,7 @@ fn store_picked(settings: &mut Settings, harness: Harness, picked: Vec<String>) 
 
 // ---- install & authentication --------------------------------------------------------------------------------------
 
-const AUTH_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+const AUTH_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 const AUTH_CACHE_TTL: Duration = Duration::from_secs(60);
 
 type AuthReading = (Option<bool>, Option<String>);
@@ -430,7 +430,10 @@ fn cached_probe_auth(harness: Harness, executable: &Path) -> AuthReading {
             return reading.clone();
         }
     }
-    let reading = probe_auth(harness, executable);
+    let reading = {
+        let _probe = crate::harness::runner::probe_lock(harness).lock().unwrap_or_else(|e| e.into_inner());
+        probe_auth(harness, executable)
+    };
     auth_cache()
         .lock()
         .unwrap()
@@ -578,8 +581,7 @@ fn run_quiet(program: &Path, args: &[&str]) -> Option<(bool, String, String)> {
             Ok(Some(status)) => break Some(status),
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
             _ => {
-                let _ = child.kill();
-                let _ = child.wait();
+                crate::harness::runner::kill_process_tree(&mut child);
                 break None;
             }
         }

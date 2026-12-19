@@ -56,7 +56,37 @@ pub(crate) fn error_detail(message: &str, data: &Value) -> String {
 
 pub fn looks_like_auth_error(message: &str) -> bool {
     let message = message.to_ascii_lowercase();
-    ["authentication required", "authentication_error", "invalid api key", "run /login", "not logged in", "not logged into", "not authenticated", "not signed in", "isn't signed in", "please log in", "please login", "please sign in", "token expired", "token has expired", "expired token", "invalid_grant", "refresh token", "unauthorized", "http 401", "status 401"].iter().any(|part| message.contains(part))
+    let explicit = [
+        "authentication required",
+        "authentication_error",
+        "invalid api key",
+        "run /login",
+        "not logged in",
+        "not logged into",
+        "not authenticated",
+        "not signed in",
+        "isn't signed in",
+        "please log in",
+        "please login",
+        "please sign in",
+        "token expired",
+        "token has expired",
+        "expired token",
+        "invalid_grant",
+        "refresh token expired",
+        "refresh token has expired",
+        "invalid refresh token",
+        "refresh token is invalid",
+        "refresh token revoked",
+    ];
+    if explicit.iter().any(|part| message.contains(part)) {
+        return true;
+    }
+    // Generic HTTP 401 / "unauthorized" errors often come from an MCP server or tool call rather than the harness.
+    if ["mcp", "tool call", "tool execution"].iter().any(|scope| message.contains(scope)) {
+        return false;
+    }
+    ["unauthorized", "http 401", "status 401"].iter().any(|part| message.contains(part))
 }
 
 
@@ -601,6 +631,8 @@ mod tests {
         let Some(Event::RequestFailed(error)) = futures::executor::block_on(incoming.next()) else { panic!("missing structured error") };
         assert!(error.authentication_required() && error.data["provider"] == "codex");
         assert!(!looks_like_auth_error("HTTP 403: repository access denied"));
+        assert!(!looks_like_auth_error("MCP server github returned HTTP 401 Unauthorized"));
+        assert!(!looks_like_auth_error("Unable to parse refresh token metadata"));
         assert!(looks_like_auth_error("Your refresh token has expired"));
     }
 

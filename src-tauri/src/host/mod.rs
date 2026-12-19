@@ -932,42 +932,64 @@ impl Host {
     /// background, as the old app did at start: a session reports its catalog only once one runs, and the model
     /// picker and the harness page need it before that.
     pub fn refresh_models(self: &Arc<Self>) {
-        let override_server = std::env::var("M4CODE_ACP_SERVER").is_ok_and(|s| !s.is_empty());
         let settings = self.settings();
         for harness in settings.enabled_harnesses_list() {
-            if !self.probing.lock().unwrap().insert(harness) {
-                continue;
-            }
-            let host = self.clone();
-            let configured = settings.executable_path(harness).map(Path::to_path_buf);
-            std::thread::spawn(move || {
-                let adapter = harness.adapter();
-                let found = if override_server {
+            self.refresh_harness_models(harness, 0);
+        }
+    }
+
+    fn refresh_harness_models(self: &Arc<Self>, harness: crate::harness::Harness, attempt: u32) {
+        if !self.probing.lock().unwrap().insert(harness) {
+            return;
+        }
+        let override_server = std::env::var("M4CODE_ACP_SERVER").is_ok_and(|s| !s.is_empty());
+        let configured = self.settings().executable_path(harness).map(Path::to_path_buf);
+        let host = self.clone();
+        std::thread::spawn(move || {
+            let adapter = harness.adapter();
+            let found = {
+                let _probe = crate::harness::runner::probe_lock(harness).lock().unwrap_or_else(|e| e.into_inner());
+                if override_server {
                     crate::harness::probe(harness, &host.data, &[])
                 } else {
                     (adapter.probe_env)((adapter.discover)(configured.as_deref()).as_deref())
                         .and_then(|env| crate::harness::probe(harness, &host.data, &env))
-                };
-                host.probing.lock().unwrap().remove(&harness);
-                match found {
-                    Ok(catalog) => {
-                        host.lookup_errors.lock().unwrap().remove(&harness);
-                        let before = host.settings();
-                        let mut after = before.clone();
-                        after.set_harness_models(harness, catalog.models);
-                        after.set_harness_modes(harness, catalog.modes);
-                        if let Err(why) = host.save_settings(&before, &after) {
-                            tracing::warn!(harness = harness.key(), %why, "the models a harness listed were not saved");
-                        }
-                    }
-                    Err(why) => {
-                        tracing::warn!(harness = harness.key(), %why, "a harness did not list its models");
-                        host.lookup_errors.lock().unwrap().insert(harness, why);
+                }
+            };
+            host.probing.lock().unwrap().remove(&harness);
+            match found {
+                Ok(catalog) => {
+                    host.lookup_errors.lock().unwrap().remove(&harness);
+                    let before = host.settings();
+                    let mut after = before.clone();
+                    after.set_harness_models(harness, catalog.models);
+                    after.set_harness_modes(harness, catalog.modes);
+                    if let Err(why) = host.save_settings(&before, &after) {
+                        tracing::warn!(harness = harness.key(), %why, "the models a harness listed were not saved");
                     }
                 }
-                host.refresh_harnesses();
-            });
-        }
+                Err(why) => {
+                    tracing::warn!(harness = harness.key(), %why, attempt, "a harness did not list its models");
+                    host.lookup_errors.lock().unwrap().insert(harness, why);
+                    // Retry transient boot/network/refresh failures with bounded backoff so a single hiccup does not
+                    // leave the harness stuck without models until a manual recheck.
+                    const MAX_MODEL_RETRIES: u32 = 4;
+                    if !override_server && attempt < MAX_MODEL_RETRIES {
+                        let delay = std::time::Duration::from_secs(15 * (1u64 << attempt));
+                        let retry_host = host.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(delay);
+                            let still_failing = retry_host.lookup_errors.lock().unwrap().contains_key(&harness);
+                            let still_enabled = retry_host.settings().enabled_harnesses_list().contains(&harness);
+                            if still_failing && still_enabled {
+                                retry_host.refresh_harness_models(harness, attempt + 1);
+                            }
+                        });
+                    }
+                }
+            }
+            host.refresh_harnesses();
+        });
     }
 
     pub fn refresh_harnesses(&self) {

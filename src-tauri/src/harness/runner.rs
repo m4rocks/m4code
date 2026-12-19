@@ -311,8 +311,19 @@ pub(crate) fn probe_server(
     std::thread::spawn(move || {
         let _ = tx.send(list_catalog_for(harness, BufReader::new(from_agent), to_agent, &folder));
     });
-    let result = rx.recv_timeout(MODELS_TIMEOUT).unwrap_or_else(|_| Err(format!("{name} didn't answer within {} seconds", MODELS_TIMEOUT.as_secs())));
-    kill_process_tree(&mut child);
+    let result = rx.recv_timeout(MODELS_TIMEOUT);
+    let result = match result {
+        Ok(value) => {
+            // `list_catalog_for` dropped `to_agent` on return, sending stdin EOF; give the CLI a moment to flush auth
+            // state and exit cleanly before force-killing.
+            stop_process_gracefully(&mut child, Duration::from_secs(3));
+            value
+        }
+        Err(_) => {
+            kill_process_tree(&mut child);
+            Err(format!("{name} didn't answer within {} seconds", MODELS_TIMEOUT.as_secs()))
+        }
+    };
     let early_exit = exited_harness(harness);
     match result {
         Err(reason) if reason == early_exit => {
@@ -405,7 +416,7 @@ impl Process {
     /// Ends the agent once the conversation is over (its stdin is already closed) and returns `result`, with
     /// stderr's last lines added when the agent exited early.
     fn finish<T>(mut self, result: Result<T, String>) -> Result<T, String> {
-        kill_process_tree(&mut self.child);
+        stop_process_gracefully(&mut self.child, Duration::from_secs(3));
         // Only an early exit needs stderr's last lines. Waiting for stderr to close otherwise could hold up the answer
         // while something the agent started still has it open.
         let exited = exited(self.agent);
@@ -419,7 +430,21 @@ impl Process {
     }
 }
 
-fn kill_process_tree(child: &mut Child) {
+/// Waits briefly for a child whose stdin is already closed to exit cleanly (so rotating OAuth tokens finish
+/// writing), then force-kills the process tree.
+pub(crate) fn stop_process_gracefully(child: &mut Child, grace: Duration) {
+    let deadline = std::time::Instant::now() + grace;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return,
+            Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            _ => break,
+        }
+    }
+    kill_process_tree(child);
+}
+
+pub(crate) fn kill_process_tree(child: &mut Child) {
     #[cfg(windows)]
     {
         let mut kill_tree = Command::new("taskkill");
@@ -429,6 +454,17 @@ fn kill_process_tree(child: &mut Child) {
     }
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// Serializes blocking CLI probes (model lookup, usage polling, auth status) per harness so concurrent processes
+/// cannot race to exchange the same rotating OAuth refresh token.
+pub(crate) fn probe_lock(harness: crate::harness::Harness) -> &'static std::sync::Mutex<()> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static LOCKS: OnceLock<Mutex<HashMap<crate::harness::Harness, &'static Mutex<()>>>> = OnceLock::new();
+    let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guards = map.lock().unwrap();
+    guards.entry(harness).or_insert_with(|| Box::leak(Box::new(Mutex::new(()))))
 }
 
 fn initialize() -> Value {

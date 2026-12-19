@@ -7,6 +7,7 @@
 //! names, so it never replaces what the installed app registered (`datadir::DEV`).
 
 #[cfg(any(not(target_os = "macos"), test))]
+#[cfg(test)]
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -55,14 +56,13 @@ fn exe() -> std::io::Result<PathBuf> {
     crate::platform::own_exe()
 }
 
-#[cfg(any(windows, test))]
+#[cfg(test)]
 fn xml_escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
-/// A Task Scheduler task that starts the host at boot as `user` without a password (S4U), with no time limit, on
-/// battery too, and again a minute after a crash.
-#[cfg(any(windows, test))]
+/// Kept under `#[cfg(test)]` until Windows boot startup can unlock user credentials.
+#[cfg(test)]
 fn boot_task_xml(user: &str, exe: &Path) -> String {
     format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>
@@ -137,9 +137,10 @@ mod os {
         if status == 0 { Ok(()) } else { Err(os_error(status)) }
     }
 
-    /// A boot-triggered task. Windows lets only an administrator register one, so `schtasks` runs elevated when the
-    /// plain attempt is refused, and the user answers one UAC prompt.
-    pub fn boot(on: bool, exe: &Path) -> Result<(), String> {
+    /// Before sign-in, Windows S4U logon sessions cannot unlock DPAPI or Credential Manager, where agents store
+    /// their sign-ins, so a host started that way cannot authenticate sessions. Turning it off still removes any
+    /// previously registered boot task.
+    pub fn boot(on: bool, _exe: &Path) -> Result<(), String> {
         let task = format!("{NAME} host");
         if !on {
             if !task_exists(&task) {
@@ -147,19 +148,7 @@ mod os {
             }
             return schtasks(&["/delete", "/tn", &task, "/f"]);
         }
-        let user = match (std::env::var("USERDOMAIN"), std::env::var("USERNAME")) {
-            (Ok(domain), Ok(name)) => format!("{domain}\\{name}"),
-            (_, Ok(name)) => name,
-            _ => return Err("Could not tell which user to start m4code as.".into()),
-        };
-        // `schtasks /xml` reads UTF-16 with a byte order mark.
-        let xml = super::boot_task_xml(&user, exe);
-        let bytes: Vec<u8> = [0xFEFFu16].into_iter().chain(xml.encode_utf16()).flat_map(u16::to_le_bytes).collect();
-        let file = std::env::temp_dir().join(format!("m4code-boot-{}.xml", uuid::Uuid::new_v4()));
-        std::fs::write(&file, bytes).map_err(|e| e.to_string())?;
-        let result = schtasks(&["/create", "/tn", &task, "/xml", &file.to_string_lossy(), "/f"]);
-        let _ = std::fs::remove_file(&file);
-        result
+        Err("Windows cannot unlock the agents' sign-ins until you sign in, so m4code cannot start before that. Use Start on sign-in instead.".into())
     }
 
     fn task_exists(task: &str) -> bool {

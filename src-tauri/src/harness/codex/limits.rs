@@ -112,7 +112,7 @@ fn probe_app_server() -> Result<UsageLimits, String> {
         }
     };
 
-    let result = (|| {
+    let result: Result<UsageLimits, String> = (|| {
         send_msg(
             &mut stdin,
             &json!({
@@ -131,8 +131,11 @@ fn probe_app_server() -> Result<UsageLimits, String> {
     })();
 
     drop(stdin);
-    let _ = child.kill();
-    let _ = child.wait();
+    if result.as_ref().is_err_and(|err| err.contains("timed out")) {
+        crate::harness::runner::kill_process_tree(&mut child);
+    } else {
+        crate::harness::runner::stop_process_gracefully(&mut child, Duration::from_secs(3));
+    }
     result
 }
 
