@@ -252,8 +252,22 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                 if effort.is_some() { p.effort = effort; }
                 level
             });
+            // Defer delivering the initial prompt when a turn-0 Context Scout may run on a Hard Auto start.
+            let deferred = if level == Some(super::intelligence::Level::Hard) {
+                p.prompt.take().filter(|t| !t.trim().is_empty()).map(|prompt| (prompt, std::mem::take(&mut p.attachments), p.origin.take()))
+            } else {
+                None
+            };
             let thread = create_thread_in(host, p, client.identity.allows("orchestrate")).await?;
             if let Some(level) = level { super::intelligence::start_auto(host, &thread.id, level); }
+            if let Some((prompt, attachments, origin)) = deferred {
+                if let Some(plan) = super::intelligence::asymmetric::plan_turn0_scout(host, &thread, &prompt, attachments.clone(), origin.clone(), super::intelligence::Level::Hard) {
+                    tokio::spawn(super::intelligence::asymmetric::run_turn0_scout(host.clone(), plan));
+                } else {
+                    let message = QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text: prompt, attachments, created_at: now_ms(), origin };
+                    host.session(&thread.id).send(Command::Send(message, false));
+                }
+            }
             Ok(serde_json::to_value(thread)?)
         }
         "threads.rename" => {
@@ -523,6 +537,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                 return Err(RpcError::new(ErrorCode::BadRequest, "Nothing to send."));
             }
             let busy = matches!(thread.status, ThreadStatus::Working | ThreadStatus::NeedsYou | ThreadStatus::Starting);
+            super::intelligence::maybe_capture_blueprint(host, &thread, &p.text);
             // Auto effort moves before the message goes, while nothing is running.
             if !busy && p.handoff.is_none()
                 && let Some(effort) = super::intelligence::next_effort(host, &thread, &p.text)
@@ -985,6 +1000,7 @@ async fn delete_thread(host: &Arc<Host>, id: &str) -> Result<(), RpcError> {
             }
         }
         host.forget_session(thread);
+        host.set_cache_deadline(thread, None);
         host.db.delete_thread(thread);
         host.publish(Event::ThreadRemoved { seq: host.next_seq(), id: thread.clone() });
     }

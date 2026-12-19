@@ -22,10 +22,21 @@ const FALLBACK_SUMMARY_MAX_BYTES: usize = 6_000;
 pub(super) const LIVE_BRIEF: &str = "Prepare a short transfer brief for this session. Use only existing context, no tools. Start with HANDOFF: and include the goal, constraints, decisions, changed files, verification results, blockers and next steps.";
 
 /// A brief the outgoing session writes while its cache is warm, so the next agent starts from the session's own
-/// summary. Never launches a new adapter: a cold or busy session hands over its saved history instead.
+/// summary. Never launches a new adapter and never wakes a cold or large-unknown session: a cold, busted, or busy
+/// session hands over its saved history instead.
 pub(super) async fn live_brief(host: &Host, id: &str) -> Option<String> {
     let actor = host.running_session(id)?;
-    if host.db.thread(id)?.status != ThreadStatus::Idle || super::intelligence::config(host)["suggestions"] != true {
+    let thread = host.db.thread(id)?;
+    if thread.status != ThreadStatus::Idle || super::intelligence::config(host)["suggestions"] != true {
+        return None;
+    }
+    let meta = host.db.thread_meta(id);
+    if !meta["cacheBust"].is_null()
+        || host.is_cache_cold(id)
+        || host.live_state(id).cache_expired == Some(true)
+        || (host.cache_deadline(id).is_none()
+            && thread.context.is_some_and(|c| c.used >= super::intelligence::COLD_PIVOT_TOKENS))
+    {
         return None;
     }
     let (tx, rx) = tokio::sync::oneshot::channel();

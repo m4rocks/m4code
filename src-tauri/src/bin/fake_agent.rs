@@ -79,6 +79,7 @@ fn modes(current: &str) -> Value {
             {"id": "default", "name": "Default"},
             {"id": "acceptEdits", "name": "Accept edits"},
             {"id": "agent", "name": "Codex agent"},
+            {"id": "read-only", "name": "Read only"},
             {"id": "bypassPermissions", "name": "Bypass permissions"},
             {"id": "plan", "name": "Plan"}
         ]

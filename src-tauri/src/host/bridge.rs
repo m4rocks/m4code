@@ -124,6 +124,9 @@ async fn handle(host: &Arc<Host>, request: &crate::mcp::bridge::Request) -> Resu
         "suggest_effort" => super::intelligence::hint(host, asking, args),
         "list_worktrees" => super::worktrees::describe(host, asking).await,
         "architecture_map" | "architecture_lookup" => super::workers::architecture::tool(host, asking, request.tool.as_str(), args).await,
+        tool if crate::mcp::LSP_TOOLS.contains(&tool) => super::lsp::pool::tool(host, asking, tool, args).await,
+        "run_check" => super::check::run_check(host, asking, args, request.deadline).await,
+        tool if crate::mcp::ASYMMETRIC_TOOLS.contains(&tool) => super::intelligence::asymmetric::tool(host, asking, tool, args, request.deadline).await,
         "switch_worktree" => {
             let wanted = args["worktree"].as_str().map(str::trim).filter(|w| !w.is_empty())
                 .ok_or("Name the worktree: `main`, one list_worktrees prints, or a new name.")?;

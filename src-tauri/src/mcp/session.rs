@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::{FLAG, RECORD_ENV, TOOLS_OFF_ENV};
+use super::{FLAG, McpProfile, PROFILE_ENV, RECORD_ENV, TOOLS_OFF_ENV};
 
 pub const WORKSPACE_ENV: &str = "M4CODE_WORKSPACE";
 pub const TARGETS_ENV: &str = "M4CODE_SUBAGENT_TARGETS";
@@ -37,6 +37,13 @@ impl SessionTools {
         Ok(Self { executable, env, ready, cwd: cwd.to_path_buf(), project: project.map(Path::to_path_buf), data })
     }
 
+    pub fn set_profile(&mut self, profile: McpProfile) {
+        self.env.retain(|(key, _)| *key != PROFILE_ENV);
+        if profile != McpProfile::Main {
+            self.env.push((PROFILE_ENV, profile.as_str().to_owned()));
+        }
+    }
+
     pub fn set_workspace(&mut self, cwd: &Path) {
         self.cwd = cwd.to_path_buf();
         self.env.retain(|(key, _)| *key != WORKSPACE_ENV);
@@ -60,7 +67,8 @@ impl SessionTools {
         let value = |name: &str| self.env.iter().find(|(key, _)| *key == name).map(|(_, value)| value.as_str());
         let off: Vec<&str> = value(TOOLS_OFF_ENV).unwrap_or_default().split(',').map(str::trim).filter(|n| !n.is_empty()).collect();
         let workspace = value(WORKSPACE_ENV).and_then(|text| serde_json::from_str::<Value>(text).ok());
-        super::session_instructions(&off, workspace.as_ref(), value(TARGETS_ENV).is_some_and(|s| !s.is_empty()))
+        let profile = value(PROFILE_ENV).map(McpProfile::parse).unwrap_or_default();
+        super::session_instructions_for(&off, workspace.as_ref(), value(TARGETS_ENV).is_some_and(|s| !s.is_empty()), profile)
     }
 
     pub fn stdio(&self) -> Value {

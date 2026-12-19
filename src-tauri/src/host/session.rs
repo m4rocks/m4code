@@ -559,14 +559,46 @@ impl Actor {
         if override_server.is_none() {
             (adapter.prepare)(&input, &mut plan)?;
         }
+        // Contextual MCP pruning: hide tools that cannot do anything in this session to keep prompt overhead lean.
+        if self.host.db.peers().is_empty() && self.host.discovered_peers().is_empty() {
+            for name in ["list_devices", "set_session_device"] {
+                if !plan.off.contains(&name) {
+                    plan.off.push(name);
+                }
+            }
+        }
+        if !super::workers::architecture::has_map(&self.host, std::path::Path::new(&self.cwd))
+            && !plan.off.contains(&"architecture")
+        {
+            plan.off.push("architecture");
+        }
+        if !super::lsp::pool::has_available_server(std::path::Path::new(&self.cwd))
+            && !plan.off.contains(&"lsp")
+        {
+            plan.off.push("lsp");
+        }
+        let effective_permission = summary.permission.or(settings.new_session.permission_mode).unwrap_or(Permission::Auto);
+        if effective_permission == Permission::ReadOnly && !plan.off.contains(&"check") {
+            plan.off.push("check");
+        }
+        let thread_meta = self.host.db.thread_meta(&self.id);
+        let mcp_profile = thread_meta["mcpProfile"]
+            .as_str()
+            .map(crate::mcp::McpProfile::parse)
+            .unwrap_or(crate::mcp::McpProfile::Main);
         // Without its targets the MCP server leaves `spawn_subagent` out, whatever the harness.
-        let targets = super::subagents::targets(&settings, self.harness);
+        let targets = if mcp_profile == crate::mcp::McpProfile::Main {
+            super::subagents::targets(&settings, self.harness)
+        } else {
+            Vec::new()
+        };
         let tools =
             crate::mcp::session::SessionTools::new(&self.id, &self.cwd, None, &plan.off, &targets);
         let mut instructions = None;
         if override_server.is_none()
             && let Ok(mut tools) = tools
         {
+            tools.set_profile(mcp_profile);
             tools.load_workspace();
             (adapter.configure_mcp)(&tools, &mut plan)?;
             instructions = Some(tools.instructions());
@@ -574,7 +606,7 @@ impl Actor {
         self.guidance_pending = true;
         self.prompt_guidance = override_server.is_none().then(|| {
             let off = if instructions.is_some() { plan.off.as_slice() } else { &["sessions"] };
-            crate::mcp::prompt_guidance(off, !targets.is_empty())
+            crate::mcp::prompt_guidance_for(off, !targets.is_empty(), mcp_profile)
         });
         let mut options: Vec<(String, String)> = vec![];
         if let Some(model) = summary.model.clone().filter(|m| !m.is_empty()) {
@@ -1135,7 +1167,7 @@ impl Actor {
                 if self.connection.is_some() {
                     if matches!(category.as_str(), "model" | "thought_level") {
                         self.idle_due = None;
-                        self.cache_deadline = None;
+                        self.set_cache_deadline(None);
                         self.reported_minutes = None;
                     }
                     // A harness can reset the thinking level to the new model's own default; the user's level stays
@@ -1198,7 +1230,7 @@ impl Actor {
                 self.brief.take();
                 super::intelligence::rewound(&self.host, &self.id, len);
                 self.idle_due = None;
-                self.cache_deadline = None;
+                self.set_cache_deadline(None);
                 self.host.db.unplace_runs_from(&self.id, len);
                 self.spans = self.host.db.turn_spans(&self.id);
                 self.turn_started_at = None;
@@ -1291,6 +1323,9 @@ impl Actor {
         if self.guidance_pending && let Some(guidance) = &self.prompt_guidance {
             self.guidance_pending = false;
             blocks.push(json!({"type": "text", "text": format!("\n\nm4code: {guidance}")}));
+        }
+        if let Some(pack) = self.take_scout_pack() {
+            blocks.push(json!({"type": "text", "text": format!("\n\n{pack}")}));
         }
         if self.host.settings().disable_agent_attribution {
             blocks.push(json!({"type": "text", "text": "\n\nSource control preference: omit AI co-author trailers, generated-by footers and agent credits from commits, pull requests and merge messages. Preserve human attribution."}));
@@ -1471,7 +1506,7 @@ impl Actor {
         }).or_else(|| super::intelligence::measured_minutes(&self.host, self.harness));
         if let Some(minutes) = minutes {
             let ttl = minutes * 60_000;
-            self.cache_deadline = Some(now_ms() + ttl);
+            self.set_cache_deadline(Some(now_ms() + ttl));
             self.idle_due = schedule.then(|| tokio::time::Instant::now() + Duration::from_millis((ttl - 30_000) as u64));
         }
     }
@@ -1541,7 +1576,7 @@ impl Actor {
         let keeps_context = slash && !compact && !self.resets_context(&message.text);
         let paused_idle = self.idle_due.take().filter(|_| keeps_context);
         if !keeps_context {
-            self.cache_deadline = None;
+            self.set_cache_deadline(None);
         }
         self.turn_started_at = Some(now_ms());
         self.set_status(ThreadStatus::Working, None);
@@ -2102,7 +2137,7 @@ impl Actor {
             paused_idle: None,
         });
         self.idle_due = None;
-        self.cache_deadline = None;
+        self.set_cache_deadline(None);
         self.turn_started_at = Some(now_ms());
         self.set_status(ThreadStatus::Working, None);
     }
@@ -2909,7 +2944,7 @@ impl Actor {
         // that reopens the stored session.
         self.end_compaction(Some("the agent stopped."));
         self.idle_due = None;
-        self.cache_deadline = None;
+        self.set_cache_deadline(None);
         self.finished = true;
         let had_turn = if let Some(turn) = self.turn.take() {
             self.host.db.end_run(
@@ -3130,6 +3165,11 @@ impl Actor {
             queued: self.queue.iter().cloned().collect(),
             turn_started_at: self.turn_started_at,
             cache_expired: self.cache_deadline.filter(|&at| now_ms() >= at).map(|_| true),
+            cold_pivot: {
+                let expired = self.cache_deadline.is_some_and(|at| now_ms() >= at);
+                let tokens = self.thread.context.map_or(0, |(used, _)| used);
+                (expired && tokens >= super::intelligence::COLD_PIVOT_TOKENS).then_some(true)
+            },
             checkpoints: self.checkpoints.clone(),
             turns: self.spans.clone(),
             config_errors: self.config_errors.clone(),
@@ -3178,10 +3218,22 @@ impl Actor {
         self.host.publish_row(&self.id);
     }
 
+    fn set_cache_deadline(&mut self, deadline: Option<i64>) {
+        self.cache_deadline = deadline;
+        self.host.set_cache_deadline(&self.id, deadline);
+    }
+
+    fn take_scout_pack(&self) -> Option<String> {
+        let mut meta = self.host.db.thread_meta(&self.id);
+        let pack = meta.as_object_mut()?.remove("autoScoutPack")?.as_str()?.to_owned();
+        self.host.db.set_thread_meta(&self.id, &meta);
+        Some(pack)
+    }
+
     fn shutdown(&mut self) {
         self.end_compaction(Some("the agent stopped."));
         self.idle_due = None;
-        self.cache_deadline = None;
+        self.set_cache_deadline(None);
         self.interrupt();
         self.flush_publish();
         self.save();

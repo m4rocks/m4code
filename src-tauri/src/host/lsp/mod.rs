@@ -21,55 +21,89 @@ use super::Host;
 use super::terminals::CALLER;
 use crate::protocol::{ErrorCode, Event, RpcError};
 
+pub mod pool;
+
 const TYPESCRIPT_SERVER: &str = include_str!("typescript-language-server.mjs");
 
 /// How the host starts a language server.
-enum Program {
+pub(super) enum Program {
     /// The bundled `typescript-language-server`, run with Node.
     TypeScript,
     /// A server installed on this machine, found on PATH; `install` says how to get it when it is missing.
     OnPath { binary: &'static str, args: &'static [&'static str], install: &'static str },
 }
 
-/// A language server the host can run: the Monaco language ids it serves, and its program. A language the editor
-/// should understand is one more row here.
-struct Spec {
-    name: &'static str,
-    languages: &'static [&'static str],
-    program: Program,
+/// A language server the host can run: the Monaco language ids it serves, its file extensions (`(ext, lsp_language_id)`),
+/// project root markers, and its program. A language the editor should understand is one more row here.
+pub(super) struct Spec {
+    pub(super) name: &'static str,
+    pub(super) languages: &'static [&'static str],
+    pub(super) extensions: &'static [(&'static str, &'static str)],
+    pub(super) root_markers: &'static [&'static str],
+    pub(super) program: Program,
 }
 
-const SERVERS: &[Spec] = &[
-    Spec { name: "TypeScript", languages: &["typescript", "javascript"], program: Program::TypeScript },
+pub(super) const SERVERS: &[Spec] = &[
+    Spec {
+        name: "TypeScript",
+        languages: &["typescript", "javascript"],
+        extensions: &[
+            ("ts", "typescript"), ("tsx", "typescriptreact"), ("mts", "typescript"), ("cts", "typescript"),
+            ("js", "javascript"), ("jsx", "javascriptreact"), ("mjs", "javascript"), ("cjs", "javascript"),
+        ],
+        root_markers: &["tsconfig.json", "jsconfig.json", "package.json"],
+        program: Program::TypeScript,
+    },
     Spec {
         name: "Rust",
         languages: &["rust"],
+        extensions: &[("rs", "rust")],
+        root_markers: &["Cargo.toml"],
         program: Program::OnPath { binary: "rust-analyzer", args: &[], install: "rustup component add rust-analyzer" },
     },
     Spec {
         name: "Go",
         languages: &["go"],
+        extensions: &[("go", "go")],
+        root_markers: &["go.mod"],
         program: Program::OnPath { binary: "gopls", args: &[], install: "go install golang.org/x/tools/gopls@latest" },
     },
     Spec {
         name: "Python",
         languages: &["python"],
+        extensions: &[("py", "python"), ("pyi", "python")],
+        root_markers: &["pyproject.toml", "pyrightconfig.json", "requirements.txt", "setup.py"],
         program: Program::OnPath { binary: "pyright-langserver", args: &["--stdio"], install: "npm install -g pyright" },
     },
     Spec {
         name: "C and C++",
         languages: &["c", "cpp"],
+        extensions: &[
+            ("c", "c"), ("h", "c"),
+            ("cc", "cpp"), ("cpp", "cpp"), ("cxx", "cpp"), ("hpp", "cpp"), ("hh", "cpp"), ("hxx", "cpp"),
+        ],
+        root_markers: &["compile_commands.json", "CMakeLists.txt"],
         program: Program::OnPath { binary: "clangd", args: &[], install: "install clangd from LLVM" },
     },
 ];
 
 impl Spec {
-    fn for_language(language: &str) -> Option<&'static Spec> {
+    pub(super) fn for_language(language: &str) -> Option<&'static Spec> {
         SERVERS.iter().find(|spec| spec.languages.contains(&language))
     }
 
+    pub(super) fn for_path(path: &Path) -> Option<(&'static Spec, &'static str)> {
+        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+        SERVERS.iter().find_map(|spec| {
+            spec.extensions
+                .iter()
+                .find(|(e, _)| *e == ext)
+                .map(|(_, lang_id)| (spec, *lang_id))
+        })
+    }
+
     /// The program and its arguments, or why it cannot run here.
-    fn command(&self, host: &Host) -> Result<(PathBuf, Vec<String>), RpcError> {
+    pub(super) fn command(&self, host: &Host) -> Result<(PathBuf, Vec<String>), RpcError> {
         let missing = |what: String| RpcError::new(ErrorCode::NotFound, what);
         match self.program {
             Program::TypeScript => {
@@ -105,6 +139,8 @@ pub struct LanguageServers {
     servers: Arc<Mutex<HashMap<String, Server>>>,
     /// Server id to the socket that started it: its messages go there alone, and it ends with that socket.
     owners: Arc<Mutex<HashMap<String, String>>>,
+    /// Host-owned lazy LSP clients shared across agent MCP queries, independent of open editor tabs.
+    pub pool: pool::LspPool,
 }
 
 impl LanguageServers {
@@ -225,9 +261,7 @@ async fn send(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
             }
             _ => {}
         }
-        let body = message.to_string();
-        framed.extend_from_slice(format!("Content-Length: {}\r\n\r\n", body.len()).as_bytes());
-        framed.extend_from_slice(body.as_bytes());
+        framed.extend_from_slice(&frame_message(&message));
     }
     let mut stdin = stdin.lock().await;
     let written = async {
@@ -329,7 +363,7 @@ fn react_language(message: &mut Value) {
 /// The server writes `file:///c%3A/a%20b.ts`; Monaco's client keys its documents by `file:///c:/a b.ts` and only
 /// lowercases what comes back, so an encoded URI matches no document and its diagnostics land nowhere. Every `file:`
 /// URI in a server message, as a value or as a key (a workspace edit's `changes`), is decoded to the client's form.
-fn decode_file_uris(value: &mut Value) {
+pub(super) fn decode_file_uris(value: &mut Value) {
     match value {
         Value::String(text) if text.starts_with("file:") => *text = decode_uri(text),
         Value::Array(items) => items.iter_mut().for_each(decode_file_uris),
@@ -370,9 +404,18 @@ fn decode_uri(uri: &str) -> String {
     String::from_utf8(out).unwrap_or_else(|_| uri.to_owned())
 }
 
+/// Frame one JSON-RPC message in the LSP base protocol (`Content-Length` header + UTF-8 body).
+pub(super) fn frame_message(body: &Value) -> Vec<u8> {
+    let encoded = body.to_string();
+    let mut framed = Vec::with_capacity(encoded.len() + 32);
+    framed.extend_from_slice(format!("Content-Length: {}\r\n\r\n", encoded.len()).as_bytes());
+    framed.extend_from_slice(encoded.as_bytes());
+    framed
+}
+
 /// One message in the LSP base protocol: headers, a blank line, then `Content-Length` bytes of JSON. `None` once the
 /// stream ends or stops making sense.
-async fn read_message<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R) -> Option<Value> {
+pub(super) async fn read_message<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R) -> Option<Value> {
     let mut length: Option<usize> = None;
     loop {
         let mut line = String::new();
