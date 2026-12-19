@@ -114,6 +114,18 @@ export async function interruptThread(threadId: string): Promise<void> {
   }
 }
 
+/** Summarizes `threadId` into a linked fresh session and selects it. Shared by the sidebar and cold-cache notice. */
+export async function continueFreshThread(threadId: string): Promise<boolean> {
+  try {
+    const fresh = await api.continueFresh(threadId);
+    useSelection.getState().select(fresh.id);
+    return true;
+  } catch (error) {
+    notifyFailure("Could not continue in a fresh session", error);
+    return false;
+  }
+}
+
 /**
  * Sends a queued message into the running turn now, as a steering message, and drops it from the queue. Its origin
  * goes with it, so a queued retry still reads as one (the host keeps only origins a client may give).

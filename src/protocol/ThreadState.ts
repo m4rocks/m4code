@@ -20,7 +20,12 @@ turnStartedAt: number | null,
 /**
  * Present when the estimated prompt cache window has passed.
  */
-cacheExpired?: boolean, checkpoints: Array<Checkpoint>, 
+cacheExpired?: boolean, 
+/**
+ * Present when the session is large enough (>= 60k tokens) and its prompt cache has expired,
+ * so starting fresh or switching agents pays no extra cache penalty.
+ */
+coldPivot?: boolean, checkpoints: Array<Checkpoint>, 
 /**
  * When each turn ran, oldest first, for the "Worked for 42s" a finished turn folds under.
  */

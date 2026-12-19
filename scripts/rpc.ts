@@ -264,6 +264,30 @@ async function main() {
   }
   step("switching agents carried a live brief, and turns record their idle gap without prompt text");
 
+  // Turn-0 Context Scout on a heavy Hard Auto-effort start uses a smaller allowed subagent model and delivers
+  // the Context Pack via a hidden prompt block without altering the visible user message.
+  await client.call("settings.set", { updates: [
+    { path: "claude_models", value: [
+      { id: "fake-default", name: "Fake Default", efforts: ["low", "medium", "high"] },
+      { id: "fake-fast", name: "Fake Fast", efforts: ["low", "medium"] },
+    ] },
+    { path: "client.intelligence", value: { autoEffort: true, suggestions: true, scout: true, reserve: 15 } },
+  ] });
+  const heavyPrompt = "Investigate how the session host tracks prompt cache expiry, idle timers, and MCP schema profiles across adapters, then design a safe refactor.";
+  const scouted = await client.call("threads.create", { cwd: work, harness: "claude", model: "fake-default", autoEffort: true, side: false, worktree: false, prompt: heavyPrompt, attachments: [] });
+  await client.call("threads.get", { id: scouted.id });
+  await client.until("turn-0 scout completed and Hard session answered", () =>
+    client.text(scouted.id).includes("ok: Investigate how the session host") && client.threads[scouted.id]?.status === "idle",
+  );
+  const scoutedDetail = await client.call("threads.get", { id: scouted.id });
+  const visibleUser = scoutedDetail.entries.find((e: Json) => typeof e.User === "string")?.User as string | undefined;
+  if (visibleUser !== heavyPrompt) throw new Error(`Turn-0 scout polluted visible user message: ${visibleUser}`);
+  const scoutedPrompts = readFileSync(join(fakeState, "prompts.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l).prompt as string);
+  if (!scoutedPrompts.some((p) => p.includes("[Context Scout pack]") && p.includes(heavyPrompt))) {
+    throw new Error("Turn-0 Context Scout did not deliver a Context Pack to the Hard session");
+  }
+  step("turn-0 Context Scout delivered a Context Pack without altering the user's message");
+
   await stop(host.proc);
   console.log("M1 demo passed");
 }

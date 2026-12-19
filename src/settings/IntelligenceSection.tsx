@@ -25,6 +25,8 @@ export function IntelligenceSection() {
     {tab === "Auto" && <SettingsSection title="Auto" footnote="You always pick the agent and model. Changing effort can make the agent reread the whole conversation, so Auto changes it when the cache is already gone, or after the session struggles.">
       <SettingRow label="Auto effort" description="Set how much a session thinks from what you ask: less for small edits, more for planning, debugging and review. It goes up after two failed or undone turns, or a “Too shallow” rating."
         control={<Switch aria-label="Auto effort" checked={c.autoEffort} onCheckedChange={(autoEffort) => save({ autoEffort })} />} />
+      <SettingRow label="Context scout" description="Run a fast read-only scout to gather a compact Context Pack before heavy planning or debugging starts when a smaller subagent model is available."
+        control={<Switch aria-label="Context scout" checked={c.scout} onCheckedChange={(scout) => save({ scout })} />} />
       <SettingRow label="Agent suggestions" description="Suggest another agent when the current one is running low or spending too fast, when this session's cache has expired so switching is cheap, or when another subscription is about to reset unused."
         control={<Switch aria-label="Agent suggestions" checked={c.suggestions} onCheckedChange={(suggestions) => save({ suggestions })} />} />
       {c.suggestions && <SettingRow label={"Running low below " + c.reserve + "%"} description="When an agent has less than this left of a usage window, m4code suggests one with more room.">

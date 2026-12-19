@@ -49,8 +49,13 @@ describe("intelligence report", () => {
 });
 
 describe("intelligence config", () => {
-  it("starts with Auto effort and suggestions on", () => {
-    expect(config(null)).toEqual({ autoEffort: true, suggestions: true, reserve: 15 });
-    expect(config({ client: { intelligence: { suggestions: false, reserve: 90 } } })).toEqual({ autoEffort: true, suggestions: false, reserve: 50 });
+  it("starts with Auto effort, Context scout, and suggestions on", () => {
+    expect(config(null)).toEqual({ autoEffort: true, suggestions: true, scout: true, reserve: 15 });
+    expect(config({ client: { intelligence: { suggestions: false, scout: false, reserve: 90 } } })).toEqual({
+      autoEffort: true,
+      suggestions: false,
+      scout: false,
+      reserve: 50,
+    });
   });
 });

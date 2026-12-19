@@ -514,6 +514,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                 return Err(RpcError::new(ErrorCode::BadRequest, "Nothing to send."));
             }
             let busy = matches!(thread.status, ThreadStatus::Working | ThreadStatus::NeedsYou | ThreadStatus::Starting);
+            super::intelligence::maybe_capture_blueprint(host, &thread, &p.text);
             // Auto effort moves before the message goes, while nothing is running.
             if !busy && p.handoff.is_none()
                 && let Some(effort) = super::intelligence::next_effort(host, &thread, &p.text)
@@ -877,8 +878,14 @@ pub async fn create_thread_in(host: &Arc<Host>, p: CreateThread, anywhere: bool)
     host.publish(Event::Thread { seq: host.next_seq(), thread: thread.clone() });
     let session = host.session(&thread.id);
     if let Some(prompt) = p.prompt.filter(|t| !t.trim().is_empty()) {
-        let message = QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text: prompt, attachments: p.attachments, created_at: now_ms(), origin: p.origin };
-        session.send(Command::Send(message, false));
+        if auto == Some(super::intelligence::Level::Hard)
+            && let Some(plan) = super::intelligence::asymmetric::plan_turn0_scout(host, &thread, &prompt, p.attachments.clone(), p.origin.clone(), super::intelligence::Level::Hard)
+        {
+            super::intelligence::asymmetric::spawn_turn0_scout(host.clone(), plan);
+        } else {
+            let message = QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text: prompt, attachments: p.attachments, created_at: now_ms(), origin: p.origin };
+            session.send(Command::Send(message, false));
+        }
     }
     Ok(thread)
 }
@@ -986,6 +993,7 @@ async fn delete_thread(host: &Arc<Host>, id: &str) -> Result<(), RpcError> {
             }
         }
         host.forget_session(thread);
+        host.set_cache_deadline(thread, None);
         host.db.delete_thread(thread);
         host.publish(Event::ThreadRemoved { seq: host.next_seq(), id: thread.clone() });
     }

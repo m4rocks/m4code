@@ -26,7 +26,7 @@ import { Spinner } from "@/ui/spinner";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/ui/tooltip";
 
 import { ComposerMenu } from "./ComposerMenu";
-import { ComposerNotice, SessionStatusNotice } from "./ComposerNotice";
+import { CacheExpiredNotice, ComposerNotice, SessionStatusNotice } from "./ComposerNotice";
 import { filesFromTransfer, isImageFile, uploadFiles } from "./attachments.logic";
 import { DeviceChip } from "./chips/DeviceChip";
 import { GitChip } from "./chips/GitChip";
@@ -644,10 +644,13 @@ export function Composer({
               >
                 {shownNudge.text}
               </ComposerNotice>
-            ) : state?.cacheExpired && !working && staged === null && (
-              <ComposerNotice icon={<Clock />} tone="warning">
-                The prompt cache may have expired. Your next message may cost more.
-              </ComposerNotice>
+            ) : state?.cacheExpired && !working && staged === null && !dismissed.includes(`cache:${threadId ?? "new"}:${summary?.lastActivity ?? 0}`) && (
+              <CacheExpiredNotice
+                threadId={threadId}
+                usedTokens={summary?.context?.used ?? 0}
+                coldPivot={state.coldPivot === true}
+                onDismiss={() => setDismissed((d) => [...d, `cache:${threadId ?? "new"}:${summary?.lastActivity ?? 0}`])}
+              />
             )}
 
             {offlineHostName !== null && (
