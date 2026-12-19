@@ -189,9 +189,11 @@ function QueueRow({
 export function QueueDock({
   threadId,
   queued: rawQueued,
+  running,
 }: {
   threadId: string;
   queued: QueuedMessage[];
+  running: boolean;
 }) {
   const queued = rawQueued.filter((message) => !isHiddenPrompt(message.text));
   const [tray, setTray] = useState({ count: queued.length, open: queued.length > 0 });
@@ -199,7 +201,7 @@ export function QueueDock({
   const harnessInfo = useAppStore((state) =>
     harness === null ? undefined : state.harnesses.find((info) => info.harness === harness),
   );
-  const canSteer = (harnessInfo?.steering ?? "followUp") !== "queueOnly";
+  const canSteer = !running || harnessInfo?.steering !== "queueOnly";
   const steeringReason = harnessInfo?.steeringReason ?? null;
 
   // A message joining the queue opens the tray, so a queued send is never silent. Adjusted here rather than in an

@@ -93,13 +93,20 @@ describe("foldTurns", () => {
     ]);
   });
 
-  it("leaves a completed prompt closed while its follow-up waits", () => {
+  it("shows Working on a follow-up that has its own run before its first output", () => {
     const rows = buildTimeline([{ User: "first" }, tool("a"), { User: "also" }],
       undefined, [null, null, { kind: "steer" }]);
     const spans = [{ entryIndex: 0, startedAt: 1, endedAt: 2 }, { entryIndex: 2, startedAt: 3, endedAt: null }];
     expect(shape(foldTurns(rows, { ...closed, spans, running: true, turnStartedAt: 3 }))).toEqual([
-      "user", "activity:done[tool]", "user",
+      "user", "activity:done[tool]", "user", "activity:live[]",
     ]);
+  });
+
+  it("marks the running trace stopped when a steer got no answer", () => {
+    const rows = buildTimeline([{ User: "first" }, tool("a"), { User: "also" },
+      { Notice: { text: "Stopped.", error: false, event: null } }],
+      undefined, [null, null, { kind: "steer" }]);
+    expect(shape(foldTurns(rows, closed))).toEqual(["user", "activity:stopped[tool]", "user", "notice"]);
   });
 
   it("folds the words before a steer once the agent has answered after it", () => {

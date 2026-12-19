@@ -98,6 +98,7 @@ pub enum Command {
     SetPermission(Permission),
     Compact,
     RemoveQueued(String),
+    SendQueued(String),
     /// Cut the conversation to `len` entries (a rewind); the agent's own history is reset with a fresh session.
     Truncate(usize),
     /// A question from one of m4code's own tools (`ask_user`, `ask_user_async`), not from ACP; `asker` says who reads
@@ -1000,22 +1001,7 @@ impl Actor {
                     }
                     return;
                 }
-                // A slash command is never steered into a running turn: it queues behind it for every harness.
-                let steer = steer && self.brief.is_none() && self.compaction.is_none() && !message.text.trim_start().starts_with('/');
-                // A held turn's prompt has answered, so there is nothing to steer into: the message goes to the queue,
-                // and the hold lets go so it is sent now.
-                if self.turn.is_some() && steer && self.can_steer() && !self.holding() {
-                    self.steer(message).await;
-                } else {
-                    self.host.db.enqueue(&self.id, &message);
-                    self.queue.push_back(message);
-                    // The prompt this turn sent has answered; the agent's own follow-up need not keep the user waiting.
-                    if self.holding() {
-                        self.let_go().await;
-                    } else {
-                        self.send_next().await;
-                    }
-                }
+                self.submit(message, steer, false).await;
             }
             Command::Interrupt => {
                 self.interrupt();
@@ -1215,6 +1201,11 @@ impl Actor {
                 self.changed(at);
                 self.save();
             }
+            Command::SendQueued(id) => {
+                let Some(at) = self.queue.iter().position(|m| m.id == id) else { return };
+                let message = self.queue.remove(at).unwrap();
+                self.submit(message, true, true).await;
+            }
             Command::RemoveQueued(id) => {
                 self.queue.retain(|m| m.id != id);
                 self.host.db.set_queued(&id, "cancelled", None);
@@ -1302,6 +1293,31 @@ impl Actor {
         }
     }
 
+    /// Promotion takes the existing queue item before deciding whether it can join the live turn.
+    async fn submit(&mut self, message: QueuedMessage, steer: bool, promoted: bool) {
+        let steer = steer && self.brief.is_none() && self.compaction.is_none() && !message.text.trim_start().starts_with('/');
+        if self.turn.is_some() && steer && self.can_steer() && !self.holding() {
+            let id = promoted.then(|| message.id.clone());
+            self.steer(message).await;
+            if let Some(id) = id && !self.queue.iter().any(|m| m.id == id) {
+                self.host.db.set_queued(&id, "sent", None);
+            }
+            return;
+        }
+        if promoted {
+            self.queue.push_front(message);
+        } else {
+            self.host.db.enqueue(&self.id, &message);
+            self.queue.push_back(message);
+        }
+        // A held turn has no prompt left to steer. Release it to send the next prompt now.
+        if self.holding() {
+            self.let_go().await;
+        } else {
+            self.send_next().await;
+        }
+    }
+
     /// Whether this actor has a live agent session to steer.
     fn can_steer(&self) -> bool {
         self.connection.is_some() && !self.gone
@@ -1385,6 +1401,8 @@ impl Actor {
                         });
                     }
                     LiveSteering::SessionSteering => {
+                        // Snapshot requests fall back to the store while the adapter answers.
+                        self.save();
                         let reply = connection.request(
                             "_session/steering",
                             json!({
@@ -1579,6 +1597,8 @@ impl Actor {
             self.set_cache_deadline(None);
         }
         self.turn_started_at = Some(now_ms());
+        // A snapshot can time out during the checkpoint. Save the opener before publishing it.
+        self.save();
         self.set_status(ThreadStatus::Working, None);
         self.publish_state();
         let ordinal = self.checkpoints.last().map_or(1, |c| c.ordinal + 1);
@@ -2312,7 +2332,10 @@ impl Actor {
                 // A queued message starts before the status is touched, so the session goes from one turn straight to
                 // the next instead of reading idle, or finished, in between. (With a question still open, the queued
                 // message may be its answer.)
-                Box::pin(self.send_next()).await;
+                // Stop leaves unsent messages editable in the queue, including deferred steers.
+                if !cancelled {
+                    Box::pin(self.send_next()).await;
+                }
                 if self.turn.is_some() {
                     return;
                 }
@@ -4227,6 +4250,28 @@ mod tests {
         assert_eq!(actor.queue.len(), 1, "slash commands must queue while a turn runs");
         assert_eq!(actor.queue[0].text, "/compact");
         assert_eq!(actor.queue[0].origin, None);
+    }
+
+    #[tokio::test]
+    async fn stopping_keeps_a_deferred_steer_in_the_queue() {
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::Antigravity);
+        let mut actor = actor(&host, &summary);
+        let _agent = connect(&mut actor);
+        actor.on_command(Command::Send(message("first"), false)).await;
+        actor.on_command(Command::Send(message("second"), true)).await;
+        actor.on_command(Command::Interrupt).await;
+        actor.turn_ended(actor.generation, Ok(json!({"stopReason":"cancelled"}))).await;
+        assert!(actor.turn.is_none());
+        assert_eq!(actor.queue[0].text, "second");
+        assert_eq!(host.db.queued(&summary.id)[0].text, "second");
+        let id = actor.queue[0].id.clone();
+        actor.on_command(Command::SendQueued(id.clone())).await;
+        actor.on_command(Command::SendQueued(id)).await;
+        assert!(actor.turn.is_some());
+        assert_eq!(host.db.entries(&summary.id), actor.thread.entries, "snapshot fallback lost the new prompt");
+        assert!(actor.queue.is_empty() && host.db.queued(&summary.id).is_empty());
+        assert_eq!(actor.thread.entries.iter().filter(|e| matches!(e, Entry::User(t) if t == "second")).count(), 1);
     }
 
     #[tokio::test]

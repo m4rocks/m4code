@@ -587,11 +587,17 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             host.session(&p.thread_id).send(Command::Send(message, steer));
             Ok(json!({"queued": queued, "outcome": outcome}))
         }
-        "queue.remove" => {
+        "queue.sendNow" | "queue.remove" => {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]
             struct P { thread_id: String, id: String }
             let P { thread_id, id } = parse(params)?;
+            if method == "queue.sendNow" {
+                if host.db.queued(&thread_id).iter().any(|message| message.id == id) {
+                    host.session(&thread_id).send(Command::SendQueued(id));
+                }
+                return ok();
+            }
             match host.running_session(&thread_id) {
                 Some(session) => { session.send(Command::RemoveQueued(id)); }
                 None => host.db.set_queued(&id, "cancelled", None),

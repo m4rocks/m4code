@@ -323,9 +323,8 @@ pub struct Thread {
     speaking: Option<(String, usize)>,
     /// The `messageId` of the user message being replayed: another id starts another message, even right after it.
     hearing: Option<String>,
-    /// What is left of a message steered into the running turn that the agent may still echo back as a user message.
-    /// The echo is the message already on screen, so it is swallowed rather than added to it.
-    echo: Option<String>,
+    /// Several steers can be accepted before the first echo arrives. Keep each unconsumed suffix.
+    echoes: Vec<String>,
 }
 
 impl Thread {
@@ -340,10 +339,13 @@ impl Thread {
         }
         match kind {
             "user_message_chunk" => {
-                if let Some(rest) = self.echo.take()
-                    && let Some(after) = rest.strip_prefix(text())
+                if !text().is_empty()
+                    && let Some(at) = self.echoes.iter().position(|rest| rest.starts_with(text()))
                 {
-                    self.echo = (!after.is_empty()).then(|| after.to_string());
+                    self.echoes[at].drain(..text().len());
+                    if self.echoes[at].is_empty() {
+                        self.echoes.remove(at);
+                    }
                     self.hearing = update["messageId"].as_str().map(String::from);
                     return None;
                 }
@@ -526,13 +528,13 @@ impl Thread {
     pub fn steered(&mut self, text: impl Into<String>) -> Option<usize> {
         let text = text.into();
         let at = self.sent(text.clone());
-        self.echo = Some(text);
+        self.echoes.push(text);
         at
     }
 
     /// The turn ended: an echo that never came will not come now, and a later message must not be taken for it.
     pub fn turn_over(&mut self) {
-        self.echo = None;
+        self.echoes.clear();
     }
 
     /// The tool call with this id.
@@ -819,6 +821,17 @@ mod tests {
         t.settle_notices();
         assert!(matches!(&t.entries[0], Entry::Notice { text, error: true, event: Some(e), .. } if text == "Handoff did not finish." && !e.active));
         assert!(matches!(&t.entries[1], Entry::Notice { text, error: false, .. } if text == "Done"));
+    }
+
+    #[test]
+    fn delayed_steer_echoes_do_not_merge_into_the_last_user_message() {
+        let mut live = Thread::default();
+        live.steered("first");
+        live.steered("second");
+        for text in ["fir", "st", "second"] {
+            live.apply(&chunk("user_message_chunk", text));
+        }
+        assert_eq!(live.entries, [Entry::User("first".into()), Entry::User("second".into())]);
     }
 
     #[test]

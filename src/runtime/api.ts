@@ -317,6 +317,8 @@ export const api = {
       { ...message },
       hostForThread(message.threadId),
     ),
+  sendQueued: (threadId: string, id: string) =>
+    call<null>("queue.sendNow", { threadId, id }, hostForThread(threadId)),
   removeQueued: (threadId: string, id: string) =>
     call<null>("queue.remove", { threadId, id }, hostForThread(threadId)),
   respondApproval: (threadId: string, requestId: string, optionId: string | null) =>
