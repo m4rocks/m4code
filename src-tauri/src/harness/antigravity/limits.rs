@@ -21,8 +21,9 @@ use crate::harness::limits::Pool;
 /// Cache `agy --version` per executable path so each `/usage` refresh doesn't spawn an extra process.
 static VERSION_OK: LazyLock<Mutex<HashMap<PathBuf, Result<(), String>>>> = LazyLock::new(Default::default);
 
-/// `/usage` answers in well under a second; a CLI that hangs (an update, a sign-in prompt) is stopped.
-const TIMEOUT: Duration = Duration::from_secs(30);
+/// `/usage` answers in well under a second; a CLI that hangs (an update, a sign-in prompt) is stopped before the
+/// host's 20s usage refresh timeout fires.
+const TIMEOUT: Duration = Duration::from_secs(15);
 /// More than any reading needs, so a runaway child can't fill memory.
 const OUTPUT_MAX: u64 = 1 << 20;
 
@@ -124,8 +125,7 @@ fn run(agy: &Path, args: &[&str], cwd: &Path, stream: Stream) -> Result<(bool, S
             Ok(Some(status)) => break status,
             Ok(None) if started.elapsed() < TIMEOUT => std::thread::sleep(Duration::from_millis(100)),
             _ => {
-                let _ = child.kill();
-                let _ = child.wait();
+                crate::harness::runner::kill_process_tree(&mut child);
                 return Err(format!("agy didn't answer within {} seconds", TIMEOUT.as_secs()));
             }
         }

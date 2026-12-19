@@ -6,8 +6,7 @@
 //! The setting is what the user chose; this module makes the system match it. A debug build registers under its own
 //! names, so it never replaces what the installed app registered (`datadir::DEV`).
 
-#[cfg(any(not(target_os = "macos"), test))]
-#[cfg(test)]
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
 use std::path::Path;
 use std::path::PathBuf;
 

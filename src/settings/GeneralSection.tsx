@@ -148,7 +148,7 @@ export function GeneralSection({
         />
         <SettingRow
           label="Start before sign-in"
-          description="Run sessions and paired devices unattended from the moment this machine boots. The window joins them when you sign in. Windows asks for administrator approval."
+          description="Run sessions and paired devices unattended from the moment this machine boots. The window joins them when you sign in. Available on Linux; macOS and Windows keep agent sign-ins locked until you sign in."
           onReset={startBeforeLogin ? () => writeSetting("start_before_login", false, hostId) : undefined}
           control={
             <Switch

@@ -225,10 +225,15 @@ async fn refresh(host: &Arc<Host>, harnesses: Vec<Harness>) {
     let mut tasks = tokio::task::JoinSet::new();
     for (harness, read, executable, flight) in readers {
         tasks.spawn(async move {
-            let _flight = flight;
             let handle = tokio::task::spawn_blocking(move || {
-                let _probe = crate::harness::runner::probe_lock(harness).lock().unwrap_or_else(|e| e.into_inner());
-                read(executable.as_deref())
+                // Keep `flight` inside the blocking task so a timeout cannot clear it while the CLI is still running.
+                let _flight = flight;
+                let _probe = match crate::harness::runner::probe_lock(harness).try_lock() {
+                    Ok(guard) => guard,
+                    Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+                    Err(std::sync::TryLockError::WouldBlock) => return Ok(None),
+                };
+                read(executable.as_deref()).map(Some)
             });
             match tokio::time::timeout(REFRESH_TIMEOUT, handle).await {
                 Ok(Ok(result)) => (harness, result),
@@ -241,10 +246,13 @@ async fn refresh(host: &Arc<Host>, harnesses: Vec<Harness>) {
     while let Some(joined) = tasks.join_next().await {
         let Ok((harness, result)) = joined else { continue };
         match result {
-            Ok(pools) => {
+            Ok(Some(pools)) => {
                 if store(host, harness, pools) {
                     any = true;
                 }
+            }
+            Ok(None) => {
+                tracing::debug!(harness = harness.key(), "skipped usage refresh while another probe holds the harness");
             }
             Err(why) => {
                 tracing::warn!(harness = harness.key(), error = %why, "usage refresh failed");

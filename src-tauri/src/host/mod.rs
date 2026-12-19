@@ -58,6 +58,8 @@ pub struct Host {
     probing: Mutex<HashSet<crate::harness::Harness>>,
     /// Why the last model lookup of a harness failed, shown as its problem until one succeeds.
     lookup_errors: Mutex<HashMap<crate::harness::Harness, String>>,
+    /// Harnesses with a backoff retry timer already waiting, so manual rechecks cannot spawn duplicate chains.
+    retry_scheduled: Mutex<HashSet<crate::harness::Harness>>,
     /// The loopback (or configured) listen address once the server is bound.
     listen_addr: Mutex<Option<std::net::SocketAddr>>,
     /// The Tailnet address reachable by remote clients once bound, if Tailscale is active.
@@ -128,6 +130,7 @@ impl Host {
             harnesses: Default::default(),
             probing: Default::default(),
             lookup_errors: Default::default(),
+            retry_scheduled: Default::default(),
             listen_addr: Default::default(),
             remote_addr: Default::default(),
             public_url: Default::default(),
@@ -944,6 +947,7 @@ impl Host {
         }
         let override_server = std::env::var("M4CODE_ACP_SERVER").is_ok_and(|s| !s.is_empty());
         let configured = self.settings().executable_path(harness).map(Path::to_path_buf);
+        let runtime = tokio::runtime::Handle::try_current().ok();
         let host = self.clone();
         std::thread::spawn(move || {
             let adapter = harness.adapter();
@@ -974,11 +978,17 @@ impl Host {
                     // Retry transient boot/network/refresh failures with bounded backoff so a single hiccup does not
                     // leave the harness stuck without models until a manual recheck.
                     const MAX_MODEL_RETRIES: u32 = 4;
-                    if !override_server && attempt < MAX_MODEL_RETRIES {
+                    if !override_server
+                        && attempt < MAX_MODEL_RETRIES
+                        && let Some(rt) = runtime
+                        && host.retry_scheduled.lock().unwrap().insert(harness)
+                    {
                         let delay = std::time::Duration::from_secs(15 * (1u64 << attempt));
-                        let retry_host = host.clone();
-                        std::thread::spawn(move || {
-                            std::thread::sleep(delay);
+                        let weak = Arc::downgrade(&host);
+                        rt.spawn(async move {
+                            tokio::time::sleep(delay).await;
+                            let Some(retry_host) = weak.upgrade() else { return };
+                            retry_host.retry_scheduled.lock().unwrap().remove(&harness);
                             let still_failing = retry_host.lookup_errors.lock().unwrap().contains_key(&harness);
                             let still_enabled = retry_host.settings().enabled_harnesses_list().contains(&harness);
                             if still_failing && still_enabled {

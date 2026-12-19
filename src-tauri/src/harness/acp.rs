@@ -73,6 +73,9 @@ pub fn looks_like_auth_error(message: &str) -> bool {
         "token has expired",
         "expired token",
         "invalid_grant",
+        "refresh_token_reused",
+        "refresh_token_expired",
+        "refresh token has already been used",
         "refresh token expired",
         "refresh token has expired",
         "invalid refresh token",
@@ -634,6 +637,7 @@ mod tests {
         assert!(!looks_like_auth_error("MCP server github returned HTTP 401 Unauthorized"));
         assert!(!looks_like_auth_error("Unable to parse refresh token metadata"));
         assert!(looks_like_auth_error("Your refresh token has expired"));
+        assert!(looks_like_auth_error("refresh_token_reused: please sign in again"));
     }
 
     #[test]
