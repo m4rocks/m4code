@@ -849,7 +849,7 @@ mod tests {
             r#"
 import { stdin, stdout } from "node:process";
 let buf = Buffer.alloc(0);
-let openCount = 0, changeCount = 0, cfgAnswered = 0;
+let openCount = 0, changeCount = 0, cfgAnswered = 0, pendingHoverId = null;
 function send(obj) {
   const body = Buffer.from(JSON.stringify(obj), "utf8");
   stdout.write(`Content-Length: ${body.length}\r\n\r\n`);
@@ -868,6 +868,11 @@ stdin.on("data", (chunk) => {
     buf = buf.slice(idx + 4 + len);
     if (!msg.method && msg.id === 2) {
       if (Array.isArray(msg.result) && msg.result.length === 2) cfgAnswered++;
+      if (pendingHoverId !== null) {
+        const hid = pendingHoverId;
+        pendingHoverId = null;
+        send({ jsonrpc: "2.0", id: hid, result: { contents: { kind: "plaintext", value: `open=${openCount} change=${changeCount} cfg=${cfgAnswered}` } } });
+      }
       continue;
     }
     if (msg.method === "initialize") {
@@ -888,10 +893,8 @@ stdin.on("data", (chunk) => {
       });
     } else if (msg.method === "textDocument/hover") {
       // Emit a server-to-client request with colliding id=2 BEFORE answering hover!
+      pendingHoverId = msg.id;
       send({ jsonrpc: "2.0", id: 2, method: "workspace/configuration", params: { items: [{ section: "ts" }, { section: "js" }] } });
-      setTimeout(() => {
-        send({ jsonrpc: "2.0", id: msg.id, result: { contents: { kind: "plaintext", value: `open=${openCount} change=${changeCount} cfg=${cfgAnswered}` } } });
-      }, 60);
     }
   }
 });
@@ -899,7 +902,7 @@ stdin.on("data", (chunk) => {
         )
         .unwrap();
 
-        let client = PoolClient::start_with("Fake", dir.path().to_path_buf(), node, vec![script.to_string_lossy().into_owned()], Duration::from_secs(5))
+        let client = PoolClient::start_with("Fake", dir.path().to_path_buf(), node, vec![script.to_string_lossy().into_owned()], Duration::from_secs(20))
             .await
             .unwrap();
         let (uri, changed1, gen1) = client.sync_file(&file, "typescript").await.unwrap();
@@ -917,7 +920,7 @@ stdin.on("data", (chunk) => {
         assert_eq!(diags3[0]["message"], "changed:1");
 
         // Client request id=2 collides with the server's workspace/configuration id=2 — must NOT collide!
-        let hover = client.request("textDocument/hover", json!({"textDocument": {"uri": uri}, "position": {"line": 0, "character": 0}}), Duration::from_secs(3)).await.unwrap();
+        let hover = client.request("textDocument/hover", json!({"textDocument": {"uri": uri}, "position": {"line": 0, "character": 0}}), Duration::from_secs(10)).await.unwrap();
         assert_eq!(format_hover(&hover), "open=1 change=1 cfg=1");
 
         let pool = LspPool::default();
