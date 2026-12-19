@@ -5,9 +5,8 @@ import type { Checkpoint } from "@/protocol/Checkpoint";
 import type { ConfigOption } from "@/protocol/ConfigOption";
 import type { QueuedMessage } from "@/protocol/QueuedMessage";
 import { api, call } from "@/runtime/api";
-import { usePendingSends } from "@/runtime/pendingSends";
 import { useSelection } from "@/runtime/selection";
-import { patchThreadOptimistic, patchThreadStateOptimistic, useAppStore } from "@/runtime/store";
+import { patchThreadOptimistic, patchThreadStateOptimistic } from "@/runtime/store";
 import { useShellLayout } from "@/shell/layout";
 
 import { clipQuote, useComposerDraft } from "@/composer/composerDraft";
@@ -126,28 +125,11 @@ export async function continueFreshThread(threadId: string): Promise<boolean> {
   }
 }
 
-/**
- * Sends a queued message into the running turn now, as a steering message, and drops it from the queue. Its origin
- * goes with it, so a queued retry still reads as one (the host keeps only origins a client may give).
- */
+/** Promote by ID so a turn ending during the click cannot send a second copy. */
 export async function sendQueuedNow(threadId: string, message: QueuedMessage): Promise<void> {
-  const { id, text, attachments, origin } = message;
-  const rollback = patchThreadStateOptimistic(threadId, (state) => ({
-    ...state,
-    queued: state.queued.filter((item) => item.id !== id),
-  }));
-  const pendingId = usePendingSends.getState().add({
-    threadId,
-    text,
-    origin: origin ?? { kind: "steer" },
-    after: useAppStore.getState().details[threadId]?.entries.length ?? 0,
-  });
   try {
-    await api.sendMessage({ threadId, text, attachments, steer: true, origin });
-    await api.removeQueued(threadId, id);
+    await api.sendQueued(threadId, message.id);
   } catch (error) {
-    usePendingSends.getState().remove(threadId, [pendingId]);
-    rollback?.();
     notifyFailure("Could not send the queued message", error);
   }
 }

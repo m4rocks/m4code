@@ -49,7 +49,7 @@ export function ChatView({ threadId }: { threadId: string }) {
         <div className="shrink-0 px-6">
           <div className="mx-auto flex w-full max-w-3xl flex-col gap-[6px] pb-[6px]">
             {/* The old app's order: the queue's chip and tray, then the question card, then where you type. */}
-            <QueueDock threadId={threadId} queued={queued} />
+            <QueueDock threadId={threadId} queued={queued} running={busy} />
           </div>
         </div>
       ) : null}

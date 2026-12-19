@@ -204,7 +204,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
         // A notice m4code steers in for the model (a usage warning) shows as its compact notice row, not as the user's words.
         ...queued.filter((message) => busy && message.origin?.kind === "steer" && !isHiddenPrompt(message.text))
           .map((message) => ({ text: message.text, at: message.createdAt, origin: message.origin })),
-        ...pending.filter((send) => !settled.has(send.id)).map((send) => ({ ...send, origin: null })),
+        ...pending.filter((send) => !settled.has(send.id)),
       ].map((send, at) => ({
         kind: "user",
         // Keyed as the host's own row for it will be (`timeline.logic`), so the virtualizer keeps the height it
@@ -266,7 +266,9 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
   // acknowledging a pending send (same visible count) does not restart the scroll.
   let userCount = 0;
   let latestUserIndex: number | undefined;
+  let liveIndex: number | undefined;
   for (const [index, item] of items.entries()) {
+    if (item.kind === "activity" && item.block.live) liveIndex = index;
     if (item.kind !== "row" || item.row.kind !== "user") continue;
     userCount += 1;
     latestUserIndex = index;
@@ -281,7 +283,9 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
       anchored: newTurn || (turn.anchored && userCount === turn.count),
     });
   }
-  const anchor = readOnly ? undefined : latestUserIndex;
+  // Keep Working and Stop in view while the new bubble waits below the live trace.
+  const anchor = readOnly ? undefined : liveIndex !== undefined && latestUserIndex !== undefined
+    ? Math.min(liveIndex, latestUserIndex) : latestUserIndex;
   // The sent bubble rises in once per turn: a row remounted by the virtualizer must not play it again.
   const [animated, setAnimated] = useState<number | null>(null);
 
@@ -492,8 +496,8 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
                     // and redrawing those as a footer fades in under a quick pointer could leave a row blank.
                     top: virtual.start,
                   }}
-                  data-sent={(turn.anchored && virtual.index === anchor && animated !== turn.count) || undefined}
-                  onAnimationEnd={virtual.index === anchor ? (event) => {
+                  data-sent={(turn.anchored && virtual.index === latestUserIndex && animated !== turn.count) || undefined}
+                  onAnimationEnd={virtual.index === latestUserIndex ? (event) => {
                     if (event.animationName === "sent-message") setAnimated(turn.count);
                   } : undefined}
                   className={`px-6 ${lastEntryRow ? "pb-8" : "pb-4"}`}

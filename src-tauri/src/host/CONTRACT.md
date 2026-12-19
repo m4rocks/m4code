@@ -34,6 +34,7 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `threads.fork` | `{ id, entryIndex }` | `ThreadSummary` |
 | `message.send` | `SendMessage` (with optional `handoff` to move to another harness on send, and optional `origin`, of which only `retry` is kept) | `{ queued: boolean }` |
 | `queue.remove` | `{ threadId, id }` | `null` |
+| `queue.sendNow` | `{ threadId, id }` | `null`. Promote the queued message if it is still waiting. |
 | `approval.respond` | `{ threadId, requestId, optionId: string \| null }` (null rejects) | `null` |
 | `question.respond` | `{ threadId, requestId, answers: Record<string, string \| string[] \| boolean> \| null }` | `null` |
 | `projects.add` | `{ path }` | `Project` |

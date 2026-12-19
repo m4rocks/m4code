@@ -130,15 +130,21 @@ export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
     const tail = turns[turns.length - 1]!;
     const row = tail[0]!;
     if (tail.length !== 1 || row.kind !== "user" || row.origin?.kind !== "steer") break;
+    // A deferred steer becomes a prompt of its own, even before its first chunk.
+    if (input.spans.some((span) => span.entryIndex === row.index)) break;
     waiting.unshift({ ...row, pending: true });
     turns.pop();
   }
 
   const out: FoldedItem[] = [];
+  let lastTrace: ActivityBlockData | undefined;
   turns.forEach((turn, at) => {
     const opener = turn[0]!.kind === "user" ? turn[0]! : null;
     const body = opener === null ? turn : turn.slice(1);
     const start = turn[0]!.index;
+    if (opener?.origin?.kind !== "steer" || input.spans.some((span) => span.entryIndex === start)) {
+      lastTrace = undefined;
+    }
     const next = turns[at + 1];
     const end = next?.[0]?.index ?? waiting[0]?.index ?? Number.POSITIVE_INFINITY;
     const timing = turnTiming(start, end, input.spans, input.timestamps);
@@ -147,7 +153,7 @@ export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
     // The last turn is the live one only once the host has started it: a session that is still starting, with the
     // message waiting in its queue, has not reopened the turn before it.
     const live = input.running && at === turns.length - 1 &&
-      (open || (input.turnStartedAt !== null && (waiting.length === 0 || input.spans.length === 0)));
+      (open || input.turnStartedAt !== null);
 
     if (opener !== null) out.push({ kind: "row", key: opener.key, row: opener });
 
@@ -189,8 +195,6 @@ export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
       (live && segIdx === segments.length - 1) || seg.steps.length > 0 ? [segIdx] : [],
     );
     const singleActivity = activityIndices.length === 1;
-    const lastActivityIdx = activityIndices[activityIndices.length - 1] ?? -1;
-    const stopped = wasStopped(body);
 
     segments.forEach((seg, segIdx) => {
       const segLive = live && segIdx === segments.length - 1;
@@ -252,21 +256,18 @@ export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
         const key = seg.afterNotice === null ? `turn-${start}` : `turn-${start}-${seg.afterNotice}`;
         const fk = seg.afterNotice === null ? foldKey(start) : `${foldKey(start)}-${seg.afterNotice}`;
         const lastStep = seg.steps[seg.steps.length - 1];
-        out.push({
-          kind: "activity",
+        lastTrace = {
           key,
-          block: {
-            key,
-            foldKey: fk,
-            steps: seg.steps,
-            live: segLive,
-            startedAt: segLive ? (input.turnStartedAt ?? (open ? timing.startedAt : null)) : singleActivity ? timing.startedAt : null,
-            durationMs: segLive ? null : singleActivity ? timing.durationMs : null,
-            expanded: input.unfoldAll === true || input.isOpen(fk),
-            stopped: stopped && segIdx === lastActivityIdx,
-            streaming: segLive && lastStep?.kind === "thought" && body[body.length - 1]?.kind === "work",
-          },
-        });
+          foldKey: fk,
+          steps: seg.steps,
+          live: segLive,
+          startedAt: segLive ? (input.turnStartedAt ?? (open ? timing.startedAt : null)) : singleActivity ? timing.startedAt : null,
+          durationMs: segLive ? null : singleActivity ? timing.durationMs : null,
+          expanded: input.unfoldAll === true || input.isOpen(fk),
+          stopped: false,
+          streaming: segLive && lastStep?.kind === "thought" && body[body.length - 1]?.kind === "work",
+        };
+        out.push({ kind: "activity", key, block: lastTrace });
       }
       for (const row of seg.outside) {
         // Only the answer can still be streaming; a kept earlier message is finished.
@@ -288,6 +289,8 @@ export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
         }
       }
     });
+    // A stop after unanswered steers still belongs to the work above them.
+    if (lastTrace && wasStopped(body)) lastTrace.stopped = true;
   });
 
   // Legacy hosts deduplicated consecutive identical "Spawned subagent New session (...)" notices, leaving one notice

@@ -1161,7 +1161,8 @@ impl Db {
 
     pub fn enqueue(&self, thread_id: &str, message: &QueuedMessage) {
         let _ = self.lock().execute(
-            "INSERT INTO queued_messages (id, thread_id, text, attachments, created_at, origin) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO queued_messages (id, thread_id, text, attachments, created_at, origin) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(id) DO UPDATE SET origin = excluded.origin WHERE queued_messages.state = 'queued'",
             params![message.id, thread_id, message.text, serde_json::to_string(&message.attachments).unwrap(), message.created_at,
                 message.origin.as_ref().and_then(|origin| serde_json::to_string(origin).ok())],
         );
