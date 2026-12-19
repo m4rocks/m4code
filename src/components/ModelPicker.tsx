@@ -1,4 +1,4 @@
-import { Bot, Check, ChevronDown, Sparkles, Star } from "lucide-react";
+import { Bot, Check, ChevronDown, Star } from "lucide-react";
 import { useState } from "react";
 
 import { ComposerChip } from "@/components/ComposerChip";
@@ -17,6 +17,7 @@ import { writeSetting } from "@/settings/writer";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from "@/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
 import { Slider } from "@/ui/slider";
+import { Switch } from "@/ui/switch";
 
 export interface ModelChoice {
   harness: Harness;
@@ -83,7 +84,6 @@ export function stepChoice(row: ChoiceRow, delta: number): string | null {
 }
 
 const DEFAULT_VALUE = "__model_default__";
-const AUTO_VALUE = "__model_auto__";
 
 /**
  * Shared searchable model picker used in the composer and Settings → Sessions: models grouped by harness
@@ -251,7 +251,7 @@ export function ModelPicker({
   className,
   favorites: favoritesProp,
   onToggleFavorite: onToggleFavoriteProp,
-  auto,
+  autoEffort,
 }: {
   picker: PickerModel;
   disabled?: boolean;
@@ -266,8 +266,8 @@ export function ModelPicker({
   /** Overrides the persisted `client.favoriteModels` list (mainly for tests). */
   favorites?: readonly string[];
   onToggleFavorite?: (key: string) => void;
-  /** Offers Auto above the models: m4code then picks the model for each task. Picking a model turns it off. */
-  auto?: { selected: boolean; onPick: () => void };
+  /** Auto effort: m4code sets the thinking level from the task. Picking a level on the slider turns it off. */
+  autoEffort?: { on: boolean; onChange: (on: boolean) => void };
 }) {
   const [open, setOpen] = useState(false);
   const settings = useAppStore((state) => state.settings);
@@ -284,19 +284,16 @@ export function ModelPicker({
     .map((key) => modelByKey.get(key))
     .filter((model): model is ModelChoice => model !== undefined);
 
-  const autoOn = auto?.selected === true;
-  const selectedKey = autoOn
-    ? AUTO_VALUE
-    : picker.defaultOption?.selected
+  const selectedKey = picker.defaultOption?.selected
     ? DEFAULT_VALUE
     : `${picker.selected.harness}:${picker.selected.model}`;
   const defaultCommandValue =
     !picker.defaultOption?.selected && favoriteSet.has(selectedKey) && modelByKey.has(selectedKey)
       ? `fav:${selectedKey}`
       : selectedKey;
-  const hasFooter = picker.thinking !== null && !autoOn;
+  const hasFooter = picker.thinking !== null;
   const isComposer = appearance === "composer";
-  const isDisabled = disabled || (picker.models.length === 0 && !picker.defaultOption && picker.thinking === null && !auto);
+  const isDisabled = disabled || (picker.models.length === 0 && !picker.defaultOption && picker.thinking === null);
 
   return (
     <Popover open={!isDisabled && open} onOpenChange={setOpen} modal={modal}>
@@ -304,13 +301,11 @@ export function ModelPicker({
         <ComposerChip
           tone={isComposer ? "ghost" : "card"}
           aria-label={
-            ariaLabel ?? (autoOn ? "Model: Auto" : `Model: ${picker.modelName}${picker.effortName ? `, ${picker.effortName} thinking` : ""}`)
+            ariaLabel ?? `Model: ${picker.modelName}${picker.effortName ? `, ${picker.effortName} thinking` : ""}`
           }
           className={cn(isComposer && "max-md:px-0", className)}
         >
-          {autoOn ? (
-            <Sparkles className={cn("size-3.5 shrink-0 text-muted-foreground", isComposer && "max-md:size-[18px]")} aria-hidden="true" />
-          ) : picker.selected.harness ? (
+          {picker.selected.harness ? (
             <HarnessLogo
               harness={picker.selected.harness}
               className={cn(
@@ -321,15 +316,15 @@ export function ModelPicker({
           ) : isComposer ? (
             <Bot className="size-3.5 shrink-0 text-muted-foreground max-md:size-[18px]" aria-hidden="true" />
           ) : null}
-          <span className={cn("max-w-44 truncate", isComposer && "max-md:hidden")}>{autoOn ? "Auto" : picker.modelName}</span>
-          {picker.effortName && !autoOn ? (
+          <span className={cn("max-w-44 truncate", isComposer && "max-md:hidden")}>{picker.modelName}</span>
+          {picker.effortName || autoEffort?.on ? (
             <span
               className={cn(
                 "shrink-0 rounded-sm bg-muted px-1 text-[11px] text-muted-foreground",
                 isComposer && "max-md:hidden",
               )}
             >
-              {picker.effortName}
+              {autoEffort?.on ? ["Auto", picker.effortName].filter(Boolean).join(" · ") : picker.effortName}
             </span>
           ) : null}
           <ChevronDown
@@ -369,21 +364,6 @@ export function ModelPicker({
           <CommandInput placeholder="Search models" aria-label="Search models" />
           <CommandList className="max-h-[300px] min-h-0 flex-1">
             <CommandEmpty className="py-3 text-center text-xs text-subtle-foreground">No models match.</CommandEmpty>
-            {auto ? (
-              <>
-                <CommandGroup>
-                  <CommandItem value={AUTO_VALUE} keywords={["auto", "automatic"]} onSelect={() => { auto.onPick(); setOpen(false); }}>
-                    <Sparkles className="size-[15px] shrink-0 text-muted-foreground" aria-hidden="true" />
-                    <span className="flex min-w-0 flex-1 flex-col">
-                      <span className="truncate">Auto</span>
-                      <span className="truncate text-xs text-muted-foreground">Picks a model for each task</span>
-                    </span>
-                    {autoOn ? <Check className="size-[15px]" aria-hidden="true" /> : null}
-                  </CommandItem>
-                </CommandGroup>
-                <CommandSeparator />
-              </>
-            ) : null}
             {picker.defaultOption ? (
               <CommandGroup>
                 <CommandItem
@@ -439,10 +419,19 @@ export function ModelPicker({
           </CommandList>
         </Command>
 
-        {picker.thinking && !autoOn ? (
+        {picker.thinking ? (
           // A rule ends the scrolling list above, so its last heading never runs into the slider.
-          <div className="border-t border-border px-3 pt-3">
-            <ThinkingSlider row={picker.thinking} />
+          <div className="flex flex-col gap-3 border-t border-border px-3 pt-3">
+            {autoEffort && picker.thinking.choices.length > 1 ? (
+              <label className="flex items-center justify-between gap-2 px-1 text-[13px]">
+                <span className="flex flex-col">
+                  <span>Auto effort</span>
+                  <span className="text-[12px] text-subtle-foreground">Thinks more for hard tasks, less for small ones</span>
+                </span>
+                <Switch aria-label="Auto effort" checked={autoEffort.on} onCheckedChange={autoEffort.onChange} />
+              </label>
+            ) : null}
+            <ThinkingSlider row={autoEffort?.on ? { ...picker.thinking, onPick: (value) => { autoEffort.onChange(false); picker.thinking?.onPick(value); } } : picker.thinking} />
           </div>
         ) : null}
       </PopoverContent>

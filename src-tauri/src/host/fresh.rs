@@ -21,12 +21,11 @@ const FALLBACK_SUMMARY_MAX_BYTES: usize = 6_000;
 
 pub(super) const LIVE_BRIEF: &str = "Prepare a short transfer brief for this session. Use only existing context, no tools. Start with HANDOFF: and include the goal, constraints, decisions, changed files, verification results, blockers and next steps.";
 
-/// Never launch a new adapter to summarize an existing session. A cold or exhausted session
-/// can transfer its saved history without spending another turn.
+/// A brief the outgoing session writes while its cache is warm, so the next agent starts from the session's own
+/// summary. Never launches a new adapter: a cold or busy session hands over its saved history instead.
 pub(super) async fn live_brief(host: &Host, id: &str) -> Option<String> {
     let actor = host.running_session(id)?;
-    if host.db.thread(id)?.status != ThreadStatus::Idle || host.db.thread_meta(id)["autoRole"].is_null()
-        || !super::intelligence::can_spend(host, id) {
+    if host.db.thread(id)?.status != ThreadStatus::Idle || super::intelligence::config(host)["suggestions"] != true {
         return None;
     }
     let (tx, rx) = tokio::sync::oneshot::channel();
@@ -86,13 +85,9 @@ pub async fn continue_fresh(host: &Arc<Host>, id: &str) -> Result<ThreadSummary,
         ));
     }
     let entries = host.db.entries(id);
-    if !super::intelligence::can_spend(host, id) {
-        return Err(RpcError::new(ErrorCode::BadRequest, "Reserve protected. Wait for a reset before starting a fresh session."));
-    }
-    let summary = if !host.db.thread_meta(id)["autoRole"].is_null() {
-        live_brief(host, id).await.unwrap_or_else(|| structured_summary(&source.title, &entries, FALLBACK_SUMMARY_MAX_BYTES))
-    } else {
-        summarise(host, &source.title, &entries).await
+    let summary = match live_brief(host, id).await {
+        Some(brief) => brief,
+        None => summarise(host, &source.title, &entries).await,
     };
     // The new session is created as a client would create it, so project, worktree and permission rules stay in one place.
     let created = create_thread_in(
@@ -116,10 +111,11 @@ pub async fn continue_fresh(host: &Arc<Host>, id: &str) -> Result<ThreadSummary,
     )
     .await?;
     let title = title_for(&source.title);
-    let role = host.db.thread_meta(id)["autoRole"].clone();
-    if !role.is_null() {
+    let source_meta = host.db.thread_meta(id);
+    if source_meta["autoEffort"] == true {
         let mut meta = host.db.thread_meta(&created.id);
-        meta["autoRole"] = role;
+        meta["autoEffort"] = json!(true);
+        meta["autoLevel"] = source_meta["autoLevel"].clone();
         host.db.set_thread_meta(&created.id, &meta);
     }
     host.db.set_title(&created.id, &title);

@@ -1,4 +1,5 @@
-//! Observations contain only measurements and routing metadata, never prompts or replies.
+//! Auto effort, agent suggestions and the observations they learn from. Observations hold only measurements and
+//! settings, never prompts or replies.
 use super::Host;
 use crate::protocol::{ErrorCode, RpcError};
 use crate::store::db::now_ms;
@@ -40,8 +41,8 @@ fn valid(row: &Value) -> bool {
         && row.as_object().is_some_and(|obj| obj.iter().all(|(key,v)| match key.as_str() {
             "role"|"model"|"harness"|"effort"|"reason"|"id"|"at"|"updated" => true,
             "kind"|"feedback" => v.as_str().is_some_and(|s| s.len() <= 64),
-            "failed" | "rewound" => v.is_boolean(),
-            "input"|"output"|"cached"|"written"|"durationMs"|"entry"|"context" => v.is_u64(),
+            "failed" | "rewound" | "bust" => v.is_boolean(),
+            "input"|"output"|"cached"|"written"|"durationMs"|"entry"|"context"|"gap" => v.is_u64(),
             "quota"|"forecast" => v.as_f64().is_some_and(|n| (0.0..=100.0).contains(&n)),
             _ => false,
         }))
@@ -78,10 +79,17 @@ pub(super) fn call(host: &Host, method: &str, p: Value) -> Result<Value, RpcErro
     match method {
         "intelligence.session" => {
             let meta = host.db.thread_meta(p["id"].as_str().ok_or_else(invalid)?);
-            Ok(json!({"role":meta["autoRole"], "reason":meta["autoReason"], "hint":meta["autoHint"]}))
+            Ok(json!({"autoEffort": meta["autoEffort"] == true, "level": meta["autoLevel"], "hint": meta["autoHint"]}))
         }
+        "intelligence.autoEffort" => {
+            let id = p["id"].as_str().ok_or_else(invalid)?;
+            let mut meta = host.db.thread_meta(id);
+            meta["autoEffort"] = json!(p["on"] == true);
+            host.db.set_thread_meta(id, &meta);
+            Ok(json!(true))
+        }
+        "intelligence.nudge" => Ok(nudge(host, p["id"].as_str(), p["harness"].as_str()).unwrap_or(Value::Null)),
         "intelligence.forecast" => Ok(forecast(host)),
-        "intelligence.roster" => { let (roster, suggested) = roster(host, &config(host)); Ok(json!({"roster": roster, "suggested": suggested})) }
         "intelligence.history" => Ok(json!(history(host, 10_000))),
         "intelligence.import" => Ok(json!(merge(host, serde_json::from_value(p["rows"].clone()).map_err(|_| invalid())?)?)),
         "intelligence.feedback" => {
@@ -90,7 +98,7 @@ pub(super) fn call(host: &Host, method: &str, p: Value) -> Result<Value, RpcErro
             let id = p["id"].as_str().or_else(|| meta["observations"].as_object()?.iter()
                 .filter_map(|(index,id)| Some((index.parse::<u64>().ok()?,id.as_str()?)))
                 .filter(|(index,_)| *index <= entry).max_by_key(|(index,_)| *index).map(|(_,id)| id))
-                .ok_or_else(|| RpcError::new(ErrorCode::BadRequest, "No Auto observation for this message."))?;
+                .ok_or_else(|| RpcError::new(ErrorCode::BadRequest, "No observation for this message."))?;
             let raw: String = host.db.lock().query_row("SELECT data FROM observations WHERE id=?", [id], |r| r.get(0)).map_err(|_| invalid())?;
             let mut row: Value = serde_json::from_str(&raw)?;
             row["updated"] = json!(now_ms());
@@ -101,15 +109,19 @@ pub(super) fn call(host: &Host, method: &str, p: Value) -> Result<Value, RpcErro
     }
 }
 
+/// Records a finished turn. `gap` is how long the session sat idle before it, and `bust` marks a turn whose cache was
+/// lost for a known reason (a compaction, a rewind, a model or effort change), so it never counts as an expiry.
 pub(super) fn record(host: &Host, id: &str, entry: usize, start: i64, result: Option<&Value>, kind: &str) {
+    let c = config(host);
+    if c["autoEffort"] != true && c["suggestions"] != true { return; }
     let mut meta = host.db.thread_meta(id);
-    let Some(role) = meta["autoRole"].as_str() else { return };
     let Some(thread) = host.db.thread(id) else { return };
     let at = now_ms();
+    let level = if meta["autoEffort"] == true { meta["autoLevel"].as_str().unwrap_or("Normal") } else { "Manual" };
     let mut row = json!({
         "id": uuid::Uuid::now_v7().to_string(), "at": at, "durationMs": (at-start).max(0),
-        "role": role, "model": thread.model.unwrap_or_default(), "effort": thread.effort.unwrap_or_default(),
-        "harness": thread.harness.key(), "kind": kind, "entry": entry, "reason": meta["autoReason"].as_str().unwrap_or("Continued session"),
+        "role": level, "model": thread.model.clone().unwrap_or_default(), "effort": thread.effort.clone().unwrap_or_default(),
+        "harness": thread.harness.key(), "kind": kind, "entry": entry, "reason": "",
         "failed": result.is_none_or(|v| v["stopReason"] != "end_turn")
     });
     if let Some(u) = result.and_then(|v| crate::harness::thread::TurnUsage::parse(&v["usage"])) {
@@ -118,12 +130,19 @@ pub(super) fn record(host: &Host, id: &str, entry: usize, start: i64, result: Op
         row["cached"] = json!(u.cached_read_tokens);
         row["written"] = json!(u.cached_write_tokens);
     }
-    if kind == "turn" {
-        if let Some(predicted) = meta["autoCost"].as_f64() { row["forecast"] = json!(predicted); }
-        if let Some(context) = thread.context { row["context"] = json!(context.used); }
-        meta["observations"][entry.to_string()] = row["id"].clone();
-        host.db.set_thread_meta(id, &meta);
+    match kind {
+        "turn" => {
+            if let Some(last) = meta["lastTurnEnd"].as_i64() { row["gap"] = json!((start - last).max(0)); }
+            if meta.as_object_mut().and_then(|o| o.remove("cacheBust")).is_some() { row["bust"] = json!(true); }
+            if let Some(context) = thread.context { row["context"] = json!(context.used); }
+            meta["observations"][entry.to_string()] = row["id"].clone();
+            meta["lastTurnEnd"] = json!(at);
+        }
+        // A compaction rewrites the conversation: whatever comes next starts cold.
+        "compact" => { meta["cacheBust"] = json!("compaction"); meta["lastTurnEnd"] = json!(at); }
+        _ => {}
     }
+    host.db.set_thread_meta(id, &meta);
     if let Err(e) = merge(host, vec![row]) {
         tracing::warn!("Could not record observation: {}", e.message);
     }
@@ -132,7 +151,6 @@ pub(super) fn record(host: &Host, id: &str, entry: usize, start: i64, result: Op
 /// Attribute a weekly delta only when a single local run spans the readings.
 /// Other clients may spend against the same account, so this is always an estimate.
 pub(super) fn observe_windows(host: &Host, harness: Harness, before: &[crate::store::db::StoredWindow]) {
-    if config(host)["enabled"] != true { return; }
     let windows = host.db.usage_windows();
     for w in windows.iter().filter(|w| w.harness == harness.key() && w.id.ends_with("seven_day")) {
         let Some(old) = before.iter().find(|r| r.harness == w.harness && r.id == w.id && r.resets_at.is_some() && r.resets_at == w.resets_at) else { continue };
@@ -155,112 +173,155 @@ pub(super) fn observe_windows(host: &Host, harness: Harness, before: &[crate::st
 }
 
 pub(super) mod policy;
-pub(super) mod backlog;
+
 
 use crate::harness::Harness;
-use crate::protocol::ThreadStatus;
+use crate::harness::defaults::Effort;
+use crate::protocol::ThreadSummary;
 
-#[derive(Debug)]
-pub(super) struct Decision {
-    pub role: String,
-    pub harness: Harness,
-    pub model: String,
-    pub effort: Option<String>,
-    pub instructions: String,
-    pub reason: String,
-    pub cost: f64,
-}
-
-/// Auto and its recommended options are on until the user turns them off. Protect reserve stays opt-in: with no
-/// usage reading it refuses work, which would block anyone whose harness reports no limits.
+/// Auto effort and agent suggestions start on. The reserve is only a warning: the share of a window below which
+/// m4code suggests another agent.
 pub(super) fn config(host: &Host) -> Value {
     with_defaults(host.db.setting("environment", "client").unwrap_or_default()["intelligence"].take())
 }
 
 fn with_defaults(saved: Value) -> Value {
-    let mut c = json!({"enabled": true, "delegation": true, "background": true, "strict": false,
-        "strategy": "Auto", "reserve": 15, "concurrency": 1});
+    let mut c = json!({"autoEffort": true, "suggestions": true, "reserve": 15});
     if let (Some(base), Value::Object(saved)) = (c.as_object_mut(), saved) { base.extend(saved); }
     c
 }
 
-/// The work Auto tells apart is Think, Build, Review and Quick; each roster entry is tagged with the roles it may
-/// take. A role from before the roster, mapped onto the four that remain, so old sessions and observations still count.
-pub(super) fn normalize(role: &str) -> Option<&'static str> {
-    Some(match role {
-        "Think" | "Brainstormer" | "Architect" | "Advisor" | "Debugger" | "Researcher" | "Premium" => "Think",
-        "Build" | "Engineer" | "Designer" | "Standard" => "Build",
-        "Review" | "Reviewer" => "Review",
-        "Quick" | "Quick tasks" | "Fast" => "Quick",
-        _ => return None,
-    })
+/// How much thinking a task needs, read from the user's words: never from a plain follow-up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Level { Light, Normal, Hard }
+
+impl Level {
+    fn of(text: &str) -> Option<Self> {
+        policy::signal(text).map(|role| match role {
+            "Think" | "Review" => Self::Hard,
+            "Quick" => Self::Light,
+            _ => Self::Normal,
+        })
+    }
+    fn parse(name: &str) -> Option<Self> {
+        match name.to_ascii_lowercase().as_str() { "light" => Some(Self::Light), "normal" => Some(Self::Normal), "hard" => Some(Self::Hard), _ => None }
+    }
+    fn label(self) -> &'static str {
+        match self { Self::Light => "Light", Self::Normal => "Normal", Self::Hard => "Hard" }
+    }
 }
 
-/// Names that mark a small, fast model. Such a model is suggested for quick work only.
-fn fast(id: &str) -> bool {
-    let id = id.to_lowercase();
-    ["haiku", "mini", "flash", "fast", "lite", "nano", "small"].iter().any(|m| id.contains(m))
-}
-
-/// The user's roster, or, while they have none, a short one suggested for them: their favorite models when they have
-/// starred any, otherwise each agent's first main model and first small one.
-pub(super) fn roster(host: &Host, c: &Value) -> (Vec<Value>, bool) {
-    if let Some(saved) = c["roster"].as_array().filter(|r| !r.is_empty()) { return (saved.clone(), false); }
+/// The efforts a model accepts, lowest first.
+fn efforts(host: &Host, harness: Harness, model: Option<&str>) -> Vec<Effort> {
     let infos = host.harnesses();
-    let available: Vec<(&str, &str)> = infos.iter().filter(|h| h.enabled && h.problem.is_none())
-        .flat_map(|h| h.models.iter().map(|m| (h.harness.key(), m.id.as_str()))).collect();
-    let client = host.db.setting("environment", "client").unwrap_or_default();
-    let favorites: Vec<(&str, &str)> = client["favoriteModels"].as_array().into_iter().flatten()
-        .filter_map(|k| k.as_str()?.split_once(':'))
-        .filter_map(|(h, m)| available.iter().copied().find(|&(ah, am)| ah == h && am == m)).collect();
-    let picks = if favorites.is_empty() {
-        let mut picks = Vec::new();
-        for h in infos.iter().filter(|h| h.enabled && h.problem.is_none()) {
-            let key = h.harness.key();
-            picks.extend(h.models.iter().find(|m| !fast(&m.id)).map(|m| (key, m.id.as_str())));
-            picks.extend(h.models.iter().find(|m| fast(&m.id)).map(|m| (key, m.id.as_str())));
-        }
-        picks
-    } else { favorites };
-    let suggested = picks.into_iter().map(|(harness, model)| json!({
-        "harness": harness, "model": model, "effort": "",
-        "roles": if fast(model) { json!(["Quick"]) } else { json!(["Think", "Build", "Review"]) },
-    })).collect();
-    (suggested, true)
+    let Some(info) = infos.iter().find(|h| h.harness == harness) else { return vec![] };
+    let listed = model.and_then(|m| info.models.iter().find(|x| x.id == m)).and_then(|m| m.efforts.clone()).unwrap_or_else(|| info.efforts.clone());
+    Effort::ALL.into_iter().filter(|e| listed.contains(e)).collect()
 }
 
-/// The role to reassess with at a task boundary, if the boundary asks for a different one. The active agent's
-/// `suggest_role` hint counts once; otherwise only explicit words in the user's message do.
-pub(super) fn phase_shift(host: &Host, id: &str, previous: &str, text: &str) -> Option<String> {
+/// The effort for a level on a model. `None` keeps the harness's own default. Max is never chosen: it is the user's to pick.
+fn effort_for(level: Level, levels: &[Effort], default: Option<Effort>) -> Option<Effort> {
+    let usable: Vec<Effort> = levels.iter().copied().filter(|e| *e != Effort::Max).collect();
+    match level {
+        _ if usable.is_empty() => None,
+        Level::Light => Some(if usable.contains(&Effort::Low) { Effort::Low } else { usable[0] }),
+        Level::Normal => default.filter(|d| levels.contains(d)),
+        Level::Hard => Some(if usable.contains(&Effort::High) { Effort::High } else { *usable.last().unwrap() }),
+    }
+}
+
+/// One step above `current`, short of Max.
+fn step_up(current: Option<&str>, levels: &[Effort]) -> Option<Effort> {
+    let usable: Vec<Effort> = levels.iter().copied().filter(|e| *e != Effort::Max).collect();
+    let at = current.and_then(|c| usable.iter().position(|e| e.name() == c));
+    match at {
+        Some(i) => usable.get(i + 1).copied(),
+        None => effort_for(Level::Hard, levels, None),
+    }
+}
+
+/// Models that keep their cache when the effort changes mid-session (Claude Code's prompt caching notes: Fable 5.1
+/// and later, and the 5.5 family). Everywhere else a change rereads the whole conversation.
+fn effort_keeps_cache(harness: Harness, model: Option<&str>) -> bool {
+    let model = model.unwrap_or_default().to_ascii_lowercase();
+    harness == Harness::Claude && (["opus-5-5", "sonnet-5-5", "haiku-5-5"].iter().any(|m| model.contains(m)) || model.contains("fable"))
+}
+
+/// The effort a new Auto session starts with: the level its first message asks for, or the user's own effort.
+pub(super) fn first_effort(host: &Host, harness: Harness, model: Option<&str>, prompt: &str) -> (Level, Option<String>) {
+    let level = Level::of(prompt).unwrap_or(Level::Normal);
+    let default = host.settings().new_session.effort;
+    (level, effort_for(level, &efforts(host, harness, model), default).map(|e| e.name().to_owned()))
+}
+
+pub(super) fn start_auto(host: &Host, id: &str, level: Level) {
     let mut meta = host.db.thread_meta(id);
-    let hint = meta.as_object_mut().and_then(|o| o.remove("autoHint"));
-    if hint.is_some() { host.db.set_thread_meta(id, &meta); }
-    let role = hint.as_ref().and_then(|h| h["role"].as_str()).and_then(normalize).or_else(|| policy::signal(text))?;
-    (Some(role) != normalize(previous)).then(|| role.to_owned())
+    meta["autoEffort"] = json!(true);
+    meta["autoLevel"] = json!(level.label());
+    host.db.set_thread_meta(id, &meta);
 }
 
-/// Whether the session's last two Auto turns both failed or were rewound: a stall, which drops the preference for
-/// staying on the current model so the next message can escalate.
-pub(super) fn stalled(host: &Host, id: &str) -> bool {
+/// Whether the session's cache is most likely gone: lost for a known reason, or idle past its lifetime.
+fn cold(host: &Host, thread: &ThreadSummary) -> bool {
+    !host.db.thread_meta(&thread.id)["cacheBust"].is_null() || host.live_state(&thread.id).cache_expired == Some(true)
+}
+
+/// The effort to switch to before this message, if any. Effort moves at a clear change of task, an agent's hint, or
+/// after the last turn failed twice or was rated too shallow; on most models it moves only while the cache is cold,
+/// because changing it rereads the whole conversation.
+pub(super) fn next_effort(host: &Host, thread: &ThreadSummary, text: &str) -> Option<String> {
+    let mut meta = host.db.thread_meta(&thread.id);
+    if config(host)["autoEffort"] != true || meta["autoEffort"] != true || text.trim_start().starts_with('/') { return None; }
+    let hint = meta.as_object_mut().and_then(|o| o.remove("autoHint")).and_then(|h| h.as_str().and_then(Level::parse));
+    if hint.is_some() { host.db.set_thread_meta(&thread.id, &meta); }
+    let levels = efforts(host, thread.harness, thread.model.as_deref());
+    let current = thread.effort.as_deref();
+    let escalate = struggling(host, &thread.id);
+    let (level, target) = if escalate {
+        (Level::Hard, step_up(current, &levels))
+    } else {
+        let level = hint.or_else(|| Level::of(text))?;
+        (level, effort_for(level, &levels, host.settings().new_session.effort))
+    };
+    let target = target.map(|e| e.name().to_owned());
+    if target.is_none() || target.as_deref() == current { return None; }
+    let keeps = effort_keeps_cache(thread.harness, thread.model.as_deref());
+    if !(escalate || keeps || cold(host, thread)) { return None; }
+    let mut meta = host.db.thread_meta(&thread.id);
+    meta["autoLevel"] = json!(level.label());
+    if !keeps { meta["cacheBust"] = json!("effort"); }
+    host.db.set_thread_meta(&thread.id, &meta);
+    target
+}
+
+/// The last two turns failed or were undone, or the last one was rated too shallow.
+fn struggling(host: &Host, id: &str) -> bool {
+    let rows = recent(host, id, 2);
+    rows.first().is_some_and(|r| r["feedback"] == "Too shallow")
+        || rows.len() == 2 && rows.iter().all(|r| r["failed"] == true || r["rewound"] == true)
+}
+
+/// The session's latest turn observations, newest first.
+fn recent(host: &Host, id: &str, n: usize) -> Vec<Value> {
     let meta = host.db.thread_meta(id);
-    let Some(map) = meta["observations"].as_object() else { return false };
-    let mut recent: Vec<(usize, &str)> = map.iter().filter_map(|(i, key)| Some((i.parse().ok()?, key.as_str()?))).collect();
-    recent.sort_unstable_by_key(|(index, _)| std::cmp::Reverse(*index));
-    recent.len() >= 2 && recent.iter().take(2).all(|(_, key)| {
+    let Some(map) = meta["observations"].as_object() else { return vec![] };
+    let mut keys: Vec<(usize, &str)> = map.iter().filter_map(|(i, key)| Some((i.parse().ok()?, key.as_str()?))).collect();
+    keys.sort_unstable_by_key(|(index, _)| std::cmp::Reverse(*index));
+    keys.into_iter().take(n).filter_map(|(_, key)| {
         host.db.lock().query_row("SELECT data FROM observations WHERE id=?", [key], |r| r.get::<_, String>(0)).ok()
-            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-            .is_some_and(|row| row["failed"] == true || row["rewound"] == true)
-    })
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+    }).collect()
 }
 
-/// A rewind undoes the turns from `from` on: their observations count against the choice that made them.
+/// A rewind undoes the turns from `from` on: their observations count against the setting that made them, and the
+/// conversation that follows starts cold.
 pub(super) fn rewound(host: &Host, id: &str, from: usize) {
     let mut meta = host.db.thread_meta(id);
-    let Some(map) = meta["observations"].as_object_mut() else { return };
-    let gone: Vec<String> = map.iter().filter(|(index, _)| index.parse::<usize>().is_ok_and(|i| i >= from))
-        .filter_map(|(_, key)| key.as_str().map(str::to_owned)).collect();
-    if gone.is_empty() { return; }
-    map.retain(|index, _| index.parse::<usize>().is_ok_and(|i| i < from));
+    meta["cacheBust"] = json!("rewind");
+    let gone: Vec<String> = meta["observations"].as_object().map(|map| map.iter()
+        .filter(|(index, _)| index.parse::<usize>().is_ok_and(|i| i >= from))
+        .filter_map(|(_, key)| key.as_str().map(str::to_owned)).collect()).unwrap_or_default();
+    if let Some(map) = meta["observations"].as_object_mut() { map.retain(|index, _| index.parse::<usize>().is_ok_and(|i| i < from)); }
     host.db.set_thread_meta(id, &meta);
     for key in gone {
         let Ok(raw) = host.db.lock().query_row("SELECT data FROM observations WHERE id=?", [&key], |r| r.get::<_, String>(0)) else { continue };
@@ -271,159 +332,124 @@ pub(super) fn rewound(host: &Host, id: &str, from: usize) {
     }
 }
 
-pub(super) fn can_spend(host: &Host, id: &str) -> bool {
-    let c = config(host);
-    if c["strict"] != true || c["enabled"] != true { return true; }
-    let meta = host.db.thread_meta(id);
-    let Some(role) = meta["autoRole"].as_str() else { return true };
-    let Some(thread) = host.db.thread(id) else { return false };
-    select(host, role, "", false, None, Some(&thread)).is_ok_and(|d| d.harness == thread.harness
-        && Some(d.model) == thread.model && (d.effort.is_none() || d.effort == thread.effort))
+/// A change that rereads the whole conversation on the next turn: a model change, a manual effort change, a handoff.
+pub(super) fn bust(host: &Host, id: &str, why: &str) {
+    let mut meta = host.db.thread_meta(id);
+    meta["cacheBust"] = json!(why);
+    host.db.set_thread_meta(id, &meta);
 }
 
+/// The agent's `suggest_effort` hint, applied at the user's next message.
 pub(super) fn hint(host: &Host, id: &str, args: &Value) -> Result<String, String> {
     let mut meta = host.db.thread_meta(id);
-    if meta["autoRole"].is_null() { return Err("This is a manual session.".into()); }
-    let Some(role) = normalize(args["role"].as_str().unwrap_or_default()) else { return Err("Unknown role. Use Think, Build, Review or Quick.".into()) };
-    let Some(complexity @ ("low"|"medium"|"high")) = args["complexity"].as_str() else { return Err("Unknown complexity.".into()); };
-    meta["autoHint"] = json!({"role":role, "complexity":complexity});
+    if meta["autoEffort"] != true { return Err("Auto effort is off for this session.".into()); }
+    let Some(level) = args["level"].as_str().and_then(Level::parse) else { return Err("Use light, normal or hard.".into()) };
+    meta["autoHint"] = json!(level.label());
     host.db.set_thread_meta(id, &meta);
-    Ok("Suggestion recorded. Continue the current session; Auto reconsiders at the user's next message.".into())
+    Ok("Noted. m4code adjusts the effort at the user's next message if it can do so without losing the cache.".into())
+}
+
+/// How long an agent's cache lasts on this account, measured from past turns: the shortest idle gap after which the
+/// cache came back empty, provided it is longer than every gap after which it was still there. `None` until both
+/// have been seen.
+pub(super) fn measured_minutes(host: &Host, harness: Harness) -> Option<i64> {
+    let rows = history(host, 2_000);
+    let samples: Vec<(i64, bool)> = rows.iter().filter(|r| r["harness"] == harness.key() && r["kind"] == "turn" && r["bust"] != true)
+        .filter_map(|r| {
+            let (gap, input, cached) = (r["gap"].as_i64()?, r["input"].as_u64()?, r["cached"].as_u64()?);
+            (input >= 2_000).then(|| (gap, cached as f64 / input as f64))
+        })
+        .filter_map(|(gap, ratio)| if ratio >= 0.5 { Some((gap, true)) } else if ratio < 0.1 { Some((gap, false)) } else { None })
+        .collect();
+    let warm = samples.iter().filter(|s| s.1).map(|s| s.0).max()?;
+    let expired = samples.iter().filter(|s| !s.1 && s.0 > warm).map(|s| s.0).min()?;
+    Some((expired / 60_000).max(1))
+}
+
+/// What is left of an agent's tightest usage window.
+#[derive(Clone)]
+struct Room { left: f64, label: String, reset: Option<i64>, ahead: f32 }
+
+/// An agent's tightest usage window, from a reading less than an hour old.
+fn headroom(host: &Host, harness: Harness) -> Option<Room> {
+    let now = now_ms();
+    let windows = host.db.usage_windows();
+    super::usage::model_windows(&windows, harness, None).into_iter()
+        .filter(|w| w.resets_at.is_none_or(|end| end > now) && now - w.checked_at < 3_600_000)
+        .filter_map(|w| Some(Room {
+            left: 100.0 - f64::from(w.used_pct?), label: w.label.clone(), reset: w.resets_at,
+            ahead: match super::usage::pace(w.used_pct, w.resets_at, w.duration_mins, now) { crate::protocol::Pace::Ahead { points } => points, _ => 0.0 },
+        }))
+        .min_by(|a, b| a.left.total_cmp(&b.left))
+}
+
+fn until(reset: Option<i64>) -> String {
+    let Some(end) = reset else { return "an unknown time".into() };
+    let minutes = ((end - now_ms()) / 60_000).max(1);
+    if minutes < 90 { format!("{minutes} min") } else if minutes < 48 * 60 { format!("{}h", minutes / 60) } else { format!("{}d", minutes / 1440) }
+}
+
+/// A model to suggest on another agent: one the user starred there, the new-session model if that agent is the
+/// default one, or its first model.
+fn model_on(host: &Host, harness: Harness) -> Option<String> {
+    let client = host.db.setting("environment", "client").unwrap_or_default();
+    let starred = client["favoriteModels"].as_array().into_iter().flatten().filter_map(Value::as_str)
+        .filter_map(|k| k.split_once(':')).find(|(h, _)| *h == harness.key()).map(|(_, m)| m.to_owned());
+    let settings = host.settings();
+    let infos = host.harnesses();
+    let info = infos.iter().find(|h| h.harness == harness)?;
+    starred.filter(|m| info.models.iter().any(|x| &x.id == m))
+        .or_else(|| (settings.harness == harness).then(|| settings.new_session.model.clone()).flatten())
+        .or_else(|| info.models.first().map(|m| m.id.clone()))
+}
+
+/// One suggestion to use another agent, when there is a clear reason: the current agent is low or spending too fast,
+/// the session's cache is gone so switching is cheap, or another agent is about to reset with most of its window unused.
+pub(super) fn nudge(host: &Host, id: Option<&str>, harness: Option<&str>) -> Option<Value> {
+    let c = config(host);
+    if c["suggestions"] != true { return None; }
+    let thread = id.and_then(|id| host.db.thread(id));
+    // Never in the middle of a turn, and never to a subagent: its parent chose its agent.
+    use crate::protocol::ThreadStatus::{NeedsYou, Starting, Working};
+    if thread.as_ref().is_some_and(|t| matches!(t.status, Working | Starting | NeedsYou) || t.is_subagent()) { return None; }
+    let current = thread.as_ref().map(|t| t.harness).or_else(|| harness.and_then(|k| Harness::registered().find(|h| h.key() == k)))?;
+    let Room { left, label, reset, ahead } = headroom(host, current)?;
+    let reserve = c["reserve"].as_f64().unwrap_or(15.0);
+    let others: Vec<(Harness, Room)> = host.harnesses().iter()
+        .filter(|h| h.enabled && h.problem.is_none() && h.harness != current && !h.models.is_empty())
+        .filter_map(|h| Some((h.harness, headroom(host, h.harness)?))).collect();
+    let (best, room) = others.iter().max_by(|a, b| a.1.left.total_cmp(&b.1.left)).cloned()?;
+    let best_left = room.left;
+    let (name, other) = (current.name(), best.name());
+    let soon = others.iter().filter(|(h, r)| thread.is_none() && *h != current && r.left >= 50.0 && r.left > left
+        && r.reset.is_some_and(|end| end - now_ms() < 90 * 60_000)).max_by(|a, b| a.1.left.total_cmp(&b.1.left)).cloned();
+    let (kind, text, target) = if left <= reserve && best_left >= left + 20.0 {
+        ("limit", format!("{name} has {left:.0}% of its {label} limit left (resets in {}). {other} has {best_left:.0}%.", until(reset)), best)
+    } else if thread.as_ref().is_some_and(|t| cold(host, t)) && best_left >= left + 25.0 {
+        ("cache", format!("This session's cache has most likely expired, so switching costs little now. {other} has {best_left:.0}% left, {name} {left:.0}%."), best)
+    } else if ahead >= 15.0 && best_left >= left + 25.0 {
+        ("pace", format!("At this pace {name} runs out before its {label} limit resets in {}. {other} has {best_left:.0}% left.", until(reset)), best)
+    } else if let Some((h, r)) = soon {
+        ("unused", format!("{} resets in {} with {:.0}% unused.", h.name(), until(r.reset), r.left), h)
+    } else {
+        return None;
+    };
+    Some(json!({"kind": kind, "text": text, "harness": target.key(), "model": model_on(host, target)}))
 }
 
 fn forecast(host: &Host) -> Value {
     let now = now_ms();
     let times: Vec<_> = history(host, 2000).into_iter().filter_map(|row| row["at"].as_i64()).collect();
-    let threads = host.db.threads();
     Value::Array(host.db.usage_windows().iter().map(|w| {
-        let held: f64 = threads.iter().filter(|t| t.harness.key() == w.harness && matches!(t.status, ThreadStatus::Starting | ThreadStatus::Working | ThreadStatus::NeedsYou))
-            .map(|t| host.db.thread_meta(&t.id)["autoCost"].as_f64().unwrap_or(1.0)).sum::<f64>().max(0.0);
         let turns = w.resets_at.filter(|&end| end > now && !times.is_empty()).map(|end| policy::demand(now,end,&times).ceil());
-        json!({"harness":w.harness,"id":w.id,"held":held,"turns":turns,"samples":times.len(),"stale":now-w.checked_at>600_000})
+        json!({"harness":w.harness,"id":w.id,"turns":turns,"samples":times.len(),"stale":now-w.checked_at>600_000})
     }).collect())
 }
-
-fn estimate(rows: &[Value], key: &str, model: &str, effort: &str, role: &str) -> (f64, usize, f64) {
-    let mut measured = Vec::new();
-    let mut penalty = 0.0;
-    let mut count = 0;
-    for row in rows.iter().filter(|v| v["harness"] == key && v["model"] == model && v["effort"] == effort
-        && v["role"].as_str().and_then(normalize) == Some(role) && v["kind"] == "turn").take(50) {
-        count += 1;
-        if let Some(q) = row["quota"].as_f64() { measured.push(q); }
-        if row["failed"] == true || row["rewound"] == true { penalty += 1.0; }
-        if let Some(f) = row["feedback"].as_str() { penalty += if f == "Helpful" { -1.0 } else { 1.0 }; }
-    }
-    measured.sort_by(f64::total_cmp);
-    (measured.get(measured.len()*3/4).copied().unwrap_or(1.0).max(0.1), measured.len(), penalty / f64::from(count + 5))
-}
-
-pub(super) fn route(host: &Host, requested: &str, prompt: &str, allow_reserve: bool, targets: Option<&[String]>) -> Result<Decision, RpcError> {
-    select(host, requested, prompt, allow_reserve, targets, None)
-}
-
-pub(super) fn select(host: &Host, requested: &str, prompt: &str, allow_reserve: bool, targets: Option<&[String]>, current: Option<&crate::protocol::ThreadSummary>) -> Result<Decision, RpcError> {
-    let c = config(host);
-    let fail = |msg: &str| RpcError::new(ErrorCode::BadRequest, msg.to_owned());
-    if c["enabled"] != true { return Err(fail("Enable Auto in Intelligence settings first.")); }
-    let role = if requested == "Auto" { policy::classify(prompt) } else { normalize(requested).ok_or_else(|| fail("Unknown role. Use Think, Build, Review or Quick."))? };
-    let (all, suggested) = roster(host, &c);
-    // The models tagged for this work, in roster order; with none tagged, any model on the roster may take it.
-    let tagged: Vec<&Value> = all.iter().filter(|e| e["roles"].as_array().is_some_and(|r| r.iter().any(|v| v == role))).collect();
-    let choices = if tagged.is_empty() { all.iter().collect() } else { tagged };
-    if choices.is_empty() { return Err(fail("Add a model to the Auto roster in Intelligence settings.")); }
-    let infos = host.harnesses();
-    let windows = host.db.usage_windows();
-    let rows = history(host, 2000);
-    let now = now_ms();
-    let times: Vec<_> = rows.iter().filter_map(|row| row["at"].as_i64()).collect();
-    let threads = host.db.threads();
-    let stall = current.is_some_and(|t| stalled(host, &t.id));
-    let mut best = None;
-    let mut highest = f64::NEG_INFINITY;
-    let mut protected = false;
-    for (rank, item) in choices.iter().enumerate() {
-        let Some(info) = infos.iter().find(|h| h.enabled && h.problem.is_none() && item["harness"] == h.harness.key()) else { continue };
-        let key = info.harness.key();
-        if let Some(permission) = current.and_then(|t| t.permission)
-            && !info.permissions.contains(&permission) { continue; }
-        if targets.is_some_and(|list| !list.iter().any(|k| k == key)) { continue; }
-        let Some(model) = info.models.iter().find(|m| item["model"] == m.id) else { continue };
-        let effort = item["effort"].as_str().unwrap_or_default();
-        if !effort.is_empty() && !model.efforts.as_ref().is_some_and(|levels| levels.iter().any(|e| e.name() == effort)) { continue; }
-        let (cost, samples, penalty) = estimate(&rows, key, &model.id, effort, role);
-        // Every running Auto session holds its estimate, this one included while its turn is in flight: a follow-up
-        // queued behind it spends on top of it.
-        let reserved: f64 = threads.iter().filter(|t| t.harness == info.harness && matches!(t.status, ThreadStatus::Starting | ThreadStatus::Working | ThreadStatus::NeedsYou))
-            .map(|t| host.db.thread_meta(&t.id)["autoCost"].as_f64().unwrap_or(1.0)).sum::<f64>().max(0.0);
-        let mut available = 100.0_f64;
-        let mut demand = 1.0_f64;
-        let mut known = false;
-        let mut uncertain = false;
-        for w in super::usage::model_windows(&windows, info.harness, Some(&model.id)) {
-            let (Some(used), Some(end)) = (w.used_pct, w.resets_at) else { uncertain = true; continue };
-            if end <= now { uncertain = true; continue; }
-            known = true;
-            uncertain |= now - w.checked_at > 600_000;
-            available = available.min(100.0 - f64::from(used) - reserved);
-            demand = demand.max(policy::demand(now,end,&times));
-        }
-        if known && available <= 0.0 { continue; }
-        let reserve = c["reserve"].as_f64().unwrap_or(15.0).clamp(0.0,100.0);
-        if c["strict"] == true && !allow_reserve && (!known || uncertain || available-cost < reserve) {
-            protected = true;
-            continue;
-        }
-        let strategy = c["strategy"].as_str().unwrap_or("Auto");
-        let floor = if c["strict"] == true && !allow_reserve { reserve } else { 0.0 };
-        let same = current.is_some_and(|t| t.harness == info.harness && t.model.as_ref() == Some(&model.id)
-            && (effort.is_empty() || t.effort.as_deref() == Some(effort)));
-        let transfer = current.and_then(|t| t.context.as_ref()).map_or(0.0, |ctx| (ctx.used as f64 / 10_000.0).min(40.0));
-        // Continuity wins unless the session has stalled; then the choice that stalled steps aside.
-        let value = policy::score(strategy,rank,if known { available } else { 50.0 },floor,cost,demand)
-            + match (same, stall) { (true, false) => 25.0 + transfer, (true, true) => -30.0, _ => 0.0 }
-            - penalty - if available-cost < reserve { 25.0 } else { 0.0 };
-        if !value.is_finite() || value <= highest { continue; }
-        highest = value;
-        let status = if !known { "Capacity uncertain: no usage reading".to_owned() }
-            else if uncertain { "Capacity uncertain: usage reading is stale or incomplete".to_owned() }
-            else if reserved > 0.05 { format!("{available:.0}% free after {reserved:.1} points reserved for running sessions") }
-            else { format!("{available:.0}% free") };
-        best = Some(Decision {
-            role: role.into(), harness: info.harness, model: model.id.clone(),
-            effort: (!effort.is_empty()).then(|| effort.into()), cost,
-            instructions: String::new(),
-            reason: format!("{role} · {} {} of {} · {status} · {}", if suggested { "suggested model" } else { "roster pick" }, rank + 1, choices.len(),
-                if samples == 0 { "cost not measured yet".to_owned() } else { format!("cost from {samples} measured turns") }),
-        });
-    }
-    best.ok_or_else(|| fail(if protected { "Reserve protected. Override once to proceed with uncertain or low capacity." }
-        else { "No available model and effort for this role. Check Intelligence settings and usage." }))
-}
-
-pub(super) fn assign(host: &Host, id: &str, d: &Decision) {
-    let mut meta = host.db.thread_meta(id);
-    meta["autoRole"] = json!(d.role);
-    meta["autoReason"] = json!(d.reason);
-    meta["autoCost"] = json!(d.cost);
-    meta["autoInstructions"] = json!(d.instructions);
-    host.db.set_thread_meta(id, &meta);
-}
-
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Arc;
-
-    #[test]
-    fn auto_and_its_recommended_options_start_on() {
-        let c = with_defaults(Value::Null);
-        assert_eq!((c["enabled"].clone(), c["delegation"].clone(), c["background"].clone(), c["strict"].clone()),
-            (json!(true), json!(true), json!(true), json!(false)));
-        let off = with_defaults(json!({"enabled": false, "reserve": 30}));
-        assert_eq!((off["enabled"].clone(), off["reserve"].clone(), off["background"].clone()), (json!(false), json!(30), json!(true)));
-    }
 
     const HOUR: i64 = 3_600_000;
 
@@ -435,112 +461,114 @@ mod tests {
         })
     }
 
-    fn host(intelligence: Value, infos: Vec<Value>) -> (tempfile::TempDir, Arc<Host>) {
+    fn host(client: Value, infos: Vec<Value>) -> (tempfile::TempDir, Arc<Host>) {
         let dir = tempfile::tempdir().unwrap();
         let host = Host::open(dir.path().to_path_buf()).unwrap();
-        host.db.set_setting("environment", "client", &json!({"intelligence": intelligence}));
+        host.db.set_setting("environment", "client", &client);
         *host.harnesses.lock().unwrap() = serde_json::from_value(Value::Array(infos)).unwrap();
         (dir, host)
     }
 
-    fn choice(harness: &str, model: &str, effort: &str) -> Value {
-        json!({"harness": harness, "model": model, "effort": effort, "roles": ["Think", "Build", "Review"]})
-    }
-
-    fn reading(host: &Host, harness: &str, used: f32) {
+    fn reading(host: &Host, harness: &str, used: f32, reset_in: i64) {
         let now = now_ms();
-        host.db.save_usage_window(harness, "five_hour", "5-hour", Some(used), Some(now + 3 * HOUR), Some(300));
-        host.db.save_usage_window(harness, "seven_day", "7-day", Some(used), Some(now + 72 * HOUR), Some(10_080));
+        host.db.save_usage_window(harness, "five_hour", "5-hour", Some(used), Some(now + reset_in), Some(300));
     }
 
-    fn premium(roster: Vec<Value>) -> Value {
-        json!({"enabled": true, "strategy": "Auto", "reserve": 15, "roster": roster})
+    fn thread(host: &Host, harness: Harness, model: &str, effort: Option<&str>) -> ThreadSummary {
+        let mut t = super::super::new_thread("/tmp", None, harness);
+        t.model = Some(model.into());
+        t.effort = effort.map(Into::into);
+        host.db.insert_thread(&t).unwrap();
+        start_auto(host, &t.id, Level::Normal);
+        t
     }
 
-    #[test]
-    fn one_subscription_reaches_the_first_model_tagged_for_thinking() {
-        let (_dir, host) = host(premium(vec![choice("claude", "opus", "high"), choice("claude", "sonnet", "")]),
-            vec![info("claude", &[("opus", &["low", "medium", "high"]), ("sonnet", &[])])]);
-        reading(&host, "claude", 20.0);
-        let d = route(&host, "Auto", "Get creative and brainstorm a plan to make m4code the best coding app", false, None).unwrap();
-        assert_eq!((d.role.as_str(), d.model.as_str(), d.effort.as_deref()), ("Think", "opus", Some("high")));
-        assert!(d.reason.contains("% free") && d.reason.contains("Think · roster pick 1 of 2"), "{}", d.reason);
-    }
-
-    #[test]
-    fn strict_reserve_needs_an_override_and_missing_readings_are_uncertain() {
-        let mut c = premium(vec![choice("claude", "opus", "")]);
-        c["strict"] = json!(true);
-        let (_dir, host) = host(c, vec![info("claude", &[("opus", &[])])]);
-        // No reading at all: never treated as plenty.
-        assert!(route(&host, "Think", "", false, None).unwrap_err().message.contains("Reserve protected"));
-        assert!(route(&host, "Think", "", true, None).unwrap().reason.contains("Capacity uncertain"));
-        reading(&host, "claude", 90.0);
-        assert!(route(&host, "Think", "", false, None).unwrap_err().message.contains("Reserve protected"));
-        assert_eq!(route(&host, "Think", "", true, None).unwrap().model, "opus");
-        reading(&host, "claude", 10.0);
-        assert_eq!(route(&host, "Think", "", false, None).unwrap().model, "opus");
+    fn turn(host: &Host, t: &ThreadSummary, entry: usize, failed: bool) {
+        let id = uuid::Uuid::now_v7().to_string();
+        merge(host, vec![json!({"id": id, "at": entry, "updated": entry, "role": "Normal", "model": "m", "harness": "claude",
+            "effort": "", "reason": "", "kind": "turn", "failed": failed})]).unwrap();
+        let mut meta = host.db.thread_meta(&t.id);
+        meta["observations"][entry.to_string()] = json!(id);
+        host.db.set_thread_meta(&t.id, &meta);
     }
 
     #[test]
-    fn running_sessions_hold_their_reservation() {
-        let mut c = premium(vec![choice("claude", "opus", "")]);
-        c["strict"] = json!(true);
-        let (_dir, host) = host(c, vec![info("claude", &[("opus", &[])])]);
-        reading(&host, "claude", 80.0);
-        assert!(route(&host, "Think", "", false, None).is_ok());
-        let mut busy = super::super::new_thread("/tmp", None, Harness::Claude);
-        busy.status = ThreadStatus::Working;
-        host.db.insert_thread(&busy).unwrap();
-        let mut meta = host.db.thread_meta(&busy.id);
-        meta["autoCost"] = json!(5.0);
-        host.db.set_thread_meta(&busy.id, &meta);
-        // 20 points left, 5 held by the running session, 1 for this turn: under the 15-point reserve.
-        assert!(route(&host, "Think", "", false, None).unwrap_err().message.contains("Reserve protected"));
+    fn auto_effort_and_suggestions_start_on() {
+        let c = with_defaults(Value::Null);
+        assert_eq!((c["autoEffort"].clone(), c["suggestions"].clone(), c["reserve"].clone()), (json!(true), json!(true), json!(15)));
+        assert_eq!(with_defaults(json!({"suggestions": false}))["suggestions"], false);
     }
 
     #[test]
-    fn an_exhausted_subscription_is_bridged_by_another() {
-        let (_dir, host) = host(premium(vec![choice("claude", "opus", ""), choice("codex", "gpt", "")]),
-            vec![info("claude", &[("opus", &[])]), info("codex", &[("gpt", &[])])]);
-        reading(&host, "claude", 100.0);
-        reading(&host, "codex", 30.0);
-        assert_eq!(route(&host, "Think", "", false, None).unwrap().harness, Harness::Codex);
-        // A harness outside the eligible list (say, it cannot honor the permission) is never picked.
-        reading(&host, "claude", 10.0);
-        let only = vec!["codex".to_owned()];
-        assert_eq!(route(&host, "Think", "", false, Some(&only)).unwrap().harness, Harness::Codex);
+    fn efforts_follow_the_task_and_never_reach_max() {
+        let all = [Effort::Low, Effort::Medium, Effort::High, Effort::Xhigh, Effort::Max];
+        assert_eq!(effort_for(Level::Light, &all, None), Some(Effort::Low));
+        assert_eq!(effort_for(Level::Hard, &all, None), Some(Effort::High));
+        assert_eq!(effort_for(Level::Normal, &all, Some(Effort::Medium)), Some(Effort::Medium));
+        assert_eq!(effort_for(Level::Hard, &[], None), None);
+        assert_eq!(step_up(Some("high"), &all), Some(Effort::Xhigh));
+        assert_eq!(step_up(Some("xhigh"), &all), None);
     }
 
     #[test]
-    fn roles_pick_their_tagged_models_and_unsupported_efforts_are_skipped() {
-        let quick = json!({"harness": "claude", "model": "haiku", "effort": "", "roles": ["Quick"]});
-        let review = json!({"harness": "claude", "model": "sonnet", "effort": "max", "roles": ["Review"]});
-        let review_high = json!({"harness": "claude", "model": "sonnet", "effort": "high", "roles": ["Review"]});
-        let (_dir, host) = host(premium(vec![quick, review, review_high]), vec![info("claude", &[("haiku", &[]), ("sonnet", &["low", "high"])])]);
-        reading(&host, "claude", 10.0);
-        assert_eq!(route(&host, "Auto", "Fix a typo in the readme", false, None).unwrap().model, "haiku");
-        assert_eq!(route(&host, "Review", "", false, None).unwrap().effort.as_deref(), Some("high"));
-        // Nothing is tagged for thinking, so any model on the roster may take it rather than refusing.
-        assert!(route(&host, "Think", "", false, None).is_ok());
-        // An old role name still routes.
-        assert_eq!(route(&host, "Reviewer", "", false, None).unwrap().role, "Review");
+    fn a_new_session_starts_at_the_effort_its_first_message_asks_for() {
+        let (_dir, host) = host(json!({}), vec![info("claude", &[("opus", &["low", "medium", "high", "max"])])]);
+        assert_eq!(first_effort(&host, Harness::Claude, Some("opus"), "Brainstorm a plan for onboarding"), (Level::Hard, Some("high".into())));
+        assert_eq!(first_effort(&host, Harness::Claude, Some("opus"), "Fix a typo in the readme").1.as_deref(), Some("low"));
     }
 
     #[test]
-    fn with_no_roster_a_short_one_is_suggested_and_small_models_take_quick_work() {
-        let (_dir, host) = host(json!({}), vec![info("claude", &[("opus", &[]), ("sonnet", &[]), ("haiku", &[]), ("haiku-old", &[])])]);
-        reading(&host, "claude", 10.0);
-        let (list, suggested) = roster(&host, &config(&host));
-        // One main model and one small model per agent, not the whole list.
-        assert!(suggested);
-        assert_eq!(list.iter().map(|e| e["model"].as_str().unwrap()).collect::<Vec<_>>(), ["opus", "haiku"]);
-        assert_eq!(route(&host, "Auto", "Brainstorm a plan", false, None).unwrap().model, "opus");
-        assert_eq!(route(&host, "Auto", "Fix a typo", false, None).unwrap().model, "haiku");
-        // Starred models are the suggestion when there are any.
-        host.db.set_setting("environment", "client", &json!({"favoriteModels": ["claude:sonnet", "claude:gone"]}));
-        let (list, _) = roster(&host, &config(&host));
-        assert_eq!(list.iter().map(|e| e["model"].as_str().unwrap()).collect::<Vec<_>>(), ["sonnet"]);
+    fn effort_changes_only_when_the_cache_is_cold_or_the_session_struggles() {
+        let (_dir, host) = host(json!({}), vec![info("codex", &[("gpt", &["low", "medium", "high"])])]);
+        let t = thread(&host, Harness::Codex, "gpt", Some("medium"));
+        // A warm cache on a model that rereads everything on an effort change: keep the effort.
+        assert_eq!(next_effort(&host, &t, "Let's debug the crash"), None);
+        assert_eq!(next_effort(&host, &t, "what else?"), None);
+        bust(&host, &t.id, "compaction");
+        assert_eq!(next_effort(&host, &t, "Let's debug the crash").as_deref(), Some("high"));
+        // Two failures in a row step up even with a warm cache.
+        let t = thread(&host, Harness::Codex, "gpt", Some("low"));
+        turn(&host, &t, 1, true);
+        turn(&host, &t, 3, true);
+        assert_eq!(next_effort(&host, &t, "try again").as_deref(), Some("medium"));
+        // Off for the session: never touched.
+        host.db.set_thread_meta(&t.id, &json!({}));
+        assert_eq!(next_effort(&host, &t, "Let's debug the crash"), None);
+    }
+
+    #[test]
+    fn the_cache_lifetime_is_measured_from_turns_after_a_pause() {
+        let (_dir, host) = host(json!({}), vec![]);
+        let row = |gap: i64, cached: u64, bust: bool| json!({"id": uuid::Uuid::now_v7().to_string(), "at": 1, "updated": 1, "role": "Manual",
+            "model": "m", "harness": "codex", "effort": "", "reason": "", "kind": "turn", "failed": false,
+            "gap": gap, "input": 10_000, "cached": cached, "bust": bust});
+        merge(&host, vec![row(4 * 60_000, 9_000, false)]).unwrap();
+        assert_eq!(measured_minutes(&host, Harness::Codex), None, "no expiry seen yet");
+        merge(&host, vec![row(40 * 60_000, 0, false), row(31 * 60_000, 100, false), row(8 * 60_000, 0, true), row(20 * 60_000, 8_000, false)]).unwrap();
+        // Warm up to 20 minutes, cold from 31: a busted turn never counts.
+        assert_eq!(measured_minutes(&host, Harness::Codex), Some(31));
+    }
+
+    #[test]
+    fn suggestions_need_a_clear_reason_and_another_agent_with_room() {
+        let (_dir, host) = host(json!({"favoriteModels": ["codex:gpt-pro"]}),
+            vec![info("claude", &[("opus", &[])]), info("codex", &[("gpt", &[]), ("gpt-pro", &[])])]);
+        reading(&host, "claude", 50.0, 3 * HOUR);
+        reading(&host, "codex", 40.0, 3 * HOUR);
+        let t = thread(&host, Harness::Claude, "opus", None);
+        assert!(nudge(&host, Some(&t.id), None).is_none(), "both agents are fine");
+        reading(&host, "claude", 90.0, 2 * HOUR);
+        let n = nudge(&host, Some(&t.id), None).unwrap();
+        assert_eq!((n["kind"].as_str(), n["harness"].as_str(), n["model"].as_str()), (Some("limit"), Some("codex"), Some("gpt-pro")));
+        reading(&host, "claude", 68.0, 2 * HOUR);
+        assert!(nudge(&host, Some(&t.id), None).is_none());
+        bust(&host, &t.id, "compaction");
+        assert_eq!(nudge(&host, Some(&t.id), None).unwrap()["kind"], "cache");
+        // A new session hears about a window that resets soon with most of it unused.
+        reading(&host, "codex", 30.0, 30 * 60_000);
+        assert_eq!(nudge(&host, None, Some("claude")).unwrap()["kind"], "unused");
+        host.db.set_setting("environment", "client", &json!({"intelligence": {"suggestions": false}}));
+        assert!(nudge(&host, Some(&t.id), None).is_none());
     }
 
     #[test]
@@ -569,11 +597,10 @@ mod tests {
     #[test]
     fn a_peer_batch_skips_bad_rows_and_fits_the_body_limit() {
         let (_dir, host) = host(json!({}), vec![]);
-        let row = |at: i64| json!({"id": uuid::Uuid::now_v7().to_string(), "at": at, "updated": at, "role": "Engineer",
+        let row = |at: i64| json!({"id": uuid::Uuid::now_v7().to_string(), "at": at, "updated": at, "role": "Normal",
             "model": "claude-opus-5-5", "harness": "claude", "effort": "high", "kind": "turn", "failed": false, "entry": 12,
             "input": 123_456, "output": 4_567, "cached": 100_000, "written": 2_000, "durationMs": 54_321, "context": 150_000,
-            "forecast": 1.25, "quota": 1.5, "feedback": "Helpful",
-            "reason": "Task boundary · Auto strategy · choice 1 of 3 for Engineer · 57% free after 2.0 points reserved for running sessions · cost from 50 measured turns"});
+            "gap": 1_800_000, "bust": false, "forecast": 1.25, "quota": 1.5, "feedback": "Helpful", "reason": ""});
         let mut bad = row(5);
         bad["updated"] = json!("soon");
         assert!(merge_peer(&host, vec![row(1), bad, row(2)]));
@@ -585,63 +612,15 @@ mod tests {
     }
 
     #[test]
-    fn only_a_real_boundary_reassesses_and_a_hint_counts_once() {
+    fn a_rewind_marks_the_undone_turns_and_busts_the_cache() {
         let (_dir, host) = host(json!({}), vec![]);
-        let thread = super::super::new_thread("/tmp", None, Harness::Claude);
-        host.db.insert_thread(&thread).unwrap();
-        assert_eq!(phase_shift(&host, &thread.id, "Think", "What else?"), None);
-        assert_eq!(phase_shift(&host, &thread.id, "Think", "Great, implement it").as_deref(), Some("Build"));
-        assert_eq!(phase_shift(&host, &thread.id, "Build", "Implement the next step"), None);
-        // A session from before the roster keeps its place: Engineer is Build.
-        assert_eq!(phase_shift(&host, &thread.id, "Engineer", "Implement the next step"), None);
-        let mut meta = host.db.thread_meta(&thread.id);
-        meta["autoHint"] = json!({"role": "Debugger", "complexity": "high"});
-        host.db.set_thread_meta(&thread.id, &meta);
-        assert_eq!(phase_shift(&host, &thread.id, "Build", "ok").as_deref(), Some("Think"));
-        assert_eq!(phase_shift(&host, &thread.id, "Build", "ok"), None);
-    }
-
-    #[test]
-    fn a_stalled_session_escalates_instead_of_staying() {
-        let (_dir, host) = host(premium(vec![choice("claude", "sonnet", ""), choice("claude", "opus", "")]),
-            vec![info("claude", &[("sonnet", &[]), ("opus", &[])])]);
-        reading(&host, "claude", 10.0);
-        let mut thread = super::super::new_thread("/tmp", None, Harness::Claude);
-        thread.model = Some("sonnet".into());
-        host.db.insert_thread(&thread).unwrap();
-        let mut meta = host.db.thread_meta(&thread.id);
-        meta["autoRole"] = json!("Think");
-        let mut map = serde_json::Map::new();
-        for (entry, failed) in [(1, false), (3, true), (5, true)] {
-            let id = uuid::Uuid::now_v7().to_string();
-            merge(&host, vec![json!({"id": id, "at": entry, "updated": entry, "role": "Think", "model": "sonnet", "harness": "claude",
-                "effort": "", "reason": "r", "kind": "turn", "failed": failed})]).unwrap();
-            map.insert(entry.to_string(), json!(id));
-        }
-        meta["observations"] = Value::Object(map);
-        host.db.set_thread_meta(&thread.id, &meta);
-        assert!(stalled(&host, &thread.id));
-        let thread = host.db.thread(&thread.id).unwrap();
-        assert_eq!(select(&host, "Think", "", false, None, Some(&thread)).unwrap().model, "opus");
-    }
-
-    #[test]
-    fn a_rewind_marks_the_undone_turns() {
-        let (_dir, host) = host(json!({}), vec![]);
-        let thread = super::super::new_thread("/tmp", None, Harness::Claude);
-        host.db.insert_thread(&thread).unwrap();
-        let (keep, undo) = (uuid::Uuid::now_v7().to_string(), uuid::Uuid::now_v7().to_string());
-        for (id, at) in [(&keep, 1), (&undo, 2)] {
-            merge(&host, vec![json!({"id": id, "at": at, "updated": at, "role": "Engineer", "model": "m", "harness": "claude",
-                "effort": "", "reason": "r", "kind": "turn", "failed": false})]).unwrap();
-        }
-        let mut meta = host.db.thread_meta(&thread.id);
-        meta["observations"] = json!({"1": keep, "5": undo});
-        host.db.set_thread_meta(&thread.id, &meta);
-        rewound(&host, &thread.id, 3);
+        let t = thread(&host, Harness::Claude, "m", None);
+        turn(&host, &t, 1, false);
+        turn(&host, &t, 5, false);
+        rewound(&host, &t.id, 3);
         let rows = history(&host, 10);
-        assert_eq!(rows.iter().find(|r| r["id"] == undo.as_str()).unwrap()["rewound"], true);
-        assert!(rows.iter().find(|r| r["id"] == keep.as_str()).unwrap()["rewound"].is_null());
-        assert!(host.db.thread_meta(&thread.id)["observations"]["5"].is_null());
+        assert_eq!(rows.iter().filter(|r| r["rewound"] == true).count(), 1);
+        let meta = host.db.thread_meta(&t.id);
+        assert!(meta["observations"]["5"].is_null() && meta["cacheBust"] == "rewind");
     }
 }

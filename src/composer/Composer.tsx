@@ -1,13 +1,12 @@
 import { PendingRequestCard } from "@/chat/dock/PendingRequests";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Editor, JSONContent } from "@tiptap/react";
-import { ArrowUp, Bot, Clock, CornerDownRight, Paperclip, Square, WifiOff } from "lucide-react";
+import { ArrowLeftRight, ArrowUp, Bot, Clock, CornerDownRight, Paperclip, Square, WifiOff } from "lucide-react";
 import { toast } from "sonner";
 
 import { HarnessLogo } from "@/components/HarnessLogo";
-import { ModelPicker } from "@/components/ModelPicker";
-import { config, roleCommand } from "@/intelligence/config";
-import { RouteChip, type SessionRoute } from "@/intelligence/RouteChip";
+import { ModelPicker, modelCatalog } from "@/components/ModelPicker";
+import { config as intelligenceConfig } from "@/intelligence/config";
 import { NEW_SESSION_DRAFT, useComposerDraft } from "@/composer/composerDraft";
 import { rememberSentImages } from "@/composer/sentImages";
 import { useNarrow } from "@/hooks/useMediaQuery";
@@ -142,19 +141,21 @@ export function Composer({
   const [dragging, setDragging] = useState(false);
   const [focused, setFocused] = useState(false);
   const [picked, setPicked] = useState<Partial<NewSessionDraft>>({});
-  const intelligence = config(settings);
-  // A new session starts on Auto until the user picks a model in the picker.
-  const [route, setRoute] = useState<"Auto" | "Manual">("Auto");
-  const [overrideReserve, setOverrideReserve] = useState(false);
-  const [resolved, setResolved] = useState<(SessionRoute & { id: string }) | null>(null);
-  const activeRoute = resolved?.id === threadId && intelligence.enabled && resolved.role ? { ...resolved, role: resolved.role } : null;
+  const auto = intelligenceConfig(settings);
+  // Auto effort: on for a new session while it is on in Settings; a session's own choice comes from the host.
+  const [newAutoEffort, setNewAutoEffort] = useState(true);
+  const [sessionAuto, setSessionAuto] = useState<{ id: string; on: boolean } | null>(null);
+  type Nudge = { kind: string; text: string; harness: string; model: string | null };
+  const [nudge, setNudge] = useState<(Nudge & { key: string }) | null>(null);
+  const [dismissed, setDismissed] = useState<string[]>([]);
+  const usageWindows = useAppStore((s) => s.usage);
   useEffect(() => {
-    if (!threadId || !intelligence.enabled) return;
+    if (!threadId) return;
     let active = true;
-    void callForSession<SessionRoute>("intelligence.session", { id: threadId }, targetHostId)
-      .then((r) => { if (active) setResolved({ ...r, id: threadId }); }).catch(() => undefined);
+    void callForSession<{ autoEffort: boolean }>("intelligence.session", { id: threadId }, targetHostId)
+      .then((r) => { if (active) setSessionAuto({ id: threadId, on: r.autoEffort }); }).catch(() => undefined);
     return () => { active = false; };
-  }, [intelligence.enabled, threadId, targetHostId, summary?.status]);
+  }, [threadId, targetHostId, summary?.effort]);
   const narrow = useNarrow();
 
   const editorRef = useRef<MessageEditorHandle>(null);
@@ -242,6 +243,16 @@ export function Composer({
     worktreeName: picked.worktreeName ?? null,
     worktreeBase: picked.worktreeBase ?? "main",
   };
+
+  const nudgeKey = threadId ?? "new";
+  useEffect(() => {
+    if (!auto.suggestions) return;
+    let active = true;
+    const params = threadId ? { id: threadId } : { harness: newSession.harness };
+    void callForSession<Nudge | null>("intelligence.nudge", params, targetHostId)
+      .then((n) => { if (active) setNudge(n ? { ...n, key: nudgeKey + ":" + n.kind } : null); }).catch(() => undefined);
+    return () => { active = false; };
+  }, [auto.suggestions, threadId, targetHostId, nudgeKey, summary?.status, summary?.harness, state?.cacheExpired, newSession.harness, usageWindows]);
 
   const rawStaged = useComposerDraft((s) => (threadId === null ? null : (s.handoff[threadId] ?? null)));
   const staged = rawStaged !== null && summary !== undefined && rawStaged.harness !== summary.harness ? rawStaged : null;
@@ -376,20 +387,18 @@ export function Composer({
     setMenu(null);
   };
 
-  const createSession = async (text: string, attachmentIds: string[], doc: JSONContent, override = overrideReserve): Promise<void> => {
-    const command = roleCommand(text, intelligence);
-    const prompt = command ? command.prompt : text;
+  const createSession = async (prompt: string, attachmentIds: string[], doc: JSONContent) => {
     if (!project) return void toast.error("Pick a project first", { description: "A session runs inside a project folder." });
     if (!newSession.harness) return void toast.error("No harness can run", { description: "Enable one in Settings, or sign it in." });
     if (!prompt) return void toast.error("Write the first message", { description: "A session starts from what you ask it." });
     try {
       const payload = {
         cwd: project.path,
-        ...(intelligence.enabled && (command || route !== "Manual") && { autoRole: command?.name ?? route, overrideReserve: override }),
         harness: newSession.harness,
         model: newSession.model,
         effort: newSession.effort,
         permission: newSession.permission,
+        ...(auto.autoEffort && newAutoEffort && { autoEffort: true }),
         prompt,
         attachments: attachmentIds,
         parentId: null,
@@ -402,7 +411,6 @@ export function Composer({
       };
       const created = targetHostId ? await api.createThread(payload, targetHostId) : await api.createThread(payload);
       rememberSentImages(created.id, doc);
-      setOverrideReserve(false);
       if (targetHostId !== null) {
         useAppStore.getState().applyEnvironmentEvent(targetHostId, { type: "thread", seq: 0, thread: created });
       }
@@ -411,12 +419,7 @@ export function Composer({
       useSelection.getState().select(created.id);
       onCreated?.(created.id);
     } catch (error) {
-      const message = messageOf(error);
-      // Protect reserve refused: offer to spend into it once, for this message only.
-      toast.error("Could not start the session", {
-        description: message,
-        ...(message.startsWith("Reserve protected") && { action: { label: "Start anyway", onClick: () => void createSession(text, attachmentIds, doc, true) } }),
-      });
+      toast.error("Could not start the session", { description: messageOf(error) });
     }
   };
 
@@ -439,7 +442,6 @@ export function Composer({
       }
       return;
     }
-    const command = activeRoute && !staged ? roleCommand(text, intelligence) : null;
     const handoff = staged;
     const rollbackHandoff =
       handoff !== null && (!working || intent === "steer")
@@ -461,14 +463,11 @@ export function Composer({
     try {
       await api.sendMessage({
         threadId,
-        text: command?.prompt ?? text,
-        ...(command && { autoRole: command.name }),
-        ...(activeRoute && overrideReserve && { overrideReserve }),
+        text,
         attachments: ids,
         steer: intent === "steer",
         ...(handoff !== null && { handoff: { harness: handoff.harness, model: handoff.model, effort: handoff.effort } }),
       });
-      setOverrideReserve(false);
     } catch (error) {
       rollbackHandoff?.();
       if (handoff !== null) useComposerDraft.getState().setHandoff(threadId, handoff);
@@ -549,7 +548,7 @@ export function Composer({
       ? newSessionPicker({
           value: newSession,
           harnesses,
-          onChange: (next) => { setRoute("Manual"); pick(next); },
+          onChange: pick,
           defaults: {
             effort: readSetting(settings, "new_session.effort"),
             permission: readSetting(settings, "new_session.permission_mode"),
@@ -563,6 +562,11 @@ export function Composer({
           staged,
           onStageHandoff: (next) => useComposerDraft.getState().setHandoff(threadId, next),
         });
+
+  const shownNudge = auto.suggestions && nudge !== null && nudge.key.startsWith(nudgeKey + ":") && !dismissed.includes(nudge.key)
+    && !working && staged === null ? nudge : null;
+  const nudgeChoice = shownNudge === null ? undefined
+    : modelCatalog(harnesses).find((m) => m.harness === shownNudge.harness && (shownNudge.model === null || m.id === shownNudge.model));
 
   const sendLabel = working
     ? buttonFollowUp === "steer"
@@ -625,7 +629,22 @@ export function Composer({
               <PendingRequestCard threadId={threadId} requests={state.pending} />
             ) : null}
             {threadId !== null && <SessionStatusNotice thread={summary} />}
-            {state?.cacheExpired && !working && staged === null && (
+            {shownNudge !== null ? (
+              <ComposerNotice
+                icon={<ArrowLeftRight />}
+                tone="warning"
+                title={shownNudge.text}
+                action={nudgeChoice ? (
+                  <Button size="xs" variant="ghost" onClick={() => { picker.onPickModel(nudgeChoice); setDismissed((d) => [...d, shownNudge.key]); }}>
+                    Switch to {nudgeChoice.harnessName}
+                  </Button>
+                ) : undefined}
+                onDismiss={() => setDismissed((d) => [...d, shownNudge.key])}
+                dismissLabel="Dismiss suggestion"
+              >
+                {shownNudge.text}
+              </ComposerNotice>
+            ) : state?.cacheExpired && !working && staged === null && (
               <ComposerNotice icon={<Clock />} tone="warning">
                 The prompt cache may have expired. Your next message may cost more.
               </ComposerNotice>
@@ -731,9 +750,13 @@ export function Composer({
               }}
               className="flex flex-wrap items-center gap-2 px-2.5 py-1.5 md:px-3 md:py-2.5"
             >
-              {activeRoute && <RouteChip route={activeRoute} strict={intelligence.strict} override={overrideReserve} onOverride={setOverrideReserve} />}
               <ModelPicker picker={picker} appearance="composer"
-                auto={threadId === null && intelligence.enabled ? { selected: route === "Auto", onPick: () => setRoute("Auto") } : undefined} />
+                autoEffort={!auto.autoEffort ? undefined : threadId === null
+                  ? { on: newAutoEffort, onChange: setNewAutoEffort }
+                  : sessionAuto?.id === threadId ? { on: sessionAuto.on, onChange: (on) => {
+                    setSessionAuto({ id: threadId, on });
+                    void callForSession("intelligence.autoEffort", { id: threadId, on }, targetHostId).catch(() => undefined);
+                  } } : undefined} />
               <PermissionChip
                 value={threadId === null ? newSession.permission : (summary?.permission ?? null)}
                 allowed={activeHarnessInfo?.permissions}

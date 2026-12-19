@@ -101,7 +101,7 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
 
 /// Spending against the share of the window that has passed. A window that has reset, or whose reading belongs to
 /// another window, has no pace: nothing compares with it.
-fn pace(used_pct: Option<f32>, resets_at: Option<i64>, duration_mins: Option<u32>, now: i64) -> Pace {
+pub(super) fn pace(used_pct: Option<f32>, resets_at: Option<i64>, duration_mins: Option<u32>, now: i64) -> Pace {
     let (Some(used), Some(resets_at), Some(duration_mins)) = (used_pct, resets_at, duration_mins) else {
         return Pace::Unknown;
     };

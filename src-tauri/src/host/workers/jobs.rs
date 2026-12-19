@@ -66,7 +66,6 @@ pub fn start(host: Arc<Host>) {
                 _ = tick.tick() => {
                     wake_snoozed(&host);
                     resume_limited(&host);
-                    crate::host::intelligence::backlog::tick(&host).await;
                 }
                 _ = sweep.tick() => cleanup(&host).await,
             }

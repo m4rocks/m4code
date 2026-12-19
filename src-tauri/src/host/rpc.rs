@@ -83,6 +83,7 @@ const READS: &[&str] = &[
     "intelligence.history",
     "intelligence.session",
     "intelligence.forecast",
+    "intelligence.nudge",
     // A device says where its own notices go: what reaches it is what it may read already.
     "push.subscribe",
     "push.unsubscribe",
@@ -110,7 +111,7 @@ fn scope(method: &str) -> &'static str {
     }
     match method {
         "devices.pair" | "devices.revoke" | "peers.link" | "peers.unlink" | "peers.sync" | "peers.invite" | "settings.set" | "projects.update" => "orchestrate",
-        "intelligence.import" | "intelligence.backlog" => "orchestrate",
+        "intelligence.import" => "orchestrate",
         _ if EXECUTES.contains(&method) => "orchestrate",
         _ if READS.contains(&method) => "read",
         _ => "write",
@@ -242,23 +243,17 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             ok()
         }
         "threads.create" => {
-            super::intelligence::backlog::yield_to_user(host);
-            let role = params["autoRole"].as_str().map(str::to_owned);
-            let allow_reserve = params["overrideReserve"] == true;
+            let auto = params["autoEffort"] == true && super::intelligence::config(host)["autoEffort"] == true;
             let mut p: CreateThread = parse(params)?;
-            let _guard = if role.is_some() { Some(host.routing.lock().await) } else { None };
-            let decision = if let Some(role) = role {
-                let permission = p.permission.or(host.settings().new_session.permission_mode);
-                let eligible: Vec<_> = host.harnesses().iter()
-                    .filter(|h| permission.is_none_or(|v| h.permissions.contains(&v)))
-                    .map(|h| h.harness.key().to_owned()).collect();
-                let d = super::intelligence::route(host, &role, p.prompt.as_deref().unwrap_or_default(), allow_reserve, Some(&eligible))?;
-                p.harness = Some(d.harness);
-                p.model = Some(d.model.clone());
-                p.effort = d.effort.clone();
-                Some(d)
-            } else { None };
-            let thread = create_routed(host, p, client.identity.allows("orchestrate"), decision).await?;
+            // Auto effort: the first message decides how hard the session starts thinking.
+            let level = auto.then(|| {
+                let harness = p.harness.unwrap_or(host.settings().harness);
+                let (level, effort) = super::intelligence::first_effort(host, harness, p.model.as_deref(), p.prompt.as_deref().unwrap_or_default());
+                if effort.is_some() { p.effort = effort; }
+                level
+            });
+            let thread = create_thread_in(host, p, client.identity.allows("orchestrate")).await?;
+            if let Some(level) = level { super::intelligence::start_auto(host, &thread.id, level); }
             Ok(serde_json::to_value(thread)?)
         }
         "threads.rename" => {
@@ -300,6 +295,14 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                 "model" => host.db.set_options(&id, Some(&value), None, None),
                 "thought_level" => host.db.set_options(&id, None, Some(&value), None),
                 _ => {}
+            }
+            // Picking an effort by hand turns Auto effort off for the session; either change rereads the conversation.
+            if matches!(category.as_str(), "model" | "thought_level") {
+                super::intelligence::bust(host, &id, "settings");
+                if category == "thought_level" {
+                    let mut meta = host.db.thread_meta(&id);
+                    if meta["autoEffort"] == true { meta["autoEffort"] = json!(false); host.db.set_thread_meta(&id, &meta); }
+                }
             }
             host.publish_row(&id);
             if let Some(session) = host.running_session(&id) {
@@ -514,64 +517,20 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             Ok(serde_json::to_value(thread)?)
         }
         "message.send" => {
-            super::intelligence::backlog::yield_to_user(host);
-            let override_reserve = params["overrideReserve"] == true;
-            let requested = params["autoRole"].as_str().map(str::to_owned);
-            let mut p: SendMessage = parse(params)?;
+            let p: SendMessage = parse(params)?;
             let thread = host.db.thread(&p.thread_id).ok_or_else(|| not_found("thread"))?;
             if p.text.trim().is_empty() && p.attachments.is_empty() {
                 return Err(RpcError::new(ErrorCode::BadRequest, "Nothing to send."));
             }
             let busy = matches!(thread.status, ThreadStatus::Working | ThreadStatus::NeedsYou | ThreadStatus::Starting);
-            let meta = host.db.thread_meta(&thread.id);
-            let auto_on = !meta["autoRole"].is_null() && super::intelligence::config(host)["enabled"] == true;
-            // Routing decisions and the spends they admit are serialized, so two sends cannot book the same headroom.
-            let mut routing = if auto_on { Some(host.routing.lock().await) } else { None };
-            // A slash command (a compaction, a skill) spends like any turn: under a guarded reserve it needs the same fit.
-            if auto_on && p.text.trim_start().starts_with('/') && !override_reserve
-                && super::intelligence::config(host)["strict"] == true && !super::intelligence::can_spend(host, &thread.id)
+            // Auto effort moves before the message goes, while nothing is running.
+            if !busy && p.handoff.is_none()
+                && let Some(effort) = super::intelligence::next_effort(host, &thread, &p.text)
             {
-                return Err(RpcError::new(ErrorCode::BadRequest, "Reserve protected. Override once to proceed with uncertain or low capacity."));
-            }
-            let mut next = None;
-            if let Some(previous) = meta["autoRole"].as_str()
-                && p.handoff.is_none() && !p.text.starts_with('/')
-                && super::intelligence::config(host)["enabled"] == true
-            {
-                // A task boundary (the agent's hint, or the user's own words) reassesses, with a strong preference
-                // for keeping the session. A plain follow-up never does.
-                let shift = if requested.is_none() && !busy { super::intelligence::phase_shift(host, &thread.id, previous, &p.text) } else { None };
-                let role = requested.as_deref().or(shift.as_deref()).unwrap_or(previous);
-                let strict = super::intelligence::config(host)["strict"] == true;
-                let stall = !busy && super::intelligence::stalled(host, &thread.id);
-                if requested.is_some() || shift.is_some() || stall || strict || thread.status == ThreadStatus::Limited {
-                    if busy && requested.is_some() {
-                        return Err(RpcError::new(ErrorCode::Conflict, "Finish the current turn before changing roles."));
-                    }
-                    let reselect = |role: &str| super::intelligence::select(host, role, &p.text, override_reserve, None, Some(&thread));
-                    // A boundary Auto inferred is never a reason to refuse the message: without a fit it keeps the
-                    // session (or, when the reserve is guarded, checks it against the session's own role).
-                    let inferred = requested.is_none() && (shift.is_some() || stall);
-                    let picked = match reselect(role) {
-                        Err(_) if inferred && !strict && thread.status != ThreadStatus::Limited => None,
-                        Err(_) if inferred && shift.is_some() => Some(reselect(previous)?),
-                        other => Some(other?),
-                    };
-                    if let Some(mut d) = picked {
-                        let changes = d.harness != thread.harness || Some(&d.model) != thread.model.as_ref()
-                            || d.effort.is_some() && d.effort != thread.effort;
-                        if busy && changes {
-                            return Err(RpcError::new(ErrorCode::Conflict, "The running model would breach the reserve. Wait for it to finish."));
-                        }
-                        if changes {
-                            p.handoff = Some(crate::protocol::HandoffTarget {
-                                harness: d.harness, model: Some(d.model.clone()), effort: d.effort.clone(),
-                            });
-                        }
-                        if stall && changes { d.reason = format!("Escalated after two failed or undone turns · {}", d.reason); }
-                        else if shift.is_some() { d.reason = format!("Task boundary · {}", d.reason); }
-                        next = Some(d);
-                    }
+                host.db.set_options(&thread.id, None, Some(&effort), None);
+                host.publish_row(&thread.id);
+                if let Some(session) = host.running_session(&thread.id) {
+                    session.send(Command::SetOption { category: "thought_level".into(), value: effort });
                 }
             }
             // A slash command is never steered into a running turn: it queues behind it for every harness.
@@ -612,11 +571,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                         });
                         return Ok(json!({"queued": true, "outcome": "queued"}));
                     }
-                    // The live brief can take a while: let other sessions route meanwhile. The role changes only once
-                    // the handoff has happened, so the brief is still checked against the outgoing model.
-                    drop(routing.take());
                     handoff(host, &p.thread_id, target.harness, target.model, target.effort).await?;
-                    if let Some(d) = &next { super::intelligence::assign(host, &p.thread_id, d); }
                     host.session(&p.thread_id).send(Command::Send(message, false));
                     return Ok(json!({"queued": false, "outcome": if busy { "restarted" } else { "sent" }}));
                 }
@@ -636,7 +591,6 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                 "sent"
             };
             let queued = outcome == "queued";
-            if let Some(d) = &next { super::intelligence::assign(host, &p.thread_id, d); }
             let message = QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text: p.text, attachments: p.attachments, created_at: now_ms(), origin };
             host.session(&p.thread_id).send(Command::Send(message, steer));
             Ok(json!({"queued": queued, "outcome": outcome}))
@@ -701,7 +655,6 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             ok()
         }
         "settings.get" => Ok(host.settings_value()),
-        "intelligence.backlog" => super::intelligence::backlog::update(host, params).await,
         m if m.starts_with("intelligence.") => super::intelligence::call(host, m, params),
         "settings.set" => {
             #[derive(Deserialize)]
@@ -862,10 +815,6 @@ pub async fn create_thread(host: &Arc<Host>, p: CreateThread) -> Result<crate::p
 /// A new thread in a folder the guard accepts. `anywhere` is the `orchestrate` scope: without it the folder must be
 /// one the host already works in, because a new thread in a folder makes that folder a trusted project.
 pub async fn create_thread_in(host: &Arc<Host>, p: CreateThread, anywhere: bool) -> Result<crate::protocol::ThreadSummary, RpcError> {
-    create_routed(host, p, anywhere, None).await
-}
-
-pub(super) async fn create_routed(host: &Arc<Host>, p: CreateThread, anywhere: bool, decision: Option<super::intelligence::Decision>) -> Result<crate::protocol::ThreadSummary, RpcError> {
     let path = host.workspace(&p.cwd, anywhere).map_err(|(code, why)| RpcError::new(code, why))?;
     let settings = host.settings();
     let harness = p.harness.unwrap_or(settings.harness);
@@ -921,16 +870,11 @@ pub(super) async fn create_routed(host: &Arc<Host>, p: CreateThread, anywhere: b
         thread.worktree = Some(cwd.clone());
     }
     thread.model = p.model.or_else(|| (settings.harness == harness).then(|| settings.new_session.model.clone()).flatten());
-    thread.effort = if decision.is_some() { p.effort } else { p.effort.or_else(|| settings.new_session.effort.map(|e| e.name().to_string())) };
+    thread.effort = p.effort.or_else(|| settings.new_session.effort.map(|e| e.name().to_string()));
     thread.permission = p.permission.or(settings.new_session.permission_mode);
     thread.parent_id = p.parent_id;
     thread.side = p.side;
-    if decision.is_some() { thread.status = ThreadStatus::Starting; }
     host.db.insert_thread(&thread).map_err(RpcError::from)?;
-    // The composer shows the choice and its reason (`intelligence.session`), so the conversation itself stays clean.
-    if let Some(d) = decision {
-        super::intelligence::assign(host, &thread.id, &d);
-    }
     host.publish(Event::Thread { seq: host.next_seq(), thread: thread.clone() });
     let session = host.session(&thread.id);
     if let Some(prompt) = p.prompt.filter(|t| !t.trim().is_empty()) {
@@ -987,10 +931,10 @@ pub async fn handoff(
     if let Some(reason) = capabilities::handoff(thread.harness, harness, Initiator::User).refusal() {
         return Err(RpcError::new(ErrorCode::Unsupported, reason));
     }
+    // With a warm cache, the outgoing session writes the brief itself. It must then stop before anything queued can
+    // start, so the brief still describes where the session is.
     let brief = super::fresh::live_brief(host, id).await;
-    if thread.status == ThreadStatus::Idle && !host.db.thread_meta(id)["autoRole"].is_null()
-        && let Some(actor) = host.running_session(id)
-    {
+    if brief.is_some() && let Some(actor) = host.running_session(id) {
         let (tx, rx) = tokio::sync::oneshot::channel();
         actor.send(Command::StopIfIdle(tx));
         if !matches!(tokio::time::timeout(Duration::from_secs(5), rx).await, Ok(Ok(true))) {
@@ -1011,6 +955,7 @@ pub async fn handoff(
     meta["seedHistory"] = json!(!entries.is_empty());
     meta["seedFrom"] = json!(from);
     meta["handoffBrief"] = json!(brief);
+    meta["cacheBust"] = json!("handoff");
     host.db.set_thread_meta(id, &meta);
     entries.push(crate::harness::thread::Entry::notice(format!("Handed off from {from} to {}.", harness.name()), false));
     let len = entries.len();

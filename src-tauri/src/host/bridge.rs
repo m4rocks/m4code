@@ -121,7 +121,7 @@ async fn handle(host: &Arc<Host>, request: &crate::mcp::bridge::Request) -> Resu
         "set_session_device" => set_session_device(host, asking, args).await,
         "archive_session" => archive_session(host, asking, args).await,
         "set_tab_title" => set_title(host, asking, args),
-        "suggest_role" => super::intelligence::hint(host, asking, args),
+        "suggest_effort" => super::intelligence::hint(host, asking, args),
         "list_worktrees" => super::worktrees::describe(host, asking).await,
         "architecture_map" | "architecture_lookup" => super::workers::architecture::tool(host, asking, request.tool.as_str(), args).await,
         "switch_worktree" => {

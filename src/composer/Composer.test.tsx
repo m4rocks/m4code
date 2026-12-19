@@ -22,6 +22,7 @@ const createThread = vi.fn();
 const uploadAttachment = vi.fn();
 const setThreadHarness = vi.fn();
 const interruptThread = vi.fn();
+const callForSession = vi.fn((..._args: unknown[]) => Promise.resolve(null as unknown));
 
 vi.mock("@/runtime/api", () => ({
   api: {
@@ -35,7 +36,7 @@ vi.mock("@/runtime/api", () => ({
     interruptThread: (...args: unknown[]) => interruptThread(...args),
     branches: () => Promise.resolve({ current: "main", local: ["main"] }),
   },
-  callForSession: () => Promise.resolve({ role: null, reason: "" }),
+  callForSession: (...args: unknown[]) => callForSession(...args),
 }));
 
 /** The branch chip reads the folder's branches through React Query, so every composer needs a client. */
@@ -173,6 +174,21 @@ function renderComposer() {
 afterEach(cleanup);
 
 describe("Composer", () => {
+  it("suggests another agent and stages the switch", async () => {
+    seed();
+    useAppStore.setState((current) => ({
+      harnesses: [...current.harnesses, { ...current.harnesses[0]!, harness: "codex", name: "Codex", models: [{ id: "gpt", name: "GPT", efforts: [] }] }],
+    }));
+    callForSession.mockImplementation((method: unknown) => Promise.resolve(method === "intelligence.nudge"
+      ? { kind: "limit", text: "Claude Code has 8% of its 5-hour limit left. Codex has 70%.", harness: "codex", model: "gpt" }
+      : { autoEffort: true }));
+    renderComposer();
+    fireEvent.click(await screen.findByRole("button", { name: "Switch to Codex" }));
+    expect(useComposerDraft.getState().handoff.t1?.harness).toBe("codex");
+    expect(screen.queryByText(/8% of its 5-hour limit/)).toBeNull();
+    callForSession.mockImplementation(() => Promise.resolve(null));
+  });
+
   it("sends on Enter and empties the box", async () => {
     seed();
     renderComposer();
@@ -503,9 +519,8 @@ describe("Composer", () => {
       }],
     }));
     render(<Composer threadId={null} />);
-    // A new session starts on Auto, which picks the thinking level itself.
-    fireEvent.click(screen.getByRole("button", { name: "Model: Auto" }));
-    expect(screen.queryByRole("slider")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^Model:/ }));
+    expect(screen.getByRole("slider").closest("[data-slot=slider]")?.hasAttribute("data-disabled")).toBe(true);
     fireEvent.click(await screen.findByRole("option", { name: "DeepSeek V4.1 Flash 1214 Free" }));
     expect(screen.getByPlaceholderText("Search models")).toBeTruthy();
     for (const name of ["Low", "High", "Max"]) expect(screen.getByRole("button", { name })).toBeTruthy();

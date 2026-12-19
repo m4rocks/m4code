@@ -91,6 +91,12 @@ function GroupRow({ group }: { group: Group }) {
   const cached = cache.reduce((s, r) => s + r.cached!, 0);
   const paired = rows.filter((r) => r.quota !== undefined && r.forecast !== undefined);
   const error = paired.length ? paired.reduce((s, r) => s + Math.abs(r.quota! - r.forecast!), 0) / paired.length : null;
+  // Per-turn averages count only the turns that reported the figure, so a missing reading never passes for zero.
+  const avg = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
+  const tokens = avg(rows.flatMap((r) => (r.input === undefined || r.output === undefined ? [] : [r.input + r.output])));
+  const usage = avg(rows.flatMap((r) => (r.quota === undefined ? [] : [r.quota])));
+  const seconds = avg(rows.flatMap((r) => (r.durationMs === undefined ? [] : [r.durationMs / 1000])));
+  const compact = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
   const confidence = n >= 20 ? "High" : n >= 5 ? "Medium" : "Low";
   const advice = n < 5 ? "Collect more runs before deciding"
     : failed / n >= 0.25 ? "Look into the failures, or try another effort or model"
@@ -108,9 +114,11 @@ function GroupRow({ group }: { group: Group }) {
         <Badge variant={failed ? "destructive" : "secondary"}>{failed} · {Math.round((failed / n) * 100)}%</Badge>
       </td>
       <td className={`${cell} tabular-nums`}>{input ? `${Math.round((cached / input) * 100)}%` : "—"}</td>
+      <td className={`${cell} tabular-nums`}>{tokens === null ? "—" : compact.format(tokens)}</td>
+      <td className={`${cell} tabular-nums`}>{usage === null ? "—" : `${usage.toFixed(1)} pts`}</td>
+      <td className={`${cell} tabular-nums`}>{seconds === null ? "—" : `${seconds.toFixed(1)} s`}</td>
       <td className={`${cell} tabular-nums`}>{error === null ? "—" : `±${error.toFixed(1)} pts`}</td>
       <td className={cell}>{top(rows.map((r) => r.feedback))}</td>
-      <td className={`${cell} min-w-64 text-muted-foreground`}>{top(rows.map((r) => r.reason), 3)}</td>
       <td className={cell}><Badge variant="outline">{confidence} · n={n}</Badge></td>
       <td className={cell}>{advice}</td>
     </tr>
@@ -140,7 +148,7 @@ function ReportBody({ rows }: { rows: Observation[] }) {
         <p className="text-xs text-muted-foreground">m4code · {rows.length} routed turns · prompts and replies are not included</p>
       </header>
       <Panel className="gap-2 p-3">
-        <Filter name="role" label="Role" values={values("role")} />
+        <Filter name="role" label="Task" values={values("role")} />
         <Filter name="model" label="Model" values={values("model")} />
         <Filter name="effort" label="Effort" values={values("effort")} />
       </Panel>
@@ -157,13 +165,13 @@ function ReportBody({ rows }: { rows: Observation[] }) {
         <div className="scroll-thumb overflow-x-auto">
           <table className="w-full min-w-[960px] border-collapse text-left">
             <thead className="text-[11.5px] font-semibold text-subtle-foreground uppercase">
-              <tr>{["Configuration", "Turns", "Failed", "Cached", "Forecast error", "Ratings", "Why Auto chose it", "Confidence", "Suggestion"]
+              <tr>{["Configuration", "Turns", "Failed", "Cached", "Tokens per turn", "Usage per turn", "Time per turn", "Forecast error", "Ratings", "Confidence", "Suggestion"]
                 .map((h) => <th key={h} scope="col" className="px-3 py-2.5 font-semibold">{h}</th>)}</tr>
             </thead>
             <tbody>
               {groups.map((g) => <GroupRow key={g.key} group={g} />)}
               <tr data-empty hidden={groups.length > 0} className="border-t border-border">
-                <td colSpan={9} className="px-3 py-8 text-center text-muted-foreground">
+                <td colSpan={11} className="px-3 py-8 text-center text-muted-foreground">
                   {rows.length ? "No turns match these filters." : "No routed turns recorded yet."}
                 </td>
               </tr>

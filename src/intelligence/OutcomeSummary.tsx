@@ -4,8 +4,8 @@ import type { Observation } from "@/intelligence/report";
 const FEEDBACK = ["Helpful", "Too shallow", "Too verbose", "Missed the point"] as const;
 const ADVICE: [string, string][] = [
   ["Too shallow", "try a higher effort or a Premium choice"],
-  ["Too verbose", "try a lower effort or ask for brevity in the role instructions"],
-  ["Missed the point", "review the role instructions or pick the role explicitly"],
+  ["Too verbose", "try a lower effort, or ask for brevity"],
+  ["Missed the point", "give the agent more context, or try another model"],
 ];
 type Stats = {
   key: string; n: number; failed: number; tokens: number[]; input: number; cached: number;
@@ -83,22 +83,22 @@ export function OutcomeSummary({ rows }: { rows: Observation[] }) {
     }
     return [...map].map(([key, rs]) => summarize(key, rs)).sort((a, b) => b.n - a.n);
   }, [rows, role, by]);
-  // Savings are only fair between candidates doing the same role's work.
+  // Savings are only fair between candidates doing the same kind of task.
   const tips = advise(groups, by === "candidate" && role !== "all");
   const field = "h-8 rounded-md border border-input bg-background px-2 text-sm text-foreground";
   return (
     <section aria-labelledby="outcomes-title" className="flex flex-col gap-3 text-sm">
       <div className="flex flex-wrap items-end gap-2">
         <h3 id="outcomes-title" className="mr-auto font-medium">Outcomes</h3>
-        <label className="flex flex-col gap-1 text-xs text-muted-foreground">Role
+        <label className="flex flex-col gap-1 text-xs text-muted-foreground">Task
           <select className={field} value={role} onChange={(e) => setRole(e.target.value)}>
-            <option value="all">All roles</option>
+            <option value="all">All tasks</option>
             {roles.map((r) => <option key={r} value={r}>{r}</option>)}
           </select>
         </label>
         <label className="flex flex-col gap-1 text-xs text-muted-foreground">Group by
           <select className={field} value={by} onChange={(e) => setBy(e.target.value as "role" | "candidate")}>
-            <option value="role">Role</option>
+            <option value="role">Task</option>
             <option value="candidate">Model and effort</option>
           </select>
         </label>

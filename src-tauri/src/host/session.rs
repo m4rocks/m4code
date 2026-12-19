@@ -306,8 +306,6 @@ struct Actor {
     turn_started_at: Option<i64>,
     compaction: Option<Compaction>,
     brief: Option<(oneshot::Sender<Option<String>>, String)>,
-    /// Whether the last finished turn was a compaction, so proactive compaction never runs twice in a row.
-    compacted_last: bool,
     cache_deadline: Option<i64>,
     idle_due: Option<tokio::time::Instant>,
     reported_minutes: Option<i64>,
@@ -412,7 +410,6 @@ async fn run(
         turn_started_at: None,
         compaction: None,
         brief: None,
-        compacted_last: false,
         cache_deadline: None,
         idle_due: None,
         reported_minutes: None,
@@ -702,9 +699,6 @@ impl Actor {
         }
         if let Some(permission) = permission {
             self.apply_permission(permission).await;
-            if self.permission() != Some(permission) && !self.host.db.thread_meta(&self.id)["autoRole"].is_null() {
-                return Err(format!("Auto stopped before sending. {} could not confirm {}.", self.harness.name(), permission.label()));
-            }
         }
         self.sync_summary_options();
         self.started_adapter = true;
@@ -1294,9 +1288,6 @@ impl Actor {
             }
             return blocks;
         }
-        if self.guidance_pending && let Some(instructions) = self.host.db.thread_meta(&self.id)["autoInstructions"].as_str().filter(|s| !s.is_empty()) {
-            blocks.push(json!({"type": "text", "text": format!("\n\nRole instructions: {instructions}")}));
-        }
         if self.guidance_pending && let Some(guidance) = &self.prompt_guidance {
             self.guidance_pending = false;
             blocks.push(json!({"type": "text", "text": format!("\n\nm4code: {guidance}")}));
@@ -1473,10 +1464,11 @@ impl Actor {
         if reported.is_some() || usage["cachedReadTokens"].as_u64().unwrap_or(0) == 0 {
             self.reported_minutes = reported;
         }
+        // What the agent reports wins, then the user's setting, then the lifetime measured from past turns.
         let minutes = self.reported_minutes.or_else(|| {
             let settings = self.host.settings();
             cache_minutes(usage, settings.cache_minutes.get(self.harness.key()).copied())
-        });
+        }).or_else(|| super::intelligence::measured_minutes(&self.host, self.harness));
         if let Some(minutes) = minutes {
             let ttl = minutes * 60_000;
             self.cache_deadline = Some(now_ms() + ttl);
@@ -1490,7 +1482,6 @@ impl Actor {
             || !self.queue.is_empty() || !self.waiting.is_empty() || self.gone
             || self.connection.is_none() || self.session_id.is_none()
             || !self.host.settings().idle_compact
-            || !super::intelligence::can_spend(&self.host, &self.id)
         {
             return;
         }
@@ -2165,9 +2156,6 @@ impl Actor {
             self.end_compaction(Some("the turn ended before it finished."));
         }
         let compacted = self.compaction.is_some();
-        // A compaction followed by a single turn that is already over the line means compacting did not help:
-        // never run another one straight away.
-        let compacted_before = std::mem::replace(&mut self.compacted_last, compacted);
         let brief = self.brief.take();
         let automatic = brief.is_some() || self.compaction.as_ref().is_some_and(|c| c.automatic);
         let compact_limit = self.compaction.as_ref()
@@ -2283,17 +2271,6 @@ impl Actor {
                 self.follow_native_worktree(turn.from).await;
                 super::usage::refresh_after_turn(self.host.clone(), self.harness);
                 self.save();
-                if completed && !automatic && !compacted && self.queue.is_empty() && self.waiting.is_empty()
-                    && self.thread.context.is_some_and(|(used, size)| super::intelligence::policy::should_compact(
-                        used, size, self.host.settings().auto_compact_threshold, compacted_before))
-                    && !self.host.db.thread_meta(&self.id)["autoRole"].is_null() && self.host.settings().auto_compact
-                    && super::intelligence::can_spend(&self.host, &self.id)
-                    && self.harness.adapter().capabilities.compact_command().is_some()
-                {
-                    Box::pin(self.compact()).await;
-                    if let Some(compaction) = &mut self.compaction { compaction.automatic = true; }
-                    return;
-                }
                 // A queued message starts before the status is touched, so the session goes from one turn straight to
                 // the next instead of reading idle, or finished, in between. (With a question still open, the queued
                 // message may be its answer.)
@@ -3445,7 +3422,6 @@ mod tests {
             turn_started_at: None,
             compaction: None,
             brief: None,
-            compacted_last: false,
             cache_deadline: None,
             idle_due: None,
             reported_minutes: None,

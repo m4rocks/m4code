@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::Host;
 use super::rpc::{HANDOFF_PATIENCE, HANDOFF_POLL, turn_ends};
@@ -110,35 +110,7 @@ fn child(host: &Host, asking: &str, args: &Value) -> Result<ThreadSummary, Strin
 async fn spawn(host: &Arc<Host>, asking: &str, args: &Value) -> Result<String, String> {
     let parent = host.db.thread(asking).ok_or("m4code doesn't know this session.")?;
     let settings = host.settings();
-    let role = args["role"].as_str();
-    let auto = !host.db.thread_meta(asking)["autoRole"].is_null();
-    let _guard = if auto || role.is_some() { Some(host.routing.lock().await) } else { None };
-    let mut resolved = args.clone();
-    let mut decision = None;
-    if auto || role.is_some() {
-        let c = super::intelligence::config(host);
-        if parent.is_subagent() || c["delegation"] != true {
-            return Err("Auto consultations are disabled or already delegated.".into());
-        }
-        let count = host.db.threads().iter().filter(|t| t.parent_id.as_deref() == Some(asking)
-            && !t.side && matches!(t.status, ThreadStatus::Starting | ThreadStatus::Working | ThreadStatus::NeedsYou)).count();
-        if count >= c["concurrency"].as_u64().unwrap_or(1).clamp(1,3) as usize {
-            return Err("The consultation limit is reached.".into());
-        }
-        let allowed: Vec<String> = host.harnesses().iter()
-            .filter(|h| h.permissions.contains(&Permission::ReadOnly) && targets(&settings, parent.harness).contains(&h.harness.key()))
-            .map(|h| h.harness.key().to_owned()).collect();
-        let d = super::intelligence::route(host, role.unwrap_or("Think"), &prompt_of(args)?, false, Some(&allowed)).map_err(|e| e.message)?;
-        resolved["harness"] = json!(d.harness.key());
-        resolved["model"] = json!(d.model);
-        resolved["effort"] = json!(d.effort);
-        decision = Some(d);
-    }
-    let args = &resolved;
     let key = args["harness"].as_str().unwrap_or_default();
-    if key.is_empty() {
-        return Err("Pass a harness. Only an Auto session can ask for a role instead.".into());
-    }
     let harness = Harness::registered().find(|h| h.key() == key).ok_or_else(|| format!("No harness {key}."))?;
     if !targets(&settings, parent.harness).contains(&harness.key()) {
         let why = crate::harness::capabilities::subagent(&settings, parent.harness, harness).refusal().unwrap_or("That harness is off, or its subagents are off, in Settings → Harnesses.");
@@ -156,12 +128,11 @@ async fn spawn(host: &Arc<Host>, asking: &str, args: &Value) -> Result<String, S
     let effort = args["effort"].as_str().map(str::trim).filter(|e| !e.is_empty()).map(String::from);
     // A child never gets more than its parent, and edits only where the harness's subagents may make them.
     let permission = match parent.permission {
-        _ if decision.is_some() => Permission::ReadOnly,
         _ if !settings.subagent_access(harness).edits => Permission::ReadOnly,
         Some(permission) => permission,
         None => settings.new_session.permission_mode.unwrap_or(Permission::ReadOnly),
     };
-    let thread = super::rpc::create_routed(
+    let thread = super::rpc::create_thread(
         host,
         CreateThread {
             cwd: parent.cwd.clone(),
@@ -174,8 +145,6 @@ async fn spawn(host: &Arc<Host>, asking: &str, args: &Value) -> Result<String, S
             origin: Some(EntryOrigin::Session { id: parent.id.clone(), title: parent.title.clone() }),
             ..Default::default()
         },
-        true,
-        decision,
     )
     .await
     .map_err(|e| e.message)?;
@@ -281,13 +250,6 @@ async fn send(host: &Arc<Host>, asking: &str, args: &Value, deadline: i64) -> Re
         return Err("That subagent is managed natively by its harness and cannot receive follow-up messages.".into());
     }
     let prompt = prompt_of(args)?;
-    // An Auto consultation spends against the same reserve as its first turn.
-    if !host.db.thread_meta(&target.id)["autoRole"].is_null() {
-        let _guard = host.routing.lock().await;
-        if !super::intelligence::can_spend(host, &target.id) {
-            return Err("Reserve protected. The consultation cannot take another turn without the user's override.".into());
-        }
-    }
     let origin = host.db.thread(asking).map(|p| EntryOrigin::Session { id: p.id, title: p.title });
     let message = |prompt: String| QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text: prompt, attachments: vec![], created_at: now_ms(), origin: origin.clone() };
     // Models often send null or "" for an optional field. Treat both as a plain follow-up.

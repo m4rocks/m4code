@@ -16,7 +16,7 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `host.visibility` | `{ visible: boolean }` | `null` |
 | `threads.get` | `{ id }` | `ThreadDetail`; also subscribes this socket to the thread's `entry`/`truncate`/`state` events |
 | `threads.unsubscribe` | `{ id }` | `null` |
-| `threads.create` | `CreateThread`, plus optional `autoRole` (`Auto`, or a role: `Think`, `Build`, `Review` or `Quick`) to let Auto pick the harness, model and effort, and `overrideReserve` to pass a protected reserve once | `ThreadSummary`. `worktreeName` starts it in an existing worktree of the project, or makes a new one from `worktreeBase` |
+| `threads.create` | `CreateThread`, plus optional `autoEffort: true` to let the first message set the effort, and later messages adjust it | `ThreadSummary`. `worktreeName` starts it in an existing worktree of the project, or makes a new one from `worktreeBase` |
 | `threads.rename` | `{ id, title }` | `null` |
 | `threads.regenerateTitle` | `{ id }` | `string` (the generated title) |
 | `threads.delete` | `{ id }` | `null` |
@@ -32,7 +32,7 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `threads.unlinkSession` | `{ id, targetId }` removes the link between two sessions | `null` |
 | `threads.rewind` | `{ id, ordinal, files: boolean }` cuts the conversation back to before turn `ordinal`, and restores files when `files` | `null` |
 | `threads.fork` | `{ id, entryIndex }` | `ThreadSummary` |
-| `message.send` | `SendMessage` (with optional `handoff` to move to another harness on send, and optional `origin`, of which only `retry` is kept; in an Auto session, optional `autoRole` to switch roles and `overrideReserve`) | `{ queued: boolean }` |
+| `message.send` | `SendMessage` (with optional `handoff` to move to another harness on send, and optional `origin`, of which only `retry` is kept) | `{ queued: boolean }` |
 | `queue.remove` | `{ threadId, id }` | `null` |
 | `approval.respond` | `{ threadId, requestId, optionId: string \| null }` (null rejects) | `null` |
 | `question.respond` | `{ threadId, requestId, answers: Record<string, string \| string[] \| boolean> \| null }` | `null` |
@@ -78,13 +78,13 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `lsp.send` | `{ id, messages }` | `null`; writes JSON-RPC messages to the server in order. Calls on a socket run concurrently, so a client sends its next batch only after the last one answered. The host fills in `initialize`'s `rootUri` and `workspaceFolders` with `root` |
 | `lsp.stop` | `{ id }` | `null` |
 | `usage.windows` | `{}` | `UsageWindow[]` |
-| `intelligence.session` | `{ id }` | `{ role, reason, hint }`: the Auto role a session runs as, why it was chosen, and the agent's latest `suggest_role` hint (all `null` for a manual session) |
-| `intelligence.roster` | `{}` | `{ roster, suggested }`: the models Auto picks from, in order, each `{ harness, model, effort, roles }`. While the user has saved none, `suggested` is true and the roster holds their favorite models, or else each enabled agent's first main model and first small one. Small models are tagged `Quick`, the rest `Think`, `Build` and `Review` |
-| `intelligence.forecast` | `{}` | one row per usage window: `{ harness, id, held, turns, samples, stale }`. `held` is the points reserved for running Auto sessions, `turns` the expected turns before reset from past activity |
-| `intelligence.history` | `{}` | the newest observations (up to 10,000). An observation holds routing metadata and measurements, never prompts or replies |
+| `intelligence.session` | `{ id }` | `{ autoEffort, level, hint }`: whether Auto effort runs for the session, the task level it last set (`Light`, `Normal` or `Hard`), and the agent's pending `suggest_effort` hint |
+| `intelligence.autoEffort` | `{ id, on }` | `true`. Turns Auto effort on or off for one session. Picking an effort with `threads.setOption` turns it off |
+| `intelligence.nudge` | `{ id }` for a session, or `{ harness }` for a new one | `null`, or `{ kind, text, harness, model }`: one suggestion to use another agent. `kind` is `limit`, `cache`, `pace` or `unused` |
+| `intelligence.forecast` | `{}` | one row per usage window: `{ harness, id, turns, samples, stale }`. `turns` is the expected turns before reset from past activity |
+| `intelligence.history` | `{}` | the newest observations (up to 10,000). An observation holds measurements and settings (including `gap`, the idle time before a turn, and `bust` for a turn whose cache was lost for a known reason), never prompts or replies |
 | `intelligence.feedback` | `{ id }` or `{ threadId, entry }`, plus `feedback`: `Helpful`, `Too shallow`, `Too verbose` or `Missed the point` | `boolean` (whether anything changed) |
 | `intelligence.import` | `{ rows }` (an `intelligence.history` export). Rows are validated; unknown keys, bad ids or out-of-range values reject the whole import. Rows merge by id, newest `updated` wins | `boolean` |
-| `intelligence.backlog` | `{}` lists, `{ project, task }` approves one read-only background review, `{ remove }` drops one. The queue stays on this device | the queue |
 | `settings.get` | `{}` | the environment settings object |
 | `settings.set` | `{ path: string, value }` or `{ updates: { path: string, value }[] }` (dot paths into the settings object, applied atomically) | `null` |
 | `harness.checkUpdate` | `{ harness: Harness }` | Installed and latest versions and the global installer command, or null if missing. Custom paths have no installer. |

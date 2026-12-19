@@ -45,7 +45,6 @@ pub struct Host {
     pub host_name: String,
     events: broadcast::Sender<Published>,
     sessions: Mutex<HashMap<String, session::Handle>>,
-    routing: tokio::sync::Mutex<()>,
     live: Mutex<HashMap<String, ThreadState>>,
     /// What each running session is currently doing (tool title or `"Thinking…"`), merged into `ThreadSummary`.
     current_steps: Mutex<HashMap<String, String>>,
@@ -121,7 +120,6 @@ impl Host {
             host_name,
             events,
             sessions: Default::default(),
-            routing: Default::default(),
             live: Default::default(),
             current_steps: Default::default(),
             github_refresh: Default::default(),
