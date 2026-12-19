@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { HarnessLogo } from "@/components/HarnessLogo";
 import { ModelPicker } from "@/components/ModelPicker";
 import { config, roleNames, roleCommand } from "@/intelligence/config";
+import { RouteChip, RoutePicker, type SessionRoute } from "@/intelligence/RouteChips";
 import { NEW_SESSION_DRAFT, useComposerDraft } from "@/composer/composerDraft";
 import { rememberSentImages } from "@/composer/sentImages";
 import { useNarrow } from "@/hooks/useMediaQuery";
@@ -144,9 +145,8 @@ export function Composer({
   const intelligence = config(settings);
   const [route, setRoute] = useState("Auto");
   const [overrideReserve, setOverrideReserve] = useState(false);
-  type SessionRoute = { role: string | null; reason: string; hint?: { role: string; complexity: string } };
   const [resolved, setResolved] = useState<(SessionRoute & { id: string }) | null>(null);
-  const activeRoute = resolved?.id === threadId && intelligence.enabled && resolved.role ? resolved : null;
+  const activeRoute = resolved?.id === threadId && intelligence.enabled && resolved.role ? { ...resolved, role: resolved.role } : null;
   useEffect(() => {
     if (!threadId || !intelligence.enabled) return;
     let active = true;
@@ -725,18 +725,9 @@ export function Composer({
               }}
               className="flex flex-wrap items-center gap-2 px-2.5 py-1.5 md:px-3 md:py-2.5"
             >
-              {threadId === null && intelligence.enabled && <select className="max-w-40 rounded-md bg-background px-2 py-1 text-sm" aria-label="Routing" value={route} onChange={(e) => setRoute(e.target.value)}>
-                <option value="Auto">✦ Auto</option>
-                <optgroup label="Roles">{roleNames(intelligence).map((name) => <option key={name}>{name}</option>)}</optgroup>
-                <option value="Manual">Manual model</option>
-              </select>}
-              {activeRoute && <details className="max-w-full text-xs text-muted-foreground">
-                <summary className="cursor-pointer">✦ {activeRoute.role}</summary>
-                <p className="max-w-sm py-1">{activeRoute.reason}</p>
-                {activeRoute.hint && <p>Suggested next role · {activeRoute.hint.role} · {activeRoute.hint.complexity} complexity</p>}
-              </details>}
-              {((threadId === null && intelligence.enabled && route !== "Manual") || activeRoute) && intelligence.strict &&
-                <label className="flex items-center gap-1 text-xs"><input type="checkbox" checked={overrideReserve} onChange={(e) => setOverrideReserve(e.target.checked)} />Override reserve once</label>}
+              {threadId === null && intelligence.enabled && <RoutePicker value={route} roles={roleNames(intelligence)} onPick={setRoute}
+                strict={intelligence.strict} override={overrideReserve} onOverride={setOverrideReserve} />}
+              {activeRoute && <RouteChip route={activeRoute} strict={intelligence.strict} override={overrideReserve} onOverride={setOverrideReserve} />}
               {(threadId !== null || !intelligence.enabled || route === "Manual") && <ModelPicker picker={picker} appearance="composer" />}
               <PermissionChip
                 value={threadId === null ? newSession.permission : (summary?.permission ?? null)}

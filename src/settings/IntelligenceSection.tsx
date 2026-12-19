@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { modelCatalog } from "@/components/ModelPicker";
 import { modelEfforts } from "@/composer/controls.logic";
 import { config, defaults, path, roleNames, tiers, type Config, type Choice, type Role } from "@/intelligence/config";
-import { reportHtml, type Observation } from "@/intelligence/report";
+import type { Observation } from "@/intelligence/report";
 import { OutcomeSummary } from "@/intelligence/OutcomeSummary";
 import { call } from "@/runtime/api";
 import { useAppStore } from "@/runtime/store";
@@ -187,8 +187,11 @@ function Subscriptions({ c }: { c: Config }) {
   </SettingsSection>;
 }
 
-function download(rows: Observation[], html: boolean) {
-  const url = URL.createObjectURL(new Blob([html ? reportHtml(rows) : JSON.stringify(rows)], { type: html ? "text/html" : "application/json" }));
+async function download(rows: Observation[], html: boolean) {
+  // The report renders with React's server renderer, which only loads when someone exports.
+  const report = html ? await import("@/intelligence/report") : null;
+  const body = report ? report.reportHtml(rows, report.currentTheme()) : JSON.stringify(rows);
+  const url = URL.createObjectURL(new Blob([body], { type: html ? "text/html" : "application/json" }));
   const a = document.createElement("a");
   a.href = url; a.download = "m4code-intelligence." + (html ? "html" : "json"); a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
@@ -204,8 +207,8 @@ function Insights() {
   return <SettingsSection title="Observed outcomes" footnote="Reports include routing metadata and feedback. Prompts and replies are excluded.">
     {rows.length > 0 && <div className="p-3"><OutcomeSummary rows={rows} /></div>}
     <div className="flex flex-wrap gap-2 p-3">
-      <Button size="sm" onClick={() => download(rows,true)}>HTML report</Button>
-      <Button size="sm" variant="outline" onClick={() => download(rows,false)}>Export JSON</Button>
+      <Button size="sm" onClick={() => void download(rows,true)}>HTML report</Button>
+      <Button size="sm" variant="outline" onClick={() => void download(rows,false)}>Export JSON</Button>
       <label className={buttonVariants({ variant: "outline", size: "sm" }) + " cursor-pointer"}>Import JSON<input className="sr-only" type="file" accept=".json" onChange={async (e) => {
         const file = e.target.files?.[0];
         if (!file) return;
