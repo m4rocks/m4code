@@ -26,7 +26,7 @@ export function IntelligenceSection() {
   const c = config(useAppStore((s) => s.settings));
   const [tab, select] = useState("Roster");
   const save = (patch: Partial<Config>) => writeSetting(path, { ...c, ...patch });
-  const toggle = (key: "enabled" | "strict" | "delegation" | "background", label: string, description: string) =>
+  const toggle = (key: "enabled" | "strict" | "delegation" | "background" | "effortScaling" | "scout", label: string, description: string) =>
     <SettingRow label={label} description={description} control={<Switch aria-label={label} checked={c[key]} onCheckedChange={(value) => save({ [key]: value })} />} />;
   return <>
     <div className="flex flex-wrap gap-1 border-b px-4 pb-2 md:px-6">
@@ -42,7 +42,9 @@ export function IntelligenceSection() {
       <SettingRow label={"Reserve · " + c.reserve + "%"} description="Keep capacity for unexpected work." control={
         <input aria-label="Reserve percentage" type="range" min={0} max={50} step={5} value={c.reserve} onChange={(e) => save({ reserve: e.target.valueAsNumber })} />} />
       {toggle("strict", "Protect reserve", "Require an override when Auto cannot safely fit the request. Provider readings can be delayed.")}
+      {toggle("effortScaling", "Dynamic effort scaling", "Step thinking effort down for trivial follow-ups and up on retries or complex prompts without breaking prompt cache.")}
       {toggle("delegation", "Allow consultations", "Let Auto sessions request scoped help within existing agent permissions.")}
+      {c.delegation && toggle("scout", "Context scout", "Run a fast read-only scout to gather a compact Context Pack before heavy Think starts.")}
       {c.delegation && <SettingRow label="Concurrent helpers" control={<select className={field} aria-label="Concurrent helpers" value={c.concurrency} onChange={(e) => save({ concurrency: Number(e.target.value) })}>{[1,2,3].map((n) => <option key={n}>{n}</option>)}</select>} />}
       {toggle("background", "Background reviews", "Run approved read-only jobs in separate worktrees when both usage windows have surplus. Interactive work comes first.")}
       {c.background && <Backlog />}

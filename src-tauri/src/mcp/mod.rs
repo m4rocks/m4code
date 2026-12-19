@@ -19,6 +19,55 @@ pub const FLAG: &str = "--mcp-title";
 pub const RECORD_ENV: &str = "M4CODE_RECORD";
 /// Comma-separated names of what the server leaves out of this session (see `tools_off`). Missing means nothing is off.
 pub const TOOLS_OFF_ENV: &str = "M4CODE_TOOLS_OFF";
+/// Session MCP surface profile (`main`, `subagent`, `readonly_worker`). Missing defaults to `main`.
+pub const PROFILE_ENV: &str = "M4CODE_MCP_PROFILE";
+
+/// Contextual MCP surface profile that trims irrelevant tool schemas and prompt instructions per session type.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum McpProfile {
+    #[default]
+    Main,
+    /// Edit-capable subagent or fixer: drops user/device/lifecycle/ask/recursive-delegation tools and Generative UI.
+    Subagent,
+    /// Bounded read-only worker (Scout, Diff Sign-Off, Read-Only Advisor): workspace, architecture, and LSP tools only.
+    ReadOnlyWorker,
+}
+
+impl McpProfile {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Main => "main",
+            Self::Subagent => "subagent",
+            Self::ReadOnlyWorker => "readonly_worker",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim() {
+            "main" => Self::Main,
+            "subagent" => Self::Subagent,
+            // Unknown or malformed values fail closed to the most restricted worker profile.
+            _ => Self::ReadOnlyWorker,
+        }
+    }
+
+    pub fn allows_tool(self, tool: &str) -> bool {
+        match self {
+            Self::Main => true,
+            Self::Subagent => {
+                LSP_TOOLS.contains(&tool)
+                    || ARCHITECTURE_TOOLS.contains(&tool)
+                    || CHECK_TOOLS.contains(&tool)
+                    || matches!(tool, "workspace_context" | "read_code_session" | "search_sessions")
+            }
+            Self::ReadOnlyWorker => {
+                LSP_TOOLS.contains(&tool)
+                    || ARCHITECTURE_TOOLS.contains(&tool)
+                    || tool == "workspace_context"
+            }
+        }
+    }
+}
 
 /// A group of m4code's tools the user can switch off (Settings → m4code tools).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,17 +76,21 @@ pub enum Feature {
     Github,
     Sessions,
     Model,
+    Lsp,
+    Check,
 }
 
 impl Feature {
     /// In the order the page lists them.
-    pub const ALL: [Feature; 3] = [Self::Github, Self::Sessions, Self::Model];
+    pub const ALL: [Feature; 5] = [Self::Github, Self::Sessions, Self::Model, Self::Lsp, Self::Check];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Github => "GitHub sidebar",
             Self::Sessions => "Other sessions",
             Self::Model => "Model switch",
+            Self::Lsp => "Language server tools",
+            Self::Check => "Structured check runner",
         }
     }
 
@@ -46,6 +99,8 @@ impl Feature {
             Self::Github => "Attach GitHub issues and pull requests to the right sidebar",
             Self::Sessions => "Link and coordinate with other running m4code sessions",
             Self::Model => "Let the agent switch its own model or effort mid-conversation",
+            Self::Lsp => "Expose host language servers (diagnostics, definitions, references, symbols, hover) over MCP",
+            Self::Check => "Expose run_check to run builds, linters and tests with failure-only output",
         }
     }
 
@@ -55,6 +110,8 @@ impl Feature {
             Self::Github => "github",
             Self::Sessions => "sessions",
             Self::Model => "model",
+            Self::Lsp => "lsp",
+            Self::Check => "check",
         }
     }
 }
@@ -81,7 +138,10 @@ fn feature_of(tool: &str) -> Option<&'static str> {
         "link_session" | "unlink_session" => Some("sessions"),
         "set_model" | "list_models" | "suggest_role" => Some("model"),
         "ask_user" | "ask_user_async" => Some("ask_user"),
-        _ if BRIDGE_TOOLS.contains(&tool) || SUBAGENT_TOOLS.contains(&tool) => Some("sessions"),
+        _ if ARCHITECTURE_TOOLS.contains(&tool) => Some("architecture"),
+        _ if LSP_TOOLS.contains(&tool) => Some("lsp"),
+        _ if CHECK_TOOLS.contains(&tool) => Some("check"),
+        _ if BRIDGE_TOOLS.contains(&tool) || SUBAGENT_TOOLS.contains(&tool) || ASYMMETRIC_TOOLS.contains(&tool) => Some("sessions"),
         _ => None,
     }
 }
@@ -89,6 +149,12 @@ fn feature_of(tool: &str) -> Option<&'static str> {
 /// Off as a whole feature, or by its own name for an adapter that turns off a single tool (`Adapter::mcp_off`).
 fn is_off(off: &[&str], tool: &str) -> bool {
     off.contains(&tool) || feature_of(tool).is_some_and(|f| off.contains(&f))
+}
+
+fn is_available(off: &[&str], profile: McpProfile, tool: &str, has_targets: bool) -> bool {
+    profile.allows_tool(tool)
+        && !is_off(off, tool)
+        && (!(tool == "spawn_subagent" || ASYMMETRIC_TOOLS.contains(&tool)) || has_targets)
 }
 
 /// Tools the model uses to tell m4code something about itself; none of them reads or starts another session.
@@ -99,6 +165,16 @@ const MODEL_TOOLS: [&str; 3] = ["list_models", "set_model", "suggest_role"];
 
 /// Tools that reach other sessions (`mcp/bridge.rs`).
 pub(crate) const SUBAGENT_TOOLS: [&str; 5] = ["spawn_subagent", "list_subagents", "send_subagent_message", "wait_subagent", "stop_subagent"];
+
+/// Asymmetric multi-model workflow primitives (`host/intelligence/asymmetric.rs`).
+pub(crate) const ASYMMETRIC_TOOLS: [&str; 3] = ["scout_context", "verify_diff", "offload_fix"];
+
+/// Read-only host-owned LSP tools (`host/lsp/pool.rs`).
+pub(crate) const LSP_TOOLS: [&str; 5] = ["lsp_diagnostics", "lsp_definition", "lsp_references", "lsp_symbols", "lsp_hover"];
+
+/// Structured verification runner (`host/check.rs`). Explicitly excluded from `is_own_tool` and `allowed_tools`
+/// auto-approval because it executes shell commands and must honor session permissions.
+pub(crate) const CHECK_TOOLS: [&str; 1] = ["run_check"];
 
 const BRIDGE_TOOLS: [&str; 11] = [
     "list_devices",
@@ -122,8 +198,19 @@ const ARCHITECTURE_TOOLS: [&str; 2] = ["architecture_map", "architecture_lookup"
 
 /// `mcp__<server>__<tool>` names allowed per process so Claude Code adds no prompt of its own: m4code's own tools only
 /// change what m4code shows, and the cross-session tools are limited to what the user asks of the model.
+/// `CHECK_TOOLS` (`run_check`) is deliberately omitted so shell verification always respects permission checks.
 pub fn allowed_tools(off: &[&str]) -> Vec<String> {
-    OWN_TOOLS.iter().copied().chain(MODEL_TOOLS).chain(INTERACTIVE_TOOLS).chain(ARCHITECTURE_TOOLS).chain(BRIDGE_TOOLS).chain(SUBAGENT_TOOLS).filter(|t| !is_off(off, t)).map(|t| format!("mcp__m4code__{t}")).collect()
+    OWN_TOOLS.iter().copied()
+        .chain(MODEL_TOOLS)
+        .chain(INTERACTIVE_TOOLS)
+        .chain(ARCHITECTURE_TOOLS)
+        .chain(LSP_TOOLS)
+        .chain(BRIDGE_TOOLS)
+        .chain(SUBAGENT_TOOLS)
+        .chain(ASYMMETRIC_TOOLS)
+        .filter(|t| !is_off(off, t))
+        .map(|t| format!("mcp__m4code__{t}"))
+        .collect()
 }
 
 /// Whether a tool call's title is one of m4code's own tools and nothing else, as a harness names it
@@ -132,11 +219,21 @@ pub fn allowed_tools(off: &[&str]) -> Vec<String> {
 /// instructions already limit them to what the user asked for. The whole title must match, because a shell command or
 /// a file path can contain the same words. Antigravity's `MCP Tool list_models`, for a server it loads lazily, names
 /// no server and comes as `execute`, so it is left to the user.
+/// `CHECK_TOOLS` (`run_check`) is explicitly excluded so shell commands are never silently auto-approved.
 pub fn is_own_tool(title: &str) -> bool {
     let title = title.trim();
-    OWN_TOOLS.iter().chain(&MODEL_TOOLS).chain(&INTERACTIVE_TOOLS).chain(&ARCHITECTURE_TOOLS).chain(&BRIDGE_TOOLS).chain(&SUBAGENT_TOOLS).chain(&["workspace_context"]).any(|tool| {
-        ["mcp__m4code__", "m4code: ", "m4code_", "m4code.", "m4code/", "m4code__", "Run mcp_m4code_"].iter().any(|prefix| title.strip_prefix(prefix) == Some(tool))
-    })
+    OWN_TOOLS.iter()
+        .chain(&MODEL_TOOLS)
+        .chain(&INTERACTIVE_TOOLS)
+        .chain(&ARCHITECTURE_TOOLS)
+        .chain(&LSP_TOOLS)
+        .chain(&BRIDGE_TOOLS)
+        .chain(&SUBAGENT_TOOLS)
+        .chain(&ASYMMETRIC_TOOLS)
+        .chain(&["workspace_context"])
+        .any(|tool| {
+            ["mcp__m4code__", "m4code: ", "m4code_", "m4code.", "m4code/", "m4code__", "Run mcp_m4code_"].iter().any(|prefix| title.strip_prefix(prefix) == Some(tool))
+        })
 }
 
 const BRIDGE_INSTRUCTIONS: &str = " Sessions are user-owned conversations, potentially across multiple linked devices. \
@@ -164,6 +261,23 @@ const CHOICES: &str = " When the user has to choose between options, ask with as
 instead of listing the options in your reply.";
 
 pub fn prompt_guidance(off: &[&str], has_targets: bool) -> String {
+    prompt_guidance_for(off, has_targets, McpProfile::Main)
+}
+
+pub fn prompt_guidance_for(off: &[&str], has_targets: bool, profile: McpProfile) -> String {
+    if profile != McpProfile::Main {
+        let mut text = String::from(MODEL_ROUTING);
+        if !is_off(off, "lsp_definition") {
+            text += " Prefer lsp_* tools (lsp_definition, lsp_references, lsp_diagnostics, lsp_symbols, lsp_hover) over reading whole files when locating symbols or checking errors.";
+        }
+        if !is_off(off, "architecture_map") {
+            text += " Use architecture_map and architecture_lookup to locate owning components before broad folder searches.";
+        }
+        if profile == McpProfile::Subagent && !is_off(off, "run_check") {
+            text += " Use run_check to run builds, linters, or tests with failure-focused output.";
+        }
+        return text;
+    }
     let mut text = MODEL_ROUTING.to_string();
     text += PREFER_M4CODE;
     if !is_off(off, "ask_user") {
@@ -253,14 +367,28 @@ Generative UI cannot send messages into the session; use a fenced `suggestions` 
 Use `open_file` to make workspace files clickable in the UI too. Keep the block focused and scannable, and use plain Markdown for simple prose or code where a card adds nothing.";
 
 /// The `initialize` reply's instructions: the opening, then the text of each feature that is not off.
-fn instructions(off: &[&str], has_targets: bool) -> String {
+fn instructions_for(off: &[&str], profile: McpProfile, has_targets: bool) -> String {
+    if profile != McpProfile::Main {
+        let mut text = String::from("You are a bounded worker session running inside m4code.");
+        text.push(' ');
+        text += &prompt_guidance_for(off, false, profile);
+        return text;
+    }
     let on = |name: &str| !off.contains(&name);
     let mut text = if on(PREFER_OWN_TOOLS) { INTRO } else { INTRO_KEEPING_NATIVE }.to_string();
     text.push(' ');
-    text += &prompt_guidance(off, has_targets);
+    text += &prompt_guidance_for(off, has_targets, profile);
     text.push(' ');
     text += FILE_LINK_INSTRUCTIONS;
-    text += " When the project has an architecture map, architecture_map and architecture_lookup name its components and how they depend on each other; use them to find where something lives before searching folders.";
+    if !is_off(off, "architecture_map") {
+        text += " When the project has an architecture map, architecture_map and architecture_lookup name its components and how they depend on each other; use them to find where something lives before searching folders.";
+    }
+    if !is_off(off, "lsp_definition") {
+        text += " Use lsp_diagnostics, lsp_definition, lsp_references, lsp_symbols and lsp_hover to inspect types, callers and errors without reading whole files.";
+    }
+    if !is_off(off, "run_check") {
+        text += " Use run_check to execute builds, linters or tests and receive concise failure-focused output plus the full log path.";
+    }
     text += GENERATIVE_UI_INSTRUCTIONS;
     if on("model") {
         text += &model_instructions();
@@ -272,6 +400,7 @@ fn instructions(off: &[&str], has_targets: bool) -> String {
         text += BRIDGE_INSTRUCTIONS;
         if has_targets && !is_off(off, "spawn_subagent") {
             text += SUBAGENT_INSTRUCTIONS;
+            text += " Asymmetric helpers: use scout_context for read-only codebase scouting into a bounded Context Pack, verify_diff for a read-only Blueprint+diff sign-off, and offload_fix to delegate repeated compile/lint/test repair loops.";
         }
         let single: Vec<&str> = BRIDGE_TOOLS.iter().copied().filter(|tool| off.contains(tool)).collect();
         if !single.is_empty() {
@@ -286,11 +415,20 @@ so use it when you can go on without the answer or the user may take a while. Th
     text
 }
 
+#[cfg(test)]
+fn instructions(off: &[&str], has_targets: bool) -> String {
+    instructions_for(off, McpProfile::Main, has_targets)
+}
+
 /// Everything the server tells the model at `initialize`: the instructions for the tools that are on, then the
 /// workspace the session started in. An adapter whose agent leaves MCP instructions out of the model's context hands
 /// the same text to the agent itself (`ProtocolHooks::session_meta`).
 pub fn session_instructions(off: &[&str], workspace: Option<&Value>, can_spawn: bool) -> String {
-    let mut text = instructions(off, can_spawn);
+    session_instructions_for(off, workspace, can_spawn, McpProfile::Main)
+}
+
+pub fn session_instructions_for(off: &[&str], workspace: Option<&Value>, can_spawn: bool, profile: McpProfile) -> String {
+    let mut text = instructions_for(off, profile, can_spawn);
     if let Some(workspace) = workspace {
         text.push_str(&format!(" Your workspace at session start is {workspace}. Use workspace_context to check its current branch and worktree."));
     }
@@ -317,10 +455,12 @@ pub fn run() -> i32 {
     let off_env = std::env::var(TOOLS_OFF_ENV).unwrap_or_default();
     let off: Vec<&str> = off_env.split(',').map(str::trim).filter(|n| !n.is_empty()).collect();
     let data = crate::datadir::data_dir();
+    let profile = std::env::var(PROFILE_ENV).map(|v| McpProfile::parse(&v)).unwrap_or(McpProfile::Main);
     let launch = LaunchContext {
         workspace: std::env::var(session::WORKSPACE_ENV).ok().and_then(|text| serde_json::from_str(&text).ok()),
         targets: std::env::var(session::TARGETS_ENV).ok().map(|list| list.split(',').filter(|id| !id.is_empty()).map(String::from).collect()),
         ready: std::env::var(session::READY_ENV).ok().and_then(|token| token.parse().ok()).map(|token| session::ready_path(&data, token)),
+        profile,
     };
     serve_with_cancel(std::io::stdin().lock(), std::io::stdout(), &record, &data, &off, launch, true, |tool, args, cancelled| {
         bridge::ask_cancellable(&from, tool, args, cancelled)
@@ -335,6 +475,7 @@ struct LaunchContext {
     workspace: Option<Value>,
     targets: Option<Vec<String>>,
     ready: Option<PathBuf>,
+    profile: McpProfile,
 }
 
 #[cfg(test)]
@@ -361,11 +502,21 @@ fn serve_with_cancel(
             self.0.fetch_sub(1, Ordering::Relaxed);
         }
     }
+    let profile = launch.profile;
     let targets = launch.targets.take().unwrap_or_else(|| crate::harness::Harness::registered().map(|h| h.key().into()).collect());
-    let instructions = session_instructions(off, launch.workspace.as_ref(), !targets.is_empty());
-    let available = |tool: &str| !is_off(off, tool) && (tool != "spawn_subagent" || !targets.is_empty());
-    let mut tools = own_tools().into_iter().chain(model_tools()).chain(interactive_tools()).chain(architecture_tools()).chain(bridge_tools())
-        .chain(subagent_tools(&targets)).filter(|t| available(t["name"].as_str().unwrap_or_default())).collect::<Vec<_>>();
+    let instructions = session_instructions_for(off, launch.workspace.as_ref(), !targets.is_empty(), profile);
+    let available = |tool: &str| is_available(off, profile, tool, !targets.is_empty());
+    let mut tools = own_tools().into_iter()
+        .chain(model_tools())
+        .chain(interactive_tools())
+        .chain(architecture_tools())
+        .chain(lsp_tools())
+        .chain(check_tools())
+        .chain(bridge_tools())
+        .chain(subagent_tools(&targets))
+        .chain(asymmetric_tools())
+        .filter(|t| available(t["name"].as_str().unwrap_or_default()))
+        .collect::<Vec<_>>();
     if launch.workspace.is_some() {
         tools.push(json!({
             "name": "workspace_context",
@@ -401,7 +552,7 @@ fn serve_with_cancel(
             let (Some(id), Some(method)) = (msg.get("id").cloned(), msg.get("method").and_then(Value::as_str)) else { continue };
             if method == "tools/call"
                 && let Some(tool) = msg["params"]["name"].as_str().filter(|tool| available(tool))
-                && (INTERACTIVE_TOOLS.contains(&tool) || ARCHITECTURE_TOOLS.contains(&tool) || BRIDGE_TOOLS.contains(&tool) || MODEL_TOOLS.contains(&tool) || SUBAGENT_TOOLS.contains(&tool))
+                && (INTERACTIVE_TOOLS.contains(&tool) || ARCHITECTURE_TOOLS.contains(&tool) || LSP_TOOLS.contains(&tool) || CHECK_TOOLS.contains(&tool) || BRIDGE_TOOLS.contains(&tool) || MODEL_TOOLS.contains(&tool) || SUBAGENT_TOOLS.contains(&tool) || ASYMMETRIC_TOOLS.contains(&tool))
                 && !(tool == "spawn_subagent" && !msg["params"]["arguments"]["harness"].as_str().is_some_and(|h| targets.iter().any(|target| target == h)))
             {
                 let tool = tool.to_string();
@@ -725,6 +876,117 @@ fn architecture_tools() -> Vec<Value> {
     ]
 }
 
+fn lsp_tools() -> Vec<Value> {
+    let pos = || json!({
+        "path": { "type": "string", "description": "File path relative to the workspace" },
+        "line": { "type": "integer", "minimum": 1, "description": "1-based line number" },
+        "column": { "type": "integer", "minimum": 1, "description": "1-based column number (default 1)" },
+    });
+    vec![
+        json!({
+            "name": "lsp_diagnostics",
+            "description": "Compiler and type errors/warnings for a workspace file from the host language server. Read-only.",
+            "inputSchema": { "type": "object", "properties": { "path": { "type": "string", "description": "File path relative to the workspace" } }, "required": ["path"] }
+        }),
+        json!({
+            "name": "lsp_definition",
+            "description": "Jump to a symbol's definition with its surrounding code slice via the host language server. Read-only.",
+            "inputSchema": { "type": "object", "properties": pos(), "required": ["path", "line"] }
+        }),
+        json!({
+            "name": "lsp_references",
+            "description": "Find exact call sites and references for a symbol via the host language server. Read-only.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "File path relative to the workspace" },
+                    "line": { "type": "integer", "minimum": 1, "description": "1-based line number" },
+                    "column": { "type": "integer", "minimum": 1, "description": "1-based column number (default 1)" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Max references to return (default 30)" }
+                },
+                "required": ["path", "line"]
+            }
+        }),
+        json!({
+            "name": "lsp_symbols",
+            "description": "List a file's symbol outline (pass `path`) or search workspace symbols (pass `query`). Read-only.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "File path relative to the workspace for a document outline" },
+                    "query": { "type": "string", "description": "Symbol substring for workspace search" },
+                    "language": { "type": "string", "description": "Optional language id (rust, typescript, go, python, cpp) for workspace search" }
+                }
+            }
+        }),
+        json!({
+            "name": "lsp_hover",
+            "description": "Return the compact type signature and documentation at a position via the host language server. Read-only.",
+            "inputSchema": { "type": "object", "properties": pos(), "required": ["path", "line"] }
+        }),
+    ]
+}
+
+fn check_tools() -> Vec<Value> {
+    vec![json!({
+        "name": "run_check",
+        "description": "Run a build, typecheck, lint, or test command in the workspace and return a failure-focused summary plus the full raw log path. Respects the session's permission mode.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "command": { "type": "string", "description": "The verification command to run" },
+                "cwd": { "type": "string", "description": "Optional subfolder inside the workspace" },
+                "runner": { "type": "string", "enum": ["cargo", "vitest", "tsc", "pytest", "go", "jest", "lint", "generic"], "description": "Optional output parser override" },
+                "timeout_seconds": { "type": "integer", "minimum": 5, "maximum": 300, "description": "Optional timeout in seconds (default 120)" }
+            },
+            "required": ["command"]
+        }
+    })]
+}
+
+fn asymmetric_tools() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "scout_context",
+            "description": "Run a bounded read-only scout on a fast/surplus model (with architecture and LSP tools) to gather a compact Context Pack of exact files, line ranges, symbols and invariants before diving into edits.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "question": { "type": "string", "description": "What to locate or understand in the codebase" },
+                    "focus_paths": { "type": "array", "items": { "type": "string" }, "description": "Optional paths to inspect first" },
+                    "max_files": { "type": "integer", "minimum": 1, "maximum": 20, "description": "Max files to include in the Context Pack (default 8)" }
+                },
+                "required": ["question"]
+            }
+        }),
+        json!({
+            "name": "verify_diff",
+            "description": "Run a bounded read-only diff sign-off on the configured Think/Review model using only the stored Blueprint (or goal), current git diff, and check summary — never the full implementation transcript.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "goal": { "type": "string", "description": "Optional goal or spec if no Blueprint is stored on this session" },
+                    "check_summary": { "type": "string", "description": "Optional verification/test summary from run_check" }
+                }
+            }
+        }),
+        json!({
+            "name": "offload_fix",
+            "description": "Delegate a deterministic compile, typecheck, lint, or test repair loop to a bounded Quick/Build fixer subagent with only the failing command, distilled diagnostics, and affected files.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "command": { "type": "string", "description": "The failing verification command to make green" },
+                    "diagnostics": { "type": "string", "description": "Distilled error/failure output" },
+                    "files": { "type": "array", "items": { "type": "string" }, "description": "Affected file paths relative to the workspace" },
+                    "constraints": { "type": "string", "description": "Optional constraints the fixer must preserve" }
+                },
+                "required": ["command", "diagnostics", "files"]
+            }
+        }),
+    ]
+}
+
 fn interactive_tools() -> Vec<Value> {
     let tool = |name: &str, description: &str| json!({
         "name": name,
@@ -929,7 +1191,7 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let ready = data.path().join("ready");
         let workspace = session::workspace(data.path(), None);
-        let context = LaunchContext { workspace: Some(workspace.clone()), targets: Some(vec!["codex".into()]), ready: Some(ready.clone()) };
+        let context = LaunchContext { workspace: Some(workspace.clone()), targets: Some(vec!["codex".into()]), ready: Some(ready.clone()), profile: McpProfile::Main };
         let input = [
             json!({"jsonrpc":"2.0","id":1,"method":"initialize"}),
             json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
@@ -1013,7 +1275,66 @@ mod tests {
         assert!(!tmp.path().join("attach").exists());
         assert_eq!(
             allowed_tools(&["github", "sessions", "model"]),
-            ["mcp__m4code__ask_user", "mcp__m4code__ask_user_async", "mcp__m4code__architecture_map", "mcp__m4code__architecture_lookup"],
+            [
+                "mcp__m4code__ask_user",
+                "mcp__m4code__ask_user_async",
+                "mcp__m4code__architecture_map",
+                "mcp__m4code__architecture_lookup",
+                "mcp__m4code__lsp_diagnostics",
+                "mcp__m4code__lsp_definition",
+                "mcp__m4code__lsp_references",
+                "mcp__m4code__lsp_symbols",
+                "mcp__m4code__lsp_hover",
+            ],
         );
+        // Security invariant: run_check must never be silently auto-approved.
+        assert!(!allowed_tools(&[]).iter().any(|t| t.contains("run_check")));
+        assert!(!is_own_tool("m4code: run_check"));
+        assert!(!is_own_tool("mcp__m4code__run_check"));
+    }
+
+    #[test]
+    fn slim_profiles_strip_bloat_and_reduce_serialized_payload_size() {
+        let tmp = tempfile::tempdir().unwrap();
+        let reqs = [
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize"}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+        ];
+        let run = |profile: McpProfile, off: &[&str]| -> (usize, Vec<String>, String) {
+            let input: String = reqs.iter().map(|r| format!("{r}\n")).collect();
+            let mut out = Vec::new();
+            serve(input.as_bytes(), &mut out, "s", tmp.path(), off, LaunchContext { profile, ..Default::default() }, |_, _| Ok(String::new()));
+            let raw = String::from_utf8(out).unwrap();
+            let replies: Vec<Value> = raw.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+            let names: Vec<String> = replies[1]["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str().map(str::to_owned)).collect();
+            let inst = replies[0]["result"]["instructions"].as_str().unwrap_or_default().to_owned();
+            (raw.len(), names, inst)
+        };
+        let (main_bytes, main_tools, main_inst) = run(McpProfile::Main, &[]);
+        let (sub_bytes, sub_tools, sub_inst) = run(McpProfile::Subagent, &[]);
+        let (ro_bytes, ro_tools, ro_inst) = run(McpProfile::ReadOnlyWorker, &[]);
+
+        assert!(main_tools.contains(&"start_code_session".to_string()));
+        assert!(main_inst.contains("Generative UI:"));
+
+        assert!(sub_bytes < main_bytes / 2, "subagent payload ({sub_bytes}) should be less than half of main ({main_bytes})");
+        assert!(!sub_inst.contains("Generative UI:"));
+        assert!(sub_tools.contains(&"lsp_diagnostics".to_string()) && sub_tools.contains(&"run_check".to_string()));
+        for forbidden in ["start_code_session", "set_session_device", "archive_session", "list_devices", "ask_user", "spawn_subagent", "scout_context", "offload_fix"] {
+            assert!(!sub_tools.contains(&forbidden.to_string()), "subagent should omit {forbidden}");
+        }
+
+        assert!(ro_bytes < sub_bytes, "readonly worker ({ro_bytes}) should be even slimmer than subagent ({sub_bytes})");
+        assert!(!ro_inst.contains("Generative UI:"));
+        assert!(!ro_tools.contains(&"run_check".to_string()));
+        assert!(ro_tools.contains(&"lsp_definition".to_string()) && ro_tools.contains(&"architecture_map".to_string()));
+
+        // Main contextual pruning hides unused device, architecture, and LSP tools.
+        let (_, pruned_tools, pruned_inst) = run(McpProfile::Main, &["list_devices", "set_session_device", "architecture", "lsp"]);
+        for omitted in ["list_devices", "set_session_device", "architecture_map", "lsp_hover"] {
+            assert!(!pruned_tools.contains(&omitted.to_string()), "pruned main should omit {omitted}");
+        }
+        assert!(!pruned_inst.contains("architecture_map"));
+        assert!(!pruned_inst.contains("lsp_diagnostics"));
     }
 }

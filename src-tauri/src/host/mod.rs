@@ -4,6 +4,7 @@
 pub mod attached;
 pub mod auth;
 pub mod bridge;
+pub mod check;
 pub mod fresh;
 mod intelligence;
 pub mod lsp;
@@ -47,6 +48,8 @@ pub struct Host {
     sessions: Mutex<HashMap<String, session::Handle>>,
     routing: tokio::sync::Mutex<()>,
     live: Mutex<HashMap<String, ThreadState>>,
+    /// Estimated prompt cache expiry timestamp (ms epoch) per live thread, mirrored from its session actor.
+    cache_deadlines: Mutex<HashMap<String, i64>>,
     /// What each running session is currently doing (tool title or `"Thinking…"`), merged into `ThreadSummary`.
     current_steps: Mutex<HashMap<String, String>>,
     github_refresh: tokio::sync::Notify,
@@ -123,6 +126,7 @@ impl Host {
             sessions: Default::default(),
             routing: Default::default(),
             live: Default::default(),
+            cache_deadlines: Default::default(),
             current_steps: Default::default(),
             github_refresh: Default::default(),
             seq: Default::default(),
@@ -152,6 +156,29 @@ impl Host {
         });
         host.recover();
         Ok(host)
+    }
+
+    /// Mirror a session actor's estimated prompt cache deadline so routing and handoff briefs know cache warmth.
+    pub fn set_cache_deadline(&self, thread_id: &str, deadline: Option<i64>) {
+        let mut map = self.cache_deadlines.lock().unwrap_or_else(|e| e.into_inner());
+        match deadline {
+            Some(at) => { map.insert(thread_id.to_owned(), at); }
+            None => { map.remove(thread_id); }
+        }
+    }
+
+    pub fn cache_deadline(&self, thread_id: &str) -> Option<i64> {
+        self.cache_deadlines.lock().unwrap_or_else(|e| e.into_inner()).get(thread_id).copied()
+    }
+
+    /// True when the thread has a known prompt cache window that has already expired.
+    pub fn is_cache_cold(&self, thread_id: &str, now: i64) -> bool {
+        self.cache_deadline(thread_id).is_some_and(|end| now >= end)
+    }
+
+    /// True when the thread has a known prompt cache window that is still warm.
+    pub fn is_cache_warm(&self, thread_id: &str, now: i64) -> bool {
+        self.cache_deadline(thread_id).is_some_and(|end| now < end)
     }
 
     /// Threads that were working when the last host stopped: their runs end as interrupted, and those that had a turn
@@ -1228,6 +1255,15 @@ pub async fn start(options: Options) -> Result<Launch, String> {
     watch::start(host.clone());
     usage::start(host.clone());
     peers::start(host.clone());
+    let pool = host.language_servers.pool.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            let _ = pool.reap_idle(lsp::pool::IDLE_TTL).await;
+        }
+    });
     let warm = host.clone();
     std::thread::spawn(move || warm.refresh_harnesses());
     host.refresh_models();

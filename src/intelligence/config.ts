@@ -22,11 +22,14 @@ export type Config = {
   delegation: boolean;
   concurrency: number;
   background: boolean;
+  effortScaling: boolean;
+  scout: boolean;
 };
 
 /** Auto and its recommended options start on. Protect reserve stays opt-in: without a usage reading it refuses work. */
 export const DEFAULTS: Omit<Config, "roster"> = {
   enabled: true, strategy: "Auto", reserve: 15, strict: false, delegation: true, concurrency: 1, background: true,
+  effortScaling: true, scout: true,
 };
 
 export function config(settings: JsonValue | null): Config {

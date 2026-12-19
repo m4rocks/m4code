@@ -278,6 +278,12 @@ fn lookup(scan: &Architecture, resolved: &Resolved, path: &str) -> Result<Value,
     Ok(json!({ "path": path, "files": owners.len(), "unassignedFiles": unassigned, "components": ids, "chain": chain, "component": detail }))
 }
 
+/// Whether the project containing `cwd` already has a saved architecture map.
+pub fn has_map(host: &Host, cwd: &Path) -> bool {
+    let Ok(root) = guarded(host, &cwd.to_string_lossy()) else { return false };
+    !load(host, &project_key(&root)).components.is_empty()
+}
+
 /// `architecture_map` and `architecture_lookup` for an agent in session `asking`: the map of its own project.
 pub async fn tool(host: &Arc<Host>, asking: &str, tool: &str, args: &Value) -> Result<String, String> {
     let thread = host.db.thread(asking).ok_or("m4code doesn't know this session.")?;

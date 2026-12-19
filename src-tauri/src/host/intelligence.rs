@@ -78,7 +78,27 @@ pub(super) fn call(host: &Host, method: &str, p: Value) -> Result<Value, RpcErro
     match method {
         "intelligence.session" => {
             let meta = host.db.thread_meta(p["id"].as_str().ok_or_else(invalid)?);
-            Ok(json!({"role":meta["autoRole"], "reason":meta["autoReason"], "hint":meta["autoHint"]}))
+            Ok(json!({
+                "role": meta["autoRole"],
+                "reason": meta["autoReason"],
+                "hint": meta["autoHint"],
+                "effortPinned": meta["manualEffortPinned"] == true,
+                "effortReason": meta["autoEffortReason"],
+            }))
+        }
+        "intelligence.unpinEffort" => {
+            let id = p["id"].as_str().ok_or_else(invalid)?;
+            if host.db.thread(id).is_none() {
+                return Err(RpcError::new(ErrorCode::NotFound, "No such session."));
+            }
+            let mut meta = host.db.thread_meta(id);
+            if let Some(obj) = meta.as_object_mut() {
+                obj.remove("manualEffortPinned");
+                obj.remove("autoEffortReason");
+            }
+            host.db.set_thread_meta(id, &meta);
+            host.publish_row(id);
+            Ok(json!(true))
         }
         "intelligence.forecast" => Ok(forecast(host)),
         "intelligence.roster" => { let (roster, suggested) = roster(host, &config(host)); Ok(json!({"roster": roster, "suggested": suggested})) }
@@ -154,6 +174,7 @@ pub(super) fn observe_windows(host: &Host, harness: Harness, before: &[crate::st
     }
 }
 
+pub(super) mod asymmetric;
 pub(super) mod policy;
 pub(super) mod backlog;
 
@@ -179,6 +200,7 @@ pub(super) fn config(host: &Host) -> Value {
 
 fn with_defaults(saved: Value) -> Value {
     let mut c = json!({"enabled": true, "delegation": true, "background": true, "strict": false,
+        "effortScaling": true, "scout": true,
         "strategy": "Auto", "reserve": 15, "concurrency": 1});
     if let (Some(base), Value::Object(saved)) = (c.as_object_mut(), saved) { base.extend(saved); }
     c
@@ -239,18 +261,23 @@ pub(super) fn phase_shift(host: &Host, id: &str, previous: &str, text: &str) -> 
     (Some(role) != normalize(previous)).then(|| role.to_owned())
 }
 
-/// Whether the session's last two Auto turns both failed or were rewound: a stall, which drops the preference for
-/// staying on the current model so the next message can escalate.
-pub(super) fn stalled(host: &Host, id: &str) -> bool {
+/// Whether the last `count` recorded Auto turns for `id` all failed or were rewound.
+fn recent_struggles(host: &Host, id: &str, count: usize) -> bool {
     let meta = host.db.thread_meta(id);
     let Some(map) = meta["observations"].as_object() else { return false };
     let mut recent: Vec<(usize, &str)> = map.iter().filter_map(|(i, key)| Some((i.parse().ok()?, key.as_str()?))).collect();
     recent.sort_unstable_by_key(|(index, _)| std::cmp::Reverse(*index));
-    recent.len() >= 2 && recent.iter().take(2).all(|(_, key)| {
+    recent.len() >= count && recent.iter().take(count).all(|(_, key)| {
         host.db.lock().query_row("SELECT data FROM observations WHERE id=?", [key], |r| r.get::<_, String>(0)).ok()
             .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
             .is_some_and(|row| row["failed"] == true || row["rewound"] == true)
     })
+}
+
+/// Whether the session's last two Auto turns both failed or were rewound: a stall, which drops the preference for
+/// staying on the current model so the next message can escalate.
+pub(super) fn stalled(host: &Host, id: &str) -> bool {
+    recent_struggles(host, id, 2)
 }
 
 /// A rewind undoes the turns from `from` on: their observations count against the choice that made them.
@@ -318,6 +345,44 @@ fn estimate(rows: &[Value], key: &str, model: &str, effort: &str, role: &str) ->
     (measured.get(measured.len()*3/4).copied().unwrap_or(1.0).max(0.1), measured.len(), penalty / f64::from(count + 5))
 }
 
+/// Whether `thread` is a large idle session whose estimated prompt cache has expired.
+pub(super) fn is_cold_pivot(host: &Host, thread: &crate::protocol::ThreadSummary, now: i64) -> bool {
+    host.is_cache_cold(&thread.id, now)
+        && thread.context.as_ref().is_some_and(|c| c.used >= policy::COLD_PIVOT_TOKENS)
+}
+
+/// Dynamically choose per-turn thinking effort on a warm Auto session without changing models or busting cache.
+/// Skips harnesses whose effort writes invalidate cache or mutate global CLI defaults (`!live_effort_safe`, e.g.
+/// Claude Code and Mistral Vibe) and respects manual slider pins (`manualEffortPinned`).
+pub(super) fn scale_turn_effort(
+    host: &Host,
+    thread: &crate::protocol::ThreadSummary,
+    prompt: &str,
+    is_retry: bool,
+) -> Option<(String, String)> {
+    let c = config(host);
+    if c["enabled"] != true || c["effortScaling"] != true {
+        return None;
+    }
+    if !thread.harness.adapter().live_effort_safe {
+        return None;
+    }
+    let meta = host.db.thread_meta(&thread.id);
+    if meta["autoRole"].is_null() || meta["manualEffortPinned"] == true {
+        return None;
+    }
+    let model_id = thread.model.as_deref()?;
+    let infos = host.harnesses();
+    let info = infos.iter().find(|h| h.harness == thread.harness)?;
+    let model = info.models.iter().find(|m| m.id == model_id)?;
+    let efforts = model.efforts.as_ref()?;
+    let supported: Vec<&str> = efforts.iter().map(|e| e.name()).collect();
+    let base = meta["autoBaseEffort"].as_str().or(thread.effort.as_deref());
+    let stepped_up = is_retry || recent_struggles(host, &thread.id, 1);
+    let (target, why) = policy::scale_effort(prompt, base, &supported, stepped_up)?;
+    Some((target, why.to_owned()))
+}
+
 pub(super) fn route(host: &Host, requested: &str, prompt: &str, allow_reserve: bool, targets: Option<&[String]>) -> Result<Decision, RpcError> {
     select(host, requested, prompt, allow_reserve, targets, None)
 }
@@ -339,6 +404,7 @@ pub(super) fn select(host: &Host, requested: &str, prompt: &str, allow_reserve: 
     let times: Vec<_> = rows.iter().filter_map(|row| row["at"].as_i64()).collect();
     let threads = host.db.threads();
     let stall = current.is_some_and(|t| stalled(host, &t.id));
+    let cold = current.is_some_and(|t| is_cold_pivot(host, t, now));
     let mut best = None;
     let mut highest = f64::NEG_INFINITY;
     let mut protected = false;
@@ -376,12 +442,14 @@ pub(super) fn select(host: &Host, requested: &str, prompt: &str, allow_reserve: 
         }
         let strategy = c["strategy"].as_str().unwrap_or("Auto");
         let floor = if c["strict"] == true && !allow_reserve { reserve } else { 0.0 };
+        // Compare against baseline role effort (not a temporary per-turn step-down) so scaling never forfeits the stay bonus.
+        let base_effort = current.and_then(|t| host.db.thread_meta(&t.id)["autoBaseEffort"].as_str().map(str::to_owned));
         let same = current.is_some_and(|t| t.harness == info.harness && t.model.as_ref() == Some(&model.id)
-            && (effort.is_empty() || t.effort.as_deref() == Some(effort)));
+            && (effort.is_empty() || base_effort.as_deref().or(t.effort.as_deref()) == Some(effort)));
         let transfer = current.and_then(|t| t.context.as_ref()).map_or(0.0, |ctx| (ctx.used as f64 / 10_000.0).min(40.0));
-        // Continuity wins unless the session has stalled; then the choice that stalled steps aside.
+        // Continuity wins while the prompt cache is warm; once cold or stalled, the stay bonus drops.
         let value = policy::score(strategy,rank,if known { available } else { 50.0 },floor,cost,demand)
-            + match (same, stall) { (true, false) => 25.0 + transfer, (true, true) => -30.0, _ => 0.0 }
+            + match (same, stall, cold) { (true, false, false) => 25.0 + transfer, (true, false, true) => 0.0, (true, true, _) => -30.0, _ => 0.0 }
             - penalty - if available-cost < reserve { 25.0 } else { 0.0 };
         if !value.is_finite() || value <= highest { continue; }
         highest = value;
@@ -407,6 +475,9 @@ pub(super) fn assign(host: &Host, id: &str, d: &Decision) {
     meta["autoReason"] = json!(d.reason);
     meta["autoCost"] = json!(d.cost);
     meta["autoInstructions"] = json!(d.instructions);
+    if let Some(effort) = &d.effort {
+        meta["autoBaseEffort"] = json!(effort);
+    }
     host.db.set_thread_meta(id, &meta);
 }
 
@@ -643,5 +714,59 @@ mod tests {
         assert_eq!(rows.iter().find(|r| r["id"] == undo.as_str()).unwrap()["rewound"], true);
         assert!(rows.iter().find(|r| r["id"] == keep.as_str()).unwrap()["rewound"].is_null());
         assert!(host.db.thread_meta(&thread.id)["observations"]["5"].is_null());
+    }
+
+    #[test]
+    fn cold_cache_drops_stay_bonus_and_effort_scaling_respects_pins_and_unsafe_harnesses() {
+        let (_dir, host) = host(
+            premium(vec![choice("codex", "gpt", ""), choice("claude", "opus", "")]),
+            vec![
+                info("codex", &[("gpt", &["low", "medium", "high"])]),
+                info("claude", &[("opus", &["low", "medium", "high"])]),
+                info("vibe", &[("devstral", &["low", "high"])]),
+            ],
+        );
+        reading(&host, "codex", 10.0);
+        reading(&host, "claude", 60.0);
+        let mut thread = super::super::new_thread("/tmp", None, Harness::Claude);
+        thread.model = Some("opus".into());
+        thread.effort = Some("high".into());
+        thread.context = Some(crate::protocol::ContextUse { used: 100_000, size: 200_000 });
+        host.db.insert_thread(&thread).unwrap();
+        let mut meta = host.db.thread_meta(&thread.id);
+        meta["autoRole"] = json!("Think");
+        meta["autoBaseEffort"] = json!("high");
+        host.db.set_thread_meta(&thread.id, &meta);
+
+        // Warm cache keeps Claude due to the stay + transfer bonus.
+        host.set_cache_deadline(&thread.id, Some(now_ms() + 60_000));
+        assert_eq!(select(&host, "Think", "", false, None, Some(&thread)).unwrap().harness, Harness::Claude);
+        // Once cold, the stay bonus disappears and Auto can pivot to the better-budgeted top pick (Codex).
+        host.set_cache_deadline(&thread.id, Some(now_ms() - 1_000));
+        assert_eq!(select(&host, "Think", "", false, None, Some(&thread)).unwrap().harness, Harness::Codex);
+
+        // Effort scaling works on live_effort_safe harnesses (Codex), respects manual pins, and skips Claude & Vibe.
+        let mut codex_thread = super::super::new_thread("/tmp", None, Harness::Codex);
+        codex_thread.model = Some("gpt".into());
+        codex_thread.effort = Some("high".into());
+        host.db.insert_thread(&codex_thread).unwrap();
+        host.db.set_thread_meta(&codex_thread.id, &json!({"autoRole": "Think", "autoBaseEffort": "high"}));
+        let (low, _) = scale_turn_effort(&host, &codex_thread, "Fix the typo and commit", false).unwrap();
+        assert_eq!(low, "low");
+        let mut pinned = host.db.thread_meta(&codex_thread.id);
+        pinned["manualEffortPinned"] = json!(true);
+        host.db.set_thread_meta(&codex_thread.id, &pinned);
+        assert!(scale_turn_effort(&host, &codex_thread, "Fix the typo", false).is_none());
+        call(&host, "intelligence.unpinEffort", json!({"id": codex_thread.id})).unwrap();
+        assert_eq!(scale_turn_effort(&host, &codex_thread, "Fix the typo", false).unwrap().0, "low");
+
+        // Claude (cache invalidation on effort change) and Mistral Vibe (mutates global defaults) are never auto-scaled.
+        assert!(scale_turn_effort(&host, &thread, "Fix the typo", false).is_none());
+        let mut vibe = super::super::new_thread("/tmp", None, Harness::Vibe);
+        vibe.model = Some("devstral".into());
+        vibe.effort = Some("high".into());
+        host.db.insert_thread(&vibe).unwrap();
+        host.db.set_thread_meta(&vibe.id, &json!({"autoRole": "Think", "autoBaseEffort": "high"}));
+        assert!(scale_turn_effort(&host, &vibe, "Fix the typo", false).is_none());
     }
 }

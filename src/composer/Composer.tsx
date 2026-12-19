@@ -27,7 +27,7 @@ import { Spinner } from "@/ui/spinner";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/ui/tooltip";
 
 import { ComposerMenu } from "./ComposerMenu";
-import { ComposerNotice, SessionStatusNotice } from "./ComposerNotice";
+import { CacheExpiredNotice, ComposerNotice, SessionStatusNotice } from "./ComposerNotice";
 import { filesFromTransfer, isImageFile, uploadFiles } from "./attachments.logic";
 import { DeviceChip } from "./chips/DeviceChip";
 import { GitChip } from "./chips/GitChip";
@@ -147,6 +147,8 @@ export function Composer({
   const [route, setRoute] = useState<"Auto" | "Manual">("Auto");
   const [overrideReserve, setOverrideReserve] = useState(false);
   const [resolved, setResolved] = useState<(SessionRoute & { id: string }) | null>(null);
+  const [dismissedCacheKey, setDismissedCacheKey] = useState<string | null>(null);
+  const cacheNoticeKey = threadId !== null ? `${threadId}:${summary?.lastActivity ?? 0}` : null;
   const activeRoute = resolved?.id === threadId && intelligence.enabled && resolved.role ? { ...resolved, role: resolved.role } : null;
   useEffect(() => {
     if (!threadId || !intelligence.enabled) return;
@@ -154,7 +156,7 @@ export function Composer({
     void callForSession<SessionRoute>("intelligence.session", { id: threadId }, targetHostId)
       .then((r) => { if (active) setResolved({ ...r, id: threadId }); }).catch(() => undefined);
     return () => { active = false; };
-  }, [intelligence.enabled, threadId, targetHostId, summary?.status]);
+  }, [intelligence.enabled, threadId, targetHostId, summary?.status, summary?.effort]);
   const narrow = useNarrow();
 
   const editorRef = useRef<MessageEditorHandle>(null);
@@ -625,10 +627,13 @@ export function Composer({
               <PendingRequestCard threadId={threadId} requests={state.pending} />
             ) : null}
             {threadId !== null && <SessionStatusNotice thread={summary} />}
-            {state?.cacheExpired && !working && staged === null && (
-              <ComposerNotice icon={<Clock />} tone="warning">
-                The prompt cache may have expired. Your next message may cost more.
-              </ComposerNotice>
+            {state?.cacheExpired && !working && staged === null && dismissedCacheKey !== cacheNoticeKey && (
+              <CacheExpiredNotice
+                threadId={threadId}
+                usedTokens={summary?.context?.used ?? 0}
+                coldPivot={state.coldPivot === true}
+                onDismiss={() => setDismissedCacheKey(cacheNoticeKey)}
+              />
             )}
 
             {offlineHostName !== null && (
@@ -731,7 +736,19 @@ export function Composer({
               }}
               className="flex flex-wrap items-center gap-2 px-2.5 py-1.5 md:px-3 md:py-2.5"
             >
-              {activeRoute && <RouteChip route={activeRoute} strict={intelligence.strict} override={overrideReserve} onOverride={setOverrideReserve} />}
+              {activeRoute && (
+                <RouteChip
+                  route={activeRoute}
+                  strict={intelligence.strict}
+                  override={overrideReserve}
+                  onOverride={setOverrideReserve}
+                  onResetEffort={threadId !== null ? () => {
+                    void callForSession("intelligence.unpinEffort", { id: threadId }, targetHostId)
+                      .then(() => setResolved((cur) => (cur && cur.id === threadId ? { ...cur, effortPinned: false } : cur)))
+                      .catch((error: unknown) => toast.error("Could not reset effort to Auto", { description: messageOf(error) }));
+                  } : undefined}
+                />
+              )}
               <ModelPicker picker={picker} appearance="composer"
                 auto={threadId === null && intelligence.enabled ? { selected: route === "Auto", onPick: () => setRoute("Auto") } : undefined} />
               <PermissionChip

@@ -171,6 +171,9 @@ pub struct Adapter {
     pub reopen: Reopen,
     /// Only switch models to inspect effort options when selection is local to the probe session.
     pub probe_each_model: bool,
+    /// Whether changing `thought_level` mid-session preserves the live session and prompt cache without mutating
+    /// global CLI defaults (false for harnesses such as Mistral Vibe whose option writes change saved defaults).
+    pub live_effort_safe: bool,
     /// Whether the empty session opened only to read `configOptions[category == "model"]` should be deleted again.
     pub delete_model_session: bool,
     pub prepare: fn(&SessionInput<'_>, &mut SessionPlan) -> Result<(), String>,

@@ -19,6 +19,7 @@ import { readDraft, resolveKeyIntent } from "./composer.logic";
 const sendMessage = vi.fn();
 const searchFiles = vi.fn();
 const createThread = vi.fn();
+const continueFresh = vi.fn();
 const uploadAttachment = vi.fn();
 const setThreadHarness = vi.fn();
 const interruptThread = vi.fn();
@@ -28,6 +29,7 @@ vi.mock("@/runtime/api", () => ({
     sendMessage: (...args: unknown[]) => sendMessage(...args),
     searchFiles: (...args: unknown[]) => searchFiles(...args),
     createThread: (...args: unknown[]) => createThread(...args),
+    continueFresh: (...args: unknown[]) => continueFresh(...args),
     uploadAttachment: (...args: unknown[]) => uploadAttachment(...args),
     setThreadOption: () => Promise.resolve(null),
     setThreadPermission: () => Promise.resolve(null),
@@ -667,5 +669,22 @@ describe("Composer", () => {
     fireEvent.click(screen.getByRole("button", { name: "Set up agents" }));
     expect(openHarnesses).toHaveBeenCalledTimes(1);
     off();
+  });
+
+  it("offers a one-click Continue fresh action when a large session's prompt cache has expired", async () => {
+    continueFresh.mockReset().mockResolvedValue(summary({ id: "t-fresh" }));
+    const large = summary({ id: "t1", context: { used: 140_000, size: 200_000 } });
+    const expired = { ...state(), cacheExpired: true, coldPivot: true };
+    useAppStore.setState({
+      threads: { t1: large },
+      details: { t1: { entries: [], entryTimestamps: [], entryOrigins: [], state: expired } },
+    });
+    render(<Composer threadId="t1" />);
+    expect(screen.getByText(/Prompt cache expired \(~140k tokens\)/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Continue fresh" }));
+    await waitFor(() => expect(continueFresh).toHaveBeenCalledWith("t1"));
+    expect(useSelection.getState().threadId).toBe("t-fresh");
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss cache notice" }));
+    expect(screen.queryByText(/Prompt cache expired/)).toBeNull();
   });
 });
