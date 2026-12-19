@@ -1,3 +1,50 @@
+/// Context size at which an expired prompt cache drops the warm-session stay bonus and suggests a fresh start.
+pub(in crate::host) const COLD_PIVOT_TOKENS: u64 = 60_000;
+
+/// Choose a per-turn thinking effort on the same warm model without breaking prompt cache.
+/// Returns `(effort, reason)` when scaling selects a concrete level from `supported`.
+pub(super) fn scale_effort(prompt: &str, base: Option<&str>, supported: &[&str], stepped_up: bool) -> Option<(String, &'static str)> {
+    if supported.len() < 2 {
+        return None;
+    }
+    let trimmed = prompt.trim();
+    let lower = trimmed.to_lowercase();
+    let words = lower.split(|c: char| !c.is_alphanumeric()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
+    let text = format!(" {words} ");
+
+    let deep_signals = [
+        "race condition", "deadlock", "root cause", "why does", "why is", "architecture", "rethink",
+        "trade off", "trade offs", "security", "memory leak", "flaky", "intermittent", "crash", "debug", "diagnose",
+    ];
+    let trivial_signals = [
+        "typo", "spelling", "commit", "push", "changelog",
+        "doc comment", "thanks", "thank you", "lgtm", "looks good",
+    ];
+
+    let base_idx = base
+        .and_then(|b| supported.iter().position(|&s| s == b))
+        .unwrap_or(supported.len() / 2);
+
+    if stepped_up || deep_signals.iter().any(|s| text.contains(&format!(" {s} "))) {
+        let target_idx = (base_idx + 1).min(supported.len() - 1);
+        let why = if stepped_up { "Stepped up after retry or failure" } else { "Stepped up for deep reasoning" };
+        return Some((supported[target_idx].to_owned(), why));
+    }
+
+    let has_error_context = lower.contains("error") || lower.contains("panic") || lower.contains("failed") || trimmed.contains('\n');
+    if !has_error_context && trimmed.chars().count() <= 80 && trivial_signals.iter().any(|s| text.contains(&format!(" {s} "))) {
+        // Pick the lowest active reasoning level — never step down to `none`/`off`/`minimal`.
+        let low_level = supported
+            .iter()
+            .copied()
+            .find(|&lvl| !matches!(lvl, "none" | "off" | "minimal"))
+            .unwrap_or(supported[0]);
+        return Some((low_level.to_owned(), "Stepped down for trivial follow-up (cache preserved)"));
+    }
+
+    Some((supported[base_idx].to_owned(), "Baseline role effort"))
+}
+
 pub(super) fn classify(prompt: &str) -> &'static str {
     signal(prompt).unwrap_or("Build")
 }
@@ -117,5 +164,18 @@ mod tests {
         // A lower configured threshold moves the trigger down with it.
         assert!(!should_compact(110_000, 200_000, 100, false));
         assert!(should_compact(110_000, 200_000, 50, false));
+    }
+
+    #[test]
+    fn effort_scales_down_on_trivial_followups_and_up_on_retries_or_deep_signals() {
+        let levels = ["low", "medium", "high", "xhigh"];
+        assert_eq!(scale_effort("Fix the typo and commit it", Some("high"), &levels, false).unwrap().0, "low");
+        assert_eq!(scale_effort("Add the validation handler", Some("medium"), &levels, false).unwrap().0, "medium");
+        assert_eq!(scale_effort("Add the validation handler", Some("medium"), &levels, true).unwrap().0, "high");
+        assert_eq!(scale_effort("Why is this race condition happening?", Some("medium"), &levels, false).unwrap().0, "high");
+        // Never steps down to `none`/`minimal`, and never steps down when error context is present.
+        assert_eq!(scale_effort("Fix the typo", Some("high"), &["none", "minimal", "low", "high"], false).unwrap().0, "low");
+        assert_eq!(scale_effort("Fix the typo error in parser", Some("medium"), &levels, false).unwrap().0, "medium");
+        assert!(scale_effort("anything", Some("high"), &["high"], false).is_none());
     }
 }

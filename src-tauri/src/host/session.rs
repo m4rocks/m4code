@@ -538,6 +538,40 @@ impl Actor {
             off: crate::mcp::tools_off(&settings.m4code_tools_off, adapter.mcp_off),
             ..Default::default()
         };
+        let meta = self.host.db.thread_meta(&self.id);
+        let profile = if summary.is_subagent() {
+            match meta["mcpProfile"].as_str() {
+                Some(raw) => crate::mcp::McpProfile::parse(raw),
+                // Only Auto-routed consultations slim automatically; manual `spawn_subagent` keeps its tools.
+                None if !meta["autoRole"].is_null() => {
+                    if summary.permission == Some(Permission::ReadOnly) {
+                        crate::mcp::McpProfile::ReadOnlyWorker
+                    } else {
+                        crate::mcp::McpProfile::Subagent
+                    }
+                }
+                None => crate::mcp::McpProfile::Main,
+            }
+        } else {
+            crate::mcp::McpProfile::Main
+        };
+        // Contextually prune unused tools so sessions do not pay per-turn token tax for features not in use.
+        if profile == crate::mcp::McpProfile::Main {
+            if super::peers::list_peers(&self.host).is_empty() {
+                for tool in ["list_devices", "set_session_device"] {
+                    if !plan.off.contains(&tool) { plan.off.push(tool); }
+                }
+            }
+            if !super::workers::architecture::has_map(&self.host, &self.cwd) && !plan.off.contains(&"architecture") {
+                plan.off.push("architecture");
+            }
+        }
+        if summary.permission == Some(Permission::ReadOnly) && !plan.off.contains(&"check") {
+            plan.off.push("check");
+        }
+        if !super::lsp::pool::has_available_server(&self.cwd) && !plan.off.contains(&"lsp") {
+            plan.off.push("lsp");
+        }
         // The setting is only an override: with nothing set, the harness's own discovery finds its CLI, which is how
         // a machine with `claude` in `~/.local/bin` starts a session without configuring anything.
         let discovered = (adapter.discover)(settings.executable_path(self.harness));
@@ -563,13 +597,18 @@ impl Actor {
             (adapter.prepare)(&input, &mut plan)?;
         }
         // Without its targets the MCP server leaves `spawn_subagent` out, whatever the harness.
-        let targets = super::subagents::targets(&settings, self.harness);
+        let targets = if profile == crate::mcp::McpProfile::Main {
+            super::subagents::targets(&settings, self.harness)
+        } else {
+            vec![]
+        };
         let tools =
             crate::mcp::session::SessionTools::new(&self.id, &self.cwd, None, &plan.off, &targets);
         let mut instructions = None;
         if override_server.is_none()
             && let Ok(mut tools) = tools
         {
+            tools.set_profile(profile);
             tools.load_workspace();
             (adapter.configure_mcp)(&tools, &mut plan)?;
             instructions = Some(tools.instructions());
@@ -577,7 +616,7 @@ impl Actor {
         self.guidance_pending = true;
         self.prompt_guidance = override_server.is_none().then(|| {
             let off = if instructions.is_some() { plan.off.as_slice() } else { &["sessions"] };
-            crate::mcp::prompt_guidance(off, !targets.is_empty())
+            crate::mcp::prompt_guidance_for(off, !targets.is_empty(), profile)
         });
         let mut options: Vec<(String, String)> = vec![];
         if let Some(model) = summary.model.clone().filter(|m| !m.is_empty()) {
@@ -1139,9 +1178,12 @@ impl Actor {
             }
             Command::SetOption { category, value } => {
                 if self.connection.is_some() {
-                    if matches!(category.as_str(), "model" | "thought_level") {
+                    let invalidates_cache = category == "model"
+                        || (category == "thought_level" && !self.harness.adapter().live_effort_safe);
+                    if invalidates_cache {
                         self.idle_due = None;
                         self.cache_deadline = None;
+                        self.host.set_cache_deadline(&self.id, None);
                         self.reported_minutes = None;
                     }
                     // A harness can reset the thinking level to the new model's own default; the user's level stays
@@ -1205,6 +1247,7 @@ impl Actor {
                 super::intelligence::rewound(&self.host, &self.id, len);
                 self.idle_due = None;
                 self.cache_deadline = None;
+                self.host.set_cache_deadline(&self.id, None);
                 self.host.db.unplace_runs_from(&self.id, len);
                 self.spans = self.host.db.turn_spans(&self.id);
                 self.turn_started_at = None;
@@ -1294,7 +1337,15 @@ impl Actor {
             }
             return blocks;
         }
-        if self.guidance_pending && let Some(instructions) = self.host.db.thread_meta(&self.id)["autoInstructions"].as_str().filter(|s| !s.is_empty()) {
+        // Inject a one-shot turn-0 Context Scout pack as an extra prompt block without mutating the user's message.
+        let mut meta = self.host.db.thread_meta(&self.id);
+        if let Some(pack) = meta.as_object_mut().and_then(|o| o.remove("autoScoutPack")).and_then(|v| v.as_str().map(str::to_owned))
+            && !pack.is_empty()
+        {
+            self.host.db.set_thread_meta(&self.id, &meta);
+            blocks.push(json!({"type": "text", "text": format!("\n\n[Context Scout pack]\n{pack}")}));
+        }
+        if self.guidance_pending && let Some(instructions) = meta["autoInstructions"].as_str().filter(|s| !s.is_empty()) {
             blocks.push(json!({"type": "text", "text": format!("\n\nRole instructions: {instructions}")}));
         }
         if self.guidance_pending && let Some(guidance) = &self.prompt_guidance {
@@ -1480,6 +1531,7 @@ impl Actor {
         if let Some(minutes) = minutes {
             let ttl = minutes * 60_000;
             self.cache_deadline = Some(now_ms() + ttl);
+            self.host.set_cache_deadline(&self.id, self.cache_deadline);
             self.idle_due = schedule.then(|| tokio::time::Instant::now() + Duration::from_millis((ttl - 30_000) as u64));
         }
     }
@@ -1551,6 +1603,7 @@ impl Actor {
         let paused_idle = self.idle_due.take().filter(|_| keeps_context);
         if !keeps_context {
             self.cache_deadline = None;
+            self.host.set_cache_deadline(&self.id, None);
         }
         self.turn_started_at = Some(now_ms());
         self.set_status(ThreadStatus::Working, None);
@@ -2112,6 +2165,7 @@ impl Actor {
         });
         self.idle_due = None;
         self.cache_deadline = None;
+        self.host.set_cache_deadline(&self.id, None);
         self.turn_started_at = Some(now_ms());
         self.set_status(ThreadStatus::Working, None);
     }
@@ -2933,6 +2987,7 @@ impl Actor {
         self.end_compaction(Some("the agent stopped."));
         self.idle_due = None;
         self.cache_deadline = None;
+        self.host.set_cache_deadline(&self.id, None);
         self.finished = true;
         let had_turn = if let Some(turn) = self.turn.take() {
             self.host.db.end_run(
@@ -3153,6 +3208,11 @@ impl Actor {
             queued: self.queue.iter().cloned().collect(),
             turn_started_at: self.turn_started_at,
             cache_expired: self.cache_deadline.filter(|&at| now_ms() >= at).map(|_| true),
+            cold_pivot: self
+                .cache_deadline
+                .filter(|&at| now_ms() >= at)
+                .filter(|_| self.thread.context.is_some_and(|(used, _)| used >= super::intelligence::policy::COLD_PIVOT_TOKENS))
+                .map(|_| true),
             checkpoints: self.checkpoints.clone(),
             turns: self.spans.clone(),
             config_errors: self.config_errors.clone(),
@@ -3205,6 +3265,7 @@ impl Actor {
         self.end_compaction(Some("the agent stopped."));
         self.idle_due = None;
         self.cache_deadline = None;
+        self.host.set_cache_deadline(&self.id, None);
         self.interrupt();
         self.flush_publish();
         self.save();

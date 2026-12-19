@@ -258,7 +258,33 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                 p.effort = d.effort.clone();
                 Some(d)
             } else { None };
+            let defer_prompt = decision.as_ref().is_some_and(|d| d.role == "Think") && p.parent_id.is_none()
+                && p.prompt.as_deref().is_some_and(|t| !t.trim().is_empty());
+            let mut deferred = None;
+            if defer_prompt {
+                deferred = Some((p.prompt.take(), std::mem::take(&mut p.attachments), p.origin.take()));
+            }
             let thread = create_routed(host, p, client.identity.allows("orchestrate"), decision).await?;
+            let planned_scout = deferred
+                .as_ref()
+                .and_then(|(prompt, _, _)| prompt.as_deref())
+                .and_then(|prompt| super::intelligence::asymmetric::plan_turn0_scout(host, &thread, prompt));
+            drop(_guard);
+            if let Some((Some(prompt), attachments, origin)) = deferred {
+                if let Some(scout_decision) = planned_scout {
+                    tokio::spawn(super::intelligence::asymmetric::run_turn0_scout(
+                        host.clone(),
+                        thread.clone(),
+                        scout_decision,
+                        prompt,
+                        attachments,
+                        origin,
+                    ));
+                } else {
+                    let message = QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text: prompt, attachments, created_at: now_ms(), origin };
+                    host.session(&thread.id).send(Command::Send(message, false));
+                }
+            }
             Ok(serde_json::to_value(thread)?)
         }
         "threads.rename" => {
@@ -298,7 +324,16 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             }
             match category.as_str() {
                 "model" => host.db.set_options(&id, Some(&value), None, None),
-                "thought_level" => host.db.set_options(&id, None, Some(&value), None),
+                "thought_level" => {
+                    host.db.set_options(&id, None, Some(&value), None);
+                    // Pin manual effort choices on Auto sessions so per-turn effort scaling does not override them.
+                    let mut meta = host.db.thread_meta(&id);
+                    if !meta["autoRole"].is_null() {
+                        meta["manualEffortPinned"] = json!(true);
+                        meta["autoEffortReason"] = json!("Pinned manually");
+                        host.db.set_thread_meta(&id, &meta);
+                    }
+                }
                 _ => {}
             }
             host.publish_row(&id);
@@ -538,20 +573,23 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                 && p.handoff.is_none() && !p.text.starts_with('/')
                 && super::intelligence::config(host)["enabled"] == true
             {
-                // A task boundary (the agent's hint, or the user's own words) reassesses, with a strong preference
-                // for keeping the session. A plain follow-up never does.
+                // A task boundary (the agent's hint, or the user's own words) or a cold cache reassesses.
                 let shift = if requested.is_none() && !busy { super::intelligence::phase_shift(host, &thread.id, previous, &p.text) } else { None };
                 let role = requested.as_deref().or(shift.as_deref()).unwrap_or(previous);
                 let strict = super::intelligence::config(host)["strict"] == true;
                 let stall = !busy && super::intelligence::stalled(host, &thread.id);
-                if requested.is_some() || shift.is_some() || stall || strict || thread.status == ThreadStatus::Limited {
+                let cold = !busy && super::intelligence::is_cold_pivot(host, &thread, now_ms());
+                if shift.as_deref() == Some("Build") && super::intelligence::normalize(previous) == Some("Think") {
+                    super::intelligence::asymmetric::capture_blueprint(host, &thread.id, &p.text);
+                }
+                if requested.is_some() || shift.is_some() || stall || cold || strict || thread.status == ThreadStatus::Limited {
                     if busy && requested.is_some() {
                         return Err(RpcError::new(ErrorCode::Conflict, "Finish the current turn before changing roles."));
                     }
                     let reselect = |role: &str| super::intelligence::select(host, role, &p.text, override_reserve, None, Some(&thread));
                     // A boundary Auto inferred is never a reason to refuse the message: without a fit it keeps the
                     // session (or, when the reserve is guarded, checks it against the session's own role).
-                    let inferred = requested.is_none() && (shift.is_some() || stall);
+                    let inferred = requested.is_none() && (shift.is_some() || stall || cold);
                     let picked = match reselect(role) {
                         Err(_) if inferred && !strict && thread.status != ThreadStatus::Limited => None,
                         Err(_) if inferred && shift.is_some() => Some(reselect(previous)?),
@@ -569,9 +607,22 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                             });
                         }
                         if stall && changes { d.reason = format!("Escalated after two failed or undone turns · {}", d.reason); }
+                        else if cold && changes { d.reason = format!("Cold cache pivot · {}", d.reason); }
                         else if shift.is_some() { d.reason = format!("Task boundary · {}", d.reason); }
                         next = Some(d);
                     }
+                }
+                // Staying on the same warm Auto model: scale thinking effort per turn without breaking prompt cache.
+                let is_retry = matches!(p.origin, Some(crate::protocol::EntryOrigin::Retry { .. }));
+                if !busy && p.handoff.is_none()
+                    && let Some((effort, why)) = super::intelligence::scale_turn_effort(host, &thread, &p.text, is_retry)
+                {
+                    if thread.effort.as_deref() != Some(effort.as_str()) {
+                        apply_same_harness_options(host, &p.thread_id, None, Some(effort.clone()));
+                    }
+                    let mut m = host.db.thread_meta(&p.thread_id);
+                    m["autoEffortReason"] = json!(format!("{effort} · {why}"));
+                    host.db.set_thread_meta(&p.thread_id, &m);
                 }
             }
             // A slash command is never steered into a running turn: it queues behind it for every harness.
@@ -1034,6 +1085,7 @@ async fn delete_thread(host: &Arc<Host>, id: &str) -> Result<(), RpcError> {
     // Deepest first, so a client never sees a child outlive the thread it hangs from.
     let mut notify_unlinked = HashSet::new();
     for thread in tree.iter().rev() {
+        host.set_cache_deadline(thread, None);
         for linked in host.db.linked_sessions(thread) {
             if !tree.contains(&linked) {
                 notify_unlinked.insert(linked);

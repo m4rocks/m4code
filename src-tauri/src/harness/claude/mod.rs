@@ -54,6 +54,8 @@ pub const ADAPTER: Adapter = Adapter {
     server: helper::server,
     reopen: Reopen::Load,
     probe_each_model: true,
+    // Anthropic documents that changing thinking effort/budget invalidates message-level prompt cache blocks.
+    live_effort_safe: false,
     delete_model_session: false,
     prepare: prepare_launch,
     configure_mcp: super::stdio_mcp,

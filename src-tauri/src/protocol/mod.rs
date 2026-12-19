@@ -197,6 +197,10 @@ pub struct ThreadState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub cache_expired: Option<bool>,
+    /// Present when `cache_expired` is true and the context exceeds the host's cold-pivot threshold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cold_pivot: Option<bool>,
     pub checkpoints: Vec<Checkpoint>,
     /// When each turn ran, oldest first, for the "Worked for 42s" a finished turn folds under.
     pub turns: Vec<TurnSpan>,

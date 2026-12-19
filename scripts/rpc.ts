@@ -266,6 +266,42 @@ async function main() {
   if (boundary.role !== "Build") throw new Error(`The task boundary left the role at ${boundary.role}`);
   step("a task boundary reassessed to Build and kept the warm session");
 
+  // Dynamic per-turn effort scaling steps down on trivial follow-ups, honors manual pins, and resumes after unpinning.
+  await client.call("settings.set", { updates: [
+    { path: "codex_models", value: [{ id: "fake-fast", name: "Fake Fast", efforts: ["low", "medium", "high"] }] },
+    { path: "claude_models", value: [{ id: choice.model, name: "Fake Default", efforts: ["low", "medium", "high"] }] },
+  ] });
+  await client.call("message.send", { threadId: auto.id, text: "Fix the typo and commit", attachments: [], steer: false });
+  await client.until("effort scaled down", () => client.text(auto.id).includes("ok: Fix the typo and commit") && client.threads[auto.id]?.status === "idle");
+  if (client.threads[auto.id]?.effort !== "low") throw new Error(`expected effort low after trivial follow-up, got ${client.threads[auto.id]?.effort}`);
+  await client.call("threads.setOption", { id: auto.id, category: "thought_level", value: "high" });
+  const pinnedSession = await client.call("intelligence.session", { id: auto.id });
+  if (!pinnedSession.effortPinned) throw new Error("manual effort choice was not pinned");
+  await client.call("message.send", { threadId: auto.id, text: "Fix the typo", attachments: [], steer: false });
+  await client.until("pinned effort held", () => client.text(auto.id).includes("ok: Fix the typo") && client.threads[auto.id]?.status === "idle");
+  if (client.threads[auto.id]?.effort !== "high") throw new Error(`pinned effort was overridden: ${client.threads[auto.id]?.effort}`);
+  await client.call("intelligence.unpinEffort", { id: auto.id });
+  const unpinnedSession = await client.call("intelligence.session", { id: auto.id });
+  if (unpinnedSession.effortPinned) throw new Error("unpinEffort did not clear manual pin");
+  step("per-turn effort scaling, manual pin, and reset to Auto work");
+
+  // Turn-0 Context Scout runs a bounded read-only Quick worker before a heavy Think start and injects a Context Pack
+  // as an extra prompt block without mutating the user's visible message.
+  const heavyPrompt = "Investigate how the session host, routing engine, and checkpoint system interact across the workspace and propose an architectural refactor design.";
+  const scouted = await client.call("threads.create", { cwd: work, autoRole: "Auto", side: false, worktree: false, prompt: heavyPrompt, attachments: [] });
+  await client.call("threads.get", { id: scouted.id });
+  await client.until("turn-0 scout completed and Think answered", () =>
+    client.text(scouted.id).includes("ok: Investigate how the session host") && client.threads[scouted.id]?.status === "idle",
+  );
+  const scoutedDetail = await client.call("threads.get", { id: scouted.id });
+  const visibleUser = scoutedDetail.entries.find((e: Json) => typeof e.User === "string")?.User as string | undefined;
+  if (visibleUser !== heavyPrompt) throw new Error(`Turn-0 scout polluted visible user message: ${visibleUser}`);
+  const scoutedPrompts = readFileSync(join(fakeState, "prompts.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l).prompt as string);
+  if (!scoutedPrompts.some((p) => p.includes("[Context Scout pack]") && p.includes(heavyPrompt))) {
+    throw new Error("Turn-0 scout did not deliver the Context Pack to the Think model");
+  }
+  step("turn-0 Context Scout delivered a Context Pack without altering the user's message");
+
   await stop(host.proc);
   console.log("M1 demo passed");
 }

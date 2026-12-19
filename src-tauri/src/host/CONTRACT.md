@@ -78,7 +78,8 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `lsp.send` | `{ id, messages }` | `null`; writes JSON-RPC messages to the server in order. Calls on a socket run concurrently, so a client sends its next batch only after the last one answered. The host fills in `initialize`'s `rootUri` and `workspaceFolders` with `root` |
 | `lsp.stop` | `{ id }` | `null` |
 | `usage.windows` | `{}` | `UsageWindow[]` |
-| `intelligence.session` | `{ id }` | `{ role, reason, hint }`: the Auto role a session runs as, why it was chosen, and the agent's latest `suggest_role` hint (all `null` for a manual session) |
+| `intelligence.session` | `{ id }` | `{ role, reason, hint, effortPinned, effortReason }`: the Auto role a session runs as, why it was chosen, the agent's latest `suggest_role` hint, whether manual effort is pinned, and the latest per-turn effort scaling note (empty/null for a manual session) |
+| `intelligence.unpinEffort` | `{ id }` | `true`: clears a manual effort pin on an Auto session so per-turn effort scaling resumes |
 | `intelligence.roster` | `{}` | `{ roster, suggested }`: the models Auto picks from, in order, each `{ harness, model, effort, roles }`. While the user has saved none, `suggested` is true and the roster holds their favorite models, or else each enabled agent's first main model and first small one. Small models are tagged `Quick`, the rest `Think`, `Build` and `Review` |
 | `intelligence.forecast` | `{}` | one row per usage window: `{ harness, id, held, turns, samples, stale }`. `held` is the points reserved for running Auto sessions, `turns` the expected turns before reset from past activity |
 | `intelligence.history` | `{}` | the newest observations (up to 10,000). An observation holds routing metadata and measurements, never prompts or replies |

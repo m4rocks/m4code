@@ -21,14 +21,22 @@ const FALLBACK_SUMMARY_MAX_BYTES: usize = 6_000;
 
 pub(super) const LIVE_BRIEF: &str = "Prepare a short transfer brief for this session. Use only existing context, no tools. Start with HANDOFF: and include the goal, constraints, decisions, changed files, verification results, blockers and next steps.";
 
-/// Never launch a new adapter to summarize an existing session. A cold or exhausted session
-/// can transfer its saved history without spending another turn.
+/// Never launch a new adapter or wake a cold cache to summarize an existing session. A cold or exhausted session
+/// transfers via the cheap summarizer or saved history without paying an uncached input rewrite.
 pub(super) async fn live_brief(host: &Host, id: &str) -> Option<String> {
-    let actor = host.running_session(id)?;
-    if host.db.thread(id)?.status != ThreadStatus::Idle || host.db.thread_meta(id)["autoRole"].is_null()
-        || !super::intelligence::can_spend(host, id) {
+    let thread = host.db.thread(id)?;
+    let now = now_ms();
+    let large_unknown = host.cache_deadline(id).is_none()
+        && thread.context.is_some_and(|c| c.used >= crate::harness::compaction::MIN_IDLE_TOKENS);
+    if thread.status != ThreadStatus::Idle
+        || host.db.thread_meta(id)["autoRole"].is_null()
+        || host.is_cache_cold(id, now)
+        || large_unknown
+        || !super::intelligence::can_spend(host, id)
+    {
         return None;
     }
+    let actor = host.running_session(id)?;
     let (tx, rx) = tokio::sync::oneshot::channel();
     actor.send(super::session::Command::Brief(tx));
     match tokio::time::timeout(Duration::from_secs(45), rx).await {
@@ -90,7 +98,10 @@ pub async fn continue_fresh(host: &Arc<Host>, id: &str) -> Result<ThreadSummary,
         return Err(RpcError::new(ErrorCode::BadRequest, "Reserve protected. Wait for a reset before starting a fresh session."));
     }
     let summary = if !host.db.thread_meta(id)["autoRole"].is_null() {
-        live_brief(host, id).await.unwrap_or_else(|| structured_summary(&source.title, &entries, FALLBACK_SUMMARY_MAX_BYTES))
+        match live_brief(host, id).await {
+            Some(brief) => brief,
+            None => summarise(host, &source.title, &entries).await,
+        }
     } else {
         summarise(host, &source.title, &entries).await
     };

@@ -220,6 +220,7 @@ pub const ADAPTER: Adapter = Adapter {
     },
     reopen: Reopen::Load,
     probe_each_model: true,
+    live_effort_safe: true,
     delete_model_session: false,
     prepare: |input, plan| {
         if input.child_edits == Some(false) {

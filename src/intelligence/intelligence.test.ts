@@ -51,7 +51,7 @@ describe("intelligence report", () => {
 describe("intelligence config", () => {
   it("starts with Auto and its recommended options on", () => {
     const c = config(null);
-    expect([c.enabled, c.delegation, c.background, c.strict, c.reserve]).toEqual([true, true, true, false, 15]);
+    expect([c.enabled, c.delegation, c.background, c.effortScaling, c.scout, c.strict, c.reserve]).toEqual([true, true, true, true, true, false, 15]);
     expect(config({ client: { intelligence: { enabled: false } } }).enabled).toBe(false);
   });
 

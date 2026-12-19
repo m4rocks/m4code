@@ -20,7 +20,11 @@ turnStartedAt: number | null,
 /**
  * Present when the estimated prompt cache window has passed.
  */
-cacheExpired?: boolean, checkpoints: Array<Checkpoint>, 
+cacheExpired?: boolean, 
+/**
+ * Present when `cache_expired` is true and the context exceeds the host's cold-pivot threshold.
+ */
+coldPivot?: boolean, checkpoints: Array<Checkpoint>, 
 /**
  * When each turn ran, oldest first, for the "Worked for 42s" a finished turn folds under.
  */
