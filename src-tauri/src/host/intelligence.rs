@@ -228,6 +228,11 @@ fn efforts(host: &Host, harness: Harness, model: Option<&str>) -> Vec<Effort> {
     Effort::ALL.into_iter().filter(|e| listed.contains(e)).collect()
 }
 
+/// The catalog's name for a model id: Claude lists aliases such as `opus` with the model they stand for ("Opus 5.5").
+fn model_name(host: &Host, harness: Harness, model: &str) -> Option<String> {
+    host.harnesses().iter().find(|h| h.harness == harness)?.models.iter().find(|m| m.id == model).map(|m| m.name.clone())
+}
+
 /// The effort for a level on a model. `None` keeps the harness's own default. Max is never chosen: it is the user's to pick.
 fn effort_for(level: Level, levels: &[Effort], default: Option<Effort>) -> Option<Effort> {
     let usable: Vec<Effort> = levels.iter().copied().filter(|e| *e != Effort::Max).collect();
@@ -250,10 +255,16 @@ fn step_up(current: Option<&str>, levels: &[Effort]) -> Option<Effort> {
 }
 
 /// Models that keep their cache when the effort changes mid-session (Claude Code's prompt caching notes: Fable 5.1
-/// and later, and the 5.5 family). Everywhere else a change rereads the whole conversation.
-fn effort_keeps_cache(harness: Harness, model: Option<&str>) -> bool {
-    let model = model.unwrap_or_default().to_ascii_lowercase();
-    harness == Harness::Claude && (["opus-5-5", "sonnet-5-5", "haiku-5-5"].iter().any(|m| model.contains(m)) || model.contains("fable"))
+/// and later, and the 5.5 family). Everywhere else a change rereads the whole conversation. An alias is judged by the
+/// model the catalog names for it, since `opus` moves to each new release.
+fn effort_keeps_cache(host: &Host, harness: Harness, model: Option<&str>) -> bool {
+    if harness != Harness::Claude { return false; }
+    let Some(model) = model else { return false };
+    let keeps = |s: &str| {
+        let s = s.to_ascii_lowercase().replace([' ', '.'], "-");
+        ["opus-5-5", "sonnet-5-5", "haiku-5-5"].iter().any(|m| s.contains(m)) || s.contains("fable")
+    };
+    keeps(model) || model_name(host, harness, model).is_some_and(|name| keeps(&name))
 }
 
 /// The effort a new Auto session starts with: the level its first message asks for, or the user's own effort.
@@ -306,7 +317,7 @@ pub(super) fn next_effort(host: &Host, thread: &ThreadSummary, text: &str) -> Op
     };
     let target = target.map(|e| e.name().to_owned());
     if target.is_none() || target.as_deref() == current { return None; }
-    let keeps = effort_keeps_cache(thread.harness, thread.model.as_deref());
+    let keeps = effort_keeps_cache(host, thread.harness, thread.model.as_deref());
     if !(escalate || keeps || cold(host, thread)) { return None; }
     let mut meta = host.db.thread_meta(&thread.id);
     meta["autoLevel"] = json!(level.label());
@@ -589,6 +600,21 @@ mod tests {
         // Off for the session: never touched.
         host.db.set_thread_meta(&t.id, &json!({}));
         assert_eq!(next_effort(&host, &t, "Let's debug the crash"), None);
+    }
+
+    #[test]
+    fn a_claude_alias_keeps_the_cache_when_its_model_does() {
+        let mut claude = info("claude", &[("opus", &["low", "medium", "high"]), ("sonnet", &["low", "medium", "high"])]);
+        claude["models"][0]["name"] = json!("Opus 5.5");
+        claude["models"][1]["name"] = json!("Sonnet 4.6");
+        let (_dir, host) = host(json!({}), vec![claude]);
+        assert!(effort_keeps_cache(&host, Harness::Claude, Some("opus")));
+        assert!(effort_keeps_cache(&host, Harness::Claude, Some("claude-opus-5-5")));
+        assert!(!effort_keeps_cache(&host, Harness::Claude, Some("sonnet")));
+        assert!(!effort_keeps_cache(&host, Harness::Codex, Some("opus")));
+        // A warm cache no longer holds the effort back on an alias of a model that keeps it.
+        let t = thread(&host, Harness::Claude, "opus", Some("medium"));
+        assert_eq!(next_effort(&host, &t, "Let's debug the crash").as_deref(), Some("high"));
     }
 
     #[test]

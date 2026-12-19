@@ -526,6 +526,8 @@ describe("Composer", () => {
     for (const name of ["Low", "High", "Max"]) expect(screen.getByRole("button", { name })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Medium" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Extra high" })).toBeNull();
+    // A new session starts with Auto effort on, which locks the slider until it is switched off.
+    fireEvent.click(screen.getByRole("switch", { name: "Auto effort" }));
     fireEvent.click(screen.getByRole("button", { name: "Max" }));
     expect(screen.getByRole("button", { name: "Model: DeepSeek V4.1 Flash 1214 Free, Max thinking" })).toBeTruthy();
     fireEvent.click(screen.getByRole("option", { name: "Plain" }));

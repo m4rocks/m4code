@@ -107,18 +107,19 @@ function sliderStopLeft(at: number, count: number): string {
 }
 
 /** The thinking levels as the steps of one slider, lowest on the left, with each step's name under it. */
-function ThinkingSlider({ row }: { row: ChoiceRow }) {
+function ThinkingSlider({ row, locked = false }: { row: ChoiceRow; locked?: boolean }) {
   const index = Math.max(
     0,
     row.choices.findIndex((choice) => choice.value === row.value),
   );
   const count = row.choices.length;
   const last = count - 1;
+  const disabled = locked || count < 2;
   return (
     <div className="flex flex-col gap-2 px-1">
       <div className="flex items-center justify-between">
         <SectionLabel>{row.label}</SectionLabel>
-        <span className="text-[12px] text-subtle-foreground">{count === 0 ? "Not supported" : "←/→ or drag"}</span>
+        <span className="text-[12px] text-subtle-foreground">{count === 0 ? "Not supported" : locked ? "Set by Auto" : "←/→ or drag"}</span>
       </div>
       <Slider
         aria-label={row.label}
@@ -126,7 +127,7 @@ function ThinkingSlider({ row }: { row: ChoiceRow }) {
         max={Math.max(1, last)}
         step={1}
         value={[index]}
-        disabled={count < 2}
+        disabled={disabled}
         className="**:data-[slot=slider-track]:h-3 **:data-[slot=slider-thumb]:size-5 *:has-[>[data-slot=slider-thumb]]:transition-[left] *:has-[>[data-slot=slider-thumb]]:duration-200 *:has-[>[data-slot=slider-thumb]]:ease-out *:has-[>[data-slot=slider-thumb]]:motion-reduce:transition-none **:data-[slot=slider-range]:transition-[left,right] **:data-[slot=slider-range]:duration-200 **:data-[slot=slider-range]:ease-out **:data-[slot=slider-range]:motion-reduce:transition-none"
         onValueChange={([next]) => {
           const choice = row.choices[next];
@@ -146,7 +147,7 @@ function ThinkingSlider({ row }: { row: ChoiceRow }) {
               key={choice.value}
               type="button"
               data-touch="off"
-              disabled={count < 2}
+              disabled={disabled}
               onClick={() => {
                 if (choice.value !== row.value) row.onPick(choice.value);
               }}
@@ -266,7 +267,7 @@ export function ModelPicker({
   /** Overrides the persisted `client.favoriteModels` list (mainly for tests). */
   favorites?: readonly string[];
   onToggleFavorite?: (key: string) => void;
-  /** Auto effort: m4code sets the thinking level from the task. Picking a level on the slider turns it off. */
+  /** Auto effort: m4code sets the thinking level from the task, and the slider stays locked until it is turned off. */
   autoEffort?: { on: boolean; onChange: (on: boolean) => void };
 }) {
   const [open, setOpen] = useState(false);
@@ -355,7 +356,7 @@ export function ModelPicker({
           // Up and down move through the models; left and right step the thinking level, as the old picker did.
           onKeyDown={(event) => {
             const thinking = picker.thinking;
-            if (thinking === null || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
+            if (thinking === null || autoEffort?.on || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
             event.preventDefault();
             const next = stepChoice(thinking, event.key === "ArrowLeft" ? -1 : 1);
             if (next !== null) thinking.onPick(next);
@@ -431,7 +432,7 @@ export function ModelPicker({
                 <Switch aria-label="Auto effort" checked={autoEffort.on} onCheckedChange={autoEffort.onChange} />
               </label>
             ) : null}
-            <ThinkingSlider row={autoEffort?.on ? { ...picker.thinking, onPick: (value) => { autoEffort.onChange(false); picker.thinking?.onPick(value); } } : picker.thinking} />
+            <ThinkingSlider row={picker.thinking} locked={autoEffort?.on} />
           </div>
         ) : null}
       </PopoverContent>
