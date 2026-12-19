@@ -101,7 +101,7 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
 
 /// Spending against the share of the window that has passed. A window that has reset, or whose reading belongs to
 /// another window, has no pace: nothing compares with it.
-fn pace(used_pct: Option<f32>, resets_at: Option<i64>, duration_mins: Option<u32>, now: i64) -> Pace {
+pub(super) fn pace(used_pct: Option<f32>, resets_at: Option<i64>, duration_mins: Option<u32>, now: i64) -> Pace {
     let (Some(used), Some(resets_at), Some(duration_mins)) = (used_pct, resets_at, duration_mins) else {
         return Pace::Unknown;
     };
@@ -272,6 +272,7 @@ pub fn record_rate_limit(host: &Host, harness: Harness, kind: &str, utilization:
         _ => return,
     };
     let used_pct = (utilization * 100.0).clamp(0.0, 100.0);
+    let before = host.db.usage_windows();
     host.db.save_usage_window(
         harness.key(),
         kind,
@@ -280,6 +281,7 @@ pub fn record_rate_limit(host: &Host, harness: Harness, kind: &str, utilization:
         resets_at_secs.map(|seconds| seconds * 1000),
         Some(duration_mins),
     );
+    super::intelligence::observe_windows(host, harness, &before);
     host.publish(Event::Usage { windows: windows(host) });
 }
 
@@ -303,7 +305,10 @@ fn store(host: &Host, harness: Harness, pools: Vec<Pool>) -> bool {
             });
         }
     }
-    !rows.is_empty() && host.db.replace_usage_windows(harness.key(), &rows).is_ok()
+    let before = host.db.usage_windows();
+    if rows.is_empty() || host.db.replace_usage_windows(harness.key(), &rows).is_err() { return false; }
+    super::intelligence::observe_windows(host, harness, &before);
+    true
 }
 
 fn parse_harness(key: &str) -> Option<Harness> {
@@ -319,11 +324,16 @@ fn rank(harness: Harness) -> usize {
 /// matching group, and never infer a reset from a different model's allowance.
 pub(super) fn model_windows<'a>(windows: &'a [crate::store::db::StoredWindow], harness: Harness, model: Option<&str>) -> Vec<&'a crate::store::db::StoredWindow> {
     let model = slug(model.unwrap_or_default());
+    let mut shared = Vec::new();
     let mut matched = Vec::new();
     let mut specificity = 0;
     for row in windows.iter().filter(|row| row.harness == harness.key()) {
         let group = row.id.rsplit_once('-').map_or("", |(group, _)| group.trim_end_matches("-models"));
-        if !group.is_empty() && !model.strip_prefix(group).is_some_and(|tail| tail.is_empty() || tail.starts_with('-')) {
+        if group.is_empty() {
+            shared.push(row);
+            continue;
+        }
+        if !model.strip_prefix(group).is_some_and(|tail| tail.is_empty() || tail.starts_with('-')) {
             continue;
         }
         if group.len() > specificity {
@@ -334,7 +344,8 @@ pub(super) fn model_windows<'a>(windows: &'a [crate::store::db::StoredWindow], h
             matched.push(row);
         }
     }
-    matched
+    shared.extend(matched);
+    shared
 }
 
 fn slug(name: &str) -> String {

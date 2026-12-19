@@ -19,6 +19,30 @@ const SUMMARY_TRANSCRIPT_ENTRIES: usize = 40;
 /// The longest fallback summary, in bytes: what a session with no summarising model still hands over.
 const FALLBACK_SUMMARY_MAX_BYTES: usize = 6_000;
 
+pub(super) const LIVE_BRIEF: &str = "Prepare a short transfer brief for this session. Use only existing context, no tools. Start with HANDOFF: and include the goal, constraints, decisions, changed files, verification results, blockers and next steps.";
+
+/// A brief the outgoing session writes while its cache is warm, so the next agent starts from the session's own
+/// summary. Never launches a new adapter: a cold or busy session hands over its saved history instead.
+pub(super) async fn live_brief(host: &Host, id: &str) -> Option<String> {
+    let actor = host.running_session(id)?;
+    if host.db.thread(id)?.status != ThreadStatus::Idle || super::intelligence::config(host)["suggestions"] != true {
+        return None;
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    actor.send(super::session::Command::Brief(tx));
+    match tokio::time::timeout(Duration::from_secs(45), rx).await {
+        Ok(reply) => reply.ok()?,
+        Err(_) => {
+            // A brief that never came back must not keep spending, nor keep the session busy so the handoff cannot
+            // fall back to the saved history: stop it and give it a moment to settle.
+            actor.send(super::session::Command::Interrupt);
+            let status = || host.db.thread(id).map(|t| t.status);
+            super::rpc::turn_ends(Duration::from_secs(10), Duration::from_millis(200), status).await;
+            None
+        }
+    }
+}
+
 /// What the summarising model is asked for, word for word as the old app asked it.
 const SUMMARY_SYSTEM: &str = "Summarize the following coding-session conversation concisely as a handoff brief for a \
      fresh linked session. Preserve the user's goal, key decisions, modified or relevant file paths, symbol names, \
@@ -61,7 +85,10 @@ pub async fn continue_fresh(host: &Arc<Host>, id: &str) -> Result<ThreadSummary,
         ));
     }
     let entries = host.db.entries(id);
-    let summary = summarise(host, &source.title, &entries).await;
+    let summary = match live_brief(host, id).await {
+        Some(brief) => brief,
+        None => summarise(host, &source.title, &entries).await,
+    };
     // The new session is created as a client would create it, so project, worktree and permission rules stay in one place.
     let created = create_thread_in(
         host,
@@ -84,6 +111,13 @@ pub async fn continue_fresh(host: &Arc<Host>, id: &str) -> Result<ThreadSummary,
     )
     .await?;
     let title = title_for(&source.title);
+    let source_meta = host.db.thread_meta(id);
+    if source_meta["autoEffort"] == true {
+        let mut meta = host.db.thread_meta(&created.id);
+        meta["autoEffort"] = json!(true);
+        meta["autoLevel"] = source_meta["autoLevel"].clone();
+        host.db.set_thread_meta(&created.id, &meta);
+    }
     host.db.set_title(&created.id, &title);
     let notice = Entry::notice(started_notice(&source.title), false);
     host.db.save_entries(&created.id, &[(0, &notice)], 1);

@@ -231,6 +231,39 @@ async function main() {
   if (slow !== 1) throw new Error(`the interrupted prompt was sent ${slow} times`);
   step("resumed with no duplicate prompt");
 
+  await client.call("settings.set", { updates: [
+    { path: "claude_models", value: [{ id: "fake-default", name: "Fake Default", efforts: ["low", "medium", "high"] }] },
+  ] });
+  // Auto effort is on by default: a brainstorming request starts at high effort on the model the user picked.
+  const auto = await client.call("threads.create", { cwd: work, harness: "claude", model: "fake-default", autoEffort: true, side: false, worktree: false, prompt: "Brainstorm a dashboard", attachments: [] });
+  if (auto.effort !== "high" || auto.model !== "fake-default") throw new Error(`Auto effort started at ${auto.effort} on ${auto.model}`);
+  await client.call("threads.get", { id: auto.id });
+  await client.until("brainstorm complete", () => client.threads[auto.id]?.status === "idle");
+  await client.call("message.send", { threadId: auto.id, text: "what else?", attachments: [], steer: false });
+  await client.until("follow-up", () => client.text(auto.id).includes("ok: what else?") && client.threads[auto.id]?.status === "idle");
+  if (client.threads[auto.id]?.effort !== "high") throw new Error("A plain follow-up changed the effort");
+  // With the cache warm, a smaller task does not cost a reread: the effort stays.
+  await client.call("message.send", { threadId: auto.id, text: "fix a typo in the title", attachments: [], steer: false });
+  await client.until("typo turn", () => client.text(auto.id).includes("ok: fix a typo") && client.threads[auto.id]?.status === "idle");
+  if (client.threads[auto.id]?.effort !== "high") throw new Error("Auto effort changed while the cache was warm");
+  step("Auto effort started high for brainstorming and held while the cache was warm");
+
+  await client.call("threads.setHarness", { id: auto.id, harness: "codex", model: "fake-fast" });
+  await client.call("message.send", { threadId: auto.id, text: "continue here", attachments: [], steer: false });
+  await client.until("transfer complete", () => client.text(auto.id).includes("looked") && client.threads[auto.id]?.status === "idle");
+  const log = readFileSync(join(fakeState, "prompts.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  const [brief, next] = log.slice(-2);
+  if (!brief.prompt.startsWith("Prepare a short transfer brief") || next.process === brief.process
+    || !next.prompt.includes("Verified transfer from " + brief.session) || next.prompt.includes("Brainstorm a dashboard")) {
+    throw new Error("The switch did not carry the outgoing session's live brief");
+  }
+  const observations = await client.call("intelligence.history");
+  if (!observations.some((r: Json) => r.kind === "handoff") || !observations.some((r: Json) => r.kind === "turn" && typeof r.gap === "number")
+    || JSON.stringify(observations).includes("Brainstorm a dashboard")) {
+    throw new Error("Missing observation, missing idle gap, or leaked prompt");
+  }
+  step("switching agents carried a live brief, and turns record their idle gap without prompt text");
+
   await stop(host.proc);
   console.log("M1 demo passed");
 }

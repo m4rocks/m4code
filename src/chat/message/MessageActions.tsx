@@ -1,5 +1,6 @@
 import {
   Brain,
+  MessageSquareHeart,
   Check,
   Copy,
   GitBranch,
@@ -9,6 +10,10 @@ import {
   Undo2,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
+import { callForSession } from "@/runtime/api";
+import { useAppStore } from "@/runtime/store";
+import { settingFlag } from "@/settings/settings.logic";
 
 import type { Checkpoint } from "@/protocol/Checkpoint";
 import {
@@ -148,10 +153,23 @@ export function AgentMessageActions({
 }) {
   void prompt;
   void config;
+  const auto = useAppStore((s) => settingFlag(s.settings, "client.intelligence.enabled", false));
   return (
     <div className="flex items-center gap-[4px]">
       <CopyAction text={text} label="Copy message" />
       <ShareAction text={text} />
+      {auto && <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <MessageActionButton label="Rate Auto response"><MessageSquareHeart className={iconClass} aria-hidden /></MessageActionButton>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent>
+          {["Helpful", "Too shallow", "Too verbose", "Missed the point"].map((feedback) =>
+            <DropdownMenuItem key={feedback} onSelect={() => {
+              void callForSession("intelligence.feedback", { threadId, entry: entryIndex, feedback })
+                .then(() => toast.success("Feedback saved")).catch(() => toast.error("No Auto observation for this message"));
+            }}>{feedback}</DropdownMenuItem>)}
+        </DropdownMenuContent>
+      </DropdownMenu>}
       <MessageActionButton
         label="Quote in the composer"
         onClick={() => quoteMessage(threadId, text)}

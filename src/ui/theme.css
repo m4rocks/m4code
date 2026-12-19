@@ -697,20 +697,28 @@
     scrollbar-gutter: stable;
   }
 
-  .scroll-thin::-webkit-scrollbar {
+  /* `scroll-thumb` is the same scrollbar without the reserved gutter, for menus and lists that rarely scroll. */
+  .scroll-thin::-webkit-scrollbar,
+  .scroll-thumb::-webkit-scrollbar {
     width: 10px;
+    height: 10px;
   }
 
-  .scroll-thin::-webkit-scrollbar-track {
+  .scroll-thin::-webkit-scrollbar-track,
+  .scroll-thumb::-webkit-scrollbar-track,
+  .scroll-thin::-webkit-scrollbar-corner,
+  .scroll-thumb::-webkit-scrollbar-corner {
     background: transparent;
   }
 
-  .scroll-thin::-webkit-scrollbar-thumb {
+  .scroll-thin::-webkit-scrollbar-thumb,
+  .scroll-thumb::-webkit-scrollbar-thumb {
     border-radius: 9999px;
     background: var(--resize-handle);
   }
 
-  .scroll-thin::-webkit-scrollbar-thumb:hover {
+  .scroll-thin::-webkit-scrollbar-thumb:hover,
+  .scroll-thumb::-webkit-scrollbar-thumb:hover {
     background: var(--resize-handle-hover);
   }
 }
