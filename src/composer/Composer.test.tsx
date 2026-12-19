@@ -683,4 +683,74 @@ describe("Composer", () => {
     expect(openHarnesses).toHaveBeenCalledTimes(1);
     off();
   });
+
+  it("offers Continue fresh when a large session's prompt cache has expired", () => {
+    useAppStore.setState({
+      threads: {
+        "cold-1": {
+          id: "cold-1",
+          projectId: "p1",
+          cwd: "/work/one",
+          title: "Large session",
+          harness: "claude",
+          model: "claude-opus",
+          effort: "high",
+          permission: "auto",
+          status: "idle",
+          statusReason: null,
+          createdAt: 1,
+          lastActivity: 2,
+          lastVisitedAt: null,
+          snoozedUntil: null,
+          pinnedAt: null,
+          archivedAt: null,
+          parentId: null,
+          side: false,
+          worktree: null,
+          tokens: 85_000,
+          costUsd: null,
+          context: { used: 85_000, size: 200_000 },
+          position: null,
+          native: false,
+        },
+      },
+      details: {
+        "cold-1": {
+          entries: [],
+          entryTimestamps: [],
+          entryOrigins: [],
+          state: {
+            plan: [],
+            commands: [],
+            config: [],
+            modes: [],
+            mode: null,
+            cacheUsage: {
+              turns: 4,
+              input_tokens: 85_000,
+              cached_read_tokens: 0,
+              cached_write_tokens: 0,
+              output_tokens: 1_000,
+              last_input_tokens: 85_000,
+              last_cached_read_tokens: 0,
+              last_cached_write_tokens: 0,
+            },
+            pending: [],
+            queued: [],
+            turnStartedAt: null,
+            cacheExpired: true,
+            coldPivot: true,
+            checkpoints: [],
+            turns: [],
+            configErrors: [],
+            attachedGithub: [],
+            linkedSessions: [],
+          },
+        },
+      },
+    });
+    render(<Composer threadId="cold-1" />);
+    expect(screen.getByText(/Prompt cache expired \(~85k tokens\)/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Continue fresh" })).toBeTruthy();
+  });
 });

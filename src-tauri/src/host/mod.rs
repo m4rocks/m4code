@@ -4,6 +4,7 @@
 pub mod attached;
 pub mod auth;
 pub mod bridge;
+pub mod check;
 pub mod fresh;
 mod intelligence;
 pub mod lsp;
@@ -46,6 +47,8 @@ pub struct Host {
     events: broadcast::Sender<Published>,
     sessions: Mutex<HashMap<String, session::Handle>>,
     live: Mutex<HashMap<String, ThreadState>>,
+    /// Estimated prompt-cache expiry deadlines (unix ms) mirrored by live session actors.
+    cache_deadlines: Mutex<HashMap<String, i64>>,
     /// What each running session is currently doing (tool title or `"Thinking…"`), merged into `ThreadSummary`.
     current_steps: Mutex<HashMap<String, String>>,
     github_refresh: tokio::sync::Notify,
@@ -121,6 +124,7 @@ impl Host {
             events,
             sessions: Default::default(),
             live: Default::default(),
+            cache_deadlines: Default::default(),
             current_steps: Default::default(),
             github_refresh: Default::default(),
             seq: Default::default(),
@@ -608,6 +612,24 @@ impl Host {
 
     pub fn set_live_state(&self, id: &str, state: ThreadState) {
         self.live.lock().unwrap().insert(id.to_string(), state);
+    }
+
+    /// Record or clear the session actor's estimated prompt-cache expiry deadline (unix ms).
+    pub fn set_cache_deadline(&self, id: &str, deadline: Option<i64>) {
+        let mut map = self.cache_deadlines.lock().unwrap();
+        match deadline {
+            Some(at) => { map.insert(id.to_string(), at); }
+            None => { map.remove(id); }
+        }
+    }
+
+    pub fn cache_deadline(&self, id: &str) -> Option<i64> {
+        self.cache_deadlines.lock().unwrap().get(id).copied()
+    }
+
+    /// Whether the session's estimated prompt-cache deadline is known to have expired.
+    pub fn is_cache_cold(&self, id: &str) -> bool {
+        self.cache_deadline(id).is_some_and(|at| now_ms() >= at)
     }
 
     pub fn attach_github(&self, id: &str, item: &AttachedGithub) -> bool {
@@ -1226,6 +1248,15 @@ pub async fn start(options: Options) -> Result<Launch, String> {
     watch::start(host.clone());
     usage::start(host.clone());
     peers::start(host.clone());
+    let lsp_host = host.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            lsp_host.language_servers.pool.reap_idle(lsp::pool::IDLE_TTL).await;
+        }
+    });
     let warm = host.clone();
     std::thread::spawn(move || warm.refresh_harnesses());
     host.refresh_models();

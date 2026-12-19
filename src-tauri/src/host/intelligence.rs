@@ -177,7 +177,11 @@ pub(super) fn observe_windows(host: &Host, harness: Harness, before: &[crate::st
     }
 }
 
+pub(super) mod asymmetric;
 pub(super) mod policy;
+
+/// Context size above which an expired prompt cache offers a one-click fresh session pivot.
+pub(super) const COLD_PIVOT_TOKENS: u64 = 60_000;
 
 
 use crate::harness::Harness;
@@ -191,7 +195,7 @@ pub(super) fn config(host: &Host) -> Value {
 }
 
 fn with_defaults(saved: Value) -> Value {
-    let mut c = json!({"autoEffort": true, "suggestions": true, "reserve": 15});
+    let mut c = json!({"autoEffort": true, "suggestions": true, "scout": true, "reserve": 15});
     if let (Some(base), Value::Object(saved)) = (c.as_object_mut(), saved) { base.extend(saved); }
     c
 }
@@ -201,7 +205,7 @@ fn with_defaults(saved: Value) -> Value {
 pub(super) enum Level { Light, Normal, Hard }
 
 impl Level {
-    fn of(text: &str) -> Option<Self> {
+    pub(super) fn of(text: &str) -> Option<Self> {
         policy::signal(text).map(|role| match role {
             "Think" | "Review" => Self::Hard,
             "Quick" => Self::Light,
@@ -345,6 +349,28 @@ pub(super) fn rewound(host: &Host, id: &str, from: usize) {
         row["updated"] = json!(now_ms());
         let _ = merge(host, vec![row]);
     }
+}
+
+/// Capture a Blueprint once when a session moves from Hard planning/research into Normal implementation.
+pub(super) fn maybe_capture_blueprint(host: &Host, thread: &ThreadSummary, text: &str) {
+    let meta = host.db.thread_meta(&thread.id);
+    if meta["autoLevel"].as_str() == Some("Hard")
+        && meta["blueprint"].is_null()
+        && Level::of(text) == Some(Level::Normal)
+    {
+        asymmetric::capture_blueprint(host, &thread.id);
+    }
+}
+
+/// Supported effort string for an asymmetric worker on `harness`/`model`, respecting its advertised efforts.
+pub(super) fn worker_effort(host: &Host, harness: Harness, model: Option<&str>, level: Level) -> Option<String> {
+    effort_for(level, &efforts(host, harness, model), host.settings().new_session.effort)
+        .map(|e| e.name().to_owned())
+}
+
+/// Remaining headroom percentage for `harness` (and optional `model`) when usage readings exist.
+pub(super) fn harness_headroom_pct(host: &Host, harness: Harness, model: Option<&str>) -> Option<f64> {
+    headroom(host, harness, model).map(|r| r.left)
 }
 
 /// A change that rereads the whole conversation on the next turn: a model change, a manual effort change, a handoff.

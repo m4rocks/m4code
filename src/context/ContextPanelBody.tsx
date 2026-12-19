@@ -22,6 +22,7 @@ import {
 import { useMemo, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
+import { continueFreshThread } from "@/chat/actions";
 import { useFind } from "@/chat/find/useFind";
 import { HarnessLogo } from "@/components/HarnessLogo";
 import { MeterBar } from "@/components/MeterBar";
@@ -200,10 +201,7 @@ function Actions() {
   const continueFresh = async (id: string) => {
     setContinuing(true);
     try {
-      const fresh = await api.continueFresh(id);
-      useSelection.getState().select(fresh.id);
-    } catch (cause) {
-      toast.error("Could not continue in a fresh session", { description: messageOf(cause) });
+      await continueFreshThread(id);
     } finally {
       setContinuing(false);
     }

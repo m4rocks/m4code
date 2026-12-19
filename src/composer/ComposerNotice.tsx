@@ -1,13 +1,14 @@
-import { CircleAlert, Gauge, RefreshCw, X } from "lucide-react";
-import type { ReactNode } from "react";
+import { CircleAlert, Clock, Gauge, RefreshCw, X } from "lucide-react";
+import { useState, type ReactNode } from "react";
 
-import { retryTurn } from "@/chat/actions";
+import { continueFreshThread, retryTurn } from "@/chat/actions";
 import { userPromptText } from "@/chat/timeline/timeline.logic";
 import { cn } from "@/lib/utils";
 import type { LimitPolicy } from "@/protocol/LimitPolicy";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import { useAppStore } from "@/runtime/store";
 import { readSetting } from "@/settings/settings.logic";
+import { Button } from "@/ui/button";
 
 import { statusNotice } from "./notices.logic";
 
@@ -76,6 +77,48 @@ function NoticeAction({ onClick, children }: { onClick: () => void; children: Re
     >
       {children}
     </button>
+  );
+}
+
+/** Dismissible notice when the host estimates the prompt cache expired, with a 1-click fresh CTA on large contexts. */
+export function CacheExpiredNotice({
+  threadId,
+  usedTokens,
+  coldPivot,
+  onDismiss,
+}: {
+  threadId: string | null;
+  usedTokens: number;
+  coldPivot: boolean;
+  onDismiss: () => void;
+}) {
+  const [continuing, setContinuing] = useState(false);
+  const showFresh = threadId !== null && coldPivot;
+  return (
+    <ComposerNotice
+      icon={<Clock />}
+      tone="warning"
+      onDismiss={onDismiss}
+      dismissLabel="Dismiss cache notice"
+      action={showFresh ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="xs"
+          disabled={continuing}
+          onClick={() => {
+            setContinuing(true);
+            void continueFreshThread(threadId).finally(() => setContinuing(false));
+          }}
+        >
+          {continuing ? "Starting…" : "Continue fresh"}
+        </Button>
+      ) : undefined}
+    >
+      {showFresh
+        ? `Prompt cache expired (~${Math.round(usedTokens / 1000)}k tokens) — next turn will re-read full context.`
+        : "The prompt cache may have expired. Your next message may cost more."}
+    </ComposerNotice>
   );
 }
 
