@@ -30,6 +30,7 @@ const MAX_INVITE_HOPS: u8 = 3;
 pub const SHARED_SETTINGS: &[&str] = &[
     "client.theme",
     "client.favoriteModels",
+    "client.intelligence",
     "usage_display",
     "harness",
     "new_session.model",
@@ -123,6 +124,8 @@ pub struct PeerBacklink {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncPayload {
+    #[serde(default)]
+    pub observations: Vec<Value>,
     pub from_environment_id: String,
     pub from_host_name: String,
     #[serde(default)]
@@ -374,6 +377,7 @@ pub fn build_sync_payload(host: &Host) -> SyncPayload {
         })
         .collect();
     SyncPayload {
+        observations: super::intelligence::changed(host, super::intelligence::SYNC_ROWS),
         from_environment_id: host.environment_id.clone(),
         from_host_name: host.host_name.clone(),
         from_address: host.pair_address(),
@@ -496,7 +500,7 @@ pub async fn apply_sync_payload(host: &Arc<Host>, incoming: SyncPayload) -> (Syn
 
     // Merge shared settings with per-key LWW timestamps, applying all winning updates in one batch so peers never
     // see an intermediate mismatched harness/model pair. Fall back to per-key application if any entry fails to decode.
-    let mut state_changed = false;
+    let mut state_changed = super::intelligence::merge_peer(host, incoming.observations);
     let mut winning: Vec<(String, SyncSettingEntry)> = Vec::new();
     for (path, entry) in incoming.settings {
         if !is_shared_setting(&path) {

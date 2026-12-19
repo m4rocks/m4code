@@ -231,6 +231,39 @@ async function main() {
   if (slow !== 1) throw new Error(`the interrupted prompt was sent ${slow} times`);
   step("resumed with no duplicate prompt");
 
+  const choice = { harness: "claude", model: "fake-default", effort: "high" };
+  await client.call("settings.set", { updates: [
+    { path: "claude_models", value: [{ id: choice.model, name: "Fake Default", efforts: ["high"] }] },
+    { path: "client.intelligence", value: { enabled: true, roles: { Premium: { choices: [choice] } } } },
+  ] });
+  const auto = await client.call("threads.create", { cwd: work, autoRole: "Auto", side: false, worktree: false, prompt: "Brainstorm a dashboard", attachments: [] });
+  await client.call("threads.get", { id: auto.id });
+  await client.until("brainstorm complete", () => client.threads[auto.id]?.status === "idle");
+  await client.call("message.send", { threadId: auto.id, text: "what else?", attachments: [], steer: false });
+  await client.until("follow-up", () => client.text(auto.id).includes("ok: what else?") && client.threads[auto.id]?.status === "idle");
+  await client.call("threads.setHarness", { id: auto.id, harness: "codex", model: "fake-fast" });
+  await client.call("message.send", { threadId: auto.id, text: "continue here", attachments: [], steer: false });
+  await client.until("transfer complete", () => client.text(auto.id).includes("looked") && client.threads[auto.id]?.status === "idle");
+  const log = readFileSync(join(fakeState, "prompts.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  const [first, follow, brief, next] = log.slice(-4);
+  if (!first.prompt.startsWith("Brainstorm") || first.process !== follow.process || follow.process !== brief.process
+    || first.session !== brief.session || !brief.prompt.startsWith("Prepare a short transfer brief")
+    || next.process === brief.process || !next.prompt.includes("Verified transfer from " + brief.session)
+    || next.prompt.includes("Brainstorm a dashboard")) throw new Error("Handoff did not summarize on the outgoing live session");
+  const observations = await client.call("intelligence.history");
+  if (!observations.some((r: Json) => r.kind === "handoff" && r.role === "Brainstormer") || JSON.stringify(observations).includes("Brainstorm a dashboard")) {
+    throw new Error("Missing observation or leaked prompt");
+  }
+  step("Auto kept the brainstorming session and transferred its live brief");
+
+  // "Implement it" is a task boundary, but Engineer (Standard) has no models here: Auto keeps the session and sends.
+  await client.call("message.send", { threadId: auto.id, text: "implement it", attachments: [], steer: false });
+  await client.until("boundary turn", () => client.text(auto.id).includes("ok: implement it") && client.threads[auto.id]?.status === "idle");
+  if (client.threads[auto.id]?.harness !== "codex") throw new Error("An unfit task boundary moved the session");
+  const boundary = await client.call("intelligence.session", { id: auto.id });
+  if (boundary.role !== "Brainstormer") throw new Error(`An unfit task boundary changed the role to ${boundary.role}`);
+  step("an unfit task boundary kept the session instead of refusing the message");
+
   await stop(host.proc);
   console.log("M1 demo passed");
 }

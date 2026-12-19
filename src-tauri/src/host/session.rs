@@ -73,6 +73,8 @@ pub(crate) fn decide_steer(adapter: &Adapter, has_attachments: bool) -> SteerPla
 
 #[derive(Debug)]
 pub enum Command {
+    StopIfIdle(oneshot::Sender<bool>),
+    Brief(oneshot::Sender<Option<String>>),
     Send(QueuedMessage, bool),
     Interrupt,
     /// Only decline a specific outstanding request; never grant a permission on the parent's behalf.
@@ -303,6 +305,9 @@ struct Actor {
     turn: Option<Turn>,
     turn_started_at: Option<i64>,
     compaction: Option<Compaction>,
+    brief: Option<(oneshot::Sender<Option<String>>, String)>,
+    /// Whether the last finished turn was a compaction, so proactive compaction never runs twice in a row.
+    compacted_last: bool,
     cache_deadline: Option<i64>,
     idle_due: Option<tokio::time::Instant>,
     reported_minutes: Option<i64>,
@@ -406,6 +411,8 @@ async fn run(
         turn: None,
         turn_started_at: None,
         compaction: None,
+        brief: None,
+        compacted_last: false,
         cache_deadline: None,
         idle_due: None,
         reported_minutes: None,
@@ -467,6 +474,14 @@ async fn run(
                     if matches!(command, Command::Stop) {
                         stopping = true;
                         break;
+                    }
+                    if let Command::StopIfIdle(reply) = command {
+                        let idle = actor.turn.is_none() && actor.queue.is_empty() && actor.waiting.is_empty();
+                        if reply.send(idle).is_ok() && idle {
+                            stopping = true;
+                            break;
+                        }
+                        continue;
                     }
                     actor.on_command(command).await;
                 }
@@ -687,6 +702,9 @@ impl Actor {
         }
         if let Some(permission) = permission {
             self.apply_permission(permission).await;
+            if self.permission() != Some(permission) && !self.host.db.thread_meta(&self.id)["autoRole"].is_null() {
+                return Err(format!("Auto stopped before sending. {} could not confirm {}.", self.harness.name(), permission.label()));
+            }
         }
         self.sync_summary_options();
         self.started_adapter = true;
@@ -924,6 +942,22 @@ impl Actor {
 
     async fn on_command(&mut self, command: Command) {
         match command {
+            Command::Brief(reply) => {
+                if reply.is_closed() || self.turn.is_some() || self.gone || !self.queue.is_empty()
+                    || !self.waiting.is_empty() || self.connection.is_none() || self.session_id.is_none()
+                    || self.seed_history || self.cache_deadline.is_some_and(|end| end <= now_ms())
+                {
+                    let _ = reply.send(None);
+                    return;
+                }
+                self.brief = Some((reply, String::new()));
+                self.queue.push_front(QueuedMessage {
+                    id: uuid::Uuid::now_v7().to_string(),
+                    text: super::fresh::LIVE_BRIEF.into(),
+                    attachments: vec![], created_at: now_ms(), origin: None,
+                });
+                self.send_next().await;
+            }
             Command::Send(message, steer) => {
                 if matches!(message.origin, Some(EntryOrigin::GithubCleanup)) {
                     // Cleanup is conditional on the current GitHub check. Never persist it in the user queue.
@@ -941,7 +975,7 @@ impl Actor {
                     return;
                 }
                 // A slash command is never steered into a running turn: it queues behind it for every harness.
-                let steer = steer && self.compaction.is_none() && !message.text.trim_start().starts_with('/');
+                let steer = steer && self.brief.is_none() && self.compaction.is_none() && !message.text.trim_start().starts_with('/');
                 // A held turn's prompt has answered, so there is nothing to steer into: the message goes to the queue,
                 // and the hold lets go so it is sent now.
                 if self.turn.is_some() && steer && self.can_steer() && !self.holding() {
@@ -1167,6 +1201,8 @@ impl Actor {
                     self.host.db.end_run(turn.run, "cancelled", None, None);
                 }
                 self.end_compaction(Some("the conversation was rewound."));
+                self.brief.take();
+                super::intelligence::rewound(&self.host, &self.id, len);
                 self.idle_due = None;
                 self.cache_deadline = None;
                 self.host.db.unplace_runs_from(&self.id, len);
@@ -1236,7 +1272,7 @@ impl Actor {
                     state,
                 });
             }
-            Command::Stop => {}
+            Command::Stop | Command::StopIfIdle(_) => {}
         }
     }
 
@@ -1257,6 +1293,9 @@ impl Actor {
                 self.guidance_pending = true;
             }
             return blocks;
+        }
+        if self.guidance_pending && let Some(instructions) = self.host.db.thread_meta(&self.id)["autoInstructions"].as_str().filter(|s| !s.is_empty()) {
+            blocks.push(json!({"type": "text", "text": format!("\n\nRole instructions: {instructions}")}));
         }
         if self.guidance_pending && let Some(guidance) = &self.prompt_guidance {
             self.guidance_pending = false;
@@ -1451,6 +1490,7 @@ impl Actor {
             || !self.queue.is_empty() || !self.waiting.is_empty() || self.gone
             || self.connection.is_none() || self.session_id.is_none()
             || !self.host.settings().idle_compact
+            || !super::intelligence::can_spend(&self.host, &self.id)
         {
             return;
         }
@@ -1495,7 +1535,7 @@ impl Actor {
         let mut words = message.text.split_whitespace();
         let command = words.next().and_then(|s| s.strip_prefix('/'));
         let compact = slash && command.is_some() && command == self.harness.adapter().capabilities.compact_command();
-        if !compact || words.next().is_some() {
+        if self.brief.is_none() && (!compact || words.next().is_some()) {
             self.sent(message.text.clone(), message.origin.clone(), false);
         }
         if compact {
@@ -1517,7 +1557,7 @@ impl Actor {
         self.publish_state();
         let ordinal = self.checkpoints.last().map_or(1, |c| c.ordinal + 1);
         // A checkpoint is captured before the turn starts, never mid-turn (invariant 6).
-        if !slash {
+        if !slash && self.brief.is_none() {
             let cwd = self.cwd.clone();
             let session = format!("{}-{ordinal}", self.id);
             if let Ok(Ok(git_ref)) =
@@ -1566,13 +1606,15 @@ impl Actor {
             self.seed_history = false;
             let mut meta = self.host.db.thread_meta(&self.id);
             let from = meta["seedFrom"].as_str().unwrap_or("previous").to_string();
+            let brief = meta.as_object_mut().and_then(|obj| obj.remove("handoffBrief"));
             meta["seedHistory"] = json!(false);
             if let Some(obj) = meta.as_object_mut() {
                 obj.remove("seedFrom");
             }
             self.host.db.set_thread_meta(&self.id, &meta);
             // Exclude the just-appended user message at `entry_index` so it is not repeated at the end of the transcript.
-            let history = crate::harness::thread::transcript_of(&self.thread.entries[..entry_index], 0, 400);
+            let history = brief.as_ref().and_then(Value::as_str).map(str::to_owned)
+                .unwrap_or_else(|| crate::harness::thread::transcript_of(&self.thread.entries[..entry_index], 0, 400));
             if history.trim().is_empty() {
                 message.text.clone()
             } else {
@@ -1595,7 +1637,7 @@ impl Actor {
         tokio::spawn(async move {
             let _ = turns.send((generation, request.await));
         });
-        if !slash {
+        if !slash && self.brief.is_none() {
             self.host.maybe_title(&self.id, &message.text);
         }
     }
@@ -1716,6 +1758,19 @@ impl Actor {
                     }
                     _ => {}
                 }
+                if let Some((_, text)) = &mut self.brief {
+                    match update["sessionUpdate"].as_str() {
+                        Some("agent_message_chunk") => {
+                            if text.len() < 24_000 {
+                                text.push_str(update["content"]["text"].as_str().unwrap_or_default());
+                            }
+                            return;
+                        }
+                        // The brief is asked to use no tools; one that does anyway stays out of the visible transcript.
+                        Some("agent_thought_chunk" | "user_message_chunk" | "tool_call" | "tool_call_update" | "plan") => return,
+                        _ => {}
+                    }
+                }
                 // A compact command owns its response, including OpenCode's streamed summary.
                 if let Some(compaction) = &mut self.compaction
                     && !compaction.native
@@ -1771,6 +1826,12 @@ impl Actor {
                 if update["sessionUpdate"] == "available_commands_update" {
                     self.record_commands();
                 }
+            }
+            AcpEvent::Permission { id, .. } if self.brief.is_some() => {
+                if let Some(c) = &self.connection { c.respond(id, acp::permission_outcome(None)); }
+            }
+            AcpEvent::Elicitation { id, .. } if self.brief.is_some() => {
+                if let Some(c) = &self.connection { c.respond(id, acp::elicitation_cancel()); }
             }
             AcpEvent::Permission { id, params } => {
                 let title = params
@@ -2094,14 +2155,21 @@ impl Actor {
 
     async fn finish_turn(&mut self, result: Result<Value, String>) {
         let Some(turn) = self.turn.take() else { return };
-        self.turn_started_at = None;
+        if let Some(start) = self.turn_started_at.take() {
+            let kind = if self.brief.is_some() { "handoff" } else if self.compaction.is_some() { "compact" } else { "turn" };
+            super::intelligence::record(&self.host, &self.id, turn.from, start, result.as_ref().ok(), kind);
+        }
         // The agent's own compaction ends on its signal; one still open when the turn ends never confirmed success, and
         // the turn is not the compaction's to report.
         if self.compaction.as_ref().is_some_and(|c| c.native) {
             self.end_compaction(Some("the turn ended before it finished."));
         }
         let compacted = self.compaction.is_some();
-        let automatic = self.compaction.as_ref().is_some_and(|c| c.automatic);
+        // A compaction followed by a single turn that is already over the line means compacting did not help:
+        // never run another one straight away.
+        let compacted_before = std::mem::replace(&mut self.compacted_last, compacted);
+        let brief = self.brief.take();
+        let automatic = brief.is_some() || self.compaction.as_ref().is_some_and(|c| c.automatic);
         let compact_limit = self.compaction.as_ref()
             .and_then(|c| crate::harness::limits::usage_limit_message(&c.reply));
         let compact_failure = self.compaction.as_mut().and_then(|c| {
@@ -2143,6 +2211,12 @@ impl Actor {
             }
         });
         let completed = result.as_ref().is_ok_and(|value| value["stopReason"] == "end_turn");
+        if let Some((reply, text)) = brief {
+            let summary = text.trim().strip_prefix("HANDOFF:").map(str::trim).filter(|s| {
+                completed && !s.is_empty() && text.len() < 24_000 && self.queue.is_empty()
+            });
+            let _ = reply.send(summary.map(str::to_owned));
+        }
         let failure = match &result {
             _ if compact_failure.is_some() => compact_failure,
             Err((why, _)) => Some(why.clone()),
@@ -2209,6 +2283,17 @@ impl Actor {
                 self.follow_native_worktree(turn.from).await;
                 super::usage::refresh_after_turn(self.host.clone(), self.harness);
                 self.save();
+                if completed && !automatic && !compacted && self.queue.is_empty() && self.waiting.is_empty()
+                    && self.thread.context.is_some_and(|(used, size)| super::intelligence::policy::should_compact(
+                        used, size, self.host.settings().auto_compact_threshold, compacted_before))
+                    && !self.host.db.thread_meta(&self.id)["autoRole"].is_null() && self.host.settings().auto_compact
+                    && super::intelligence::can_spend(&self.host, &self.id)
+                    && self.harness.adapter().capabilities.compact_command().is_some()
+                {
+                    Box::pin(self.compact()).await;
+                    if let Some(compaction) = &mut self.compaction { compaction.automatic = true; }
+                    return;
+                }
                 // A queued message starts before the status is touched, so the session goes from one turn straight to
                 // the next instead of reading idle, or finished, in between. (With a question still open, the queued
                 // message may be its answer.)
@@ -3359,6 +3444,8 @@ mod tests {
             turn: None,
             turn_started_at: None,
             compaction: None,
+            brief: None,
+            compacted_last: false,
             cache_deadline: None,
             idle_due: None,
             reported_minutes: None,

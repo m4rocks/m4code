@@ -1,0 +1,229 @@
+import { useEffect, useState } from "react";
+import { ArrowDown, ArrowUp, GripVertical, Trash2 } from "lucide-react";
+import { toast } from "sonner";
+import { modelCatalog } from "@/components/ModelPicker";
+import { modelEfforts } from "@/composer/controls.logic";
+import { config, defaults, path, roleNames, tiers, type Config, type Choice, type Role } from "@/intelligence/config";
+import { reportHtml, type Observation } from "@/intelligence/report";
+import { OutcomeSummary } from "@/intelligence/OutcomeSummary";
+import { call } from "@/runtime/api";
+import { useAppStore } from "@/runtime/store";
+import { Button, buttonVariants } from "@/ui/button";
+import { Switch } from "@/ui/switch";
+import { SettingsSection, SettingRow } from "./rows";
+import { writeSetting } from "./writer";
+
+const field = "min-w-0 max-w-full rounded-md border bg-background px-2 py-1.5 text-sm";
+const tabs = ["Roles", "Strategy", "Subscriptions", "Insights"];
+const keyOf = (v: Choice) => v.harness + ":" + v.model;
+
+export function IntelligenceSection() {
+  const c = config(useAppStore((s) => s.settings));
+  const [tab, select] = useState("Roles");
+  const save = (patch: Partial<Config>) => writeSetting(path, { ...c, ...patch });
+  const toggle = (key: "enabled" | "strict" | "delegation" | "background", label: string, description: string) =>
+    <SettingRow label={label} description={description} control={<Switch aria-label={label} checked={c[key]} onCheckedChange={(value) => save({ [key]: value })} />} />;
+  return <>
+    <div className="flex flex-wrap gap-1 border-b px-4 pb-2 md:px-6">
+      {tabs.map((name) => <Button key={name} size="sm" variant={tab === name ? "secondary" : "ghost"} aria-pressed={tab === name} onClick={() => select(name)}>{name}</Button>)}
+    </div>
+    {tab === "Roles" && <>
+      {toggle("enabled", "Auto for new sessions", "Choose models by role and remaining capacity. You can still pick a model manually.")}
+      <Roles c={c} save={save} />
+    </>}
+    {tab === "Strategy" && <SettingsSection title="Spending and assistance">
+      <SettingRow label="Spending strategy" description="Efficient favors lower usage. Max favors your ranking. Auto adapts to your pace." control={
+        <select className={field} aria-label="Strategy" value={c.strategy} onChange={(e) => save({ strategy: e.target.value })}>{["Efficient","Auto","Max"].map((s) => <option key={s}>{s}</option>)}</select>} />
+      <SettingRow label={"Reserve · " + c.reserve + "%"} description="Keep capacity for unexpected work." control={
+        <input aria-label="Reserve percentage" type="range" min={0} max={50} step={5} value={c.reserve} onChange={(e) => save({ reserve: e.target.valueAsNumber })} />} />
+      {toggle("strict", "Protect reserve", "Require an override when Auto cannot safely fit the request. Provider readings can be delayed.")}
+      {toggle("delegation", "Allow consultations", "Let Auto sessions request scoped help within existing agent permissions.")}
+      {c.delegation && <SettingRow label="Concurrent helpers" control={<select className={field} aria-label="Concurrent helpers" value={c.concurrency} onChange={(e) => save({ concurrency: Number(e.target.value) })}>{[1,2,3].map((n) => <option key={n}>{n}</option>)}</select>} />}
+      {toggle("background", "Background reviews", "Run approved read-only jobs in separate worktrees when both usage windows have surplus. Interactive work comes first.")}
+      {c.background && <Backlog />}
+    </SettingsSection>}
+    {tab === "Subscriptions" && <Subscriptions c={c} />}
+    {tab === "Insights" && <Insights />}
+  </>;
+}
+
+function Roles({ c, save }: { c: Config; save: (patch: Partial<Config>) => void }) {
+  const infos = useAppStore((s) => s.harnesses);
+  const catalog = modelCatalog(infos).map((m) => ({ harness: m.harness, model: m.id, name: m.harnessName + " · " + m.name, effort: "" }));
+  const [name, select] = useState("Premium");
+  const [custom, setCustom] = useState("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const [selected, setSelected] = useState<string[]>([]);
+  const names = [...tiers, ...roleNames(c)];
+  const role = c.roles[name] ?? { choices: [] };
+  const base = tiers.includes(name) ? undefined : defaults[name] ?? role.base ?? "Standard";
+  const update = (patch: Partial<Role>) => save({ roles: { ...c.roles, [name]: { ...role, ...patch } } });
+  const move = (a: number, b: number) => {
+    const choices = [...role.choices];
+    if (!choices[a] || !choices[b]) return;
+    choices.splice(b, 0, ...choices.splice(a, 1));
+    update({ choices });
+  };
+  const option = (v: typeof catalog[number]) => <option key={keyOf(v)} value={keyOf(v)}>{v.name}</option>;
+  const affected = names.filter((n) => c.roles[n]?.choices.some((v) => keyOf(v) === from));
+  const replacement = catalog.find((v) => keyOf(v) === to);
+  return <SettingsSection title="Model preferences" footnote="Only listed models are eligible. Unavailable choices stay saved across devices.">
+    <div className="grid gap-3 p-3 text-sm">
+      <div className="flex flex-wrap gap-1">{tiers.map((t) => <Button size="sm" key={t} variant={t === name ? "secondary" : "ghost"} onClick={() => select(t)}>{t} · {c.roles[t]?.choices.length ?? 0}</Button>)}</div>
+      <select aria-label="Edit role" className={field} value={name} onChange={(e) => select(e.target.value)}>
+        {names.map((n) => <option key={n}>{n}</option>)}
+      </select>
+      {base && <p className="text-muted-foreground">{role.choices.length ? "Overrides " : "Inherits "}{base}. Clear the list to use the default.</p>}
+      {role.choices.map((v, i) => {
+        const match = catalog.find((m) => keyOf(m) === keyOf(v));
+        const efforts = modelEfforts(infos.find((h) => h.harness === v.harness), v.model);
+        return <div key={i} draggable onDragStart={(e) => e.dataTransfer.setData("application/x-role-index", String(i))}
+          onDragOver={(e) => e.preventDefault()} onDrop={(e) => { const index = e.dataTransfer.getData("application/x-role-index"); if (index) move(Number(index), i); }}
+          className="flex flex-wrap items-center gap-1 rounded-lg border p-2">
+          <GripVertical className="size-4 cursor-grab text-muted-foreground" />
+          <span className="min-w-24 flex-1 break-words">{match?.name ?? keyOf(v) + " (unavailable)"}
+            {match && v.effort && efforts.length > 0 && !efforts.some((e) => e === v.effort) &&
+              <span className="block text-xs text-destructive">{v.effort} is not supported here. Auto skips this choice.</span>}</span>
+          <select className={field} aria-label={"Effort for " + v.model} value={v.effort} onChange={(e) => update({ choices: role.choices.map((x, j) => i === j ? { ...x, effort: e.target.value } : x) })}>
+            <option value="">Default</option>{[...new Set([...efforts, v.effort])].filter(Boolean).map((s) => <option key={s}>{s}</option>)}
+          </select>
+          <Button size="sm" variant="ghost" aria-label="Move up" disabled={!i} onClick={() => move(i,i-1)}><ArrowUp /></Button>
+          <Button size="sm" variant="ghost" aria-label="Move down" disabled={i === role.choices.length-1} onClick={() => move(i,i+1)}><ArrowDown /></Button>
+          <Button size="sm" variant="ghost" aria-label="Remove choice" onClick={() => update({ choices: role.choices.filter((_, j) => i !== j) })}><Trash2 /></Button>
+        </div>;
+      })}
+      <select className={field} aria-label="Add model" value="" onChange={(e) => {
+        const v = catalog.find((m) => keyOf(m) === e.target.value);
+        if (v) update({ choices: [...role.choices, { harness: v.harness, model: v.model, effort: "" }] });
+      }}><option value="">{catalog.length ? "+ Add model" : "Enable a model in Harnesses first"}</option>{catalog.map(option)}</select>
+      <textarea key={name} className={field} aria-label="Role instructions" placeholder="Optional instructions for this role" defaultValue={role.instructions} onBlur={(e) => { if (e.target.value !== (role.instructions ?? "")) update({ instructions: e.target.value }); }} />
+      <div className="flex gap-2"><input className={field + " flex-1"} placeholder="New role name" aria-label="New role name" value={custom} onChange={(e) => setCustom(e.target.value)} />
+        <Button size="sm" variant="outline" disabled={!/^[a-z][a-z0-9 -]{0,47}$/i.test(custom.trim()) || names.some((n) => n.toLowerCase() === custom.trim().toLowerCase())}
+          onClick={() => { save({ roles: { ...c.roles, [custom.trim()]: { choices: [], base: "Standard" } } }); select(custom.trim()); setCustom(""); }}>Create role</Button></div>
+      <details><summary className="cursor-pointer">Replace a model across roles</summary>
+        <div className="mt-2 grid gap-2">
+          <select className={field} aria-label="Replace model" value={from} onChange={(e) => { setFrom(e.target.value); setSelected([]); }}>
+            <option value="">Current model</option>{[...new Set(Object.values(c.roles).flatMap((r) => r.choices.map(keyOf)))].map((k) => <option key={k}>{k}</option>)}
+          </select>
+          <select className={field} aria-label="Replacement" value={to} onChange={(e) => setTo(e.target.value)}><option value="">Replacement</option>{catalog.map(option)}</select>
+          {affected.map((n) => <label key={n}><input type="checkbox" checked={selected.includes(n)} onChange={(e) => setSelected(e.target.checked ? [...selected,n] : selected.filter((s) => s !== n))} /> {n}</label>)}
+          <Button size="sm" disabled={!selected.length || !replacement || from === to} onClick={() => {
+            if (!replacement) return;
+            const roles = { ...c.roles };
+            for (const n of selected) {
+              const r = roles[n];
+              if (r) roles[n] = { ...r, choices: r.choices.map((v) => keyOf(v) === from ? { ...v, harness: replacement.harness, model: replacement.model } : v) };
+            }
+            save({ roles }); setFrom(""); setSelected([]);
+          }}>Replace selected</Button>
+        </div>
+      </details>
+    </div>
+  </SettingsSection>;
+}
+
+function Backlog() {
+  const projects = useAppStore((s) => s.projects).filter((p) => p.trusted);
+  const [project, setProject] = useState("");
+  const [task, setTask] = useState("");
+  type Job = { id: string; project: string; task: string };
+  const [jobs, setJobs] = useState<Job[]>([]);
+  const [busy, setBusy] = useState(false);
+  const change = async (args: Record<string, string>) => {
+    setBusy(true);
+    try {
+      setJobs(await call<Job[]>("intelligence.backlog", args));
+      if (args.task) setTask("");
+    } catch { toast.error("Could not update this device’s review queue."); }
+    finally { setBusy(false); }
+  };
+  useEffect(() => {
+    let active = true;
+    void call<Job[]>("intelligence.backlog").then((data) => { if (active) setJobs(data); }).catch(() => toast.error("Review queue unavailable"));
+    return () => { active = false; };
+  }, []);
+  return <div className="grid gap-2 p-3 text-sm">
+    <strong>Approved reviews on this device</strong>
+    <select aria-label="Project for review" value={project} className={field} onChange={(e) => setProject(e.target.value)}>
+      <option value="">Select a trusted project</option>
+      {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+    </select>
+    <textarea className={field} value={task} maxLength={4000} onChange={(e) => setTask(e.target.value)} aria-label="Review task" placeholder="What should the reviewer check?" />
+    <Button size="sm" disabled={busy || !project || !task.trim()} onClick={() => void change({ task, project })}>Approve one review</Button>
+    {jobs.map((j) => <SettingRow key={j.id} label={projects.find((p) => p.id === j.project)?.name ?? "Unavailable project"} description={j.task}
+      control={<Button size="sm" variant="outline" disabled={busy} onClick={() => void change({ remove: j.id })}>Remove</Button>} />)}
+  </div>;
+}
+
+function Subscriptions({ c }: { c: Config }) {
+  const windows = useAppStore((s) => s.usage);
+  const infos = useAppStore((s) => s.harnesses);
+  type Forecast = { harness: string; id: string; turns: number | null; held: number; samples: number; stale: boolean };
+  const [forecast, setForecast] = useState<Forecast[]>([]);
+  useEffect(() => {
+    let active = true;
+    void call<Forecast[]>("intelligence.forecast").then((data) => { if (active) setForecast(data); }).catch(() => undefined);
+    return () => { active = false; };
+  }, [windows]);
+  return <SettingsSection title="Subscription windows" footnote="Pace is an estimate based on provider readings. Limits may overlap.">
+    {!windows.length && <p className="py-4 text-sm text-muted-foreground">No usage readings yet. Auto cannot estimate available capacity.</p>}
+    {windows.map((w) => {
+      const estimate = forecast.find((r) => r.harness === w.harness && r.id === w.id);
+      const name = infos.find((h) => h.harness === w.harness)?.name ?? w.harness;
+      const notes = estimate ? [
+        estimate.stale && "Reading may be stale",
+        estimate.held > 0.05 && estimate.held.toFixed(1) + " points reserved for running sessions",
+        estimate.turns === null ? "Forecast unavailable" : "About " + estimate.turns + " turns across all models before reset (" + estimate.samples + " samples)",
+      ].filter(Boolean).join(" · ") : "";
+      return <SettingRow key={w.harness + w.id} label={name + " · " + w.label}
+      description={w.resetsAt ? "Resets " + new Date(w.resetsAt).toLocaleString() : "Reset unknown"}
+      control={w.usedPct === null ? "Unknown" : Math.round(100-w.usedPct) + "% left"}>
+      <div className="h-2 overflow-hidden rounded-full bg-muted"><div className="h-full bg-primary" style={{ width: (100-(w.usedPct ?? 100)) + "%" }} /></div>
+      <p className="text-xs text-muted-foreground">Reserve {c.reserve}% · {w.pace.kind === "unknown" ? "Pace unknown" : w.pace.kind === "onPace" ? "On pace" : Math.round(w.pace.points) + " points " + w.pace.kind}</p>
+      {notes && <p className="text-xs text-muted-foreground">{notes}</p>}
+    </SettingRow>;
+    })}
+  </SettingsSection>;
+}
+
+function download(rows: Observation[], html: boolean) {
+  const url = URL.createObjectURL(new Blob([html ? reportHtml(rows) : JSON.stringify(rows)], { type: html ? "text/html" : "application/json" }));
+  const a = document.createElement("a");
+  a.href = url; a.download = "m4code-intelligence." + (html ? "html" : "json"); a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function Insights() {
+  const [rows, setRows] = useState<Observation[]>([]);
+  useEffect(() => {
+    let active = true;
+    void call<Observation[]>("intelligence.history").then((data) => { if (active) setRows(data); }).catch(() => toast.error("Could not load insights"));
+    return () => { active = false; };
+  }, []);
+  return <SettingsSection title="Observed outcomes" footnote="Reports include routing metadata and feedback. Prompts and replies are excluded.">
+    {rows.length > 0 && <div className="p-3"><OutcomeSummary rows={rows} /></div>}
+    <div className="flex flex-wrap gap-2 p-3">
+      <Button size="sm" onClick={() => download(rows,true)}>HTML report</Button>
+      <Button size="sm" variant="outline" onClick={() => download(rows,false)}>Export JSON</Button>
+      <label className={buttonVariants({ variant: "outline", size: "sm" }) + " cursor-pointer"}>Import JSON<input className="sr-only" type="file" accept=".json" onChange={async (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        try {
+          if (file.size > 4_000_000) throw Error();
+          await call("intelligence.import", { rows: JSON.parse(await file.text()) });
+          setRows(await call<Observation[]>("intelligence.history"));
+        } catch { toast.error("Could not import observations. Select an m4code JSON export under 4 MB."); }
+      }} /></label>
+    </div>
+    {!rows.length && <p className="py-4 text-sm text-muted-foreground">Finish a turn with Auto to see outcomes here.</p>}
+    {rows.slice(0, 50).map((r) => <SettingRow key={r.id} label={[r.role,r.model,r.effort].filter(Boolean).join(" · ")} description={r.reason}
+      control={<select aria-label="Rate outcome" className={field} value={r.feedback ?? ""} onChange={async (e) => {
+        const feedback = e.target.value;
+        await call("intelligence.feedback", { id: r.id, feedback });
+        setRows(rows.map((v) => v.id === r.id ? { ...v, feedback } : v));
+      }}><option disabled value="">Rate</option>{["Helpful","Too shallow","Too verbose","Missed the point"].map((v) => <option key={v}>{v}</option>)}</select>}>
+      <p className="text-xs text-muted-foreground">{new Date(r.at).toLocaleString()} · {r.kind} · {r.failed ? "Failed" : "Completed"} · {r.input ?? "—"} input · {r.cached ?? "—"} cached</p>
+    </SettingRow>)}
+  </SettingsSection>;
+}

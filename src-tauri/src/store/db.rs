@@ -275,6 +275,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         ALTER TABLE thread_github ADD COLUMN seen_open INTEGER NOT NULL DEFAULT 0;
         UPDATE thread_github SET seen_open = 1 WHERE state = 'open';
     "#),
+    ("0015_intelligence", r#"
+        CREATE TABLE observations (id TEXT PRIMARY KEY, at INTEGER NOT NULL, updated INTEGER NOT NULL, data TEXT NOT NULL);
+        CREATE INDEX observations_time ON observations(at DESC);
+    "#),
 ];
 
 pub struct Db(Mutex<Connection>);

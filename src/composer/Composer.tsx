@@ -6,6 +6,7 @@ import { toast } from "sonner";
 
 import { HarnessLogo } from "@/components/HarnessLogo";
 import { ModelPicker } from "@/components/ModelPicker";
+import { config, roleNames, roleCommand } from "@/intelligence/config";
 import { NEW_SESSION_DRAFT, useComposerDraft } from "@/composer/composerDraft";
 import { rememberSentImages } from "@/composer/sentImages";
 import { useNarrow } from "@/hooks/useMediaQuery";
@@ -13,7 +14,7 @@ import { useModifierHeld } from "@/hooks/useModifierHeld";
 import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 import type { CodeSymbol } from "@/protocol/CodeSymbol";
-import { api } from "@/runtime/api";
+import { api, callForSession } from "@/runtime/api";
 import { usePendingSends } from "@/runtime/pendingSends";
 import { useSelection } from "@/runtime/selection";
 import { hostOffline, patchThreadOptimistic, useAppStore } from "@/runtime/store";
@@ -140,6 +141,19 @@ export function Composer({
   const [dragging, setDragging] = useState(false);
   const [focused, setFocused] = useState(false);
   const [picked, setPicked] = useState<Partial<NewSessionDraft>>({});
+  const intelligence = config(settings);
+  const [route, setRoute] = useState("Auto");
+  const [overrideReserve, setOverrideReserve] = useState(false);
+  type SessionRoute = { role: string | null; reason: string; hint?: { role: string; complexity: string } };
+  const [resolved, setResolved] = useState<(SessionRoute & { id: string }) | null>(null);
+  const activeRoute = resolved?.id === threadId && intelligence.enabled && resolved.role ? resolved : null;
+  useEffect(() => {
+    if (!threadId || !intelligence.enabled) return;
+    let active = true;
+    void callForSession<SessionRoute>("intelligence.session", { id: threadId }, targetHostId)
+      .then((r) => { if (active) setResolved({ ...r, id: threadId }); }).catch(() => undefined);
+    return () => { active = false; };
+  }, [intelligence.enabled, threadId, targetHostId, summary?.status]);
   const narrow = useNarrow();
 
   const editorRef = useRef<MessageEditorHandle>(null);
@@ -362,12 +376,15 @@ export function Composer({
   };
 
   const createSession = async (prompt: string, attachmentIds: string[], doc: JSONContent) => {
+    const command = roleCommand(prompt, intelligence);
+    if (command) prompt = command.prompt;
     if (!project) return void toast.error("Pick a project first", { description: "A session runs inside a project folder." });
     if (!newSession.harness) return void toast.error("No harness can run", { description: "Enable one in Settings, or sign it in." });
     if (!prompt) return void toast.error("Write the first message", { description: "A session starts from what you ask it." });
     try {
       const payload = {
         cwd: project.path,
+        ...(intelligence.enabled && (command || route !== "Manual") && { autoRole: command?.name ?? route, overrideReserve }),
         harness: newSession.harness,
         model: newSession.model,
         effort: newSession.effort,
@@ -384,6 +401,7 @@ export function Composer({
       };
       const created = targetHostId ? await api.createThread(payload, targetHostId) : await api.createThread(payload);
       rememberSentImages(created.id, doc);
+      setOverrideReserve(false);
       if (targetHostId !== null) {
         useAppStore.getState().applyEnvironmentEvent(targetHostId, { type: "thread", seq: 0, thread: created });
       }
@@ -415,6 +433,7 @@ export function Composer({
       }
       return;
     }
+    const command = activeRoute && !staged ? roleCommand(text, intelligence) : null;
     const handoff = staged;
     const rollbackHandoff =
       handoff !== null && (!working || intent === "steer")
@@ -436,11 +455,14 @@ export function Composer({
     try {
       await api.sendMessage({
         threadId,
-        text,
+        text: command?.prompt ?? text,
+        ...(command && { autoRole: command.name }),
+        ...(activeRoute && overrideReserve && { overrideReserve }),
         attachments: ids,
         steer: intent === "steer",
         ...(handoff !== null && { handoff: { harness: handoff.harness, model: handoff.model, effort: handoff.effort } }),
       });
+      setOverrideReserve(false);
     } catch (error) {
       rollbackHandoff?.();
       if (handoff !== null) useComposerDraft.getState().setHandoff(threadId, handoff);
@@ -703,7 +725,19 @@ export function Composer({
               }}
               className="flex flex-wrap items-center gap-2 px-2.5 py-1.5 md:px-3 md:py-2.5"
             >
-              <ModelPicker picker={picker} appearance="composer" />
+              {threadId === null && intelligence.enabled && <select className="max-w-40 rounded-md bg-background px-2 py-1 text-sm" aria-label="Routing" value={route} onChange={(e) => setRoute(e.target.value)}>
+                <option value="Auto">✦ Auto</option>
+                <optgroup label="Roles">{roleNames(intelligence).map((name) => <option key={name}>{name}</option>)}</optgroup>
+                <option value="Manual">Manual model</option>
+              </select>}
+              {activeRoute && <details className="max-w-full text-xs text-muted-foreground">
+                <summary className="cursor-pointer">✦ {activeRoute.role}</summary>
+                <p className="max-w-sm py-1">{activeRoute.reason}</p>
+                {activeRoute.hint && <p>Suggested next role · {activeRoute.hint.role} · {activeRoute.hint.complexity} complexity</p>}
+              </details>}
+              {((threadId === null && intelligence.enabled && route !== "Manual") || activeRoute) && intelligence.strict &&
+                <label className="flex items-center gap-1 text-xs"><input type="checkbox" checked={overrideReserve} onChange={(e) => setOverrideReserve(e.target.checked)} />Override reserve once</label>}
+              {(threadId !== null || !intelligence.enabled || route === "Manual") && <ModelPicker picker={picker} appearance="composer" />}
               <PermissionChip
                 value={threadId === null ? newSession.permission : (summary?.permission ?? null)}
                 allowed={activeHarnessInfo?.permissions}

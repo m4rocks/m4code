@@ -13,6 +13,7 @@ import { applyTheme, type Theme } from "./settings.logic";
 const SHARED_SETTING_PATHS = new Set<string>([
   "client.theme",
   "client.favoriteModels",
+  "client.intelligence",
   "usage_display",
   "harness",
   "new_session.model",

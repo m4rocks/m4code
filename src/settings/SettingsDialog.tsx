@@ -8,6 +8,7 @@ import {
   Info,
   LayoutGrid,
   MessagesSquare,
+  BrainCircuit,
   Pencil,
   Plus,
   Settings2,
@@ -38,6 +39,7 @@ import { AboutSection } from "./AboutSection";
 import { GeneralSection } from "./GeneralSection";
 import { NotificationsSection } from "./NotificationsSection";
 import { SessionsSection } from "./SessionsSection";
+import { IntelligenceSection } from "./IntelligenceSection";
 import { WorktreesSection } from "./WorktreesSection";
 import { useUpdateChecks } from "./updates";
 import { HarnessSection } from "./harness/HarnessSection";
@@ -48,7 +50,7 @@ import { SkillsSection } from "./skills/SkillsSection";
 
 const DevicesSection = lazy(() => import("./devices/DevicesSection").then((m) => ({ default: m.DevicesSection })));
 
-type PageId = "general" | "sessions" | "sourceControl" | "harnesses" | "projects" | "skills" | "notifications" | "devices" | "about";
+type PageId = "general" | "sessions" | "intelligence" | "sourceControl" | "harnesses" | "projects" | "skills" | "notifications" | "devices" | "about";
 
 type PageScope = "synced" | "perDevice" | "local" | "mixed" | "none";
 
@@ -63,6 +65,7 @@ interface Page {
 const PAGES: Page[] = [
   { id: "general", label: "General", blurb: "Appearance syncs across all connected devices; system and terminal settings stay local.", icon: Settings2, scope: "mixed" },
   { id: "sessions", label: "Sessions", blurb: "What a new session starts with, how a running one behaves, and what happens at a usage limit.", icon: MessagesSquare, scope: "synced" },
+  { id: "intelligence", label: "Intelligence", blurb: "Choose which models Auto can use and how to budget your subscriptions.", icon: BrainCircuit, scope: "synced" },
   { id: "harnesses", label: "Harnesses", blurb: "Which coding agents this device runs, their versions and updates, their models, and what each one can do.", icon: Bot, scope: "perDevice" },
   { id: "sourceControl", label: "Source Control", blurb: "How agents credit their work in Git and pull requests.", icon: GitBranch, scope: "synced" },
   { id: "projects", label: "Projects", blurb: "The folders sessions run in on this device, the name each one shows, and the worktrees m4code made.", icon: FolderOpen, scope: "perDevice" },
@@ -209,6 +212,7 @@ function PageContent({
     case "general": return <GeneralSection key={hostId ?? "primary"} envs={envs} hostId={hostId} onPickHost={onPickHost} />;
     case "sourceControl": return <SourceControlSection />;
     case "sessions": return <SessionsSection />;
+    case "intelligence": return <IntelligenceSection />;
     case "harnesses": return <HarnessSection key={hostId ?? "primary"} hostId={hostId} />;
     case "projects": return <ProjectsPage key={hostId ?? "primary"} hostId={hostId} />;
     case "skills": return <SkillsSection />;

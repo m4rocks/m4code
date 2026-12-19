@@ -79,7 +79,7 @@ pub fn tools_off(features: &[Feature], extra_off: &[&'static str]) -> Vec<&'stat
 fn feature_of(tool: &str) -> Option<&'static str> {
     match tool {
         "link_session" | "unlink_session" => Some("sessions"),
-        "set_model" | "list_models" => Some("model"),
+        "set_model" | "list_models" | "suggest_role" => Some("model"),
         "ask_user" | "ask_user_async" => Some("ask_user"),
         _ if BRIDGE_TOOLS.contains(&tool) || SUBAGENT_TOOLS.contains(&tool) => Some("sessions"),
         _ => None,
@@ -95,7 +95,7 @@ fn is_off(off: &[&str], tool: &str) -> bool {
 const OWN_TOOLS: [&str; 2] = ["link_session", "unlink_session"];
 
 /// Tools that change this session's model; m4code answers them (`app/cross.rs`), whatever the harness.
-const MODEL_TOOLS: [&str; 2] = ["list_models", "set_model"];
+const MODEL_TOOLS: [&str; 3] = ["list_models", "set_model", "suggest_role"];
 
 /// Tools that reach other sessions (`mcp/bridge.rs`).
 pub(crate) const SUBAGENT_TOOLS: [&str; 5] = ["spawn_subagent", "list_subagents", "send_subagent_message", "wait_subagent", "stop_subagent"];
@@ -529,6 +529,13 @@ fn own_tools() -> Vec<Value> {
 fn model_tools() -> Vec<Value> {
     vec![
         json!({
+            "name": "suggest_role",
+            "description": "In an Auto session, suggest the expertise the next step needs, at a task boundary. m4code reconsiders the model when the user next sends a message, and still prefers keeping this session. This never switches models by itself.",
+            "inputSchema": {"type":"object", "properties":{
+                "role":{"type":"string"}, "complexity":{"type":"string", "enum":["low","medium","high"]}
+            }, "required":["role","complexity"]},
+        }),
+        json!({
             "name": "list_models",
             "description": "List the models available to switch to with set_model or start_code_session, across every coding agent enabled in m4code. One per line, as harness:model-id, then its name; the current one is marked. Pass `device` to inspect a linked peer device.",
             "inputSchema": {
@@ -564,7 +571,7 @@ fn subagent_tools(targets: &[String]) -> Vec<Value> {
     let id = json!({"type": "string", "description": "The subagent id returned by spawn_subagent"});
     let prompt = json!({"type": "string", "description": "The task or follow-up, at most 20,000 characters"});
     vec![
-        tool("spawn_subagent", "Start a model-owned worker for delegated work within the current session. Its report returns to this chat. Sessions are user-owned conversations; use a subagent when you need another agent to help with your task. Returns at once. Follow the user's and project's delegation rules. The child uses the configured edit permissions; read-only parents cannot grant edits. Use list_models for model ids.", json!({"harness": {"type": "string", "enum": targets}, "model": {"type": "string"}, "effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"]}, "prompt": prompt}), json!(["harness", "prompt"])),
+        tool("spawn_subagent", "Start a model-owned worker for delegated work within the current session. Its report returns to this chat. Sessions are user-owned conversations; use a subagent when you need another agent to help with your task. Returns at once. Follow the user's and project's delegation rules. The child uses the configured edit permissions; read-only parents cannot grant edits. Use list_models for model ids. An Auto session can request an Advisor or Reviewer by role for a scoped read-only consultation.", json!({"role": {"type":"string"}, "harness": {"type": "string", "enum": targets}, "model": {"type": "string"}, "effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"]}, "prompt": prompt}), json!(["prompt"])),
         tool("list_subagents", "List this session's children, their states and latest reports.", json!({}), json!([])),
         tool("send_subagent_message", "Send a follow-up to a child, resuming it if stopped. A message sent during its turn runs after that turn. Its report arrives as a message. If the child is blocked on a request, pass the exact decline_request_id from its notice to decline that request and give alternative instructions. This never approves access or answers as the user. Leave decisions that require the user pending.", json!({"id": id, "prompt": prompt, "decline_request_id": {"type": "string", "minLength": 1}}), json!(["id", "prompt"])),
         tool("wait_subagent", "Block this turn until a child's turn finishes and return its latest report; a report the wait returns does not also arrive as a message. Only needed when you can't go on without it. Returns early when the child is blocked on a question or permission request; calling it again returns at once until that request is settled. A timeout returns its current state without stopping it.", json!({"id": id, "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 240}}), json!(["id"])),
