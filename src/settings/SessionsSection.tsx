@@ -8,6 +8,7 @@ import {
   toPolicy,
   type LimitKind,
 } from "@/context/session.logic";
+import { config as intelligenceConfig, DEFAULTS as INTELLIGENCE, path as intelligencePath, type Config as IntelligenceConfig } from "@/intelligence/config";
 import { HARNESSES, harnessLabel } from "@/lib/harness";
 import type { Effort } from "@/protocol/Effort";
 import type { Harness } from "@/protocol/Harness";
@@ -15,8 +16,10 @@ import type { LimitPolicy } from "@/protocol/LimitPolicy";
 import type { Permission } from "@/protocol/Permission";
 import type { JsonValue } from "@/protocol/serde_json/JsonValue";
 import { useAppStore } from "@/runtime/store";
+import { Slider } from "@/ui/slider";
 import { Switch } from "@/ui/switch";
 
+import { OutcomesSection } from "./OutcomesSection";
 import { SettingNumber, SettingRow, SettingSelect, SettingsSection } from "./rows";
 import {
   MODEL_DEFAULT,
@@ -36,8 +39,8 @@ import { writeSetting, writeSettings } from "./writer";
 const EFFORTS: readonly Effort[] = ["low", "medium", "high", "xhigh", "max"];
 
 /**
- * Settings → Sessions: what a new session starts with, how a running one takes messages and keeps its context, what
- * happens when a usage limit runs out, and the model that names sessions.
+ * Settings → Sessions: what a new session starts with, how a running one takes messages, thinks and keeps its context,
+ * what happens near and at a usage limit, the models that name things, and how finished turns went.
  */
 export function SessionsSection() {
   const settings = useAppStore((state) => state.settings);
@@ -125,6 +128,8 @@ export function SessionsSection() {
   const notifyModelOnLimit = settingFlag(settings, "notify_model_on_limit", true);
   const autoArchive = settingFlag(settings, "auto_archive_github", true);
   const removeMerged = settingFlag(settings, "remove_merged_worktrees", true);
+  const auto = intelligenceConfig(settings);
+  const saveAuto = (patch: Partial<IntelligenceConfig>) => writeSetting(intelligencePath, { ...auto, ...patch });
   const limit = (readSetting(settings, "limit_policy") as LimitPolicy | null) ?? { kind: "pause" };
   const pickLimit = (kind: LimitKind) => {
     const policy = toPolicy(kind, limit.kind === "handoff" ? limit : defaultHandoffTarget(infos));
@@ -179,6 +184,18 @@ export function SessionsSection() {
       </SettingsSection>
 
       <SettingsSection title="While a session runs">
+        <SettingRow
+          label="Auto effort"
+          description="Set how much a session thinks from what you ask: less for small edits, more for planning, debugging and review, and more again after two failed or undone turns or a “Too shallow” rating. Changing effort can make the agent reread the whole conversation, so it changes only once the cache is gone or the session struggles."
+          onReset={auto.autoEffort !== INTELLIGENCE.autoEffort ? () => saveAuto({ autoEffort: INTELLIGENCE.autoEffort }) : undefined}
+          control={<Switch aria-label="Auto effort" checked={auto.autoEffort} onCheckedChange={(autoEffort) => saveAuto({ autoEffort })} />}
+        />
+        <SettingRow
+          label="Context scout"
+          description="Before heavy planning or debugging, run a fast read-only scout on a smaller model to gather a compact Context Pack."
+          onReset={auto.scout !== INTELLIGENCE.scout ? () => saveAuto({ scout: INTELLIGENCE.scout }) : undefined}
+          control={<Switch aria-label="Context scout" checked={auto.scout} onCheckedChange={(scout) => saveAuto({ scout })} />}
+        />
         <SettingRow
           label="Messages sent while the agent works"
           description="Steer sends during the turn when supported or goes first afterward. Queue waits its turn. Cmd/Ctrl+Enter does the other one for a single message."
@@ -265,7 +282,34 @@ export function SessionsSection() {
         />
       </SettingsSection>
 
-      <SettingsSection title="Usage limits">
+      <SettingsSection title="Usage limits" footnote="You always pick the agent and model. Suggestions only offer a switch.">
+        <SettingRow
+          label="Agent suggestions"
+          description="Suggest another agent when the current one is running low or spending too fast, when this session's cache has expired so switching is cheap, or when another subscription is about to reset unused."
+          onReset={auto.suggestions !== INTELLIGENCE.suggestions ? () => saveAuto({ suggestions: INTELLIGENCE.suggestions }) : undefined}
+          control={<Switch aria-label="Agent suggestions" checked={auto.suggestions} onCheckedChange={(suggestions) => saveAuto({ suggestions })} />}
+        />
+        {auto.suggestions ? (
+          <SettingRow
+            label={`Running low below ${auto.reserve}%`}
+            description="When an agent has less than this left of a usage window, m4code suggests one with more room."
+            onReset={auto.reserve !== INTELLIGENCE.reserve ? () => saveAuto({ reserve: INTELLIGENCE.reserve }) : undefined}
+            resetLabel="Revert running low threshold to default"
+          >
+            <div className="w-full pt-2">
+              <Slider
+                aria-label="Running low threshold"
+                min={5}
+                max={50}
+                step={5}
+                value={[auto.reserve]}
+                onValueChange={([reserve]) => {
+                  if (reserve !== undefined) saveAuto({ reserve });
+                }}
+              />
+            </div>
+          </SettingRow>
+        ) : null}
         <SettingRow
           label="When a usage limit runs out"
           description={limitKindHint(limit.kind)}
@@ -348,6 +392,8 @@ export function SessionsSection() {
           }
         />
       </SettingsSection>
+
+      <OutcomesSection />
     </div>
   );
 }

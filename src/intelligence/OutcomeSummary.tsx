@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import type { Observation } from "@/intelligence/report";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/ui/select";
 
 const FEEDBACK = ["Helpful", "Too shallow", "Too verbose", "Missed the point"] as const;
 const ADVICE: [string, string][] = [
@@ -82,23 +83,23 @@ export function OutcomeSummary({ rows }: { rows: Observation[] }) {
   }, [rows, role, by]);
   // Savings are only fair between candidates doing the same kind of task.
   const tips = advise(groups, by === "candidate" && role !== "all");
-  const field = "h-8 rounded-md border border-input bg-background px-2 text-sm text-foreground";
   return (
-    <section aria-labelledby="outcomes-title" className="flex flex-col gap-3 text-sm">
-      <div className="flex flex-wrap items-end gap-2">
-        <h3 id="outcomes-title" className="mr-auto font-medium">Outcomes</h3>
-        <label className="flex flex-col gap-1 text-xs text-muted-foreground">Task
-          <select className={field} value={role} onChange={(e) => setRole(e.target.value)}>
-            <option value="all">All tasks</option>
-            {roles.map((r) => <option key={r} value={r}>{r}</option>)}
-          </select>
-        </label>
-        <label className="flex flex-col gap-1 text-xs text-muted-foreground">Group by
-          <select className={field} value={by} onChange={(e) => setBy(e.target.value as "role" | "candidate")}>
-            <option value="role">Task</option>
-            <option value="candidate">Model and effort</option>
-          </select>
-        </label>
+    <section aria-label="Outcome summary" className="flex flex-col gap-3 text-sm">
+      <div className="flex flex-wrap items-center gap-2">
+        <Select value={role} onValueChange={setRole}>
+          <SelectTrigger size="sm" aria-label="Task" className="min-w-36 bg-background hover:bg-row-hover"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All tasks</SelectItem>
+            {roles.map((r) => <SelectItem key={r} value={r}>{r}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <Select value={by} onValueChange={(v) => setBy(v as "role" | "candidate")}>
+          <SelectTrigger size="sm" aria-label="Group by" className="min-w-36 bg-background hover:bg-row-hover"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="role">Group by task</SelectItem>
+            <SelectItem value="candidate">Group by model and effort</SelectItem>
+          </SelectContent>
+        </Select>
       </div>
       {groups.length === 0 ? <p className="text-muted-foreground">No turns recorded yet.</p> : (
         <ul className="flex flex-col gap-2">
@@ -106,7 +107,7 @@ export function OutcomeSummary({ rows }: { rows: Observation[] }) {
             <li key={g.key} className="rounded-lg border border-border bg-card p-3">
               <div className="flex items-baseline justify-between gap-2">
                 <span className="truncate font-medium" title={g.key}>{g.key}</span>
-                <span className="shrink-0 text-xs text-muted-foreground">{g.n} turns · {confidence(g.n)} confidence</span>
+                <span className="shrink-0 text-xs text-muted-foreground">{g.n} {g.n === 1 ? "turn" : "turns"} · {confidence(g.n)} confidence</span>
               </div>
               <dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
                 {metrics(g).map(([label, value]) => (
