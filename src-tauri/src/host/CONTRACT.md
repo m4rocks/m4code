@@ -16,7 +16,7 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `host.visibility` | `{ visible: boolean }` | `null` |
 | `threads.get` | `{ id }` | `ThreadDetail`; also subscribes this socket to the thread's `entry`/`truncate`/`state` events |
 | `threads.unsubscribe` | `{ id }` | `null` |
-| `threads.create` | `CreateThread`, plus optional `autoRole` (`Auto` or a role name) to let Auto pick the harness, model and effort, and `overrideReserve` to pass a protected reserve once | `ThreadSummary`. `worktreeName` starts it in an existing worktree of the project, or makes a new one from `worktreeBase` |
+| `threads.create` | `CreateThread`, plus optional `autoRole` (`Auto`, or a role: `Think`, `Build`, `Review` or `Quick`) to let Auto pick the harness, model and effort, and `overrideReserve` to pass a protected reserve once | `ThreadSummary`. `worktreeName` starts it in an existing worktree of the project, or makes a new one from `worktreeBase` |
 | `threads.rename` | `{ id, title }` | `null` |
 | `threads.regenerateTitle` | `{ id }` | `string` (the generated title) |
 | `threads.delete` | `{ id }` | `null` |
@@ -79,6 +79,7 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `lsp.stop` | `{ id }` | `null` |
 | `usage.windows` | `{}` | `UsageWindow[]` |
 | `intelligence.session` | `{ id }` | `{ role, reason, hint }`: the Auto role a session runs as, why it was chosen, and the agent's latest `suggest_role` hint (all `null` for a manual session) |
+| `intelligence.roster` | `{}` | `{ roster, suggested }`: the models Auto picks from, in order, each `{ harness, model, effort, roles }`. While the user has saved none, `suggested` is true and the roster holds every enabled model, small ones tagged `Quick` and the rest `Think`, `Build` and `Review` |
 | `intelligence.forecast` | `{}` | one row per usage window: `{ harness, id, held, turns, samples, stale }`. `held` is the points reserved for running Auto sessions, `turns` the expected turns before reset from past activity |
 | `intelligence.history` | `{}` | the newest observations (up to 10,000). An observation holds routing metadata and measurements, never prompts or replies |
 | `intelligence.feedback` | `{ id }` or `{ threadId, entry }`, plus `feedback`: `Helpful`, `Too shallow`, `Too verbose` or `Missed the point` | `boolean` (whether anything changed) |

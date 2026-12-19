@@ -6,8 +6,8 @@ import { toast } from "sonner";
 
 import { HarnessLogo } from "@/components/HarnessLogo";
 import { ModelPicker } from "@/components/ModelPicker";
-import { config, roleNames, roleCommand } from "@/intelligence/config";
-import { RouteChip, RoutePicker, type SessionRoute } from "@/intelligence/RouteChips";
+import { config, roleCommand } from "@/intelligence/config";
+import { RouteChip, type SessionRoute } from "@/intelligence/RouteChip";
 import { NEW_SESSION_DRAFT, useComposerDraft } from "@/composer/composerDraft";
 import { rememberSentImages } from "@/composer/sentImages";
 import { useNarrow } from "@/hooks/useMediaQuery";
@@ -143,7 +143,8 @@ export function Composer({
   const [focused, setFocused] = useState(false);
   const [picked, setPicked] = useState<Partial<NewSessionDraft>>({});
   const intelligence = config(settings);
-  const [route, setRoute] = useState("Auto");
+  // A new session starts on Auto until the user picks a model in the picker.
+  const [route, setRoute] = useState<"Auto" | "Manual">("Auto");
   const [overrideReserve, setOverrideReserve] = useState(false);
   const [resolved, setResolved] = useState<(SessionRoute & { id: string }) | null>(null);
   const activeRoute = resolved?.id === threadId && intelligence.enabled && resolved.role ? { ...resolved, role: resolved.role } : null;
@@ -375,16 +376,16 @@ export function Composer({
     setMenu(null);
   };
 
-  const createSession = async (prompt: string, attachmentIds: string[], doc: JSONContent) => {
-    const command = roleCommand(prompt, intelligence);
-    if (command) prompt = command.prompt;
+  const createSession = async (text: string, attachmentIds: string[], doc: JSONContent, override = overrideReserve): Promise<void> => {
+    const command = roleCommand(text, intelligence);
+    const prompt = command ? command.prompt : text;
     if (!project) return void toast.error("Pick a project first", { description: "A session runs inside a project folder." });
     if (!newSession.harness) return void toast.error("No harness can run", { description: "Enable one in Settings, or sign it in." });
     if (!prompt) return void toast.error("Write the first message", { description: "A session starts from what you ask it." });
     try {
       const payload = {
         cwd: project.path,
-        ...(intelligence.enabled && (command || route !== "Manual") && { autoRole: command?.name ?? route, overrideReserve }),
+        ...(intelligence.enabled && (command || route !== "Manual") && { autoRole: command?.name ?? route, overrideReserve: override }),
         harness: newSession.harness,
         model: newSession.model,
         effort: newSession.effort,
@@ -410,7 +411,12 @@ export function Composer({
       useSelection.getState().select(created.id);
       onCreated?.(created.id);
     } catch (error) {
-      toast.error("Could not start the session", { description: messageOf(error) });
+      const message = messageOf(error);
+      // Protect reserve refused: offer to spend into it once, for this message only.
+      toast.error("Could not start the session", {
+        description: message,
+        ...(message.startsWith("Reserve protected") && { action: { label: "Start anyway", onClick: () => void createSession(text, attachmentIds, doc, true) } }),
+      });
     }
   };
 
@@ -543,7 +549,7 @@ export function Composer({
       ? newSessionPicker({
           value: newSession,
           harnesses,
-          onChange: pick,
+          onChange: (next) => { setRoute("Manual"); pick(next); },
           defaults: {
             effort: readSetting(settings, "new_session.effort"),
             permission: readSetting(settings, "new_session.permission_mode"),
@@ -725,10 +731,9 @@ export function Composer({
               }}
               className="flex flex-wrap items-center gap-2 px-2.5 py-1.5 md:px-3 md:py-2.5"
             >
-              {threadId === null && intelligence.enabled && <RoutePicker value={route} roles={roleNames(intelligence)} onPick={setRoute}
-                strict={intelligence.strict} override={overrideReserve} onOverride={setOverrideReserve} />}
               {activeRoute && <RouteChip route={activeRoute} strict={intelligence.strict} override={overrideReserve} onOverride={setOverrideReserve} />}
-              {(threadId !== null || !intelligence.enabled || route === "Manual") && <ModelPicker picker={picker} appearance="composer" />}
+              <ModelPicker picker={picker} appearance="composer"
+                auto={threadId === null && intelligence.enabled ? { selected: route === "Auto", onPick: () => setRoute("Auto") } : undefined} />
               <PermissionChip
                 value={threadId === null ? newSession.permission : (summary?.permission ?? null)}
                 allowed={activeHarnessInfo?.permissions}

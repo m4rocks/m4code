@@ -154,7 +154,7 @@ function ReportBody({ rows }: { rows: Observation[] }) {
         ))}
       </div>
       <Panel className="p-0">
-        <div className="overflow-x-auto">
+        <div className="scroll-thumb overflow-x-auto">
           <table className="w-full min-w-[960px] border-collapse text-left">
             <thead className="text-[11.5px] font-semibold text-subtle-foreground uppercase">
               <tr>{["Configuration", "Turns", "Failed", "Cached", "Forecast error", "Ratings", "Why Auto chose it", "Confidence", "Suggestion"]
@@ -179,7 +179,8 @@ function ReportBody({ rows }: { rows: Observation[] }) {
 export function reportHtml(rows: Observation[], look: ReportTheme = { css: "" }): string {
   const body = renderToStaticMarkup(<ReportBody rows={rows} />);
   const theme = look.theme ? ` data-theme="${escapeAttr(look.theme)}"` : "";
-  const cls = look.className ? ` class="${escapeAttr(look.className)}"` : "";
+  // The page scrolls with the app's own scrollbar.
+  const cls = ` class="${escapeAttr(["scroll-thumb", look.className].filter(Boolean).join(" "))}"`;
   return `<!doctype html>
 <html lang="en"${theme}${cls}>
 <head>

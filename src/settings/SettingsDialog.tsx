@@ -344,7 +344,7 @@ function SettingsDialogBody({
         </header>
         <div
           className={cn(
-            "min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain [touch-action:pan-y] pb-[calc(env(safe-area-inset-bottom)+1.5rem)]",
+            "scroll-thumb min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain [touch-action:pan-y] pb-[calc(env(safe-area-inset-bottom)+1.5rem)]",
             !browsing && page === "devices" && "flex flex-col",
           )}
         >
@@ -441,7 +441,7 @@ function SettingsDialogBody({
         <div
           key={page}
           className={cn(
-            "min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto pt-3 pb-5 animate-in fade-in-0 duration-150",
+            "scroll-thumb min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto pt-3 pb-5 animate-in fade-in-0 duration-150",
             page === "devices" && "flex flex-col pt-0",
           )}
         >

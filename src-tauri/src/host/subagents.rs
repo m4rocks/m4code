@@ -128,7 +128,7 @@ async fn spawn(host: &Arc<Host>, asking: &str, args: &Value) -> Result<String, S
         let allowed: Vec<String> = host.harnesses().iter()
             .filter(|h| h.permissions.contains(&Permission::ReadOnly) && targets(&settings, parent.harness).contains(&h.harness.key()))
             .map(|h| h.harness.key().to_owned()).collect();
-        let d = super::intelligence::route(host, role.unwrap_or("Advisor"), &prompt_of(args)?, false, Some(&allowed)).map_err(|e| e.message)?;
+        let d = super::intelligence::route(host, role.unwrap_or("Think"), &prompt_of(args)?, false, Some(&allowed)).map_err(|e| e.message)?;
         resolved["harness"] = json!(d.harness.key());
         resolved["model"] = json!(d.model);
         resolved["effort"] = json!(d.effort);

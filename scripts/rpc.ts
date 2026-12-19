@@ -231,10 +231,11 @@ async function main() {
   if (slow !== 1) throw new Error(`the interrupted prompt was sent ${slow} times`);
   step("resumed with no duplicate prompt");
 
-  const choice = { harness: "claude", model: "fake-default", effort: "high" };
+  const choice = { harness: "claude", model: "fake-default", effort: "high", roles: ["Think"] };
+  const quick = { harness: "codex", model: "fake-fast", effort: "", roles: ["Quick"] };
   await client.call("settings.set", { updates: [
     { path: "claude_models", value: [{ id: choice.model, name: "Fake Default", efforts: ["high"] }] },
-    { path: "client.intelligence", value: { enabled: true, roles: { Premium: { choices: [choice] } } } },
+    { path: "client.intelligence", value: { roster: [choice, quick] } },
   ] });
   const auto = await client.call("threads.create", { cwd: work, autoRole: "Auto", side: false, worktree: false, prompt: "Brainstorm a dashboard", attachments: [] });
   await client.call("threads.get", { id: auto.id });
@@ -251,18 +252,19 @@ async function main() {
     || next.process === brief.process || !next.prompt.includes("Verified transfer from " + brief.session)
     || next.prompt.includes("Brainstorm a dashboard")) throw new Error("Handoff did not summarize on the outgoing live session");
   const observations = await client.call("intelligence.history");
-  if (!observations.some((r: Json) => r.kind === "handoff" && r.role === "Brainstormer") || JSON.stringify(observations).includes("Brainstorm a dashboard")) {
+  if (!observations.some((r: Json) => r.kind === "handoff" && r.role === "Think") || JSON.stringify(observations).includes("Brainstorm a dashboard")) {
     throw new Error("Missing observation or leaked prompt");
   }
   step("Auto kept the brainstorming session and transferred its live brief");
 
-  // "Implement it" is a task boundary, but Engineer (Standard) has no models here: Auto keeps the session and sends.
+  // "Implement it" is a task boundary to Build. No model is tagged for it, so the whole roster may take it, and the
+  // warm session on Codex wins over moving back.
   await client.call("message.send", { threadId: auto.id, text: "implement it", attachments: [], steer: false });
   await client.until("boundary turn", () => client.text(auto.id).includes("ok: implement it") && client.threads[auto.id]?.status === "idle");
-  if (client.threads[auto.id]?.harness !== "codex") throw new Error("An unfit task boundary moved the session");
+  if (client.threads[auto.id]?.harness !== "codex") throw new Error("A task boundary moved a warm session it could keep");
   const boundary = await client.call("intelligence.session", { id: auto.id });
-  if (boundary.role !== "Brainstormer") throw new Error(`An unfit task boundary changed the role to ${boundary.role}`);
-  step("an unfit task boundary kept the session instead of refusing the message");
+  if (boundary.role !== "Build") throw new Error(`The task boundary left the role at ${boundary.role}`);
+  step("a task boundary reassessed to Build and kept the warm session");
 
   await stop(host.proc);
   console.log("M1 demo passed");

@@ -81,6 +81,7 @@ pub(super) fn call(host: &Host, method: &str, p: Value) -> Result<Value, RpcErro
             Ok(json!({"role":meta["autoRole"], "reason":meta["autoReason"], "hint":meta["autoHint"]}))
         }
         "intelligence.forecast" => Ok(forecast(host)),
+        "intelligence.roster" => { let (roster, suggested) = roster(host, &config(host)); Ok(json!({"roster": roster, "suggested": suggested})) }
         "intelligence.history" => Ok(json!(history(host, 10_000))),
         "intelligence.import" => Ok(json!(merge(host, serde_json::from_value(p["rows"].clone()).map_err(|_| invalid())?)?)),
         "intelligence.feedback" => {
@@ -170,20 +171,45 @@ pub(super) struct Decision {
     pub cost: f64,
 }
 
+/// Auto and its recommended options are on until the user turns them off. Protect reserve stays opt-in: with no
+/// usage reading it refuses work, which would block anyone whose harness reports no limits.
 pub(super) fn config(host: &Host) -> Value {
-    host.db.setting("environment", "client").unwrap_or_default()["intelligence"].take()
+    with_defaults(host.db.setting("environment", "client").unwrap_or_default()["intelligence"].take())
 }
 
-const TIERS: [&str; 3] = ["Premium", "Standard", "Fast"];
+fn with_defaults(saved: Value) -> Value {
+    let mut c = json!({"enabled": true, "delegation": true, "background": true, "strict": false,
+        "strategy": "Auto", "reserve": 15, "concurrency": 1});
+    if let (Some(base), Value::Object(saved)) = (c.as_object_mut(), saved) { base.extend(saved); }
+    c
+}
 
-/// The base level a role inherits from: the built-in roles' defaults, or what a custom role names.
-fn base<'a>(c: &'a Value, role: &str) -> &'a str {
-    match role {
-        "Brainstormer" | "Architect" | "Advisor" | "Debugger" => "Premium",
-        "Engineer" | "Reviewer" | "Designer" | "Researcher" => "Standard",
-        "Quick tasks" => "Fast",
-        _ => c["roles"][role]["base"].as_str().filter(|b| TIERS.contains(b)).unwrap_or("Standard"),
-    }
+/// The work Auto tells apart is Think, Build, Review and Quick; each roster entry is tagged with the roles it may
+/// take. A role from before the roster, mapped onto the four that remain, so old sessions and observations still count.
+pub(super) fn normalize(role: &str) -> Option<&'static str> {
+    Some(match role {
+        "Think" | "Brainstormer" | "Architect" | "Advisor" | "Debugger" | "Researcher" | "Premium" => "Think",
+        "Build" | "Engineer" | "Designer" | "Standard" => "Build",
+        "Review" | "Reviewer" => "Review",
+        "Quick" | "Quick tasks" | "Fast" => "Quick",
+        _ => return None,
+    })
+}
+
+/// Names that mark a small, fast model. Such a model is suggested for quick work only.
+fn fast(id: &str) -> bool {
+    let id = id.to_lowercase();
+    ["haiku", "mini", "flash", "fast", "lite", "nano", "small"].iter().any(|m| id.contains(m))
+}
+
+/// The user's roster, or, while they have none, one suggested from every model their harnesses offer.
+pub(super) fn roster(host: &Host, c: &Value) -> (Vec<Value>, bool) {
+    if let Some(saved) = c["roster"].as_array().filter(|r| !r.is_empty()) { return (saved.clone(), false); }
+    let suggested = host.harnesses().iter().filter(|h| h.enabled && h.problem.is_none()).flat_map(|h| h.models.iter().map(|m| json!({
+        "harness": h.harness.key(), "model": m.id, "effort": "",
+        "roles": if fast(&m.id) { json!(["Quick"]) } else { json!(["Think", "Build", "Review"]) },
+    }))).collect();
+    (suggested, true)
 }
 
 /// The role to reassess with at a task boundary, if the boundary asks for a different one. The active agent's
@@ -192,9 +218,8 @@ pub(super) fn phase_shift(host: &Host, id: &str, previous: &str, text: &str) -> 
     let mut meta = host.db.thread_meta(id);
     let hint = meta.as_object_mut().and_then(|o| o.remove("autoHint"));
     if hint.is_some() { host.db.set_thread_meta(id, &meta); }
-    let role = hint.as_ref().and_then(|h| h["role"].as_str().map(str::to_owned))
-        .or_else(|| policy::signal(text).map(str::to_owned))?;
-    (role != previous).then_some(role)
+    let role = hint.as_ref().and_then(|h| h["role"].as_str()).and_then(normalize).or_else(|| policy::signal(text))?;
+    (Some(role) != normalize(previous)).then(|| role.to_owned())
 }
 
 /// Whether the session's last two Auto turns both failed or were rewound: a stall, which drops the preference for
@@ -242,9 +267,7 @@ pub(super) fn can_spend(host: &Host, id: &str) -> bool {
 pub(super) fn hint(host: &Host, id: &str, args: &Value) -> Result<String, String> {
     let mut meta = host.db.thread_meta(id);
     if meta["autoRole"].is_null() { return Err("This is a manual session.".into()); }
-    let role = args["role"].as_str().unwrap_or_default();
-    if !matches!(role, "Brainstormer"|"Architect"|"Advisor"|"Debugger"|"Engineer"|"Reviewer"|"Designer"|"Researcher"|"Quick tasks")
-        && !config(host)["roles"][role].is_object() || TIERS.contains(&role) { return Err("Unknown role.".into()); }
+    let Some(role) = normalize(args["role"].as_str().unwrap_or_default()) else { return Err("Unknown role. Use Think, Build, Review or Quick.".into()) };
     let Some(complexity @ ("low"|"medium"|"high")) = args["complexity"].as_str() else { return Err("Unknown complexity.".into()); };
     meta["autoHint"] = json!({"role":role, "complexity":complexity});
     host.db.set_thread_meta(id, &meta);
@@ -268,7 +291,7 @@ fn estimate(rows: &[Value], key: &str, model: &str, effort: &str, role: &str) ->
     let mut penalty = 0.0;
     let mut count = 0;
     for row in rows.iter().filter(|v| v["harness"] == key && v["model"] == model && v["effort"] == effort
-        && v["role"] == role && v["kind"] == "turn").take(50) {
+        && v["role"].as_str().and_then(normalize) == Some(role) && v["kind"] == "turn").take(50) {
         count += 1;
         if let Some(q) = row["quota"].as_f64() { measured.push(q); }
         if row["failed"] == true || row["rewound"] == true { penalty += 1.0; }
@@ -284,14 +307,14 @@ pub(super) fn route(host: &Host, requested: &str, prompt: &str, allow_reserve: b
 
 pub(super) fn select(host: &Host, requested: &str, prompt: &str, allow_reserve: bool, targets: Option<&[String]>, current: Option<&crate::protocol::ThreadSummary>) -> Result<Decision, RpcError> {
     let c = config(host);
-    let role = if requested == "Auto" { policy::classify(prompt) } else { requested };
-    let def = &c["roles"][role];
-    let tier = base(&c, role);
-    let inherited = &c["roles"][tier];
-    let choices = def["choices"].as_array().filter(|a| !a.is_empty()).or_else(|| inherited["choices"].as_array().filter(|a| !a.is_empty()));
     let fail = |msg: &str| RpcError::new(ErrorCode::BadRequest, msg.to_owned());
     if c["enabled"] != true { return Err(fail("Enable Auto in Intelligence settings first.")); }
-    let choices = choices.ok_or_else(|| fail(&format!("Add a model to {role} or {tier} in Intelligence settings.")))?;
+    let role = if requested == "Auto" { policy::classify(prompt) } else { normalize(requested).ok_or_else(|| fail("Unknown role. Use Think, Build, Review or Quick."))? };
+    let (all, suggested) = roster(host, &c);
+    // The models tagged for this work, in roster order; with none tagged, any model on the roster may take it.
+    let tagged: Vec<&Value> = all.iter().filter(|e| e["roles"].as_array().is_some_and(|r| r.iter().any(|v| v == role))).collect();
+    let choices = if tagged.is_empty() { all.iter().collect() } else { tagged };
+    if choices.is_empty() { return Err(fail("Add a model to the Auto roster in Intelligence settings.")); }
     let infos = host.harnesses();
     let windows = host.db.usage_windows();
     let rows = history(host, 2000);
@@ -352,9 +375,8 @@ pub(super) fn select(host: &Host, requested: &str, prompt: &str, allow_reserve: 
         best = Some(Decision {
             role: role.into(), harness: info.harness, model: model.id.clone(),
             effort: (!effort.is_empty()).then(|| effort.into()), cost,
-            instructions: if TIERS.contains(&role) { vec![def] } else { vec![inherited, def] }.iter()
-                .filter_map(|r| r["instructions"].as_str().filter(|s| !s.trim().is_empty())).collect::<Vec<_>>().join("\n"),
-            reason: format!("{strategy} strategy · choice {} of {} for {role} · {status} · {}", rank + 1, choices.len(),
+            instructions: String::new(),
+            reason: format!("{role} · {} {} of {} · {status} · {}", if suggested { "suggested model" } else { "roster pick" }, rank + 1, choices.len(),
                 if samples == 0 { "cost not measured yet".to_owned() } else { format!("cost from {samples} measured turns") }),
         });
     }
@@ -377,6 +399,15 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
+    #[test]
+    fn auto_and_its_recommended_options_start_on() {
+        let c = with_defaults(Value::Null);
+        assert_eq!((c["enabled"].clone(), c["delegation"].clone(), c["background"].clone(), c["strict"].clone()),
+            (json!(true), json!(true), json!(true), json!(false)));
+        let off = with_defaults(json!({"enabled": false, "reserve": 30}));
+        assert_eq!((off["enabled"].clone(), off["reserve"].clone(), off["background"].clone()), (json!(false), json!(30), json!(true)));
+    }
+
     const HOUR: i64 = 3_600_000;
 
     fn info(harness: &str, models: &[(&str, &[&str])]) -> Value {
@@ -396,7 +427,7 @@ mod tests {
     }
 
     fn choice(harness: &str, model: &str, effort: &str) -> Value {
-        json!({"harness": harness, "model": model, "effort": effort})
+        json!({"harness": harness, "model": model, "effort": effort, "roles": ["Think", "Build", "Review"]})
     }
 
     fn reading(host: &Host, harness: &str, used: f32) {
@@ -405,18 +436,18 @@ mod tests {
         host.db.save_usage_window(harness, "seven_day", "7-day", Some(used), Some(now + 72 * HOUR), Some(10_080));
     }
 
-    fn premium(choices: Vec<Value>) -> Value {
-        json!({"enabled": true, "strategy": "Auto", "reserve": 15, "roles": {"Premium": {"choices": choices}}})
+    fn premium(roster: Vec<Value>) -> Value {
+        json!({"enabled": true, "strategy": "Auto", "reserve": 15, "roster": roster})
     }
 
     #[test]
-    fn one_subscription_reaches_the_configured_brainstormer() {
+    fn one_subscription_reaches_the_first_model_tagged_for_thinking() {
         let (_dir, host) = host(premium(vec![choice("claude", "opus", "high"), choice("claude", "sonnet", "")]),
             vec![info("claude", &[("opus", &["low", "medium", "high"]), ("sonnet", &[])])]);
         reading(&host, "claude", 20.0);
         let d = route(&host, "Auto", "Get creative and brainstorm a plan to make m4code the best coding app", false, None).unwrap();
-        assert_eq!((d.role.as_str(), d.model.as_str(), d.effort.as_deref()), ("Brainstormer", "opus", Some("high")));
-        assert!(d.reason.contains("% free") && d.reason.contains("choice 1 of 2 for Brainstormer"), "{}", d.reason);
+        assert_eq!((d.role.as_str(), d.model.as_str(), d.effort.as_deref()), ("Think", "opus", Some("high")));
+        assert!(d.reason.contains("% free") && d.reason.contains("Think · roster pick 1 of 2"), "{}", d.reason);
     }
 
     #[test]
@@ -425,13 +456,13 @@ mod tests {
         c["strict"] = json!(true);
         let (_dir, host) = host(c, vec![info("claude", &[("opus", &[])])]);
         // No reading at all: never treated as plenty.
-        assert!(route(&host, "Architect", "", false, None).unwrap_err().message.contains("Reserve protected"));
-        assert!(route(&host, "Architect", "", true, None).unwrap().reason.contains("Capacity uncertain"));
+        assert!(route(&host, "Think", "", false, None).unwrap_err().message.contains("Reserve protected"));
+        assert!(route(&host, "Think", "", true, None).unwrap().reason.contains("Capacity uncertain"));
         reading(&host, "claude", 90.0);
-        assert!(route(&host, "Architect", "", false, None).unwrap_err().message.contains("Reserve protected"));
-        assert_eq!(route(&host, "Architect", "", true, None).unwrap().model, "opus");
+        assert!(route(&host, "Think", "", false, None).unwrap_err().message.contains("Reserve protected"));
+        assert_eq!(route(&host, "Think", "", true, None).unwrap().model, "opus");
         reading(&host, "claude", 10.0);
-        assert_eq!(route(&host, "Architect", "", false, None).unwrap().model, "opus");
+        assert_eq!(route(&host, "Think", "", false, None).unwrap().model, "opus");
     }
 
     #[test]
@@ -440,7 +471,7 @@ mod tests {
         c["strict"] = json!(true);
         let (_dir, host) = host(c, vec![info("claude", &[("opus", &[])])]);
         reading(&host, "claude", 80.0);
-        assert!(route(&host, "Architect", "", false, None).is_ok());
+        assert!(route(&host, "Think", "", false, None).is_ok());
         let mut busy = super::super::new_thread("/tmp", None, Harness::Claude);
         busy.status = ThreadStatus::Working;
         host.db.insert_thread(&busy).unwrap();
@@ -448,7 +479,7 @@ mod tests {
         meta["autoCost"] = json!(5.0);
         host.db.set_thread_meta(&busy.id, &meta);
         // 20 points left, 5 held by the running session, 1 for this turn: under the 15-point reserve.
-        assert!(route(&host, "Architect", "", false, None).unwrap_err().message.contains("Reserve protected"));
+        assert!(route(&host, "Think", "", false, None).unwrap_err().message.contains("Reserve protected"));
     }
 
     #[test]
@@ -457,26 +488,36 @@ mod tests {
             vec![info("claude", &[("opus", &[])]), info("codex", &[("gpt", &[])])]);
         reading(&host, "claude", 100.0);
         reading(&host, "codex", 30.0);
-        assert_eq!(route(&host, "Advisor", "", false, None).unwrap().harness, Harness::Codex);
+        assert_eq!(route(&host, "Think", "", false, None).unwrap().harness, Harness::Codex);
         // A harness outside the eligible list (say, it cannot honor the permission) is never picked.
         reading(&host, "claude", 10.0);
         let only = vec!["codex".to_owned()];
-        assert_eq!(route(&host, "Advisor", "", false, Some(&only)).unwrap().harness, Harness::Codex);
+        assert_eq!(route(&host, "Think", "", false, Some(&only)).unwrap().harness, Harness::Codex);
     }
 
     #[test]
-    fn custom_roles_inherit_their_base_and_unsupported_efforts_are_skipped() {
-        let c = json!({"enabled": true, "roles": {
-            "Fast": {"choices": [choice("claude", "haiku", "")]},
-            "Writer": {"choices": [], "base": "Fast", "instructions": "Be brief."},
-            "Reviewer": {"choices": [choice("claude", "sonnet", "max"), choice("claude", "sonnet", "high")]},
-        }});
-        let (_dir, host) = host(c, vec![info("claude", &[("haiku", &[]), ("sonnet", &["low", "high"])])]);
+    fn roles_pick_their_tagged_models_and_unsupported_efforts_are_skipped() {
+        let quick = json!({"harness": "claude", "model": "haiku", "effort": "", "roles": ["Quick"]});
+        let review = json!({"harness": "claude", "model": "sonnet", "effort": "max", "roles": ["Review"]});
+        let review_high = json!({"harness": "claude", "model": "sonnet", "effort": "high", "roles": ["Review"]});
+        let (_dir, host) = host(premium(vec![quick, review, review_high]), vec![info("claude", &[("haiku", &[]), ("sonnet", &["low", "high"])])]);
         reading(&host, "claude", 10.0);
-        let d = route(&host, "Writer", "", false, None).unwrap();
-        assert_eq!((d.model.as_str(), d.instructions.as_str()), ("haiku", "Be brief."));
-        assert_eq!(route(&host, "Reviewer", "", false, None).unwrap().effort.as_deref(), Some("high"));
-        assert!(route(&host, "Architect", "", false, None).unwrap_err().message.contains("Premium"));
+        assert_eq!(route(&host, "Auto", "Fix a typo in the readme", false, None).unwrap().model, "haiku");
+        assert_eq!(route(&host, "Review", "", false, None).unwrap().effort.as_deref(), Some("high"));
+        // Nothing is tagged for thinking, so any model on the roster may take it rather than refusing.
+        assert!(route(&host, "Think", "", false, None).is_ok());
+        // An old role name still routes.
+        assert_eq!(route(&host, "Reviewer", "", false, None).unwrap().role, "Review");
+    }
+
+    #[test]
+    fn with_no_roster_every_model_is_suggested_and_small_ones_take_quick_work() {
+        let (_dir, host) = host(json!({}), vec![info("claude", &[("opus", &[]), ("haiku", &[])])]);
+        reading(&host, "claude", 10.0);
+        let (list, suggested) = roster(&host, &config(&host));
+        assert!(suggested && list.len() == 2);
+        assert_eq!(route(&host, "Auto", "Brainstorm a plan", false, None).unwrap().model, "opus");
+        assert_eq!(route(&host, "Auto", "Fix a typo", false, None).unwrap().model, "haiku");
     }
 
     #[test]
@@ -525,14 +566,16 @@ mod tests {
         let (_dir, host) = host(json!({}), vec![]);
         let thread = super::super::new_thread("/tmp", None, Harness::Claude);
         host.db.insert_thread(&thread).unwrap();
-        assert_eq!(phase_shift(&host, &thread.id, "Brainstormer", "What else?"), None);
-        assert_eq!(phase_shift(&host, &thread.id, "Brainstormer", "Great, implement it").as_deref(), Some("Engineer"));
+        assert_eq!(phase_shift(&host, &thread.id, "Think", "What else?"), None);
+        assert_eq!(phase_shift(&host, &thread.id, "Think", "Great, implement it").as_deref(), Some("Build"));
+        assert_eq!(phase_shift(&host, &thread.id, "Build", "Implement the next step"), None);
+        // A session from before the roster keeps its place: Engineer is Build.
         assert_eq!(phase_shift(&host, &thread.id, "Engineer", "Implement the next step"), None);
         let mut meta = host.db.thread_meta(&thread.id);
         meta["autoHint"] = json!({"role": "Debugger", "complexity": "high"});
         host.db.set_thread_meta(&thread.id, &meta);
-        assert_eq!(phase_shift(&host, &thread.id, "Engineer", "ok").as_deref(), Some("Debugger"));
-        assert_eq!(phase_shift(&host, &thread.id, "Engineer", "ok"), None);
+        assert_eq!(phase_shift(&host, &thread.id, "Build", "ok").as_deref(), Some("Think"));
+        assert_eq!(phase_shift(&host, &thread.id, "Build", "ok"), None);
     }
 
     #[test]
@@ -544,11 +587,11 @@ mod tests {
         thread.model = Some("sonnet".into());
         host.db.insert_thread(&thread).unwrap();
         let mut meta = host.db.thread_meta(&thread.id);
-        meta["autoRole"] = json!("Architect");
+        meta["autoRole"] = json!("Think");
         let mut map = serde_json::Map::new();
         for (entry, failed) in [(1, false), (3, true), (5, true)] {
             let id = uuid::Uuid::now_v7().to_string();
-            merge(&host, vec![json!({"id": id, "at": entry, "updated": entry, "role": "Architect", "model": "sonnet", "harness": "claude",
+            merge(&host, vec![json!({"id": id, "at": entry, "updated": entry, "role": "Think", "model": "sonnet", "harness": "claude",
                 "effort": "", "reason": "r", "kind": "turn", "failed": failed})]).unwrap();
             map.insert(entry.to_string(), json!(id));
         }
@@ -556,7 +599,7 @@ mod tests {
         host.db.set_thread_meta(&thread.id, &meta);
         assert!(stalled(&host, &thread.id));
         let thread = host.db.thread(&thread.id).unwrap();
-        assert_eq!(select(&host, "Architect", "", false, None, Some(&thread)).unwrap().model, "opus");
+        assert_eq!(select(&host, "Think", "", false, None, Some(&thread)).unwrap().model, "opus");
     }
 
     #[test]

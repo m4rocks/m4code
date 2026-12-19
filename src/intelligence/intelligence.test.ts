@@ -2,7 +2,7 @@ import { runInNewContext } from "node:vm";
 
 import { describe, expect, it } from "vite-plus/test";
 
-import { config, roleCommand, roleNames } from "./config";
+import { config, roleCommand } from "./config";
 import { kpis, reportHtml, type Observation } from "./report";
 
 const row = (patch: Partial<Observation> = {}): Observation => ({
@@ -49,22 +49,24 @@ describe("intelligence report", () => {
 });
 
 describe("intelligence config", () => {
-  it("drops malformed roles and keeps unavailable choices", () => {
-    const c = config({ client: { intelligence: { enabled: true, roles: {
-      Reviewer: { choices: [{ harness: "codex", model: "gone-model", effort: "high" }, { model: 3 }] },
-      "<bad>": { choices: [] },
-    } } } });
-    expect(c.roles.Reviewer?.choices).toEqual([{ harness: "codex", model: "gone-model", effort: "high" }]);
-    expect(c.roles["<bad>"]).toBeUndefined();
-    expect(c.reserve).toBe(15);
+  it("starts with Auto and its recommended options on", () => {
+    const c = config(null);
+    expect([c.enabled, c.delegation, c.background, c.strict, c.reserve]).toEqual([true, true, true, false, 15]);
+    expect(config({ client: { intelligence: { enabled: false } } }).enabled).toBe(false);
   });
 
-  it("invokes a role from the composer only when Auto is on", () => {
-    const on = config({ client: { intelligence: { enabled: true, roles: { "Release notes": { choices: [], base: "Fast" } } } } });
-    expect(roleNames(on)).toContain("Release notes");
-    expect(roleCommand("/brainstormer new pricing ideas", on)).toEqual({ name: "Brainstormer", prompt: "new pricing ideas" });
-    expect(roleCommand("/release-notes v2", on)).toEqual({ name: "Release notes", prompt: "v2" });
+  it("keeps roster entries, unavailable ones included, and drops unknown roles", () => {
+    const c = config({ client: { intelligence: { roster: [
+      { harness: "codex", model: "gone-model", effort: "high", roles: ["Review", "Brainstormer"] }, { model: 3 },
+    ] } } });
+    expect(c.roster).toEqual([{ harness: "codex", model: "gone-model", effort: "high", roles: ["Review"] }]);
+  });
+
+  it("asks for a role from the composer only when Auto is on", () => {
+    const on = config(null);
+    expect(roleCommand("/think new pricing ideas", on)).toEqual({ name: "Think", prompt: "new pricing ideas" });
+    expect(roleCommand("/Review the diff", on)).toEqual({ name: "Review", prompt: "the diff" });
     expect(roleCommand("/compact", on)).toBeNull();
-    expect(roleCommand("/brainstormer ideas", config(null))).toBeNull();
+    expect(roleCommand("/think ideas", config({ client: { intelligence: { enabled: false } } }))).toBeNull();
   });
 });

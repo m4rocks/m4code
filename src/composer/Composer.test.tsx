@@ -35,6 +35,7 @@ vi.mock("@/runtime/api", () => ({
     interruptThread: (...args: unknown[]) => interruptThread(...args),
     branches: () => Promise.resolve({ current: "main", local: ["main"] }),
   },
+  callForSession: () => Promise.resolve({ role: null, reason: "" }),
 }));
 
 /** The branch chip reads the folder's branches through React Query, so every composer needs a client. */
@@ -502,8 +503,9 @@ describe("Composer", () => {
       }],
     }));
     render(<Composer threadId={null} />);
-    fireEvent.click(screen.getByRole("button", { name: /^Model:/ }));
-    expect(screen.getByRole("slider").closest("[data-slot=slider]")?.hasAttribute("data-disabled")).toBe(true);
+    // A new session starts on Auto, which picks the thinking level itself.
+    fireEvent.click(screen.getByRole("button", { name: "Model: Auto" }));
+    expect(screen.queryByRole("slider")).toBeNull();
     fireEvent.click(await screen.findByRole("option", { name: "DeepSeek V4.1 Flash 1214 Free" }));
     expect(screen.getByPlaceholderText("Search models")).toBeTruthy();
     for (const name of ["Low", "High", "Max"]) expect(screen.getByRole("button", { name })).toBeTruthy();

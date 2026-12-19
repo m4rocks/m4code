@@ -2,16 +2,20 @@ import type { JsonValue } from "@/protocol/serde_json/JsonValue";
 import { readSetting } from "@/settings/settings.logic";
 
 export const path = "client.intelligence";
-export const defaults: Record<string, string> = {
-  Brainstormer: "Premium", Architect: "Premium", Advisor: "Premium", Debugger: "Premium",
-  Engineer: "Standard", Reviewer: "Standard", Designer: "Standard", Researcher: "Standard", "Quick tasks": "Fast",
-};
-export const tiers = ["Premium", "Standard", "Fast"];
-export type Choice = { harness: string; model: string; effort: string };
-export type Role = { choices: Choice[]; instructions?: string; base?: string };
+
+/** The work Auto tells apart. Each model on the roster is tagged with the roles it may take. */
+export const ROLES = [
+  { name: "Think", hint: "Planning, brainstorming, debugging, research" },
+  { name: "Build", hint: "Writing and changing code" },
+  { name: "Review", hint: "Reviews and second opinions" },
+  { name: "Quick", hint: "Small edits and short questions" },
+] as const;
+export const roleNames = ROLES.map((r) => r.name) as string[];
+
+export type Entry = { harness: string; model: string; effort: string; roles: string[] };
 export type Config = {
   enabled: boolean;
-  roles: Record<string, Role>;
+  roster: Entry[];
   strategy: string;
   reserve: number;
   strict: boolean;
@@ -19,23 +23,25 @@ export type Config = {
   concurrency: number;
   background: boolean;
 };
+
+/** Auto and its recommended options start on. Protect reserve stays opt-in: without a usage reading it refuses work. */
+export const DEFAULTS: Omit<Config, "roster"> = {
+  enabled: true, strategy: "Auto", reserve: 15, strict: false, delegation: true, concurrency: 1, background: true,
+};
+
 export function config(settings: JsonValue | null): Config {
   const saved = readSetting(settings, path);
   const c = (saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {}) as Partial<Config>;
-  const roles: Record<string, Role> = {};
-  for (const [name, role] of Object.entries(c.roles ?? {})) {
-    if (Array.isArray(role?.choices) && /^[\p{L}\p{N}][\p{L}\p{N} -]{0,47}$/u.test(name)) {
-      roles[name] = { ...role, choices: role.choices.filter((v) => v && typeof v.model === "string" && typeof v.harness === "string") };
-    }
-  }
-  return { enabled: false, strategy: "Auto", reserve: 15, strict: false, delegation: false, concurrency: 1, background: false, ...c, roles };
+  const roster = (Array.isArray(c.roster) ? c.roster : []).filter((e): e is Entry =>
+    !!e && typeof e.harness === "string" && typeof e.model === "string")
+    .map((e) => ({ ...e, effort: typeof e.effort === "string" ? e.effort : "", roles: Array.isArray(e.roles) ? e.roles.filter((r) => roleNames.includes(r)) : [] }));
+  return { ...DEFAULTS, ...c, roster };
 }
-export function roleNames(c: Config) {
-  return [...new Set([...Object.keys(defaults), ...Object.keys(c.roles).filter((key) => !tiers.includes(key))])];
-}
+
+/** `/think …`, `/build …`, `/review …` or `/quick …` asks for a role directly. */
 export function roleCommand(text: string, c: Config) {
   const match = /^\/([\w-]+)\s+([\s\S]+)/.exec(text);
   if (!match || !c.enabled) return null;
-  const name = roleNames(c).find((key) => key.toLowerCase().replaceAll(" ", "-") === match[1]?.toLowerCase());
+  const name = roleNames.find((key) => key.toLowerCase() === match[1]?.toLowerCase());
   return name ? { name, prompt: match[2]!.trim() } : null;
 }
