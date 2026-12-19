@@ -14,7 +14,7 @@ import {
   windowPaceMark,
   type UsagePool,
 } from "@/context/usage.logic";
-import { useMediaQuery } from "@/hooks/useMediaQuery";
+import { TOUCH_QUERY, useMediaQuery } from "@/hooks/useMediaQuery";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
 import { useNow } from "@/hooks/useNow";
 import { messageOf } from "@/lib/errors";
@@ -43,9 +43,6 @@ import { wakeTimeLabel } from "./sessionList.logic";
 
 /** After this long a reading is shown dim: the reset time stays true, but the share may have moved. */
 const STALE_AFTER_MS = 15 * 60_000;
-
-/** Where the footer goes to its one-target-per-row form: the same screens the touch-target rule grows. */
-const TOUCH_QUERY = "(max-width: 767px), (pointer: coarse)";
 
 /** Where a provider's usage lives, for the one link the footer carries. */
 const DASHBOARDS: Partial<Record<Harness, string>> = {

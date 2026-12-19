@@ -3,6 +3,9 @@ import { useEffect, useState } from "react";
 /** Below this width the sidebars turn into sheets. */
 export const NARROW_QUERY = "(max-width: 767px)";
 
+/** Small screens or touch pointers, matching the `--touch-target` rule in `theme.css`. */
+export const TOUCH_QUERY = "(max-width: 767px), (pointer: coarse)";
+
 /** Follows a media query in state, so a phone-sized window re-lays out on rotate. */
 export function useMediaQuery(query: string): boolean {
   const [matches, setMatches] = useState(() => window.matchMedia(query).matches);
