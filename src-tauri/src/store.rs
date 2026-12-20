@@ -22,7 +22,7 @@ pub mod db;
 mod limits;
 pub use limits::{RateLimit, UsageLimits};
 mod settings;
-pub use settings::{FollowUp, Settings, StoredSettings, TextGenerationModel, UsageDisplay};
+pub use settings::{FollowUp, ScoutDisabled, ScoutModel, Settings, StoredSettings, TextGenerationModel, UsageDisplay};
 
 /// Reads the current `Settings` from the SQLite database in `data_dir`, or returns defaults if absent.
 pub fn read_settings(data_dir: &std::path::Path) -> Settings {

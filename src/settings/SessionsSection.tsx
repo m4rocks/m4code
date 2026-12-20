@@ -121,6 +121,7 @@ export function SessionsSection() {
   const generation = useModelSetting("text_generation_model", "Local summary");
   const architecture = useModelSetting("architecture_model", null);
   const advisor = useModelSetting("advisor_model", "Automatic");
+  const scout = useModelSetting("scout_model", "Automatic", { none: true });
 
   const idleCompact = settingFlag(settings, "idle_compact", true);
   const autoCompact = settingFlag(settings, "auto_compact", true);
@@ -190,12 +191,6 @@ export function SessionsSection() {
           description="Set how much a session thinks from what you ask: less for small edits, more for planning, debugging and review, and more again after two failed or undone turns or a “Too shallow” rating. Changing effort can make the agent reread the whole conversation, so it changes only once the cache is gone or the session struggles."
           onReset={auto.autoEffort !== INTELLIGENCE.autoEffort ? () => saveAuto({ autoEffort: INTELLIGENCE.autoEffort }) : undefined}
           control={<Switch aria-label="Auto effort" checked={auto.autoEffort} onCheckedChange={(autoEffort) => saveAuto({ autoEffort })} />}
-        />
-        <SettingRow
-          label="Context scout"
-          description="Before heavy planning or debugging, run a fast read-only scout on a smaller model to gather a compact Context Pack."
-          onReset={auto.scout !== INTELLIGENCE.scout ? () => saveAuto({ scout: INTELLIGENCE.scout }) : undefined}
-          control={<Switch aria-label="Context scout" checked={auto.scout} onCheckedChange={(scout) => saveAuto({ scout })} />}
         />
         <SettingRow
           label="Messages sent while the agent works"
@@ -354,7 +349,7 @@ export function SessionsSection() {
 
       <SettingsSection
         title="Background models"
-        footnote="Titles and commit messages come from the text model; Local summary keeps them on the host. The architecture model names a project's components from an outline of its source, so a mid-size model is enough. Advisor is the default for ask_advisor, and a session can set its own in the Context panel; Automatic picks a strong, permitted model with quota left."
+        footnote="Titles and commit messages come from the text model; Local summary keeps them on the host. The architecture model names a project's components from an outline of its source, so a mid-size model is enough. Advisor is the default for ask_advisor, and a session can set its own in the Context panel; Automatic picks a strong, permitted model with quota left. Context scout gathers a compact Context Pack before heavy tasks and for scout_context; Automatic picks a fast, smaller model, and None disables it."
       >
         <SettingRow
           label="Titles and commit messages"
@@ -397,6 +392,21 @@ export function SessionsSection() {
               align="end"
               modal
               ariaLabel="Advisor model"
+              className="min-w-40 max-sm:col-span-full max-sm:w-full"
+            />
+          }
+        />
+        <SettingRow
+          label="Context scout"
+          onReset={scout.reset}
+          resetLabel="Revert the context scout model to automatic"
+          control={
+            <ModelPicker
+              picker={scout.picker}
+              side="bottom"
+              align="end"
+              modal
+              ariaLabel="Context scout model"
               className="min-w-40 max-sm:col-span-full max-sm:w-full"
             />
           }

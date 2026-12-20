@@ -249,4 +249,41 @@ describe("SettingsDialog", () => {
     expect(setSpy).toHaveBeenCalledWith("wake_lock", true, "env-laptop");
     expect(screen.queryByRole("button", { name: "Revert Prevent sleep to default" })).toBeNull();
   });
+
+  it("configures Context scout under Background models with Automatic, a model, or None", async () => {
+    const setSpy = vi.spyOn(api, "setSettings").mockResolvedValue(null);
+    useAppStore.setState({
+      settings: {},
+      harnesses: [
+        harness({
+          harness: "codex",
+          name: "Codex",
+          models: [{ id: "gpt-5.4-mini", name: "GPT-5.4 Mini", efforts: ["low", "medium"] }],
+        }),
+      ],
+    });
+
+    renderDialog();
+    runCommand("settings.open");
+    await screen.findByRole("heading", { name: "General" });
+    fireEvent.click(screen.getAllByRole("button", { name: "Sessions" })[0] as HTMLElement);
+
+    expect(screen.queryByRole("switch", { name: "Context scout" })).toBeNull();
+    const trigger = screen.getByRole("button", { name: "Context scout model" });
+    expect(trigger.textContent).toContain("Automatic");
+
+    fireEvent.click(trigger);
+    fireEvent.click(await screen.findByText("GPT-5.4 Mini"));
+    expect(setSpy).toHaveBeenCalledWith("scout_model", { harness: "codex", id: "gpt-5.4-mini" }, undefined);
+    expect(trigger.textContent).toContain("GPT-5.4 Mini");
+
+    fireEvent.click(await screen.findByRole("option", { name: "None" }));
+    expect(setSpy).toHaveBeenCalledWith("scout_model", "none", undefined);
+    expect(trigger.textContent).toContain("None");
+
+    fireEvent.keyDown(screen.getByPlaceholderText("Search models"), { key: "Escape" });
+    fireEvent.click(screen.getByRole("button", { name: "Revert the context scout model to automatic" }));
+    expect(setSpy).toHaveBeenCalledWith("scout_model", null, undefined);
+    expect(trigger.textContent).toContain("Automatic");
+  });
 });

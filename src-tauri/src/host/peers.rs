@@ -39,6 +39,7 @@ pub const SHARED_SETTINGS: &[&str] = &[
     "text_generation_model",
     "architecture_model",
     "advisor_model",
+    "scout_model",
     "auto_compact",
     "idle_compact",
     "auto_compact_k",

@@ -20,6 +20,21 @@ pub struct TextGenerationModel {
     pub id: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScoutDisabled {
+    None,
+}
+
+/// How Context Scout picks its model: an explicit `{ harness, id }` or `"none"` to disable it.
+/// `Option<ScoutModel>::None` (the default) means Automatic.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ScoutModel {
+    Model(TextGenerationModel),
+    Disabled(ScoutDisabled),
+}
+
 fn default_true() -> bool {
     true
 }
@@ -80,6 +95,10 @@ pub struct Settings {
     /// m4code, which picks a strong, permitted model with quota left.
     #[serde(default)]
     pub advisor_model: Option<TextGenerationModel>,
+    /// The model Context Scout uses (turn-0 scout and `scout_context`). Unset picks a fast, smaller model
+    /// automatically; `"none"` disables Context Scout.
+    #[serde(default)]
+    pub scout_model: Option<ScoutModel>,
     /// Parts of m4code's own MCP server switched off for new sessions (`mcp/mod.rs`). Empty means everything is on,
     /// which is also what a state file from before this setting loads as.
     #[serde(default, alias = "claudiu_tools_off", deserialize_with = "deserialize_features")]
@@ -187,6 +206,7 @@ impl Default for Settings {
             text_generation_model: None,
             architecture_model: None,
             advisor_model: None,
+            scout_model: None,
             m4code_tools_off: Vec::new(),
             trimmed_tools: Vec::new(),
             applied_trims: Vec::new(),
