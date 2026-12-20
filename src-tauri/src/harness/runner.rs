@@ -602,14 +602,23 @@ use messages::Messages;
 
 /// The answer to a permission request: an allowing option when edits are on, a refusing one when they are off.
 /// codex-acp offers two refusals of the same kind: `decline` lets Codex carry on without the action, `cancel` ends its
-/// turn, so `decline` comes first. Without a fitting option the request is answered as cancelled, which refuses it too.
+/// turn, so `decline` comes first. Never picks `reject_always`, which could persist a denial in the agent's settings.
+/// Without a fitting option the request is answered as cancelled, which refuses it too.
 pub(crate) fn permission(options: &Value, edits: bool) -> Value {
     let options: Vec<&Value> = options.as_array().into_iter().flatten().collect();
-    let of_kind = |kinds: &[&str]| options.iter().copied().find(|o| o["kind"].as_str().is_some_and(|k| kinds.contains(&k)));
+    let of_kind = |kinds: &[&str]| {
+        kinds.iter().find_map(|kind| {
+            options.iter().copied().find(|o| o["kind"].as_str() == Some(*kind))
+        })
+    };
     let chosen = if edits {
         of_kind(&["allow_once", "allow_always"])
     } else {
-        options.iter().copied().find(|o| o["optionId"] == "decline").or_else(|| of_kind(&["reject_once", "reject_always"]))
+        options
+            .iter()
+            .copied()
+            .find(|o| o["optionId"] == "decline" && o["kind"].as_str() == Some("reject_once"))
+            .or_else(|| of_kind(&["reject_once"]))
     };
     match chosen.and_then(|o| o["optionId"].as_str()) {
         Some(id) => json!({ "outcome": "selected", "optionId": id }),

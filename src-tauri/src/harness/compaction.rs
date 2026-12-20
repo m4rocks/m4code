@@ -1,4 +1,5 @@
 use serde_json::{Value, json};
+use super::Harness;
 
 /// ACP compaction status and OpenCode's earlier metadata form share the same lifecycle.
 pub fn status_update(status: &Value) -> Option<Value> {
@@ -32,14 +33,16 @@ pub const DEFAULT_COMPACT_K: u64 = 100;
 /// cannot shrink, make up most of it. Idle compaction would trade detail for almost nothing.
 pub const MIN_IDLE_TOKENS: u64 = 40_000;
 
-/// Use the shortest reported write lifetime for mixed prefixes. ACP cache hit counts alone
-/// give no retention guarantee. Accept the SDK field and its ACP serialization.
-pub fn cache_minutes(usage: &Value) -> Option<i64> {
+/// Codex retains its prompt cache for 30 minutes. For reported writes, use the shortest
+/// lifetime for mixed prefixes. Accept the SDK field and its ACP serialization.
+pub fn cache_minutes(harness: Harness, usage: &Value) -> Option<i64> {
     let writes = usage.get("cacheCreation").unwrap_or(&usage["cache_creation"]);
     if writes["ephemeral_5m_input_tokens"].as_u64().unwrap_or(0) > 0 {
         Some(5)
     } else if writes["ephemeral_1h_input_tokens"].as_u64().unwrap_or(0) > 0 {
         Some(60)
+    } else if harness == Harness::Codex {
+        Some(30)
     } else {
         None
     }
@@ -49,9 +52,11 @@ pub fn cache_minutes(usage: &Value) -> Option<i64> {
 fn shortest_reported_cache_write_wins() {
     use serde_json::json;
     let mut usage = json!({"cacheCreation": {"ephemeral_1h_input_tokens": 200}});
-    assert_eq!(cache_minutes(&usage), Some(60));
+    assert_eq!(cache_minutes(Harness::Claude, &usage), Some(60));
     usage["cacheCreation"]["ephemeral_5m_input_tokens"] = json!(50);
-    assert_eq!(cache_minutes(&usage), Some(5));
-    assert_eq!(cache_minutes(&json!({"cache_creation": {"ephemeral_5m_input_tokens": 1}})), Some(5));
-    assert_eq!(cache_minutes(&json!({"cachedReadTokens": 8000})), None);
+    assert_eq!(cache_minutes(Harness::Claude, &usage), Some(5));
+    assert_eq!(cache_minutes(Harness::Claude, &json!({"cache_creation": {"ephemeral_5m_input_tokens": 1}})), Some(5));
+    assert_eq!(cache_minutes(Harness::Claude, &json!({"cachedReadTokens": 8000})), None);
+    assert_eq!(cache_minutes(Harness::Codex, &Value::Null), Some(30));
+    assert_eq!(cache_minutes(Harness::OpenCode, &Value::Null), None);
 }

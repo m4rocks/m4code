@@ -787,7 +787,7 @@ impl Host {
 
     pub fn stop_all(&self) {
         for handle in self.sessions.lock().unwrap().values() {
-            handle.send(session::Command::Stop);
+            handle.send(session::Command::Stop(None));
         }
     }
 

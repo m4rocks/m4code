@@ -41,6 +41,7 @@ export function InlineBadge({
     <span
       title={title}
       role={onOpen ? "button" : undefined}
+      data-touch="off"
       tabIndex={onOpen ? 0 : undefined}
       onClick={onOpen}
       onKeyDown={(event) => {
@@ -137,7 +138,7 @@ export function ReferenceBadge({
     <>
       <InlineBadge
         {...badge}
-        icon={<img src={src} alt="" className="size-4 rounded-[3px] object-cover" draggable={false} />}
+        icon={<img src={src} alt="" className="size-[13px] rounded-[3px] object-cover" draggable={false} />}
         selected={selected}
         onOpen={() => setOpen(true)}
       />

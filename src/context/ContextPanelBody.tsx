@@ -543,7 +543,8 @@ function useAdvisorPicker(threadId: string | null): PickerModel | null {
       ? null
       : (infos.find((info) => info.harness === model.harness)?.models.find((m) => m.id === model.id)?.name ?? model.id);
   const own = session.data?.advisor ?? null;
-  const fallback = nameOf(decodeModel(storedModel(settings, "advisor_model"))) ?? "Automatic";
+  const inherited = decodeModel(storedModel(settings, "advisor_model"));
+  const chosen = own ?? inherited;
   const save = (model: { harness: Harness; id: string } | null) => {
     queryClient.setQueryData(key, { ...session.data, advisor: model });
     void callForSession("intelligence.advisor", { id: threadId, model }).catch((cause: unknown) => {
@@ -551,13 +552,25 @@ function useAdvisorPicker(threadId: string | null): PickerModel | null {
       void queryClient.invalidateQueries({ queryKey: key });
     });
   };
+  const isInherited = (choice: { harness: Harness; id: string }) =>
+    inherited !== null && choice.harness === inherited.harness && choice.id === inherited.id;
   return {
     models: modelCatalog(infos),
-    selected: { harness: own?.harness ?? null, model: own?.id ?? null },
-    modelName: nameOf(own) ?? fallback,
+    selected: { harness: chosen?.harness ?? null, model: chosen?.id ?? null },
+    modelName: nameOf(chosen) ?? "Automatic",
     effortName: null,
-    defaultOption: { label: fallback, selected: own === null, onPick: () => save(null) },
-    onPickModel: (choice) => save({ harness: choice.harness, id: choice.id }),
+    // Only a session choice the Settings default cannot explain needs a way back; the checked model says the rest.
+    defaultOption:
+      own === null || isInherited(own)
+        ? null
+        : {
+            label: inherited === null ? "Automatic" : "Settings default",
+            model: inherited === null ? null : { harness: inherited.harness, name: nameOf(inherited) ?? inherited.id },
+            selected: false,
+            onPick: () => save(null),
+          },
+    // Picking what Settings already runs leaves no override behind, so the list keeps one checked model.
+    onPickModel: (choice) => save(isInherited(choice) ? null : { harness: choice.harness, id: choice.id }),
     thinking: null,
   };
 }

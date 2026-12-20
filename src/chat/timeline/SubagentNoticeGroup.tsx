@@ -167,7 +167,7 @@ function SubagentItemRow({
     item.timestamp !== null && Number.isFinite(item.timestamp) && item.timestamp > 0
       ? formatMessageTimestamp(item.timestamp)
       : null;
-  const label = phaseLabel(item.phase, item.action);
+  const label = phaseLabel(item.phase, item.action, item.timedOut);
   const running = item.phase === "running";
 
   const content = (

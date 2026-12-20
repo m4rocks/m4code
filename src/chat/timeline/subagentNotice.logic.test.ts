@@ -8,6 +8,7 @@ import {
   extractReportPreview,
   harnessFromName,
   parseSubagentNotice,
+  phaseLabel,
   resolveSubagentNotices,
   summarizeSubagentGroup,
 } from "./subagentNotice.logic";
@@ -393,5 +394,65 @@ describe("context scout notices", () => {
       subtitle: "Grep scout",
     });
     expect(summarizeSubagentGroup([item!]).heading).toBe("1 context scout");
+  });
+
+  it("labels timed-out context scouts as Timed out instead of Stopped", () => {
+    const threads: Record<string, ThreadSummary> = {
+      "parent-1": thread({ id: "parent-1", title: "Parent", parentId: null, harness: "claude" }),
+      "scout-timeout": thread({
+        id: "scout-timeout",
+        title: "Turn-0 Context Scout",
+        harness: "claude",
+        model: "claude-haiku-4-5",
+        side: true,
+        status: "closed",
+        statusReason: "Timed out",
+      }),
+      "scout-done": thread({
+        id: "scout-done",
+        title: "Turn-0 Context Scout",
+        harness: "claude",
+        model: "claude-haiku-4-5",
+        side: true,
+        status: "closed",
+        statusReason: null,
+      }),
+    };
+    const details: Record<string, ThreadDetails> = {
+      "scout-timeout": {
+        entries: [{ Agent: "Still reading session.rs..." }],
+        state: null,
+      },
+    };
+    const [timedOut, done] = resolveSubagentNotices(
+      [
+        { ...noticeRow(1, "Context scout (Claude Code)."), threadId: "scout-timeout" },
+        { ...noticeRow(2, "Context scout (Claude Code)."), threadId: "scout-done" },
+      ],
+      "parent-1",
+      [],
+      threads,
+      details,
+    );
+    expect(timedOut).toMatchObject({
+      scout: true,
+      phase: "stopped",
+      timedOut: true,
+      subtitle: "Continued without context pack",
+    });
+    expect(phaseLabel(timedOut!.phase, timedOut!.action, timedOut!.timedOut)).toBe("Timed out");
+    expect(summarizeSubagentGroup([timedOut!])).toMatchObject({
+      heading: "1 context scout",
+      breakdown: "1 timed out",
+      tone: "done",
+    });
+
+    expect(done).toMatchObject({
+      scout: true,
+      phase: "done",
+      timedOut: false,
+      subtitle: "Gathered context for this task",
+    });
+    expect(phaseLabel(done!.phase, done!.action, done!.timedOut)).toBe("Scouted");
   });
 });
