@@ -31,9 +31,10 @@ const MAX_FIX_RESULT_CHARS: usize = 6_000;
 const TURN0_SCOUT_MIN_CHARS: usize = 120;
 
 const SCOUT_TIMEOUT: Duration = Duration::from_secs(90);
-const TURN0_SCOUT_TIMEOUT: Duration = Duration::from_secs(35);
+const TURN0_SCOUT_TIMEOUT: Duration = Duration::from_secs(45);
 const VERIFY_TIMEOUT: Duration = Duration::from_secs(60);
 const FIX_TIMEOUT: Duration = Duration::from_secs(90);
+const WORKER_STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Entry point for bounded MCP workers.
 pub(crate) async fn tool(
@@ -149,6 +150,8 @@ struct WorkerSpec {
     profile: McpProfile,
     prompt: String,
     timeout: Duration,
+    /// Outer MCP tool deadline (Unix seconds), when invoked through a tool call.
+    deadline: Option<i64>,
     max_chars: usize,
     title: String,
     kind: &'static str,
@@ -160,7 +163,9 @@ async fn run_bounded_worker(
     parent: &ThreadSummary,
     spec: WorkerSpec,
 ) -> Result<(String, String), String> {
-    let until = Instant::now() + spec.timeout;
+    if let Some(deadline) = spec.deadline {
+        worker_budget(deadline, spec.timeout)?;
+    }
     let child = create_profiled_thread(
         host,
         CreateThread {
@@ -196,17 +201,55 @@ async fn run_bounded_worker(
     let session = host.running_session(&child.id).ok_or_else(|| {
         host.db.thread(&child.id).and_then(|t| t.status_reason).unwrap_or_else(|| "Worker failed to start.".into())
     })?;
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
     let (reply, result) = tokio::sync::oneshot::channel();
-    session.send(Command::Worker(
-        QueuedMessage {
+    session.send(Command::Worker {
+        message: QueuedMessage {
             id: uuid::Uuid::now_v7().to_string(),
             text: spec.prompt,
             attachments: vec![],
             created_at: now_ms(),
             origin: None,
         },
+        started: started_tx,
         reply,
-    ));
+    });
+    // Wait for `actor.open()` to finish before starting the turn budget, capped by any outer MCP deadline.
+    let startup_limit = match spec.deadline {
+        Some(deadline) => match worker_budget(deadline, WORKER_STARTUP_TIMEOUT) {
+            Ok(remaining) => remaining,
+            Err(why) => {
+                drop(session.stop_with_reason("Timed out"));
+                return Err(format!("{}: {why}", spec.title));
+            }
+        },
+        None => WORKER_STARTUP_TIMEOUT,
+    };
+    match tokio::time::timeout(startup_limit, started_rx).await {
+        Ok(Ok(())) => {}
+        Ok(Err(_)) => {
+            drop(session.stop());
+            let why = host.db.thread(&child.id).and_then(|t| t.status_reason)
+                .unwrap_or_else(|| "Worker failed to start.".into());
+            return Err(format!("{}: {why}", spec.title));
+        }
+        Err(_) => {
+            drop(session.stop_with_reason("Timed out"));
+            return Err(format!("{}: Timed out starting after {}s (worker {}).", spec.title, startup_limit.as_secs(), child.id));
+        }
+    }
+    let turn_timeout = match spec.deadline {
+        Some(deadline) => match worker_budget(deadline, spec.timeout) {
+            Ok(remaining) => remaining,
+            Err(why) => {
+                drop(session.stop_with_reason("Timed out"));
+                return Err(format!("{}: {why}", spec.title));
+            }
+        },
+        None => spec.timeout,
+    };
+    let until = Instant::now() + turn_timeout;
+    let mut timed_out = false;
     let outcome = match tokio::time::timeout_at(until.into(), result).await {
         Ok(Ok(reply)) => reply,
         Ok(Err(_)) => Err(host.db.thread(&child.id).and_then(|t| t.status_reason)
@@ -215,11 +258,15 @@ async fn run_bounded_worker(
             "{} is still running (subagent `{}`). Wait with `wait_subagent` before editing the same files.", spec.title, child.id
         ))),
         Err(_) => {
-            session.send(Command::Interrupt);
-            Err(format!("Timed out after {}s (worker {}).", spec.timeout.as_secs(), child.id))
+            timed_out = true;
+            Err(format!("Timed out after {}s (worker {}).", turn_timeout.as_secs(), child.id))
         }
     };
-    drop(session.stop());
+    if timed_out {
+        drop(session.stop_with_reason("Timed out"));
+    } else {
+        drop(session.stop());
+    }
 
     outcome.map(|reply| (child.id, truncate(&reply, spec.max_chars)))
         .map_err(|why| format!("{}: {why}", spec.title))
@@ -273,6 +320,20 @@ pub(super) fn preferred_advisor(host: &Host, thread: &str) -> Option<String> {
     Some(format!("{}:{}", model.harness.key(), model.id))
 }
 
+/// Resolve a strong read-only worker (`ask_advisor`, `verify_diff`), honoring the user's preferred advisor
+/// when neither `harness` nor `model` is explicitly requested.
+fn resolve_strong_worker(host: &Host, parent: &ThreadSummary, args: &Value) -> Result<WorkerTarget, String> {
+    let harness = args["harness"].as_str().map(str::trim).filter(|s| !s.is_empty());
+    let asked = args["model"].as_str().map(str::trim).filter(|s| !s.is_empty());
+    match (harness, asked, preferred_advisor(host, &parent.id)) {
+        // A model the user chose steers the advisor and diff verifier, but a stale choice (removed, exhausted or no
+        // longer permitted) must not leave the agent without a strong worker.
+        (None, None, Some(choice)) => resolve_worker(host, parent, WorkerKind::Strong, None, Some(&choice), false)
+            .or_else(|_| resolve_worker(host, parent, WorkerKind::Strong, None, None, false)),
+        _ => resolve_worker(host, parent, WorkerKind::Strong, harness, asked, false),
+    }
+}
+
 async fn ask_advisor(
     host: &Arc<Host>, parent: &ThreadSummary, args: &Value, deadline: i64,
 ) -> Result<String, String> {
@@ -282,14 +343,7 @@ async fn ask_advisor(
     if question.chars().count() > 2_000 || context.chars().count() > 6_000 {
         return Err("Summarize the question in 2,000 characters and context in 6,000.".into());
     }
-    let asked = args["model"].as_str().filter(|m| !m.trim().is_empty());
-    let target = match (asked, preferred_advisor(host, &parent.id)) {
-        // A model the user chose steers the advisor, but a stale choice (removed, exhausted or no longer permitted)
-        // must not leave the agent without a second opinion.
-        (None, Some(choice)) => resolve_worker(host, parent, WorkerKind::Strong, None, Some(&choice), false)
-            .or_else(|_| resolve_worker(host, parent, WorkerKind::Strong, args["harness"].as_str(), None, false))?,
-        _ => resolve_worker(host, parent, WorkerKind::Strong, args["harness"].as_str(), asked, false)?,
-    };
+    let target = resolve_strong_worker(host, parent, args)?;
     let prompt = format!(
         "Give a read-only second opinion. Answer the specific decision below in at most 300 words. \
          State your recommendation, decisive evidence, uncertainty and one next check. Inspect only relevant \
@@ -301,7 +355,8 @@ async fn ask_advisor(
         permission: Permission::ReadOnly,
         profile: McpProfile::ReadOnlyWorker,
         prompt,
-        timeout: worker_budget(deadline, VERIFY_TIMEOUT)?,
+        timeout: VERIFY_TIMEOUT,
+        deadline: Some(deadline),
         max_chars: 3_000,
         title: "Read-only Advisor".into(),
         kind: "advisor",
@@ -358,7 +413,6 @@ async fn scout_context(
             .or_else(|_| resolve_worker(host, parent, WorkerKind::Fast, args["harness"].as_str(), None, false))?,
         _ => resolve_worker(host, parent, WorkerKind::Fast, args["harness"].as_str(), asked, false)?,
     };
-    let remaining = worker_budget(deadline, SCOUT_TIMEOUT)?;
     let (_, pack) = run_bounded_worker(
         host,
         parent,
@@ -367,7 +421,8 @@ async fn scout_context(
             permission: Permission::ReadOnly,
             profile: McpProfile::ReadOnlyWorker,
             prompt: scout_prompt(question, &focus_paths, max_files),
-            timeout: remaining,
+            timeout: SCOUT_TIMEOUT,
+            deadline: Some(deadline),
             max_chars: MAX_SCOUT_CHARS,
             title: "Context Scout".into(),
             kind: "scout",
@@ -435,6 +490,7 @@ pub(crate) async fn run_turn0_scout(host: Arc<Host>, plan: Turn0ScoutPlan) {
             profile: McpProfile::ReadOnlyWorker,
             prompt: scout_prompt(&truncate(&plan.prompt, 6_000), &[], 6),
             timeout: TURN0_SCOUT_TIMEOUT,
+            deadline: None,
             max_chars: MAX_SCOUT_CHARS,
             title: "Turn-0 Context Scout".into(),
             kind: "scout",
@@ -561,15 +617,7 @@ async fn verify_diff(
         truncate(checks, 2_000),
         truncate(&diff, MAX_DIFF_CHARS),
     );
-    let target = resolve_worker(
-        host,
-        parent,
-        WorkerKind::Strong,
-        args["harness"].as_str(),
-        args["model"].as_str(),
-        false,
-    )?;
-    let remaining = worker_budget(deadline, VERIFY_TIMEOUT)?;
+    let target = resolve_strong_worker(host, parent, args)?;
     let (_, verdict) = run_bounded_worker(
         host,
         parent,
@@ -578,7 +626,8 @@ async fn verify_diff(
             permission: Permission::ReadOnly,
             profile: McpProfile::ReadOnlyWorker,
             prompt,
-            timeout: remaining,
+            timeout: VERIFY_TIMEOUT,
+            deadline: Some(deadline),
             max_chars: MAX_FIX_RESULT_CHARS,
             title: "Diff Verifier".into(),
             kind: "verify_diff",
@@ -879,7 +928,6 @@ async fn offload_fix(
         files.join(", "),
         truncate(diagnostics, 8_000),
     );
-    let remaining = worker_budget(deadline, FIX_TIMEOUT)?;
     let (_, report) = run_bounded_worker(
         host,
         parent,
@@ -888,7 +936,8 @@ async fn offload_fix(
             permission: parent_perm,
             profile: McpProfile::Subagent,
             prompt,
-            timeout: remaining,
+            timeout: FIX_TIMEOUT,
+            deadline: Some(deadline),
             max_chars: MAX_FIX_RESULT_CHARS,
             title: "Mechanical Fixer".into(),
             kind: "offload_fix",
@@ -1001,6 +1050,37 @@ mod tests {
         assert!(!is_small_model("gemini-2.5-pro"));
         assert!(is_small_model("gemini-2.5-flash"));
         assert!(is_small_model("gpt-5.4-mini"));
+    }
+
+    #[test]
+    fn strong_worker_honors_preferred_advisor_unless_explicitly_overridden() {
+        let host = test_host();
+        let mut parent = super::super::super::new_thread(".", None, Harness::Claude);
+        parent.model = Some("claude-opus-4-6".into());
+        host.db.insert_thread(&parent).unwrap();
+        host.db.set_setting(
+            "environment",
+            "settings",
+            &json!({"advisor_model": {"harness": "claude", "id": "claude-opus-4-6"}}),
+        );
+
+        // Without explicit harness/model, both ask_advisor and verify_diff use preferred_advisor.
+        let picked = resolve_strong_worker(&host, &parent, &json!({})).unwrap();
+        assert_eq!(picked.harness, Harness::Claude);
+        assert_eq!(picked.model.as_deref(), Some("claude-opus-4-6"));
+
+        // Explicit harness or model overrides preferred_advisor.
+        let by_harness = resolve_strong_worker(&host, &parent, &json!({"harness": "codex"})).unwrap();
+        assert_eq!(by_harness.harness, Harness::Codex);
+        let by_model = resolve_strong_worker(&host, &parent, &json!({"model": "codex:gpt-5.4"})).unwrap();
+        assert_eq!(by_model.model.as_deref(), Some("gpt-5.4"));
+
+        // Exhausted preferred_advisor falls back to another healthy strong worker.
+        let reset = now_ms() + 600_000;
+        host.db.save_usage_window("claude", "five_hour", "5-hour", Some(100.0), Some(reset), Some(300));
+        let fallback = resolve_strong_worker(&host, &parent, &json!({})).unwrap();
+        assert_eq!(fallback.harness, Harness::Codex);
+        assert_eq!(fallback.model.as_deref(), Some("gpt-5.4"));
     }
 
     #[test]

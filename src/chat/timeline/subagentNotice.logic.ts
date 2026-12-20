@@ -38,6 +38,8 @@ export interface ResolvedSubagentNotice {
   model: string | null;
   /** True for a Context Scout: a card like any subagent's, but there is no pane to open. */
   scout: boolean;
+  /** True when a closed worker ended on its time limit rather than a manual stop. */
+  timedOut: boolean;
   phase: SubagentPhase;
   /** Timestamp for the right-aligned clock label (notice time, or child's last activity / creation). */
   timestamp: number | null;
@@ -312,12 +314,19 @@ export function resolveSubagentNotices(
         : action === "limited"
           ? "limited"
           : "done";
+    const timedOut =
+      phase === "stopped" &&
+      child?.statusReason !== null &&
+      child?.statusReason !== undefined &&
+      /^timed out\b/i.test(child.statusReason.trim());
 
     let subtitle: string;
     if (phase === "running" && child !== undefined) {
       subtitle = subagentCurrentStep(child, detail);
     } else if (scout && phase === "done") {
       subtitle = "Gathered context for this task";
+    } else if (scout && timedOut) {
+      subtitle = "Continued without context pack";
     } else if (phase === "limited") {
       subtitle = child?.statusReason ?? reportPreview ?? "Usage limit reached";
     } else if (reportPreview !== null) {
@@ -360,6 +369,7 @@ export function resolveSubagentNotices(
       subtitle,
       model: child?.model ?? null,
       scout,
+      timedOut,
       phase,
       timestamp,
       startedAt,
@@ -368,7 +378,7 @@ export function resolveSubagentNotices(
   });
 }
 
-export function phaseLabel(phase: SubagentPhase, action: SubagentNoticeAction): string {
+export function phaseLabel(phase: SubagentPhase, action: SubagentNoticeAction, timedOut = false): string {
   switch (phase) {
     case "running":
       return action === "scouted" ? "Scouting" : "Working";
@@ -381,7 +391,7 @@ export function phaseLabel(phase: SubagentPhase, action: SubagentNoticeAction): 
     case "failed":
       return "Failed";
     case "stopped":
-      return "Stopped";
+      return timedOut ? "Timed out" : "Stopped";
   }
 }
 
@@ -403,6 +413,7 @@ export function summarizeSubagentGroup(items: ReadonlyArray<ResolvedSubagentNoti
   let limited = 0;
   let done = 0;
   let failed = 0;
+  let timedOut = 0;
   let stopped = 0;
   for (const item of items) {
     if (item.phase === "running") running += 1;
@@ -410,6 +421,7 @@ export function summarizeSubagentGroup(items: ReadonlyArray<ResolvedSubagentNoti
     else if (item.phase === "limited") limited += 1;
     else if (item.phase === "done") done += 1;
     else if (item.phase === "failed") failed += 1;
+    else if (item.timedOut) timedOut += 1;
     else stopped += 1;
   }
 
@@ -419,6 +431,7 @@ export function summarizeSubagentGroup(items: ReadonlyArray<ResolvedSubagentNoti
   if (limited > 0) parts.push(`${limited} limited`);
   if (failed > 0) parts.push(`${failed} failed`);
   if (done > 0) parts.push(`${done} done`);
+  if (timedOut > 0) parts.push(`${timedOut} timed out`);
   if (stopped > 0) parts.push(`${stopped} stopped`);
 
   const tone: SubagentGroupSummary["tone"] =

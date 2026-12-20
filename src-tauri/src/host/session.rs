@@ -84,7 +84,12 @@ fn prompt_text(blocks: &[Value]) -> String {
 #[derive(Debug)]
 pub enum Command {
     StopIfIdle(oneshot::Sender<bool>),
-    Worker(QueuedMessage, oneshot::Sender<Result<String, String>>),
+    Worker {
+        message: QueuedMessage,
+        /// Fired once `open()` has finished and the actor begins running this worker turn.
+        started: oneshot::Sender<()>,
+        reply: oneshot::Sender<Result<String, String>>,
+    },
     Brief(oneshot::Sender<Option<String>>),
     Send(QueuedMessage, bool),
     Interrupt,
@@ -128,7 +133,7 @@ pub enum Command {
     Notice(String),
     /// Append a subagent notice linked to its child session id.
     SubagentNotice { text: String, thread_id: String },
-    Stop,
+    Stop(Option<String>),
 }
 
 /// Claude Code's own worktree tools, which move its process into another folder (`EnterWorktree`, `ExitWorktree`).
@@ -183,9 +188,18 @@ impl Handle {
     /// Stop the actor and get a receiver that fires once it has saved its work and released its thread, so a quit can
     /// wait for the sessions it is closing (`Host::stop_all`).
     pub fn stop(&self) -> oneshot::Receiver<()> {
+        self.stop_inner(None)
+    }
+
+    /// Like `stop`, recording `reason` on the thread if a turn was still active (e.g. `"Timed out"` for bounded workers).
+    pub(super) fn stop_with_reason(&self, reason: impl Into<String>) -> oneshot::Receiver<()> {
+        self.stop_inner(Some(reason.into()))
+    }
+
+    fn stop_inner(&self, reason: Option<String>) -> oneshot::Receiver<()> {
         let (tx, rx) = oneshot::channel();
         self.waiters.lock().unwrap().push(tx);
-        if self.tx.send(Command::Stop).is_err() {
+        if self.tx.send(Command::Stop(reason)).is_err() {
             // The actor is already gone, so nothing is left to fire this; answer at once rather than hang the quit.
             fire_waiters(&self.waiters);
         }
@@ -512,6 +526,7 @@ async fn run(
     let mut limits = tokio::time::interval(LIMITS_TICK);
     limits.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut stopping = false;
+    let mut stop_reason = None;
     if !failed {
         loop {
             let due = actor.publish_due;
@@ -520,8 +535,9 @@ async fn run(
             tokio::select! {
                 command = commands.recv() => {
                     let Some(command) = command else { break };
-                    if matches!(command, Command::Stop) {
+                    if let Command::Stop(reason) = command {
                         stopping = true;
+                        stop_reason = reason;
                         break;
                     }
                     if let Command::StopIfIdle(reply) = command {
@@ -562,7 +578,7 @@ async fn run(
             actor.publish_state();
         }
     }
-    actor.shutdown();
+    actor.shutdown(stop_reason);
     actor.drain_commands(&mut commands);
     // A message handed over as the actor stopped, or while its agent failed to start, waits in the store's queue: show
     // it there, beside any failure, where it can be edited or removed.
@@ -1049,8 +1065,9 @@ impl Actor {
                 });
                 self.send_next().await;
             }
-            Command::Worker(message, reply) => {
+            Command::Worker { message, started, reply } => {
                 if !reply.is_closed() {
+                    let _ = started.send(());
                     self.worker = Some(reply);
                     self.submit(message, false, false).await;
                 }
@@ -1360,7 +1377,7 @@ impl Actor {
                     state,
                 });
             }
-            Command::Stop | Command::StopIfIdle(_) => {}
+            Command::Stop(_) | Command::StopIfIdle(_) => {}
         }
     }
 
@@ -2092,7 +2109,9 @@ impl Actor {
                     return;
                 }
                 if self.read_only_worker() {
-                    if let Some(c) = &self.connection { c.respond(id, acp::permission_outcome(None)); }
+                    if let Some(c) = &self.connection {
+                        c.respond(id, json!({"outcome": crate::harness::runner::permission(&params["options"], false)}));
+                    }
                     return;
                 }
                 let child_sid = params["sessionId"]
@@ -3610,7 +3629,7 @@ impl Actor {
         Some(pack)
     }
 
-    fn shutdown(&mut self) {
+    fn shutdown(&mut self, stop_reason: Option<String>) {
         self.end_compaction(Some("the agent stopped."));
         self.idle_due = None;
         self.set_cache_deadline(None);
@@ -3635,7 +3654,10 @@ impl Actor {
             .thread(&self.id)
             .is_some_and(|t| matches!(t.status, ThreadStatus::Failed | ThreadStatus::Limited));
         if !kept {
-            self.set_status(ThreadStatus::Closed, had_turn.then(|| "Stopped".into()));
+            self.set_status(
+                ThreadStatus::Closed,
+                stop_reason.or_else(|| had_turn.then(|| "Stopped".into())),
+            );
         }
     }
 
@@ -3988,8 +4010,9 @@ mod tests {
             let summary = session_thread(&host, Harness::OpenCode);
             let mut actor = actor(&host, &summary);
             let _agent = connect(&mut actor);
+            let (started_tx, _started_rx) = oneshot::channel();
             let (reply, result) = oneshot::channel();
-            actor.on_command(Command::Worker(message("investigate"), reply)).await;
+            actor.on_command(Command::Worker { message: message("investigate"), started: started_tx, reply }).await;
             actor.thread.entries.push(Entry::Agent("partial or final".into()));
             actor.finish_turn(if stop == "failed" { Err("worker failed".into()) } else { Ok(json!({"stopReason":stop})) }).await;
             let answer = result.await.unwrap();
@@ -3999,6 +4022,118 @@ mod tests {
                 assert!(answer.is_err(), "{stop} must not deliver partial text");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn read_only_worker_declines_permission_without_cancelling_turn() {
+        let (_dir, host) = host();
+        let mut summary = session_thread(&host, Harness::Antigravity);
+        summary.permission = Some(Permission::ReadOnly);
+        host.db.set_options(&summary.id, None, None, Some(Permission::ReadOnly));
+
+        let mut a1 = actor(&host, &summary);
+        a1.chosen_permission = Some(Permission::ReadOnly);
+        let agent = connect(&mut a1);
+        let (started_tx, started_rx) = oneshot::channel();
+        let (reply, _result) = oneshot::channel();
+        a1.on_command(Command::Worker { message: message("review diff"), started: started_tx, reply }).await;
+        assert!(started_rx.await.is_ok());
+
+        a1.on_event(AcpEvent::Permission {
+            id: json!(41),
+            params: json!({
+                "toolCall": { "title": "git diff", "kind": "execute" },
+                "options": [
+                    { "optionId": "allow_once", "kind": "allow_once" },
+                    { "optionId": "reject_always", "kind": "reject_always" },
+                    { "optionId": "reject_once", "kind": "reject_once" }
+                ]
+            }),
+        }).await;
+        assert!(a1.waiting.is_empty());
+        assert_eq!(
+            acp_response(agent, 41)["result"]["outcome"],
+            json!({ "outcome": "selected", "optionId": "reject_once" })
+        );
+
+        let mut a2 = actor(&host, &summary);
+        a2.chosen_permission = Some(Permission::ReadOnly);
+        let agent2 = connect(&mut a2);
+        let (started2_tx, _started2_rx) = oneshot::channel();
+        let (reply2, _result2) = oneshot::channel();
+        a2.on_command(Command::Worker { message: message("review diff"), started: started2_tx, reply: reply2 }).await;
+        a2.on_event(AcpEvent::Permission {
+            id: json!(42),
+            params: json!({
+                "toolCall": { "title": "git diff", "kind": "execute" },
+                "options": [
+                    { "optionId": "allow_once", "kind": "allow_once" },
+                    { "optionId": "cancel", "kind": "reject_once" },
+                    { "optionId": "decline", "kind": "reject_once" }
+                ]
+            }),
+        }).await;
+        assert_eq!(
+            acp_response(agent2, 42)["result"]["outcome"],
+            json!({ "outcome": "selected", "optionId": "decline" })
+        );
+    }
+
+    #[tokio::test]
+    async fn shutdown_records_explicit_stop_reason_and_defaults_to_stopped_when_active() {
+        let (_dir, host) = host();
+        let active = session_thread(&host, Harness::Claude);
+        {
+            let mut a = actor(&host, &active);
+            let _agent = connect(&mut a);
+            a.queue.push_back(message("scout"));
+            a.send_next().await;
+            a.shutdown(Some("Timed out".into()));
+        }
+        let row = host.db.thread(&active.id).unwrap();
+        assert_eq!(row.status, ThreadStatus::Closed);
+        assert_eq!(row.status_reason.as_deref(), Some("Timed out"));
+
+        // Explicit reason persists even if the turn finished just before Stop ran (discarded late reply).
+        let raced = session_thread(&host, Harness::Claude);
+        {
+            let mut a = actor(&host, &raced);
+            let _agent = connect(&mut a);
+            a.queue.push_back(message("scout"));
+            a.send_next().await;
+            a.finish_turn(Ok(json!({ "stopReason": "end_turn" }))).await;
+            a.shutdown(Some("Timed out".into()));
+        }
+        let row = host.db.thread(&raced.id).unwrap();
+        assert_eq!(row.status, ThreadStatus::Closed);
+        assert_eq!(row.status_reason.as_deref(), Some("Timed out"));
+
+        // Plain stop after a completed turn leaves status_reason empty (`done` / "Scouted").
+        let finished = session_thread(&host, Harness::Claude);
+        {
+            let mut a = actor(&host, &finished);
+            let _agent = connect(&mut a);
+            a.queue.push_back(message("scout"));
+            a.send_next().await;
+            a.finish_turn(Ok(json!({ "stopReason": "end_turn" }))).await;
+            a.shutdown(None);
+        }
+        let row = host.db.thread(&finished.id).unwrap();
+        assert_eq!(row.status, ThreadStatus::Closed);
+        assert_eq!(row.status_reason, None);
+
+        // Plain stop during an active turn records "Stopped".
+        let stopped = session_thread(&host, Harness::Claude);
+        {
+            let mut a = actor(&host, &stopped);
+            let _agent = connect(&mut a);
+            a.queue.push_back(message("work"));
+            a.send_next().await;
+            a.shutdown(None);
+        }
+        let row = host.db.thread(&stopped.id).unwrap();
+        assert_eq!(row.status, ThreadStatus::Closed);
+        assert_eq!(row.status_reason.as_deref(), Some("Stopped"));
     }
 
     #[tokio::test]
