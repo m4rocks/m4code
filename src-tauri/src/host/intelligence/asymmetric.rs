@@ -422,10 +422,24 @@ pub(crate) fn plan_turn0_scout(
 }
 
 pub(crate) fn spawn_turn0_scout(host: Arc<Host>, plan: Turn0ScoutPlan) {
-    tokio::spawn(run_turn0_scout(host, plan));
+    let message = QueuedMessage {
+        id: uuid::Uuid::now_v7().to_string(),
+        text: plan.prompt.clone(),
+        attachments: plan.attachments.clone(),
+        created_at: now_ms(),
+        origin: plan.origin.clone(),
+    };
+    // Record the user's message before the scout's notice and before this create returns, so the card
+    // lands below the message and no later send can reach the actor ahead of the record.
+    host.session(&plan.thread.id).send(Command::RecordSent {
+        id: message.id.clone(),
+        text: message.text.clone(),
+        origin: message.origin.clone(),
+    });
+    tokio::spawn(run_turn0_scout(host, plan, message));
 }
 
-pub(crate) async fn run_turn0_scout(host: Arc<Host>, plan: Turn0ScoutPlan) {
+pub(crate) async fn run_turn0_scout(host: Arc<Host>, plan: Turn0ScoutPlan, message: QueuedMessage) {
     let scout = run_bounded_worker(
         &host,
         &plan.thread,
@@ -449,17 +463,7 @@ pub(crate) async fn run_turn0_scout(host: Arc<Host>, plan: Turn0ScoutPlan) {
         host.db.set_thread_meta(&plan.thread.id, &meta);
     }
 
-    let session = host.session(&plan.thread.id);
-    session.send(Command::Send(
-        QueuedMessage {
-            id: uuid::Uuid::now_v7().to_string(),
-            text: plan.prompt,
-            attachments: plan.attachments,
-            created_at: now_ms(),
-            origin: plan.origin,
-        },
-        false,
-    ));
+    host.session(&plan.thread.id).send(Command::Send(message, false));
 }
 
 /// Capture the latest substantive agent reply as a Blueprint when moving from Hard planning into Normal implementation.
