@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Search } from "lucide-react";
-import { useState } from "react";
+import { ChevronDown, Search } from "lucide-react";
+import { useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import { messageOf } from "@/lib/errors";
@@ -10,6 +10,7 @@ import type { SkillInfo } from "@/protocol/SkillInfo";
 import { api } from "@/runtime/api";
 import { useAppStore } from "@/runtime/store";
 import { Button } from "@/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/ui/collapsible";
 import { Input } from "@/ui/input";
 import { Spinner } from "@/ui/spinner";
 import { Switch } from "@/ui/switch";
@@ -91,6 +92,137 @@ function UpdateButton({
         label
       )}
     </Button>
+  );
+}
+
+function ExpandableSkillRow({
+  name,
+  meta,
+  description,
+  control,
+  actions,
+}: {
+  name: string;
+  meta?: string;
+  description?: string;
+  control?: ReactNode;
+  actions?: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const expandable = Boolean(description || actions);
+
+  if (!expandable) {
+    return (
+      <SettingRow
+        label={
+          <span className="inline-flex flex-wrap items-center gap-x-1.5">
+            <span className="wrap-anywhere">{name}</span>
+            {meta && <span className="text-[12px] text-subtle-foreground">· {meta}</span>}
+          </span>
+        }
+        control={control}
+      />
+    );
+  }
+
+  const detailsLabel = meta ? `${name} (${meta})` : name;
+
+  return (
+    <Collapsible open={open} onOpenChange={setOpen}>
+      <SettingRow
+        label={
+          <CollapsibleTrigger asChild>
+            <button
+              type="button"
+              className="flex w-full min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+              aria-label={`${open ? "Hide" : "Show"} details for ${detailsLabel}`}
+            >
+              <ChevronDown
+                aria-hidden
+                className={cn("size-3.5 shrink-0 text-subtle-foreground transition-transform", open && "rotate-180")}
+              />
+              <span className="wrap-anywhere">{name}</span>
+              {meta && <span className="text-[12px] text-subtle-foreground">· {meta}</span>}
+            </button>
+          </CollapsibleTrigger>
+        }
+        control={control}
+      />
+      <CollapsibleContent className="overflow-hidden duration-200 data-open:animate-accordion-down data-closed:animate-accordion-up">
+        <div className="pr-4 pb-3.5 pl-9 md:pb-3">
+          {description && (
+            <p className="text-[12.5px] leading-relaxed wrap-anywhere text-subtle-foreground">{description}</p>
+          )}
+          {actions && (
+            <div className={cn("flex flex-wrap items-center gap-2", description && "mt-2.5")}>{actions}</div>
+          )}
+        </div>
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
+
+function SkillRow({
+  skill,
+  projectId,
+  busyKeys,
+  anyBusy,
+  onToggle,
+  onUpdate,
+  onUninstall,
+}: {
+  skill: SkillInfo;
+  projectId: string | undefined;
+  busyKeys: Set<string>;
+  anyBusy: boolean;
+  onToggle: (skill: SkillInfo, enabled: boolean) => void;
+  onUpdate: (names: string[]) => void;
+  onUninstall: (name: string) => void;
+}) {
+  const inherited = projectId !== undefined && skill.globalEnabled;
+  const description = skill.description || skill.path;
+
+  return (
+    <ExpandableSkillRow
+      name={skill.name}
+      meta={inherited ? "Enabled globally" : undefined}
+      description={description}
+      control={
+        <Switch
+          checked={skill.enabled}
+          onCheckedChange={(on) => onToggle(skill, on)}
+          aria-label={`${skill.enabled ? "Turn off" : "Turn on"} ${skill.name}`}
+        />
+      }
+      actions={
+        <>
+          <UpdateButton
+            label="Update"
+            names={[skill.name]}
+            busyKeys={busyKeys}
+            anyBusy={anyBusy}
+            onUpdate={onUpdate}
+          />
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={anyBusy}
+            onClick={() => onUninstall(skill.name)}
+            className="h-6 px-2 text-[12.5px] text-muted-foreground hover:text-destructive"
+          >
+            {busyKeys.has(`remove:${skill.name}`) ? (
+              <>
+                <Spinner className="size-[13px]" />
+                Removing…
+              </>
+            ) : (
+              "Remove"
+            )}
+          </Button>
+        </>
+      }
+    />
   );
 }
 
@@ -333,48 +465,18 @@ export function SkillsSection() {
                       />
                     }
                   >
-                    {group.skills.map((skill) => {
-                      const inherited = projectId !== undefined && skill.globalEnabled;
-                      const description = inherited
-                        ? skill.description
-                          ? `Enabled globally · ${skill.description}`
-                          : "Enabled globally"
-                        : skill.description || skill.path;
-                      return (
-                        <SettingRow
-                          key={skill.name}
-                          label={skill.name}
-                          description={description}
-                          control={
-                            <>
-                              <Switch
-                                checked={skill.enabled}
-                                onCheckedChange={(on) => handleToggle(skill, on)}
-                                aria-label={`${skill.enabled ? "Turn off" : "Turn on"} ${skill.name}`}
-                              />
-                              <UpdateButton label="Update" names={[skill.name]} busyKeys={busyKeys} anyBusy={anyBusy} onUpdate={handleUpdate} />
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="sm"
-                                disabled={anyBusy}
-                                onClick={() => handleUninstall(skill.name)}
-                                className="h-6 px-2 text-[12.5px] text-muted-foreground hover:text-destructive"
-                              >
-                                {busyKeys.has(`remove:${skill.name}`) ? (
-                                  <>
-                                    <Spinner className="size-[13px]" />
-                                    Removing…
-                                  </>
-                                ) : (
-                                  "Remove"
-                                )}
-                              </Button>
-                            </>
-                          }
-                        />
-                      );
-                    })}
+                    {group.skills.map((skill) => (
+                      <SkillRow
+                        key={skill.name}
+                        skill={skill}
+                        projectId={projectId}
+                        busyKeys={busyKeys}
+                        anyBusy={anyBusy}
+                        onToggle={handleToggle}
+                        onUpdate={handleUpdate}
+                        onUninstall={handleUninstall}
+                      />
+                    ))}
                   </SettingsSection>
                 ))
               )}
@@ -389,10 +491,11 @@ export function SkillsSection() {
                 <SettingRow label="This repository has no skills of its own." />
               ) : (
                 (repoQuery.data ?? []).map((skill) => (
-                  <SettingRow
+                  <ExpandableSkillRow
                     key={`${skill.folder}/${skill.name}`}
-                    label={skill.name}
-                    description={skill.description ? `${skill.folder} · ${skill.description}` : skill.folder}
+                    name={skill.name}
+                    meta={skill.folder}
+                    description={skill.description || undefined}
                   />
                 ))
               )}
