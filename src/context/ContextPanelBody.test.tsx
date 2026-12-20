@@ -1,7 +1,8 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import type { HarnessInfo } from "@/protocol/HarnessInfo";
 import type { ThreadState } from "@/protocol/ThreadState";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import { useSelection } from "@/runtime/selection";
@@ -20,12 +21,16 @@ const host = vi.hoisted(() => ({
     Promise.resolve({ branch: "main", ahead: 0, behind: 0, files: [] }),
   ),
   pull: vi.fn((_cwd: string, _hostId?: string | null) => Promise.resolve("Already up to date.")),
+  callForSession: vi.fn((method: string): Promise<unknown> =>
+    Promise.resolve(method === "intelligence.session" ? { advisor: null } : null),
+  ),
 }));
 
 vi.mock("@/runtime/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/runtime/api")>();
   return {
     ...actual,
+    callForSession: host.callForSession,
     api: {
       ...actual.api,
       detachGithub: host.detachGithub,
@@ -96,6 +101,24 @@ function state(overrides: Partial<ThreadState> = {}): ThreadState {
   };
 }
 
+function harnessInfo(overrides: Partial<HarnessInfo> = {}): HarnessInfo {
+  return {
+    harness: "claude",
+    name: "Claude Code",
+    enabled: true,
+    problem: null,
+    models: [],
+    efforts: [],
+    permissions: [],
+    capabilities: [],
+    steering: "active",
+    steeringInterruptsTools: true,
+    steeringAcceptsAttachments: true,
+    commands: [],
+    ...overrides,
+  };
+}
+
 beforeAll(() => {
   vi.stubGlobal(
     "ResizeObserver",
@@ -111,6 +134,9 @@ beforeEach(() => {
   host.detachGithub.mockClear();
   host.gitStatus.mockReset().mockResolvedValue({ branch: "main", ahead: 0, behind: 0, files: [] });
   host.pull.mockReset().mockResolvedValue("Already up to date.");
+  host.callForSession.mockReset().mockImplementation(async (method: string) =>
+    method === "intelligence.session" ? { advisor: null } : null,
+  );
   useSelection.setState({ threadId: null });
   useNewSessionTarget.setState({ hostId: null, projectId: null });
   useAppStore.setState({
@@ -181,6 +207,82 @@ describe("ContextPanelBody", () => {
     expect(screen.queryByText("12.4k")).toBeNull();
     expect(screen.queryByText("$0.42")).toBeNull();
     expect(screen.queryByText("Auto-compact")).toBeNull();
+  });
+
+  it("checks the advisor's inherited model in place instead of adding a row for it", () => {
+    useSelection.setState({ threadId: "t1" });
+    useAppStore.setState({
+      settings: { advisor_model: { harness: "claude", id: "astra" } },
+      threads: { t1: thread() },
+      harnesses: [harnessInfo({ models: [{ id: "astra", name: "6.3 Astra" }, { id: "fast", name: "Fast" }] })],
+      details: { t1: { entries: [], state: state() } },
+    });
+    draw();
+
+    const chip = screen.getByRole("button", { name: "Advisor model" });
+    expect(chip.textContent).toContain("6.3 Astra");
+    expect(within(chip).getByLabelText("Claude Code")).toBeTruthy();
+
+    fireEvent.click(chip);
+
+    const options = screen.getAllByRole("option");
+    expect(options.some((option) => /Settings default|Automatic/.test(option.textContent ?? ""))).toBe(false);
+    expect(options[0].textContent).toContain("6.3 Astra");
+    // The favorite star, plus the mark the checked row draws.
+    expect(options[0].querySelectorAll("svg")).toHaveLength(2);
+    expect(options[1].querySelectorAll("svg")).toHaveLength(1);
+  });
+
+  it("names the Settings default back only once the session runs something else", async () => {
+    useSelection.setState({ threadId: "t1" });
+    host.callForSession.mockImplementation(async (method: string) =>
+      method === "intelligence.session" ? { advisor: { harness: "claude", id: "fast" } } : null,
+    );
+    useAppStore.setState({
+      settings: { advisor_model: { harness: "claude", id: "astra" } },
+      threads: { t1: thread() },
+      harnesses: [harnessInfo({ models: [{ id: "astra", name: "6.3 Astra" }, { id: "fast", name: "Fast" }] })],
+      details: { t1: { entries: [], state: state() } },
+    });
+    draw();
+
+    await waitFor(() => expect(screen.getByRole("button", { name: "Advisor model" }).textContent).toContain("Fast"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Advisor model" }));
+
+    const options = screen.getAllByRole("option");
+    expect(options[0].textContent).toContain("Settings default");
+    expect(options[0].textContent).toContain("6.3 Astra");
+    expect(within(options[0]).getByLabelText("Claude Code")).toBeTruthy();
+    // Its logo alone: no star to favorite it and no mark, since only the model the session runs is checked.
+    expect(options[0].querySelectorAll("svg")).toHaveLength(1);
+    expect(options[1].textContent).toContain("6.3 Astra");
+    expect(options[1].querySelectorAll("svg")).toHaveLength(1);
+    expect(options[2].textContent).toContain("Fast");
+    expect(options[2].querySelectorAll("svg")).toHaveLength(2);
+  });
+
+  it("leaves the advisor list alone when the session's own choice is the Settings default", async () => {
+    useSelection.setState({ threadId: "t1" });
+    host.callForSession.mockImplementation(async (method: string) =>
+      method === "intelligence.session" ? { advisor: { harness: "claude", id: "astra" } } : null,
+    );
+    useAppStore.setState({
+      settings: { advisor_model: { harness: "claude", id: "astra" } },
+      threads: { t1: thread() },
+      harnesses: [harnessInfo({ models: [{ id: "astra", name: "6.3 Astra" }, { id: "fast", name: "Fast" }] })],
+      details: { t1: { entries: [], state: state() } },
+    });
+    draw();
+
+    await waitFor(() => expect(screen.getByRole("button", { name: "Advisor model" }).textContent).toContain("6.3 Astra"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Advisor model" }));
+
+    const options = screen.getAllByRole("option");
+    expect(options.some((option) => /Settings default|Automatic/.test(option.textContent ?? ""))).toBe(false);
+    expect(options[0].textContent).toContain("6.3 Astra");
+    expect(options[0].querySelectorAll("svg")).toHaveLength(2);
   });
 
   it("shows subagents with harness icon, title, and live current step, and opens the subagent split pane", () => {

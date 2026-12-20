@@ -43,6 +43,8 @@ export interface DefaultOption {
   label: string;
   selected: boolean;
   onPick: () => void;
+  /** The model the option stands for, so its row carries the same harness logo and detail as the model rows. */
+  model?: { harness: Harness; name: string } | null;
 }
 
 export interface PickerModel {
@@ -53,7 +55,7 @@ export interface PickerModel {
   /** The short thinking level beside it, when the harness has one. */
   effortName: string | null;
   onPickModel: (choice: ModelChoice) => void;
-  /** Optional top option(s) that clear or disable the model choice (e.g. "Harness default", "Automatic", "None"). */
+  /** Optional top option(s) that clear or disable the model choice (e.g. "Harness default", "Settings default", "Automatic", "None"). */
   defaultOption?: DefaultOption | readonly DefaultOption[] | null;
   /** The slider steps; empty keeps a disabled slider visible. Null omits the effort control entirely. */
   thinking: ChoiceRow | null;
@@ -94,6 +96,9 @@ const DEFAULT_VALUE = "__model_default__";
 function SectionLabel({ children }: { children: string }) {
   return <div className="text-[12px] font-medium text-subtle-foreground">{children}</div>;
 }
+
+/** A harness's mark in the list or on the chip, at the size the picker draws it. */
+const MARK_CLASS = "size-3.5 shrink-0 text-muted-foreground";
 
 /** Half the thumb width (`size-4` = 16px in `ui/slider.tsx`), matching Radix Slider's in-bounds thumb offset. */
 const SLIDER_THUMB_HALF_PX = 10;
@@ -203,7 +208,7 @@ function ModelRow({
       className="group/item"
     >
       {showHarnessLogo ? (
-        <HarnessLogo harness={model.harness} className="size-3.5 shrink-0 text-muted-foreground" />
+        <HarnessLogo harness={model.harness} className={MARK_CLASS} />
       ) : null}
       <span className="min-w-0 flex-1 truncate">{model.name}</span>
       {selected ? <Check className="size-[15px] shrink-0" aria-hidden="true" /> : null}
@@ -318,13 +323,10 @@ export function ModelPicker({
           {picker.selected.harness ? (
             <HarnessLogo
               harness={picker.selected.harness}
-              className={cn(
-                "size-3.5 shrink-0 text-muted-foreground",
-                isComposer && "max-md:size-[18px]",
-              )}
+              className={cn(MARK_CLASS, isComposer && "max-md:size-[18px]")}
             />
           ) : isComposer ? (
-            <Bot className="size-3.5 shrink-0 text-muted-foreground max-md:size-[18px]" aria-hidden="true" />
+            <Bot className={cn(MARK_CLASS, "max-md:size-[18px]")} aria-hidden="true" />
           ) : null}
           <span className={cn("max-w-44 truncate", isComposer && "max-md:hidden")}>{picker.modelName}</span>
           {picker.effortName || autoEffort?.on ? (
@@ -382,10 +384,16 @@ export function ModelPicker({
                     <CommandItem
                       key={value}
                       value={value}
-                      keywords={[option.label]}
+                      keywords={option.model ? [option.label, option.model.name] : [option.label]}
                       onSelect={() => option.onPick()}
                     >
+                      {option.model ? (
+                        <HarnessLogo harness={option.model.harness} className={MARK_CLASS} />
+                      ) : null}
                       <span className="min-w-0 flex-1 truncate">{option.label}</span>
+                      {option.model ? (
+                        <span className="shrink-0 text-[12px] text-subtle-foreground">{option.model.name}</span>
+                      ) : null}
                       {option.selected ? <Check className="size-[15px]" aria-hidden="true" /> : null}
                     </CommandItem>
                   );
