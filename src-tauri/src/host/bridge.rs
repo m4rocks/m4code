@@ -597,7 +597,12 @@ fn model_lines(host: &Host, asking: &str) -> String {
         let here = thread.as_ref().is_some_and(|thread| thread.harness == model.harness && thread.model.as_deref() == Some(model.id.as_str()));
         format!("- {}:{} · {} ({}){}", model.harness.key(), model.id, model.name, model.harness.name(), if here { " · current" } else { "" })
     }).collect();
-    if lines.is_empty() { "No models are listed yet.".into() } else { lines.join("\n") }
+    let mut out = if lines.is_empty() { "No models are listed yet.".into() } else { lines.join("\n") };
+    if let Some(usage) = super::usage::usage_overview(host, now_ms()) {
+        out.push_str("\n\n");
+        out.push_str(&usage);
+    }
+    out
 }
 
 /// The model `wanted` names, as `list_models` prints it. A bare id works when only one harness offers it.
@@ -1431,5 +1436,39 @@ mod tests {
         assert!(host_b.db.thread(&moved_b.id).unwrap().archived_at.is_some());
 
         server_b.abort();
+    }
+
+    #[tokio::test]
+    async fn list_models_includes_fresh_usage_and_pace_when_present() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::open(dir.path().to_path_buf()).unwrap();
+        let harnesses: Vec<crate::protocol::HarnessInfo> = serde_json::from_value(json!([
+            {
+                "harness": "claude", "name": "Claude Code", "enabled": true, "problem": null,
+                "models": [{ "id": "claude-opus-4-6", "name": "Opus" }],
+                "efforts": [], "permissions": [], "capabilities": [], "commands": []
+            },
+            {
+                "harness": "codex", "name": "Codex", "enabled": true, "problem": null,
+                "models": [{ "id": "gpt-6", "name": "GPT-6" }],
+                "efforts": [], "permissions": [], "capabilities": [], "commands": []
+            }
+        ])).unwrap();
+        *host.harnesses.lock().unwrap() = harnesses;
+        host.set_settings(&[(
+            "claude_models".into(),
+            json!([{ "id": "claude-opus-4-6", "name": "Opus", "efforts": [] }]),
+        )]).unwrap();
+        let now = now_ms();
+        let min = 60_000_i64;
+        host.db.save_usage_window("claude", "five_hour", "5-hour", Some(45.0), Some(now + 240 * min), Some(300));
+        host.db.save_usage_window("codex", "five_hour", "5-hour", Some(10.0), Some(now + 240 * min), Some(300));
+
+        let text = model_lines(&host, "");
+        assert!(text.contains("- claude:claude-opus-4-6"), "{text}");
+        assert!(text.contains("Usage & pace:"), "{text}");
+        assert!(text.contains("Claude Code (claude): 5-hour: 45% used"), "{text}");
+        assert!(text.contains("+25 pts ahead"), "{text}");
+        assert!(text.contains("Codex (codex): 5-hour: 10% used"), "{text}");
     }
 }

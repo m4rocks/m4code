@@ -329,6 +329,9 @@ pub struct Thread {
     speaking: Option<(String, usize)>,
     /// The `messageId` of the user message being replayed: another id starts another message, even right after it.
     hearing: Option<String>,
+    /// True once a replayed `user_message_chunk` hits an appended hidden notice (`\n\n[m4code ...]`): subsequent
+    /// chunks of the same replayed user message belong to that hidden notice and are dropped.
+    suppressing_user_tail: bool,
     /// Several steers can be accepted before the first echo arrives. Keep each unconsumed suffix.
     echoes: Vec<String>,
 }
@@ -343,15 +346,25 @@ impl Thread {
             // The agent moved on, so the message it was writing has ended.
             self.speaking = None;
         }
+        if kind != "user_message_chunk" {
+            self.suppressing_user_tail = false;
+        }
         match kind {
             "user_message_chunk" => {
                 if !text().is_empty() && self.consume_echo(text()) {
                     self.hearing = update["messageId"].as_str().map(String::from);
+                    self.suppressing_user_tail = false;
                     return None;
                 }
                 let id = update["messageId"].as_str();
                 let new_message = id.is_some() && id != self.hearing.as_deref();
+                if new_message {
+                    self.suppressing_user_tail = false;
+                }
                 self.hearing = id.map(String::from);
+                if self.suppressing_user_tail {
+                    return None;
+                }
                 let at = if new_message && !text().is_empty() {
                     self.entries.push(Entry::User(text().to_string()));
                     Some(self.entries.len() - 1)
@@ -361,16 +374,25 @@ impl Thread {
                         _ => None,
                     })
                 };
-                // A replayed hand-off arrives in pieces, so the whole message so far is checked each time.
-                if let Some(Entry::User(t)) = self.entries.last_mut()
-                    && let Some(typed) = typed_part(t)
-                {
-                    if typed.is_empty() {
-                        // An agent's own hand-off: nothing the user typed.
-                        self.entries.pop();
-                        return None;
+                // A replayed hand-off or hidden notice arrives in pieces, so the whole message so far is checked each time.
+                if let Some(Entry::User(t)) = self.entries.last_mut() {
+                    if let Some(typed) = typed_part(t) {
+                        if typed.is_empty() {
+                            // An agent's own hand-off or standalone hidden notice: nothing the user typed.
+                            self.entries.pop();
+                            self.suppressing_user_tail = true;
+                            return None;
+                        }
+                        *t = typed.to_string();
                     }
-                    *t = typed.to_string();
+                    if let Some(before) = strip_replayed_hidden_tail(t) {
+                        self.suppressing_user_tail = true;
+                        if before.is_empty() {
+                            self.entries.pop();
+                            return None;
+                        }
+                        *t = before.to_string();
+                    }
                 }
                 return at;
             }
@@ -724,6 +746,20 @@ fn typed_part(text: &str) -> Option<&str> {
     changed.then_some(rest)
 }
 
+/// Strips hidden notices (`\n\n[m4code notice]` / `\n\n[m4code usage notice]`) appended by `prompt_blocks`
+/// when an adapter replays a user prompt back in `user_message_chunk`s. Never used by `Thread::sent`, so
+/// genuine user messages that quote those markers are preserved verbatim.
+fn strip_replayed_hidden_tail(text: &str) -> Option<&str> {
+    let mut earliest: Option<usize> = None;
+    for opening in [HIDDEN_NOTICE_OPENING, USAGE_NOTICE_OPENING] {
+        let marker = format!("\n\n{opening}");
+        if let Some(at) = text.find(&marker) {
+            earliest = Some(earliest.map_or(at, |prev| prev.min(at)));
+        }
+    }
+    earliest.map(|at| &text[..at])
+}
+
 fn merge_tool(call: &mut ToolCall, update: &Value) {
     if let Some(title) = update["title"].as_str() {
         call.title = title.to_string();
@@ -942,6 +978,30 @@ mod tests {
             thread(&[chunk("user_message_chunk", &replayed)]).entries,
             [Entry::User("change the worktree please".into())]
         );
+
+        let replayed_with_nudges = format!(
+            "ship the fix\n\n[m4code usage notice] Ahead of pace.\n\n[m4code notice] Call ask_advisor.{SOURCE_CONTROL_PREFERENCE}"
+        );
+        assert_eq!(
+            thread(&[chunk("user_message_chunk", &replayed_with_nudges)]).entries,
+            [Entry::User("ship the fix".into())]
+        );
+
+        // Chunked replay keeps suppressing the hidden notice tail across subsequent chunks of the same message.
+        assert_eq!(
+            thread(&[
+                chunk("user_message_chunk", "ship the fix\n\n[m4code "),
+                chunk("user_message_chunk", "usage notice] Ahead of pace."),
+                chunk("user_message_chunk", "\n- bullet without marker"),
+            ]).entries,
+            [Entry::User("ship the fix".into())]
+        );
+
+        // Genuine user messages sent via `Thread::sent` are never truncated even if they paste a log mentioning `[m4code notice]`.
+        let pasted = "look at this log:\n\n[m4code notice] some pasted line\nkeep this too";
+        let mut live = Thread::default();
+        assert_eq!(live.sent(pasted), Some(0));
+        assert_eq!(live.entries, [Entry::User(pasted.into())]);
     }
 
     #[test]

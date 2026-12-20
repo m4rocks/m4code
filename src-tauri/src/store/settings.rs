@@ -149,7 +149,7 @@ pub struct Settings {
     /// Whether usage limit bars display percentage used or percentage left (Settings → General).
     #[serde(default)]
     pub usage_display: UsageDisplay,
-    /// Whether m4code sends a one-time notice to the working model when usage reaches 90% (Settings → General).
+    /// Whether m4code notifies the model when usage outpaces the window or reaches 90% (Settings → Sessions).
     #[serde(default = "default_auto_compact")]
     pub notify_model_on_limit: bool,
     #[serde(default)]
