@@ -6,6 +6,8 @@ import { harnessColorClass } from "@/lib/harness";
 import { cn } from "@/lib/utils";
 import type { Entry } from "@/protocol/Entry";
 import type { Harness } from "@/protocol/Harness";
+import { loadThread, releaseThread } from "@/runtime/details";
+import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
 import { useShellLayout } from "@/shell/layout";
 import type { SubagentPhase } from "@/subagent/subagent.logic";
@@ -127,17 +129,40 @@ function LiveElapsed({ startedAt }: { startedAt: number }) {
   return <>{formatDuration(Math.max(0, now - startedAt))}</>;
 }
 
+/** Loads a scout's thread while it works, so its card can show the step it is on like any subagent's. */
+function useFollowThread(threadId: string | null, wanted: boolean) {
+  const selected = useSelection((s) => s.threadId === threadId);
+  const follow = wanted && threadId !== null && !selected;
+  useEffect(() => {
+    if (!follow) return;
+    void loadThread(threadId);
+    return () => {
+      if (useSelection.getState().threadId !== threadId) releaseThread(threadId);
+    };
+  }, [follow, threadId]);
+}
+
 function SubagentItemRow({
   item,
   active,
   standalone = false,
-  onOpen,
+  onOpen: open,
 }: {
   item: ResolvedSubagentNotice;
   active: boolean;
   standalone?: boolean;
   onOpen?: () => void;
 }) {
+  // A scout is a hidden side session: nothing to open.
+  const onOpen = item.scout ? undefined : open;
+  useFollowThread(item.threadId, item.scout && item.phase === "running");
+  // The picker's name for the model ("Claude Haiku 4.5"), not its id; the id is what shows for one the host no longer lists.
+  const modelName = useAppStore((state) =>
+    item.model === null
+      ? null
+      : (state.harnesses.find((info) => info.harness === item.harness)?.models.find((model) => model.id === item.model)
+          ?.name ?? item.model),
+  );
   const formattedTime =
     item.timestamp !== null && Number.isFinite(item.timestamp) && item.timestamp > 0
       ? formatMessageTimestamp(item.timestamp)
@@ -151,6 +176,9 @@ function SubagentItemRow({
       <span className="flex min-w-0 flex-1 flex-col text-left">
         <span className="min-w-0 truncate text-[13.5px] font-medium leading-[1.35] text-foreground">
           {item.title}
+          {item.scout && modelName !== null ? (
+            <span className="ml-2 text-[12px] font-normal text-subtle-foreground">{modelName}</span>
+          ) : null}
         </span>
         <span
           className={cn(

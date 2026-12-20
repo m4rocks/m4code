@@ -185,6 +185,14 @@ async fn run_bounded_worker(
     .await
     .map_err(|e| e.message)?;
 
+    // A scout runs on a hidden side thread, so say so in the parent's timeline. The card follows the thread live.
+    if spec.kind == "scout" {
+        host.session(&parent.id).send(Command::SubagentNotice {
+            text: format!("Context scout ({}).", spec.target.harness.name()),
+            thread_id: child.id.clone(),
+        });
+    }
+
     let session = host.running_session(&child.id).ok_or_else(|| {
         host.db.thread(&child.id).and_then(|t| t.status_reason).unwrap_or_else(|| "Worker failed to start.".into())
     })?;

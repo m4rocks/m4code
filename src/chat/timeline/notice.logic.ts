@@ -58,7 +58,7 @@ export function classifyNotice(input: {
     return { kind: "stopped", tone: "stopped", eyebrow: null, active: false };
   }
 
-  if (/^(Spawned subagent\b|Subagent\b.*(?:reported back|hit a usage limit))/i.test(trimmed)) {
+  if (/^(Spawned subagent\b|Context scout\b|Subagent\b.*(?:reported back|hit a usage limit))/i.test(trimmed)) {
     return { kind: "subagent", tone: "info", eyebrow: null, active: false };
   }
 

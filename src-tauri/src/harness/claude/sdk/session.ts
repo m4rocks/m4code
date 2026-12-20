@@ -149,7 +149,7 @@ export interface SessionStartParams {
   claudeOptions?: Record<string, unknown>;
 }
 
-const STEER_TOOL_GRACE_MS = 3_000;
+const STEER_TOOL_GRACE_MS = 1_000;
 const STEER_MOVE_RETRY_MS = 1_000;
 const STEER_MOVE_RETRY_WINDOW_MS = 15_000;
 const BACKGROUNDABLE_TOOLS = new Set(["Bash", "PowerShell", "Task", "Agent"]);
@@ -194,8 +194,10 @@ export class ClaudeSession {
   private readonly backgroundTasks = new Map<string, string>();
   /** Tool call ids running in the background whose initial `tool_result` must not mark them completed. */
   private readonly backgroundToolIds = new Set<string>();
-  /** Steer message uuids pushed into the active turn and not yet echoed back by Claude. */
+  /** Steer message uuids pushed into the active turn and not yet absorbed by Claude. */
   private readonly pendingSteers = new Set<string>();
+  /** Assistant messageId active when the latest steer was queued; a newer messageId means Claude absorbed it. */
+  private steeredAtMessageId: string | undefined;
   /** Top-level foreground tools that can be moved to the background so a steer is read sooner. */
   private readonly foregroundTools = new Map<string, ForegroundTool>();
   /** Pending delayed background-move timers keyed by toolUseId. */
@@ -629,6 +631,7 @@ export class ClaudeSession {
       case "user": {
         const parentId = msg.parent_tool_use_id;
         if (typeof msg.uuid === "string" && this.pendingSteers.delete(msg.uuid) && this.pendingSteers.size === 0) {
+          this.steeredAtMessageId = undefined;
           this.clearSteerBackgroundMoves();
         }
         const content = (msg.message as { content?: unknown[] })?.content;
@@ -731,7 +734,20 @@ export class ClaudeSession {
     const type = event.type;
     if (type === "message_start") {
       const msg = event.message as { id?: string } | undefined;
-      this.currentMessageId = typeof msg?.id === "string" ? msg.id : undefined;
+      const nextMessageId = typeof msg?.id === "string" ? msg.id : undefined;
+      if (this.pendingSteers.size > 0 && nextMessageId) {
+        if (this.steeredAtMessageId === undefined) {
+          // Steer arrived before the first assistant message began; wait for the following step.
+          this.steeredAtMessageId = nextMessageId;
+        } else if (nextMessageId !== this.steeredAtMessageId) {
+          // Claude absorbs mid-turn steers as queued_command attachments without echoing a `user` uuid;
+          // advancing to a new assistant message proves the steer was delivered.
+          this.pendingSteers.clear();
+          this.steeredAtMessageId = undefined;
+          this.clearSteerBackgroundMoves();
+        }
+      }
+      this.currentMessageId = nextMessageId;
       this.streamedText = false;
       this.streamedThinking = false;
       this.streamingTools.clear();
@@ -975,12 +991,15 @@ export class ClaudeSession {
       message: { role: "user", content },
       parent_tool_use_id: null,
       session_id: this.sessionId,
-      // "now" can interrupt a reply or a tool that cannot move to the background.
-      priority: "next",
+      // "now" is Claude Code's urgent mid-turn steering priority: it detaches interruptible tools
+      // (such as WebFetch/WebSearch) and delivers at the very next step boundary instead of waiting passively.
+      priority: "now",
+      origin: { kind: "human" },
       uuid,
       ...(isPathPrompt ? { client_composed: true as const } : {}),
     };
     this.pendingSteers.add(uuid);
+    this.steeredAtMessageId = this.currentMessageId;
     this.queue.push(userMessage);
     this.scheduleSteerBackgroundMoves();
     return { outcome: "injected" };
@@ -1020,6 +1039,7 @@ export class ClaudeSession {
 
   private resetTurnSteeringState(): void {
     this.pendingSteers.clear();
+    this.steeredAtMessageId = undefined;
     this.foregroundTools.clear();
     this.clearSteerBackgroundMoves();
   }
@@ -1054,7 +1074,12 @@ export class ClaudeSession {
           return;
         }
         try {
-          const moved = await this.queryRuntime.backgroundTasks(toolUseId);
+          let moved = await this.queryRuntime.backgroundTasks(toolUseId);
+          if (!moved) {
+            // Some Claude CLI builds/shells do not match individual tool_use_id; fall back to
+            // backgrounding all foreground tasks (Ctrl+B equivalent) once this is the final tool in the batch.
+            moved = await this.queryRuntime.backgroundTasks();
+          }
           if (moved) {
             current.backgrounded = true;
             return;

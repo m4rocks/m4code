@@ -266,9 +266,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
   // acknowledging a pending send (same visible count) does not restart the scroll.
   let userCount = 0;
   let latestUserIndex: number | undefined;
-  let liveIndex: number | undefined;
   for (const [index, item] of items.entries()) {
-    if (item.kind === "activity" && item.block.live) liveIndex = index;
     if (item.kind !== "row" || item.row.kind !== "user") continue;
     userCount += 1;
     latestUserIndex = index;
@@ -283,9 +281,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
       anchored: newTurn || (turn.anchored && userCount === turn.count),
     });
   }
-  // Keep Working and Stop in view while the new bubble waits below the live trace.
-  const anchor = readOnly ? undefined : liveIndex !== undefined && latestUserIndex !== undefined
-    ? Math.min(liveIndex, latestUserIndex) : latestUserIndex;
+  const anchor = readOnly ? undefined : latestUserIndex;
   // The sent bubble rises in once per turn: a row remounted by the virtualizer must not play it again.
   const [animated, setAnimated] = useState<number | null>(null);
 
@@ -338,7 +334,8 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
       if (progress < 1) {
         frame = requestAnimationFrame(move);
       } else {
-        follow.current = "idle";
+        follow.current = "latest";
+        scroller.scrollTop = scroller.scrollHeight;
       }
     };
     move();
@@ -383,7 +380,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
   );
 
   // Keep the bottom in view as estimates become measurements, even if the mobile pane
-  // starts hidden. A keyboard resize or streaming reply should move only an explicitly pinned view.
+  // starts hidden. A keyboard resize or streaming reply should move only a pinned view.
   useLayoutEffect(() => {
     const scroller = scrollRef.current;
     const content = contentRef.current;
@@ -399,6 +396,15 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
     sizes.observe(scroller);
     return () => sizes.disconnect();
   }, [anchorTarget, loaded]);
+
+  // Pin before paint when virtualized rows grow while following the bottom.
+  useLayoutEffect(() => {
+    const scroller = scrollRef.current;
+    if (!scroller || !loaded) return;
+    if (follow.current === "latest" || follow.current === "opening") {
+      scroller.scrollTop = scroller.scrollHeight;
+    }
+  }, [height, loaded]);
 
   const onToggleFold = useCallback((key: string) => dispatch({ type: "toggle", key }), []);
   const onStopTurn = useCallback(() => {
@@ -448,14 +454,20 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
           onScrollEnd={() => { userScrolling.current = false; }}
           onWheel={(event) => {
             if (event.deltaY > 0 && atEnd) follow.current = "latest";
-            else beginScroll();
+            else {
+              beginScroll();
+              if (event.deltaY < 0) follow.current = "idle";
+            }
           }}
           onTouchMove={beginScroll}
           onPointerDown={(event) => {
             if (event.pointerType === "mouse" && event.target === event.currentTarget) beginScroll();
           }}
           onKeyDown={(event) => {
-            if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) beginScroll();
+            if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) {
+              beginScroll();
+              if (["ArrowUp", "PageUp", "Home"].includes(event.key)) follow.current = "idle";
+            }
           }}
           aria-label={readOnly ? "Subagent conversation" : "Conversation"}
           // On desktop, a click anywhere in the conversation puts the caret back in the message box, unless it was a

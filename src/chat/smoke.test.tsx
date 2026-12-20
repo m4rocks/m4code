@@ -528,7 +528,29 @@ describe("ChatTimeline", () => {
     }
   });
 
-  it("anchors a newly sent message at the top and does not autoscroll while the agent streams", () => {
+  function mountClampedScroller(scroller: HTMLElement, clientHeight: number, getContentHeight: () => number) {
+    const content = scroller.firstElementChild as HTMLElement;
+    const effectiveScrollHeight = () => {
+      const match = content.style.minHeight.match(/calc\(100% \+ (\d+(?:\.\d+)?)px\)/);
+      const min = match ? clientHeight + Number.parseFloat(match[1]!) : 0;
+      return Math.max(getContentHeight(), min);
+    };
+    let top = 0;
+    Object.defineProperty(scroller, "scrollHeight", {
+      configurable: true,
+      get: effectiveScrollHeight,
+    });
+    Object.defineProperty(scroller, "scrollTop", {
+      configurable: true,
+      get: () => top,
+      set: (value: number) => {
+        top = Math.max(0, Math.min(value, Math.max(0, effectiveScrollHeight() - clientHeight)));
+      },
+    });
+    return content;
+  }
+
+  it("anchors a newly sent message at the top and follows the bottom as the agent works until the user scrolls up", () => {
     const originalMatchMedia = window.matchMedia.bind(window);
     window.matchMedia = ((query: string) =>
       query === "(prefers-reduced-motion: reduce)"
@@ -539,11 +561,19 @@ describe("ChatTimeline", () => {
             removeEventListener: () => {},
           } as unknown as MediaQueryList)
         : originalMatchMedia(query)) as typeof window.matchMedia;
-    let currentScrollHeight = 480;
-    Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
-      configurable: true,
-      get: () => currentScrollHeight,
+    let resize: () => void = () => {};
+    vi.stubGlobal("ResizeObserver", class extends ResizeObserver {
+      private callback: ResizeObserverCallback;
+      constructor(callback: ResizeObserverCallback) {
+        super(callback);
+        this.callback = callback;
+      }
+      override observe(element: Element) {
+        if (element.getAttribute("aria-label") === "Conversation") resize = () => this.callback([], this);
+      }
     });
+    let contentHeight = 480;
+    const clientHeight = 480;
     Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
       configurable: true,
       get: () => 120,
@@ -559,19 +589,20 @@ describe("ChatTimeline", () => {
       renderChat();
 
       const scroller = screen.getByLabelText("Conversation");
-      // Send a second user message: it should anchor at the top of the viewport.
-      currentScrollHeight = 960;
+      const content = mountClampedScroller(scroller, clientHeight, () => contentHeight);
+
+      // Send a second user message: it anchors at the top of the viewport.
+      contentHeight = 520;
       act(() => {
         usePendingSends.getState().add({ threadId: "t1", text: "Second question", after: 2 });
       });
 
       const anchoredTop = scroller.scrollTop;
       expect(anchoredTop).toBeGreaterThan(0);
-      const content = scroller.firstElementChild as HTMLElement;
       expect(content.style.minHeight).toBe(`calc(100% + ${anchoredTop}px)`);
 
-      // Host acknowledges the message and streams a growing reply: scrollTop must stay anchored at the user bubble.
-      currentScrollHeight = 1400;
+      // While the agent's reply still fits below the bubble, the bubble stays at the top.
+      contentHeight = clientHeight + anchoredTop;
       act(() => {
         useAppStore.getState().setDetails("t1", {
           ...detail,
@@ -580,19 +611,16 @@ describe("ChatTimeline", () => {
             { User: "First question" },
             { Agent: "First answer" },
             { User: "Second question" },
-            { Agent: "Streaming paragraph one..." },
+            { Agent: "Short reply..." },
           ],
           state: { ...detail.state!, pending: [], queued: [], turnStartedAt: Date.now() },
         });
       });
+      act(resize);
       expect(scroller.scrollTop).toBe(anchoredTop);
 
-      // User scrolls down while the agent keeps streaming: scrollTop stays where the user scrolled it.
-      scroller.scrollTop = 920;
-      fireEvent.wheel(scroller);
-      fireEvent.scroll(scroller);
-
-      currentScrollHeight = 2000;
+      // Once the agent's work grows past the viewport, the timeline automatically scrolls down to follow it.
+      contentHeight = 1400;
       act(() => {
         useAppStore.getState().setDetails("t1", {
           ...detail,
@@ -601,15 +629,163 @@ describe("ChatTimeline", () => {
             { User: "First question" },
             { Agent: "First answer" },
             { User: "Second question" },
-            { Agent: "Streaming paragraph one...\n\nStreaming paragraph two with much more text." },
+            { Agent: "Streaming paragraph one...\n\nStreaming paragraph two." },
           ],
           state: { ...detail.state!, pending: [], queued: [], turnStartedAt: Date.now() },
         });
       });
-      expect(scroller.scrollTop).toBe(920);
+      act(resize);
+      expect(scroller.scrollTop).toBe(1400 - clientHeight);
+
+      // User scrolls up while the agent keeps streaming: autoscroll stops and scrollTop stays put.
+      fireEvent.wheel(scroller, { deltaY: -120 });
+      scroller.scrollTop = 400;
+      fireEvent.scroll(scroller);
+
+      contentHeight = 2000;
+      act(() => {
+        useAppStore.getState().setDetails("t1", {
+          ...detail,
+          summary: { ...detail.summary, status: "working" },
+          entries: [
+            { User: "First question" },
+            { Agent: "First answer" },
+            { User: "Second question" },
+            { Agent: "Streaming paragraph one...\n\nStreaming paragraph two.\n\nEven more text." },
+          ],
+          state: { ...detail.state!, pending: [], queued: [], turnStartedAt: Date.now() },
+        });
+      });
+      act(resize);
+      expect(scroller.scrollTop).toBe(400);
+    } finally {
+      vi.unstubAllGlobals();
+      window.matchMedia = originalMatchMedia;
+      Reflect.deleteProperty(HTMLElement.prototype, "offsetHeight");
+      usePendingSends.setState({ byThread: {} });
+    }
+  });
+
+  it("anchors an unread steered message at the top even while a live trace sits above it", () => {
+    const originalMatchMedia = window.matchMedia.bind(window);
+    window.matchMedia = ((query: string) =>
+      query === "(prefers-reduced-motion: reduce)"
+        ? ({
+            matches: true,
+            media: query,
+            addEventListener: () => {},
+            removeEventListener: () => {},
+          } as unknown as MediaQueryList)
+        : originalMatchMedia(query)) as typeof window.matchMedia;
+    const clientHeight = 480;
+    Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+      configurable: true,
+      get: () => 120,
+    });
+    try {
+      usePendingSends.setState({ byThread: {} });
+      useAppStore.getState().setDetails("t1", {
+        ...detail,
+        summary: { ...detail.summary, status: "working" },
+        entries: [
+          { User: "First question" },
+          {
+            Tool: {
+              id: "read-1",
+              title: "Read tokenizer.rs",
+              kind: "read",
+              status: "Running",
+              content: [],
+              locations: [],
+              subagent: null,
+            },
+          },
+          { Agent: "Working on it..." },
+        ],
+        state: { ...detail.state!, pending: [], queued: [], turnStartedAt: Date.now() },
+      });
+      renderChat();
+
+      const scroller = screen.getByLabelText("Conversation");
+      const content = mountClampedScroller(scroller, clientHeight, () => 480);
+      // Send a steered message while the turn is still running and the agent has not read it yet.
+      act(() => {
+        usePendingSends.getState().add({
+          threadId: "t1",
+          text: "Steer to the top",
+          origin: { kind: "steer" },
+          after: 3,
+        });
+      });
+
+      const steeredRow = screen.getByText("Steer to the top").closest("[data-index]") as HTMLElement;
+      const steeredTop = Number.parseFloat(steeredRow.style.top) - 16;
+      expect(steeredTop).toBeGreaterThan(0);
+      expect(scroller.scrollTop).toBe(steeredTop);
+      expect(content.style.minHeight).toBe(`calc(100% + ${steeredTop}px)`);
+
+      // Host moves the unread steer into the deferred steer queue: scroll stays anchored on the steered message.
+      act(() => {
+        useAppStore.getState().setDetails("t1", {
+          ...detail,
+          summary: { ...detail.summary, status: "working" },
+          entries: [
+            { User: "First question" },
+            {
+              Tool: {
+                id: "read-1",
+                title: "Read tokenizer.rs",
+                kind: "read",
+                status: "Running",
+                content: [],
+                locations: [],
+                subagent: null,
+              },
+            },
+            { Agent: "Working on it..." },
+          ],
+          state: {
+            ...detail.state!,
+            pending: [],
+            queued: [{ id: "q-steer", text: "Steer to the top", attachments: [], createdAt: 5, origin: { kind: "steer" } }],
+            turnStartedAt: Date.now(),
+          },
+        });
+      });
+      expect(scroller.scrollTop).toBe(steeredTop);
+      expect(content.style.minHeight).toBe(`calc(100% + ${steeredTop}px)`);
+
+      // Host echoes the steer into entries before the agent produces output after it: still anchored on the steered message.
+      act(() => {
+        useAppStore.getState().setDetails("t1", {
+          ...detail,
+          summary: { ...detail.summary, status: "working" },
+          entries: [
+            { User: "First question" },
+            {
+              Tool: {
+                id: "read-1",
+                title: "Read tokenizer.rs",
+                kind: "read",
+                status: "Running",
+                content: [],
+                locations: [],
+                subagent: null,
+              },
+            },
+            { Agent: "Working on it..." },
+            { User: "Steer to the top" },
+          ],
+          entryOrigins: [null, null, null, { kind: "steer" }],
+          state: { ...detail.state!, pending: [], queued: [], turnStartedAt: Date.now() },
+        });
+      });
+      expect(scroller.scrollTop).toBe(steeredTop);
+      expect(content.style.minHeight).toBe(`calc(100% + ${steeredTop}px)`);
     } finally {
       window.matchMedia = originalMatchMedia;
       Reflect.deleteProperty(HTMLElement.prototype, "offsetHeight");
+      usePendingSends.setState({ byThread: {} });
     }
   });
 });

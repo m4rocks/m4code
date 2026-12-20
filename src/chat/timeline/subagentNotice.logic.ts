@@ -14,7 +14,8 @@ import { thoughtPreview, type TimelineRow } from "./timeline.logic";
  * into rich, live-linked rows that group consecutive spawns into one collapsible stack.
  */
 
-export type SubagentNoticeAction = "spawned" | "reported" | "limited";
+/** `scouted` is a Context Scout: a hidden read-only side session, shown as a card that never opens a pane. */
+export type SubagentNoticeAction = "spawned" | "reported" | "limited" | "scouted";
 
 export interface ParsedSubagentNotice {
   action: SubagentNoticeAction;
@@ -33,6 +34,10 @@ export interface ResolvedSubagentNotice {
   title: string;
   /** Live current step while working, report snippet when available, else model or terminal label. */
   subtitle: string;
+  /** Model the child runs on, when known. */
+  model: string | null;
+  /** True for a Context Scout: a card like any subagent's, but there is no pane to open. */
+  scout: boolean;
   phase: SubagentPhase;
   /** Timestamp for the right-aligned clock label (notice time, or child's last activity / creation). */
   timestamp: number | null;
@@ -54,6 +59,7 @@ export interface SubagentGroupSummary {
 const SPAWNED_RE = /^Spawned subagent\s+(.+?)\s*\(([^()]+)\)\.?$/i;
 const REPORTED_RE = /^Subagent\s+(.+?)\s*\(([^()]+)\)\s+reported back\.?$/i;
 const LIMITED_RE = /^Subagent\s+(.+?)\s*\(([^()]+)\)\s+hit a usage limit\.?$/i;
+const SCOUT_RE = /^Context scout\s*\(([^()]+)\)\.?$/i;
 const HIDDEN_REPORT_RE = /^\[m4code notice\]\s+Subagent\s+(\S+)\s+\([^)]+\)\s+(?:reported back|ran out of usage and could not finish):\s*\n+([\s\S]+)$/i;
 const STARTED_SUBAGENT_RE = /Started subagent\s+(\S+)\s+on\s+([^.\n]+)/i;
 
@@ -64,6 +70,11 @@ export function harnessFromName(name: string): Harness | null {
 
 export function parseSubagentNotice(text: string): ParsedSubagentNotice | null {
   const trimmed = text.trim();
+  const scouted = SCOUT_RE.exec(trimmed);
+  if (scouted !== null) {
+    const harnessName = scouted[1]!.trim();
+    return { action: "scouted", title: "Context scout", harnessName, harness: harnessFromName(harnessName) };
+  }
   const spawned = SPAWNED_RE.exec(trimmed);
   if (spawned !== null) {
     const title = spawned[1]!.trim();
@@ -217,7 +228,7 @@ export function resolveSubagentNotices(
     } else if (report.childId !== null && threads[report.childId] !== undefined) {
       child = threads[report.childId];
       claimed.add(child.id);
-    } else if (parsed !== null) {
+    } else if (parsed !== null && parsed.action !== "scouted") {
       const harnessMatches = (candidate: ThreadSummary) =>
         parsed.harness === null || candidate.harness === parsed.harness;
 
@@ -290,7 +301,9 @@ export function resolveSubagentNotices(
       (resolvedThreadId !== null ? latestReportPreviewForChild(parentEntries, resolvedThreadId) : null);
     const action: SubagentNoticeAction = parsed?.action ?? "spawned";
     const harness: Harness = child?.harness ?? parsed?.harness ?? parent?.harness ?? "claude";
-    const title = child?.title ?? parsed?.title ?? notice.text;
+    const scout = action === "scouted";
+    // A scout's thread title is the host's working label; the card always says what it is.
+    const title = scout ? "Context scout" : (child?.title ?? parsed?.title ?? notice.text);
     const detail = child !== undefined ? details[child.id] : undefined;
 
     const phase: SubagentPhase =
@@ -303,6 +316,8 @@ export function resolveSubagentNotices(
     let subtitle: string;
     if (phase === "running" && child !== undefined) {
       subtitle = subagentCurrentStep(child, detail);
+    } else if (scout && phase === "done") {
+      subtitle = "Gathered context for this task";
     } else if (phase === "limited") {
       subtitle = child?.statusReason ?? reportPreview ?? "Usage limit reached";
     } else if (reportPreview !== null) {
@@ -343,6 +358,8 @@ export function resolveSubagentNotices(
       harness,
       title,
       subtitle,
+      model: child?.model ?? null,
+      scout,
       phase,
       timestamp,
       startedAt,
@@ -354,11 +371,11 @@ export function resolveSubagentNotices(
 export function phaseLabel(phase: SubagentPhase, action: SubagentNoticeAction): string {
   switch (phase) {
     case "running":
-      return "Working";
+      return action === "scouted" ? "Scouting" : "Working";
     case "waiting":
       return "Needs input";
     case "done":
-      return action === "reported" ? "Reported" : "Finished";
+      return action === "reported" ? "Reported" : action === "scouted" ? "Scouted" : "Finished";
     case "limited":
       return "Usage limit";
     case "failed":
@@ -372,7 +389,10 @@ export function summarizeSubagentGroup(items: ReadonlyArray<ResolvedSubagentNoti
   const count = items.length;
   const allReported = count > 0 && items.every((item) => item.action === "reported");
   const allLimited = count > 0 && items.every((item) => item.action === "limited");
-  const heading = allLimited
+  const allScouts = count > 0 && items.every((item) => item.scout);
+  const heading = allScouts
+    ? `${count} ${count === 1 ? "context scout" : "context scouts"}`
+    : allLimited
     ? `${count} ${count === 1 ? "subagent" : "subagents"} hit usage limit`
     : allReported
       ? `${count} ${count === 1 ? "subagent" : "subagents"} reported`
