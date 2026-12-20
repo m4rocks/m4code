@@ -490,7 +490,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
           <div
             ref={contentRef}
             className="relative w-full"
-            style={{ height, minHeight: !turn.anchored || anchorTarget === undefined ? undefined : `calc(100% + ${anchorTarget}px)` }}
+            style={{ height, minHeight: anchorTarget === undefined ? undefined : `calc(100% + ${anchorTarget}px)` }}
           >
             {virtualizer.getVirtualItems().map((virtual) => {
               const item = items[virtual.index]!;
