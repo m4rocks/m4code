@@ -303,7 +303,9 @@ fn cold(host: &Host, thread: &ThreadSummary) -> bool {
     match host.live_state(&thread.id).cache_expired {
         Some(expired) => expired,
         // No running session to ask (closed, or the host restarted): go by the last turn and the known lifetime.
-        None => meta["lastTurnEnd"].as_i64().zip(measured_minutes(host, thread)).is_some_and(|(last, minutes)| now_ms() - last > minutes * 60_000),
+        None => meta["lastTurnEnd"].as_i64()
+            .zip(crate::harness::compaction::cache_minutes(thread.harness, &Value::Null).or_else(|| measured_minutes(host, thread)))
+            .is_some_and(|(last, minutes)| now_ms() - last > minutes * 60_000),
     }
 }
 
@@ -492,17 +494,18 @@ pub(super) fn nudge(host: &Host, id: Option<&str>, harness: Option<&str>) -> Opt
         .filter_map(|h| Some((h.harness, headroom(host, h.harness, model_on(host, h.harness).as_deref())?))).collect();
     let (best, room) = others.iter().max_by(|a, b| a.1.left.total_cmp(&b.1.left)).cloned()?;
     let best_left = room.left;
+    let best_label = &room.label;
     let (name, other) = (current.name(), best.name());
     let soon = others.iter().filter(|(h, r)| thread.is_none() && *h != current && r.left >= 50.0 && r.left > left
         && r.reset.is_some_and(|end| end - now_ms() < 90 * 60_000)).max_by(|a, b| a.1.left.total_cmp(&b.1.left)).cloned();
     let (kind, text, target) = if left <= reserve && best_left >= left + 20.0 {
-        ("limit", format!("{name} has {left:.0}% of its {label} limit left (resets in {}). {other} has {best_left:.0}%.", until(reset)), best)
+        ("limit", format!("{name} has {left:.0}% of its {label} limit left (resets in {}). {other} has {best_left:.0}% of its {best_label} limit left.", until(reset)), best)
     } else if thread.as_ref().is_some_and(|t| cold(host, t)) && best_left >= left + 25.0 {
-        ("cache", format!("This session's cache has most likely expired, so switching costs little now. {other} has {best_left:.0}% left, {name} {left:.0}%."), best)
+        ("cache", format!("This session's cache has most likely expired, so switching costs little now. {other} has {best_left:.0}% of its {best_label} limit left; {name} has {left:.0}% of its {label} limit left."), best)
     } else if ahead >= 15.0 && best_left >= left + 25.0 {
-        ("pace", format!("At this pace {name} runs out before its {label} limit resets in {}. {other} has {best_left:.0}% left.", until(reset)), best)
+        ("pace", format!("At this pace {name} runs out before its {label} limit resets in {}. {other} has {best_left:.0}% of its {best_label} limit left.", until(reset)), best)
     } else if let Some((h, r)) = soon {
-        ("unused", format!("{} resets in {} with {:.0}% unused.", h.name(), until(r.reset), r.left), h)
+        ("unused", format!("{}'s {} limit resets in {} with {:.0}% unused.", h.name(), r.label, until(r.reset), r.left), h)
     } else {
         return None;
     };
@@ -627,24 +630,50 @@ mod tests {
     }
 
     #[test]
-    fn a_closed_session_goes_cold_by_its_last_turn_and_the_known_lifetime() {
+    fn closed_codex_sessions_use_the_known_thirty_minute_lifetime() {
         let (_dir, host) = host(json!({}), vec![]);
         let t = thread(&host, Harness::Codex, "gpt", None);
+        for (minutes, expired) in [(29, false), (31, true)] {
+            let mut meta = host.db.thread_meta(&t.id);
+            meta["lastTurnEnd"] = json!(now_ms() - minutes * 60_000);
+            host.db.set_thread_meta(&t.id, &meta);
+            assert_eq!(cold(&host, &t), expired);
+        }
+    }
+
+    #[test]
+    fn a_closed_session_goes_cold_by_its_last_turn_and_the_known_lifetime() {
+        let (_dir, host) = host(json!({}), vec![]);
+        let t = thread(&host, Harness::OpenCode, "gpt", None);
         let mut meta = host.db.thread_meta(&t.id);
         meta["lastTurnEnd"] = json!(now_ms() - 20 * 60_000);
         host.db.set_thread_meta(&t.id, &meta);
         assert!(!cold(&host, &t), "no lifetime known: never guessed");
         let row = |gap: i64, cached: u64, bust: bool| json!({"id": uuid::Uuid::now_v7().to_string(), "at": 1, "updated": 1, "role": "Manual",
-            "model": "gpt", "harness": "codex", "effort": "", "reason": "", "kind": "turn", "failed": false,
+            "model": "gpt", "harness": "opencode", "effort": "", "reason": "", "kind": "turn", "failed": false,
             "gap": gap * 1000, "input": 10_000, "cached": cached, "bust": bust});
         merge(&host, vec![row(600, 9_000, false), row(620, 0, false)]).unwrap();
         assert_eq!(measured_minutes(&host, &t), None, "a single hit and miss prove too little");
         merge(&host, vec![row(610, 9_000, false), row(650, 0, false), row(400, 0, true)]).unwrap();
         assert_eq!(measured_minutes(&host, &t), Some(10));
         assert!(cold(&host, &t));
-        assert_eq!(measured_minutes(&host, &thread(&host, Harness::Codex, "other", None)), None);
+        assert_eq!(measured_minutes(&host, &thread(&host, Harness::OpenCode, "other", None)), None);
         merge(&host, vec![row(800, 9_000, false)]).unwrap();
         assert_eq!(measured_minutes(&host, &t), None, "later hits contradict the expiry");
+    }
+
+    #[test]
+    fn suggestions_label_different_limiting_windows() {
+        let (_dir, host) = host(json!({}),
+            vec![info("codex", &[("gpt", &[])]), info("claude", &[("opus", &[])])]);
+        reading(&host, "codex", 95.0, HOUR);
+        reading(&host, "claude", 10.0, HOUR);
+        host.db.save_usage_window("claude", "seven_day", "7-day", Some(70.0), Some(now_ms() + 24 * HOUR), Some(10080));
+        let t = thread(&host, Harness::Codex, "gpt", None);
+        let n = nudge(&host, Some(&t.id), None).unwrap();
+        let text = n["text"].as_str().unwrap();
+        assert!(text.contains("5% of its 5-hour limit left"), "{text}");
+        assert!(text.contains("Claude Code has 30% of its 7-day limit left"), "{text}");
     }
 
     #[test]

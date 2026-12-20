@@ -1695,7 +1695,7 @@ impl Actor {
 
     fn arm_cache(&mut self, usage: &Value, schedule: bool) {
         use crate::harness::compaction::cache_minutes;
-        let reported = cache_minutes(usage);
+        let reported = cache_minutes(self.harness, usage);
         let reads = crate::harness::thread::TurnUsage::cache_reads(usage);
         if reported.is_some() || reads.unwrap_or_default() == 0 {
             self.reported_minutes = reported;
@@ -3609,7 +3609,7 @@ impl Actor {
             &self.id,
             status,
             reason.as_deref(),
-            status == ThreadStatus::Working,
+            status == ThreadStatus::Working && self.compaction.is_none(),
         );
         if status != ThreadStatus::Working && status != ThreadStatus::Starting {
             self.host.set_current_step(&self.id, None);
@@ -3971,7 +3971,8 @@ mod tests {
                 actor.on_event(update(json!({"sessionUpdate":"usage_update","used":used,"size":1_000_000}))).await;
                 actor.finish_turn(Ok(json!({"stopReason":"end_turn","usage":{"inputTokens":1_000_000}}))).await;
                 assert_eq!(actor.compaction.is_some(), used == 70_000, "{harness:?}");
-                assert!(actor.idle_due.is_none(), "no cache lifetime");
+                assert_eq!(actor.idle_due.is_some(), harness == Harness::Codex && used < 70_000,
+                    "only Codex has a known lifetime without cache-write fields");
             }
             assert!(actor.compaction.as_ref().unwrap().automatic);
             actor.on_event(update(json!({"sessionUpdate":"usage_update","used":72_000,"size":1_000_000}))).await;
@@ -4134,6 +4135,33 @@ mod tests {
         let row = host.db.thread(&stopped.id).unwrap();
         assert_eq!(row.status, ThreadStatus::Closed);
         assert_eq!(row.status_reason.as_deref(), Some("Stopped"));
+    }
+
+    #[tokio::test]
+    async fn snoozed_codex_compacts_before_its_thirty_minute_cache_expires() {
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::Codex);
+        let mut actor = actor(&host, &summary);
+        let _agent = connect(&mut actor);
+        host.set_setting("idle_compact", json!(true)).unwrap();
+        actor.thread.context = Some((253_428, 475_000));
+        actor.queue.push_back(message("hello"));
+        actor.send_next().await;
+        let before = now_ms();
+        actor.finish_turn(Ok(json!({"stopReason":"end_turn","usage":{"inputTokens":100,"cachedReadTokens":80}}))).await;
+        let snoozed = now_ms() + 86_400_000;
+        host.db.set_stamp(&summary.id, crate::store::db::Stamp::Snoozed, Some(snoozed));
+        let deadline = actor.cache_deadline.expect("Codex has a known 30-minute lifetime without cache-write fields");
+        assert!((before + 1_800_000..=now_ms() + 1_800_000).contains(&deadline));
+        assert!(actor.idle_due.is_some());
+        actor.check_idle(deadline - 30_001).await;
+        assert!(actor.compaction.is_none());
+        actor.check_idle(deadline - 30_000).await;
+        assert!(actor.compaction.is_some());
+        assert_eq!(host.db.thread(&summary.id).unwrap().snoozed_until, Some(snoozed));
+        actor.finish_turn(Ok(json!({"stopReason":"end_turn"}))).await;
+        assert_eq!(host.db.thread(&summary.id).unwrap().snoozed_until, Some(snoozed));
+        assert!(actor.idle_due.is_none());
     }
 
     #[tokio::test]
