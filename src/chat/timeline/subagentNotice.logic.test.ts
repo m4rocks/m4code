@@ -350,3 +350,48 @@ describe("resolveSubagentNotices & summarizeSubagentGroup", () => {
     });
   });
 });
+
+describe("context scout notices", () => {
+  const tool = (id: string, title: string, status: "Running" | "Done") =>
+    ({ Tool: { id, title, kind: "search", status, content: [], details: null, subagent: null } }) as unknown as Entry;
+
+  it("parses the scout notice", () => {
+    expect(parseSubagentNotice("Context scout (Claude Code).")).toEqual({
+      action: "scouted",
+      title: "Context scout",
+      harnessName: "Claude Code",
+      harness: "claude",
+    });
+  });
+
+  it("resolves a hidden side thread by id with its model and live step", () => {
+    const threads: Record<string, ThreadSummary> = {
+      "parent-1": thread({ id: "parent-1", title: "Parent", parentId: null, harness: "claude" }),
+      "scout-1": thread({
+        id: "scout-1",
+        title: "Context Scout",
+        harness: "claude",
+        model: "claude-haiku-4-5",
+        side: true,
+        status: "working",
+      }),
+    };
+    const details: Record<string, ThreadDetails> = {
+      "scout-1": {
+        entries: [tool("t1", "Read /repo/src/a.ts", "Done"), tool("t2", "Grep scout", "Running")],
+        state: null,
+      },
+    };
+    const notice = { ...noticeRow(3, "Context scout (Claude Code)."), threadId: "scout-1" };
+    const [item] = resolveSubagentNotices([notice], "parent-1", [], threads, details);
+    expect(item).toMatchObject({
+      scout: true,
+      threadId: "scout-1",
+      model: "claude-haiku-4-5",
+      phase: "running",
+      title: "Context scout",
+      subtitle: "Grep scout",
+    });
+    expect(summarizeSubagentGroup([item!]).heading).toBe("1 context scout");
+  });
+});
