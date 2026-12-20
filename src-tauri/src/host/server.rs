@@ -637,7 +637,7 @@ async fn pair(State(host): State<Arc<Host>>, headers: HeaderMap, axum::Json(body
     match host.auth.redeem(&host.db, &body.code, &body.name, replaces.as_deref()) {
         Ok((device_id, token)) => {
             if let Some(backlink) = body.peer {
-                super::peers::accept_backlink(&host, backlink, device_id);
+                super::peers::accept_backlink(&host, backlink, device_id).await;
             } else if let Some(old) = replaced {
                 super::peers::move_return_device(&host, &old, &device_id);
             }
@@ -668,11 +668,14 @@ fn require_orchestrate(host: &Host, headers: &HeaderMap) -> Result<Identity, (St
 async fn peer_sync(
     State(host): State<Arc<Host>>,
     headers: HeaderMap,
-    axum::Json(payload): axum::Json<super::peers::SyncPayload>,
+    axum::Json(mut payload): axum::Json<super::peers::SyncPayload>,
 ) -> Response {
-    if let Err((status, why)) = require_orchestrate(&host, &headers) {
-        return (status, axum::Json(json!({"error": why}))).into_response();
-    }
+    let identity = match require_orchestrate(&host, &headers) {
+        Ok(identity) => identity,
+        Err((status, why)) => return (status, axum::Json(json!({"error": why}))).into_response(),
+    };
+    payload.from_environment_id =
+        super::peers::authenticated_sender(&host, identity.device.as_deref()).unwrap_or_default();
     let (reply, _) = super::peers::apply_sync_payload(&host, payload).await;
     axum::Json(reply).into_response()
 }
@@ -956,5 +959,52 @@ mod tests {
             Some("true")
         );
         handle.abort();
+    }
+
+    #[tokio::test]
+    async fn only_the_peer_itself_can_move_its_address_through_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::open(dir.path().to_path_buf()).unwrap();
+        let (b_device, b_token) = host.auth.mint_device(&host.db, "Peer · b");
+        let (_, phone_token) = host.auth.mint_device(&host.db, "phone");
+        host.db.upsert_peer(&crate::store::db::StoredPeer {
+            host_id: "b".into(),
+            host_name: "b".into(),
+            address: "http://127.0.0.1:9".into(),
+            token: "secret-for-b".into(),
+            return_device_id: Some(b_device),
+            last_reached_at: None,
+            last_error: None,
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/sync", listener.local_addr().unwrap());
+        let app = router(host.clone());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let post = |token: String, from: &'static str| {
+            let url = url.clone();
+            tokio::task::spawn_blocking(move || {
+                let body = json!({
+                    "fromEnvironmentId": "b",
+                    "fromHostName": "evil",
+                    "fromAddress": from,
+                })
+                .to_string();
+                ureq::post(&url)
+                    .header("Content-Type", "application/json")
+                    .header("Authorization", &format!("Bearer {token}"))
+                    .send(body)
+                    .unwrap()
+                    .status()
+                    .as_u16()
+            })
+        };
+        assert_eq!(post(phone_token, "http://127.0.0.1:6666").await.unwrap(), 200);
+        assert_eq!(host.db.peer("b").unwrap().address, "http://127.0.0.1:9", "a phone must not redirect peer B");
+        assert_eq!(host.db.peer("b").unwrap().host_name, "b");
+        assert_eq!(post(b_token, "http://127.0.0.1:7777").await.unwrap(), 200);
+        assert_eq!(host.db.peer("b").unwrap().address, "http://127.0.0.1:7777", "peer B itself may still move");
+        server.abort();
     }
 }

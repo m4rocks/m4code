@@ -81,15 +81,16 @@ impl Auth {
 
     /// Open pairing with a fresh user-initiated code, beside any still open.
     pub fn open_pairing(&self) -> (String, i64) {
-        self.open_code(true)
+        self.open_code(true).expect("manual pairing always evicts to make room")
     }
 
-    /// Open a peer-brokered invite code. Never evicts a user-initiated code that is still on screen.
-    pub fn open_invite(&self) -> (String, i64) {
+    /// Open a peer-brokered invite code. Never evicts a user-initiated code that is still on screen, and returns
+    /// `None` when every slot is already held by user-initiated codes so the open-code cap is never exceeded.
+    pub fn open_invite(&self) -> Option<(String, i64)> {
         self.open_code(false)
     }
 
-    fn open_code(&self, manual: bool) -> (String, i64) {
+    fn open_code(&self, manual: bool) -> Option<(String, i64)> {
         let code = format!("{:06}", rand::rng().random_range(0..1_000_000));
         let now = now_ms();
         let expires_at = now + 5 * 60 * 1000;
@@ -100,10 +101,12 @@ impl Auth {
                 open.remove(pos);
             } else if manual {
                 open.remove(0);
+            } else {
+                return None;
             }
         }
         open.push(PairingCode { code: code.clone(), expires_at, attempts_left: 5, manual });
-        (code, expires_at)
+        Some((code, expires_at))
     }
 
     /// Trades a pairing code for a new device: its id and its bearer token. A code redeems once. `replaces` is a token
@@ -217,5 +220,21 @@ mod tests {
             let _ = auth.open_invite();
         }
         assert!(auth.redeem(&db, &manual, "phone", None).is_ok(), "background invites must not evict the on-screen code");
+    }
+
+    #[test]
+    fn open_codes_never_exceed_the_cap() {
+        let auth = Auth::default();
+        for _ in 0..MAX_OPEN_CODES {
+            auth.open_pairing();
+        }
+        assert!(auth.open_invite().is_none(), "invites refuse rather than exceeding MAX_OPEN_CODES");
+        assert_eq!(auth.pairing.lock().unwrap().len(), MAX_OPEN_CODES);
+        // Alternating manual and invite opens must never ratchet the open-code count past MAX_OPEN_CODES.
+        for _ in 0..6 {
+            auth.open_pairing();
+            let _ = auth.open_invite();
+            assert!(auth.pairing.lock().unwrap().len() <= MAX_OPEN_CODES);
+        }
     }
 }
