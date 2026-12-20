@@ -221,6 +221,21 @@ fn read_only_permission_handling_and_opencode_config() {
     assert_eq!(permission(&options, false), json!({ "outcome": "selected", "optionId": "decline" }));
     assert_eq!(permission(&options, true), json!({ "outcome": "selected", "optionId": "allow_once" }));
     assert_eq!(permission(&json!([{ "optionId": "yes", "kind": "allow_once" }]), false), json!({ "outcome": "cancelled" }));
+    // Kind priority beats option order, and read-only refusal never selects `reject_always`.
+    let always_first = json!([
+        { "optionId": "allow_always", "kind": "allow_always" },
+        { "optionId": "allow_once", "kind": "allow_once" },
+        { "optionId": "reject_always", "kind": "reject_always" },
+        { "optionId": "reject_once", "kind": "reject_once" },
+    ]);
+    assert_eq!(permission(&always_first, true), json!({ "outcome": "selected", "optionId": "allow_once" }));
+    assert_eq!(permission(&always_first, false), json!({ "outcome": "selected", "optionId": "reject_once" }));
+    assert_eq!(permission(&json!([{ "optionId": "reject_always", "kind": "reject_always" }]), false), json!({ "outcome": "cancelled" }));
+    // An option merely named `decline` with a non-reject_once kind must never be selected.
+    assert_eq!(
+        permission(&json!([{ "optionId": "decline", "kind": "allow_once" }, { "optionId": "decline", "kind": "reject_always" }]), false),
+        json!({ "outcome": "cancelled" })
+    );
 
     let mut says = opening();
     says.extend([
