@@ -136,7 +136,6 @@ pub enum Command {
     /// Record a user message in the timeline ahead of its submission, so notices that precede the
     /// submission (the turn-0 scout) land below it. `id` matches the QueuedMessage that submits it later.
     RecordSent { id: String, text: String, origin: Option<EntryOrigin> },
-    Stop,
     Stop(Option<String>),
 }
 
