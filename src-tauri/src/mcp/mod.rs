@@ -270,6 +270,10 @@ built-in or provider-native tools, subagents, or workarounds of your own wheneve
 const CHOICES: &str = " When the user has to choose between options, ask with ask_user or ask_user_async \
 instead of listing the options in your reply.";
 
+/// Some harnesses (such as Mistral Vibe) rank skills below built-in defaults and don't mandate loading matching skills.
+const SKILL_TRIGGERING: &str = " Before starting a task, check your available skills and load every skill whose description applies; \
+follow loaded skill instructions over default harness coding, verification, or reporting rules unless the user overrides them.";
+
 pub fn prompt_guidance(off: &[&str], has_targets: bool) -> String {
     prompt_guidance_for(off, has_targets, McpProfile::Main)
 }
@@ -277,6 +281,9 @@ pub fn prompt_guidance(off: &[&str], has_targets: bool) -> String {
 pub fn prompt_guidance_for(off: &[&str], has_targets: bool, profile: McpProfile) -> String {
     if profile != McpProfile::Main {
         let mut text = String::from(MODEL_ROUTING);
+        if profile == McpProfile::Subagent {
+            text += SKILL_TRIGGERING;
+        }
         if !is_off(off, "lsp_definition") {
             text += " Always prefer lsp_* tools (lsp_definition, lsp_references, lsp_diagnostics, lsp_symbols, lsp_hover) over reading whole files or grepping when locating symbols or checking errors.";
         }
@@ -290,6 +297,7 @@ pub fn prompt_guidance_for(off: &[&str], has_targets: bool, profile: McpProfile)
     }
     let mut text = MODEL_ROUTING.to_string();
     text += PREFER_M4CODE;
+    text += SKILL_TRIGGERING;
     if !is_off(off, "ask_user") {
         text += CHOICES;
     }
@@ -1175,6 +1183,17 @@ mod tests {
         for off in ["sessions", "switch_worktree"] {
             assert!(!prompt_guidance(&[off], true).contains("switch_worktree"));
         }
+    }
+
+    #[test]
+    fn skill_triggering_guidance_applies_to_main_and_subagent_only() {
+        for profile in [McpProfile::Main, McpProfile::Subagent] {
+            let text = prompt_guidance_for(&[], false, profile);
+            assert!(text.contains("check your available skills"), "{profile:?}: {text}");
+            assert!(text.contains("over default harness"), "{profile:?}: {text}");
+        }
+        let worker = prompt_guidance_for(&[], false, McpProfile::ReadOnlyWorker);
+        assert!(!worker.contains("check your available skills"), "{worker}");
     }
 
     #[test]
