@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 
 import { useAppStore } from "@/runtime/store";
@@ -172,6 +172,30 @@ describe("ModelPicker favorites", () => {
     fireEvent.click(options[0]);
     expect(onPickModel).toHaveBeenCalledWith(models[2]);
     expect(screen.getByPlaceholderText("Search models")).toBeTruthy();
+  });
+
+  it("draws a default option that names a model with that model's harness logo and name", () => {
+    render(
+      <ModelPicker
+        picker={{
+          ...makePicker(),
+          defaultOption: {
+            label: "Settings default",
+            selected: true,
+            model: { harness: "claude", name: "Claude Sonnet" },
+            onPick: vi.fn(),
+          },
+        }}
+        favorites={[]}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Model: Claude Sonnet/ }));
+
+    const option = screen.getAllByRole("option")[0];
+    expect(option.textContent).toContain("Settings default");
+    expect(option.textContent).toContain("Claude Sonnet");
+    expect(within(option).getByLabelText("Claude Code")).toBeTruthy();
   });
 
   it("reads persisted favorites from store settings by default", () => {
