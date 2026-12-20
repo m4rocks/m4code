@@ -133,6 +133,9 @@ pub enum Command {
     Notice(String),
     /// Append a subagent notice linked to its child session id.
     SubagentNotice { text: String, thread_id: String },
+    /// Record a user message in the timeline ahead of its submission, so notices that precede the
+    /// submission (the turn-0 scout) land below it. `id` matches the QueuedMessage that submits it later.
+    RecordSent { id: String, text: String, origin: Option<EntryOrigin> },
     Stop(Option<String>),
 }
 
@@ -354,6 +357,10 @@ struct Actor {
     /// How the user messages that did not come from the composer arrived, by entry index (`EntryOrigin`).
     origins: BTreeMap<usize, EntryOrigin>,
     queue: VecDeque<QueuedMessage>,
+    /// User entries recorded ahead of their submission (the turn-0 scout), by message id and entry index.
+    /// send_next starts such a turn at the recorded index instead of appending a duplicate, and nothing
+    /// overtakes it while it is pending. A rewind tail-cut invalidates the record by removing the entry.
+    prerecorded: HashMap<String, usize>,
     turn: Option<Turn>,
     turn_started_at: Option<i64>,
     compaction: Option<Compaction>,
@@ -467,6 +474,7 @@ async fn run(
             .filter_map(|(at, origin)| Some((at, origin?)))
             .collect(),
         queue: host.db.queued(&id).into(),
+        prerecorded: HashMap::new(),
         turn: None,
         turn_started_at: None,
         compaction: None,
@@ -541,7 +549,10 @@ async fn run(
                         break;
                     }
                     if let Command::StopIfIdle(reply) = command {
-                        let idle = actor.turn.is_none() && actor.queue.is_empty() && actor.waiting.is_empty();
+                        // A recorded message still waiting for its submission (the turn-0 scout) keeps the
+                        // actor busy: stopping now would lose the record and duplicate the entry on return.
+                        let idle = actor.turn.is_none() && actor.queue.is_empty() && actor.waiting.is_empty()
+                            && !actor.has_pending_prerecorded();
                         if reply.send(idle).is_ok() && idle {
                             stopping = true;
                             break;
@@ -1052,7 +1063,8 @@ impl Actor {
             Command::Brief(reply) => {
                 if reply.is_closed() || self.turn.is_some() || self.gone || !self.queue.is_empty()
                     || !self.waiting.is_empty() || self.connection.is_none() || self.session_id.is_none()
-                    || self.seed_history || self.cache_deadline.is_some_and(|end| end <= now_ms())
+                    || self.seed_history || self.has_pending_prerecorded()
+                    || self.cache_deadline.is_some_and(|end| end <= now_ms())
                 {
                     let _ = reply.send(None);
                     return;
@@ -1077,6 +1089,7 @@ impl Actor {
                     // Cleanup is conditional on the current GitHub check. Never persist it in the user queue.
                     if !self.gone && self.connection.is_some() && self.session_id.is_some()
                         && self.turn.is_none() && self.queue.is_empty() && self.waiting.is_empty()
+                        && !self.has_pending_prerecorded()
                         && self.host.settings().auto_archive_github
                     {
                         if self.host.thread_is_viewed(&self.id) {
@@ -1088,7 +1101,14 @@ impl Actor {
                     }
                     return;
                 }
-                self.submit(message, steer, false).await;
+                // A message recorded ahead of its submission (the turn-0 scout) goes to the front, so
+                // nothing queued while it was pending overtakes it. It is persisted here because
+                // submit's promoted path skips the store, which only already holds SendQueued items.
+                let recorded = self.prerecorded_at(&message.id).is_some();
+                if recorded {
+                    self.host.db.enqueue(&self.id, &message);
+                }
+                self.submit(message, steer, recorded).await;
             }
             Command::Interrupt => {
                 self.steer_restarting = false;
@@ -1289,6 +1309,14 @@ impl Actor {
                 self.changed(at);
                 self.save();
             }
+            Command::RecordSent { id, text, origin } => {
+                // The turn-0 scout records the user's message before its own notice, so the card lands
+                // below the message; the submission that follows reuses the recorded entry.
+                if let Some(at) = self.sent(text, origin, None) {
+                    self.prerecorded.insert(id, at);
+                    self.save();
+                }
+            }
             Command::SendQueued(id) => {
                 let Some(at) = self.queue.iter().position(|m| m.id == id) else { return };
                 let message = self.queue.remove(at).unwrap();
@@ -1296,7 +1324,13 @@ impl Actor {
             }
             Command::RemoveQueued(id) => {
                 self.queue.retain(|m| m.id != id);
+                // Removing the pending recorded message lifts the gate that waits for it, releasing
+                // whatever the gate was holding.
+                let lifted = self.prerecorded.remove(&id).is_some();
                 self.host.db.set_queued(&id, "cancelled", None);
+                if lifted {
+                    self.send_next().await;
+                }
             }
             Command::Truncate(len) => {
                 self.interrupt();
@@ -1316,8 +1350,7 @@ impl Actor {
                 self.generation += 1;
                 // What the rows below the cut still owe goes out first, so the truncate lands after it.
                 self.flush_publish();
-                self.thread.entries.truncate(len);
-                self.origins.retain(|&at, _| at < len);
+                self.cut_entries(len);
                 self.dirty = Some(self.dirty.map_or(len, |d| d.min(len)));
                 self.save();
                 self.host.publish_thread(
@@ -1508,7 +1541,7 @@ impl Actor {
                         if let Some(turn) = self.turn.as_mut() {
                             turn.generation = generation;
                         }
-                        self.sent(
+                        let _ = self.sent(
                             message.text.clone(),
                             Some(message.origin.clone().unwrap_or(EntryOrigin::Steer)),
                             Some(prompt_text(&prompt)),
@@ -1544,7 +1577,7 @@ impl Actor {
                         match deadline("steering the session", reply).await {
                             Ok(result) if result["outcome"] == "injected" => {
                                 // A message from another session keeps saying so; otherwise it reads as steered in.
-                                self.sent(
+                                let _ = self.sent(
                                     message.text.clone(),
                                     Some(message.origin.clone().unwrap_or(EntryOrigin::Steer)),
                                     Some(prompt_text(&prepared.blocks)),
@@ -1723,7 +1756,7 @@ impl Actor {
 
     async fn compact_automatically(&mut self) {
         if self.turn.is_some() || !self.queue.is_empty() || !self.waiting.is_empty() || self.gone
-            || self.connection.is_none() || self.session_id.is_none()
+            || self.connection.is_none() || self.session_id.is_none() || self.has_pending_prerecorded()
         {
             return;
         }
@@ -1737,6 +1770,26 @@ impl Actor {
         }
     }
 
+    /// Cut the conversation to `len` entries, dropping the origins and recorded submissions the cut
+    /// removes. A record must be pruned here, not just judged by index: entries grow back past a cut
+    /// index, which would resurrect it onto an unrelated entry.
+    fn cut_entries(&mut self, len: usize) {
+        self.thread.entries.truncate(len);
+        self.origins.retain(|&at, _| at < len);
+        self.prerecorded.retain(|_, at| *at < len);
+    }
+
+    /// The entry index a message recorded ahead of its submission (the turn-0 scout) sits at, while that
+    /// entry still exists: entries only grow or tail-cut, so a rewind invalidates the record by cutting it.
+    fn prerecorded_at(&self, id: &str) -> Option<usize> {
+        self.prerecorded.get(id).copied().filter(|at| *at < self.thread.entries.len())
+    }
+
+    /// Whether a recorded message is still waiting for its submission.
+    fn has_pending_prerecorded(&self) -> bool {
+        self.prerecorded.keys().any(|id| self.prerecorded_at(id).is_some())
+    }
+
     /// Start the next queued message when no turn is running.
     async fn send_next(&mut self) {
         if self.turn.is_some() || self.gone {
@@ -1748,6 +1801,18 @@ impl Actor {
         else {
             return;
         };
+        // A message recorded ahead of its submission (the turn-0 scout) goes first: while one is pending,
+        // nothing else starts a turn, so the scout's context pack still lands in the first prompt. Pull it
+        // to the front wherever it waits; if it has not arrived yet, wait for it.
+        if self.has_pending_prerecorded() {
+            match self.queue.iter().position(|message| self.prerecorded_at(&message.id).is_some()) {
+                Some(at) => {
+                    let message = self.queue.remove(at).unwrap();
+                    self.queue.push_front(message);
+                }
+                None => return,
+            }
+        }
         let Some(message) = self.queue.pop_front() else {
             return;
         };
@@ -1759,7 +1824,10 @@ impl Actor {
             return Box::pin(self.send_next()).await;
         }
         self.host.db.set_queued(&message.id, "sent", None);
-        let entry_index = self.thread.entries.len();
+        // A recorded message already sits in the timeline; start its turn at that entry instead of appending
+        // a duplicate, unless a rewind cut the entry away.
+        let recorded = self.prerecorded.remove(&message.id).filter(|at| *at < self.thread.entries.len());
+        let entry_index = recorded.unwrap_or(self.thread.entries.len());
         let slash = message.text.starts_with('/');
         if !slash && self.brief.is_none() && self.worker.is_none() {
             self.advisor_monitor.reset_turn();
@@ -1767,8 +1835,8 @@ impl Actor {
         let mut words = message.text.split_whitespace();
         let command = words.next().and_then(|s| s.strip_prefix('/'));
         let compact = slash && command.is_some() && command == self.harness.adapter().capabilities.compact_command();
-        if self.brief.is_none() && (!compact || words.next().is_some()) {
-            self.sent(message.text.clone(), message.origin.clone(), None);
+        if recorded.is_none() && self.brief.is_none() && (!compact || words.next().is_some()) {
+            let _ = self.sent(message.text.clone(), message.origin.clone(), None);
         }
         if compact {
             self.begin_compaction(false);
@@ -3493,8 +3561,8 @@ impl Actor {
 
     /// A user message joins the conversation, saying how it arrived when that was not the composer's usual send.
     /// `expected_echo` suppresses any matching `user_message_chunk` the agent echoes back during the turn.
-    fn sent(&mut self, text: String, origin: Option<EntryOrigin>, expected_echo: Option<String>) {
-        let Some(at) = self.thread.sent(text) else { return };
+    fn sent(&mut self, text: String, origin: Option<EntryOrigin>, expected_echo: Option<String>) -> Option<usize> {
+        let at = self.thread.sent(text)?;
         if let Some(echo) = expected_echo {
             self.thread.expect_echo(echo);
         }
@@ -3503,6 +3571,7 @@ impl Actor {
             None => self.origins.remove(&at),
         };
         self.changed(at);
+        Some(at)
     }
 
     fn publish_entry(&self, index: usize) {
@@ -3872,6 +3941,7 @@ mod tests {
             waiting: vec![],
             origins: BTreeMap::new(),
             queue: host.db.queued(&summary.id).into(),
+            prerecorded: HashMap::new(),
             turn: None,
             turn_started_at: None,
             compaction: None,
@@ -4826,6 +4896,117 @@ mod tests {
         assert!(crate::harness::thread::is_harness_start(call));
         assert_eq!(call.title, "Starting Claude Code");
         assert_eq!(call.status, ToolStatus::Done);
+    }
+
+    #[tokio::test]
+    async fn a_message_recorded_ahead_of_its_submission_keeps_its_place() {
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::Claude);
+        let mut actor = actor(&host, &summary);
+        let _agent = connect(&mut actor);
+        let sent = message("hello");
+        // The turn-0 scout records the user's message, posts its notice, then submits the prompt.
+        actor
+            .on_command(Command::RecordSent { id: sent.id.clone(), text: sent.text.clone(), origin: None })
+            .await;
+        actor
+            .on_command(Command::SubagentNotice { text: "Context scout (claude).".into(), thread_id: "child".into() })
+            .await;
+        // Nothing overtakes the recorded message while its submission is pending.
+        actor.queue.push_back(message("second"));
+        actor.send_next().await;
+        assert!(actor.turn.is_none(), "a later message overtook the recorded one");
+
+        actor.on_command(Command::Send(sent, false)).await;
+
+        assert!(
+            matches!(actor.thread.entries.first(), Some(Entry::User(text)) if text == "hello"),
+            "{:?}",
+            actor.thread.entries
+        );
+        assert!(matches!(actor.thread.entries.get(1), Some(Entry::Notice { .. })));
+        assert_eq!(
+            actor.thread.entries.iter().filter(|e| matches!(e, Entry::User(_))).count(),
+            1,
+            "the recorded message was appended twice: {:?}",
+            actor.thread.entries
+        );
+        let turn = actor.turn.as_ref().expect("the recorded message did not start a turn");
+        assert_eq!(turn.from, 0);
+        assert_eq!(actor.spans.last().map(|span| span.entry_index), Some(0));
+        assert_eq!(actor.queue.front().map(|m| m.text.as_str()), Some("second"));
+    }
+
+    #[tokio::test]
+    async fn a_rewind_drops_a_recorded_message_pending_submission() {
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::Claude);
+        let mut actor = actor(&host, &summary);
+        let _agent = connect(&mut actor);
+        let sent = message("hello");
+        actor
+            .on_command(Command::RecordSent { id: sent.id.clone(), text: sent.text.clone(), origin: None })
+            .await;
+        // A rewind cuts the tail and prunes the record; a later append must not resurrect it onto the
+        // new entry. The real Truncate also reopens the agent session, which a bare actor cannot do.
+        actor.cut_entries(0);
+        actor
+            .on_command(Command::SubagentNotice { text: "Context scout (claude).".into(), thread_id: "child".into() })
+            .await;
+        actor.on_command(Command::Send(sent, false)).await;
+
+        // The message is appended fresh below the notice, not dropped onto the resurrected index.
+        assert!(matches!(actor.thread.entries.first(), Some(Entry::Notice { .. })));
+        assert!(
+            matches!(actor.thread.entries.get(1), Some(Entry::User(text)) if text == "hello"),
+            "{:?}",
+            actor.thread.entries
+        );
+        assert_eq!(
+            actor.thread.entries.iter().filter(|e| matches!(e, Entry::User(_))).count(),
+            1,
+            "the recorded message was appended twice: {:?}",
+            actor.thread.entries
+        );
+        assert_eq!(actor.turn.as_ref().map(|turn| turn.from), Some(1));
+    }
+
+    #[tokio::test]
+    async fn removing_the_pending_recorded_message_lifts_the_gate() {
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::Claude);
+        let mut actor = actor(&host, &summary);
+        let _agent = connect(&mut actor);
+        let sent = message("hello");
+        actor
+            .on_command(Command::RecordSent { id: sent.id.clone(), text: sent.text.clone(), origin: None })
+            .await;
+        // A later message waits behind the pending record...
+        actor.queue.push_back(message("second"));
+        actor.send_next().await;
+        assert!(actor.turn.is_none(), "a later message overtook the recorded one");
+        // ...and removing the record releases it without any further trigger.
+        actor.on_command(Command::RemoveQueued(sent.id.clone())).await;
+        assert!(
+            actor.turn.is_some(),
+            "removing the record did not release the queued message"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_brief_is_refused_while_a_recorded_message_is_pending() {
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::Claude);
+        let mut actor = actor(&host, &summary);
+        let _agent = connect(&mut actor);
+        let sent = message("hello");
+        actor
+            .on_command(Command::RecordSent { id: sent.id.clone(), text: sent.text.clone(), origin: None })
+            .await;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        actor.on_command(Command::Brief(tx)).await;
+        assert_eq!(rx.await.unwrap(), None);
+        assert!(actor.brief.is_none(), "the brief hijacked the recorded first turn");
     }
 
     #[tokio::test]
