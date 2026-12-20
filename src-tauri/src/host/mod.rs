@@ -438,6 +438,14 @@ impl Host {
             return Ok(());
         }
         let _guard = self.settings_lock.lock().unwrap();
+        self.apply_setting_updates_locked(updates, record_sync)
+    }
+
+    /// Inner settings writer; caller must hold `self.settings_lock`.
+    pub(super) fn apply_setting_updates_locked(&self, updates: &[(&str, &Value)], record_sync: bool) -> Result<(), String> {
+        if updates.is_empty() {
+            return Ok(());
+        }
         let mut client: Option<Value> = None;
         let mut current: Option<Value> = None;
         let mut changed_keys = Vec::new();

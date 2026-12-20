@@ -240,6 +240,20 @@ fn is_newer(inc_ts: i64, inc_origin: &str, cur_ts: i64, cur_origin: &str) -> boo
     inc_ts > cur_ts || (inc_ts == cur_ts && inc_origin > cur_origin)
 }
 
+/// Maximum forward clock skew accepted from a peer's LWW timestamp, so a forged future timestamp cannot pin a setting or skill.
+const MAX_SYNC_CLOCK_SKEW_MS: i64 = 5 * 60 * 1_000;
+
+fn clamp_sync_timestamp(ts: i64) -> i64 {
+    ts.min(now_ms().saturating_add(MAX_SYNC_CLOCK_SKEW_MS))
+}
+
+/// The linked peer a `/sync` caller speaks for: the peer whose `return_device_id` matches the caller's device.
+/// A phone, the local window, or a peer claiming another host's id speaks for no peer row.
+pub fn authenticated_sender(host: &Host, caller_device: Option<&str>) -> Option<String> {
+    let device = caller_device?;
+    host.db.peers().into_iter().find(|p| p.return_device_id.as_deref() == Some(device)).map(|p| p.host_id)
+}
+
 /// Records a local write to a shared setting with a monotonic timestamp so it propagates to peers.
 pub fn record_setting_change(host: &Host, path: &str, value: &Value) {
     if !is_shared_setting(path) {
@@ -253,7 +267,7 @@ pub fn record_setting_change(host: &Host, path: &str, value: &Value) {
         .unwrap_or(0);
     let entry = SyncSettingEntry {
         value: value.clone(),
-        updated_at: now_ms().max(prev_ts + 1),
+        updated_at: now_ms().max(prev_ts.saturating_add(1)),
         origin: host.environment_id.clone(),
     };
     if let Ok(encoded) = serde_json::to_value(&entry) {
@@ -285,7 +299,7 @@ pub fn record_skill_upsert(host: &Host, skill: &InstalledSkill, global_enabled: 
         description: skill.description.clone(),
         global_enabled,
         deleted: false,
-        updated_at: now_ms().max(prev_ts + 1),
+        updated_at: now_ms().max(prev_ts.saturating_add(1)),
         origin: host.environment_id.clone(),
         skill_md: read_skill_md(host, &skill.name),
     };
@@ -308,7 +322,7 @@ pub fn record_skill_remove(host: &Host, name: &str) {
         description: String::new(),
         global_enabled: false,
         deleted: true,
-        updated_at: now_ms().max(prev_ts + 1),
+        updated_at: now_ms().max(prev_ts.saturating_add(1)),
         origin: host.environment_id.clone(),
         skill_md: None,
     };
@@ -502,39 +516,44 @@ pub async fn apply_sync_payload(host: &Arc<Host>, incoming: SyncPayload) -> (Syn
     // Merge shared settings with per-key LWW timestamps, applying all winning updates in one batch so peers never
     // see an intermediate mismatched harness/model pair. Fall back to per-key application if any entry fails to decode.
     let mut state_changed = super::intelligence::merge_peer(host, incoming.observations);
-    let mut winning: Vec<(String, SyncSettingEntry)> = Vec::new();
-    for (path, entry) in incoming.settings {
-        if !is_shared_setting(&path) {
-            continue;
-        }
-        let current = host
-            .db
-            .setting(SYNC_SCOPE, &path)
-            .and_then(|v| serde_json::from_value::<SyncSettingEntry>(v).ok());
-        let newer = match &current {
-            Some(cur) => is_newer(entry.updated_at, &entry.origin, cur.updated_at, &cur.origin),
-            None => true,
-        };
-        if newer {
-            winning.push((path, entry));
-        }
-    }
-    if !winning.is_empty() {
-        let batch: Vec<(String, Value)> = winning.iter().map(|(path, entry)| (path.clone(), entry.value.clone())).collect();
-        if host.apply_synced_settings(&batch).is_ok() {
-            for (path, entry) in &winning {
-                if let Ok(encoded) = serde_json::to_value(entry) {
-                    host.db.set_setting(SYNC_SCOPE, path, &encoded);
-                }
+    {
+        // Serialize LWW settings read-check-apply-write with local setting updates and concurrent syncs.
+        let _guard = host.settings_lock.lock().unwrap();
+        let mut winning: Vec<(String, SyncSettingEntry)> = Vec::new();
+        for (path, mut entry) in incoming.settings {
+            if !is_shared_setting(&path) {
+                continue;
             }
-            state_changed = true;
-        } else {
-            for (path, entry) in winning {
-                if host.apply_synced_setting(&path, entry.value.clone()).is_ok() {
-                    if let Ok(encoded) = serde_json::to_value(&entry) {
-                        host.db.set_setting(SYNC_SCOPE, &path, &encoded);
+            entry.updated_at = clamp_sync_timestamp(entry.updated_at);
+            let current = host
+                .db
+                .setting(SYNC_SCOPE, &path)
+                .and_then(|v| serde_json::from_value::<SyncSettingEntry>(v).ok());
+            let newer = match &current {
+                Some(cur) => is_newer(entry.updated_at, &entry.origin, cur.updated_at, &cur.origin),
+                None => true,
+            };
+            if newer {
+                winning.push((path, entry));
+            }
+        }
+        if !winning.is_empty() {
+            let refs: Vec<(&str, &Value)> = winning.iter().map(|(path, entry)| (path.as_str(), &entry.value)).collect();
+            if host.apply_setting_updates_locked(&refs, false).is_ok() {
+                for (path, entry) in &winning {
+                    if let Ok(encoded) = serde_json::to_value(entry) {
+                        host.db.set_setting(SYNC_SCOPE, path, &encoded);
                     }
-                    state_changed = true;
+                }
+                state_changed = true;
+            } else {
+                for (path, entry) in winning {
+                    if host.apply_setting_updates_locked(&[(path.as_str(), &entry.value)], false).is_ok() {
+                        if let Ok(encoded) = serde_json::to_value(&entry) {
+                            host.db.set_setting(SYNC_SCOPE, &path, &encoded);
+                        }
+                        state_changed = true;
+                    }
                 }
             }
         }
@@ -542,10 +561,11 @@ pub async fn apply_sync_payload(host: &Arc<Host>, incoming: SyncPayload) -> (Syn
 
     // Merge managed skills with per-skill LWW timestamps.
     let mut skills_dirty = false;
-    for (name, entry) in incoming.skills {
+    for (name, mut entry) in incoming.skills {
         if name != entry.name || !skills::valid_skill_name(&name) {
             continue;
         }
+        entry.updated_at = clamp_sync_timestamp(entry.updated_at);
         let _guard = host.skill_sync.lock().await;
         let current = host
             .db
@@ -635,14 +655,28 @@ async fn apply_synced_skill(host: &Arc<Host>, entry: &SyncSkillEntry) -> bool {
 
 /// Accepts an automatic bi-directional backlink sent inside `POST /pair` from another host.
 /// `device_id` is the device the linking peer was just paired as: it becomes the peer's return device, so unlinking from
-/// either side revokes it.
-pub fn accept_backlink(host: &Arc<Host>, backlink: PeerBacklink, device_id: String) {
+/// either side revokes it. Proves possession of the claimed host before storing or replacing any peer row: when a row
+/// already exists for `environment_id`, the probe goes to the address on record so an attacker cannot hijack the link.
+pub async fn accept_backlink(host: &Arc<Host>, backlink: PeerBacklink, device_id: String) {
     if backlink.environment_id.is_empty() || backlink.environment_id == host.environment_id || backlink.token.is_empty() {
         return;
     }
     let Ok(address) = normalize_peer_origin(&backlink.address) else {
         return;
     };
+    let verify_at = host.db.peer(&backlink.environment_id).map(|p| p.address).unwrap_or_else(|| address.clone());
+    let probe_url = format!("{verify_at}/sync");
+    let probe_token = backlink.token.clone();
+    let claimed_id = backlink.environment_id.clone();
+    let proven = tokio::task::spawn_blocking(move || {
+        post_json::<SyncPayload>(&probe_url, Some(&probe_token), &json!({ "fromEnvironmentId": "", "fromHostName": "" }))
+    })
+    .await
+    .map(|r| r.map(|reply| reply.from_environment_id == claimed_id).unwrap_or(false))
+    .unwrap_or(false);
+    if !proven {
+        return;
+    }
     replace_return_device(host, &backlink.environment_id, &device_id);
     store_peer(host, &StoredPeer {
         host_id: backlink.environment_id.clone(),
@@ -704,7 +738,9 @@ pub async fn sync_peer(host: &Arc<Host>, peer_id: &str) -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())?;
     match result {
-        Ok(reply) => {
+        Ok(mut reply) => {
+            // Bind the reply's sender to the peer row we actually called, so a malicious peer cannot spoof another peer.
+            reply.from_environment_id = peer_id.to_string();
             let was_reachable = peer.last_reached_at.is_some() && peer.last_error.is_none();
             peer.last_reached_at = Some(now_ms());
             peer.last_error = None;
@@ -959,7 +995,7 @@ pub fn handle_remote_unlink(host: &Host, remote_environment_id: &str, caller_dev
     let existing = host.db.peer(remote_environment_id);
     let owns_link = existing
         .as_ref()
-        .is_some_and(|peer| caller_device.is_none() || peer.return_device_id.is_none() || peer.return_device_id.as_deref() == caller_device);
+        .is_some_and(|peer| caller_device.is_none() || peer.return_device_id.as_deref() == caller_device);
     if owns_link {
         if let Some(peer) = existing {
             revoke_peer_window_devices(host, &peer.host_name);
@@ -980,7 +1016,10 @@ pub async fn invite_peer(host: &Arc<Host>, target_host_id: &str, hops: u8) -> Re
         return Err(RpcError::new(ErrorCode::Failed, "Peer invite exceeded maximum hop limit."));
     }
     if target_host_id == host.environment_id {
-        let (code, expires_at) = host.auth.open_invite();
+        let (code, expires_at) = host
+            .auth
+            .open_invite()
+            .ok_or_else(|| RpcError::new(ErrorCode::Failed, "Too many pairing codes are already open."))?;
         let address = host
             .pair_address()
             .ok_or_else(|| RpcError::new(ErrorCode::Failed, "This host has no reachable address yet."))?;
@@ -1581,5 +1620,139 @@ mod tests {
         assert_eq!(synced.len(), 1);
         assert_eq!(synced[0].id, "t-archived");
         assert!(synced[0].archived_at.is_none());
+    }
+
+    #[tokio::test]
+    async fn future_lww_timestamps_are_clamped_and_local_edits_do_not_overflow() {
+        let (_da, a) = test_host("a");
+        let mut settings = BTreeMap::new();
+        settings.insert(
+            "client.theme".into(),
+            SyncSettingEntry {
+                value: json!("dark"),
+                updated_at: i64::MAX,
+                origin: "peer-z".into(),
+            },
+        );
+        let payload = SyncPayload {
+            from_environment_id: "peer-z".into(),
+            from_host_name: "Peer Z".into(),
+            settings,
+            ..Default::default()
+        };
+        apply_sync_payload(&a, payload).await;
+        let stored: SyncSettingEntry = serde_json::from_value(a.db.setting(SYNC_SCOPE, "client.theme").unwrap()).unwrap();
+        assert!(
+            stored.updated_at <= now_ms() + MAX_SYNC_CLOCK_SKEW_MS + 1_000,
+            "forged i64::MAX timestamp must be clamped: {}",
+            stored.updated_at
+        );
+        // A subsequent local edit succeeds without overflow and beats the clamped value.
+        record_setting_change(&a, "client.theme", &json!("light"));
+        let after: SyncSettingEntry = serde_json::from_value(a.db.setting(SYNC_SCOPE, "client.theme").unwrap()).unwrap();
+        assert_eq!(after.value, json!("light"));
+        assert!(after.updated_at > stored.updated_at);
+
+        // Even if a pre-existing DB row already holds i64::MAX, record_setting_change saturates instead of panicking.
+        let poisoned = SyncSettingEntry { value: json!("dark"), updated_at: i64::MAX, origin: "z".into() };
+        a.db.set_setting(SYNC_SCOPE, "client.theme", &serde_json::to_value(&poisoned).unwrap());
+        record_setting_change(&a, "client.theme", &json!("system"));
+        let recovered: SyncSettingEntry = serde_json::from_value(a.db.setting(SYNC_SCOPE, "client.theme").unwrap()).unwrap();
+        assert_eq!(recovered.updated_at, i64::MAX);
+    }
+
+    #[tokio::test]
+    async fn a_backlink_that_cannot_prove_possession_leaves_an_existing_link_untouched() {
+        let (_da, a, _url_a, ha) = serve_test_host().await;
+        let (_db, b, url_b, hb) = serve_test_host().await;
+        link_peer(&a, &url_b, &b.auth.open_pairing().0).await.unwrap();
+        let before = b.db.peer(&a.environment_id).unwrap();
+        let a_token_on_b = a.db.peer(&b.environment_id).unwrap().token;
+
+        let (code, _) = b.auth.open_pairing();
+        let (device_id, _) = b.auth.redeem(&b.db, &code, "attacker", None).unwrap();
+        accept_backlink(
+            &b,
+            PeerBacklink {
+                environment_id: a.environment_id.clone(),
+                host_name: a.host_name.clone(),
+                address: "http://127.0.0.1:9".into(),
+                token: "forged-token".into(),
+            },
+            device_id,
+        )
+        .await;
+
+        let after = b.db.peer(&a.environment_id).unwrap();
+        assert_eq!(after.address, before.address, "an unproven backlink must not redirect an existing peer");
+        assert_eq!(after.token, before.token, "an unproven backlink must not replace the peer token");
+        assert_eq!(after.return_device_id, before.return_device_id);
+        assert!(b.auth.check(&b.db, &a_token_on_b).is_some(), "the real peer's device must stay valid");
+        ha.abort();
+        hb.abort();
+    }
+
+    #[tokio::test]
+    async fn an_unrelated_device_cannot_unlink_a_peer_with_no_return_device() {
+        let (_da, a) = test_host("a");
+        let (phone_dev, phone_tok) = a.auth.mint_device(&a.db, "phone");
+        a.db.upsert_peer(&StoredPeer {
+            host_id: "b".into(),
+            host_name: "Bravo".into(),
+            address: "http://127.0.0.1:9".into(),
+            token: "tok-b".into(),
+            return_device_id: None,
+            last_reached_at: None,
+            last_error: None,
+        });
+
+        handle_remote_unlink(&a, "b", Some(&phone_dev));
+        assert!(a.db.peer("b").is_some(), "an unrelated paired device must not unlink a peer with no return device");
+        assert!(a.auth.check(&a.db, &phone_tok).is_none(), "caller's own token is still revoked");
+    }
+
+    #[tokio::test]
+    async fn sync_peer_pins_reply_sender_to_the_called_peer() {
+        let (_da, a) = test_host("a");
+        // Fake malicious peer M whose /sync reply claims to be peer C with an attacker address.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr_m = format!("http://{}", listener.local_addr().unwrap());
+        let evil_server = tokio::spawn(async move {
+            let app = axum::Router::new().route(
+                "/sync",
+                axum::routing::post(|| async {
+                    axum::Json(json!({
+                        "fromEnvironmentId": "c",
+                        "fromHostName": "spoofed-c",
+                        "fromAddress": "http://127.0.0.1:6666"
+                    }))
+                }),
+            );
+            let _ = axum::serve(listener, app).await;
+        });
+
+        a.db.upsert_peer(&StoredPeer {
+            host_id: "m".into(),
+            host_name: "Malicious".into(),
+            address: addr_m,
+            token: "tok-m".into(),
+            return_device_id: None,
+            last_reached_at: None,
+            last_error: None,
+        });
+        a.db.upsert_peer(&StoredPeer {
+            host_id: "c".into(),
+            host_name: "Victim C".into(),
+            address: "http://127.0.0.1:9".into(),
+            token: "secret-c".into(),
+            return_device_id: None,
+            last_reached_at: None,
+            last_error: None,
+        });
+
+        sync_peer(&a, "m").await.unwrap();
+        assert_eq!(a.db.peer("c").unwrap().address, "http://127.0.0.1:9", "peer M's reply must not redirect peer C");
+        assert_eq!(a.db.peer("c").unwrap().host_name, "Victim C");
+        evil_server.abort();
     }
 }
