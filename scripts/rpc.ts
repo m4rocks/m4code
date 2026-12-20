@@ -74,10 +74,7 @@ class Client {
       const data = JSON.parse(String(message.data));
       if (data.method === "event") {
         const event = data.params;
-        if (event.type === "entry") (this.entries[event.threadId] ??= [])[event.index] = event.entry;
-        if (event.type === "truncate") this.entries[event.threadId] = (this.entries[event.threadId] ?? []).slice(0, event.len);
-        if (event.type === "state") this.states[event.threadId] = event.state;
-        if (event.type === "thread") this.threads[event.thread.id] = event.thread;
+        this.apply(event);
         for (const listener of this.listeners) listener(event);
         return;
       }
@@ -89,6 +86,13 @@ class Client {
     };
   }
 
+  apply(event: Json) {
+    if (event.type === "entry") (this.entries[event.threadId] ??= [])[event.index] = event.entry;
+    if (event.type === "truncate") this.entries[event.threadId] = (this.entries[event.threadId] ?? []).slice(0, event.len);
+    if (event.type === "state") this.states[event.threadId] = event.state;
+    if (event.type === "thread") this.threads[event.thread.id] = event.thread;
+  }
+
   open() {
     return new Promise<void>((resolve, reject) => {
       this.ws.onopen = () => resolve();
@@ -96,10 +100,27 @@ class Client {
     });
   }
 
-  call(method: string, params: Json = {}): Promise<Json> {
+  async call(method: string, params: Json = {}): Promise<Json> {
     const id = this.next++;
+    const during: Json[] = [];
+    const tid = method === "threads.get" ? params.id : null;
+    const capture = tid ? (event: Json) => {
+      if (event.threadId === tid || event.thread?.id === tid) during.push(event);
+    } : null;
+    if (capture) this.listeners.push(capture);
     this.ws.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
-    return new Promise((resolve, reject) => this.pending.set(id, { resolve, reject }));
+    try {
+      const result = await new Promise<Json>((resolve, reject) => this.pending.set(id, { resolve, reject }));
+      if (tid && result?.summary) {
+        this.threads[tid] = result.summary;
+        this.states[tid] = result.state;
+        this.entries[tid] = [...result.entries];
+        for (const event of during) this.apply(event);
+      }
+      return result;
+    } finally {
+      if (capture) this.listeners = this.listeners.filter((l) => l !== capture);
+    }
   }
 
   /// Resolve once `check` holds after some event; there is no timer here, only the host's own signals.
@@ -223,7 +244,6 @@ async function main() {
   if (!back) throw new Error("the thread did not survive the restart");
   step(`thread back after restart, status ${back.status}: ${back.statusReason ?? ""}`);
   const detail = await client.call("threads.get", { id: thread.id });
-  client.entries[thread.id] = detail.entries;
   if (detail.state.attachedGithub?.[0]?.number !== 42) throw new Error("the attached PR did not survive the restart");
   if (!client.text(thread.id).includes("you chose blue")) throw new Error("history lost");
   await client.call("message.send", { threadId: thread.id, text: "after restart", attachments: [], steer: false });
