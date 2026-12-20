@@ -441,6 +441,12 @@ fn cached_probe_auth(harness: Harness, executable: &Path) -> AuthReading {
     reading
 }
 
+/// Antigravity's installer cannot upgrade an existing CLI: both install scripts stop at a notice because agy
+/// self-updates in the background during regular runs. m4code therefore never offers it as an update command.
+fn self_updates(harness: Harness) -> bool {
+    matches!(harness.adapter().installer, Installer::Antigravity)
+}
+
 // An installer must target the CLI we found, not add a second copy earlier or later on PATH.
 fn installer_matches(harness: Harness, exe: &Path) -> bool {
     let Some(dir) = exe.parent() else { return false };
@@ -491,9 +497,10 @@ fn check_update(settings: &Settings, harness: Harness) -> Result<Value, RpcError
     let latest = agent.get(url).call().and_then(|mut response| response.body_mut().read_to_string())
         .ok().and_then(|body| serde_json::from_str::<Value>(&body).ok())
         .and_then(|json| json.pointer(version)?.as_str().map(str::to_owned));
+    let self_updating = self_updates(harness);
     Ok(serde_json::json!({
-        "current": current, "latest": latest,
-        "command": (configured.is_none() && installer_matches(harness, &exe)).then(|| install_display(harness))
+        "current": current, "latest": latest, "selfUpdates": self_updating,
+        "command": (configured.is_none() && !self_updating && installer_matches(harness, &exe)).then(|| install_display(harness))
     }))
 }
 
@@ -699,6 +706,23 @@ fn home_cwd() -> PathBuf {
     crate::platform::home_dir().unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
 }
 
+/// Why the installer must not run for the CLI as found. A configured path or a CLI outside the installer's
+/// reach needs the original installer; an existing Antigravity CLI needs nothing, because agy self-updates.
+fn install_refusal(harness: Harness, configured: Option<&Path>, existing: Option<&Path>) -> Option<RpcError> {
+    if configured.is_some() || existing.is_some_and(|exe| !installer_matches(harness, exe)) {
+        return Some(RpcError::new(ErrorCode::Conflict, format!(
+            "Use the original installer to update {} or check its configured path.", harness.name()
+        )));
+    }
+    if existing.is_some() && self_updates(harness) {
+        return Some(RpcError::new(ErrorCode::Unsupported, format!(
+            "{} updates itself in the background during regular runs. Delete the existing binary and install again for a fresh installation.",
+            harness.name()
+        )));
+    }
+    None
+}
+
 async fn install(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
     #[derive(Deserialize)]
     struct P {
@@ -713,10 +737,8 @@ async fn install(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
     let configured = host.settings().executable_path(harness).map(Path::to_path_buf);
     let (program, args, command) = tokio::task::spawn_blocking(move || {
         let existing = (harness.adapter().sign_in.locate)(configured.as_deref());
-        if configured.is_some() || existing.is_some_and(|exe| !installer_matches(harness, &exe)) {
-            return Err(RpcError::new(ErrorCode::Conflict, format!(
-                "Use the original installer to update {} or check its configured path.", harness.name()
-            )));
+        if let Some(refusal) = install_refusal(harness, configured.as_deref(), existing.as_deref()) {
+            return Err(refusal);
         }
         install_plan(harness)
     })
@@ -970,6 +992,39 @@ mod tests {
         for harness in Harness::registered() {
             assert!(!install_display(harness).is_empty());
         }
+    }
+
+    #[test]
+    fn only_antigravity_self_updates() {
+        assert!(self_updates(Harness::Antigravity));
+        for harness in Harness::registered() {
+            if harness != Harness::Antigravity {
+                assert!(!self_updates(harness), "{}", harness.key());
+            }
+        }
+    }
+
+    #[test]
+    fn the_installer_refuses_an_existing_antigravity_cli() {
+        let home = home_cwd();
+        let agy = if cfg!(windows) {
+            std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| home.clone())
+                .join("agy").join("bin").join("agy.exe")
+        } else {
+            home.join(".local").join("bin").join("agy")
+        };
+        // Nothing installed yet: the installer runs.
+        assert!(install_refusal(Harness::Antigravity, None, None).is_none());
+        // An existing agy where the installer puts it: the script would only print its self-update notice.
+        let refusal = install_refusal(Harness::Antigravity, None, Some(&agy)).unwrap();
+        assert_eq!(refusal.code, ErrorCode::Unsupported);
+        assert!(refusal.message.contains("updates itself in the background"), "{}", refusal.message);
+        // A configured path still defers to the original installer first.
+        let refusal = install_refusal(Harness::Antigravity, Some(&agy), Some(&agy)).unwrap();
+        assert_eq!(refusal.code, ErrorCode::Conflict);
+        // Other harnesses keep their installer as the update path.
+        let claude = home.join(".local").join("bin").join("claude");
+        assert!(install_refusal(Harness::Claude, None, Some(&claude)).is_none());
     }
 
     #[test]
