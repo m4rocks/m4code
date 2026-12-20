@@ -87,12 +87,21 @@ pub async fn run_check(host: &Arc<Host>, asking: &str, args: &Value, deadline: i
         let streak = meta["consecutiveCheckFailures"].as_u64().unwrap_or(0) + 1;
         meta["consecutiveCheckFailures"] = json!(streak);
         host.db.set_thread_meta(asking, &meta);
-        if streak >= 2
-            && !thread.is_subagent()
+        let sessions_on = !thread.is_subagent()
+            && !settings.m4code_tools_off.contains(&crate::mcp::Feature::Sessions);
+        let can_fix = sessions_on
             && permission != Permission::ReadOnly
-            && !super::subagents::targets(&host.settings(), thread.harness).is_empty()
-        {
-            summary.push_str("\n\nTip: Two consecutive check failures in this session. Consider calling `offload_fix` to delegate the mechanical repair loop to a fast worker without bloating this context.");
+            && super::intelligence::asymmetric::can_fix(host, &thread);
+        let can_advise = sessions_on && super::intelligence::asymmetric::can_advise(host, &thread);
+        if streak == 2 {
+            match (can_fix, can_advise) {
+                (true, true) => summary.push_str("\n\nTip: Two consecutive check failures in this session. Call `ask_advisor` for a focused second opinion if the root cause is unclear, or `offload_fix` to delegate a mechanical repair loop to a fast worker without bloating this context."),
+                (true, false) => summary.push_str("\n\nTip: Two consecutive check failures in this session. Consider calling `offload_fix` to delegate the mechanical repair loop to a fast worker without bloating this context."),
+                (false, true) => summary.push_str("\n\nTip: Two consecutive check failures in this session. Call `ask_advisor` with the failing output and what you tried for a focused second opinion before retrying."),
+                (false, false) => {}
+            }
+        } else if streak == 3 && can_advise {
+            summary.push_str("\n\nTip: Three consecutive check failures in this session. Pause and call `ask_advisor` with the exact failure and what you tried so a strong read-only advisor can help diagnose the root cause instead of repeating failed fixes.");
         }
     }
 
@@ -648,5 +657,47 @@ test result: FAILED. 119 passed; 1 failed; 0 ignored
         let out = run_check(&host, &thread.id, &json!({"command": "echo ok"}), crate::store::now() + 60).await.unwrap();
         assert!(out.contains("PASSED (exit 0"), "{out}");
         assert!(out.contains("Full log:"), "{out}");
+    }
+
+    #[tokio::test]
+    async fn consecutive_check_failures_tip_advisor_and_reset_on_pass() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let host = Host::open(dir.path().join("data")).unwrap();
+        *host.harnesses.lock().unwrap() = serde_json::from_value(json!([
+            {
+                "harness": "claude",
+                "name": "Claude Code",
+                "enabled": true,
+                "problem": null,
+                "models": [{ "id": "claude-opus-4-6", "name": "Opus" }],
+                "efforts": ["low", "medium", "high"],
+                "permissions": ["read-only", "auto", "full-access"],
+                "capabilities": [],
+                "steering": "active",
+                "steeringInterruptsTools": false,
+                "steeringAcceptsAttachments": true,
+                "commands": []
+            }
+        ]))
+        .unwrap();
+        let repo_str = repo.to_string_lossy().into_owned();
+        let project_id = host.db.add_project(&repo_str, "repo", true).unwrap();
+        let mut thread = super::super::new_thread(&repo_str, Some(project_id), crate::harness::Harness::Claude);
+        thread.permission = Some(Permission::FullAccess);
+        host.db.insert_thread(&thread).unwrap();
+
+        let fail_cmd = if cfg!(windows) { "exit 1" } else { "false" };
+        let f1 = run_check(&host, &thread.id, &json!({"command": fail_cmd}), crate::store::now() + 60).await.unwrap();
+        assert!(!f1.contains("ask_advisor"), "{f1}");
+        let f2 = run_check(&host, &thread.id, &json!({"command": fail_cmd}), crate::store::now() + 60).await.unwrap();
+        assert!(f2.contains("ask_advisor"), "{f2}");
+        let f3 = run_check(&host, &thread.id, &json!({"command": fail_cmd}), crate::store::now() + 60).await.unwrap();
+        assert!(f3.contains("Three consecutive check failures") && f3.contains("ask_advisor"), "{f3}");
+
+        let ok = run_check(&host, &thread.id, &json!({"command": "echo ok"}), crate::store::now() + 60).await.unwrap();
+        assert!(ok.contains("PASSED"), "{ok}");
+        assert_eq!(host.db.thread_meta(&thread.id)["consecutiveCheckFailures"], json!(0));
     }
 }

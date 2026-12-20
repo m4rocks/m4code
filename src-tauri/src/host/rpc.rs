@@ -813,6 +813,12 @@ pub async fn create_thread(host: &Arc<Host>, p: CreateThread) -> Result<crate::p
 /// A new thread in a folder the guard accepts. `anywhere` is the `orchestrate` scope: without it the folder must be
 /// one the host already works in, because a new thread in a folder makes that folder a trusted project.
 pub async fn create_thread_in(host: &Arc<Host>, p: CreateThread, anywhere: bool) -> Result<crate::protocol::ThreadSummary, RpcError> {
+    create_profiled_thread(host, p, anywhere, None).await
+}
+
+pub(super) async fn create_profiled_thread(
+    host: &Arc<Host>, p: CreateThread, anywhere: bool, worker: Option<(crate::mcp::McpProfile, &str, &str)>,
+) -> Result<crate::protocol::ThreadSummary, RpcError> {
     let path = host.workspace(&p.cwd, anywhere).map_err(|(code, why)| RpcError::new(code, why))?;
     let settings = host.settings();
     let harness = p.harness.unwrap_or(settings.harness);
@@ -879,6 +885,12 @@ pub async fn create_thread_in(host: &Arc<Host>, p: CreateThread, anywhere: bool)
     thread.parent_id = p.parent_id;
     thread.side = p.side;
     host.db.insert_thread(&thread).map_err(RpcError::from)?;
+    // The actor opens MCP immediately, before it receives its first command.
+    if let Some((profile, kind, title)) = worker {
+        host.db.set_thread_meta(&thread.id, &json!({"mcpProfile": profile.as_str(), "asymmetricKind": kind}));
+        host.db.set_title(&thread.id, title);
+        thread.title = title.to_owned();
+    }
     // Saved before the session is announced, so a client asking about it right away sees Auto effort on.
     if let Some(level) = auto { super::intelligence::start_auto(host, &thread.id, level); }
     host.publish(Event::Thread { seq: host.next_seq(), thread: thread.clone() });

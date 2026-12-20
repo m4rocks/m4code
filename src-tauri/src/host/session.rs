@@ -84,6 +84,7 @@ fn prompt_text(blocks: &[Value]) -> String {
 #[derive(Debug)]
 pub enum Command {
     StopIfIdle(oneshot::Sender<bool>),
+    Worker(QueuedMessage, oneshot::Sender<Result<String, String>>),
     Brief(oneshot::Sender<Option<String>>),
     Send(QueuedMessage, bool),
     Interrupt,
@@ -330,6 +331,7 @@ struct Actor {
     turn: Option<Turn>,
     turn_started_at: Option<i64>,
     compaction: Option<Compaction>,
+    worker: Option<oneshot::Sender<Result<String, String>>>,
     brief: Option<(oneshot::Sender<Option<String>>, String)>,
     cache_deadline: Option<i64>,
     idle_due: Option<tokio::time::Instant>,
@@ -383,6 +385,10 @@ struct Actor {
     live_steering: LiveSteering,
     /// True when the running turn was cancelled by a steer so `turn_ended` immediately dispatches the steered prompt.
     steer_restarting: bool,
+    /// Watches live tool calls for failure streaks or loops so m4code can invisibly nudge `ask_advisor`.
+    advisor_monitor: super::intelligence::asymmetric::AdvisorMonitor,
+    /// Deferred hidden `[m4code notice]` advisor nudge for adapters without live non-interrupting steering.
+    pending_advisor_nudge: Option<String>,
 }
 
 pub fn spawn(host: Arc<Host>, id: String) -> Handle {
@@ -436,6 +442,7 @@ async fn run(
         turn: None,
         turn_started_at: None,
         compaction: None,
+        worker: None,
         brief: None,
         cache_deadline: None,
         idle_due: None,
@@ -466,6 +473,8 @@ async fn run(
         pending_stops: HashMap::new(),
         live_steering: LiveSteering::FollowUp,
         steer_restarting: false,
+        advisor_monitor: Default::default(),
+        pending_advisor_nudge: None,
     };
     let seeded = host.db.thread_meta(&id)["seedHistory"].as_bool() == Some(true);
     actor.seed_history = seeded;
@@ -761,6 +770,14 @@ impl Actor {
         if let Some(permission) = permission {
             self.apply_permission(permission).await;
         }
+        if mcp_profile != crate::mcp::McpProfile::Main {
+            if !self.config_errors.is_empty() {
+                return Err(self.config_errors.join(" "));
+            }
+            if self.permission() != summary.permission {
+                return Err("The worker could not apply the requested permissions.".into());
+            }
+        }
         self.sync_summary_options();
         self.started_adapter = true;
         Ok(())
@@ -963,6 +980,10 @@ impl Actor {
         }
     }
 
+    fn read_only_worker(&self) -> bool {
+        self.worker.is_some() && self.chosen_permission == Some(Permission::ReadOnly)
+    }
+
     /// The permission the agent's live mode stands for. Where two permissions share a mode and the host tells them
     /// apart (Full Access it approves for), the user's pick decides; a host-approved one is never read from the mode
     /// alone, so the row keeps what the user chose rather than taking Full Access from it.
@@ -1012,6 +1033,12 @@ impl Actor {
                     attachments: vec![], created_at: now_ms(), origin: None,
                 });
                 self.send_next().await;
+            }
+            Command::Worker(message, reply) => {
+                if !reply.is_closed() {
+                    self.worker = Some(reply);
+                    self.submit(message, false, false).await;
+                }
             }
             Command::Send(message, steer) => {
                 if matches!(message.origin, Some(EntryOrigin::GithubCleanup)) {
@@ -1362,6 +1389,8 @@ impl Actor {
         if text.starts_with('/') {
             if self.resets_context(text) {
                 self.guidance_pending = true;
+                self.pending_advisor_nudge = None;
+                self.advisor_monitor.reset_turn();
             }
             return blocks;
         }
@@ -1371,6 +1400,9 @@ impl Actor {
         }
         if let Some(pack) = self.take_scout_pack() {
             blocks.push(json!({"type": "text", "text": format!("\n\n{pack}")}));
+        }
+        if let Some(nudge) = self.pending_advisor_nudge.take() {
+            blocks.push(json!({"type": "text", "text": format!("\n\n{nudge}")}));
         }
         if self.host.settings().disable_agent_attribution {
             blocks.push(json!({"type": "text", "text": crate::harness::thread::SOURCE_CONTROL_PREFERENCE}));
@@ -1635,6 +1667,9 @@ impl Actor {
         self.host.db.set_queued(&message.id, "sent", None);
         let entry_index = self.thread.entries.len();
         let slash = message.text.starts_with('/');
+        if !slash && self.brief.is_none() && self.worker.is_none() {
+            self.advisor_monitor.reset_turn();
+        }
         let mut words = message.text.split_whitespace();
         let command = words.next().and_then(|s| s.strip_prefix('/'));
         let compact = slash && command.is_some() && command == self.harness.adapter().capabilities.compact_command();
@@ -1662,7 +1697,7 @@ impl Actor {
         self.publish_state();
         let ordinal = self.checkpoints.last().map_or(1, |c| c.ordinal + 1);
         // A checkpoint is captured before the turn starts, never mid-turn (invariant 6).
-        if !slash && self.brief.is_none() {
+        if !slash && self.brief.is_none() && !self.read_only_worker() {
             let cwd = self.cwd.clone();
             let session = format!("{}-{ordinal}", self.id);
             if let Ok(Ok(git_ref)) =
@@ -1745,7 +1780,7 @@ impl Actor {
         tokio::spawn(async move {
             let _ = turns.send((generation, request.await));
         });
-        if !slash && self.brief.is_none() {
+        if !slash && self.brief.is_none() && self.worker.is_none() {
             self.host.maybe_title(&self.id, &message.text);
         }
     }
@@ -1915,6 +1950,9 @@ impl Actor {
                     {
                         self.sync_native_subagent_call(at, &update);
                     }
+                    if matches!(self.thread.entries.get(at), Some(Entry::Tool(_))) {
+                        self.maybe_nudge_advisor(at);
+                    }
                 } else if self.thread.entries.len() < self.published_len {
                     // A hand-off echo that turned out to carry nothing was taken back after it went out.
                     self.schedule_publish();
@@ -1949,7 +1987,7 @@ impl Actor {
             AcpEvent::Permission { id, .. } if self.brief.is_some() => {
                 if let Some(c) = &self.connection { c.respond(id, acp::permission_outcome(None)); }
             }
-            AcpEvent::Elicitation { id, .. } if self.brief.is_some() => {
+            AcpEvent::Elicitation { id, .. } if self.brief.is_some() || self.read_only_worker() => {
                 if let Some(c) = &self.connection { c.respond(id, acp::elicitation_cancel()); }
             }
             AcpEvent::Permission { id, params } => {
@@ -1973,6 +2011,10 @@ impl Actor {
                     if let Some(c) = &self.connection {
                         c.respond(id, json!({"outcome": crate::harness::runner::permission(&params["options"], true)}));
                     }
+                    return;
+                }
+                if self.read_only_worker() {
+                    if let Some(c) = &self.connection { c.respond(id, acp::permission_outcome(None)); }
                     return;
                 }
                 let child_sid = params["sessionId"]
@@ -2347,6 +2389,14 @@ impl Actor {
             Ok(value) if !completed => Some(format!("the agent stopped early ({}).", value["stopReason"].as_str().unwrap_or("no reason"))),
             Ok(_) => None,
         };
+        if let Some(reply) = self.worker.take() {
+            let outcome = match &failure {
+                Some(why) => Err(why.clone()),
+                None => super::intelligence::asymmetric::last_agent_reply(&self.thread.entries[turn.from..])
+                    .ok_or_else(|| "The worker produced no reply.".to_owned()),
+            };
+            let _ = reply.send(outcome);
+        }
         self.end_compaction(failure.as_deref());
         if !compacted
             && self.idle_due.is_none()
@@ -2535,6 +2585,91 @@ impl Actor {
         // Don't cancel a running turn just for a usage nudge on an interrupt-restart adapter.
         let steer = self.live_steering != LiveSteering::InterruptRestart;
         self.on_command(Command::Send(message, steer)).await;
+    }
+
+    fn maybe_nudge_advisor(&mut self, at: usize) {
+        if self.turn.is_none()
+            || self.holding()
+            || self.brief.is_some()
+            || self.worker.is_some()
+            || self.compaction.is_some()
+        {
+            return;
+        }
+        let Some(Entry::Tool(call)) = self.thread.entries.get(at) else {
+            return;
+        };
+        match self.advisor_monitor.observe(call) {
+            super::intelligence::asymmetric::MonitorOutcome::None => {}
+            super::intelligence::asymmetric::MonitorOutcome::Advised => {
+                self.pending_advisor_nudge = None;
+            }
+            super::intelligence::asymmetric::MonitorOutcome::Nudge(reason) => {
+                let Some(thread) = self.host.db.thread(&self.id) else {
+                    return;
+                };
+                if thread.is_subagent()
+                    || self.host.settings().m4code_tools_off.contains(&crate::mcp::Feature::Sessions)
+                    || !super::intelligence::asymmetric::can_advise(&self.host, &thread)
+                {
+                    return;
+                }
+                self.advisor_monitor.note_nudged();
+                let text = super::intelligence::asymmetric::advisor_nudge_prompt(reason);
+                self.deliver_hidden_nudge(text);
+            }
+        }
+    }
+
+    /// Send an automated `[m4code notice]` prompt to the model without showing anything to the user:
+    /// no `Entry::User`, no `Entry::Notice`, no queue chip, and any echoed `user_message_chunk` is suppressed.
+    fn deliver_hidden_nudge(&mut self, text: String) {
+        if !self.can_steer() {
+            self.pending_advisor_nudge = Some(text);
+            return;
+        }
+        let (Some(connection), Some(sid)) = (self.connection.clone(), self.session_id.clone()) else {
+            self.pending_advisor_nudge = Some(text);
+            return;
+        };
+        match self.live_steering {
+            LiveSteering::SessionSteering => {
+                let prompt = vec![json!({"type": "text", "text": text})];
+                self.thread.expect_echo(text);
+                let req = connection.request(
+                    "_session/steering",
+                    json!({
+                        "sessionId": sid,
+                        "prompt": prompt,
+                        "_meta": {"steering": {"idleBehavior": "promptRequired"}}
+                    }),
+                );
+                tokio::spawn(async move {
+                    let _ = tokio::time::timeout(Duration::from_secs(5), req).await;
+                });
+            }
+            LiveSteering::Prompt if self.waiting.is_empty() && self.turn.is_some() => {
+                let prompt = vec![json!({"type": "text", "text": text})];
+                self.generation += 1;
+                let generation = self.generation;
+                if let Some(turn) = self.turn.as_mut() {
+                    turn.generation = generation;
+                }
+                self.thread.expect_echo(text);
+                let request = connection.request(
+                    "session/prompt",
+                    json!({"sessionId": sid, "prompt": prompt}),
+                );
+                let turns = self.turns_tx.clone();
+                tokio::spawn(async move {
+                    let _ = turns.send((generation, request.await));
+                });
+            }
+            // Never cancel a running turn for an automated nudge; attach invisibly to the next prompt instead.
+            _ => {
+                self.pending_advisor_nudge = Some(text);
+            }
+        }
     }
 
     fn settle_running_tools(&mut self, include_background: bool) {
@@ -3588,6 +3723,7 @@ mod tests {
             turn: None,
             turn_started_at: None,
             compaction: None,
+            worker: None,
             brief: None,
             cache_deadline: None,
             idle_due: None,
@@ -3618,6 +3754,8 @@ mod tests {
             pending_stops: HashMap::new(),
             live_steering: LiveSteering::FollowUp,
             steer_restarting: false,
+            advisor_monitor: Default::default(),
+            pending_advisor_nudge: None,
         }
     }
 
@@ -3710,6 +3848,26 @@ mod tests {
             assert_eq!(actor.turn.is_some(), enabled);
         }
         assert!(matches!(actor.thread.entries.last(), Some(Entry::User(t)) if t == "queued"));
+    }
+
+    #[tokio::test]
+    async fn worker_returns_only_a_completed_turn() {
+        let (_dir, host) = host();
+        for stop in ["end_turn", "cancelled", "max_tokens", "failed"] {
+            let summary = session_thread(&host, Harness::OpenCode);
+            let mut actor = actor(&host, &summary);
+            let _agent = connect(&mut actor);
+            let (reply, result) = oneshot::channel();
+            actor.on_command(Command::Worker(message("investigate"), reply)).await;
+            actor.thread.entries.push(Entry::Agent("partial or final".into()));
+            actor.finish_turn(if stop == "failed" { Err("worker failed".into()) } else { Ok(json!({"stopReason":stop})) }).await;
+            let answer = result.await.unwrap();
+            if stop == "end_turn" {
+                assert_eq!(answer.unwrap(), "partial or final");
+            } else {
+                assert!(answer.is_err(), "{stop} must not deliver partial text");
+            }
+        }
     }
 
     #[tokio::test]
@@ -4594,6 +4752,101 @@ mod tests {
         let prompt: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(prompt["method"], "session/prompt");
         assert_eq!(prompt["params"]["prompt"][0]["text"], "change direction");
+    }
+
+    #[tokio::test]
+    async fn repeated_failures_and_loops_nudge_advisor_invisibly() {
+        use std::io::BufRead;
+        let (_dir, host) = host();
+        let harnesses: Vec<crate::protocol::HarnessInfo> = serde_json::from_value(json!([
+            {
+                "harness": "claude",
+                "name": "Claude Code",
+                "enabled": true,
+                "problem": null,
+                "models": [{ "id": "claude-opus-4-6", "name": "Opus" }],
+                "efforts": ["low", "medium", "high"],
+                "permissions": ["read-only", "auto", "full-access"],
+                "capabilities": [],
+                "steering": "active",
+                "steeringInterruptsTools": false,
+                "steeringAcceptsAttachments": true,
+                "commands": []
+            }
+        ]))
+        .unwrap();
+        *host.harnesses.lock().unwrap() = harnesses;
+        let summary = session_thread(&host, Harness::Claude);
+        let mut a1 = actor(&host, &summary);
+        let agent = connect(&mut a1);
+        a1.live_steering = LiveSteering::SessionSteering;
+        let run = host.db.start_run(&summary.id, "claude", None, None, None, Some(0));
+        a1.generation = 1;
+        a1.turn = Some(Turn {
+            run, ordinal: 1, generation: 1, from: 0, prompted: true, context_updated: false,
+            hold: None, paused_idle: None,
+        });
+
+        let event = |update| AcpEvent::Update { session_id: None, update };
+        for i in 1..=3 {
+            let id = format!("fail-{i}");
+            a1.on_event(event(json!({
+                "sessionUpdate": "tool_call", "toolCallId": id, "kind": "execute",
+                "title": format!("Bash test {i}"), "status": "in_progress",
+                "rawInput": {"command": format!("cargo test case_{i}")}
+            }))).await;
+            a1.on_event(event(json!({
+                "sessionUpdate": "tool_call_update", "toolCallId": id, "status": "failed",
+                "rawOutput": {"exitCode": 101}
+            }))).await;
+        }
+
+        let mut reader = std::io::BufReader::new(agent);
+        reader.get_ref().set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let steered: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(steered["method"], "_session/steering");
+        let nudge_text = steered["params"]["prompt"][0]["text"].as_str().unwrap().to_owned();
+        assert!(crate::harness::thread::is_hidden_prompt(&nudge_text), "{nudge_text}");
+        assert!(nudge_text.contains("ask_advisor"), "{nudge_text}");
+
+        // Completely invisible to the user: no Entry::User, no Entry::Notice, nothing queued.
+        assert!(!a1.thread.entries.iter().any(|e| matches!(e, Entry::User(_) | Entry::Notice { .. })));
+        assert!(a1.queue.is_empty());
+
+        // Even if the agent echoes the steered nudge back, expect_echo + is_hidden_prompt suppress it.
+        a1.on_event(event(json!({
+            "sessionUpdate": "user_message_chunk",
+            "content": {"type": "text", "text": nudge_text}
+        }))).await;
+        assert!(!a1.thread.entries.iter().any(|e| matches!(e, Entry::User(_))));
+
+        // On InterruptRestart adapters, a loop never cancels the running turn; it attaches invisibly to the next prompt.
+        let summary2 = session_thread(&host, Harness::OpenCode);
+        let mut a2 = actor(&host, &summary2);
+        let _agent2 = connect(&mut a2);
+        a2.live_steering = LiveSteering::InterruptRestart;
+        let run2 = host.db.start_run(&summary2.id, "opencode", None, None, None, Some(0));
+        a2.generation = 1;
+        a2.turn = Some(Turn {
+            run: run2, ordinal: 1, generation: 1, from: 0, prompted: true, context_updated: false,
+            hold: None, paused_idle: None,
+        });
+        for i in 1..=3 {
+            let id = format!("loop-{i}");
+            a2.on_event(event(json!({
+                "sessionUpdate": "tool_call", "toolCallId": id, "kind": "execute",
+                "title": "Bash cargo check", "status": "completed",
+                "rawInput": {"command": "cargo check"}, "rawOutput": {"exitCode": 0}
+            }))).await;
+        }
+        assert!(!a2.steer_restarting);
+        assert!(a2.pending_advisor_nudge.as_deref().is_some_and(|t| t.contains("ask_advisor")));
+        let blocks = a2.prompt_blocks("try another angle");
+        assert_eq!(blocks[0]["text"], "try another angle");
+        assert!(blocks.iter().skip(1).any(|b| b["text"].as_str().is_some_and(|t| t.contains("ask_advisor"))));
+        assert!(a2.pending_advisor_nudge.is_none());
     }
 
     #[tokio::test]

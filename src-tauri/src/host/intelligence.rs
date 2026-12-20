@@ -123,6 +123,10 @@ pub(super) fn record(host: &Host, id: &str, entry: usize, start: i64, result: Op
         "harness": thread.harness.key(), "kind": kind, "entry": entry, "reason": "",
         "failed": result.is_none_or(|v| v["stopReason"] != "end_turn")
     });
+    if kind == "turn" && let Some(worker) = meta["asymmetricKind"].as_str() {
+        row["role"] = json!(worker);
+        row["kind"] = json!(worker);
+    }
     if let Some(u) = result.and_then(|v| crate::harness::thread::TurnUsage::parse(&v["usage"])) {
         row["input"] = json!(u.input_tokens);
         row["output"] = json!(u.output_tokens);
@@ -374,11 +378,6 @@ pub(super) fn worker_effort(host: &Host, harness: Harness, model: Option<&str>, 
         .map(|e| e.name().to_owned())
 }
 
-/// Remaining headroom percentage for `harness` (and optional `model`) when usage readings exist.
-pub(super) fn harness_headroom_pct(host: &Host, harness: Harness, model: Option<&str>) -> Option<f64> {
-    headroom(host, harness, model).map(|r| r.left)
-}
-
 /// A change that rereads the whole conversation on the next turn: a model change, a manual effort change, a handoff.
 pub(super) fn bust(host: &Host, id: &str, why: &str) {
     let mut meta = host.db.thread_meta(id);
@@ -430,10 +429,13 @@ struct Room { left: f64, label: String, reset: Option<i64>, ahead: f32 }
 
 /// An agent's tightest usage window, from a reading less than an hour old.
 fn headroom(host: &Host, harness: Harness, model: Option<&str>) -> Option<Room> {
+    room_in(&host.db.usage_windows(), harness, model)
+}
+
+fn room_in(windows: &[crate::store::db::StoredWindow], harness: Harness, model: Option<&str>) -> Option<Room> {
     let now = now_ms();
-    let windows = host.db.usage_windows();
     // The model matters where an agent keeps separate limits per model family.
-    super::usage::model_windows(&windows, harness, model).into_iter()
+    super::usage::model_windows(windows, harness, model).into_iter()
         .filter(|w| w.resets_at.is_none_or(|end| end > now) && now - w.checked_at < 3_600_000)
         .filter_map(|w| Some(Room {
             left: 100.0 - f64::from(w.used_pct?), label: w.label.clone(), reset: w.resets_at,

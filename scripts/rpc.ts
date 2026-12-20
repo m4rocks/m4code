@@ -7,14 +7,16 @@
 // host mid-turn, restart it, and see the thread come back without a duplicate prompt.
 
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { createInterface } from "node:readline";
 import { once } from "node:events";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "..");
-const bin = join(root, "src-tauri/target/debug", process.platform === "win32" ? "m4code.exe" : "m4code");
-const fake = join(root, "src-tauri/target/debug", process.platform === "win32" ? "fake-agent.exe" : "fake-agent");
+const debug = join(process.env.CARGO_TARGET_DIR || join(root, "src-tauri/target"), "debug");
+const bin = join(debug, process.platform === "win32" ? "m4code.exe" : "m4code");
+const fake = join(debug, process.platform === "win32" ? "fake-agent.exe" : "fake-agent");
 const data = mkdtempSync(join(tmpdir(), "m4code-rpc-"));
 const work = mkdtempSync(join(tmpdir(), "m4code-work-"));
 // Checkpoints are git snapshots, so the project is a repository like a real one.
@@ -304,6 +306,33 @@ async function main() {
   }
   step("Antigravity compacted once at 1k without an idle timer");
   await client.call("settings.set", { updates: [{ path: "auto_compact_k", value: 100 }] });
+
+  // Keep stdin open until each response arrives. EOF cancels outstanding MCP requests.
+  const helper = spawn(bin, ["--mcp-title"], {
+    env: { ...process.env, M4CODE_DATA_DIR: data, M4CODE_RECORD: scouted.id, M4CODE_SUBAGENT_TARGETS: "claude" },
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  hosts.push(helper);
+  const lines = createInterface({ input: helper.stdout });
+  try {
+    for (const [name, model, expected] of [
+      ["scout_context", "claude:fake-fast", "[Context Scout pack]"],
+      ["ask_advisor", "claude:fake-default", "Give a read-only second opinion"],
+    ]) {
+      const args = { question: "Locate the cache timer", model };
+      const response = once(lines, "line", { signal: AbortSignal.timeout(30_000) });
+      helper.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) + "\n");
+      const { result } = JSON.parse((await response)[0]);
+      const text = result.content[0].text;
+      if (result.isError || !text.includes(expected) || !text.includes(args.question) || text.includes(heavyPrompt)) {
+        throw new Error(`${name} returned unexpected context: ${text}`);
+      }
+    }
+  } finally {
+    lines.close();
+    await stop(helper);
+  }
+  step("Scout and Advisor returned focused replies through MCP without the parent transcript");
 
   const releaseHost = () => fetch(`http://${new URL(host.url).host}/desktop-update`, {
     method: "POST",

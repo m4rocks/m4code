@@ -167,7 +167,7 @@ const MODEL_TOOLS: [&str; 3] = ["list_models", "set_model", "suggest_effort"];
 pub(crate) const SUBAGENT_TOOLS: [&str; 5] = ["spawn_subagent", "list_subagents", "send_subagent_message", "wait_subagent", "stop_subagent"];
 
 /// Asymmetric multi-model workflow primitives (`host/intelligence/asymmetric.rs`).
-pub(crate) const ASYMMETRIC_TOOLS: [&str; 3] = ["scout_context", "verify_diff", "offload_fix"];
+pub(crate) const ASYMMETRIC_TOOLS: [&str; 4] = ["ask_advisor", "scout_context", "verify_diff", "offload_fix"];
 
 /// Read-only host-owned LSP tools (`host/lsp/pool.rs`).
 pub(crate) const LSP_TOOLS: [&str; 5] = ["lsp_diagnostics", "lsp_definition", "lsp_references", "lsp_symbols", "lsp_hover"];
@@ -220,8 +220,15 @@ pub fn allowed_tools(off: &[&str]) -> Vec<String> {
 /// a file path can contain the same words. Antigravity's `MCP Tool list_models`, for a server it loads lazily, names
 /// no server and comes as `execute`, so it is left to the user.
 /// `CHECK_TOOLS` (`run_check`) is explicitly excluded so shell commands are never silently auto-approved.
-pub fn is_own_tool(title: &str) -> bool {
+/// Whether `title` names m4code's MCP tool `tool` (and nothing else), in any harness's title format.
+pub(crate) fn is_named_tool(title: &str, tool: &str) -> bool {
     let title = title.trim();
+    ["mcp__m4code__", "m4code: ", "m4code_", "m4code.", "m4code/", "m4code__", "Run mcp_m4code_"]
+        .iter()
+        .any(|prefix| title.strip_prefix(prefix) == Some(tool))
+}
+
+pub fn is_own_tool(title: &str) -> bool {
     OWN_TOOLS.iter()
         .chain(&MODEL_TOOLS)
         .chain(&INTERACTIVE_TOOLS)
@@ -231,9 +238,7 @@ pub fn is_own_tool(title: &str) -> bool {
         .chain(&SUBAGENT_TOOLS)
         .chain(&ASYMMETRIC_TOOLS)
         .chain(&["workspace_context"])
-        .any(|tool| {
-            ["mcp__m4code__", "m4code: ", "m4code_", "m4code.", "m4code/", "m4code__", "Run mcp_m4code_"].iter().any(|prefix| title.strip_prefix(prefix) == Some(tool))
-        })
+        .any(|tool| is_named_tool(title, tool))
 }
 
 const BRIDGE_INSTRUCTIONS: &str = " Sessions are user-owned conversations, potentially across multiple linked devices. \
@@ -249,12 +254,17 @@ archive_session archives or unarchives a session; call it only when the user ask
 const MODEL_ROUTING: &str = "Never invoke another model through a CLI, script or direct API for advice or delegated work. \
 Use only m4code MCP for that. If unavailable, report the limitation.";
 
-const DELEGATION: &str = " Decide for yourself whether to delegate. When you do (reviews, second opinions or other work), \
-discover and use spawn_subagent rather than your own subagent or task tools. Use list_models when available to identify a requested model.";
+const DELEGATION: &str = " Always prefer m4code's workflow tools over built-in subagents, provider-native advisors/workflows, or ad-hoc loops. \
+Proactively consult ask_advisor (with a short question and only decisive context) whenever you face a non-trivial design choice, tricky root cause, uncertainty, or after more than one failed attempt — a quick read-only second opinion from a strong model beats guessing or looping. \
+Prefer scout_context before bulk reads on broad unfamiliar code and reuse any supplied Context Pack. \
+Prefer verify_diff for independent patch review and offload_fix for repeated mechanical check failures when edits are allowed. \
+For other delegated work, always use spawn_subagent rather than your own subagent or task tools. \
+Use list_models when available to identify a requested model.";
 
 /// The model reaches for m4code's own tools before improvising its own way to do the same thing.
-const PREFER_M4CODE: &str = " Decide what to do on your own judgment. When m4code offers a way to do it \
-(its MCP tools, subagents or generative UI), use that over your built-in tools or a workaround of your own.";
+const PREFER_M4CODE: &str = " Decide what to do on your own judgment. Always prefer m4code's MCP tools over your \
+built-in or provider-native tools, subagents, or workarounds of your own whenever m4code offers one for the job \
+(including its MCP helpers, subagents, and generative UI).";
 
 /// Choices belong in m4code's question UI, where the user picks one or types their own.
 const CHOICES: &str = " When the user has to choose between options, ask with ask_user or ask_user_async \
@@ -268,13 +278,13 @@ pub fn prompt_guidance_for(off: &[&str], has_targets: bool, profile: McpProfile)
     if profile != McpProfile::Main {
         let mut text = String::from(MODEL_ROUTING);
         if !is_off(off, "lsp_definition") {
-            text += " Prefer lsp_* tools (lsp_definition, lsp_references, lsp_diagnostics, lsp_symbols, lsp_hover) over reading whole files when locating symbols or checking errors.";
+            text += " Always prefer lsp_* tools (lsp_definition, lsp_references, lsp_diagnostics, lsp_symbols, lsp_hover) over reading whole files or grepping when locating symbols or checking errors.";
         }
         if !is_off(off, "architecture_map") {
-            text += " Use architecture_map and architecture_lookup to locate owning components before broad folder searches.";
+            text += " Always prefer architecture_map and architecture_lookup to locate owning components before broad folder searches.";
         }
         if profile == McpProfile::Subagent && !is_off(off, "run_check") {
-            text += " Use run_check to run builds, linters, or tests with failure-focused output.";
+            text += " Always prefer run_check over raw shell commands to run builds, linters, or tests with failure-focused output.";
         }
         return text;
     }
@@ -314,13 +324,14 @@ call unlink_session when a link no longer fits. Both are silent.";
 /// The opening of the instructions; each feature's text follows it. The user names the session, so there is nothing
 /// about the title here.
 const INTRO: &str = "You are running inside m4code, a desktop app that hosts this coding-agent session. \
-Treat m4code as your environment: prefer m4code's MCP tools over any provider-native swarm, workflow, or question tools, \
+Treat m4code as your environment: always prefer m4code's MCP tools over any built-in or provider-native advisor, scout, reviewer, fixer, subagent, swarm, workflow, or question tools, \
 and never tell the user to run harness-specific CLI flags or slash commands such as `/swarm`, `/teamwork`, `/resume`, or `/login`.";
 
 /// The opening for an agent that keeps its own multi-agent commands (`PREFER_OWN_TOOLS` off): the same, without
 /// steering it away from them.
 const INTRO_KEEPING_NATIVE: &str = "You are running inside m4code, a desktop app that hosts this coding-agent session. \
-Treat m4code as your environment: never tell the user to run harness-specific CLI flags or slash commands such as `/resume` or `/login`.";
+Treat m4code as your environment: always prefer m4code's MCP tools whenever m4code provides one for the job, \
+and never tell the user to run harness-specific CLI flags or slash commands such as `/resume` or `/login`.";
 
 /// Links are how the model turns a path, an image or a URL it mentions into something the user can click: an editor
 /// tab, an inline picture, the GitHub pane or the browser. The chat opens absolute paths under the user's home, the
@@ -381,13 +392,13 @@ fn instructions_for(off: &[&str], profile: McpProfile, has_targets: bool) -> Str
     text.push(' ');
     text += FILE_LINK_INSTRUCTIONS;
     if !is_off(off, "architecture_map") {
-        text += " When the project has an architecture map, architecture_map and architecture_lookup name its components and how they depend on each other; use them to find where something lives before searching folders.";
+        text += " When the project has an architecture map, always prefer architecture_map and architecture_lookup to find owning components and dependencies before searching folders.";
     }
     if !is_off(off, "lsp_definition") {
-        text += " Use lsp_diagnostics, lsp_definition, lsp_references, lsp_symbols and lsp_hover to inspect types, callers and errors without reading whole files.";
+        text += " Always prefer lsp_diagnostics, lsp_definition, lsp_references, lsp_symbols and lsp_hover over reading whole files or grepping when inspecting types, callers, symbols or errors.";
     }
     if !is_off(off, "run_check") {
-        text += " Use run_check to execute builds, linters or tests and receive concise failure-focused output plus the full log path.";
+        text += " Always prefer run_check over raw shell commands to execute builds, linters or tests and receive concise failure-focused output plus the full log path.";
     }
     text += GENERATIVE_UI_INSTRUCTIONS;
     if on("model") {
@@ -400,7 +411,6 @@ fn instructions_for(off: &[&str], profile: McpProfile, has_targets: bool) -> Str
         text += BRIDGE_INSTRUCTIONS;
         if has_targets && !is_off(off, "spawn_subagent") {
             text += SUBAGENT_INSTRUCTIONS;
-            text += " Asymmetric helpers: use scout_context for read-only codebase scouting into a bounded Context Pack, verify_diff for a read-only Blueprint+diff sign-off, and offload_fix to delegate repeated compile/lint/test repair loops.";
         }
         let single: Vec<&str> = BRIDGE_TOOLS.iter().copied().filter(|tool| off.contains(tool)).collect();
         if !single.is_empty() {
@@ -947,8 +957,22 @@ fn check_tools() -> Vec<Value> {
 fn asymmetric_tools() -> Vec<Value> {
     vec![
         json!({
+            "name": "ask_advisor",
+            "description": "Consult a strong allowed model for a concise read-only second opinion whenever facing a non-trivial design decision, tricky bug, uncertainty, or repeated failures. Always prefer this over guessing, looping, or any built-in advisor; it sees the workspace and your supplied context, not the conversation.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "question": { "type": "string", "maxLength": 2000 },
+                    "context": { "type": "string", "maxLength": 6000, "description": "Key facts, constraints and attempts" },
+                    "harness": { "type": "string" },
+                    "model": { "type": "string", "description": "Model id or harness:model-id" }
+                },
+                "required": ["question"]
+            }
+        }),
+        json!({
             "name": "scout_context",
-            "description": "Run a bounded read-only scout on a fast/small allowed subagent (with architecture and LSP tools) to gather a compact Context Pack of exact files, line ranges, symbols and invariants before diving into edits.",
+            "description": "Prefer this over bulk file reads or built-in research subagents: run a bounded read-only scout on a fast/small allowed subagent (with architecture and LSP tools) to gather a compact Context Pack of exact files, line ranges, symbols and invariants before diving into edits.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -963,7 +987,7 @@ fn asymmetric_tools() -> Vec<Value> {
         }),
         json!({
             "name": "verify_diff",
-            "description": "Run a bounded read-only diff sign-off on a clean-room reviewer subagent using only the stored Blueprint (or goal), current git diff, and check summary — never the full implementation transcript.",
+            "description": "Prefer this over ad-hoc self-review or built-in reviewers: run a bounded read-only diff sign-off on a clean-room reviewer subagent using only the stored Blueprint (or goal), current git diff, and check summary — never the full implementation transcript.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -976,7 +1000,7 @@ fn asymmetric_tools() -> Vec<Value> {
         }),
         json!({
             "name": "offload_fix",
-            "description": "Delegate a deterministic compile, typecheck, lint, or test repair loop to a bounded fast/small fixer subagent with only the failing command, distilled diagnostics, and affected files.",
+            "description": "Prefer this over manual retry loops or built-in fixers: delegate a deterministic compile, typecheck, lint, or test repair loop to a bounded fast/small fixer subagent with only the failing command, distilled diagnostics, and affected files.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1322,11 +1346,16 @@ mod tests {
 
         assert!(main_tools.contains(&"start_code_session".to_string()));
         assert!(main_inst.contains("Generative UI:"));
+        for tool in ASYMMETRIC_TOOLS {
+            assert!(main_tools.iter().any(|name| name == tool) && main_inst.contains(tool));
+            assert!(!ro_tools.iter().any(|name| name == tool));
+            assert!(!instructions(&[], false).contains(tool));
+        }
 
         assert!(sub_bytes < main_bytes / 2, "subagent payload ({sub_bytes}) should be less than half of main ({main_bytes})");
         assert!(!sub_inst.contains("Generative UI:"));
         assert!(sub_tools.contains(&"lsp_diagnostics".to_string()) && sub_tools.contains(&"run_check".to_string()));
-        for forbidden in ["start_code_session", "set_session_device", "archive_session", "list_devices", "ask_user", "spawn_subagent", "scout_context", "offload_fix"] {
+        for forbidden in ["start_code_session", "set_session_device", "archive_session", "list_devices", "ask_user", "spawn_subagent", "scout_context", "ask_advisor", "verify_diff", "offload_fix"] {
             assert!(!sub_tools.contains(&forbidden.to_string()), "subagent should omit {forbidden}");
         }
 
@@ -1342,5 +1371,25 @@ mod tests {
         }
         assert!(!pruned_inst.contains("architecture_map"));
         assert!(!pruned_inst.contains("lsp_diagnostics"));
+    }
+
+    #[test]
+    fn instructions_encourage_advisor_and_always_prefer_m4code_tools() {
+        for off in [&[][..], &[PREFER_OWN_TOOLS][..]] {
+            let text = instructions(off, true);
+            assert!(text.contains("Always prefer m4code's MCP tools"), "{text}");
+            assert!(text.contains("Always prefer m4code's workflow tools"), "{text}");
+            assert!(text.contains("Proactively consult ask_advisor"), "{text}");
+            assert!(text.contains("Always prefer run_check"), "{text}");
+            assert!(text.contains("Always prefer lsp_diagnostics"), "{text}");
+            assert!(text.contains("always prefer architecture_map"), "{text}");
+        }
+        for tool in asymmetric_tools() {
+            let desc = tool["description"].as_str().unwrap();
+            assert!(desc.to_ascii_lowercase().contains("prefer"), "missing preference wording on {}: {desc}", tool["name"]);
+        }
+        assert!(is_named_tool("m4code: ask_advisor", "ask_advisor"));
+        assert!(is_named_tool("mcp__m4code__ask_advisor", "ask_advisor"));
+        assert!(!is_named_tool("Bash ask_advisor", "ask_advisor"));
     }
 }
