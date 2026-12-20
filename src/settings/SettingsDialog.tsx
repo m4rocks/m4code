@@ -62,7 +62,7 @@ interface Page {
 
 const PAGES: Page[] = [
   { id: "general", label: "General", blurb: "Appearance syncs across all connected devices; system and terminal settings stay local.", icon: Settings2, scope: "mixed" },
-  { id: "sessions", label: "Sessions", blurb: "What a new session starts with, how a running one behaves, what happens at a usage limit, and how its turns went.", icon: MessagesSquare, scope: "synced" },
+  { id: "sessions", label: "Sessions", blurb: "What a new session starts with, how a running one behaves, and what happens at a usage limit.", icon: MessagesSquare, scope: "synced" },
   { id: "harnesses", label: "Harnesses", blurb: "Which coding agents this device runs, their versions and updates, their models, and what each one can do.", icon: Bot, scope: "perDevice" },
   { id: "sourceControl", label: "Source Control", blurb: "How agents credit their work in Git and pull requests.", icon: GitBranch, scope: "synced" },
   { id: "projects", label: "Projects", blurb: "The folders sessions run in on this device, the name each one shows, and the worktrees m4code made.", icon: FolderOpen, scope: "perDevice" },

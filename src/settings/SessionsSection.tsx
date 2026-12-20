@@ -19,7 +19,6 @@ import { useAppStore } from "@/runtime/store";
 import { Slider } from "@/ui/slider";
 import { Switch } from "@/ui/switch";
 
-import { OutcomesSection } from "./OutcomesSection";
 import { SettingNumber, SettingRow, SettingSelect, SettingsSection } from "./rows";
 import {
   MODEL_DEFAULT,
@@ -121,6 +120,7 @@ export function SessionsSection() {
 
   const generation = useModelSetting("text_generation_model", "Local summary");
   const architecture = useModelSetting("architecture_model", null);
+  const advisor = useModelSetting("advisor_model", "Automatic");
 
   const idleCompact = settingFlag(settings, "idle_compact", true);
   const autoCompact = settingFlag(settings, "auto_compact", true);
@@ -353,11 +353,11 @@ export function SessionsSection() {
       </SettingsSection>
 
       <SettingsSection
-        title="Titles and commit messages"
-        footnote="Session titles and commit messages come from this model. Local summary keeps them on the host."
+        title="Background models"
+        footnote="Titles and commit messages come from the text model; Local summary keeps them on the host. The architecture model names a project's components from an outline of its source, so a mid-size model is enough. Advisor is the default for ask_advisor, and a session can set its own in the Context panel; Automatic picks a strong, permitted model with quota left."
       >
         <SettingRow
-          label="Model"
+          label="Titles and commit messages"
           onReset={generation.reset}
           resetLabel="Revert text generation model to default"
           control={
@@ -371,14 +371,8 @@ export function SessionsSection() {
             />
           }
         />
-      </SettingsSection>
-
-      <SettingsSection
-        title="Architecture"
-        footnote="This model names a project's components in the Architecture pane. It reads an outline of the source, not the code. A mid-size model is enough."
-      >
         <SettingRow
-          label="Model"
+          label="Architecture"
           onReset={architecture.reset}
           resetLabel="Clear the architecture model"
           control={
@@ -392,9 +386,22 @@ export function SessionsSection() {
             />
           }
         />
+        <SettingRow
+          label="Advisor"
+          onReset={advisor.reset}
+          resetLabel="Revert the advisor model to automatic"
+          control={
+            <ModelPicker
+              picker={advisor.picker}
+              side="bottom"
+              align="end"
+              modal
+              ariaLabel="Advisor model"
+              className="min-w-40 max-sm:col-span-full max-sm:w-full"
+            />
+          }
+        />
       </SettingsSection>
-
-      <OutcomesSection />
     </div>
   );
 }

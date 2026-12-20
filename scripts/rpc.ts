@@ -279,12 +279,7 @@ async function main() {
     || !next.prompt.includes("Verified transfer from " + brief.session) || next.prompt.includes("Brainstorm a dashboard")) {
     throw new Error("The switch did not carry the outgoing session's live brief");
   }
-  const observations = await client.call("intelligence.history");
-  if (!observations.some((r: Json) => r.kind === "handoff") || !observations.some((r: Json) => r.kind === "turn" && typeof r.gap === "number")
-    || JSON.stringify(observations).includes("Brainstorm a dashboard")) {
-    throw new Error("Missing observation, missing idle gap, or leaked prompt");
-  }
-  step("switching agents carried a live brief, and turns record their idle gap without prompt text");
+  step("switching agents carried a live brief");
 
   // Turn-0 Context Scout on a heavy Hard Auto-effort start uses a smaller allowed subagent model and delivers
   // the Context Pack via a hidden prompt block without altering the visible user message.

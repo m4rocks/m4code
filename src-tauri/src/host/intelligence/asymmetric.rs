@@ -266,6 +266,13 @@ fn scout_prompt(question: &str, focus_paths: &[String], max_files: usize) -> Str
     )
 }
 
+/// The advisor the user picked for this session, else the `advisor_model` setting, as `harness:id`.
+pub(super) fn preferred_advisor(host: &Host, thread: &str) -> Option<String> {
+    let session = serde_json::from_value::<crate::store::TextGenerationModel>(host.db.thread_meta(thread)["advisorModel"].clone()).ok();
+    let model = session.or_else(|| host.settings().advisor_model)?;
+    Some(format!("{}:{}", model.harness.key(), model.id))
+}
+
 async fn ask_advisor(
     host: &Arc<Host>, parent: &ThreadSummary, args: &Value, deadline: i64,
 ) -> Result<String, String> {
@@ -275,7 +282,14 @@ async fn ask_advisor(
     if question.chars().count() > 2_000 || context.chars().count() > 6_000 {
         return Err("Summarize the question in 2,000 characters and context in 6,000.".into());
     }
-    let target = resolve_worker(host, parent, WorkerKind::Strong, args["harness"].as_str(), args["model"].as_str(), false)?;
+    let asked = args["model"].as_str().filter(|m| !m.trim().is_empty());
+    let target = match (asked, preferred_advisor(host, &parent.id)) {
+        // A model the user chose steers the advisor, but a stale choice (removed, exhausted or no longer permitted)
+        // must not leave the agent without a second opinion.
+        (None, Some(choice)) => resolve_worker(host, parent, WorkerKind::Strong, None, Some(&choice), false)
+            .or_else(|_| resolve_worker(host, parent, WorkerKind::Strong, args["harness"].as_str(), None, false))?,
+        _ => resolve_worker(host, parent, WorkerKind::Strong, args["harness"].as_str(), asked, false)?,
+    };
     let prompt = format!(
         "Give a read-only second opinion. Answer the specific decision below in at most 300 words. \
          State your recommendation, decisive evidence, uncertainty and one next check. Inspect only relevant \

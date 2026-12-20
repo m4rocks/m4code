@@ -79,12 +79,11 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `lsp.send` | `{ id, messages }` | `null`; writes JSON-RPC messages to the server in order. Calls on a socket run concurrently, so a client sends its next batch only after the last one answered. The host fills in `initialize`'s `rootUri` and `workspaceFolders` with `root` |
 | `lsp.stop` | `{ id }` | `null` |
 | `usage.windows` | `{}` | `UsageWindow[]` |
-| `intelligence.session` | `{ id }` | `{ autoEffort, level, hint }`: whether Auto effort runs for the session, the task level it last set (`Light`, `Normal` or `Hard`), and the agent's pending `suggest_effort` hint |
+| `intelligence.session` | `{ id }` | `{ autoEffort, level, hint }`: whether Auto effort runs for the session, the task level it last set (`Light`, `Normal` or `Hard`), and the agent's pending `suggest_effort` hint, and `advisor`, the session's own advisor model (`{ harness, id }` or `null`) |
 | `intelligence.autoEffort` | `{ id, on }` | `true`. Turns Auto effort on or off for one session. Picking an effort with `threads.setOption` turns it off |
+| `intelligence.advisor` | `{ id, model }`, `model` being `{ harness, id }` or `null` | `true`. Sets the model `ask_advisor` consults for one session; `null` follows the `advisor_model` setting, and with none set m4code picks. A model that is no longer usable falls back to that choice |
 | `intelligence.nudge` | `{ id }` for a session, or `{ harness }` for a new one | `null`, or `{ kind, text, harness, model }`: one suggestion to use another agent. `kind` is `limit`, `cache`, `pace` or `unused` |
-| `intelligence.history` | `{}` | the newest observations (up to 10,000). An observation holds measurements and settings (including `gap`, the idle time before a turn, and `bust` for a turn whose cache was lost for a known reason), never prompts or replies |
 | `intelligence.feedback` | `{ id }` or `{ threadId, entry }`, plus `feedback`: `Helpful`, `Too shallow`, `Too verbose` or `Missed the point` | `boolean` (whether anything changed) |
-| `intelligence.import` | `{ rows }` (an `intelligence.history` export). Rows are validated; unknown keys, bad ids or out-of-range values reject the whole import. Rows merge by id, newest `updated` wins | `boolean` |
 | `settings.get` | `{}` | the environment settings object |
 | `settings.set` | `{ path: string, value }` or `{ updates: { path: string, value }[] }` (dot paths into the settings object, applied atomically) | `null` |
 | `harness.checkUpdate` | `{ harness: Harness }` | Installed and latest versions and the global installer command, or null if missing. Custom paths have no installer. |
