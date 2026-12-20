@@ -202,6 +202,7 @@ pub fn router(host: Arc<Host>) -> Router {
     Router::new()
         .route("/.well-known/m4code/host", get(descriptor))
         .route("/ws", get(websocket))
+        .route("/desktop-update", post(desktop_update))
         // The body limit is raised here and nowhere else: axum's 2 MB default would refuse an upload before `upload`
         // ever sees it, and only attachments are that large.
         .route("/attachments", post(upload).layer(DefaultBodyLimit::max(MAX_UPLOAD)))
@@ -226,6 +227,25 @@ pub fn router(host: Arc<Host>) -> Router {
         // Vercel) calls a Tailnet `100.64.0.0/10` host; answer with `Access-Control-Allow-Private-Network: true`.
         .layer(axum::middleware::from_fn(private_network_access))
         .with_state(host)
+}
+
+/// A paired device, cookie or browser request must never be able to shut down the host.
+async fn desktop_update(
+    State(host): State<Arc<Host>>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> StatusCode {
+    if !peer.ip().is_loopback() || headers.contains_key(header::ORIGIN) || headers.contains_key(header::COOKIE)
+        || !matches!(identify(&host, &headers, None), Ok((Identity { device: None, .. }, _)))
+    {
+        return StatusCode::FORBIDDEN;
+    }
+    let Some(exit) = host.update_exit.get() else { return StatusCode::NOT_FOUND };
+    if host.prepare_update().await.is_err() {
+        return StatusCode::CONFLICT;
+    }
+    exit.notify_one();
+    StatusCode::NO_CONTENT
 }
 
 async fn private_network_access(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
@@ -725,6 +745,43 @@ async fn peer_bridge(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn only_the_local_desktop_can_release_an_idle_background_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::open(dir.path().to_owned()).unwrap();
+        let lock = crate::datadir::lock(dir.path(), Duration::ZERO).unwrap().unwrap();
+        let (bound, server) = serve(host.clone(), "127.0.0.1:0".parse().unwrap(), false).await.unwrap();
+        let request = |token: String| {
+            let data = dir.path().to_owned();
+            tokio::task::spawn_blocking(move || super::super::release_for_update(&data, &format!("ws://{}/ws", bound.addr), &token))
+        };
+        let desktop = || host.auth.bootstrap().to_string();
+        // A window that owns its own host never accepts a remote shutdown request.
+        assert!(request(desktop()).await.unwrap().is_err());
+        let waiting = host.wait_for_desktop_update();
+        tokio::pin!(waiting);
+        assert!(futures::poll!(&mut waiting).is_pending());
+        let (code, _) = host.auth.open_pairing();
+        let (_, paired) = host.auth.redeem(&host.db, &code, "phone", None).unwrap();
+        assert!(request(paired).await.unwrap().is_err());
+        let thread = crate::protocol::ThreadSummary { id: "busy".into(), ..Default::default() };
+        host.db.insert_thread(&thread).unwrap();
+        for status in [crate::protocol::ThreadStatus::Starting, crate::protocol::ThreadStatus::Working, crate::protocol::ThreadStatus::NeedsYou] {
+            host.db.set_status(&thread.id, status, None, false);
+            assert!(request(desktop()).await.unwrap().unwrap_err().contains("active sessions"));
+        }
+        assert!(futures::poll!(&mut waiting).is_pending());
+        host.db.set_status(&thread.id, crate::protocol::ThreadStatus::Idle, None, false);
+        let installing = request(desktop());
+        tokio::time::timeout(Duration::from_secs(3), waiting).await.unwrap();
+        assert!(!installing.is_finished());
+        drop(lock);
+        let installer_lock = installing.await.unwrap().unwrap();
+        assert!(crate::datadir::lock(dir.path(), Duration::ZERO).unwrap().is_none());
+        drop(installer_lock);
+        server.abort();
+    }
 
     #[test]
     fn only_loopback_and_tailnet_binds_are_safe() {

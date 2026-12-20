@@ -303,8 +303,22 @@ async function main() {
     throw new Error("expected one compaction after the threshold");
   }
   step("Antigravity compacted once at 1k without an idle timer");
+  await client.call("settings.set", { updates: [{ path: "auto_compact_k", value: 100 }] });
 
-  await stop(host.proc);
+  const releaseHost = () => fetch(`http://${new URL(host.url).host}/desktop-update`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${host.token}` },
+    signal: AbortSignal.timeout(10_000),
+  });
+  await client.call("message.send", { threadId: scouted.id, text: "slow update check", attachments: [], steer: false });
+  await client.until("work before update", () => client.text(scouted.id).includes("tick 2"));
+  if ((await releaseHost()).status !== 409) throw new Error("The updater did not protect the running turn");
+  await client.until("work finished before update", () => client.threads[scouted.id]?.status === "idle");
+  const exited = once(host.proc, "exit", { signal: AbortSignal.timeout(12_000) });
+  // The host can exit before the HTTP response reaches the desktop.
+  await releaseHost().catch(() => undefined);
+  if ((await exited)[0] !== 0) throw new Error("The idle host did not exit cleanly for the update");
+  step("desktop update waited for the live turn and released the idle host");
   console.log("M1 demo passed");
 }
 

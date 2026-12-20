@@ -156,6 +156,16 @@ pub struct Handle {
 }
 
 impl Handle {
+    pub(super) async fn stop_if_idle(&self) -> bool {
+        let (reply, result) = oneshot::channel();
+        if self.send(Command::StopIfIdle(reply)) && !matches!(result.await, Ok(true)) {
+            return false;
+        }
+        // The reply precedes the final save and unregistering the actor.
+        self.tx.closed().await;
+        true
+    }
+
     pub fn send(&self, command: Command) -> bool {
         self.tx.send(command).is_ok()
     }

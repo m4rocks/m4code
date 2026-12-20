@@ -130,6 +130,8 @@ folder, and a folder outside home becomes a trusted project.
 
 HTTP besides `/ws`:
 
+- `POST /desktop-update` lets the local installed desktop ask a standalone host to exit for a verified update. Requires loopback and the bootstrap bearer token. Browser origins, cookies and paired tokens are refused. Busy hosts return 409. The installer waits for the data-folder lock before replacing the app.
+
 - `GET /.well-known/m4code/host` → `HostDescriptor` (no auth).
 - `POST /pair` with `{ "code": "<six digits>", "name": "<device name>", "peer"?: PeerBacklink, "replaces"?: "<old token>" }` → `{ "token", "hostName", "environmentId", "address" }`. Unauthenticated
   by design: the code is the credential. If `peer` is included, this host automatically links back to it. The device that

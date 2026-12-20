@@ -42,6 +42,7 @@ fn run_host(args: &[String]) -> i32 {
                 }
                 tokio::select! {
                     _ = started.server => {}
+                    _ = started.host.wait_for_desktop_update() => {}
                     _ = tokio::signal::ctrl_c() => {
                         started.host.stop_all();
                         tokio::time::sleep(std::time::Duration::from_millis(500)).await;

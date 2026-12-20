@@ -1,4 +1,4 @@
-//! Keep the signed download in the owning desktop until the user chooses to restart.
+//! Keep the signed download in the desktop until the user chooses to restart.
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_updater::{Update, UpdaterExt};
 use tokio::sync::Mutex;
@@ -8,8 +8,8 @@ pub struct Pending(Mutex<Option<(Update, Vec<u8>)>>);
 
 #[tauri::command]
 pub async fn check_update(app: AppHandle, pending: State<'_, Pending>) -> Result<Option<String>, String> {
-    if cfg!(debug_assertions) || app.state::<super::ShellState>().host.is_none() {
-        return Err("Check from the installed desktop that hosts this device.".into());
+    if cfg!(debug_assertions) {
+        return Err("Check for updates from an installed desktop build.".into());
     }
     let mut slot = pending.0.lock().await;
     if let Some((update, _)) = slot.as_ref() {
@@ -31,13 +31,20 @@ pub async fn install_update(app: AppHandle, pending: State<'_, Pending>) -> Resu
     let Some((update, bytes)) = slot.as_ref() else {
         return Err("Check for updates again.".into());
     };
-    let working = super::running_sessions(&app);
-    if !working.is_empty() {
-        return Err(format!("Wait for these sessions to finish before restarting: {}", working.join(", ")));
-    }
-    super::stop_sessions(&app).await;
+    let state = app.state::<super::ShellState>();
+    let _lock = if let Some(host) = &state.host {
+        host.prepare_update().await?;
+        None
+    } else {
+        let url = state.connection.url.clone();
+        let token = state.connection.token.clone().ok_or("No local host credentials.")?;
+        Some(tokio::task::spawn_blocking(move || {
+            crate::host::release_for_update(&crate::datadir::data_dir(), &url, &token)
+        }).await.map_err(|e| e.to_string())??)
+    };
+    *state.quitting.lock().unwrap() = true;
     if let Err(error) = update.install(bytes) {
-        *app.state::<super::ShellState>().quitting.lock().unwrap() = false;
+        *state.quitting.lock().unwrap() = false;
         return Err(error.to_string());
     }
     *slot = None;

@@ -195,6 +195,10 @@ async fn close(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
 }
 
 impl Terminals {
+    pub(super) fn has_sessions(&self) -> bool {
+        !self.sessions.lock().unwrap().is_empty()
+    }
+
     /// The socket that opened `id`, if one did.
     pub fn owner(&self, id: &str) -> Option<String> {
         self.owners.lock().unwrap().get(id).cloned()

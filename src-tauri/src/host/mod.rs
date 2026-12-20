@@ -39,6 +39,8 @@ pub struct Published {
     pub native_only: bool,
 }
 
+const UPDATE_BUSY: &str = "Finish active sessions, clear queued messages and close terminals before updating.";
+
 pub struct Host {
     pub db: Db,
     pub data: PathBuf,
@@ -52,6 +54,8 @@ pub struct Host {
     /// What each running session is currently doing (tool title or `"Thinking…"`), merged into `ThreadSummary`.
     current_steps: Mutex<HashMap<String, String>>,
     github_refresh: tokio::sync::Notify,
+    /// Only a standalone host accepts a handoff to the local desktop installer.
+    update_exit: std::sync::OnceLock<tokio::sync::Notify>,
     seq: std::sync::atomic::AtomicU64,
     titled: Mutex<HashSet<String>>,
     pub terminals: terminals::Terminals,
@@ -127,6 +131,7 @@ impl Host {
             cache_deadlines: Default::default(),
             current_steps: Default::default(),
             github_refresh: Default::default(),
+            update_exit: Default::default(),
             seq: Default::default(),
             titled: Default::default(),
             terminals: Default::default(),
@@ -709,6 +714,24 @@ impl Host {
         self.db.threads().iter().filter(|t| matches!(t.status, ThreadStatus::Working | ThreadStatus::NeedsYou | ThreadStatus::Starting)).count()
     }
 
+    pub async fn wait_for_desktop_update(&self) {
+        self.update_exit.get_or_init(Default::default).notified().await;
+    }
+
+    /// Check the actor as well as the saved status. A send or approval can race the restart click.
+    pub async fn prepare_update(&self) -> Result<(), &'static str> {
+        if self.running_count() != 0 || self.terminals.has_sessions() {
+            return Err(UPDATE_BUSY);
+        }
+        let actors: Vec<_> = self.sessions.lock().unwrap().values().cloned().collect();
+        let idle = futures::future::join_all(actors.iter().map(session::Handle::stop_if_idle));
+        let stopped = tokio::time::timeout(std::time::Duration::from_secs(5), idle).await.map_err(|_| UPDATE_BUSY)?;
+        if stopped.contains(&false) || !self.sessions.lock().unwrap().is_empty() || self.running_count() != 0 || self.terminals.has_sessions() {
+            return Err(UPDATE_BUSY);
+        }
+        Ok(())
+    }
+
     /// Every thread with an actor, whether or not it is mid-turn.
     pub fn session_ids(&self) -> Vec<String> {
         self.sessions.lock().unwrap().keys().cloned().collect()
@@ -1207,6 +1230,33 @@ pub fn read_advert(data: &Path) -> Option<(String, String)> {
     let text = std::fs::read_to_string(advert_path(data)).ok()?;
     let value: Value = serde_json::from_str(&text).ok()?;
     Some((value["url"].as_str()?.to_string(), value["token"].as_str()?.to_string()))
+}
+
+/// Called only after the installed desktop has verified the download and the user chose Restart.
+/// The lock, not the HTTP response, proves the old host released the folder. Keep it through installation.
+pub fn release_for_update(data: &Path, url: &str, token: &str) -> Result<std::fs::File, String> {
+    use std::time::Duration;
+    let lock = |wait| crate::datadir::lock(data, wait).map_err(|e| e.to_string());
+    if let Some(file) = lock(Duration::ZERO)? {
+        return Ok(file);
+    }
+    let addr = url.strip_prefix("ws://").and_then(|s| s.strip_suffix("/ws"))
+        .and_then(|s| s.parse::<std::net::SocketAddr>().ok()).filter(|a| a.ip().is_loopback())
+        .ok_or("Stop the separately bound m4code host before updating.")?;
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .proxy(None).max_redirects(0).http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(8))).build().into();
+    let result = agent.post(format!("http://{addr}/desktop-update"))
+        .header("Authorization", format!("Bearer {token}")).send_empty();
+    // A successful shutdown can close the socket before its response arrives.
+    if let Ok(response) = result {
+        match response.status().as_u16() {
+            204 => {}
+            409 => return Err(UPDATE_BUSY.into()),
+            _ => return Err("Stop the older background host, then choose Restart and update again.".into()),
+        }
+    }
+    lock(Duration::from_secs(5))?.ok_or_else(|| "The background host is still running. Stop it and try again.".into())
 }
 
 pub enum Launch {
