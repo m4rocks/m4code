@@ -83,7 +83,6 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `intelligence.autoEffort` | `{ id, on }` | `true`. Turns Auto effort on or off for one session. Picking an effort with `threads.setOption` turns it off |
 | `intelligence.advisor` | `{ id, model }`, `model` being `{ harness, id }` or `null` | `true`. Sets the model `ask_advisor` consults for one session; `null` follows the `advisor_model` setting, and with none set m4code picks. A model that is no longer usable falls back to that choice |
 | `intelligence.nudge` | `{ id }` for a session, or `{ harness }` for a new one | `null`, or `{ kind, text, harness, model }`: one suggestion to use another agent. `kind` is `limit`, `cache`, `pace` or `unused` |
-| `intelligence.feedback` | `{ id }` or `{ threadId, entry }`, plus `feedback`: `Helpful`, `Too shallow`, `Too verbose` or `Missed the point` | `boolean` (whether anything changed) |
 | `settings.get` | `{}` | the environment settings object |
 | `settings.set` | `{ path: string, value }` or `{ updates: { path: string, value }[] }` (dot paths into the settings object, applied atomically) | `null` |
 | `harness.checkUpdate` | `{ harness: Harness }` | Installed and latest versions and the global installer command, or null if missing. Custom paths have no installer. |
