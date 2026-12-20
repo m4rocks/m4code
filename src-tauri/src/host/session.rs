@@ -1106,7 +1106,7 @@ impl Actor {
                             acp::permission_outcome(option_id.as_deref()),
                         );
                     }
-                    self.after_answer();
+                    self.after_answer().await;
                 }
             }
             Command::Answer {
@@ -1121,11 +1121,11 @@ impl Actor {
                             if let Some(answers) = answers {
                                 let _ = reply.send(answers);
                             }
-                            self.after_answer();
+                            self.after_answer().await;
                             return;
                         }
                         Asker::Message => {
-                            self.after_answer();
+                            self.after_answer().await;
                             if let Some(text) = answers
                                 .as_ref()
                                 .and_then(|answers| answer_message(&waiting.shown, answers))
@@ -1202,7 +1202,7 @@ impl Actor {
                     if let Some(c) = &self.connection {
                         c.respond(waiting.acp_id, reply);
                     }
-                    self.after_answer();
+                    self.after_answer().await;
                 }
             }
             Command::SetOption { category, value } => {
@@ -1550,9 +1550,42 @@ impl Actor {
         }
     }
 
-    fn after_answer(&mut self) {
+    async fn after_answer(&mut self) {
         if self.waiting.is_empty() && self.turn.is_some() {
             self.set_status(ThreadStatus::Working, None);
+            // A steer sent while waiting on a permission/question (e.g. Antigravity `LiveSteering::Prompt`)
+            // was deferred into the queue; inject it now that the turn can accept live steering again.
+            if self.can_steer()
+                && !self.holding()
+                && self.brief.is_none()
+                && self.compaction.is_none()
+                && matches!(
+                    self.live_steering,
+                    LiveSteering::Prompt | LiveSteering::SessionSteering
+                )
+            {
+                let mut deferred = Vec::new();
+                let mut i = 0;
+                while i < self.queue.len() {
+                    if self.queue[i].origin == Some(EntryOrigin::Steer) {
+                        if let Some(msg) = self.queue.remove(i) {
+                            deferred.push(msg);
+                        }
+                    } else {
+                        i += 1;
+                    }
+                }
+                if !deferred.is_empty() {
+                    self.publish_state();
+                    for message in deferred {
+                        let id = message.id.clone();
+                        Box::pin(self.steer(message)).await;
+                        if !self.queue.iter().any(|m| m.id == id) {
+                            self.host.db.set_queued(&id, "sent", None);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -2508,14 +2541,33 @@ impl Actor {
                 }
             }
             Err((why, limited)) => {
-                self.steer_restarting = false;
+                let steer_restart = std::mem::take(&mut self.steer_restarting);
                 self.host.db.end_run(
                     turn.run,
-                    "failed",
+                    if steer_restart && !limited { "cancelled" } else { "failed" },
                     None,
-                    Some((if limited { "usage_limit" } else { "error" }, &why)),
+                    if steer_restart && !limited {
+                        None
+                    } else {
+                        Some((if limited { "usage_limit" } else { "error" }, &why))
+                    },
                 );
                 self.spans = self.host.db.turn_spans(&self.id);
+                if steer_restart && !limited {
+                    self.save();
+                    Box::pin(self.send_next()).await;
+                    if self.turn.is_none() {
+                        self.set_status(
+                            if self.waiting.is_empty() {
+                                ThreadStatus::Idle
+                            } else {
+                                ThreadStatus::NeedsYou
+                            },
+                            None,
+                        );
+                    }
+                    return;
+                }
                 if automatic {
                     self.save();
                     Box::pin(self.send_next()).await;
@@ -4676,10 +4728,32 @@ mod tests {
         assert!(actor.turn.is_some());
 
         // While a permission prompt is pending, a steer defers instead of sending a concurrent prompt.
-        actor.wait_on(permission(&["allow_once"]), json!(99), vec![], Asker::Agent);
+        let perm = permission(&["allow_once"]);
+        let perm_id = perm.id().to_owned();
+        actor.wait_on(perm, json!(99), vec![], Asker::Agent);
         actor.on_command(Command::Send(message("wait for approval"), true)).await;
         assert_eq!(actor.queue.len(), 1);
         assert_eq!(actor.queue[0].text, "wait for approval");
+
+        // Answering the permission immediately flushes the deferred steer into the running turn.
+        actor
+            .on_command(Command::Approve {
+                request_id: perm_id,
+                option_id: Some("allow_once".into()),
+            })
+            .await;
+        assert!(actor.waiting.is_empty());
+        assert!(actor.queue.is_empty());
+        assert_eq!(actor.generation, 3);
+        line.clear();
+        reader.read_line(&mut line).unwrap();
+        let approval_reply: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(approval_reply["id"], json!(99));
+        line.clear();
+        reader.read_line(&mut line).unwrap();
+        let flushed: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(flushed["method"], "session/prompt");
+        assert_eq!(flushed["params"]["prompt"][0]["text"], "wait for approval");
     }
 
     #[test]
@@ -4752,6 +4826,53 @@ mod tests {
         let prompt: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(prompt["method"], "session/prompt");
         assert_eq!(prompt["params"]["prompt"][0]["text"], "change direction");
+    }
+
+    #[tokio::test]
+    async fn interrupt_restart_steer_dispatches_even_when_cancel_returns_rpc_error() {
+        use std::io::BufRead;
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::OpenCode);
+        let mut actor = actor(&host, &summary);
+        let agent = connect(&mut actor);
+        actor.live_steering = LiveSteering::InterruptRestart;
+        let run = host.db.start_run(&summary.id, "opencode", None, None, None, Some(0));
+        actor.generation = 1;
+        actor.turn = Some(Turn {
+            run,
+            ordinal: 1,
+            generation: 1,
+            from: 0,
+            hold: None,
+            prompted: false,
+            context_updated: false,
+            paused_idle: None,
+        });
+
+        actor.on_command(Command::Send(message("pivot now"), true)).await;
+        assert!(actor.steer_restarting);
+
+        let mut reader = std::io::BufReader::new(agent);
+        reader.get_ref().set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let cancel: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(cancel["method"], "session/cancel");
+
+        // Some ACP adapters reject the cancelled session/prompt with an RPC error instead of stopReason=cancelled.
+        actor.turn_ended(1, Err("Request cancelled".into())).await;
+        assert!(!actor.steer_restarting);
+        assert!(actor.queue.is_empty());
+        assert_eq!(actor.generation, 2);
+        assert!(actor.turn.is_some());
+        assert!(!actor.thread.entries.iter().any(|e| matches!(e, Entry::Notice { error: true, .. })));
+        assert_eq!(actor.origins.get(&0), Some(&EntryOrigin::Steer));
+
+        line.clear();
+        reader.read_line(&mut line).unwrap();
+        let prompt: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(prompt["method"], "session/prompt");
+        assert_eq!(prompt["params"]["prompt"][0]["text"], "pivot now");
     }
 
     #[tokio::test]
