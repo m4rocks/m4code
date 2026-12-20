@@ -52,10 +52,10 @@ mod tests {
     fn read_settings_reads_the_host_database() {
         let dir = tempfile::tempdir().unwrap();
         let db = db::Db::open(&db::Db::path(dir.path())).unwrap();
-        let saved = Settings { chrome_default: true, auto_compact_threshold: 75, ..Settings::default() };
+        let saved = Settings { chrome_default: true, auto_compact_k: 75, ..Settings::default() };
         db.set_setting("environment", "settings", &serde_json::to_value(&saved).unwrap());
         let loaded = read_settings(dir.path());
         assert!(loaded.chrome_default);
-        assert_eq!(loaded.auto_compact_threshold, 75);
+        assert_eq!(loaded.auto_compact_k, 75);
     }
 }

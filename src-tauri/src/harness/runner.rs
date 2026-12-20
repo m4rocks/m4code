@@ -240,8 +240,10 @@ pub(super) fn no_env(_: &Request) -> Vec<(&'static str, String)> {
     vec![]
 }
 
-pub(super) fn no_options(_: &Request) -> Vec<(&'static str, String)> {
-    vec![]
+/// Codex and OpenCode already select the model at launch. Negotiate effort against
+/// the choices that model actually offers, including max on newer adapters.
+pub(super) fn effort_options(request: &Request) -> Vec<(&'static str, String)> {
+    request.effort.iter().map(|effort| ("thought_level", effort.clone())).collect()
 }
 
 pub(super) fn model_options(request: &Request) -> Vec<(&'static str, String)> {
@@ -249,9 +251,7 @@ pub(super) fn model_options(request: &Request) -> Vec<(&'static str, String)> {
     if let Some(model) = &request.model {
         options.push(("model", model.clone()));
     }
-    if let Some(effort) = effort_level(request.effort.as_deref()) {
-        options.push(("thought_level", effort.into()));
-    }
+    options.extend(effort_options(request));
     options
 }
 
@@ -264,11 +264,8 @@ pub(super) fn antigravity_options(request: &Request) -> Vec<(&'static str, Strin
     options
 }
 
-/// Thinking levels from least to most, as ACP agents name them.
-const THOUGHT_LEVELS: [&str; 4] = ["low", "medium", "high", "xhigh"];
-
 mod config;
-use config::{codex_config, effort_level, offered_value, opencode_config};
+use config::{codex_config, offered_value, opencode_config};
 
 /// The models and permission modes `harness`'s ACP server offers this account, as a new session lists them. Gives up
 /// after `MODELS_TIMEOUT`, so a stalled download or an agent that never answers can't leave the UI loading for good.

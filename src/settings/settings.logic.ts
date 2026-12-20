@@ -12,6 +12,12 @@ import type { JsonValue } from "@/protocol/serde_json/JsonValue";
 
 export type Theme = "system" | "dark" | "light";
 
+export const COMPACT_K = { min: 1, max: 10_000, default: 100 };
+
+export function compactThresholdK(settings: JsonValue | null): number {
+  return settingCount(settings, "auto_compact_k", COMPACT_K.default, COMPACT_K);
+}
+
 export function readSetting(settings: JsonValue | null, path: string): JsonValue {
   let current: JsonValue = settings;
   for (const part of path.split(".")) {

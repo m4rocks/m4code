@@ -463,7 +463,7 @@ pub const PROVIDER: Provider = Provider {
     cross_harness_default: true,
     task_args: super::runner::no_args,
     environment: super::runner::codex_env,
-    config_options: super::runner::no_options,
+    config_options: super::runner::effort_options,
     steering: super::SteeringMode::FollowUp,
     deferred_tool_target: false,
     resumes_after_background: false,

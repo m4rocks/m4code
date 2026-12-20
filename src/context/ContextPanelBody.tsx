@@ -35,7 +35,7 @@ import { api } from "@/runtime/api";
 import { useSelection } from "@/runtime/selection";
 import { patchThreadStateOptimistic, useAppStore } from "@/runtime/store";
 import { resolveNewSessionTarget, useNewSessionTarget } from "@/sessions/newSession";
-import { settingCount, settingFlag } from "@/settings/settings.logic";
+import { compactThresholdK, settingFlag } from "@/settings/settings.logic";
 import { useShellLayout } from "@/shell/layout";
 import { isSubagentActive, subagentsForThread, type SubagentItem } from "@/subagent/subagent.logic";
 import { Button } from "@/ui/button";
@@ -528,7 +528,7 @@ function Status() {
   const thread = useAppStore((s) => (threadId === null ? undefined : s.threads[threadId]));
   const settings = useAppStore((s) => s.settings);
   const autoCompact = settingFlag(settings, "auto_compact", true);
-  const threshold = settingCount(settings, "auto_compact_threshold", 90, { min: 50, max: 95 });
+  const threshold = compactThresholdK(settings);
   const context = thread?.context ?? null;
   const caption = !thread
     ? "no session"
@@ -537,7 +537,7 @@ function Status() {
       : context.size > 0
         ? contextCaption(context.used, context.size)
         : `${formatTokens(context.used)} tokens`;
-  const mark = autoCompact && context !== null ? threshold : null;
+  const mark = autoCompact && context && context.size >= threshold * 1000 ? (threshold * 1000 / context.size) * 100 : null;
 
   return (
     <Panel>
@@ -545,7 +545,7 @@ function Status() {
         <div className="flex items-baseline justify-between gap-2">
           <span className="text-[11.5px] font-semibold text-subtle-foreground uppercase">Context</span>
           {mark !== null && (
-            <span className="shrink-0 text-[11px] text-subtle-foreground tabular-nums">compacts at {Math.round(mark)}%</span>
+            <span className="shrink-0 text-[11px] text-subtle-foreground tabular-nums">compacts at {threshold}k</span>
           )}
         </div>
         <MeterBar
@@ -553,7 +553,7 @@ function Status() {
           detail={caption}
           tone={harnessMeterTone(thread?.harness, "bg-primary")}
           mark={mark}
-          title={mark === null ? caption : `${caption} · compacts at ${Math.round(mark)}%`}
+          title={mark === null ? caption : `${caption} · compacts at ${threshold}k`}
           className="w-full flex-none"
         />
       </div>

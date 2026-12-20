@@ -29,10 +29,9 @@ import {
   type RowTone,
 } from "./harness.logic";
 import { readHarness, refreshHarnesses, signOutHarness, writeHarness } from "./harnessApi";
-import { ScopeBadge, SettingNumber, SettingRow, SettingsSection, SettingText } from "../rows";
-import { settingCount, settingFlag } from "../settings.logic";
+import { ScopeBadge, SettingRow, SettingsSection, SettingText } from "../rows";
+import { settingFlag } from "../settings.logic";
 import { agentUpdate, CheckUpdatesButton, checkUpdates, useUpdateReport } from "../updates";
-import { writeSetting } from "../writer";
 
 // xterm comes with it, so it loads when an install or sign-in first opens a terminal, not with the app.
 const HarnessTerminalDialog = lazy(() =>
@@ -290,33 +289,6 @@ function FeatureRow({ feature }: { feature: HarnessConfig["features"][number] })
   );
 }
 
-/** The prompt cache lifetime this host assumes for a harness that reports none, for Compact when idle. */
-function CacheSection({ harness, name, hostId }: { harness: Harness; name: string; hostId?: string | null }) {
-  const settings = useAppStore((state) => (hostId ? state.environments[hostId]?.settings ?? null : state.settings));
-  const path = `cache_minutes.${harness}`;
-  const minutes = settingCount(settings, path, 0, { min: 0, max: 1440 });
-  const label = `${name} cache estimate`;
-  return (
-    <SettingsSection title="Prompt cache">
-      <SettingRow
-        label="Cache estimate"
-        description="Compact when idle uses this on this device when the agent reports no cache lifetime. Zero skips the timer."
-        onReset={minutes ? () => writeSetting(path, 0, hostId) : undefined}
-        resetLabel={`Revert ${label} to default`}
-        control={
-          <SettingNumber
-            label={label}
-            value={minutes}
-            min={0}
-            max={1440}
-            suffix=" min"
-            onCommit={(next) => writeSetting(path, next, hostId)}
-          />
-        }
-      />
-    </SettingsSection>
-  );
-}
 
 /** A harness's own page: the breadcrumb back to the list, then its connection, delegation, models and adapter. */
 function HarnessDetail({
@@ -561,7 +533,6 @@ function HarnessDetail({
         />
       </SettingsSection>
 
-      <CacheSection harness={harness} name={name} hostId={hostId} />
 
       <SettingsSection
         title="Models"

@@ -126,7 +126,9 @@ pub(super) fn record(host: &Host, id: &str, entry: usize, start: i64, result: Op
     if let Some(u) = result.and_then(|v| crate::harness::thread::TurnUsage::parse(&v["usage"])) {
         row["input"] = json!(u.input_tokens);
         row["output"] = json!(u.output_tokens);
-        row["cached"] = json!(u.cached_read_tokens);
+        if result.and_then(|v| crate::harness::thread::TurnUsage::cache_reads(&v["usage"])).is_some() {
+            row["cached"] = json!(u.cached_read_tokens);
+        }
         row["written"] = json!(u.cached_write_tokens);
     }
     match kind {
@@ -287,14 +289,8 @@ fn cold(host: &Host, thread: &ThreadSummary) -> bool {
     match host.live_state(&thread.id).cache_expired {
         Some(expired) => expired,
         // No running session to ask (closed, or the host restarted): go by the last turn and the known lifetime.
-        None => meta["lastTurnEnd"].as_i64().zip(lifetime(host, thread.harness)).is_some_and(|(last, minutes)| now_ms() - last > minutes * 60_000),
+        None => meta["lastTurnEnd"].as_i64().zip(measured_minutes(host, thread)).is_some_and(|(last, minutes)| now_ms() - last > minutes * 60_000),
     }
-}
-
-/// An agent's cache lifetime when the session cannot report it: the user's setting, else what m4code measured.
-fn lifetime(host: &Host, harness: Harness) -> Option<i64> {
-    host.settings().cache_minutes.get(harness.key()).filter(|n| (1..=1440).contains(*n)).map(|n| *n as i64)
-        .or_else(|| measured_minutes(host, harness))
 }
 
 /// The effort to switch to before this message, if any. Effort moves at a clear change of task, an agent's hint, or
@@ -400,21 +396,32 @@ pub(super) fn hint(host: &Host, id: &str, args: &Value) -> Result<String, String
     Ok("Noted. m4code adjusts the effort at the user's next message if it can do so without losing the cache.".into())
 }
 
-/// How long an agent's cache lasts on this account, measured from past turns: the shortest idle gap after which the
-/// cache came back empty, provided it is longer than every gap after which it was still there. `None` until both
-/// have been seen.
-pub(super) fn measured_minutes(host: &Host, harness: Harness) -> Option<i64> {
-    let rows = history(host, 2_000);
-    let samples: Vec<(i64, bool)> = rows.iter().filter(|r| r["harness"] == harness.key() && r["kind"] == "turn" && r["bust"] != true)
-        .filter_map(|r| {
-            let (gap, input, cached) = (r["gap"].as_i64()?, r["input"].as_u64()?, r["cached"].as_u64()?);
-            (input >= 2_000).then(|| (gap, cached as f64 / input as f64))
-        })
-        .filter_map(|(gap, ratio)| if ratio >= 0.5 { Some((gap, true)) } else if ratio < 0.1 { Some((gap, false)) } else { None })
-        .collect();
-    let warm = samples.iter().filter(|s| s.1).map(|s| s.0).max()?;
-    let expired = samples.iter().filter(|s| !s.1 && s.0 > warm).map(|s| s.0).min()?;
-    Some((expired / 60_000).max(1))
+/// Require a repeatable boundary for this adapter and model. A lone miss can be an eviction,
+/// and a hit after a longer pause contradicts the shorter expiry. Use the shorter of the two
+/// longest observed hits, never the gap that already missed. No extra prompts are sent.
+pub(super) fn measured_minutes(host: &Host, thread: &ThreadSummary) -> Option<i64> {
+    let model = thread.model.as_deref().filter(|id| !id.is_empty())?;
+    let mut hits = Vec::new();
+    let mut misses = Vec::new();
+    for row in history(host, 2_000) {
+        if row["harness"] != thread.harness.key() || row["model"] != model || row["kind"] != "turn"
+            || row["bust"] == true || row["failed"] != false || row["rewound"] == true
+        {
+            continue;
+        }
+        let (Some(gap), Some(input), Some(cached)) = (row["gap"].as_i64(), row["input"].as_u64(), row["cached"].as_u64()) else { continue };
+        if input < 2_000 || !(0..=86_400_000).contains(&gap) { continue; }
+        let ratio = cached as f64 / input as f64;
+        if ratio >= 0.5 { hits.push(gap); }
+        if ratio < 0.1 { misses.push(gap); }
+    }
+    hits.sort_unstable_by(|a, b| b.cmp(a));
+    misses.sort_unstable();
+    let warm = *hits.get(1)?;
+    let cold = *misses.get(1)?;
+    // Both hits and both misses must bracket the same narrow interval.
+    (warm >= 60_000 && hits[0] < misses[0] && cold - warm <= (warm / 5).max(60_000))
+        .then_some(warm / 60_000)
 }
 
 /// What is left of an agent's tightest usage window.
@@ -615,23 +622,17 @@ mod tests {
         meta["lastTurnEnd"] = json!(now_ms() - 20 * 60_000);
         host.db.set_thread_meta(&t.id, &meta);
         assert!(!cold(&host, &t), "no lifetime known: never guessed");
-        host.set_setting("cache_minutes", json!({"codex": 30})).unwrap();
-        assert!(!cold(&host, &t));
-        host.set_setting("cache_minutes", json!({"codex": 10})).unwrap();
-        assert!(cold(&host, &t));
-    }
-
-    #[test]
-    fn the_cache_lifetime_is_measured_from_turns_after_a_pause() {
-        let (_dir, host) = host(json!({}), vec![]);
         let row = |gap: i64, cached: u64, bust: bool| json!({"id": uuid::Uuid::now_v7().to_string(), "at": 1, "updated": 1, "role": "Manual",
-            "model": "m", "harness": "codex", "effort": "", "reason": "", "kind": "turn", "failed": false,
-            "gap": gap, "input": 10_000, "cached": cached, "bust": bust});
-        merge(&host, vec![row(4 * 60_000, 9_000, false)]).unwrap();
-        assert_eq!(measured_minutes(&host, Harness::Codex), None, "no expiry seen yet");
-        merge(&host, vec![row(40 * 60_000, 0, false), row(31 * 60_000, 100, false), row(8 * 60_000, 0, true), row(20 * 60_000, 8_000, false)]).unwrap();
-        // Warm up to 20 minutes, cold from 31: a busted turn never counts.
-        assert_eq!(measured_minutes(&host, Harness::Codex), Some(31));
+            "model": "gpt", "harness": "codex", "effort": "", "reason": "", "kind": "turn", "failed": false,
+            "gap": gap * 1000, "input": 10_000, "cached": cached, "bust": bust});
+        merge(&host, vec![row(600, 9_000, false), row(620, 0, false)]).unwrap();
+        assert_eq!(measured_minutes(&host, &t), None, "a single hit and miss prove too little");
+        merge(&host, vec![row(610, 9_000, false), row(650, 0, false), row(400, 0, true)]).unwrap();
+        assert_eq!(measured_minutes(&host, &t), Some(10));
+        assert!(cold(&host, &t));
+        assert_eq!(measured_minutes(&host, &thread(&host, Harness::Codex, "other", None)), None);
+        merge(&host, vec![row(800, 9_000, false)]).unwrap();
+        assert_eq!(measured_minutes(&host, &t), None, "later hits contradict the expiry");
     }
 
     #[test]

@@ -159,6 +159,7 @@ describe("ContextPanelBody", () => {
   it("shows the status for the selected session", () => {
     useSelection.setState({ threadId: "t1" });
     useAppStore.setState({
+      settings: { auto_compact_k: 125 },
       threads: { t1: thread() },
       details: {
         t1: {
@@ -175,6 +176,7 @@ describe("ContextPanelBody", () => {
     expect(screen.queryByText("Outline")).toBeNull();
     expect(screen.getByText("25%")).toBeTruthy();
     expect(screen.getByText("50k of 200k tokens")).toBeTruthy();
+    expect(screen.getByText("compacts at 125k")).toBeTruthy();
     // The context reading is all the card keeps: no tokens, cost or auto-compact rows.
     expect(screen.queryByText("12.4k")).toBeNull();
     expect(screen.queryByText("$0.42")).toBeNull();

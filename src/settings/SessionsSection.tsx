@@ -29,7 +29,8 @@ import {
   permissionLabel,
   readSetting,
   settingChoice,
-  settingCount,
+  COMPACT_K,
+  compactThresholdK,
   settingFlag,
   settingText,
 } from "./settings.logic";
@@ -123,7 +124,7 @@ export function SessionsSection() {
 
   const idleCompact = settingFlag(settings, "idle_compact", true);
   const autoCompact = settingFlag(settings, "auto_compact", true);
-  const threshold = settingCount(settings, "auto_compact_threshold", 90, { min: 50, max: 95 });
+  const threshold = compactThresholdK(settings);
   const followUp = followUpSetting(settings);
   const notifyModelOnLimit = settingFlag(settings, "notify_model_on_limit", true);
   const autoArchive = settingFlag(settings, "auto_archive_github", true);
@@ -227,23 +228,23 @@ export function SessionsSection() {
         {autoCompact ? (
           <SettingRow
             label="Auto-compact at"
-            description="Compact once context usage reaches this share of the window."
-            onReset={threshold !== 90 ? () => writeSetting("auto_compact_threshold", 90) : undefined}
+            description="Enter thousands of context tokens. For example, 100 means 100,000 tokens. Queued messages go first."
+            onReset={threshold !== COMPACT_K.default ? () => writeSetting("auto_compact_k", COMPACT_K.default) : undefined}
             control={
               <SettingNumber
-                label="Auto-compact threshold"
+                label="Auto-compact threshold in thousands of tokens"
                 value={threshold}
-                min={50}
-                max={95}
-                suffix="%"
-                onCommit={(next) => writeSetting("auto_compact_threshold", next)}
+                min={COMPACT_K.min}
+                max={COMPACT_K.max}
+                suffix="k tokens"
+                onCommit={(next) => writeSetting("auto_compact_k", next)}
               />
             }
           />
         ) : null}
         <SettingRow
           label="Compact when idle"
-          description="Summarize once, 30 seconds before estimated prompt cache expiry. This uses tokens and can lose detail. Each harness's fallback cache lifetime is under Harnesses."
+          description="At 40k tokens or more, compact 30 seconds before cache expiry when the agent reports a lifetime or repeated measurements agree. This uses tokens and can lose detail."
           onReset={!idleCompact ? () => writeSetting("idle_compact", true) : undefined}
           control={
             <Switch

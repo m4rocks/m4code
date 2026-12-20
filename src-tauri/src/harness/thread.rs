@@ -248,11 +248,17 @@ pub struct TurnUsage {
 }
 
 impl TurnUsage {
+    /// Omitted cache counters do not establish a cache miss.
+    pub fn cache_reads(value: &Value) -> Option<u64> {
+        ["cachedReadTokens", "cacheReadTokens", "cached_read_tokens", "cache_read_input_tokens"]
+            .iter().find_map(|key| value.get(*key)?.as_u64())
+    }
+
     /// Read token and cache counts from an ACP `PromptResponse.usage` object (or Anthropic snake_case fields).
     pub fn parse(value: &Value) -> Option<Self> {
         let obj = value.as_object()?;
         let num = |keys: &[&str]| keys.iter().find_map(|k| obj.get(*k).and_then(Value::as_u64));
-        let cached_read = num(&["cachedReadTokens", "cacheReadTokens", "cached_read_tokens", "cache_read_input_tokens"]).unwrap_or(0);
+        let cached_read = Self::cache_reads(value).unwrap_or(0);
         let cached_write = num(&["cachedWriteTokens", "cacheWriteTokens", "cached_write_tokens", "cache_creation_input_tokens"]).unwrap_or(0);
         let output_tokens = num(&["outputTokens", "output_tokens"]).unwrap_or(0);
         let input_tokens = if let Some(total_input) = num(&["inputTokens"]) {

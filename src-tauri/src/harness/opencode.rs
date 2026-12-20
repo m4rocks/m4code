@@ -163,6 +163,13 @@ pub const ADAPTER: Adapter = Adapter {
     protocol: super::ProtocolHooks {
         client_meta,
         extension: child_update,
+        rewrite_update: |update| {
+            if update["sessionUpdate"] == "session_info_update"
+                && let Some(event) = super::compaction::status_update(&update["_meta"]["opencode/compaction"])
+            {
+                *update = event;
+            }
+        },
         live_steering: super::advertised_session_steering,
         ..super::ProtocolHooks::DEFAULT
     },
@@ -211,7 +218,7 @@ pub const PROVIDER: Provider = Provider {
     cross_harness_default: true,
     task_args: super::runner::no_args,
     environment: super::runner::opencode_env,
-    config_options: super::runner::no_options,
+    config_options: super::runner::effort_options,
     steering: super::SteeringMode::Active,
     deferred_tool_target: true,
     resumes_after_background: false,

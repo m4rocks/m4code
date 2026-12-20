@@ -1443,13 +1443,13 @@ mod tests {
     #[test]
     fn saving_a_setting_never_resets_the_others_when_one_is_unreadable() {
         let (host, _data) = host();
-        let saved = json!({ "follow_up": "steer", "auto_compact_threshold": 50, "limit_policy": { "kind": "from-another-version" } });
+        let saved = json!({ "follow_up": "steer", "auto_compact_k": 50, "limit_policy": { "kind": "from-another-version" } });
         host.db.set_setting("environment", "settings", &saved);
         assert_eq!(host.settings().follow_up, crate::store::FollowUp::Steer, "the readable settings still load");
         host.set_setting("remove_merged_worktrees", json!(true)).unwrap();
         let stored = host.db.setting("environment", "settings").unwrap();
         assert_eq!(stored["follow_up"], json!("steer"));
-        assert_eq!(stored["auto_compact_threshold"], json!(50));
+        assert_eq!(stored["auto_compact_k"], json!(50));
         assert_eq!(stored["remove_merged_worktrees"], json!(true));
         assert_eq!(stored["limit_policy"], json!({ "kind": "from-another-version" }), "the unreadable one is kept as saved");
         assert!(host.set_setting("limit_policy.kind", json!("nonsense")).is_err(), "a bad value is still refused");

@@ -23,7 +23,7 @@ const SHARED_SETTING_PATHS = new Set<string>([
   "architecture_model",
   "auto_compact",
   "idle_compact",
-  "auto_compact_threshold",
+  "auto_compact_k",
   "follow_up",
   "limit_policy",
   "disable_agent_attribution",

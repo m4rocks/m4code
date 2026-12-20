@@ -216,6 +216,10 @@ struct Turn {
     generation: u64,
     /// The first entry this turn added: its message, or the first thing the agent wrote unprompted.
     from: usize,
+    /// A regular prompt may be invisible in the transcript, as after a worktree switch.
+    prompted: bool,
+    /// Only a new context reading can trigger token compaction. A native compaction consumes it.
+    context_updated: bool,
     /// The prompt has answered but the agent is still working (`Hold`); the turn ends when the hold lets go.
     hold: Option<Hold>,
     /// A command that leaves the context alone (`/context`, `/status`) pauses the idle compaction timer instead of
@@ -507,8 +511,9 @@ async fn run(
                 _ = limits.tick() => actor.nudge_near_limit().await,
                 _ = flush.tick() => actor.save(),
                 _ = tokio::time::sleep_until(idle_due.unwrap_or_else(tokio::time::Instant::now)), if idle_due.is_some() => {
-                    actor.idle_due = None;
+                    // Let queued commands run first without consuming the one-shot timer.
                     if commands.is_empty() {
+                        actor.idle_due = None;
                         actor.check_idle(now_ms()).await;
                     }
                 }
@@ -1554,38 +1559,41 @@ impl Actor {
 
     fn arm_cache(&mut self, usage: &Value, schedule: bool) {
         use crate::harness::compaction::cache_minutes;
-        let reported = cache_minutes(usage, None);
-        if reported.is_some() || usage["cachedReadTokens"].as_u64().unwrap_or(0) == 0 {
+        let reported = cache_minutes(usage);
+        let reads = crate::harness::thread::TurnUsage::cache_reads(usage);
+        if reported.is_some() || reads.unwrap_or_default() == 0 {
             self.reported_minutes = reported;
         }
-        // What the agent reports wins, then the user's setting, then the lifetime measured from past turns.
         let minutes = self.reported_minutes.or_else(|| {
-            let settings = self.host.settings();
-            cache_minutes(usage, settings.cache_minutes.get(self.harness.key()).copied())
-        }).or_else(|| super::intelligence::measured_minutes(&self.host, self.harness));
-        if let Some(minutes) = minutes {
-            let ttl = minutes * 60_000;
-            self.set_cache_deadline(Some(now_ms() + ttl));
-            self.idle_due = schedule.then(|| tokio::time::Instant::now() + Duration::from_millis((ttl - 30_000) as u64));
-        }
+            reads?;
+            let thread = self.host.db.thread(&self.id)?;
+            super::intelligence::measured_minutes(&self.host, &thread)
+        });
+        let ttl = minutes.map(|m| m * 60_000);
+        self.set_cache_deadline(ttl.map(|ms| now_ms() + ms));
+        self.idle_due = ttl.filter(|_| schedule)
+            .map(|ms| tokio::time::Instant::now() + Duration::from_millis((ms - 30_000) as u64));
     }
 
     async fn check_idle(&mut self, now: i64) {
         let Some(deadline) = self.cache_deadline else { return };
-        if now >= deadline || now < deadline - 30_000 || self.turn.is_some()
-            || !self.queue.is_empty() || !self.waiting.is_empty() || self.gone
+        if now >= deadline || now < deadline - 30_000 || !self.host.settings().idle_compact {
+            return;
+        }
+        if self.thread.context.is_some_and(|(used, _)| used >= crate::harness::compaction::MIN_IDLE_TOKENS) {
+            self.compact_automatically().await;
+        }
+    }
+
+    async fn compact_automatically(&mut self) {
+        if self.turn.is_some() || !self.queue.is_empty() || !self.waiting.is_empty() || self.gone
             || self.connection.is_none() || self.session_id.is_none()
-            || !self.host.settings().idle_compact
         {
             return;
         }
-        // A finished subagent is rarely continued, so keeping its context warm is waste. An agent that never reports
-        // its context size keeps the opt-in it had.
-        if self.thread.context.is_none_or(|(used, _)| used >= crate::harness::compaction::MIN_IDLE_TOKENS)
-            && self.host.db.thread(&self.id).is_some_and(|row| {
-                row.status == ThreadStatus::Idle && row.archived_at.is_none() && !row.is_subagent()
-            })
-        {
+        if self.host.db.thread(&self.id).is_some_and(|row| {
+            row.status == ThreadStatus::Idle && row.archived_at.is_none() && !row.is_subagent()
+        }) {
             self.compact().await;
             if let Some(compaction) = &mut self.compaction {
                 compaction.automatic = true;
@@ -1687,6 +1695,8 @@ impl Actor {
             generation,
             from: entry_index,
             hold: None,
+            prompted: !slash && self.brief.is_none(),
+            context_updated: false,
             paused_idle,
         });
         let text = if self.seed_history && !slash {
@@ -1811,6 +1821,11 @@ impl Actor {
                     self.apply_native_subagent_update(&forwarded_call_id, &update);
                     return;
                 }
+                if update["sessionUpdate"] == "compaction_update"
+                    && let Some(event) = crate::harness::compaction::status_update(&update)
+                {
+                    update = event;
+                }
                 // An agent that reports its compaction as a tool call finishes it with that call's update.
                 if let Some(call) = self.compaction.as_ref().and_then(|c| c.call.as_deref())
                     && update["toolCallId"].as_str() == Some(call)
@@ -1877,6 +1892,12 @@ impl Actor {
                 }
                 let title = self.thread.title.clone();
                 let context = self.thread.context;
+                if update["sessionUpdate"] == "usage_update"
+                    && update["used"].is_u64() && update["size"].is_u64()
+                    && let Some(turn) = &mut self.turn
+                {
+                    turn.context_updated = true;
+                }
                 if let Some(at) = self.thread.apply(&update) {
                     self.changed(at);
                     super::attached::observe(&self.host, &self.id, &self.cwd, self.thread.entries.get(at));
@@ -2196,6 +2217,8 @@ impl Actor {
             generation: self.generation,
             from,
             hold: Some(hold),
+            prompted: false,
+            context_updated: false,
             paused_idle: None,
         });
         self.idle_due = None;
@@ -2251,6 +2274,9 @@ impl Actor {
             self.end_compaction(Some("the turn ended before it finished."));
         }
         let compacted = self.compaction.is_some();
+        let native_compacted = self.thread.entries.iter().skip(turn.from).any(|entry| {
+            matches!(entry, Entry::Notice { event: Some(event), .. } if event.kind == NoticeKind::Compaction)
+        });
         let brief = self.brief.take();
         let automatic = brief.is_some() || self.compaction.as_ref().is_some_and(|c| c.automatic);
         let compact_limit = self.compaction.as_ref()
@@ -2323,11 +2349,11 @@ impl Actor {
             Ok(value) => {
                 let usage = value.get("usage").cloned();
                 // A slash command that reached the model (a skill, say) refreshed the cache like a message.
-                let prompted = matches!(self.thread.entries.get(turn.from), Some(Entry::User(text))
-                    if !text.starts_with('/')
-                        || crate::harness::thread::TurnUsage::parse(&value["usage"]).is_some_and(|u| u.input_tokens > 0));
+                let prompted = turn.prompted || (matches!(self.thread.entries.get(turn.from), Some(Entry::User(_)))
+                    && crate::harness::thread::TurnUsage::parse(&value["usage"]).is_some_and(|u| u.input_tokens > 0));
+                let regular = completed && prompted && !compacted && !native_compacted && !automatic;
                 if completed && (compacted || prompted) {
-                    self.arm_cache(&value["usage"], !compacted);
+                    self.arm_cache(&value["usage"], regular);
                 }
                 if let Some(usage) = &usage
                     && let Some(turn_usage) = self.thread.record_usage(usage)
@@ -2412,6 +2438,13 @@ impl Actor {
                         "Finished.",
                         NotifyKind::Finished,
                     );
+                    if regular && turn.context_updated {
+                        let settings = self.host.settings();
+                        let threshold = settings.auto_compact_k.clamp(1, 10_000) * 1_000;
+                        if settings.auto_compact && self.thread.context.is_some_and(|(used, _)| used >= threshold) {
+                            self.compact_automatically().await;
+                        }
+                    }
                 }
             }
             Err((why, limited)) => {
@@ -3601,16 +3634,84 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_hidden_worktree_continuation_refreshes_the_cache_on_every_adapter() {
+        for harness in Harness::registered() {
+            let (_dir, host) = host();
+            let summary = session_thread(&host, harness);
+            let mut actor = actor(&host, &summary);
+            let _agent = connect(&mut actor);
+            actor.started_adapter = true;
+            host.set_setting("auto_compact", json!(false)).unwrap();
+            actor.queue.push_back(message("[m4code notice] Continue the task where you left off."));
+            actor.send_next().await;
+            actor.sent("Keep going".into(), Some(EntryOrigin::Steer), None);
+            actor.on_event(update(json!({"sessionUpdate":"usage_update","used":232_005,"size":1_000_000}))).await;
+            assert!(matches!(actor.thread.entries[0], Entry::Tool(_)));
+            actor.finish_turn(Ok(json!({"stopReason":"end_turn","usage":{
+                "cacheCreation":{"ephemeral_5m_input_tokens":100}
+            }}))).await;
+            assert!(actor.idle_due.is_some(), "{harness:?}");
+            actor.check_idle(actor.cache_deadline.unwrap() - 30_000).await;
+            assert!(actor.compaction.as_ref().unwrap().automatic, "{harness:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn token_compaction_uses_fresh_context_and_runs_once_on_every_adapter() {
+        for harness in Harness::registered() {
+            let (_dir, host) = host();
+            let summary = session_thread(&host, harness);
+            let mut actor = actor(&host, &summary);
+            let _agent = connect(&mut actor);
+            host.set_setting("auto_compact_k", json!(70)).unwrap();
+            for used in [69_999, 70_000] {
+                actor.queue.push_back(message("continue"));
+                actor.send_next().await;
+                actor.on_event(update(json!({"sessionUpdate":"usage_update","used":used,"size":1_000_000}))).await;
+                actor.finish_turn(Ok(json!({"stopReason":"end_turn","usage":{"inputTokens":1_000_000}}))).await;
+                assert_eq!(actor.compaction.is_some(), used == 70_000, "{harness:?}");
+                assert!(actor.idle_due.is_none(), "no cache lifetime");
+            }
+            assert!(actor.compaction.as_ref().unwrap().automatic);
+            actor.on_event(update(json!({"sessionUpdate":"usage_update","used":72_000,"size":1_000_000}))).await;
+            actor.finish_turn(Ok(json!({"stopReason":"end_turn"}))).await;
+            assert!(actor.compaction.is_none() && actor.turn.is_none(), "no compaction loop");
+            actor.queue.push_back(message("next"));
+            actor.send_next().await;
+            actor.finish_turn(Ok(json!({"stopReason":"end_turn"}))).await;
+            assert!(actor.turn.is_none(), "never act on a stale context reading");
+        }
+    }
+
+    #[tokio::test]
+    async fn token_compaction_respects_disabled_settings_and_queued_work() {
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::Antigravity);
+        let mut actor = actor(&host, &summary);
+        let _agent = connect(&mut actor);
+        for enabled in [false, true] {
+            host.set_setting("auto_compact", json!(enabled)).unwrap();
+            actor.queue.push_back(message("work"));
+            actor.send_next().await;
+            if enabled { actor.queue.push_back(message("queued")); }
+            actor.on_event(update(json!({"sessionUpdate":"usage_update","used":232_005,"size":1_000_000}))).await;
+            actor.finish_turn(Ok(json!({"stopReason":"end_turn"}))).await;
+            assert!(actor.compaction.is_none());
+            assert_eq!(actor.turn.is_some(), enabled);
+        }
+        assert!(matches!(actor.thread.entries.last(), Some(Entry::User(t)) if t == "queued"));
+    }
+
+    #[tokio::test]
     async fn idle_compaction_runs_once_inside_the_cache_window() {
         let (_dir, host) = host();
         let summary = session_thread(&host, Harness::OpenCode);
         let mut actor = actor(&host, &summary);
         let _agent = connect(&mut actor);
-        host.set_setting("cache_minutes.opencode", json!(5)).unwrap();
         host.set_setting("idle_compact", json!(false)).unwrap();
         actor.queue.push_back(message("hello"));
         actor.send_next().await;
-        actor.finish_turn(Ok(json!({"stopReason":"end_turn"}))).await;
+        actor.finish_turn(Ok(json!({"stopReason":"end_turn","usage":{"cacheCreation":{"ephemeral_5m_input_tokens":1}}}))).await;
         let deadline = actor.cache_deadline.unwrap();
         actor.check_idle(deadline - 30_000).await;
         assert!(actor.turn.is_none(), "switched off, it never runs");
@@ -3845,10 +3946,9 @@ mod tests {
         let summary = session_thread(&host, Harness::Claude);
         let mut actor = actor(&host, &summary);
         let _agent = connect(&mut actor);
-        host.set_setting("cache_minutes.claude", json!(5)).unwrap();
         actor.queue.push_back(message("hello"));
         actor.send_next().await;
-        actor.finish_turn(Ok(json!({"stopReason":"end_turn"}))).await;
+        actor.finish_turn(Ok(json!({"stopReason":"end_turn","usage":{"cacheCreation":{"ephemeral_5m_input_tokens":1}}}))).await;
         let (deadline, due) = (actor.cache_deadline, actor.idle_due);
         assert!(due.is_some());
         actor.queue.push_back(message("/context"));
@@ -3879,6 +3979,9 @@ mod tests {
         actor.on_event(update(json!({"sessionUpdate":"_m4code/compacted","error":"Conversation too long."}))).await;
         assert!(matches!(actor.thread.entries.last(),
             Some(Entry::Notice { error: true, text, .. }) if text == "Context compaction failed: Conversation too long."));
+        actor.on_event(update(json!({"sessionUpdate":"usage_update","used":120_000,"size":200_000}))).await;
+        actor.finish_turn(Ok(json!({"stopReason":"end_turn","usage":{"cacheCreation":{"ephemeral_5m_input_tokens":1}}}))).await;
+        assert!(actor.turn.is_none() && actor.idle_due.is_none(), "a native compaction already ran");
     }
 
     #[tokio::test]
@@ -3936,6 +4039,26 @@ mod tests {
             "Context compaction failed: Connection reset.",
             "Context compaction failed: it was stopped.",
         ]);
+    }
+
+    #[tokio::test]
+    async fn compact_commands_surface_both_acp_and_opencode_failures() {
+        for update_value in [
+            json!({"sessionUpdate":"compaction_update","status":"failed","error":"Too little history"}),
+            json!({"sessionUpdate":"session_info_update","_meta":{"opencode/compaction":{
+                "status":"failed","error":{"message":"Too little history"}
+            }}}),
+        ] {
+            let (_dir, host) = host();
+            let summary = session_thread(&host, Harness::OpenCode);
+            let mut actor = actor(&host, &summary);
+            let _agent = connect(&mut actor);
+            actor.on_command(Command::Compact).await;
+            actor.on_event(update(update_value)).await;
+            actor.finish_turn(Ok(json!({"stopReason":"end_turn"}))).await;
+            assert!(matches!(actor.thread.entries.as_slice(), [Entry::Notice { text, error: true, .. }]
+                if text == "Context compaction failed: Too little history"));
+        }
     }
 
     #[tokio::test]
@@ -4027,6 +4150,8 @@ mod tests {
             generation: 7,
             from: 0,
             hold: None,
+            prompted: false,
+            context_updated: false,
             paused_idle: None,
         });
         actor.turn_ended(6, Err("the agent stopped".into())).await;
@@ -4290,7 +4415,7 @@ mod tests {
         let summary = session_thread(&host, Harness::Claude);
         let mut actor = actor(&host, &summary);
         let _agent = connect(&mut actor);
-        actor.turn = Some(Turn { run: 1, ordinal: 1, generation: 1, from: 0, hold: None, paused_idle: None });
+        actor.turn = Some(Turn { run: 1, ordinal: 1, generation: 1, from: 0, hold: None, prompted: false, context_updated: false, paused_idle: None });
 
         actor.on_command(Command::Send(message("/compact"), true)).await;
 
@@ -4329,7 +4454,7 @@ mod tests {
         let agent = connect(&mut actor);
         let run = host.db.start_run(&summary.id, "antigravity", None, None, None, Some(0));
         actor.generation = 1;
-        actor.turn = Some(Turn { run, ordinal: 1, generation: 1, from: 0, hold: None, paused_idle: None });
+        actor.turn = Some(Turn { run, ordinal: 1, generation: 1, from: 0, hold: None, prompted: false, context_updated: false, paused_idle: None });
         // An already-queued message waits behind the promoted steer.
         let earlier = message("later");
         host.db.enqueue(&summary.id, &earlier);
@@ -4362,7 +4487,7 @@ mod tests {
         actor.live_steering = LiveSteering::Prompt;
         let run = host.db.start_run(&summary.id, "antigravity", None, None, None, Some(0));
         actor.generation = 1;
-        actor.turn = Some(Turn { run, ordinal: 1, generation: 1, from: 0, hold: None, paused_idle: None });
+        actor.turn = Some(Turn { run, ordinal: 1, generation: 1, from: 0, hold: None, prompted: false, context_updated: false, paused_idle: None });
 
         // Steer mid-turn: sends a concurrent session/prompt and supersedes generation 1.
         actor.on_command(Command::Send(message("focus on tests"), true)).await;
@@ -4430,7 +4555,7 @@ mod tests {
         actor.live_steering = LiveSteering::InterruptRestart;
         let run = host.db.start_run(&summary.id, "opencode", None, None, None, Some(0));
         actor.generation = 1;
-        actor.turn = Some(Turn { run, ordinal: 1, generation: 1, from: 0, hold: None, paused_idle: None });
+        actor.turn = Some(Turn { run, ordinal: 1, generation: 1, from: 0, hold: None, prompted: false, context_updated: false, paused_idle: None });
 
         // Steer mid-turn: enqueues at front and sends session/cancel immediately.
         actor.on_command(Command::Send(message("change direction"), true)).await;

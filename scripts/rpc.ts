@@ -288,6 +288,22 @@ async function main() {
   }
   step("turn-0 Context Scout delivered a Context Pack without altering the user's message");
 
+  // Fake ACP reports 1,200 context tokens, including after /compact. That must never
+  // start a second automatic compaction, even with a threshold below that reading.
+  await client.call("settings.set", { updates: [
+    { path: "auto_compact_k", value: 1 },
+    { path: "idle_compact", value: false },
+  ] });
+  const trim = await client.call("threads.create", { cwd: work, harness: "antigravity", prompt: "check token threshold", attachments: [], side: false, worktree: false });
+  await client.call("threads.get", { id: trim.id });
+  await client.until("token compaction", () => client.threads[trim.id]?.status === "idle" &&
+    client.entries[trim.id]?.some((e) => e?.Notice?.text === "Context compacted."));
+  const trimmed = await client.call("threads.get", { id: trim.id });
+  if (trimmed.entries.filter((e: Json) => e.Notice?.event?.kind === "Compaction").length !== 1) {
+    throw new Error("expected one compaction after the threshold");
+  }
+  step("Antigravity compacted once at 1k without an idle timer");
+
   await stop(host.proc);
   console.log("M1 demo passed");
 }

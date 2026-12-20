@@ -38,6 +38,22 @@ fn test_inbox(dir: &Path) -> Inbox {
 }
 
 #[test]
+fn subagents_use_the_requested_max_when_the_model_offers_it() {
+    let levels = json!([{ "id": "thinking", "category": "thought_level", "options": [
+        {"value": "high"}, {"value": "max"}
+    ] }]);
+    for agent in Agent::ALL {
+        let mut req = request(agent, false);
+        req.model = None;
+        req.effort = Some("max".into());
+        let options = (agent.provider().config_options)(&req);
+        let (_, wanted) = options.iter().find(|(key, _)| *key == "thought_level").expect("requested effort");
+        assert_eq!(offered_value(&levels, "thought_level", wanted), Some(("thinking", "max".into())), "{agent:?}");
+        assert!(offered_value(&json!([]), "thought_level", wanted).is_none());
+    }
+}
+
+#[test]
 fn a_thinking_level_the_model_lacks_becomes_the_highest_it_offers() {
     let levels = |values: &[&str]| json!([{ "id": "thought_level", "category": "thought_level", "options": values.iter().map(|v| json!({ "value": v })).collect::<Vec<_>>() }]);
     let mut req = request(Agent::Antigravity, false);
@@ -264,11 +280,14 @@ fn catalog_reads_efforts_for_each_model() {
     ];
     let script: String = says.iter().map(|m| format!("{m}\n")).collect();
     let mut sent = Vec::new();
-    let models = list_models_for(crate::harness::Harness::Claude, script.as_bytes(), &mut sent, Path::new("/work")).unwrap();
-    use crate::harness::defaults::Effort;
-    assert_eq!(models[0].efforts, Some(vec![Effort::High, Effort::Max]));
-    assert_eq!(models[1].efforts, Some(vec![Effort::Low]));
-    assert_eq!(models[2].efforts, Some(vec![]));
+    use crate::harness::{Harness, capabilities::Group, defaults::Effort};
+    for harness in [Harness::Claude, Harness::Antigravity] {
+        let models = list_models_for(harness, script.as_bytes(), &mut sent, Path::new("/work")).unwrap();
+        assert!(harness.adapter().capabilities.get(Group::Effort).allowed());
+        assert_eq!(models[0].efforts, Some(vec![Effort::High, Effort::Max]));
+        assert_eq!(models[1].efforts, Some(vec![Effort::Low]));
+        assert_eq!(models[2].efforts, Some(vec![]));
+    }
 }
 
 #[test]

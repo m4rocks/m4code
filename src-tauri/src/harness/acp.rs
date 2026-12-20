@@ -332,6 +332,7 @@ pub fn initialize_params_with(meta: &Value) -> Value {
             "fs": { "readTextFile": false, "writeTextFile": false },
             "terminal": false,
             "elicitation": { "form": {} },
+            "session": { "compaction": {} },
             "subagents": {},
             "_meta": { "terminal_output": true, "terminal_output_delta": true },
         },
@@ -723,6 +724,7 @@ mod tests {
     fn initialize_params_advertise_subagents_and_merge_client_meta() {
         let base = initialize_params();
         assert_eq!(base["clientCapabilities"]["subagents"], json!({}));
+        assert_eq!(base["clientCapabilities"]["session"]["compaction"], json!({}));
         assert_eq!(base["clientCapabilities"]["_meta"]["terminal_output"], true);
 
         let merged = initialize_params_with(&json!({ "opencode/child-session-updates": true }));

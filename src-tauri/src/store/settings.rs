@@ -33,8 +33,8 @@ fn default_notify() -> bool {
     true
 }
 
-fn default_auto_compact_threshold() -> u64 {
-    crate::harness::compaction::THRESHOLD_PERCENT
+fn default_auto_compact_k() -> u64 {
+    crate::harness::compaction::DEFAULT_COMPACT_K
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -120,11 +120,9 @@ pub struct Settings {
     /// Compact once shortly before the estimated prompt cache expiry after a turn (Settings → Sessions).
     #[serde(default = "default_true")]
     pub idle_compact: bool,
-    #[serde(default)]
-    pub cache_minutes: BTreeMap<String, u64>,
-    /// Context usage percentage at which automatic compaction runs (50..=95, default 90).
-    #[serde(default = "default_auto_compact_threshold")]
-    pub auto_compact_threshold: u64,
+    /// Context tokens in thousands at which automatic compaction runs. A new key keeps old percentages inert.
+    #[serde(default = "default_auto_compact_k")]
+    pub auto_compact_k: u64,
     /// Whether usage limit bars display percentage used or percentage left (Settings → General).
     #[serde(default)]
     pub usage_display: UsageDisplay,
@@ -198,8 +196,7 @@ impl Default for Settings {
             follow_up: Default::default(),
             auto_compact: default_auto_compact(),
             idle_compact: true,
-            cache_minutes: BTreeMap::new(),
-            auto_compact_threshold: default_auto_compact_threshold(),
+            auto_compact_k: default_auto_compact_k(),
             usage_display: Default::default(),
             notify_model_on_limit: true,
             disable_agent_attribution: false,
@@ -461,13 +458,16 @@ mod tests {
     }
 
     #[test]
-    fn auto_compact_settings_default_on_at_ninety_percent() {
+    fn auto_compact_settings_default_on_at_100k_and_ignore_legacy_percentages() {
         let older: super::Settings = serde_json::from_str("{}").unwrap();
         assert!(older.auto_compact);
-        assert_eq!(older.auto_compact_threshold, 90);
-        let custom: super::Settings = serde_json::from_str(r#"{"auto_compact":false,"auto_compact_threshold":75}"#).unwrap();
+        assert_eq!(older.auto_compact_k, 100);
+        let legacy: super::Settings = serde_json::from_str(r#"{"auto_compact_threshold":75,"cache_minutes":{"codex":10}}"#).unwrap();
+        assert_eq!(legacy.auto_compact_k, 100);
+        assert!(serde_json::to_value(legacy).unwrap().get("cache_minutes").is_none());
+        let custom: super::Settings = serde_json::from_str(r#"{"auto_compact":false,"auto_compact_k":75}"#).unwrap();
         assert!(!custom.auto_compact);
-        assert_eq!(custom.auto_compact_threshold, 75);
+        assert_eq!(custom.auto_compact_k, 75);
     }
 
     #[test]
@@ -481,10 +481,10 @@ mod tests {
 
     #[test]
     fn one_unreadable_key_keeps_every_other_setting_and_its_saved_value() {
-        let saved = serde_json::json!({ "follow_up": "steer", "auto_compact_threshold": 50, "limit_policy": { "kind": "from-the-future" } });
+        let saved = serde_json::json!({ "follow_up": "steer", "auto_compact_k": 50, "limit_policy": { "kind": "from-the-future" } });
         let stored = super::StoredSettings::read(Some(saved));
         assert_eq!(stored.settings.follow_up, FollowUp::Steer);
-        assert_eq!(stored.settings.auto_compact_threshold, 50);
+        assert_eq!(stored.settings.auto_compact_k, 50);
         assert_eq!(stored.unreadable.keys().collect::<Vec<_>>(), ["limit_policy"]);
         assert_eq!(stored.to_value()["limit_policy"], serde_json::json!({ "kind": "from-the-future" }), "a save writes it back as it was");
         assert_eq!(stored.to_value()["follow_up"], serde_json::json!("steer"));

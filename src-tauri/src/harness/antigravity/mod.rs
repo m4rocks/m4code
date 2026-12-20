@@ -30,7 +30,7 @@ const ANTIGRAVITY_CAPABILITIES: super::capabilities::Capabilities = {
     Capabilities {
         models: Fact::supported(ANTIGRAVITY_TERMS, "antigravity::models_catalog"),
         modes: Fact::supported(ANTIGRAVITY_TERMS, "permission::each_harness_runs_the_three_permissions_in_these_modes"),
-        effort: Fact::unsupported("Antigravity does not expose a per-turn thinking effort control.", ANTIGRAVITY_TERMS),
+        effort: Fact::supported(ANTIGRAVITY_TERMS, "runner::tests::catalog_reads_efforts_for_each_model"),
         mcp: Fact::supported(ANTIGRAVITY_TERMS, "antigravity::configure_mcp"),
         images: Fact::supported(ANTIGRAVITY_TERMS, "session::image_attachments"),
         steering: Fact::supported(ANTIGRAVITY_TERMS, "session::decide_steer"),

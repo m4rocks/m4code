@@ -14,28 +14,19 @@ pub(super) fn offered_value<'a>(offered: &'a Value, config: &'a str, wanted: &st
     }
     let choices: Vec<_> = crate::harness::thread::select_choices(option?)
         .filter_map(|c| c["value"].as_str()).collect();
-    let rank = THOUGHT_LEVELS.iter().position(|l| *l == wanted)?;
-    THOUGHT_LEVELS[..=rank].iter().rev().find(|l| choices.contains(l)).map(|l| (id, l.to_string()))
+    let levels = crate::harness::defaults::Effort::ALL.map(|level| level.name());
+    let rank = levels.iter().position(|l| *l == wanted)?;
+    levels[..=rank].iter().rev().find(|l| choices.contains(l)).map(|l| (id, l.to_string()))
 }
 
-pub(super) fn effort_level(effort: Option<&str>) -> Option<&str> {
-    match effort {
-        Some("max") => Some("xhigh"),
-        Some(level @ ("low" | "medium" | "high" | "xhigh")) => Some(level),
-        _ => None,
-    }
-}
-
-/// The config Codex gets on top of the user's own: the model and the reasoning effort, where given. Codex has no `max`,
-/// so `max` becomes its highest level, `xhigh`; a level Codex doesn't know is left to the user's config.
+/// Keep the launch config compatible with older Codex builds. ACP can upgrade to max once the model offers it.
 pub(super) fn codex_config(model: Option<&str>, effort: Option<&str>) -> Option<Value> {
     let mut config = serde_json::Map::new();
     if let Some(model) = model {
         config.insert("model".into(), json!(model));
     }
-    let effort = effort_level(effort);
-    if let Some(effort) = effort {
-        config.insert("model_reasoning_effort".into(), json!(effort));
+    if let Some(level @ ("low" | "medium" | "high" | "xhigh" | "max")) = effort {
+        config.insert("model_reasoning_effort".into(), json!(if level == "max" { "xhigh" } else { level }));
     }
     (!config.is_empty()).then_some(Value::Object(config))
 }
