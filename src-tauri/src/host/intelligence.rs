@@ -210,7 +210,7 @@ pub(super) fn config(host: &Host) -> Value {
 }
 
 fn with_defaults(saved: Value) -> Value {
-    let mut c = json!({"autoEffort": true, "suggestions": true, "scout": true, "reserve": 15});
+    let mut c = json!({"autoEffort": true, "suggestions": true, "reserve": 15});
     if let (Some(base), Value::Object(saved)) = (c.as_object_mut(), saved) { base.extend(saved); }
     c
 }

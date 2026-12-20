@@ -100,12 +100,31 @@ pub struct Host {
     wake_lock: Mutex<Option<crate::platform::WakeLock>>,
 }
 
+/// One-time migration for the old `client.intelligence.scout` boolean toggle into `settings.scout_model`.
+fn migrate_scout_setting(db: &Db) {
+    let Some(mut client) = db.setting("environment", "client") else { return };
+    let Some(removed) = client.get_mut("intelligence").and_then(Value::as_object_mut).and_then(|o| o.remove("scout")) else {
+        return;
+    };
+    db.set_setting("environment", "client", &client);
+    if removed == Value::Bool(false) {
+        let mut settings = db.setting("environment", "settings").filter(Value::is_object).unwrap_or_else(|| json!({}));
+        if let Some(obj) = settings.as_object_mut()
+            && !obj.contains_key("scout_model")
+        {
+            obj.insert("scout_model".into(), json!("none"));
+            db.set_setting("environment", "settings", &settings);
+        }
+    }
+}
+
 impl Host {
     /// Open the data folder and the database. Runs that were live when a previous host stopped are marked
     /// interrupted, and their threads reopen on demand.
     pub fn open(data: PathBuf) -> Result<Arc<Self>, String> {
         std::fs::create_dir_all(data.join("blobs")).map_err(|e| format!("Could not create {}: {e}", data.display()))?;
         let db = Db::open(&Db::path(&data))?;
+        migrate_scout_setting(&db);
         let environment_id = match db.setting("host", "environmentId").and_then(|v| v.as_str().map(String::from)) {
             Some(id) => id,
             None => {

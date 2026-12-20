@@ -53,8 +53,8 @@ export interface PickerModel {
   /** The short thinking level beside it, when the harness has one. */
   effortName: string | null;
   onPickModel: (choice: ModelChoice) => void;
-  /** Optional top option that clears the model choice (e.g. "Harness default" or "Local summary"). */
-  defaultOption?: DefaultOption | null;
+  /** Optional top option(s) that clear or disable the model choice (e.g. "Harness default", "Automatic", "None"). */
+  defaultOption?: DefaultOption | readonly DefaultOption[] | null;
   /** The slider steps; empty keeps a disabled slider visible. Null omits the effort control entirely. */
   thinking: ChoiceRow | null;
 }
@@ -285,16 +285,25 @@ export function ModelPicker({
     .map((key) => modelByKey.get(key))
     .filter((model): model is ModelChoice => model !== undefined);
 
-  const selectedKey = picker.defaultOption?.selected
-    ? DEFAULT_VALUE
-    : `${picker.selected.harness}:${picker.selected.model}`;
+  const topOptions: readonly DefaultOption[] =
+    picker.defaultOption == null
+      ? []
+      : Array.isArray(picker.defaultOption)
+        ? picker.defaultOption
+        : [picker.defaultOption];
+  const topOptionValue = (index: number) => (index === 0 ? DEFAULT_VALUE : `${DEFAULT_VALUE}_${index}`);
+  const selectedTopIndex = topOptions.findIndex((option) => option.selected);
+  const selectedKey =
+    selectedTopIndex >= 0
+      ? topOptionValue(selectedTopIndex)
+      : `${picker.selected.harness}:${picker.selected.model}`;
   const defaultCommandValue =
-    !picker.defaultOption?.selected && favoriteSet.has(selectedKey) && modelByKey.has(selectedKey)
+    selectedTopIndex < 0 && favoriteSet.has(selectedKey) && modelByKey.has(selectedKey)
       ? `fav:${selectedKey}`
       : selectedKey;
   const hasFooter = picker.thinking !== null;
   const isComposer = appearance === "composer";
-  const isDisabled = disabled || (picker.models.length === 0 && !picker.defaultOption && picker.thinking === null);
+  const isDisabled = disabled || (picker.models.length === 0 && topOptions.length === 0 && picker.thinking === null);
 
   return (
     <Popover open={!isDisabled && open} onOpenChange={setOpen} modal={modal}>
@@ -365,16 +374,22 @@ export function ModelPicker({
           <CommandInput placeholder="Search models" aria-label="Search models" />
           <CommandList className="max-h-[300px] min-h-0 flex-1">
             <CommandEmpty className="py-3 text-center text-xs text-subtle-foreground">No models match.</CommandEmpty>
-            {picker.defaultOption ? (
+            {topOptions.length > 0 ? (
               <CommandGroup>
-                <CommandItem
-                  value={DEFAULT_VALUE}
-                  keywords={[picker.defaultOption.label]}
-                  onSelect={() => picker.defaultOption?.onPick()}
-                >
-                  <span className="min-w-0 flex-1 truncate">{picker.defaultOption.label}</span>
-                  {picker.defaultOption.selected ? <Check className="size-[15px]" aria-hidden="true" /> : null}
-                </CommandItem>
+                {topOptions.map((option, index) => {
+                  const value = topOptionValue(index);
+                  return (
+                    <CommandItem
+                      key={value}
+                      value={value}
+                      keywords={[option.label]}
+                      onSelect={() => option.onPick()}
+                    >
+                      <span className="min-w-0 flex-1 truncate">{option.label}</span>
+                      {option.selected ? <Check className="size-[15px]" aria-hidden="true" /> : null}
+                    </CommandItem>
+                  );
+                })}
               </CommandGroup>
             ) : null}
             {favoriteModels.length > 0 ? (

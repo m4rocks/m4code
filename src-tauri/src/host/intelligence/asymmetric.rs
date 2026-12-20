@@ -310,12 +310,32 @@ async fn ask_advisor(
     Ok(advice)
 }
 
+enum ScoutPreference {
+    Auto,
+    Disabled,
+    Model(String),
+}
+
+fn scout_preference(host: &Host) -> ScoutPreference {
+    match host.settings().scout_model {
+        None => ScoutPreference::Auto,
+        Some(crate::store::ScoutModel::Disabled(_)) => ScoutPreference::Disabled,
+        Some(crate::store::ScoutModel::Model(model)) => {
+            ScoutPreference::Model(format!("{}:{}", model.harness.key(), model.id))
+        }
+    }
+}
+
 async fn scout_context(
     host: &Arc<Host>,
     parent: &ThreadSummary,
     args: &Value,
     deadline: i64,
 ) -> Result<String, String> {
+    let pref = scout_preference(host);
+    if matches!(pref, ScoutPreference::Disabled) {
+        return Err("Context scout is disabled in Settings.".into());
+    }
     let question = args["question"]
         .as_str()
         .map(str::trim)
@@ -332,14 +352,12 @@ async fn scout_context(
         return Err("Provide at most 20 focus paths totaling 4,000 bytes.".into());
     }
     let max_files = args["max_files"].as_u64().unwrap_or(8).clamp(1, 20) as usize;
-    let target = resolve_worker(
-        host,
-        parent,
-        WorkerKind::Fast,
-        args["harness"].as_str(),
-        args["model"].as_str(),
-        false,
-    )?;
+    let asked = args["model"].as_str().filter(|m| !m.trim().is_empty());
+    let target = match (asked, pref) {
+        (None, ScoutPreference::Model(choice)) => resolve_worker(host, parent, WorkerKind::Fast, None, Some(&choice), false)
+            .or_else(|_| resolve_worker(host, parent, WorkerKind::Fast, args["harness"].as_str(), None, false))?,
+        _ => resolve_worker(host, parent, WorkerKind::Fast, args["harness"].as_str(), asked, false)?,
+    };
     let remaining = worker_budget(deadline, SCOUT_TIMEOUT)?;
     let (_, pack) = run_bounded_worker(
         host,
@@ -378,8 +396,8 @@ pub(crate) fn plan_turn0_scout(
     origin: Option<EntryOrigin>,
     level: Level,
 ) -> Option<Turn0ScoutPlan> {
-    let c = super::config(host);
-    if c["scout"] != true || thread.is_subagent() || level != Level::Hard
+    let pref = scout_preference(host);
+    if matches!(pref, ScoutPreference::Disabled) || thread.is_subagent() || level != Level::Hard
         || host.settings().m4code_tools_off.contains(&crate::mcp::Feature::Sessions)
     {
         return None;
@@ -387,7 +405,13 @@ pub(crate) fn plan_turn0_scout(
     if prompt.trim_start().starts_with('/') || prompt.chars().count() < TURN0_SCOUT_MIN_CHARS {
         return None;
     }
-    let target = resolve_worker(host, thread, WorkerKind::Fast, None, None, true).ok()?;
+    let target = match pref {
+        ScoutPreference::Auto => resolve_worker(host, thread, WorkerKind::Fast, None, None, true).ok()?,
+        ScoutPreference::Model(choice) => resolve_worker(host, thread, WorkerKind::Fast, None, Some(&choice), false)
+            .or_else(|_| resolve_worker(host, thread, WorkerKind::Fast, None, None, true))
+            .ok()?,
+        ScoutPreference::Disabled => return None,
+    };
     Some(Turn0ScoutPlan {
         thread: thread.clone(),
         prompt: prompt.to_owned(),
@@ -1018,6 +1042,51 @@ mod tests {
         host.db.save_usage_window("claude", "five_hour", "5-hour", Some(20.0), Some(reset), Some(300));
         host.harnesses.lock().unwrap().iter_mut().for_each(|info| info.models.truncate(1));
         assert!(pick().is_err());
+    }
+
+    #[tokio::test]
+    async fn scout_model_setting_steers_or_disables_turn0_and_tool() {
+        let host = test_host();
+        let mut parent = super::super::super::new_thread(".", None, Harness::Claude);
+        parent.model = Some("claude-opus-4-6".into());
+        host.db.insert_thread(&parent).unwrap();
+        let long_prompt = "Investigate the full request lifecycle across the host server, session actor, and database layer to plan a safe migration strategy.";
+
+        // Default (Automatic): picks a distinct small model for turn-0 scout.
+        let plan = plan_turn0_scout(&host, &parent, long_prompt, vec![], None, Level::Hard).unwrap();
+        assert_eq!(plan.target.harness, Harness::Claude);
+        assert_eq!(plan.target.model.as_deref(), Some("claude-haiku-4-5"));
+
+        // Explicit model: steers turn-0 scout to that model (even across harnesses or non-small).
+        host.db.set_setting(
+            "environment",
+            "settings",
+            &json!({"scout_model": {"harness": "codex", "id": "gpt-5.4-mini"}}),
+        );
+        let plan = plan_turn0_scout(&host, &parent, long_prompt, vec![], None, Level::Hard).unwrap();
+        assert_eq!(plan.target.harness, Harness::Codex);
+        assert_eq!(plan.target.model.as_deref(), Some("gpt-5.4-mini"));
+
+        // Disabled ("none"): suppresses turn-0 scout and rejects scout_context tool calls.
+        host.db.set_setting("environment", "settings", &json!({"scout_model": "none"}));
+        assert!(plan_turn0_scout(&host, &parent, long_prompt, vec![], None, Level::Hard).is_none());
+        let err = tool(&host, &parent.id, "scout_context", &json!({"question": "where?"}), crate::store::now() + 30)
+            .await
+            .unwrap_err();
+        assert!(err.contains("disabled"), "{err}");
+    }
+
+    #[test]
+    fn legacy_scout_false_migrates_to_scout_model_none_on_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.keep();
+        {
+            let db = crate::store::db::Db::open(&crate::store::db::Db::path(&path)).unwrap();
+            db.set_setting("environment", "client", &json!({"intelligence": {"scout": false, "autoEffort": true}}));
+        }
+        let host = Host::open(path).unwrap();
+        assert_eq!(host.settings().scout_model, Some(crate::store::ScoutModel::Disabled(crate::store::ScoutDisabled::None)));
+        assert!(host.db.setting("environment", "client").unwrap()["intelligence"].get("scout").is_none());
     }
 
     #[test]
