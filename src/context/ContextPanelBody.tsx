@@ -25,17 +25,19 @@ import { toast } from "sonner";
 import { continueFreshThread } from "@/chat/actions";
 import { useFind } from "@/chat/find/useFind";
 import { HarnessLogo } from "@/components/HarnessLogo";
+import { ModelPicker, modelCatalog, type PickerModel } from "@/components/ModelPicker";
 import { MeterBar } from "@/components/MeterBar";
 import { useNarrow } from "@/hooks/useMediaQuery";
 import { messageOf } from "@/lib/errors";
 import { harnessColorClass, harnessMeterTone } from "@/lib/harness";
 import { cn } from "@/lib/utils";
 import type { AttachedGithub } from "@/protocol/AttachedGithub";
-import { api } from "@/runtime/api";
+import type { Harness } from "@/protocol/Harness";
+import { api, callForSession } from "@/runtime/api";
 import { useSelection } from "@/runtime/selection";
 import { patchThreadStateOptimistic, useAppStore } from "@/runtime/store";
 import { resolveNewSessionTarget, useNewSessionTarget } from "@/sessions/newSession";
-import { compactThresholdK, settingFlag } from "@/settings/settings.logic";
+import { compactThresholdK, decodeModel, settingFlag, storedModel } from "@/settings/settings.logic";
 import { useShellLayout } from "@/shell/layout";
 import { isSubagentActive, subagentsForThread, type SubagentItem } from "@/subagent/subagent.logic";
 import { Button } from "@/ui/button";
@@ -523,10 +525,48 @@ export function contextCaption(used: number, size: number): string {
   return `${Math.trunc(used / 1000)}k of ${Math.trunc(size / 1000)}k tokens`;
 }
 
+/** The model picker for the session's advisor: its own choice, else the Settings default, else Automatic. */
+function useAdvisorPicker(threadId: string | null): PickerModel | null {
+  const settings = useAppStore((s) => s.settings);
+  const infos = useAppStore((s) => s.harnesses);
+  const queryClient = useQueryClient();
+  const key = ["advisor", threadId] as const;
+  const session = useQuery({
+    queryKey: key,
+    enabled: threadId !== null,
+    queryFn: () => callForSession<{ advisor: { harness: Harness; id: string } | null }>("intelligence.session", { id: threadId }),
+  });
+  if (threadId === null) return null;
+
+  const nameOf = (model: { harness: Harness; id: string } | null) =>
+    model === null
+      ? null
+      : (infos.find((info) => info.harness === model.harness)?.models.find((m) => m.id === model.id)?.name ?? model.id);
+  const own = session.data?.advisor ?? null;
+  const fallback = nameOf(decodeModel(storedModel(settings, "advisor_model"))) ?? "Automatic";
+  const save = (model: { harness: Harness; id: string } | null) => {
+    queryClient.setQueryData(key, { ...session.data, advisor: model });
+    void callForSession("intelligence.advisor", { id: threadId, model }).catch((cause: unknown) => {
+      toast.error("Could not set the advisor model", { description: messageOf(cause) });
+      void queryClient.invalidateQueries({ queryKey: key });
+    });
+  };
+  return {
+    models: modelCatalog(infos),
+    selected: { harness: own?.harness ?? null, model: own?.id ?? null },
+    modelName: nameOf(own) ?? fallback,
+    effortName: null,
+    defaultOption: { label: fallback, selected: own === null, onPick: () => save(null) },
+    onPickModel: (choice) => save({ harness: choice.harness, id: choice.id }),
+    thinking: null,
+  };
+}
+
 function Status() {
   const threadId = useSelection((s) => s.threadId);
   const thread = useAppStore((s) => (threadId === null ? undefined : s.threads[threadId]));
   const settings = useAppStore((s) => s.settings);
+  const advisor = useAdvisorPicker(threadId);
   const autoCompact = settingFlag(settings, "auto_compact", true);
   const threshold = compactThresholdK(settings);
   const context = thread?.context ?? null;
@@ -556,6 +596,12 @@ function Status() {
           title={mark === null ? caption : `${caption} · compacts at ${threshold}k`}
           className="w-full flex-none"
         />
+        {advisor !== null && (
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11.5px] font-semibold text-subtle-foreground uppercase">Advisor</span>
+            <ModelPicker picker={advisor} side="bottom" align="end" ariaLabel="Advisor model" className="min-w-0 max-w-[60%]" />
+          </div>
+        )}
       </div>
     </Panel>
   );

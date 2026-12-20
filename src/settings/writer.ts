@@ -21,6 +21,7 @@ const SHARED_SETTING_PATHS = new Set<string>([
   "new_session.permission_mode",
   "text_generation_model",
   "architecture_model",
+  "advisor_model",
   "auto_compact",
   "idle_compact",
   "auto_compact_k",

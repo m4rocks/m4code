@@ -587,7 +587,7 @@ async fn download_image(State(host): State<Arc<Host>>, headers: HeaderMap, Query
     if let Err((status, why)) = identify(&host, &headers, query.token.as_deref()) {
         return (status, why).into_response();
     }
-    let path = match super::workers::files::guarded(&host, &query.path) {
+    let path = match super::workers::files::guarded_image(&host, &query.path) {
         Ok(path) => path,
         Err(err) => return (StatusCode::FORBIDDEN, err.message).into_response(),
     };

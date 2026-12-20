@@ -26,7 +26,7 @@ fn rows(host: &Host, sql: &str, limit: usize) -> Vec<Value> {
 }
 
 fn invalid() -> RpcError {
-    RpcError::new(ErrorCode::BadRequest, "Expected an m4code intelligence export.")
+    RpcError::new(ErrorCode::BadRequest, "Malformed intelligence request.")
 }
 
 const FEEDBACK: &[&str] = &["Helpful", "Too shallow", "Too verbose", "Missed the point"];
@@ -79,7 +79,19 @@ pub(super) fn call(host: &Host, method: &str, p: Value) -> Result<Value, RpcErro
     match method {
         "intelligence.session" => {
             let meta = host.db.thread_meta(p["id"].as_str().ok_or_else(invalid)?);
-            Ok(json!({"autoEffort": meta["autoEffort"] == true, "level": meta["autoLevel"], "hint": meta["autoHint"]}))
+            Ok(json!({"autoEffort": meta["autoEffort"] == true, "level": meta["autoLevel"], "hint": meta["autoHint"], "advisor": meta["advisorModel"]}))
+        }
+        // `model` is `{ harness, id }`, or null to follow the `advisor_model` setting.
+        "intelligence.advisor" => {
+            let id = p["id"].as_str().ok_or_else(invalid)?;
+            let model = match &p["model"] {
+                Value::Null => Value::Null,
+                model => json!(serde_json::from_value::<crate::store::TextGenerationModel>(model.clone()).map_err(|_| invalid())?),
+            };
+            let mut meta = host.db.thread_meta(id);
+            meta["advisorModel"] = model;
+            host.db.set_thread_meta(id, &meta);
+            Ok(json!(true))
         }
         "intelligence.autoEffort" => {
             let id = p["id"].as_str().ok_or_else(invalid)?;
@@ -89,8 +101,6 @@ pub(super) fn call(host: &Host, method: &str, p: Value) -> Result<Value, RpcErro
             Ok(json!(true))
         }
         "intelligence.nudge" => Ok(nudge(host, p["id"].as_str(), p["harness"].as_str()).unwrap_or(Value::Null)),
-        "intelligence.history" => Ok(json!(history(host, 10_000))),
-        "intelligence.import" => Ok(json!(merge(host, serde_json::from_value(p["rows"].clone()).map_err(|_| invalid())?)?)),
         "intelligence.feedback" => {
             let meta = p["threadId"].as_str().map(|id| host.db.thread_meta(id)).unwrap_or_default();
             let entry = p["entry"].as_u64().unwrap_or_default();
@@ -697,6 +707,22 @@ mod tests {
         let batch = changed(&host, SYNC_ROWS);
         assert_eq!(batch.len(), SYNC_ROWS);
         assert!(serde_json::to_vec(&batch).unwrap().len() < 1_500_000, "a sync batch must stay under the 2 MB body limit");
+    }
+
+    #[test]
+    fn a_session_advisor_beats_the_setting_and_null_clears_it() {
+        let (_dir, host) = host(json!({}), vec![]);
+        let t = thread(&host, Harness::Claude, "m", None);
+        let pick = |model: Value| call(&host, "intelligence.advisor", json!({"id": t.id, "model": model})).unwrap();
+        assert_eq!(asymmetric::preferred_advisor(&host, &t.id), None);
+        host.db.set_setting("environment", "settings", &json!({"advisor_model": {"harness": "codex", "id": "gpt-pro"}}));
+        assert_eq!(asymmetric::preferred_advisor(&host, &t.id).as_deref(), Some("codex:gpt-pro"));
+        pick(json!({"harness": "claude", "id": "opus"}));
+        assert_eq!(asymmetric::preferred_advisor(&host, &t.id).as_deref(), Some("claude:opus"));
+        assert_eq!(call(&host, "intelligence.session", json!({"id": t.id})).unwrap()["advisor"], json!({"harness": "claude", "id": "opus"}));
+        pick(Value::Null);
+        assert_eq!(asymmetric::preferred_advisor(&host, &t.id).as_deref(), Some("codex:gpt-pro"));
+        assert!(call(&host, "intelligence.advisor", json!({"id": t.id, "model": {"harness": "nope", "id": "x"}})).is_err());
     }
 
     #[test]

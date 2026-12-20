@@ -58,21 +58,37 @@ async fn run<T: Send + 'static>(work: impl FnOnce() -> Result<T, RpcError> + Sen
     tokio::task::spawn_blocking(work).await.map_err(joined)?
 }
 
-/// A client's path, resolved and then checked against the host's guard. Links and `..` are resolved first, so a path
-/// cannot pass the check as one folder and be used as another.
-pub(crate) fn guarded(host: &Host, raw: &str) -> Result<PathBuf, RpcError> {
+/// A client's path, resolved: links and `..` are resolved first, so a path cannot pass a check as one folder and be
+/// used as another.
+fn resolved(raw: &str) -> Result<PathBuf, RpcError> {
     let asked = std::path::absolute(raw).map_err(|_| RpcError::new(ErrorCode::BadRequest, format!("{raw} is not a path.")))?;
-    let path = match dunce::canonicalize(&asked) {
-        Ok(path) => path,
+    match dunce::canonicalize(&asked) {
+        Ok(path) => Ok(path),
         // A file not written yet: the folder it would land in decides.
         Err(_) => match (asked.parent(), asked.file_name()) {
             (Some(folder), Some(name)) => dunce::canonicalize(folder)
                 .map(|folder| folder.join(name))
-                .map_err(|_| RpcError::new(ErrorCode::NotFound, "That folder does not exist."))?,
-            _ => return Err(RpcError::new(ErrorCode::BadRequest, format!("{raw} is not a path."))),
+                .map_err(|_| RpcError::new(ErrorCode::NotFound, "That folder does not exist.")),
+            _ => Err(RpcError::new(ErrorCode::BadRequest, format!("{raw} is not a path."))),
         },
-    };
+    }
+}
+
+/// A client's path, resolved and then checked against the host's guard.
+pub(crate) fn guarded(host: &Host, raw: &str) -> Result<PathBuf, RpcError> {
+    let path = resolved(raw)?;
     if !allowed(host, &path) {
+        return Err(outside());
+    }
+    Ok(path)
+}
+
+/// Where an image shown in chat may come from. Agents leave screenshots and renders wherever they like (a temp
+/// folder, a scratch drive), so beyond `guarded`'s folders any path is fine except a system folder. The caller still
+/// checks that the file is an image.
+pub(crate) fn guarded_image(host: &Host, raw: &str) -> Result<PathBuf, RpcError> {
+    let path = resolved(raw)?;
+    if !allowed(host, &path) && super::super::reserved_folder(&path) {
         return Err(outside());
     }
     Ok(path)
@@ -547,6 +563,17 @@ mod tests {
 
     async fn ask(host: &Arc<Host>, method: &str, params: Value) -> Result<Value, RpcError> {
         call(host, method, params).await
+    }
+
+    #[test]
+    fn an_image_may_live_outside_the_projects_but_not_in_a_system_folder() {
+        let (host, data) = host();
+        let shot = data.path().join("shot.png");
+        std::fs::write(&shot, "x").unwrap();
+        assert!(guarded_image(&host, &shot.to_string_lossy()).is_ok());
+        let system = if cfg!(windows) { "C:/Windows/system.png" } else { "/etc/system.png" };
+        assert_eq!(guarded_image(&host, system).unwrap_err().code, ErrorCode::Forbidden);
+        assert_eq!(guarded(&host, system).unwrap_err().code, ErrorCode::Forbidden);
     }
 
     #[tokio::test]

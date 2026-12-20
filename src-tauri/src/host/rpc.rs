@@ -80,7 +80,6 @@ const READS: &[&str] = &[
     "threads.get",
     "threads.unsubscribe",
     "usage.windows",
-    "intelligence.history",
     "intelligence.session",
     "intelligence.nudge",
     // A device says where its own notices go: what reaches it is what it may read already.
@@ -110,7 +109,6 @@ fn scope(method: &str) -> &'static str {
     }
     match method {
         "devices.pair" | "devices.revoke" | "peers.link" | "peers.unlink" | "peers.sync" | "peers.invite" | "settings.set" | "projects.update" => "orchestrate",
-        "intelligence.import" => "orchestrate",
         _ if EXECUTES.contains(&method) => "orchestrate",
         _ if READS.contains(&method) => "read",
         _ => "write",
