@@ -13,7 +13,7 @@ pub(super) fn history(host: &Host, limit: usize) -> Vec<Value> {
 /// Rows per peer sync: an observation is a few hundred bytes, so this stays well under the 2 MB body limit.
 pub(super) const SYNC_ROWS: usize = 2_000;
 
-/// What a peer sync sends: the most recently changed rows, so feedback given on an old turn still travels.
+/// What a peer sync sends: the most recently changed rows.
 pub(super) fn changed(host: &Host, limit: usize) -> Vec<Value> {
     rows(host, "SELECT data FROM observations ORDER BY updated DESC, id LIMIT ?", limit)
 }
@@ -29,6 +29,7 @@ fn invalid() -> RpcError {
     RpcError::new(ErrorCode::BadRequest, "Malformed intelligence request.")
 }
 
+// Historical ratings remain valid in stored observations and peer sync.
 const FEEDBACK: &[&str] = &["Helpful", "Too shallow", "Too verbose", "Missed the point"];
 
 /// Whether a row is a well-formed observation: known keys only, each of the right type and size.
@@ -101,19 +102,6 @@ pub(super) fn call(host: &Host, method: &str, p: Value) -> Result<Value, RpcErro
             Ok(json!(true))
         }
         "intelligence.nudge" => Ok(nudge(host, p["id"].as_str(), p["harness"].as_str()).unwrap_or(Value::Null)),
-        "intelligence.feedback" => {
-            let meta = p["threadId"].as_str().map(|id| host.db.thread_meta(id)).unwrap_or_default();
-            let entry = p["entry"].as_u64().unwrap_or_default();
-            let id = p["id"].as_str().or_else(|| meta["observations"].as_object()?.iter()
-                .filter_map(|(index,id)| Some((index.parse::<u64>().ok()?,id.as_str()?)))
-                .filter(|(index,_)| *index <= entry).max_by_key(|(index,_)| *index).map(|(_,id)| id))
-                .ok_or_else(|| RpcError::new(ErrorCode::BadRequest, "No observation for this message."))?;
-            let raw: String = host.db.lock().query_row("SELECT data FROM observations WHERE id=?", [id], |r| r.get(0)).map_err(|_| invalid())?;
-            let mut row: Value = serde_json::from_str(&raw)?;
-            row["updated"] = json!(now_ms());
-            row["feedback"] = p["feedback"].clone();
-            Ok(json!(merge(host, vec![row])?))
-        }
         _ => Err(RpcError::new(ErrorCode::Unsupported, "Unknown intelligence method.")),
     }
 }
@@ -310,7 +298,7 @@ fn cold(host: &Host, thread: &ThreadSummary) -> bool {
 }
 
 /// The effort to switch to before this message, if any. Effort moves at a clear change of task, an agent's hint, or
-/// after the last turn failed twice or was rated too shallow; on most models it moves only while the cache is cold,
+/// after the last two turns failed or were undone; on most models it moves only while the cache is cold,
 /// because changing it rereads the whole conversation.
 pub(super) fn next_effort(host: &Host, thread: &ThreadSummary, text: &str) -> Option<String> {
     let mut meta = host.db.thread_meta(&thread.id);
@@ -337,11 +325,10 @@ pub(super) fn next_effort(host: &Host, thread: &ThreadSummary, text: &str) -> Op
     target
 }
 
-/// The last two turns failed or were undone, or the last one was rated too shallow.
+/// The last two turns failed or were undone.
 fn struggling(host: &Host, id: &str) -> bool {
     let rows = recent(host, id, 2);
-    rows.first().is_some_and(|r| r["feedback"] == "Too shallow")
-        || rows.len() == 2 && rows.iter().all(|r| r["failed"] == true || r["rewound"] == true)
+    rows.len() == 2 && rows.iter().all(|r| r["failed"] == true || r["rewound"] == true)
 }
 
 /// The session's latest turn observations, newest first.
@@ -595,6 +582,14 @@ mod tests {
         assert_eq!(next_effort(&host, &t, "what else?"), None);
         bust(&host, &t.id, "compaction");
         assert_eq!(next_effort(&host, &t, "Let's debug the crash").as_deref(), Some("high"));
+        // Historical ratings no longer raise effort.
+        let t = thread(&host, Harness::Codex, "gpt", Some("low"));
+        turn(&host, &t, 1, false);
+        let mut row = recent(&host, &t.id, 1).remove(0);
+        row["feedback"] = json!("Too shallow");
+        row["updated"] = json!(now_ms() + 1);
+        assert!(merge(&host, vec![row]).unwrap());
+        assert_eq!(next_effort(&host, &t, "try again"), None);
         // Two failures in a row step up even with a warm cache.
         let t = thread(&host, Harness::Codex, "gpt", Some("low"));
         turn(&host, &t, 1, true);

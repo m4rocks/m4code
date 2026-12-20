@@ -1,6 +1,5 @@
 import {
   Brain,
-  MessageSquareHeart,
   Check,
   Copy,
   GitBranch,
@@ -10,10 +9,6 @@ import {
   Undo2,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { toast } from "sonner";
-import { callForSession } from "@/runtime/api";
-import { useAppStore } from "@/runtime/store";
-import { config as intelligenceConfig } from "@/intelligence/config";
 
 import type { Checkpoint } from "@/protocol/Checkpoint";
 import {
@@ -153,24 +148,10 @@ export function AgentMessageActions({
 }) {
   void prompt;
   void config;
-  // m4code records turns while either Auto feature is on, so only then is there something to rate.
-  const auto = useAppStore((s) => { const c = intelligenceConfig(s.settings); return c.autoEffort || c.suggestions; });
   return (
     <div className="flex items-center gap-[4px]">
       <CopyAction text={text} label="Copy message" />
       <ShareAction text={text} />
-      {auto && <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <MessageActionButton label="Rate this response"><MessageSquareHeart className={iconClass} aria-hidden /></MessageActionButton>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent>
-          {["Helpful", "Too shallow", "Too verbose", "Missed the point"].map((feedback) =>
-            <DropdownMenuItem key={feedback} onSelect={() => {
-              void callForSession("intelligence.feedback", { threadId, entry: entryIndex, feedback })
-                .then(() => toast.success("Feedback saved")).catch(() => toast.error("This message has no recorded turn to rate"));
-            }}>{feedback}</DropdownMenuItem>)}
-        </DropdownMenuContent>
-      </DropdownMenu>}
       <MessageActionButton
         label="Quote in the composer"
         onClick={() => quoteMessage(threadId, text)}
