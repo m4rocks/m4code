@@ -706,7 +706,7 @@ fn model_tools() -> Vec<Value> {
         }),
         json!({
             "name": "list_models",
-            "description": "List the models available to switch to with set_model or start_code_session, across every coding agent enabled in m4code. One per line, as harness:model-id, then its name; the current one is marked. Pass `device` to inspect a linked peer device.",
+            "description": "List the models available to switch to with set_model or start_code_session, across every coding agent enabled in m4code, along with current subscription usage and pace when available. One per line, as harness:model-id, then its name; the current one is marked. Pass `device` to inspect a linked peer device.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

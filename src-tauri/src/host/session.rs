@@ -315,6 +315,18 @@ struct Compaction {
     call: Option<String>,
 }
 
+#[derive(Clone, Debug)]
+struct PendingAdvisorNudge {
+    prompt: String,
+    notice: String,
+}
+
+struct PreparedPrompt {
+    blocks: Vec<Value>,
+    advisor_nudge: Option<PendingAdvisorNudge>,
+    pace_nudge: Option<crate::harness::limits::PaceNudge>,
+}
+
 struct Actor {
     host: Arc<Host>,
     id: String,
@@ -378,6 +390,8 @@ struct Actor {
     chosen_permission: Option<Permission>,
     /// The usage windows this session has watched, so the model is nudged once per window as it nears the limit.
     runway: crate::harness::limits::RunwayTracker,
+    /// Tracks usage pacing so m4code can warn the model early when spending runs ahead of the window clock.
+    pace_tracker: crate::harness::limits::PaceTracker,
     /// Native subagents projected as real child threads, keyed by their parent tool call id.
     native_subagents: HashMap<String, NativeSubagent>,
     pending_stops: HashMap<String, Value>,
@@ -385,10 +399,10 @@ struct Actor {
     live_steering: LiveSteering,
     /// True when the running turn was cancelled by a steer so `turn_ended` immediately dispatches the steered prompt.
     steer_restarting: bool,
-    /// Watches live tool calls for failure streaks or loops so m4code can invisibly nudge `ask_advisor`.
+    /// Watches live tool calls for failure streaks or loops so m4code can nudge `ask_advisor`.
     advisor_monitor: super::intelligence::asymmetric::AdvisorMonitor,
     /// Deferred hidden `[m4code notice]` advisor nudge for adapters without live non-interrupting steering.
-    pending_advisor_nudge: Option<String>,
+    pending_advisor_nudge: Option<PendingAdvisorNudge>,
 }
 
 pub fn spawn(host: Arc<Host>, id: String) -> Handle {
@@ -469,6 +483,7 @@ async fn run(
         guidance_pending: true,
         chosen_permission: None,
         runway: Default::default(),
+        pace_tracker: Default::default(),
         native_subagents: HashMap::new(),
         pending_stops: HashMap::new(),
         live_steering: LiveSteering::FollowUp,
@@ -527,7 +542,7 @@ async fn run(
                     let Some((generation, result)) = turn else { break };
                     actor.turn_ended(generation, result).await;
                 }
-                _ = limits.tick() => actor.nudge_near_limit().await,
+                _ = limits.tick() => actor.nudge_usage().await,
                 _ = flush.tick() => actor.save(),
                 _ = tokio::time::sleep_until(idle_due.unwrap_or_else(tokio::time::Instant::now)), if idle_due.is_some() => {
                     // Let queued commands run first without consuming the one-shot timer.
@@ -1385,6 +1400,12 @@ impl Actor {
     }
 
     fn prompt_blocks(&mut self, text: &str) -> Vec<Value> {
+        let prepared = self.build_prompt_blocks(text);
+        self.commit_prepared_prompt(&prepared);
+        prepared.blocks
+    }
+
+    fn build_prompt_blocks(&mut self, text: &str) -> PreparedPrompt {
         let mut blocks = vec![json!({"type": "text", "text": text})];
         if text.starts_with('/') {
             if self.resets_context(text) {
@@ -1392,7 +1413,7 @@ impl Actor {
                 self.pending_advisor_nudge = None;
                 self.advisor_monitor.reset_turn();
             }
-            return blocks;
+            return PreparedPrompt { blocks, advisor_nudge: None, pace_nudge: None };
         }
         if self.guidance_pending && let Some(guidance) = &self.prompt_guidance {
             self.guidance_pending = false;
@@ -1401,13 +1422,32 @@ impl Actor {
         if let Some(pack) = self.take_scout_pack() {
             blocks.push(json!({"type": "text", "text": format!("\n\n{pack}")}));
         }
-        if let Some(nudge) = self.pending_advisor_nudge.take() {
-            blocks.push(json!({"type": "text", "text": format!("\n\n{nudge}")}));
+        let advisor_nudge = self.pending_advisor_nudge.take();
+        if let Some(nudge) = &advisor_nudge {
+            blocks.push(json!({"type": "text", "text": format!("\n\n{}", nudge.prompt)}));
+        }
+        // Re-evaluate usage pace fresh at dispatch time so settings changes, window resets, or
+        // changed subagent permissions are always honored and no stale pace text is ever sent.
+        let pace_nudge = self.evaluate_usage_pace();
+        if let Some(nudge) = &pace_nudge {
+            blocks.push(json!({"type": "text", "text": format!("\n\n{}", nudge.message)}));
         }
         if self.host.settings().disable_agent_attribution {
             blocks.push(json!({"type": "text", "text": crate::harness::thread::SOURCE_CONTROL_PREFERENCE}));
         }
-        blocks
+        PreparedPrompt { blocks, advisor_nudge, pace_nudge }
+    }
+
+    fn commit_prepared_prompt(&mut self, prepared: &PreparedPrompt) {
+        if let Some(nudge) = &prepared.advisor_nudge {
+            let at = self.thread.notice(nudge.notice.clone(), false);
+            self.changed(at);
+        }
+        if let Some(nudge) = &prepared.pace_nudge {
+            self.pace_tracker.commit(nudge);
+            let at = self.thread.notice(nudge.notice.clone(), false);
+            self.changed(at);
+        }
     }
 
     async fn steer(&mut self, message: QueuedMessage) {
@@ -1466,11 +1506,11 @@ impl Actor {
                         });
                     }
                     LiveSteering::SessionSteering => {
-                        let mut prompt = self.prompt_blocks(&message.text);
+                        let mut prepared = self.build_prompt_blocks(&message.text);
                         if adapter.steering_accepts_attachments {
                             for attachment in &message.attachments {
                                 if let Some(block) = self.host.attachment_block(attachment, &self.id) {
-                                    prompt.push(block);
+                                    prepared.blocks.push(block);
                                 }
                             }
                         }
@@ -1480,7 +1520,7 @@ impl Actor {
                             "_session/steering",
                             json!({
                                 "sessionId": sid,
-                                "prompt": prompt,
+                                "prompt": prepared.blocks,
                                 "_meta": {"steering": {"idleBehavior": "promptRequired"}}
                             }),
                         );
@@ -1490,10 +1530,14 @@ impl Actor {
                                 self.sent(
                                     message.text.clone(),
                                     Some(message.origin.clone().unwrap_or(EntryOrigin::Steer)),
-                                    Some(prompt_text(&prompt)),
+                                    Some(prompt_text(&prepared.blocks)),
                                 );
+                                self.commit_prepared_prompt(&prepared);
                             }
                             _ => {
+                                if let Some(advisor) = prepared.advisor_nudge {
+                                    self.pending_advisor_nudge = Some(advisor);
+                                }
                                 if self.turn.is_some() {
                                     self.interrupt_restart_steer(message);
                                 } else {
@@ -1854,6 +1898,7 @@ impl Actor {
                 {
                     let resets_at = params["resetsAt"].as_i64();
                     super::usage::record_rate_limit(&self.host, self.harness, kind, utilization as f32, resets_at);
+                    self.nudge_usage().await;
                 }
                 // An adapter that speaks through its own notifications turns them into ordinary updates.
                 for update in (self.harness.adapter().protocol.extension)(&method, &params) {
@@ -1984,7 +2029,7 @@ impl Actor {
                         self.sync_native_subagent_call(at, &update);
                     }
                     if matches!(self.thread.entries.get(at), Some(Entry::Tool(_))) {
-                        self.maybe_nudge_advisor(at);
+                        self.maybe_nudge_advisor(at).await;
                     }
                 } else if self.thread.entries.len() < self.published_len {
                     // A hand-off echo that turned out to carry nothing was taken back after it went out.
@@ -2599,9 +2644,9 @@ impl Actor {
         }
     }
 
-    /// Once per window, while a turn is running, tell the model how much of the limit is left and what to do about it.
-    /// The old app read the same figures from the usage poll and nudged through the same steering path.
-    async fn nudge_near_limit(&mut self) {
+    /// While a turn is running, check both the 90% runway cutoff and earlier usage pacing.
+    /// Both share the `notify_model_on_limit` setting and emit a subtle one-line timeline notice.
+    async fn nudge_usage(&mut self) {
         if self.turn.is_none() || self.holding() || !self.can_steer() {
             return;
         }
@@ -2609,37 +2654,79 @@ impl Actor {
         if !settings.notify_model_on_limit {
             return;
         }
-        let usage = crate::host::usage::stored_limits(&self.host, self.harness);
+        let model = self.thread.option("model").map(|o| o.current.clone());
+        let usage = crate::host::usage::limits_for(&self.host, self.harness, model.as_deref());
         let cached = &self.thread.cache_usage;
         let cumulative = cached.input_tokens.saturating_add(cached.output_tokens);
         let handoff = matches!(
             settings.limit_policy,
             crate::protocol::LimitPolicy::Handoff { .. }
         );
-        let Some(nudge) = self.runway.observe(&usage, cumulative, handoff, now_ms()) else {
+        if let Some(nudge) = self.runway.observe(&usage, cumulative, handoff, now_ms()) {
+            let at = self.thread.notice(
+                format!(
+                    "Approaching the {} usage limit ({}%) — told the agent.",
+                    nudge.window_label, nudge.percent_used
+                ),
+                false,
+            );
+            self.changed(at);
+            let message = QueuedMessage {
+                id: uuid::Uuid::now_v7().to_string(),
+                text: nudge.message,
+                attachments: vec![],
+                created_at: now_ms(),
+                origin: None,
+            };
+            // Don't cancel a running turn just for a usage nudge on an interrupt-restart adapter.
+            let steer = self.live_steering != LiveSteering::InterruptRestart;
+            self.on_command(Command::Send(message, steer)).await;
             return;
-        };
-        let at = self.thread.notice(
-            format!(
-                "Approaching the {} usage limit ({}%) — told the agent.",
-                nudge.window_label, nudge.percent_used
-            ),
-            false,
-        );
-        self.changed(at);
-        let message = QueuedMessage {
-            id: uuid::Uuid::now_v7().to_string(),
-            text: nudge.message,
-            attachments: vec![],
-            created_at: now_ms(),
-            origin: None,
-        };
-        // Don't cancel a running turn just for a usage nudge on an interrupt-restart adapter.
-        let steer = self.live_steering != LiveSteering::InterruptRestart;
-        self.on_command(Command::Send(message, steer)).await;
+        }
+        if let Some(nudge) = self.evaluate_usage_pace()
+            && self.deliver_hidden_nudge(nudge.message.clone(), nudge.notice.clone()).await
+        {
+            self.pace_tracker.commit(&nudge);
+        }
     }
 
-    fn maybe_nudge_advisor(&mut self, at: usize) {
+    /// Evaluate whether this session currently warrants a usage-pace notice without consuming its tier.
+    fn evaluate_usage_pace(&mut self) -> Option<crate::harness::limits::PaceNudge> {
+        if self.brief.is_some() || self.worker.is_some() || self.compaction.is_some() {
+            return None;
+        }
+        let settings = self.host.settings();
+        if !settings.notify_model_on_limit {
+            return None;
+        }
+        let thread = self.host.db.thread(&self.id)?;
+        if thread.is_subagent() {
+            return None;
+        }
+        let now = now_ms();
+        let model = self.thread.option("model").map(|o| o.current.clone()).or(thread.model);
+        let current_windows = super::usage::pace_windows_for(&self.host, self.harness, model.as_deref());
+        if current_windows.is_empty() {
+            return None;
+        }
+        let subagents_enabled = !settings.m4code_tools_off.contains(&crate::mcp::Feature::Sessions)
+            && !self.harness.adapter().mcp_off.contains(&"spawn_subagent");
+        let peer_targets = if subagents_enabled {
+            super::usage::peer_subagent_usage(&self.host, self.harness, now)
+        } else {
+            Vec::new()
+        };
+        let auto_effort = self.host.db.thread_meta(&self.id)["autoEffort"] == true;
+        self.pace_tracker.evaluate(
+            self.harness.name(),
+            &current_windows,
+            &peer_targets,
+            auto_effort,
+            now,
+        )
+    }
+
+    async fn maybe_nudge_advisor(&mut self, at: usize) {
         if self.turn.is_none()
             || self.holding()
             || self.brief.is_some()
@@ -2668,59 +2755,50 @@ impl Actor {
                 }
                 self.advisor_monitor.note_nudged();
                 let text = super::intelligence::asymmetric::advisor_nudge_prompt(reason);
-                self.deliver_hidden_nudge(text);
+                let notice = match reason {
+                    super::intelligence::asymmetric::NudgeReason::MultipleFailures(count) => {
+                        format!("Nudged the agent to consult the advisor ({count} recent tool failures).")
+                    }
+                    super::intelligence::asymmetric::NudgeReason::Loop => {
+                        "Nudged the agent to consult the advisor (repeating tool calls).".to_owned()
+                    }
+                };
+                if !self.deliver_hidden_nudge(text.clone(), notice.clone()).await {
+                    self.pending_advisor_nudge = Some(PendingAdvisorNudge { prompt: text, notice });
+                }
             }
         }
     }
 
-    /// Send an automated `[m4code notice]` prompt to the model without showing anything to the user:
-    /// no `Entry::User`, no `Entry::Notice`, no queue chip, and any echoed `user_message_chunk` is suppressed.
-    fn deliver_hidden_nudge(&mut self, text: String) {
-        if !self.can_steer() {
-            self.pending_advisor_nudge = Some(text);
-            return;
+    /// Try to inject an automated `[m4code notice]` / `[m4code usage notice]` mid-turn via `_session/steering`.
+    /// Only emits the compact one-line timeline `Entry::Notice` and returns `true` when the adapter confirms
+    /// `outcome == "injected"`. Adapters without dedicated `_session/steering` (including `LiveSteering::Prompt`,
+    /// where a concurrent `session/prompt` would race the active turn's generation) return `false` so the caller
+    /// defers cleanly to the next prompt without touching the running turn.
+    async fn deliver_hidden_nudge(&mut self, text: String, notice: String) -> bool {
+        if !self.can_steer() || self.live_steering != LiveSteering::SessionSteering || self.turn.is_none() {
+            return false;
         }
         let (Some(connection), Some(sid)) = (self.connection.clone(), self.session_id.clone()) else {
-            self.pending_advisor_nudge = Some(text);
-            return;
+            return false;
         };
-        match self.live_steering {
-            LiveSteering::SessionSteering => {
-                let prompt = vec![json!({"type": "text", "text": text})];
+        let prompt = vec![json!({"type": "text", "text": text})];
+        let req = connection.request(
+            "_session/steering",
+            json!({
+                "sessionId": sid,
+                "prompt": prompt,
+                "_meta": {"steering": {"idleBehavior": "promptRequired"}}
+            }),
+        );
+        match tokio::time::timeout(Duration::from_secs(5), req).await {
+            Ok(Ok(result)) if result["outcome"] == "injected" => {
                 self.thread.expect_echo(text);
-                let req = connection.request(
-                    "_session/steering",
-                    json!({
-                        "sessionId": sid,
-                        "prompt": prompt,
-                        "_meta": {"steering": {"idleBehavior": "promptRequired"}}
-                    }),
-                );
-                tokio::spawn(async move {
-                    let _ = tokio::time::timeout(Duration::from_secs(5), req).await;
-                });
+                let at = self.thread.notice(notice, false);
+                self.changed(at);
+                true
             }
-            LiveSteering::Prompt if self.waiting.is_empty() && self.turn.is_some() => {
-                let prompt = vec![json!({"type": "text", "text": text})];
-                self.generation += 1;
-                let generation = self.generation;
-                if let Some(turn) = self.turn.as_mut() {
-                    turn.generation = generation;
-                }
-                self.thread.expect_echo(text);
-                let request = connection.request(
-                    "session/prompt",
-                    json!({"sessionId": sid, "prompt": prompt}),
-                );
-                let turns = self.turns_tx.clone();
-                tokio::spawn(async move {
-                    let _ = turns.send((generation, request.await));
-                });
-            }
-            // Never cancel a running turn for an automated nudge; attach invisibly to the next prompt instead.
-            _ => {
-                self.pending_advisor_nudge = Some(text);
-            }
+            _ => false,
         }
     }
 
@@ -3802,6 +3880,7 @@ mod tests {
             guidance_pending: true,
             chosen_permission: None,
             runway: Default::default(),
+            pace_tracker: Default::default(),
             native_subagents: HashMap::new(),
             pending_stops: HashMap::new(),
             live_steering: LiveSteering::FollowUp,
@@ -4908,6 +4987,18 @@ mod tests {
             hold: None, paused_idle: None,
         });
 
+        let responder = tokio::task::spawn_blocking(move || {
+            use std::io::Write;
+            let mut reader = std::io::BufReader::new(agent);
+            reader.get_ref().set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let steered: Value = serde_json::from_str(&line).unwrap();
+            let reply = json!({ "jsonrpc": "2.0", "id": steered["id"], "result": { "outcome": "injected" } });
+            writeln!(reader.get_mut(), "{reply}").unwrap();
+            steered
+        });
+
         let event = |update| AcpEvent::Update { session_id: None, update };
         for i in 1..=3 {
             let id = format!("fail-{i}");
@@ -4922,18 +5013,18 @@ mod tests {
             }))).await;
         }
 
-        let mut reader = std::io::BufReader::new(agent);
-        reader.get_ref().set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-        let mut line = String::new();
-        reader.read_line(&mut line).unwrap();
-        let steered: Value = serde_json::from_str(&line).unwrap();
+        let steered = responder.await.unwrap();
         assert_eq!(steered["method"], "_session/steering");
         let nudge_text = steered["params"]["prompt"][0]["text"].as_str().unwrap().to_owned();
         assert!(crate::harness::thread::is_hidden_prompt(&nudge_text), "{nudge_text}");
         assert!(nudge_text.contains("ask_advisor"), "{nudge_text}");
 
-        // Completely invisible to the user: no Entry::User, no Entry::Notice, nothing queued.
-        assert!(!a1.thread.entries.iter().any(|e| matches!(e, Entry::User(_) | Entry::Notice { .. })));
+        // Shows a compact one-line timeline notice after acknowledgment, with no Entry::User and nothing queued.
+        assert!(!a1.thread.entries.iter().any(|e| matches!(e, Entry::User(_))));
+        assert!(a1.thread.entries.iter().any(|e| matches!(
+            e,
+            Entry::Notice { text, error: false, .. } if text.contains("consult the advisor") && text.contains("3 recent tool failures")
+        )));
         assert!(a1.queue.is_empty());
 
         // Even if the agent echoes the steered nudge back, expect_echo + is_hidden_prompt suppress it.
@@ -4943,12 +5034,14 @@ mod tests {
         }))).await;
         assert!(!a1.thread.entries.iter().any(|e| matches!(e, Entry::User(_))));
 
-        // On InterruptRestart adapters, a loop never cancels the running turn; it attaches invisibly to the next prompt.
-        let summary2 = session_thread(&host, Harness::OpenCode);
+        // On LiveSteering::Prompt (Antigravity) and InterruptRestart adapters, automated nudges never
+        // advance `turn.generation` or cancel the running turn; they defer to the next prompt and emit
+        // their timeline notice when that prompt is actually sent.
+        let summary2 = session_thread(&host, Harness::Antigravity);
         let mut a2 = actor(&host, &summary2);
         let _agent2 = connect(&mut a2);
-        a2.live_steering = LiveSteering::InterruptRestart;
-        let run2 = host.db.start_run(&summary2.id, "opencode", None, None, None, Some(0));
+        a2.live_steering = LiveSteering::Prompt;
+        let run2 = host.db.start_run(&summary2.id, "antigravity", None, None, None, Some(0));
         a2.generation = 1;
         a2.turn = Some(Turn {
             run: run2, ordinal: 1, generation: 1, from: 0, prompted: true, context_updated: false,
@@ -4963,11 +5056,164 @@ mod tests {
             }))).await;
         }
         assert!(!a2.steer_restarting);
-        assert!(a2.pending_advisor_nudge.as_deref().is_some_and(|t| t.contains("ask_advisor")));
+        assert_eq!(a2.generation, 1, "automated nudge must not steal active turn generation");
+        assert_eq!(a2.turn.as_ref().unwrap().generation, 1);
+        assert!(a2.pending_advisor_nudge.as_ref().is_some_and(|n| n.prompt.contains("ask_advisor")));
+        assert!(!a2.thread.entries.iter().any(|e| matches!(e, Entry::Notice { .. })));
         let blocks = a2.prompt_blocks("try another angle");
         assert_eq!(blocks[0]["text"], "try another angle");
         assert!(blocks.iter().skip(1).any(|b| b["text"].as_str().is_some_and(|t| t.contains("ask_advisor"))));
         assert!(a2.pending_advisor_nudge.is_none());
+        assert!(a2.thread.entries.iter().any(|e| matches!(
+            e,
+            Entry::Notice { text, error: false, .. } if text.contains("consult the advisor") && text.contains("repeating tool calls")
+        )));
+    }
+
+    #[tokio::test]
+    async fn usage_pace_nudge_steers_with_visible_timeline_notice_and_peer_headroom() {
+        use std::io::BufRead;
+        let (_dir, host) = host();
+        let harnesses: Vec<crate::protocol::HarnessInfo> = serde_json::from_value(json!([
+            {
+                "harness": "claude",
+                "name": "Claude Code",
+                "enabled": true,
+                "problem": null,
+                "models": [{ "id": "claude-opus-4-6", "name": "Opus" }],
+                "efforts": ["low", "medium", "high"],
+                "permissions": ["read-only", "auto", "full-access"],
+                "capabilities": [],
+                "steering": "active",
+                "steeringInterruptsTools": false,
+                "steeringAcceptsAttachments": true,
+                "commands": []
+            },
+            {
+                "harness": "codex",
+                "name": "Codex",
+                "enabled": true,
+                "problem": null,
+                "models": [{ "id": "gpt-6", "name": "GPT-6" }],
+                "efforts": ["low", "medium", "high"],
+                "permissions": ["read-only", "auto", "full-access"],
+                "capabilities": [],
+                "steering": "active",
+                "steeringInterruptsTools": false,
+                "steeringAcceptsAttachments": true,
+                "commands": []
+            }
+        ]))
+        .unwrap();
+        *host.harnesses.lock().unwrap() = harnesses;
+        let now = now_ms();
+        let min = 60_000_i64;
+        // Claude: 60m elapsed of 300m (20%) with 42% used -> +22 pts ahead.
+        host.db.save_usage_window("claude", "five_hour", "5-hour", Some(42.0), Some(now + 240 * min), Some(300));
+        // Codex: 60m elapsed of 300m (20%) with 8% used -> 12 pts behind (plenty of headroom).
+        host.db.save_usage_window("codex", "five_hour", "5-hour", Some(8.0), Some(now + 240 * min), Some(300));
+
+        let summary = session_thread(&host, Harness::Claude);
+        let mut a1 = actor(&host, &summary);
+        let agent = connect(&mut a1);
+        a1.live_steering = LiveSteering::SessionSteering;
+        let run = host.db.start_run(&summary.id, "claude", None, None, None, Some(0));
+        a1.generation = 1;
+        a1.turn = Some(Turn {
+            run, ordinal: 1, generation: 1, from: 0, prompted: true, context_updated: false,
+            hold: None, paused_idle: None,
+        });
+
+        let responder = tokio::task::spawn_blocking(move || {
+            use std::io::Write;
+            let mut reader = std::io::BufReader::new(agent);
+            reader.get_ref().set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let steered: Value = serde_json::from_str(&line).unwrap();
+            let reply = json!({ "jsonrpc": "2.0", "id": steered["id"], "result": { "outcome": "injected" } });
+            writeln!(reader.get_mut(), "{reply}").unwrap();
+            steered
+        });
+
+        a1.nudge_usage().await;
+
+        let steered = responder.await.unwrap();
+        assert_eq!(steered["method"], "_session/steering");
+        let nudge_text = steered["params"]["prompt"][0]["text"].as_str().unwrap().to_owned();
+        assert!(crate::harness::thread::is_hidden_prompt(&nudge_text), "{nudge_text}");
+        assert!(nudge_text.contains("ahead of pace"), "{nudge_text}");
+        assert!(nudge_text.contains("Codex (`codex`) [headroom]:"), "{nudge_text}");
+        assert!(nudge_text.contains("spawn_subagent"), "{nudge_text}");
+        assert!(a1.thread.entries.iter().any(|e| matches!(
+            e,
+            Entry::Notice { text, error: false, .. } if text.contains("Usage pacing is ahead")
+        )));
+        assert!(!a1.thread.entries.iter().any(|e| matches!(e, Entry::User(_))));
+
+        // Rejected live steer (`promptRequired`) emits NO premature notice, does NOT consume the pace tier,
+        // and re-evaluates live settings at the next prompt (so toggling the setting off suppresses it).
+        let summary2 = session_thread(&host, Harness::Claude);
+        let mut a2 = actor(&host, &summary2);
+        let agent2 = connect(&mut a2);
+        a2.live_steering = LiveSteering::SessionSteering;
+        let run2 = host.db.start_run(&summary2.id, "claude", None, None, None, Some(0));
+        a2.generation = 1;
+        a2.turn = Some(Turn {
+            run: run2, ordinal: 1, generation: 1, from: 0, prompted: true, context_updated: false,
+            hold: None, paused_idle: None,
+        });
+        let rejecter = tokio::task::spawn_blocking(move || {
+            use std::io::Write;
+            let mut reader = std::io::BufReader::new(agent2);
+            reader.get_ref().set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let steered: Value = serde_json::from_str(&line).unwrap();
+            let reply = json!({ "jsonrpc": "2.0", "id": steered["id"], "result": { "outcome": "promptRequired" } });
+            writeln!(reader.get_mut(), "{reply}").unwrap();
+        });
+        a2.nudge_usage().await;
+        rejecter.await.unwrap();
+        assert!(!a2.thread.entries.iter().any(|e| matches!(e, Entry::Notice { .. })));
+
+        // Disabling `notify_model_on_limit` before the next turn suppresses the deferred re-evaluation.
+        host.set_settings(&[("notify_model_on_limit".into(), json!(false))]).unwrap();
+        let blocks_off = a2.prompt_blocks("next step");
+        assert_eq!(blocks_off.len(), 1);
+        assert!(!a2.thread.entries.iter().any(|e| matches!(e, Entry::Notice { .. })));
+
+        // Re-enabling lets the next turn attach the fresh pace notice and emit its timeline notice once.
+        host.set_settings(&[("notify_model_on_limit".into(), json!(true))]).unwrap();
+        let blocks_on = a2.prompt_blocks("next step");
+        assert!(blocks_on.iter().skip(1).any(|b| b["text"].as_str().is_some_and(|t| t.contains("ahead of pace"))));
+        assert!(a2.thread.entries.iter().any(|e| matches!(
+            e,
+            Entry::Notice { text, error: false, .. } if text.contains("Usage pacing is ahead")
+        )));
+
+        // LiveSteering::Prompt (Antigravity) never advances turn.generation for a mid-turn pace nudge.
+        let summary3 = session_thread(&host, Harness::Claude);
+        let mut a3 = actor(&host, &summary3);
+        let _agent3 = connect(&mut a3);
+        a3.live_steering = LiveSteering::Prompt;
+        let run3 = host.db.start_run(&summary3.id, "claude", None, None, None, Some(0));
+        a3.generation = 1;
+        a3.turn = Some(Turn {
+            run: run3, ordinal: 1, generation: 1, from: 0, prompted: true, context_updated: false,
+            hold: None, paused_idle: None,
+        });
+        a3.nudge_usage().await;
+        assert_eq!(a3.generation, 1);
+        assert_eq!(a3.turn.as_ref().unwrap().generation, 1);
+        assert!(!a3.thread.entries.iter().any(|e| matches!(e, Entry::Notice { .. })));
+
+        // Subagents never receive pace nudges even when the setting is enabled.
+        let mut child = crate::host::new_thread(&summary.cwd, summary.project_id.clone(), Harness::Claude);
+        child.parent_id = Some(summary.id.clone());
+        host.db.insert_thread(&child).unwrap();
+        let mut a4 = actor(&host, &child);
+        assert!(a4.evaluate_usage_pace().is_none());
     }
 
     #[tokio::test]

@@ -334,12 +334,12 @@ export function SessionsSection() {
           />
         ) : null}
         <SettingRow
-          label="Notify running sessions near their limit"
-          description="While a turn runs, tell the agent once per window when usage reaches 90%, so it can wrap up cleanly."
+          label="Notify agents on usage pace and limits"
+          description="Tell the agent early when spending outpaces the window (including headroom on other permitted subagent harnesses) so it can work more efficiently, and warn once at 90% so it can wrap up cleanly."
           onReset={!notifyModelOnLimit ? () => writeSetting("notify_model_on_limit", true) : undefined}
           control={
             <Switch
-              aria-label="Notify running sessions near their limit"
+              aria-label="Notify agents on usage pace and limits"
               checked={notifyModelOnLimit}
               onCheckedChange={(next) => writeSetting("notify_model_on_limit", next)}
             />
