@@ -18,6 +18,8 @@ export interface Versions {
   current: string | null;
   latest: string | null;
   command: string | null;
+  /** The CLI self-updates in the background, so m4code offers no install command for it. */
+  selfUpdates?: boolean;
 }
 
 /** One host's last check: m4code itself (desktop only) and each coding agent, kept across visits to Settings. */
@@ -38,6 +40,11 @@ export function upgradeAvailable({ current, latest }: Versions) {
   const stable = /^\d+\.\d+\.\d+$/;
   return current !== null && latest !== null && stable.test(current) && stable.test(latest)
     && latest.localeCompare(current, "en", { numeric: true }) > 0;
+}
+
+/** An upgrade m4code can act on: a newer version and a command that installs it. */
+export function installableUpdate(v: Versions | null | string | undefined): v is Versions {
+  return !!v && typeof v !== "string" && upgradeAvailable(v) && v.command !== null;
 }
 
 /**
@@ -83,7 +90,7 @@ export function agentUpdate(report: Report | undefined, harness: Harness) {
     : !info ? report?.checking ? "Checking for updates..." : null
     : !info.current || !info.latest ? `${info.current ?? "Unknown version"} · update check failed`
     : info.current === info.latest ? `${info.current} · up to date`
-    : `${info.current} · latest ${info.latest}`;
+    : `${info.current} · latest ${info.latest}${info.selfUpdates ? " · updates automatically in the background" : ""}`;
   return { status, update: versions && upgradeAvailable(versions) ? versions : null, checking: report?.checking === true };
 }
 
@@ -99,7 +106,7 @@ export function useUpdateChecks(open: (page: "about" | "harnesses") => void) {
     const run = async () => {
       const result = await checkUpdates(id, platform.checkUpdate);
       if (!active || !result) return;
-      const agents = Object.values(result.agents).some((v) => v && typeof v !== "string" && upgradeAvailable(v));
+      const agents = Object.values(result.agents).some(installableUpdate);
       if (result.app || agents) {
         toast("Updates available", {
           id: "updates", duration: 15000,
