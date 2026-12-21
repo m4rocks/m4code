@@ -18,8 +18,8 @@ export function githubItems(params: ItemsParams & { cwd: string; after?: string 
   return callForSession<GithubPage>("github.items", { ...params, repo }, hostId);
 }
 
-export function githubDetail(cwd: string, number: number, hostId?: string | null, repo?: string | null): Promise<GithubDetail> {
-  return callForSession<GithubDetail>("github.detail", { cwd, number, repo }, hostId);
+export function githubDetail(cwd: string, number: number, hostId?: string | null, repo?: string | null, after?: string): Promise<GithubDetail> {
+  return callForSession<GithubDetail>("github.detail", { cwd, number, repo, after }, hostId);
 }
 
 export function githubComment(cwd: string, number: number, body: string, hostId?: string | null, repo?: string | null): Promise<null> {

@@ -53,6 +53,8 @@ export function GithubDetailColumn({
   onBack,
   onOpenUrl,
   onComment,
+  onLoadMore,
+  loadingMore,
   onAsk,
   onAction,
   pending,
@@ -67,6 +69,8 @@ export function GithubDetailColumn({
   onBack: () => void;
   onOpenUrl: (url: string) => void;
   onComment: (body: string) => Promise<unknown>;
+  onLoadMore?: () => void;
+  loadingMore?: boolean;
   onAsk?: (action: AgentAction) => void;
   onAction?: (operation: "checkout" | "close" | "reopen") => void;
   pending: "checkout" | "close" | "reopen" | null;
@@ -191,7 +195,7 @@ export function GithubDetailColumn({
               ) : pr && tab === "files" ? (
                 <FilesTab files={detail.files} detail={detail} repo={repo} />
               ) : (
-                <Conversation detail={detail} canTriage={repo?.info.canTriage ?? false} now={now} onComment={onComment} />
+                <Conversation detail={detail} canTriage={repo?.info.canTriage ?? false} now={now} onComment={onComment} onLoadMore={onLoadMore} loadingMore={loadingMore} />
               )}
             </div>
           </>
@@ -372,11 +376,15 @@ function Conversation({
   canTriage,
   now,
   onComment,
+  onLoadMore,
+  loadingMore,
 }: {
   detail: GithubDetail;
   canTriage: boolean;
   now: number;
   onComment: (body: string) => Promise<unknown>;
+  onLoadMore?: () => void;
+  loadingMore?: boolean;
 }) {
   return (
     <div className="flex flex-col gap-3">
@@ -392,6 +400,14 @@ function Conversation({
       {detail.timeline.map((entry, index) => (
         <TimelineEntry key={entryKey(entry, index)} entry={entry} now={now} />
       ))}
+
+      {detail.next !== null && onLoadMore ? (
+        <div className="flex justify-center">
+          <Button size="sm" variant="outline" className="h-7" disabled={loadingMore} onClick={onLoadMore}>
+            {loadingMore ? "Loading..." : "Load more"}
+          </Button>
+        </div>
+      ) : null}
 
       {detail.locked && !canTriage ? (
         <div className="flex flex-wrap items-center gap-2 rounded-[6px] bg-card px-2.5 py-1.5 text-xs text-muted-foreground">
@@ -567,7 +583,7 @@ function CommitsTab({ detail, now }: { detail: GithubDetail; now: number }) {
         <CommitRow key={`${commit.short}-${i}`} commit={commit} now={now} />
       ))}
       {detail.next !== null && (
-        <p className="text-xs text-subtle-foreground">More activity exists: open Conversation and load more to see later commits.</p>
+        <p className="text-xs text-subtle-foreground">More activity exists: load more in Conversation to see later commits.</p>
       )}
     </div>
   );

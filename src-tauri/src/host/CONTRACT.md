@@ -37,7 +37,7 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `threads.detachGithub` | `{ id, repo?, pull: boolean, number: number }` removes an attached GitHub issue or pull request | `null` |
 | `threads.linkSession` | `{ id, targetId }` symmetrically links two sessions so both list each other in the right sidebar | `null` |
 | `threads.unlinkSession` | `{ id, targetId }` removes the link between two sessions | `null` |
-| `threads.rewind` | `{ id, ordinal, files: boolean }` cuts the conversation back to before turn `ordinal`, and restores files when `files` | `null` |
+| `threads.rewind` | `{ id, ordinal, files: boolean }` cuts the conversation back to before turn `ordinal`, and restores files when `files`. Restoring files fails, changing nothing, when the session now works in a different folder from the one the checkpoint was taken in | `null` |
 | `threads.fork` | `{ id, entryIndex }` | `ThreadSummary` |
 | `message.send` | `SendMessage` (with optional `handoff` to move to another harness on send, and optional `origin`, of which only `retry` is kept) | `{ queued: boolean }` |
 | `queue.remove` | `{ threadId, id }` | `null` |
@@ -124,7 +124,7 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `skills.uninstall` | `{ name }` | `null`; removes the skill from settings, cleans up symlinks everywhere, and deletes stored files |
 | `github.repo` | `{ cwd, repo? }` | `GithubRepo`: the folder's `repo` and `info`, plus the `branch` it has out. Every failure says which screen to draw: `Unsupported` = `gh` not installed, `Unauthorized` = not signed in, `NotFound` = not a GitHub repository |
 | `github.items` | `{ cwd, repo?, kind: "issues" \| "pulls", state: "open" \| "closed" \| "merged", search?, author?, label?, assignee?, milestone?, after? }` (a qualifier is a plain value; `search` is any further GitHub search text) | `GithubPage`: `{ items: GithubItem[], total, open, closed, next }`, `open`/`closed` counted with the same search |
-| `github.detail` | `{ cwd, repo?, number }` | `GithubDetail`: the `item`, its `body`, `reactions`, `timeline: GithubEntry[]`, and for a pull request `pr` (branches, `+`/`−`, checks, reviewers, merge state) and `files` (patches split into lines) |
+| `github.detail` | `{ cwd, repo?, number, after? }` (`after` is the `next` cursor of a previous page, for conversations past the first 100 timeline items; later pages carry no `files`) | `GithubDetail`: the `item`, its `body`, `reactions`, `timeline: GithubEntry[]`, `next` (the cursor for the following page, when there is one), and for a pull request `pr` (branches, `+`/`−`, checks, reviewers, merge state) and `files` (patches split into lines) |
 | `github.comment` | `{ cwd, repo?, number, body }` | `null` |
 | `github.setState` | `{ cwd, number, pull, open }` (close or reopen an issue or pull request) | `null` |
 | `github.checkout` | `{ cwd, number }` (`gh pr checkout` in the folder) | `string`: the branch it left checked out |

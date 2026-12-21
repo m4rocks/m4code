@@ -271,6 +271,10 @@ export function PendingRequestCard({
     const onKey = (event: KeyboardEvent) => {
       const current = latestKeyRef.current;
       if (!current.request) return;
+      // A dialog or overlay that is open owns the keyboard: a digit, Enter or Esc there must never answer the
+      // request behind it (Settings approving an agent action is the case this guards).
+      if (event.defaultPrevented) return;
+      if (document.querySelector('[role="dialog"], [role="alertdialog"], [data-slot="backdrop"], [data-slot="dialog-overlay"]')) return;
       const target = event.target as HTMLElement | null;
       // A card in a subagent's pane only takes keys while focused, so one keystroke never answers both it and the
       // conversation's card, which keeps Esc and the digits. Two conversation cards also need focus to choose.

@@ -735,12 +735,13 @@ async fn install(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
     let P { harness, cols, rows } = parse(params)?;
     let guard = claim_in_flight(harness)?;
     let configured = host.settings().executable_path(harness).map(Path::to_path_buf);
-    let (program, args, command) = tokio::task::spawn_blocking(move || {
+    let (program, args, command, fresh) = tokio::task::spawn_blocking(move || {
         let existing = (harness.adapter().sign_in.locate)(configured.as_deref());
         if let Some(refusal) = install_refusal(harness, configured.as_deref(), existing.as_deref()) {
             return Err(refusal);
         }
-        install_plan(harness)
+        // Whether this run installs a CLI that was not here before, as opposed to updating one that was.
+        install_plan(harness).map(|(program, args, command)| (program, args, command, existing.is_none()))
     })
     .await
     .map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()))??;
@@ -750,7 +751,7 @@ async fn install(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
         invalidate_auth_cache(Some(harness));
         crate::platform::reload_path();
         if code == Some(0) {
-            enable_installed_harness(&host_for_exit, harness);
+            enable_installed_harness(&host_for_exit, harness, fresh);
         }
         host_for_exit.refresh_harnesses();
         host_for_exit.refresh_models();
@@ -853,13 +854,22 @@ async fn prepare_auth(host: &Host, harness: Harness, logout: bool) -> Result<(Ma
     .map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()))?
 }
 
-fn enable_installed_harness(host: &Host, harness: Harness) {
+fn enable_installed_harness(host: &Host, harness: Harness, fresh_install: bool) {
     let before = host.settings();
-    if let Some(after) = with_harness_enabled(&before, harness)
+    if let Some(after) = installed_settings(&before, harness, fresh_install)
         && let Err(why) = host.save_settings(&before, &after)
     {
         tracing::warn!(harness = harness.key(), %why, "installed harness could not be enabled automatically");
     }
+}
+
+/// The settings after an installer exits successfully. Only a CLI the run actually introduced is switched on:
+/// updating an installed CLI keeps the switch exactly as the user left it.
+fn installed_settings(settings: &Settings, harness: Harness, fresh_install: bool) -> Option<Settings> {
+    if !fresh_install {
+        return None;
+    }
+    with_harness_enabled(settings, harness)
 }
 
 fn with_harness_enabled(settings: &Settings, harness: Harness) -> Option<Settings> {
@@ -985,6 +995,20 @@ mod tests {
         assert!(with_harness_enabled(&settings, Harness::Claude).is_none());
         let after = with_harness_enabled(&settings, Harness::Codex).unwrap();
         assert_eq!(after.enabled_harnesses_list(), vec![Harness::Claude, Harness::Codex]);
+    }
+
+    #[test]
+    fn an_update_keeps_a_disabled_harness_disabled() {
+        let settings = Settings { enabled_harnesses: Some(vec![Harness::Claude]), ..Settings::default() };
+        // Codex is installed but switched off: updating it changes nothing.
+        assert!(installed_settings(&settings, Harness::Codex, false).is_none());
+        // A fresh install still switches it on, in registered order.
+        let after = installed_settings(&settings, Harness::Codex, true).unwrap();
+        assert_eq!(after.enabled_harnesses_list(), vec![Harness::Claude, Harness::Codex]);
+        // An already enabled harness needs no write either way.
+        let enabled = Settings { enabled_harnesses: Some(vec![Harness::Claude, Harness::Codex]), ..Settings::default() };
+        assert!(installed_settings(&enabled, Harness::Codex, true).is_none());
+        assert!(installed_settings(&enabled, Harness::Codex, false).is_none());
     }
 
     #[test]

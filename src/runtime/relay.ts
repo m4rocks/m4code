@@ -1,6 +1,7 @@
 import { toast } from "sonner";
 import { create } from "zustand";
 
+import { localDrafts, moveDraft } from "@/composer/composer.logic";
 import type { ArchiveChange } from "@/protocol/ArchiveChange";
 import type { ConversationCheckpoint } from "@/protocol/ConversationCheckpoint";
 import type { Replica } from "@/protocol/Replica";
@@ -390,6 +391,9 @@ export async function continueOnDevice(id: string, hostId: string): Promise<void
     result = await api.replicasContinue({ ...params, confirmed: true }, hostId);
   }
   if (!("thread" in result)) throw new Error(result.warning);
+  // The draft was typed under the old session id; carry it to the continued session before selecting it, so the
+  // composer that opens for the new id reads it rather than starting empty.
+  moveDraft(localDrafts(), id, result.thread.id);
   useAppStore.getState().applyEnvironmentEvent(hostId, { type: "thread", seq: 0, thread: result.thread });
   useSelection.getState().select(result.thread.id);
   void trimCache().catch(storageFailure);

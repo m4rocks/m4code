@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
 
+import type { Checkpoint } from "@/protocol/Checkpoint";
 import type { ToolCall } from "@/protocol/ToolCall";
 
-import { isM4codeToolCall, m4codeToolName, titleInCwd } from "./timeline.logic";
+import { checkpointForEntry, isM4codeToolCall, m4codeToolName, titleInCwd } from "./timeline.logic";
 
 function toolCall(overrides: Partial<ToolCall> = {}): ToolCall {
   return {
@@ -73,5 +74,25 @@ describe("m4code MCP tool titles", () => {
     const nestedFile = toolCall({ title: "m4code/src/main.rs", kind: "read" });
     expect(isM4codeToolCall(nestedFile)).toBe(false);
     expect(titleInCwd(nestedFile, "/repo")).toBe("m4code/src/main.rs");
+  });
+});
+
+describe("checkpointForEntry", () => {
+  const checkpoints: Checkpoint[] = [
+    { ordinal: 0, gitRef: "r0", entryIndex: 0, createdAt: 1, prompt: "first" },
+    { ordinal: 1, gitRef: "r1", entryIndex: 4, createdAt: 2, prompt: "second" },
+  ];
+
+  it("returns the checkpoint of the turn that starts at the entry", () => {
+    expect(checkpointForEntry(checkpoints, 0)?.ordinal).toBe(0);
+    expect(checkpointForEntry(checkpoints, 4)?.ordinal).toBe(1);
+  });
+
+  it("returns null rather than an earlier checkpoint for a message without its own", () => {
+    // A visible slash command between turns owns no checkpoint; rewinding it must not silently
+    // restore the previous turn's point and delete turns the confirmation did not name.
+    expect(checkpointForEntry(checkpoints, 2)).toBeNull();
+    expect(checkpointForEntry(checkpoints, 5)).toBeNull();
+    expect(checkpointForEntry([], 0)).toBeNull();
   });
 });

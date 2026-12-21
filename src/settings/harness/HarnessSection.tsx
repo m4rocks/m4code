@@ -687,7 +687,14 @@ export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
 
   const reload = () => void client.invalidateQueries({ queryKey: ["harnessConfigs", host] });
 
-  const enabled = known.filter((harness) => configs[harness]?.enabled === true);
+  // The enabled list comes from the host's own harness list, which is complete and re-published on every settings
+  // write. Each per-harness read above can fail on its own, and a list rebuilt from whichever reads succeeded would
+  // silently drop the harnesses that failed — disabling them behind the user's back on the next toggle. Only a
+  // harness missing from the host's list altogether falls back to its own read.
+  const enabled = known.filter((harness) => {
+    const info = infos.find((item) => item.harness === harness);
+    return info === undefined ? configs[harness]?.enabled === true : info.enabled;
+  });
   const nameOf = (harness: Harness) => harnessLabel(harness, infos.find((info) => info.harness === harness));
 
   const flipEnabled = (harness: Harness) => {

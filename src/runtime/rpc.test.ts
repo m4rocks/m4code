@@ -133,6 +133,42 @@ describe("Connection", () => {
     connection.close();
   });
 
+  it("re-runs a socket-bound open fresh after a drop instead of replaying its receipt", async () => {
+    vi.useFakeTimers();
+    const { connection, sockets } = connect();
+    sockets[0].open();
+
+    const opened = connection.request<{ id: string }>("terminal.open", { cwd: "/work", cols: 80, rows: 24 });
+    void connection.request("harness.signIn", { harness: "claude" });
+    void connection.request("threads.rename", { id: "a", title: "one" });
+    const [openFrame, , renameFrame] = sockets[0].frames();
+    expect(typeof openFrame?.params.commandId).toBe("string");
+
+    sockets[0].close();
+    vi.advanceTimersByTime(1_000);
+    const reopened = sockets[1];
+    reopened.open();
+
+    const [resentOpen, resentSignIn, resentRename] = reopened.frames();
+    // The host killed the dropped socket's PTYs, so the receipt would hand back a dead terminal id:
+    // these go out without their commandId and the host runs them fresh on the new socket.
+    expect(resentOpen?.method).toBe("terminal.open");
+    expect(resentOpen?.params.commandId).toBeUndefined();
+    expect(resentOpen?.params.cwd).toBe("/work");
+    expect(resentSignIn?.method).toBe("harness.signIn");
+    expect(resentSignIn?.params.commandId).toBeUndefined();
+    // Any other mutation keeps its commandId, so the host still deduplicates it.
+    expect(resentRename?.method).toBe("threads.rename");
+    expect(resentRename?.params.commandId).toBe(renameFrame?.params.commandId);
+
+    // The fresh answer resolves the original caller with the new, live terminal id.
+    reopened.receive({ jsonrpc: "2.0", id: resentOpen?.id, result: { id: "tty-new" } });
+    await expect(opened).resolves.toEqual({ id: "tty-new" });
+
+    connection.close();
+    vi.useRealTimers();
+  });
+
   it("closes the socket it has before connecting again", async () => {
     const { connection, sockets } = connect();
     sockets[0].open();

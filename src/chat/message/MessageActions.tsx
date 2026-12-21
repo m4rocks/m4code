@@ -33,6 +33,7 @@ import {
 } from "../actions";
 import { nextThinkingLevel } from "./retry.logic";
 import { MessageActionButton } from "../parts";
+import { checkpointForEntry } from "../timeline/timeline.logic";
 
 /**
  * The actions on a message, ported from the old app's `user_actions`: a row of icon buttons at the end of the
@@ -187,19 +188,23 @@ export function UserMessageActions({
   // gives the footer its normal height on both touch and pointer devices.
   if (entryIndex === null) return <CopyAction text={text} label="Copy message" />;
   const thinking = nextThinkingLevel(config);
+  // Only a message that started a turn of its own has a point to rewind to; a slash command does not.
+  const canRewind = checkpointForEntry(checkpoints, entryIndex) !== null;
 
   return (
     <div className="flex items-center gap-[4px]">
       <CopyAction text={text} label="Copy message" />
-      <MessageActionButton
-        label="Edit and rewind to this message"
-        onClick={() => {
-          setRestoreFiles(true);
-          setRewinding(true);
-        }}
-      >
-        <Undo2 className={iconClass} aria-hidden />
-      </MessageActionButton>
+      {canRewind ? (
+        <MessageActionButton
+          label="Edit and rewind to this message"
+          onClick={() => {
+            setRestoreFiles(true);
+            setRewinding(true);
+          }}
+        >
+          <Undo2 className={iconClass} aria-hidden />
+        </MessageActionButton>
+      ) : null}
       {thinking.kind === "unsupported" ? null : (
         <MessageActionButton
           label={

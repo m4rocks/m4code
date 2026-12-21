@@ -431,6 +431,9 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
         return;
       }
       if (event.key === "Escape" && !typing && busy && !event.defaultPrevented) {
+        // An overlay or dialog that is open owns Escape: it closes (or the pane inside it steps back) instead of
+        // stopping the turn behind it.
+        if (document.querySelector('[role="dialog"], [role="alertdialog"], [data-slot="backdrop"], [data-slot="dialog-overlay"]')) return;
         event.preventDefault();
         void interruptThread(threadId);
       }

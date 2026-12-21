@@ -175,7 +175,10 @@ function Actions() {
 
   const dirty = (git.status?.files.length ?? 0) > 0;
   const isRepo = git.status !== null;
-  const nothing = isRepo && !dirty && (git.status?.ahead ?? 0) === 0;
+  // A branch with no upstream can still hold commits origin has never seen (`ahead` only counts against an
+  // upstream), and the host publishes the branch on push, so it is not "nothing to push".
+  const unpublished = isRepo && git.status?.branch != null && git.status?.upstream == null;
+  const nothing = isRepo && !dirty && !unpublished && (git.status?.ahead ?? 0) === 0;
   const showsGit = cwd !== null && git.error === null;
 
   const run = async (op: GitOp, work: () => Promise<string>, failure: string) => {

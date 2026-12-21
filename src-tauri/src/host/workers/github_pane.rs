@@ -57,10 +57,11 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
                 cwd: String,
                 repo: Option<String>,
                 number: u32,
+                after: Option<String>,
             }
-            let P { cwd, repo, number } = parse(params)?;
+            let P { cwd, repo, number, after } = parse(params)?;
             let cwd = folder(host, &cwd)?;
-            let detail = blocking(move || detail_in(&cwd, repo.as_deref(), number)).await?;
+            let detail = blocking(move || detail_in(&cwd, repo.as_deref(), number, after.as_deref())).await?;
             Ok(serde_json::to_value(detail)?)
         }
         "github.comment" => {
@@ -151,17 +152,19 @@ fn items_in(cwd: &Path, requested: Option<&str>, filters: &Filters, after: Optio
     Ok(wire_page(&model::parse_page(&data)))
 }
 
-/// `github.detail`: one item with its conversation, and for a pull request its checks and changed files.
-fn detail_in(cwd: &Path, requested: Option<&str>, number: u32) -> Result<GithubDetail, RpcError> {
+/// `github.detail`: one item with its conversation, and for a pull request its checks and changed files. `after`
+/// is the timeline cursor of a previous page, so a conversation past the first 100 items can be read on.
+fn detail_in(cwd: &Path, requested: Option<&str>, number: u32, after: Option<&str>) -> Result<GithubDetail, RpcError> {
     let (gh, repo) = connect_requested(cwd, requested)?;
     let data = gh
-        .graphql(cli::detail_query_text(), json!({ "owner": repo.owner.clone(), "name": repo.name.clone(), "number": number, "after": Value::Null }))
+        .graphql(cli::detail_query_text(), json!({ "owner": repo.owner.clone(), "name": repo.name.clone(), "number": number, "after": after }))
         .map_err(failure)?;
     let detail = model::parse_detail(&data)
         .ok_or_else(|| RpcError::new(ErrorCode::NotFound, format!("GitHub has no issue or pull request #{number}.")))?;
     // GraphQL does not carry patches, so the files of a pull request come from REST. A failed file page must not
-    // blank the conversation that already arrived: the Files tab says GitHub did not hand them over.
-    let files = if detail.pr.is_some() {
+    // blank the conversation that already arrived: the Files tab says GitHub did not hand them over. Later
+    // timeline pages carry no files; the first page's are the ones the client keeps.
+    let files = if detail.pr.is_some() && after.is_none() {
         match cli::pull_files(&gh, &repo, number, 3) {
             Ok(files) => files,
             Err(error) => {

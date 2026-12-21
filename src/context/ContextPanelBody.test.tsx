@@ -18,7 +18,7 @@ const host = vi.hoisted(() => ({
   unlinkSession: vi.fn(() => Promise.resolve(null)),
   editors: vi.fn(() => Promise.resolve([])),
   gitStatus: vi.fn((_cwd: string, _hostId?: string | null) =>
-    Promise.resolve({ branch: "main", ahead: 0, behind: 0, files: [] }),
+    Promise.resolve({ branch: "main", upstream: "origin/main" as string | null, ahead: 0, behind: 0, files: [] }),
   ),
   pull: vi.fn((_cwd: string, _hostId?: string | null) => Promise.resolve("Already up to date.")),
   callForSession: vi.fn((method: string): Promise<unknown> =>
@@ -132,7 +132,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   host.detachGithub.mockClear();
-  host.gitStatus.mockReset().mockResolvedValue({ branch: "main", ahead: 0, behind: 0, files: [] });
+  host.gitStatus.mockReset().mockResolvedValue({ branch: "main", upstream: "origin/main", ahead: 0, behind: 0, files: [] });
   host.pull.mockReset().mockResolvedValue("Already up to date.");
   host.callForSession.mockReset().mockImplementation(async (method: string) =>
     method === "intelligence.session" ? { advisor: null } : null,
@@ -548,7 +548,7 @@ describe("ContextPanelBody", () => {
 
     host.gitStatus.mockImplementation(async (cwd, hostId) => {
       if (hostId === "mac" && cwd === macProject.path) {
-        return { branch: "main", ahead: 1, behind: 0, files: [] };
+        return { branch: "main", upstream: "origin/main", ahead: 1, behind: 0, files: [] };
       }
       throw new Error(`folder not found on ${String(hostId)}: ${cwd}`);
     });
@@ -602,5 +602,35 @@ describe("ContextPanelBody", () => {
     expect((pullBtn as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(pullBtn);
     await waitFor(() => expect(host.pull).toHaveBeenCalledWith(macProject.path, "mac"));
+  });
+
+  it("offers Commit & Push on a clean branch with no upstream, which the host can publish", async () => {
+    useSelection.setState({ threadId: "t1" });
+    useAppStore.setState({
+      threads: { t1: thread({ cwd: "/work/unpublished" }) },
+      details: { t1: { entries: [], state: state() } },
+    });
+    // No upstream: `ahead` counts nothing, but the branch can still hold commits origin has never seen.
+    host.gitStatus.mockResolvedValue({ branch: "feature", upstream: null, ahead: 0, behind: 0, files: [] });
+    draw();
+
+    await waitFor(() => expect(host.gitStatus).toHaveBeenCalledWith("/work/unpublished", null));
+    const button = screen.getByRole("button", { name: "Commit & Push" });
+    expect((button as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByText(/nothing to commit or push/)).toBeNull();
+  });
+
+  it("still shows nothing to push on a clean tracked branch that is not ahead", async () => {
+    useSelection.setState({ threadId: "t1" });
+    useAppStore.setState({
+      threads: { t1: thread({ cwd: "/work/tracked" }) },
+      details: { t1: { entries: [], state: state() } },
+    });
+    host.gitStatus.mockResolvedValue({ branch: "main", upstream: "origin/main", ahead: 0, behind: 0, files: [] });
+    draw();
+
+    await waitFor(() => expect(screen.getByText(/nothing to commit or push/)).toBeTruthy());
+    const button = screen.getByRole("button", { name: /Commit & Push/ });
+    expect((button as HTMLButtonElement).disabled).toBe(true);
   });
 });

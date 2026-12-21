@@ -64,6 +64,12 @@ export function clearCachedThreads(): void {
 
 /** Events that arrived while that thread's `threads.get` was in flight. */
 const buffering = new Map<string, Event[]>();
+/**
+ * Threads whose summary a `thread` event updated while their `threads.get` was in flight, with the host the event
+ * came from. The answer holds a snapshot from when the host handled it, so applying it would overwrite the newer
+ * summary with the older one; `fetchDetails` puts the current summary back once it lands.
+ */
+const summaryEvents = new Map<string, string | undefined>();
 const loading = new Map<string, Promise<void>>();
 /**
  * Which fetch owns each thread. Releasing and re-selecting in quick succession leaves two answers in the air, and
@@ -87,6 +93,11 @@ export function loadThread(id: string, options: { refresh?: boolean } = {}): Pro
   if (!options.refresh && store.openThreads.includes(id) && store.details[id] !== undefined) {
     return Promise.resolve();
   }
+  store.openThread(id);
+  // The offline checkpoint outranks the LRU seed below: a rewind on another device intentionally shortened the
+  // conversation, and the cached snapshot still holds the entries it deleted. showCheckpoint's own guard still
+  // protects details that are live (a fetch that failed, a checkpoint relayed mid-view).
+  if (showCheckpoint(id)) return Promise.resolve();
   // Seed from LRU cache synchronously so returning to a recent session renders immediately without a blank flash.
   if (store.details[id] === undefined) {
     const cached = takeCachedSnapshot(id);
@@ -96,8 +107,6 @@ export function loadThread(id: string, options: { refresh?: boolean } = {}): Pro
       }));
     }
   }
-  store.openThread(id);
-  if (showCheckpoint(id)) return Promise.resolve();
   const attempt = nextAttempt;
   nextAttempt += 1;
   owning.set(id, attempt);
@@ -132,7 +141,16 @@ async function fetchDetails(id: string, attempt: number): Promise<void> {
     const detail = await api.getThread(id);
     // The selection may have moved on while this was in flight; its release owns the thread then.
     if (!owns()) return;
+    // A `thread` event that landed while this fetch was in flight is newer than the answer's snapshot. Capture the
+    // current summary now: setDetails is about to overwrite it with the older one from the answer.
+    const newerSummary = summaryEvents.has(id) ? useAppStore.getState().threads[id] : undefined;
     useAppStore.getState().setDetails(id, detail);
+    if (newerSummary !== undefined) {
+      const event: Event = { type: "thread", seq: 0, thread: newerSummary };
+      const hostId = summaryEvents.get(id);
+      if (hostId !== undefined) useAppStore.getState().applyEnvironmentEvent(hostId, event);
+      else useAppStore.getState().applyEvent(event);
+    }
     if (replay(id)) refetchAfterGap(id);
     else gaps.delete(id);
   } catch {
@@ -147,6 +165,7 @@ async function fetchDetails(id: string, attempt: number): Promise<void> {
       owning.delete(id);
       loading.delete(id);
       buffering.delete(id);
+      summaryEvents.delete(id);
     }
   }
 }
@@ -187,6 +206,9 @@ export function routeEvent(event: Event, hostId?: string): void {
   };
   if (id === null) {
     if (event.type === "threadRemoved") snapshotCache.delete(event.id);
+    if (event.type === "thread" && buffering.has(event.thread.id)) {
+      summaryEvents.set(event.thread.id, hostId);
+    }
     apply(event);
     return;
   }
@@ -216,6 +238,7 @@ export function releaseThread(id: string): void {
   buffering.delete(id);
   loading.delete(id);
   gaps.delete(id);
+  summaryEvents.delete(id);
   useAppStore.getState().closeThread(id);
   useAppStore.getState().dropDetails(id);
   // A deleted thread cannot be unsubscribed, and that is the same outcome as releasing it.

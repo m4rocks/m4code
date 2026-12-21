@@ -456,6 +456,19 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             let checkpoint = host.db.checkpoints(&id).into_iter().find(|c| c.ordinal == ordinal).ok_or_else(|| not_found("checkpoint"))?;
             if files {
                 let cwd = std::path::PathBuf::from(&thread.cwd);
+                // A checkpoint's snapshot is of the checkout it was taken in. Restoring it into another one, after the
+                // session switched worktrees, would overwrite and delete that checkout's own work.
+                if let Some(repo) = host.db.checkpoint_repo(&id, ordinal) {
+                    let same = |a: &std::path::Path, b: &std::path::Path| {
+                        a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
+                    };
+                    if !same(std::path::Path::new(&repo), &cwd) {
+                        return Err(RpcError::new(ErrorCode::Failed, format!(
+                            "This checkpoint was made in {repo}, and the session now works in {}. Switch back to restore its files, or rewind the conversation only.",
+                            thread.cwd
+                        )));
+                    }
+                }
                 let git_ref = checkpoint.git_ref.clone();
                 tokio::task::spawn_blocking(move || {
                     let patch = crate::git::snapshot::capture(&cwd, &git_ref)?;
@@ -544,25 +557,10 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                     };
                     if busy && !steer {
                         // Queued handoff: let the running turn finish before stopping the old harness and moving over.
-                        let host = host.clone();
-                        let thread_id = p.thread_id.clone();
-                        tokio::spawn(async move {
-                            let status = || host.db.thread(&thread_id).map(|thread| thread.status);
-                            if !turn_ends(HANDOFF_PATIENCE, HANDOFF_POLL, status).await {
-                                return;
-                            }
-                            if host.db.thread(&thread_id).is_none() {
-                                return;
-                            }
-                            match handoff(&host, &thread_id, target.harness, target.model, target.effort).await {
-                                Ok(()) => {
-                                    host.session(&thread_id).send(Command::Send(message, false));
-                                }
-                                Err(why) => {
-                                    tracing::warn!(thread = %thread_id, "deferred handoff failed: {}", why.message);
-                                }
-                            }
-                        });
+                        // It is stored first, so a host that stops before then still sends it.
+                        host.db.add_pending_handoff(&p.thread_id, &message, &target);
+                        host.hold_queue(&p.thread_id);
+                        tokio::spawn(run_pending_handoff(host.clone(), p.thread_id.clone(), message, target));
                         return Ok(json!({"queued": true, "outcome": "queued"}));
                     }
                     handoff(host, &p.thread_id, target.harness, target.model, target.effort).await?;
@@ -597,6 +595,11 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             let P { thread_id, id } = parse(params)?;
             if method == "queue.sendNow" {
                 if host.db.queued(&thread_id).iter().any(|message| message.id == id) {
+                    // A session that starts for this sends the head of its stored queue as soon as it opens, before
+                    // it reads this command: put the chosen message there first.
+                    if host.running_session(&thread_id).is_none() {
+                        host.db.promote_queued(&thread_id, &id);
+                    }
                     host.session(&thread_id).send(Command::SendQueued(id));
                 }
                 return ok();
@@ -953,6 +956,26 @@ fn apply_same_harness_options(host: &Arc<Host>, id: &str, model: Option<String>,
     }
 }
 
+/// Sends a stored queued handoff once its session's turn ends: the session moves to the target harness, then takes the
+/// message. If the move fails, the message still goes, to the harness the session has, rather than being lost.
+pub(super) async fn run_pending_handoff(host: Arc<Host>, thread_id: String, message: QueuedMessage, target: crate::protocol::HandoffTarget) {
+    // The caller holds the session's queue, so nothing queued behind this message starts on the old harness first.
+    let status = || host.db.thread(&thread_id).map(|thread| thread.status);
+    while !turn_ends(HANDOFF_PATIENCE, HANDOFF_POLL, status).await {}
+    if host.db.thread(&thread_id).is_none() {
+        host.release_queue(&thread_id);
+        host.db.remove_pending_handoff(&message.id);
+        return;
+    }
+    if let Err(why) = handoff(&host, &thread_id, target.harness, target.model, target.effort).await {
+        tracing::warn!(thread = %thread_id, "deferred handoff failed, sending on the current harness: {}", why.message);
+    }
+    // The session lifts the hold, queues the message first and drops the handoff row, in that order, as it takes this.
+    if !host.session(&thread_id).send(Command::Release(Some(message))) {
+        host.release_queue(&thread_id);
+    }
+}
+
 /// Whether the session stopped answering within `patience`, looking every `poll`: a deferred handoff waits here
 /// instead of stopping the agent mid-turn. A session that is gone counts as finished.
 pub(super) async fn turn_ends(patience: Duration, poll: Duration, status: impl Fn() -> Option<ThreadStatus>) -> bool {
@@ -1163,6 +1186,27 @@ mod tests {
         dispatch(&host, &mut client, "threads.get", json!({"id": "t"})).await.unwrap();
         host.clear_connection_viewing("socket-1");
         assert!(!host.thread_is_viewed("t"));
+    }
+
+    #[tokio::test]
+    async fn rewinding_files_refuses_a_checkpoint_from_another_folder() {
+        let (host, _data) = host();
+        let (taken, now) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::write(now.path().join("work.txt"), "the other checkout's own work").unwrap();
+        for harness in crate::harness::Harness::registered() {
+            if harness.adapter().capabilities.rewind().refusal().is_none() {
+                let summary = ThreadSummary { id: "t".into(), cwd: now.path().to_string_lossy().into(), harness, ..Default::default() };
+                host.db.insert_thread(&summary).unwrap();
+                break;
+            }
+        }
+        let checkpoint = crate::protocol::Checkpoint { ordinal: 1, git_ref: "refs/m4code/x".into(), entry_index: 0, created_at: 0, prompt: "p".into() };
+        host.db.add_checkpoint("t", &taken.path().to_string_lossy(), &checkpoint);
+        let mut client = client(&["read", "write"]);
+        let error = dispatch(&host, &mut client, "threads.rewind", json!({"id": "t", "ordinal": 1, "files": true})).await.unwrap_err();
+        assert!(error.message.contains("Switch back"), "{}", error.message);
+        assert_eq!(std::fs::read_to_string(now.path().join("work.txt")).unwrap(), "the other checkout's own work");
+        assert_eq!(host.db.checkpoints("t").len(), 1, "nothing was cut");
     }
 
     #[tokio::test]

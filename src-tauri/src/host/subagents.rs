@@ -446,6 +446,33 @@ async fn wait_for_turn(host: &Host, id: &str, since: usize, patience: Duration, 
     }
 }
 
+/// Waits for the turn a queued message (watched with `Host::watch_send`) started, and returns what the session said
+/// in that turn only: a busy session may run other prompts queued before or after it, whose replies are not this
+/// one's. `None` when the turn did not end within `patience`.
+pub(super) async fn reply_to(host: &Host, id: &str, message_id: &str, patience: Duration) -> Option<Option<String>> {
+    let started = Instant::now();
+    loop {
+        if let Some(at) = host.sent_at(message_id) {
+                let spans = host.db.turn_spans(id);
+                let mine = spans.iter().rposition(|span| span.entry_index as usize == at);
+                let next = mine.and_then(|i| spans.get(i + 1)).map(|span| span.entry_index as usize);
+                let ended = match mine {
+                    Some(i) => spans[i].ended_at.is_some() || next.is_some(),
+                    None => !busy(host.db.thread(id).map(|t| t.status)),
+                };
+                if ended || host.db.thread(id).is_none() {
+                    let entries = host.db.entries(id);
+                    let end = next.unwrap_or(entries.len()).min(entries.len());
+                    return Some(said_in_last_turn(&entries[..end], at.min(end)));
+                }
+        }
+        if started.elapsed() >= patience {
+            return None;
+        }
+        tokio::time::sleep(HANDOFF_POLL).await;
+    }
+}
+
 /// What the child said in its latest turn since entry `since`: every message after the last prompt it was given, in
 /// order. One answer can come in pieces, split by a tool call that ended while it streamed (a harness's own background
 /// agent finishing), and its last piece alone lost the rest.

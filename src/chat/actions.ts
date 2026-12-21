@@ -4,7 +4,7 @@ import { useEditor } from "@/editor/editorStore";
 import type { Checkpoint } from "@/protocol/Checkpoint";
 import type { ConfigOption } from "@/protocol/ConfigOption";
 import type { QueuedMessage } from "@/protocol/QueuedMessage";
-import { api, call } from "@/runtime/api";
+import { api } from "@/runtime/api";
 import { useSelection } from "@/runtime/selection";
 import { patchThreadOptimistic, patchThreadStateOptimistic } from "@/runtime/store";
 import { useShellLayout } from "@/shell/layout";
@@ -107,7 +107,8 @@ async function sendRetry(
 /** Stops the running turn. The contract's `threads.interrupt`, which the composer's Stop uses too. */
 export async function interruptThread(threadId: string): Promise<void> {
   try {
-    await call<null>("threads.interrupt", { id: threadId });
+    // Through `api` so the call routes to the session's owning host, not whichever connection is the default.
+    await api.interruptThread(threadId);
   } catch (error) {
     notifyFailure("Could not stop the turn", error);
   }

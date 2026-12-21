@@ -419,23 +419,30 @@ pub async fn switch_after_turn(host: &Arc<Host>, id: &str, wanted: &str, base: W
     // An existing worktree goes by its folder, while a new one keeps the typed name so `switch` creates it.
     let target = if plan.target.new { wanted.trim().to_string() } else { plan.target.folder.to_string_lossy().into_owned() };
     let (host, id) = (host.clone(), id.to_string());
+    // Nothing queued may start in the old folder between this turn and the switch.
+    host.hold_queue(&id);
     tokio::spawn(async move {
         let status = || host.db.thread(&id).map(|thread| thread.status);
-        if !turn_ends(HANDOFF_PATIENCE, HANDOFF_POLL, status).await {
-            return;
-        }
-        match switch(&host, &id, &target, base, true).await {
+        let ended = turn_ends(HANDOFF_PATIENCE, HANDOFF_POLL, status).await;
+        let outcome = if ended { Some(switch(&host, &id, &target, base, true).await) } else { None };
+        match outcome {
             // The agent ended its turn only so the move could happen; it carries on in the new folder silently.
-            Ok(WorktreeSwitch::Switched { folder, label }) => {
+            Some(Ok(WorktreeSwitch::Switched { folder, label })) => {
                 let text = format!("[m4code notice] This session now works in {label} ({folder}). Continue the task where you left off.");
                 let message = crate::protocol::QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text, attachments: vec![], created_at: crate::store::db::now_ms(), origin: None };
-                host.session(&id).send(super::session::Command::Send(message, false));
+                if !host.session(&id).send(super::session::Command::Release(Some(message))) {
+                    host.release_queue(&id);
+                }
+                return;
             }
-            Ok(WorktreeSwitch::Uncommitted { .. }) => {}
-            Err(why) => {
+            Some(Err(why)) => {
                 add_notice(&host, &id, format!("Couldn't switch worktrees: {}", why.message));
                 host.publish_row(&id);
             }
+            Some(Ok(WorktreeSwitch::Uncommitted { .. })) | None => {}
+        }
+        if !host.running_session(&id).is_some_and(|session| session.send(super::session::Command::Release(None))) {
+            host.release_queue(&id);
         }
     });
     let made = if plan.target.new { "makes the worktree and " } else { "" };

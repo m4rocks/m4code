@@ -892,9 +892,15 @@ async fn send_session_message_local(
         created_at: now_ms(),
         origin,
     };
+    let message_id = message.id.clone();
+    let wait = args.get("wait").and_then(Value::as_bool).unwrap_or(false);
+    // A message that waits in the queue gets the reply to its own turn, not whichever turn ends next.
+    let watched = wait && !(busy && steer);
+    if watched {
+        host.watch_send(&message_id);
+    }
     host.session(&target.id).send(Command::Send(message, steer));
 
-    let wait = args.get("wait").and_then(Value::as_bool).unwrap_or(false);
     if !wait {
         let outcome = if busy && steer { "steered" } else if busy { "queued" } else { "sent" };
         return Ok(format!(
@@ -905,6 +911,21 @@ async fn send_session_message_local(
     let asked = args.get("timeout_seconds").and_then(Value::as_u64).unwrap_or(120).clamp(1, 240);
     let left = u64::try_from(deadline - crate::store::now() - 2).unwrap_or(0);
     let patience = Duration::from_secs(asked.min(left).max(1));
+    if watched {
+        let reply = super::subagents::reply_to(host, &target.id, &message_id, patience).await;
+        host.unwatch_send(&message_id);
+        return Ok(match reply {
+            Some(Some(reply)) => format!("Reply from “{}” (id {}):\n\n{reply}", target.title, target.id),
+            Some(None) => format!("“{}” (id {}) ended its turn without a text reply.", target.title, target.id),
+            None => {
+                let status = host.db.thread(&target.id).map(|t| status_label(t.status)).unwrap_or("unknown");
+                format!(
+                    "Message sent to “{}” (id {}), which has not finished answering it ({status}). Use read_code_session to check its reply later.",
+                    target.title, target.id
+                )
+            }
+        });
+    }
     if !super::subagents::turn_done(host, &target.id, since, patience).await {
         let status = host.db.thread(&target.id).map(|t| status_label(t.status)).unwrap_or("unknown");
         return Ok(format!(
@@ -937,6 +958,20 @@ async fn set_session_device(host: &Arc<Host>, asking: &str, args: &Value) -> Res
             DeviceTarget::Peer(p) => p.host_name.as_str(),
         };
         return Ok(format!("Session {target_id} is already on {name}."));
+    }
+
+    // Another session's turn keeps writing to its history after the export: the move would leave its last words
+    // behind in the archived copy. Its own session may move, since it ends its turn right after.
+    let moving_self = matches!(source_target, DeviceTarget::Local) && !asking.is_empty() && target_id == asking;
+    let status = match &source_target {
+        DeviceTarget::Local => host.db.thread(target_id).map(|t| t.status),
+        DeviceTarget::Peer(peer) => host.peer_threads_for(&peer.host_id).into_iter().find(|t| t.id == target_id).map(|t| t.status),
+    };
+    if !moving_self && let Some(status @ (ThreadStatus::Working | ThreadStatus::Starting | ThreadStatus::NeedsYou)) = status {
+        return Err(format!(
+            "Session {target_id} is busy ({}). Move it once its turn ends, so nothing it is still writing is left behind.",
+            status_label(status)
+        ));
     }
 
     // 1. Export the session snapshot from its source device without mutating it yet.
@@ -994,7 +1029,7 @@ async fn set_session_device(host: &Arc<Host>, asking: &str, args: &Value) -> Res
     let partial = |why: String| format!("Created session {new_id} on {dest_label}, but could not archive {target_id}: {why}");
 
     // 3. Archive the old copy on the source device and leave a clear notice where it went.
-    let is_self = matches!(source_target, DeviceTarget::Local) && !asking.is_empty() && target_id == asking;
+    let is_self = moving_self;
     match &source_target {
         DeviceTarget::Local => {
             let notice = format!("Moved to {dest_label} (session {new_id}).");

@@ -63,6 +63,14 @@ export function isMutating(method: string): boolean {
  */
 const UNREPEATABLE = new Set(["terminal.input", "terminal.resize", "peers.invite"]);
 
+/**
+ * Methods whose result hands back a PTY owned by the calling socket. The host kills those PTYs when the socket
+ * drops, so replaying the `commandId` receipt after a reconnect would return the id of a dead terminal. Requeued
+ * calls to these methods go out without their `commandId`, so the host runs them fresh on the new socket and
+ * answers with a live id — which is what every caller reads off the resolved promise.
+ */
+const SOCKET_BOUND = new Set(["terminal.open", "harness.install", "harness.signIn"]);
+
 /** Whether a request gets a `commandId`, so a retry after a drop replays the first result instead of rerunning. */
 export function needsCommandId(method: string): boolean {
   // Replication has its own durable revisions and receipts, including continuation retries.
@@ -110,6 +118,20 @@ function withToken(url: string, token: string | null | undefined): string {
 function backoffMs(attempt: number): number {
   const base = Math.min(BACKOFF_START * 2 ** Math.max(attempt - 1, 0), BACKOFF_MAX);
   return Math.round(base * (0.8 + Math.random() * 0.4));
+}
+
+/** A request body without its `commandId`, so the host runs the call fresh instead of replaying a receipt. */
+function withoutCommandId(body: string): string {
+  try {
+    const parsed = JSON.parse(body) as { params?: Record<string, unknown> };
+    if (parsed.params !== null && typeof parsed.params === "object") {
+      delete parsed.params.commandId;
+      return JSON.stringify(parsed);
+    }
+  } catch {
+    // A body that is not JSON goes back out as it was.
+  }
+  return body;
 }
 
 export class Connection {
@@ -422,7 +444,9 @@ export class Connection {
         // The next exchange starts with a fresh inventory. Never replay a stale batch after re-pairing.
         this.inFlight.delete(id);
         entry.reject(new Error("Device disconnected."));
-      } else if (entry) this.queued.unshift(entry.body);
+      } else if (entry) {
+        this.queued.unshift(SOCKET_BOUND.has(entry.method) ? withoutCommandId(entry.body) : entry.body);
+      }
     }
   }
 

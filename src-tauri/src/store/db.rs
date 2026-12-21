@@ -336,6 +336,9 @@ const MIGRATIONS: &[(&str, &str)] = &[
             DELETE FROM session_blocks WHERE touched=0 AND hash NOT IN (SELECT hash FROM published_blocks);
         END;
     "#),
+    ("0017_pending_handoffs", r#"
+        CREATE TABLE pending_handoffs (id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, message TEXT NOT NULL, target TEXT NOT NULL);
+    "#),
 ];
 
 pub struct Db(Mutex<Connection>);
@@ -765,6 +768,7 @@ impl Db {
             "DELETE FROM effects WHERE thread_id = ?1",
             "DELETE FROM attachments WHERE thread_id = ?1",
             "DELETE FROM queued_messages WHERE thread_id = ?1",
+            "DELETE FROM pending_handoffs WHERE thread_id = ?1",
             "DELETE FROM runs WHERE thread_id = ?1",
             "DELETE FROM checkpoints WHERE thread_id = ?1",
             "DELETE FROM thread_github WHERE thread_id = ?1",
@@ -1202,11 +1206,42 @@ impl Db {
             .unwrap().filter_map(Result::ok).collect()
     }
 
+    /// The folder a checkpoint was taken in: its snapshot belongs to that checkout and no other.
+    pub fn checkpoint_repo(&self, thread_id: &str, ordinal: u32) -> Option<String> {
+        self.lock()
+            .query_row("SELECT repo FROM checkpoints WHERE thread_id = ?1 AND ordinal = ?2", params![thread_id, ordinal], |r| r.get(0))
+            .ok()
+    }
+
     pub fn drop_checkpoints_after(&self, thread_id: &str, ordinal: u32) {
         let _ = self.lock().execute("DELETE FROM checkpoints WHERE thread_id = ?1 AND ordinal > ?2", params![thread_id, ordinal]);
     }
 
     // ---- queue --------------------------------------------------------------------------------------------------
+
+    /// A message queued to go to another harness once the running turn ends. Kept until it reaches the new session,
+    /// so a host that stops in between sends it after it starts again.
+    pub fn add_pending_handoff(&self, thread_id: &str, message: &QueuedMessage, target: &crate::protocol::HandoffTarget) {
+        let _ = self.lock().execute(
+            "INSERT OR REPLACE INTO pending_handoffs (id, thread_id, message, target) VALUES (?1, ?2, ?3, ?4)",
+            params![message.id, thread_id, serde_json::to_string(message).unwrap(), serde_json::to_string(target).unwrap()],
+        );
+    }
+
+    pub fn remove_pending_handoff(&self, id: &str) {
+        let _ = self.lock().execute("DELETE FROM pending_handoffs WHERE id = ?1", [id]);
+    }
+
+    pub fn pending_handoffs(&self) -> Vec<(String, QueuedMessage, crate::protocol::HandoffTarget)> {
+        let connection = self.lock();
+        let mut statement = connection.prepare("SELECT thread_id, message, target FROM pending_handoffs ORDER BY rowid").unwrap();
+        statement
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter_map(|(thread, message, target)| Some((thread, serde_json::from_str(&message).ok()?, serde_json::from_str(&target).ok()?)))
+            .collect()
+    }
 
     pub fn queued(&self, thread_id: &str) -> Vec<QueuedMessage> {
         let connection = self.lock();
@@ -1228,6 +1263,15 @@ impl Db {
              ON CONFLICT(id) DO UPDATE SET origin = excluded.origin WHERE queued_messages.state = 'queued'",
             params![message.id, thread_id, message.text, serde_json::to_string(&message.attachments).unwrap(), message.created_at,
                 message.origin.as_ref().and_then(|origin| serde_json::to_string(origin).ok())],
+        );
+    }
+
+    /// Moves a waiting message to the front of its thread's queue.
+    pub fn promote_queued(&self, thread_id: &str, id: &str) {
+        let _ = self.lock().execute(
+            "UPDATE queued_messages SET created_at = (SELECT MIN(created_at) - 1 FROM queued_messages WHERE thread_id = ?1 AND state = 'queued')
+             WHERE id = ?2 AND thread_id = ?1 AND state = 'queued'",
+            params![thread_id, id],
         );
     }
 
@@ -1259,10 +1303,16 @@ impl Db {
         found
     }
 
-    /// Pending attachments past their expiry; their blobs go when no other row names the same hash.
+    /// Pending attachments past their expiry; their blobs go when no other row names the same hash. One that a message
+    /// still waiting in a queue, or in a queued handoff, names stays until that message is sent.
     pub fn sweep_attachments(&self) -> Vec<String> {
         let connection = self.lock();
-        let _ = connection.execute("DELETE FROM attachments WHERE state = 'pending' AND expires_at < ?1", [now_ms()]);
+        let _ = connection.execute(
+            "DELETE FROM attachments WHERE state = 'pending' AND expires_at < ?1
+             AND id NOT IN (SELECT value FROM queued_messages, json_each(queued_messages.attachments) WHERE queued_messages.state = 'queued')
+             AND id NOT IN (SELECT value FROM pending_handoffs, json_each(pending_handoffs.message, '$.attachments'))",
+            [now_ms()],
+        );
         let mut statement = connection.prepare("SELECT DISTINCT sha256 FROM attachments").unwrap();
         statement.query_map([], |r| r.get(0)).unwrap().filter_map(Result::ok).collect()
     }
@@ -1716,6 +1766,35 @@ mod tests {
             origin: Some(EntryOrigin::Session { id: "s".into(), title: "Other".into() }) };
         db.enqueue("t", &queued);
         assert_eq!(db.queued("t"), [queued]);
+    }
+
+    #[test]
+    fn a_queued_message_keeps_its_attachments_past_their_expiry() {
+        let db = Db::in_memory();
+        for id in ["queued", "handoff", "loose"] {
+            db.add_attachment(id, id, "a.png", "image/png", 1);
+        }
+        db.lock().execute("UPDATE attachments SET expires_at = 0", []).unwrap();
+        let message = |id: &str, attachment: &str| QueuedMessage { id: id.into(), text: "hi".into(), attachments: vec![attachment.into()], created_at: 1, origin: None };
+        db.enqueue("t", &message("q", "queued"));
+        let target = crate::protocol::HandoffTarget { harness: crate::harness::Harness::Codex, model: None, effort: None };
+        db.add_pending_handoff("t", &message("h", "handoff"), &target);
+        let mut kept = db.sweep_attachments();
+        kept.sort();
+        assert_eq!(kept, ["handoff", "queued"]);
+        assert_eq!(db.pending_handoffs().len(), 1);
+        db.remove_pending_handoff("h");
+        assert!(db.pending_handoffs().is_empty());
+    }
+
+    #[test]
+    fn promoting_a_queued_message_puts_it_first() {
+        let db = Db::in_memory();
+        for (id, at) in [("a", 5), ("b", 6), ("c", 7)] {
+            db.enqueue("t", &QueuedMessage { id: id.into(), text: id.into(), attachments: vec![], created_at: at, origin: None });
+        }
+        db.promote_queued("t", "c");
+        assert_eq!(db.queued("t").iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["c", "a", "b"]);
     }
 
     #[test]

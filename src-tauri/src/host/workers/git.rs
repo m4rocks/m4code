@@ -713,15 +713,34 @@ fn shortened(text: &str) -> &str {
     &text[..end]
 }
 
-/// A branch and a folder name for a session, out of its id.
+/// A branch and a folder name for a session, out of its id. A UUIDv7 starts with its timestamp, so the head alone
+/// repeats for sessions made close together; the random tail keeps each session's worktree its own.
 fn short_id(thread_id: &str) -> String {
-    let short: String = thread_id.chars().filter(char::is_ascii_alphanumeric).take(8).collect::<String>().to_lowercase();
-    if short.is_empty() { "session".into() } else { short }
+    let chars: Vec<char> = thread_id.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
+    if chars.is_empty() {
+        return "session".into();
+    }
+    if chars.len() <= 16 {
+        return chars.into_iter().collect();
+    }
+    let head: String = chars[..8].iter().collect();
+    let tail: String = chars[chars.len() - 8..].iter().collect();
+    format!("{head}-{tail}")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worktree_names_differ_for_sessions_made_together() {
+        let a = short_id("01a29953-7f58-74c9-b6b0-d301232fbc60");
+        let b = short_id("01a29953-7f81-74bf-8a6f-06cad2fea81e");
+        assert_ne!(a, b);
+        assert_eq!(a, "01a29953-232fbc60");
+        assert_eq!(short_id("abc"), "abc");
+        assert_eq!(short_id("--"), "session");
+    }
 
     #[test]
     fn credits_leave_human_coauthors_and_code_examples_alone() {

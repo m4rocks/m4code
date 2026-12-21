@@ -53,12 +53,22 @@ export function GithubView() {
   const requestedRepo = split?.repo ?? null;
   const threadId = useSelection((s) => s.threadId);
   const threadCwd = useAppStore((s) => (threadId === null ? null : (s.threads[threadId]?.cwd ?? null)));
-  const projects = useAppStore((s) => s.projects);
-  const home = useAppStore((s) => s.welcome?.home ?? null);
-
-  const cwd = split?.cwd ?? preferredCwd({ threadCwd, projects, home });
   const owner = useAppStore((s) => s.activeSessionHostId);
   const hostId = owner ?? activeSessionHostId();
+  // The folder and the connection must belong to the same desktop: the fallback folder comes from the host the
+  // pane talks to, not from the merged project list, which can lead with another desktop's folder.
+  const env = useAppStore((s) => (hostId !== null ? s.environments[hostId] : undefined));
+  const fallbackCwd = preferredCwd({
+    threadCwd,
+    projects: env?.projects ?? [],
+    home: env?.welcome?.home ?? null,
+  });
+  // The folder the pane was opened in belongs to the host that was active then; remember the pairing so a host
+  // change drops the old desktop's folder instead of pairing its path with the new host's connection.
+  const splitCwd = split?.cwd ?? null;
+  const [folder, setFolder] = useState<{ hostId: string | null; cwd: string | null }>({ hostId, cwd: splitCwd });
+  if (folder.cwd !== splitCwd) setFolder({ hostId, cwd: splitCwd });
+  const cwd = folder.hostId === hostId && folder.cwd !== null ? folder.cwd : fallbackCwd;
   return <RepositoryPane key={JSON.stringify([hostId, cwd, requestedRepo])} cwd={cwd} hostId={hostId} requestedRepo={requestedRepo} threadId={threadCwd === cwd ? threadId : null} />;
 }
 
@@ -133,9 +143,11 @@ function RepositoryPane({ cwd, hostId, threadId, requestedRepo }: { cwd: string 
     setDirectNumber(null);
   };
 
-  const detailQuery = useQuery({
+  const detailQuery = useInfiniteQuery({
     queryKey: ["github", "detail", hostId, cwd, requestedRepo, activeNumber],
-    queryFn: () => githubDetail(cwd ?? "", activeNumber ?? 0, hostId, requestedRepo),
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam }) => githubDetail(cwd ?? "", activeNumber ?? 0, hostId, requestedRepo, pageParam),
+    getNextPageParam: (last) => last.next ?? undefined,
     enabled: cwd !== null && repoQuery.isSuccess && activeNumber !== null,
     retry: false,
     staleTime: 30_000,
@@ -150,7 +162,15 @@ function RepositoryPane({ cwd, hostId, threadId, requestedRepo }: { cwd: string 
   const counts = countsOf(client, hostId, cwd, requestedRepo, queries);
   const now = listQueryResult.dataUpdatedAt;
   const detailNow = detailQuery.dataUpdatedAt || now;
-  const item = detailQuery.data?.item ?? selected;
+  // The conversation across every loaded page: one timeline, the first page's item and files, and the last
+  // page's cursor while more activity exists.
+  const detailPages = detailQuery.data?.pages;
+  const detail = detailPages && {
+    ...detailPages[0],
+    timeline: detailPages.flatMap((entry) => entry.timeline),
+    next: detailPages.at(-1)?.next ?? null,
+  };
+  const item = detail?.item ?? selected;
 
   const dispatch = (action: QueryAction) => {
     if (action.type === "kind") {
@@ -201,8 +221,14 @@ function RepositoryPane({ cwd, hostId, threadId, requestedRepo }: { cwd: string 
       const open = operation === "reopen";
       await githubSetState(cwd, target.number, target.kind === "pulls", open, hostId);
       if (threadId) attach(threadId, { ...target, state: open ? "open" : "closed" });
-      client.setQueryData<GithubDetail>(["github", "detail", hostId, cwd, requestedRepo, target.number], (old) =>
-        old && { ...old, item: { ...old.item, state: open ? "open" : "closed", notPlanned: false } },
+      client.setQueryData<InfiniteData<GithubDetail>>(["github", "detail", hostId, cwd, requestedRepo, target.number], (old) =>
+        old && {
+          ...old,
+          pages: old.pages.map((entry) => ({
+            ...entry,
+            item: { ...entry.item, state: open ? "open" : "closed", notPlanned: false },
+          })),
+        },
       );
       toast.success(`${open ? "Reopened" : "Closed"} #${target.number}`);
       await invalidateItem(target.number);
@@ -216,12 +242,15 @@ function RepositoryPane({ cwd, hostId, threadId, requestedRepo }: { cwd: string 
   const ask = async (action: AgentAction) => {
     if (cwd === null || item === null) return;
     const store = useAppStore.getState();
+    // The session starts on this pane's host, so the harnesses, projects and defaults are that desktop's, not
+    // the primary one's.
+    const env = hostId !== null ? store.environments[hostId] : undefined;
     const target = initialNewSession({
-      projects,
-      threads: Object.values(store.threads),
-      harnesses,
+      projects: env?.projects ?? projects,
+      threads: env ? Object.values(env.threads) : Object.values(store.threads),
+      harnesses: env?.harnesses ?? harnesses,
       preferredProjectId: project?.id ?? null,
-      permission: readSetting(store.settings, "new_session.permission_mode"),
+      permission: readSetting(env ? env.settings : store.settings, "new_session.permission_mode"),
     });
     if (target.harness === null) {
       return void toast.error("No harness can run", { description: "Enable one in Settings, or sign it in." });
@@ -258,6 +287,11 @@ function RepositoryPane({ cwd, hostId, threadId, requestedRepo }: { cwd: string 
       tabIndex={-1}
       onKeyDown={(e) => {
         if (e.key !== "Escape") return;
+        // Escape inside a field (the comment editor) belongs to the field: closing the detail here would discard
+        // the unsent draft with it.
+        const target = e.target as HTMLElement | null;
+        if (target !== null && (target.tagName === "TEXTAREA" || target.tagName === "INPUT" || target.isContentEditable)) return;
+        if (e.defaultPrevented) return;
         if (activeNumber !== null) setSelected(null);
         else closeGithub();
       }}
@@ -363,15 +397,17 @@ function RepositoryPane({ cwd, hostId, threadId, requestedRepo }: { cwd: string 
                 <GithubDetailColumn
                   key={item.number}
                   item={item}
-                  detail={detailQuery.data}
+                  detail={detail}
                   repo={repoQuery.data ?? null}
                   error={detailQuery.isError ? detailQuery.error : null}
-                  fetching={detailQuery.isFetching && detailQuery.data !== undefined}
+                  fetching={detailQuery.isFetching && detail !== undefined}
                   now={detailNow}
                   stacked={!wide}
                   onBack={() => setSelected(null)}
                   onOpenUrl={openUrl}
                   onComment={comment}
+                  onLoadMore={detail?.next != null ? () => void detailQuery.fetchNextPage({ cancelRefetch: false }) : undefined}
+                  loadingMore={detailQuery.isFetchingNextPage}
                   onAsk={requestedRepo ? undefined : (action) => void ask(action)}
                   pending={action.isPending && action.variables.target.number === item.number ? action.variables.operation : null}
                   onAction={requestedRepo ? undefined : (operation) => action.mutate({ target: item, operation })}

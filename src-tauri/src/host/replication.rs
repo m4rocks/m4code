@@ -59,8 +59,10 @@ fn checkout(path: &str) -> (Option<String>, Option<String>, Option<bool>) {
     let head = repo.head().ok();
     let branch = head.as_ref().and_then(|h| h.shorthand().ok()).map(str::to_owned);
     let commit = head.and_then(|h| h.target()).map(|oid| oid.to_string());
+    // Untracked files count as dirty too: a handoff leaves them behind, so they must warn exactly like uncommitted
+    // tracked changes. Ignored files stay out, the way `git status` leaves them out.
     let mut opts = git2::StatusOptions::new();
-    opts.include_untracked(false);
+    opts.include_untracked(true).recurse_untracked_dirs(true);
     let dirty = repo.statuses(Some(&mut opts)).ok().map(|s| !s.is_empty());
     (branch, commit, dirty)
 }
@@ -840,5 +842,35 @@ mod tests {
         assert_eq!(inv.rows.len(), 2);
         let fresh_row = inv.rows.iter().find(|r| r.id == fresh.id).unwrap();
         assert!(fresh_row.continued_from.is_none());
+    }
+
+    #[test]
+    fn untracked_files_count_as_dirty_but_ignored_ones_do_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = git2::Repository::init(dir.path()).unwrap();
+        std::fs::write(dir.path().join("tracked.txt"), "one").unwrap();
+        std::fs::write(dir.path().join(".gitignore"), "*.log\n").unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_path(std::path::Path::new("tracked.txt")).unwrap();
+        index.add_path(std::path::Path::new(".gitignore")).unwrap();
+        index.write().unwrap();
+        let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+        let sig = git2::Signature::now("test", "test@example.com").unwrap();
+        repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[]).unwrap();
+        let path = dir.path().to_str().unwrap();
+        assert_eq!(checkout(path).2, Some(false), "a clean checkout is not dirty");
+
+        // A new file the handoff would silently drop.
+        std::fs::write(dir.path().join("new.txt"), "two").unwrap();
+        assert_eq!(checkout(path).2, Some(true), "an untracked file is dirty");
+
+        // An ignored file is not a change worth warning about.
+        std::fs::remove_file(dir.path().join("new.txt")).unwrap();
+        std::fs::write(dir.path().join("debug.log"), "log").unwrap();
+        assert_eq!(checkout(path).2, Some(false), "an ignored file is not dirty");
+
+        // Tracked changes still count.
+        std::fs::write(dir.path().join("tracked.txt"), "changed").unwrap();
+        assert_eq!(checkout(path).2, Some(true), "a modified tracked file is dirty");
     }
 }

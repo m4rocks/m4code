@@ -56,3 +56,27 @@ it("keeps checked options alongside a custom multi-select answer", () => {
   fireEvent.click(screen.getByRole("button", { name: /Submit/ }));
   expect(respondQuestion).toHaveBeenCalledWith("t", "q", { colours: ["red"], comment: "Green" });
 });
+
+it("ignores its keys while a dialog or overlay is open over the chat", () => {
+  const permission = { kind: "permission" as const, id: "p", title: "Run?", tool: null,
+    options: [{ id: "yes", name: "Allow", kind: "allow_once" }] };
+  const { unmount } = render(<>
+    <div role="dialog" aria-modal="true" aria-label="Settings" />
+    <PendingRequestCard threadId="t" requests={[permission]} />
+  </>);
+  vi.mocked(respondApproval).mockClear();
+  fireEvent.keyDown(document.body, { key: "1" });
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(respondApproval).not.toHaveBeenCalled();
+
+  // The right column's overlay over the conversation guards the same keys.
+  unmount();
+  render(<>
+      <button type="button" data-slot="backdrop" data-state="open" aria-label="Close the side panel" />
+      <PendingRequestCard threadId="t" requests={[permission]} />
+    </>,
+  );
+  fireEvent.keyDown(document.body, { key: "1" });
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(respondApproval).not.toHaveBeenCalled();
+});

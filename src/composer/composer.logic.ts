@@ -291,3 +291,15 @@ export function writeDraft(storage: DraftStorage | null, threadId: string | null
     // A full or blocked storage must not break typing.
   }
 }
+
+/**
+ * Carries a draft over to another session id, for when the conversation continues as a new session (on another
+ * device, say): the text belongs to the conversation, not to the id it was typed under.
+ */
+export function moveDraft(storage: DraftStorage | null, from: string, to: string): void {
+  if (!storage || from === to) return;
+  const text = readDraft(storage, from);
+  if (!text.trim()) return;
+  writeDraft(storage, to, text);
+  writeDraft(storage, from, "");
+}

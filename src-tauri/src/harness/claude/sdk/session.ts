@@ -174,6 +174,8 @@ export class ClaudeSession {
   private currentMode: PermissionMode;
   private activeTurn: ActiveTurn | null = null;
   private closed = false;
+  /** Set once the SDK stream ends; a prompt after that would wait for a reader that is gone. */
+  private readerEnded = false;
 
   // Per-message streaming state
   private currentMessageId: string | undefined;
@@ -448,6 +450,7 @@ export class ClaudeSession {
           turn.reject(err instanceof Error ? err : new Error(String(err)));
         }
       } finally {
+        this.readerEnded = true;
         this.resetTurnSteeringState();
         if (this.activeTurn) {
           const turn = this.activeTurn;
@@ -955,6 +958,9 @@ export class ClaudeSession {
   async prompt(acpPrompt: unknown): Promise<Record<string, unknown>> {
     if (this.activeTurn) {
       throw new Error("A turn is already in progress.");
+    }
+    if (this.readerEnded) {
+      throw new Error("Claude Code session ended unexpectedly. Send the message again to start a new session.");
     }
     const content = toPromptBlocks(acpPrompt);
     const userMessage: SDKUserMessage = {

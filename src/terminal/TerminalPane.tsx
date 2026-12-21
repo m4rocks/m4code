@@ -81,7 +81,10 @@ function TabButton({ tab, active }: { tab: TerminalTab; active: boolean }) {
         title={ended ? `${tab.cwd} (disconnected)` : tab.cwd}
         className="min-w-0 flex-1 cursor-pointer truncate text-left outline-none"
         onClick={() => useTerminals.getState().activate(tab.key)}
-        onAuxClick={() => useTerminals.getState().close(tab.key)}
+        onAuxClick={(event) => {
+          // Only the middle button closes a tab; a right-click must leave the shell alone.
+          if (event.button === 1) useTerminals.getState().close(tab.key);
+        }}
       >
         <span className={cn("truncate", ended && "text-subtle-foreground")}>{tab.title}</span>
       </button>
@@ -105,15 +108,22 @@ export function TerminalPane() {
   const { tabs, activeKey } = scopeIn({ scopes }, scope);
   const threadId = useSelection((state) => state.threadId);
   const threads = useAppStore((state) => state.threads);
-  const projects = useAppStore((state) => state.projects);
-  const home = useAppStore((state) => state.welcome?.home ?? null);
+  const threadHost = useAppStore((state) => (threadId === null ? null : (state.threadHosts[threadId] ?? null)));
+  const activeHost = useAppStore((state) => state.activeSessionHostId);
+  const primaryHost = useAppStore((state) => state.primaryHostId);
   const archived = threadId !== null && threads[threadId]?.archivedAt != null;
   const paneOpen = useTerminalOpen();
 
+  // The host a new shell in this scope would run on, resolved the way TerminalView resolves it, so the folder and
+  // the connection always belong to the same desktop: the merged project list can lead with another desktop's
+  // folder, and the primary's home is not every host's home.
+  const ownerHostId = (threadId === null ? null : threadHost) ?? activeHost ?? primaryHost;
+  const ownerEnv = useAppStore((state) => (ownerHostId !== null ? state.environments[ownerHostId] : undefined));
+
   const cwd = archived ? null : preferredCwd({
     threadCwd: threadId === null ? null : (threads[threadId]?.cwd ?? null),
-    projects,
-    home,
+    projects: ownerEnv?.projects ?? [],
+    home: ownerEnv?.welcome?.home ?? null,
   });
 
   // A session that moves into a worktree, or back, takes its shells with it.

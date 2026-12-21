@@ -349,17 +349,16 @@ export function userPromptText(entries: Entry[], index: number): string | null {
   return null;
 }
 
-/** The checkpoint recorded for the turn that starts at `entryIndex`, else the closest earlier one. */
+/**
+ * The checkpoint recorded for the turn that starts at `entryIndex`, and only that one. A message without its own
+ * checkpoint (a visible slash command, say) must not rewind to the nearest earlier one: the confirmation names the
+ * selected message, so restoring an earlier point would delete turns the user did not ask to lose.
+ */
 export function checkpointForEntry(
   checkpoints: Checkpoint[],
   entryIndex: number,
 ): Checkpoint | null {
-  const exact = checkpoints.find((checkpoint) => checkpoint.entryIndex === entryIndex);
-  if (exact) return exact;
-  const earlier = checkpoints
-    .filter((checkpoint) => checkpoint.entryIndex <= entryIndex)
-    .sort((a, b) => b.entryIndex - a.entryIndex);
-  return earlier[0] ?? null;
+  return checkpoints.find((checkpoint) => checkpoint.entryIndex === entryIndex) ?? null;
 }
 
 /** Terminal output of a call, whichever of the three fields the harness filled in. */

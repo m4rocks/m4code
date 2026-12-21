@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { Entry } from "@/protocol/Entry";
+import type { Replica } from "@/protocol/Replica";
 import type { ThreadDetail } from "@/protocol/ThreadDetail";
 import type { ThreadState } from "@/protocol/ThreadState";
 
 import { clearCachedThreads, loadThread, releaseThread, routeEvent } from "./details";
+import { replicas, replicaKey } from "./sessionCache";
 import { useAppStore } from "./store";
 
 const mocks = vi.hoisted(() => ({ getThread: vi.fn(), unsubscribeThread: vi.fn() }));
@@ -92,6 +94,7 @@ beforeEach(() => {
   clearCachedThreads();
   mocks.getThread.mockReset();
   mocks.unsubscribeThread.mockReset().mockResolvedValue(null);
+  replicas.delete(replicaKey("source", "t1"));
   useAppStore.setState({
     status: "open",
     welcome: null,
@@ -102,6 +105,7 @@ beforeEach(() => {
     settings: null,
     details: {},
     openThreads: [],
+    threadHosts: {},
   });
 });
 
@@ -203,5 +207,54 @@ describe("thread details", () => {
     refresh.resolve(detail([user, agent]));
     await loading;
     expect(useAppStore.getState().details.t1?.entries).toEqual([user, agent]);
+  });
+
+  it("keeps the final idle row if a stale details response arrives later", async () => {
+    const get = deferred<ThreadDetail>();
+    mocks.getThread.mockReturnValue(get.promise);
+
+    const loading = loadThread("t1", { refresh: true });
+    routeEvent({ type: "thread", seq: 10, thread: detail([user, agent]).summary });
+    expect(useAppStore.getState().threads.t1?.status).toEqual("idle");
+
+    const stale = detail([user, agent]);
+    stale.summary.status = "working";
+    get.resolve(stale);
+    await loading;
+    // The answer predates the event: its older summary must not overwrite the newer status.
+    expect(useAppStore.getState().threads.t1?.status).toEqual("idle");
+  });
+
+  it("replaces a previously viewed session with the shorter rewound offline version", async () => {
+    mocks.getThread.mockResolvedValue(detail([user, agent]));
+    await loadThread("t1");
+    releaseThread("t1");
+
+    useAppStore.setState({ threadHosts: { t1: "source" } });
+    const rewound: Replica = {
+      hostId: "source",
+      hostName: "Source",
+      id: "t1",
+      version: 13,
+      guard: 0,
+      contentVersion: 12,
+      floor: 12,
+      summary: detail([user]).summary,
+      projectName: null,
+      checkpoint: {
+        version: 12,
+        savedAt: 3,
+        branch: null,
+        head: null,
+        dirty: null,
+        blocks: ["block"],
+        chunks: [JSON.stringify([[user, null, null]])],
+      },
+    };
+    replicas.set(replicaKey("source", "t1"), rewound);
+
+    await loadThread("t1");
+    // The checkpoint is the rewound conversation: the cached snapshot still holds the deleted entry.
+    expect(useAppStore.getState().details.t1?.entries).toEqual([user]);
   });
 });

@@ -115,6 +115,9 @@ pub enum Command {
     Compact,
     RemoveQueued(String),
     SendQueued(String),
+    /// Deferred work that held the queue is done (`Host::release_queue` came first): send `message`, if any, ahead of
+    /// everything waiting, then carry on with the queue.
+    Release(Option<QueuedMessage>),
     /// Cut the conversation to `len` entries (a rewind); the agent's own history is reset with a fresh session.
     Truncate(usize),
     /// A question from one of m4code's own tools (`ask_user`, `ask_user_async`), not from ACP; `asker` says who reads
@@ -520,11 +523,30 @@ async fn run(
     match actor.open(&summary).await {
         Ok(()) => {
             actor.set_status(ThreadStatus::Idle, None);
+            // Commands that came in while the session opened. A "send now" among them names what goes first, so it
+            // moves to the front before the queue's head is sent; the rest follow in order once it is.
+            let mut early = Vec::new();
+            while let Ok(command) = commands.try_recv() {
+                if let Command::SendQueued(chosen) = &command
+                    && let Some(at) = actor.queue.iter().position(|m| &m.id == chosen)
+                {
+                    let message = actor.queue.remove(at).unwrap();
+                    host.db.promote_queued(&id, &message.id);
+                    actor.queue.push_front(message);
+                    continue;
+                }
+                early.push(command);
+            }
             actor.send_next().await;
+            for command in early {
+                actor.on_command(command).await;
+            }
         }
         Err(why) => {
             actor.fail(why);
             failed = true;
+            // A failed session reads no commands, so no `Release` would ever lift a hold on its queue.
+            host.clear_queue_holds(&id);
         }
     }
     actor.publish_state();
@@ -1322,6 +1344,23 @@ impl Actor {
                 let message = self.queue.remove(at).unwrap();
                 self.submit(message, true, true).await;
             }
+            Command::Release(message) => {
+                // The hold lifts here, not where the deferred work ended: a session that restarted for it would
+                // otherwise send what waits in its stored queue ahead of `message` while it opens.
+                self.host.release_queue(&self.id);
+                match message {
+                    Some(message) => {
+                        self.queue.retain(|m| m.id != message.id);
+                        self.host.db.enqueue(&self.id, &message);
+                        self.host.db.promote_queued(&self.id, &message.id);
+                        // A queued handoff's own record goes once its message is in the stored queue.
+                        self.host.db.remove_pending_handoff(&message.id);
+                        self.submit(message, false, true).await;
+                    }
+                    None if self.holding() => self.let_go().await,
+                    None => self.send_next().await,
+                }
+            }
             Command::RemoveQueued(id) => {
                 self.queue.retain(|m| m.id != id);
                 // Removing the pending recorded message lifts the gate that waits for it, releasing
@@ -1680,6 +1719,13 @@ impl Actor {
                     }
                 }
             }
+        } else if self.waiting.is_empty()
+            && self.turn.is_none()
+            && self.host.db.thread(&self.id).is_some_and(|thread| thread.status == ThreadStatus::NeedsYou)
+        {
+            // The last open question outlived the turn that asked it (the turn ended at Needs You). With it answered
+            // or dismissed, nothing is left to need the user.
+            self.set_status(ThreadStatus::Idle, None);
         }
     }
 
@@ -1792,7 +1838,7 @@ impl Actor {
 
     /// Start the next queued message when no turn is running.
     async fn send_next(&mut self) {
-        if self.turn.is_some() || self.gone {
+        if self.turn.is_some() || self.gone || self.host.queue_held(&self.id) {
             return;
         }
         // Look for somewhere to send before taking a message: with no live session the message must stay queued, not be
@@ -1828,6 +1874,7 @@ impl Actor {
         // a duplicate, unless a rewind cut the entry away.
         let recorded = self.prerecorded.remove(&message.id).filter(|at| *at < self.thread.entries.len());
         let entry_index = recorded.unwrap_or(self.thread.entries.len());
+        self.host.note_send(&message.id, entry_index);
         let slash = message.text.starts_with('/');
         if !slash && self.brief.is_none() && self.worker.is_none() {
             self.advisor_monitor.reset_turn();
@@ -4812,6 +4859,29 @@ mod tests {
             assert_eq!(host.db.github_cleanup(id).as_deref(), Some(if stop == "end_turn" { "ready" } else { "running" }));
             assert!(host.db.thread(id).unwrap().archived_at.is_none());
         }
+    }
+
+    #[tokio::test]
+    async fn a_held_queue_waits_and_its_release_goes_first() {
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::Claude);
+        let mut actor = actor(&host, &summary);
+        let _agent = connect(&mut actor);
+        actor.queue.push_back(message("first"));
+        actor.send_next().await;
+        // A worktree switch or a queued handoff waits for this turn; the queued message must not start before it.
+        host.hold_queue(&summary.id);
+        let waiting = message("queued");
+        host.db.enqueue(&summary.id, &waiting);
+        actor.queue.push_back(waiting);
+        let generation = actor.generation;
+        actor.turn_ended(generation, Ok(json!({"stopReason": "end_turn"}))).await;
+        assert!(actor.turn.is_none(), "the queue ran while held");
+        assert_eq!(host.db.thread(&summary.id).unwrap().status, ThreadStatus::Idle);
+        actor.on_command(Command::Release(Some(message("continue")))).await;
+        assert!(!host.queue_held(&summary.id), "taking the release lifts the hold");
+        assert!(matches!(actor.thread.entries.last(), Some(Entry::User(t)) if t == "continue"));
+        assert_eq!(actor.queue.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["queued"]);
     }
 
     #[tokio::test]

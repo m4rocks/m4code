@@ -103,6 +103,12 @@ pub struct Host {
     pub(super) failed_pulls: Mutex<HashMap<(String, String), i64>>,
     /// Prevents automatic idle sleep while the host is running (display may still sleep), toggled via `wake_lock`.
     wake_lock: Mutex<Option<crate::platform::WakeLock>>,
+    /// Sessions whose queue waits for deferred work (a queued handoff, a worktree switch) that has to happen between
+    /// the turn running now and the next one. Counted, since both can be waiting at once.
+    queue_holds: Mutex<HashMap<String, usize>>,
+    /// Queued messages someone waits on a reply to (`send_session_message` with `wait`), with the entry their turn
+    /// began at once the session sends them.
+    watched_sends: Mutex<HashMap<String, Option<usize>>>,
 }
 
 /// One-time migration for the old `client.intelligence.scout` boolean toggle into `settings.scout_model`.
@@ -182,6 +188,8 @@ impl Host {
             replica_pulls: Default::default(),
             failed_pulls: Default::default(),
             wake_lock: Default::default(),
+            queue_holds: Default::default(),
+            watched_sends: Default::default(),
         });
         host.recover();
         Ok(host)
@@ -209,6 +217,50 @@ impl Host {
         }
         let addr = (*self.remote_addr.lock().unwrap()).or(*self.listen_addr.lock().unwrap())?;
         Some(format!("http://{addr}"))
+    }
+
+    /// Keeps a session's queue from sending anything until a matching `release_queue`.
+    pub fn hold_queue(&self, id: &str) {
+        *self.queue_holds.lock().unwrap().entry(id.to_string()).or_default() += 1;
+    }
+
+    /// Lifts one hold. A session's actor does this as it takes `Command::Release`; anything else only when no actor
+    /// will see that command.
+    pub fn release_queue(&self, id: &str) {
+        let mut holds = self.queue_holds.lock().unwrap();
+        if let Some(count) = holds.get_mut(id) {
+            *count -= 1;
+            if *count == 0 {
+                holds.remove(id);
+            }
+        }
+    }
+
+    pub fn clear_queue_holds(&self, id: &str) {
+        self.queue_holds.lock().unwrap().remove(id);
+    }
+
+    pub fn queue_held(&self, id: &str) -> bool {
+        self.queue_holds.lock().unwrap().contains_key(id)
+    }
+
+    pub fn watch_send(&self, message_id: &str) {
+        self.watched_sends.lock().unwrap().insert(message_id.to_string(), None);
+    }
+
+    /// Records where a watched message's turn began. Messages nobody watches are not kept.
+    pub fn note_send(&self, message_id: &str, entry_index: usize) {
+        if let Some(at) = self.watched_sends.lock().unwrap().get_mut(message_id) {
+            *at = Some(entry_index);
+        }
+    }
+
+    pub fn sent_at(&self, message_id: &str) -> Option<usize> {
+        self.watched_sends.lock().unwrap().get(message_id).copied().flatten()
+    }
+
+    pub fn unwatch_send(&self, message_id: &str) {
+        self.watched_sends.lock().unwrap().remove(message_id);
     }
 
     pub fn public_url(&self) -> Option<String> {
@@ -1328,6 +1380,10 @@ pub async fn start(options: Options) -> Result<Launch, String> {
         tracing::warn!(%why, "could not advertise this host");
     }
     workers::start(host.clone());
+    for (thread_id, message, target) in host.db.pending_handoffs() {
+        host.hold_queue(&thread_id);
+        tokio::spawn(rpc::run_pending_handoff(host.clone(), thread_id, message, target));
+    }
     bridge::start(host.clone());
     attached::start(host.clone());
     watch::start(host.clone());

@@ -278,11 +278,32 @@ describe("HarnessSection", () => {
       return Promise.reject(new Error("Probe timed out"));
     });
     vi.mocked(refreshHarnesses).mockResolvedValue([]);
-    useAppStore.setState({ settings: null, harnesses: infos });
+    // Codex is genuinely switched off on the host, so Claude is the last enabled harness even though its own
+    // settings read failed.
+    useAppStore.setState({
+      settings: null,
+      harnesses: [infos[0]!, { ...infos[1]!, enabled: false }],
+    });
     render(<HarnessSection />);
 
     expect(await screen.findByText("Enabled · 2 models · cross-harness subagents on")).toBeDefined();
     expect(await screen.findByText(/Probe timed out/)).toBeDefined();
     expect(screen.getByRole("switch", { name: "Disable Claude Code" })).toHaveProperty("disabled", true);
+  });
+
+  it("preserves an enabled harness whose settings read failed when another is toggled", async () => {
+    vi.mocked(readHarness).mockImplementation(async (harness) => {
+      if (harness === "codex") throw new Error("offline");
+      return { ...claude, enabled: false };
+    });
+    vi.mocked(writeHarness).mockResolvedValue(null);
+    vi.mocked(refreshHarnesses).mockResolvedValue([]);
+    // The host still lists Codex as enabled; only its own settings read fails.
+    useAppStore.setState({ settings: null, harnesses: [{ ...infos[0]!, enabled: false }, infos[1]!] });
+    render(<HarnessSection />);
+
+    await screen.findByText(/Couldn't read settings/);
+    fireEvent.click(await screen.findByRole("switch", { name: "Enable Claude Code" }));
+    expect(vi.mocked(writeHarness).mock.calls[0]?.[2]).toContain("codex");
   });
 });
