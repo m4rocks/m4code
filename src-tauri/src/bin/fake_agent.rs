@@ -78,6 +78,7 @@ fn modes(current: &str) -> Value {
         "availableModes": [
             {"id": "default", "name": "Default"},
             {"id": "acceptEdits", "name": "Accept edits"},
+            {"id": "auto", "name": "Auto"},
             {"id": "read-only", "name": "Read only"},
             {"id": "bypassPermissions", "name": "Bypass permissions"},
             {"id": "plan", "name": "Plan"}
