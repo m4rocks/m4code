@@ -455,6 +455,8 @@ mod tests {
         assert_eq!(refused.code, ErrorCode::Forbidden);
     }
 
+    // Typed at a Unix shell; a Windows console ends a line, and answers its terminal, another way.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_terminals_output_goes_to_the_socket_that_opened_it_to_its_last_word() {
         let (host, data) = host();
