@@ -9,7 +9,7 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { createInterface } from "node:readline";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -36,9 +36,9 @@ async function stop(proc: ChildProcess, signal: NodeJS.Signals = "SIGTERM"): Pro
   await exited;
 }
 
-function startHost(): Promise<{ proc: ChildProcess; url: string; token: string }> {
+function startHost(server = fake): Promise<{ proc: ChildProcess; url: string; token: string }> {
   const proc = spawn(bin, ["--host", "--data", data], {
-    env: { ...process.env, M4CODE_ACP_SERVER: fake, FAKE_AGENT_STATE: fakeState, M4CODE_DATA_DIR: data },
+    env: { ...process.env, M4CODE_ACP_SERVER: server, FAKE_AGENT_STATE: fakeState, M4CODE_DATA_DIR: data },
     stdio: ["ignore", "pipe", "inherit"],
   });
   hosts.push(proc);
@@ -314,13 +314,87 @@ async function main() {
   const trim = await client.call("threads.create", { cwd: work, harness: "antigravity", prompt: "check token threshold", attachments: [], side: false, worktree: false });
   await client.call("threads.get", { id: trim.id });
   await client.until("token compaction", () => client.threads[trim.id]?.status === "idle" &&
-    client.entries[trim.id]?.some((e) => e?.Notice?.text === "Context compacted."));
+    client.entries[trim.id]?.some((e) => e?.Notice?.text.startsWith("Context compacted: it reached 1k tokens, past the Auto-compact limit of 1k")));
   const trimmed = await client.call("threads.get", { id: trim.id });
   if (trimmed.entries.filter((e: Json) => e.Notice?.event?.kind === "Compaction").length !== 1) {
     throw new Error("expected one compaction after the threshold");
   }
   step("Antigravity compacted once at 1k without an idle timer");
   await client.call("settings.set", { updates: [{ path: "auto_compact_k", value: 100 }] });
+
+  // Typing: every character is its own call, so the host must keep them in the order the socket had them.
+  if (process.platform !== "win32") {
+    await client.call("settings.set", { updates: [{ path: "shell", value: "/bin/sh" }] });
+    const typed = join(work, "typed.txt");
+    const line = Array.from({ length: 300 }, (_, i) => String.fromCharCode(97 + (i % 26))).join("");
+    const { id: terminal } = await client.call("terminal.open", { cwd: work, cols: 80, rows: 24 });
+    await client.call("terminal.input", { id: terminal, data: "cat > typed.txt; exit\n" });
+    const exited = new Promise<void>((resolve) => client.listeners.push((event) => {
+      if (event.type === "terminalExit" && event.id === terminal) resolve();
+    }));
+    await Promise.all([...line, "\n", "\u0004"].map((data) => client.call("terminal.input", { id: terminal, data })));
+    await exited;
+    if (readFileSync(typed, "utf8").trim() !== line) throw new Error("typing arrived out of order: " + readFileSync(typed, "utf8"));
+    step("300 keystrokes reached the terminal in order");
+  }
+
+  const missing = await client.call("message.send", { threadId: thread.id, text: "look at this", attachments: ["not-here"], steer: false }).then(() => null, (why: Error) => why.message);
+  if (!missing?.includes("attach it again")) throw new Error("a message lost its attachment without a word: " + missing);
+  step("a message whose attachment is missing is refused");
+
+  // Stop holds what waits in the queue, and a restart is not a reason to send it.
+  const hold = async (text: string) => {
+    const stopped = await client.call("threads.create", { cwd: work, harness: "claude", prompt: "slow to begin", attachments: [], side: false, worktree: false });
+    await client.call("threads.get", { id: stopped.id });
+    await client.until("the turn to stop", () => client.text(stopped.id).includes("tick 2"));
+    await client.call("message.send", { threadId: stopped.id, text, attachments: [], steer: false });
+    await client.call("threads.interrupt", { id: stopped.id });
+    await client.until("idle after Stop", () => client.threads[stopped.id]?.status === "idle" && client.states[stopped.id]?.queued?.length === 1);
+    return stopped;
+  };
+  const held = await hold("held back");
+  const parked = await hold("taken back");
+  await stop(host.proc, "SIGKILL");
+  let server = fake;
+  if (process.platform !== "win32") {
+    // An agent that takes two seconds to start, for what happens to a session meanwhile.
+    server = join(fakeState, "slow-agent.sh");
+    writeFileSync(server, `#!/bin/sh\nsleep 2\nexec "${fake}" "$@"\n`, { mode: 0o755 });
+  }
+  host = await startHost(server);
+  client = new Client(host.url);
+  await client.open();
+  await client.call("host.hello", { clientKind: "desktop", deviceName: "rpc.ts" });
+  const sent = (text: string) => readFileSync(join(fakeState, "prompts.jsonl"), "utf8").includes(text);
+
+  // Deleting a session whose agent is still starting works at once, and its message never goes out.
+  const early = await client.call("threads.create", { cwd: work, harness: "claude", prompt: "deleted early", attachments: [], side: false, worktree: false });
+  await client.call("threads.delete", { id: early.id });
+  await new Promise((resolve) => setTimeout(resolve, 4_000));
+  if (sent("deleted early")) throw new Error("a session deleted while it started still sent its message");
+  if (sent("held back")) throw new Error("a restart sent a message the user had stopped");
+  step("Stop held across a restart, and a delete while starting sent nothing");
+
+  // A waiting message taken back while the agent is still starting is not sent with the one that started it.
+  await client.call("threads.get", { id: parked.id });
+  const waiting = client.states[parked.id].queued[0].id;
+  await client.call("message.send", { threadId: parked.id, text: "wake up", attachments: [], steer: false });
+  await client.call("queue.remove", { threadId: parked.id, id: waiting });
+  await client.until("the message that started it", () => client.text(parked.id).includes("ok: wake up") && client.threads[parked.id]?.status === "idle");
+  if (sent("taken back")) throw new Error("a message taken back while the agent started was still sent");
+  step("a message taken back while the agent starts is not sent");
+
+  await client.call("threads.get", { id: held.id });
+  await client.call("queue.sendNow", { threadId: held.id, id: client.states[held.id].queued[0].id });
+  await client.until("the held message once asked for", () => client.text(held.id).includes("ok: held back") && client.threads[held.id]?.status === "idle");
+
+  // A session's checkpoints are refs in the user's repository: they go with it.
+  const refs = () => execFileSync("git", ["for-each-ref", `refs/m4code/${held.id}`], { cwd: work, encoding: "utf8" }).trim();
+  if (!refs()) throw new Error("the session took no checkpoints");
+  await client.call("threads.delete", { id: held.id });
+  if (refs()) throw new Error("a deleted session left its checkpoints behind: " + refs());
+  step("a deleted session takes its checkpoints with it");
+  await client.call("threads.get", { id: scouted.id });
 
   // Keep stdin open until each response arrives. EOF cancels outstanding MCP requests.
   const helper = spawn(bin, ["--mcp-title"], {
@@ -348,6 +422,33 @@ async function main() {
     await stop(helper);
   }
   step("Scout and Advisor returned focused replies through MCP without the parent transcript");
+
+  // Subagents that finish while their parent works report into that turn, not in a turn each once it is over.
+  const boss = await client.call("threads.create", { cwd: work, harness: "claude", prompt: "please approve this", attachments: [], side: false, worktree: false });
+  await client.call("threads.get", { id: boss.id });
+  await client.until("the parent at work", () => client.states[boss.id]?.pending?.length === 1);
+  const spawner = spawn(bin, ["--mcp-title"], {
+    env: { ...process.env, M4CODE_DATA_DIR: data, M4CODE_RECORD: boss.id, M4CODE_SUBAGENT_TARGETS: "claude" },
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  hosts.push(spawner);
+  const answers = createInterface({ input: spawner.stdout });
+  for (const prompt of ["child one", "child two", "child three"]) {
+    const response = once(answers, "line", { signal: AbortSignal.timeout(30_000) });
+    spawner.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "spawn_subagent", arguments: { harness: "claude", prompt } } }) + "\n");
+    const { result } = JSON.parse((await response)[0]);
+    if (result.isError) throw new Error("spawn_subagent failed: " + result.content[0].text);
+  }
+  answers.close();
+  await stop(spawner);
+  const children = () => Object.values(client.threads).filter((t: Json) => t.parentId === boss.id);
+  await client.until("the children to finish", () => children().length === 3 && children().every((t: Json) => t.status === "idle"));
+  await new Promise((resolve) => setTimeout(resolve, 3_000));
+  await client.call("approval.respond", { threadId: boss.id, requestId: client.states[boss.id].pending[0].id, optionId: "allow" });
+  await client.until("the parent to finish", () => client.threads[boss.id]?.status === "idle");
+  await new Promise((resolve) => setTimeout(resolve, 1_000));
+  if (sent("reported back")) throw new Error("a subagent's report started a turn of its own after the parent's");
+  step("three subagents reported into their parent's running turn");
 
   const releaseHost = () => fetch(`http://${new URL(host.url).host}/desktop-update`, {
     method: "POST",

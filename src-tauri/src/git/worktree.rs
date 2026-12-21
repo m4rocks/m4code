@@ -273,6 +273,31 @@ pub fn merged(main_checkout: &Path, folder: &Path, pull_merged: bool) -> Result<
     Ok(git(folder, &args, None)?.trim() == "0")
 }
 
+/// Folders git ignores that an install or a build makes again: losing them with a worktree loses nothing.
+const REMADE: &[&str] = &[
+    "node_modules", "target", "dist", "build", ".next", ".nuxt", ".svelte-kit", ".turbo", ".parcel-cache", ".cache", "coverage",
+    "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".venv", "venv", ".gradle", ".dart_tool", "Pods", "DerivedData",
+];
+
+/// What git ignores in the worktree `folder` that would be lost with it, such as an `.env.local`: `git status` calls
+/// the folder clean and `git worktree remove` deletes these without asking. Leaves out what a build makes again, files
+/// the main checkout holds the same copy of, and `.claude/`. Blocking.
+pub fn ignored_only_here(main_checkout: &Path, folder: &Path) -> Result<Vec<String>, String> {
+    let status = git(folder, &["--no-optional-locks", "status", "--porcelain", "-z", "--ignored"], None)?;
+    Ok(status
+        .split('\0')
+        .filter_map(|entry| entry.strip_prefix("!! "))
+        .filter(|path| {
+            // Everything but the name of a file, whose own name says nothing about how it was made.
+            let folders = path.rsplit_once('/').map_or("", |(folders, _)| folders);
+            let remade = folders.split('/').any(|part| part == ".claude" || REMADE.contains(&part));
+            let same = || std::fs::read(folder.join(path)).is_ok_and(|here| std::fs::read(main_checkout.join(path)).is_ok_and(|main| main == here));
+            !remade && !path.ends_with(".DS_Store") && !same()
+        })
+        .map(str::to_string)
+        .collect())
+}
+
 /// Blocking. Does not take `index.lock`, since Claude may be running git in the same folder.
 pub fn leftovers(folder: &Path) -> Result<Leftovers, String> {
     let files = git(folder, &["--no-optional-locks", "status", "--porcelain"], None)?.lines().filter(|l| !l.trim().is_empty()).count();

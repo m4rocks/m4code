@@ -32,7 +32,7 @@ export function ImageTab({ tab, children }: { tab: File; children: ReactNode }) 
 
 function ImagePreview({ tab }: { tab: File }) {
   const draft = useEditor((state) => state.drafts[tabKey(tab)]);
-  const revision = useFileChanged(tab.path);
+  const revision = useFileChanged(tab.path, tab.hostId);
   const file = useImageFile(tab.path, tab.hostId, revision, draft);
   const [actual, setActual] = useState(false);
   const [open, setOpen] = useState(false);

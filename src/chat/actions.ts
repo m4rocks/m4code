@@ -49,13 +49,22 @@ export function focusComposer(): void {
   document.querySelector<HTMLElement>('[aria-label="Message the agent"]')?.focus();
 }
 
+/** Attachments the host holds, as the composer takes them. */
+async function downloadAll(threadId: string, ids: string[]) {
+  const files = await Promise.all(ids.map((id) => api.downloadAttachment(threadId, id)));
+  return files.map(({ attachment, blob }) => ({
+    attachment,
+    preview: attachment.mime.startsWith("image/") ? URL.createObjectURL(blob) : "",
+  }));
+}
+
 /**
  * Takes a queued message out of the queue and puts it, with its files, back in the composer to be edited and sent
  * again. The files are fetched first, so a host that cannot send them leaves the message queued as it was.
  */
 export async function editQueuedInComposer(threadId: string, message: QueuedMessage): Promise<void> {
   try {
-    const files = await Promise.all(message.attachments.map((id) => api.downloadAttachment(threadId, id)));
+    const files = await downloadAll(threadId, message.attachments);
     const rollback = patchThreadStateOptimistic(threadId, (state) => ({
       ...state,
       queued: state.queued.filter((item) => item.id !== message.id),
@@ -68,13 +77,7 @@ export async function editQueuedInComposer(threadId: string, message: QueuedMess
     }
     const draft = useComposerDraft.getState();
     draft.insert(threadId, { kind: "text", text: message.text });
-    draft.insert(threadId, {
-      kind: "files",
-      files: files.map(({ attachment, blob }) => ({
-        attachment,
-        preview: attachment.mime.startsWith("image/") ? URL.createObjectURL(blob) : "",
-      })),
-    });
+    draft.insert(threadId, { kind: "files", files });
     focusComposer();
   } catch (error) {
     notifyFailure("Could not edit the queued message", error);
@@ -89,16 +92,20 @@ export function quoteMessage(threadId: string, text: string): void {
   focusComposer();
 }
 
-/** Sends a retry, tagged so the chat says it was a retry rather than showing the prefix the agent reads. */
+/**
+ * Sends a retry of the message at `entryIndex` with the files it had, tagged so the chat says it was a retry rather
+ * than showing the prefix the agent reads.
+ */
 async function sendRetry(
   threadId: string,
+  entryIndex: number,
   text: string,
   origin: { model?: string; thinking?: string } = {},
 ): Promise<void> {
   await api.sendMessage({
     threadId,
     text,
-    attachments: [],
+    attachments: await api.entryAttachments(threadId, entryIndex),
     steer: false,
     origin: { kind: "retry", model: origin.model ?? null, thinking: origin.thinking ?? null },
   });
@@ -150,22 +157,23 @@ export function otherModels(config: ConfigOption[]): { value: string; label: str
 /** Switches the model and resends the prompt, which is what "retry with another model" does. */
 export async function retryWithModel(
   threadId: string,
+  entryIndex: number,
   prompt: string,
   category: string,
   model: { value: string; label: string },
 ): Promise<void> {
   try {
     await api.setThreadOption(threadId, category, model.value);
-    await sendRetry(threadId, buildRetryPrompt(prompt, false), { model: model.label });
+    await sendRetry(threadId, entryIndex, buildRetryPrompt(prompt, false), { model: model.label });
   } catch (error) {
     notifyFailure("Could not retry with that model", error);
   }
 }
 
 /** Sends the turn's prompt again, framed so the agent knows it is a second attempt. */
-export async function retryTurn(threadId: string, prompt: string): Promise<void> {
+export async function retryTurn(threadId: string, entryIndex: number, prompt: string): Promise<void> {
   try {
-    await sendRetry(threadId, buildRetryPrompt(prompt, false));
+    await sendRetry(threadId, entryIndex, buildRetryPrompt(prompt, false));
   } catch (error) {
     notifyFailure("Could not retry the turn", error);
   }
@@ -174,6 +182,7 @@ export async function retryTurn(threadId: string, prompt: string): Promise<void>
 /** Raises `thought_level` one step, then resends the prompt. */
 export async function retryWithHigherThinking(
   threadId: string,
+  entryIndex: number,
   prompt: string,
   config: ConfigOption[],
 ): Promise<void> {
@@ -188,7 +197,7 @@ export async function retryWithHigherThinking(
   }
   try {
     await api.setThreadOption(threadId, next.level.category, next.level.value);
-    await sendRetry(threadId, buildRetryPrompt(prompt, true), { thinking: next.level.label });
+    await sendRetry(threadId, entryIndex, buildRetryPrompt(prompt, true), { thinking: next.level.label });
     toast.success(`Resent with ${next.level.label} thinking`);
   } catch (error) {
     notifyFailure("Could not raise the thinking level", error);
@@ -223,8 +232,12 @@ export async function rewindToMessage(
     return;
   }
   try {
+    // The message's own files come first: the rewind removes the entry they belong to.
+    const attached = await downloadAll(threadId, await api.entryAttachments(threadId, entryIndex));
     await api.rewindThread(threadId, checkpoint.ordinal, files);
-    useComposerDraft.getState().insert(threadId, { kind: "text", text });
+    const draft = useComposerDraft.getState();
+    draft.insert(threadId, { kind: "text", text });
+    if (attached.length > 0) draft.insert(threadId, { kind: "files", files: attached });
     focusComposer();
   } catch (error) {
     notifyFailure("Could not rewind to this message", error);

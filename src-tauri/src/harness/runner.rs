@@ -324,11 +324,24 @@ pub(crate) fn probe_server(
     let early_exit = exited_harness(harness);
     match result {
         Err(reason) if reason == early_exit => {
-            let stderr = errors.join().unwrap_or_default();
+            let stderr = last_words(errors);
             Err(if stderr.is_empty() { reason } else { format!("{early_exit}: {stderr}") })
         }
         other => other,
     }
+}
+
+/// The last lines an agent that exited wrote to stderr. Something it started can still hold that pipe open, so the
+/// failure goes out without them rather than wait for that to end.
+fn last_words(errors: JoinHandle<String>) -> String {
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while !errors.is_finished() {
+        if std::time::Instant::now() >= deadline {
+            return String::new();
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    errors.join().unwrap_or_default()
 }
 
 /// The program m4code starts for `agent`, as failures name it.
@@ -419,7 +432,7 @@ impl Process {
         let exited = exited(self.agent);
         match result {
             Err(reason) if reason == exited => {
-                let stderr = self.errors.join().unwrap_or_default();
+                let stderr = last_words(self.errors);
                 Err(if stderr.is_empty() { reason } else { format!("{exited}: {stderr}") })
             }
             other => other,

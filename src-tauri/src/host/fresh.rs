@@ -126,10 +126,10 @@ pub async fn continue_fresh(host: &Arc<Host>, id: &str) -> Result<ThreadSummary,
     let title = title_for(&source.title);
     let source_meta = host.db.thread_meta(id);
     if source_meta["autoEffort"] == true {
-        let mut meta = host.db.thread_meta(&created.id);
-        meta["autoEffort"] = json!(true);
-        meta["autoLevel"] = source_meta["autoLevel"].clone();
-        host.db.set_thread_meta(&created.id, &meta);
+        host.db.update_thread_meta(&created.id, |meta| {
+            meta["autoEffort"] = json!(true);
+            meta["autoLevel"] = source_meta["autoLevel"].clone();
+        });
     }
     host.db.set_title(&created.id, &title);
     let notice = Entry::notice(started_notice(&source.title), false);
@@ -140,7 +140,7 @@ pub async fn continue_fresh(host: &Arc<Host>, id: &str) -> Result<ThreadSummary,
     let message = QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text: seed_prompt(&source.title, &summary), attachments: vec![], created_at: now_ms(),
         // The summary comes from the session this one continues, so the message says where it came from.
         origin: Some(crate::protocol::EntryOrigin::Session { id: source.id.clone(), title: source.title.clone() }) };
-    host.session(&created.id).send(super::session::Command::Send(message, false));
+    host.deliver(&created.id, message, false);
     let mut thread = host.db.thread(&created.id).unwrap_or(created);
     thread.title = title;
     Ok(thread)

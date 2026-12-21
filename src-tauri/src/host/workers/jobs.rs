@@ -5,7 +5,6 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use crate::host::session::Command;
 use crate::host::{Host, rpc};
 use crate::protocol::{EntryOrigin, LimitPolicy, NotifyKind, QueuedMessage, ThreadStatus};
 use crate::store::db::now_ms;
@@ -33,13 +32,8 @@ pub fn apply_limit_policy(host: &Arc<Host>, id: &str) {
     // Capture the exhausted window before the post-turn refresh rolls it forward.
     reset_deadline(host, &thread);
     match host.settings().limit_policy {
-        LimitPolicy::Pause => {}
-        LimitPolicy::AutoResume => host.notify(
-            Some(id),
-            "Waiting for the usage window",
-            "The turn carries on by itself once the usage window resets.",
-            NotifyKind::Limited,
-        ),
+        // `resume_limited` carries the turn on once the window resets.
+        LimitPolicy::Pause | LimitPolicy::AutoResume => {}
         LimitPolicy::Handoff { harness, model } => {
             let host = host.clone();
             let id = id.to_string();
@@ -94,7 +88,7 @@ pub(crate) fn send_prompt(host: &Arc<Host>, id: &str, text: &str, origin: EntryO
         created_at: now_ms(),
         origin: Some(origin),
     };
-    host.session(id).send(Command::Send(message, false));
+    host.deliver(id, message, false);
 }
 
 /// Continue the threads whose policy is to resume once their usage window reset.
@@ -143,6 +137,7 @@ fn reset_deadline(host: &Host, thread: &crate::protocol::ThreadSummary) -> Optio
 async fn cleanup(host: &Arc<Host>) {
     let host = host.clone();
     let _ = tokio::task::spawn_blocking(move || {
+        let blobs = host.blobs.lock().unwrap();
         // The store drops the pending rows that expired and answers with every hash still referenced.
         let referenced: HashSet<String> = host.db.sweep_attachments().into_iter().collect();
         let cutoff = SystemTime::now().checked_sub(BLOB_RETENTION);
@@ -155,11 +150,13 @@ async fn cleanup(host: &Arc<Host>) {
                 let _ = std::fs::remove_file(entry.path());
             }
         }
+        drop(blobs);
         // Thread rows are small and permanent, so they outlive the events that describe how they got there.
         let _ = host.db.lock().execute(
             "DELETE FROM events WHERE at < ?1 AND kind != 'thread.created'",
             [now_ms() - EVENT_RETENTION_MS],
         );
+        host.db.prune_receipts(now_ms() - EVENT_RETENTION_MS);
     })
     .await;
 }

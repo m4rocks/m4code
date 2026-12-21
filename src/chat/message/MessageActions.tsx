@@ -96,10 +96,12 @@ function ShareAction({ text }: { text: string }) {
 /** The models this turn can be retried with, in a menu under the button that opens it. */
 function RetryModelAction({
   threadId,
+  entryIndex,
   prompt,
   config,
 }: {
   threadId: string;
+  entryIndex: number;
   prompt: string | null;
   config: ConfigOption[];
 }) {
@@ -115,7 +117,7 @@ function RetryModelAction({
         </MessageActionButton>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" side="top" className="w-[220px]">
-        <DropdownMenuItem className="text-[13.5px]" onSelect={() => void retryTurn(threadId, prompt)}>
+        <DropdownMenuItem className="text-[13.5px]" onSelect={() => void retryTurn(threadId, entryIndex, prompt)}>
           Retry this turn
         </DropdownMenuItem>
         {models.length > 0 ? <DropdownMenuSeparator /> : null}
@@ -123,7 +125,7 @@ function RetryModelAction({
           <DropdownMenuItem
             key={model.value}
             className="text-[13.5px]"
-            onSelect={() => void retryWithModel(threadId, prompt, category, model)}
+            onSelect={() => void retryWithModel(threadId, entryIndex, prompt, category, model)}
           >
             <span className="min-w-0 truncate">{model.label}</span>
           </DropdownMenuItem>
@@ -189,7 +191,8 @@ export function UserMessageActions({
   if (entryIndex === null) return <CopyAction text={text} label="Copy message" />;
   const thinking = nextThinkingLevel(config);
   // Only a message that started a turn of its own has a point to rewind to; a slash command does not.
-  const canRewind = checkpointForEntry(checkpoints, entryIndex) !== null;
+  const checkpoint = checkpointForEntry(checkpoints, entryIndex);
+  const canRewind = checkpoint !== null;
 
   return (
     <div className="flex items-center gap-[4px]">
@@ -214,13 +217,13 @@ export function UserMessageActions({
           }
           disabled={thinking.kind !== "higher"}
           onClick={() => {
-            if (thinking.kind === "higher") void retryWithHigherThinking(threadId, text, config);
+            if (thinking.kind === "higher") void retryWithHigherThinking(threadId, entryIndex, text, config);
           }}
         >
           <Brain className={iconClass} aria-hidden />
         </MessageActionButton>
       )}
-      <RetryModelAction threadId={threadId} prompt={text} config={config} />
+      <RetryModelAction threadId={threadId} entryIndex={entryIndex} prompt={text} config={config} />
       <MessageActionButton
         label="Fork the session from here"
         onClick={() => void forkFrom(threadId, entryIndex)}
@@ -228,9 +231,11 @@ export function UserMessageActions({
         <GitBranch className={iconClass} aria-hidden />
       </MessageActionButton>
 
-      {rewinding ? (
+      {rewinding && checkpoint !== null ? (
         <RewindDialog
           open={rewinding}
+          threadId={threadId}
+          ordinal={checkpoint.ordinal}
           title="Rewind to before this message?"
           prompt={text}
           restoreFiles={restoreFiles}

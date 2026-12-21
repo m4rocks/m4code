@@ -904,7 +904,7 @@ async fn send_session_message_local(
     if watched {
         host.watch_send(&message_id);
     }
-    host.session(&target.id).send(Command::Send(message, steer));
+    host.deliver(&target.id, message, steer);
 
     if !wait {
         let outcome = if busy && steer { "steered" } else if busy { "queued" } else { "sent" };
@@ -1048,7 +1048,8 @@ async fn set_session_device(host: &Arc<Host>, asking: &str, args: &Value) -> Res
                 let target = target_id.to_string();
                 tokio::spawn(async move {
                     let status = || host.db.thread(&target).map(|t| t.status);
-                    if turn_ends(HANDOFF_PATIENCE, HANDOFF_POLL, status).await {
+                    // A message the user queued here after the export is this session's own: it stays open to answer it.
+                    if turn_ends(HANDOFF_PATIENCE, HANDOFF_POLL, status).await && host.db.queued(&target).is_empty() {
                         let _ = super::rpc::set_archived(&host, &target, true);
                         host.stop_session(&target, Duration::from_secs(5)).await;
                     }
@@ -1076,6 +1077,12 @@ async fn set_session_device(host: &Arc<Host>, asking: &str, args: &Value) -> Res
 fn export_session_local(host: &Host, args: &Value) -> Result<String, String> {
     let id = opt_str(args, "id").ok_or("Pass the session's `id`.")?;
     let thread = host.db.thread(id).ok_or("No session has that id.")?;
+    // The queue does not travel, and a message left in an archived copy would be answered there or not at all.
+    let waiting = host.db.queued(id).len();
+    if waiting > 0 {
+        let messages = if waiting == 1 { "a queued message".to_string() } else { format!("{waiting} queued messages") };
+        return Err(format!("“{}” has {messages}. Move it once the user has sent or removed them.", thread.title));
+    }
     let projects = host.db.projects();
     let project_name = thread
         .project_id
@@ -1171,7 +1178,7 @@ async fn receive_moved_session(host: &Arc<Host>, args: &Value, from_host: Option
             created_at: now_ms(),
             origin: None,
         };
-        host.session(&created.id).send(Command::Send(message, false));
+        host.deliver(&created.id, message, false);
     }
 
     Ok(json!({

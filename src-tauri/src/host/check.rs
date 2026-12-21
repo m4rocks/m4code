@@ -77,16 +77,18 @@ pub async fn run_check(host: &Arc<Host>, asking: &str, args: &Value, deadline: i
     let mut summary = distill(command, runner, &raw, exit_code, elapsed_ms, log_path.as_deref(), timed_out);
 
     // Track consecutive check failures for Auto's mechanical-fixer boundary hint.
-    let mut meta = host.db.thread_meta(asking);
     if exit_code == 0 && !timed_out {
-        if meta.get("consecutiveCheckFailures").is_some() {
-            meta["consecutiveCheckFailures"] = json!(0);
-            host.db.set_thread_meta(asking, &meta);
-        }
+        host.db.update_thread_meta(asking, |meta| {
+            if meta.get("consecutiveCheckFailures").is_some() {
+                meta["consecutiveCheckFailures"] = json!(0);
+            }
+        });
     } else {
-        let streak = meta["consecutiveCheckFailures"].as_u64().unwrap_or(0) + 1;
-        meta["consecutiveCheckFailures"] = json!(streak);
-        host.db.set_thread_meta(asking, &meta);
+        let streak = host.db.update_thread_meta(asking, |meta| {
+            let streak = meta["consecutiveCheckFailures"].as_u64().unwrap_or(0) + 1;
+            meta["consecutiveCheckFailures"] = json!(streak);
+            streak
+        });
         let sessions_on = !thread.is_subagent()
             && !settings.m4code_tools_off.contains(&crate::mcp::Feature::Sessions);
         let can_fix = sessions_on
@@ -177,8 +179,12 @@ fn kill_tree_by_pid(pid: Option<u32>) {
         crate::platform::no_window(&mut kill);
         let _ = kill.status();
     }
-    #[cfg(not(windows))]
-    let _ = pid;
+    // The command leads a process group of its own (`execute_shell`), so this reaches what it started as well.
+    #[cfg(unix)]
+    if let Some(pid) = pid {
+        // SAFETY: a plain system call; the child has not been waited for, so its id is still its own.
+        unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) };
+    }
 }
 
 async fn execute_shell(command: &str, cwd: &Path, timeout: Duration) -> Result<(i32, String, bool), String> {
@@ -193,6 +199,8 @@ async fn execute_shell(command: &str, cwd: &Path, timeout: Duration) -> Result<(
     };
     cmd.current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     crate::platform::no_window(&mut cmd);
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     let mut cmd = tokio::process::Command::from(cmd);
     cmd.kill_on_drop(true);
     let mut child = cmd.spawn().map_err(|e| format!("Could not start command: {e}"))?;
@@ -574,6 +582,17 @@ fn distill_generic(text: &str, passed: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_timed_out_command_takes_what_it_started_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        // The grandchild would write the file well after the command itself was ended.
+        let (_, _, timed_out) = execute_shell("(sleep 2; touch survived) & wait", dir.path(), Duration::from_millis(300)).await.unwrap();
+        assert!(timed_out);
+        tokio::time::sleep(Duration::from_millis(2_500)).await;
+        assert!(!dir.path().join("survived").exists());
+    }
 
     #[test]
     fn strip_ansi_removes_color_codes() {

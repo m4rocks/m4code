@@ -290,6 +290,8 @@ export const SessionRow = memo(function SessionRow({
         setArchived(thread.id, true);
       }}
       onKeyDown={(event) => {
+        // Keys pressed in what the row holds (the name being edited, the toggle) are theirs.
+        if (event.target !== event.currentTarget) return;
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
           useSelection.getState().select(thread.id);

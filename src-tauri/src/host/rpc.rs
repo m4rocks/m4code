@@ -62,6 +62,7 @@ const READS: &[&str] = &[
     "git.diff",
     "git.branches",
     "git.checkpointDiff",
+    "git.checkpointFiles",
     "worktrees.list",
     "worktrees.inspect",
     "worktrees.stored",
@@ -78,6 +79,7 @@ const READS: &[&str] = &[
     "skills.repo",
     "skills.catalog",
     "threads.get",
+    "threads.entryAttachments",
     "threads.unsubscribe",
     "usage.windows",
     "intelligence.session",
@@ -127,40 +129,44 @@ pub async fn dispatch(host: &Arc<Host>, client: &mut Client, method: &str, param
     let Some(command_id) = receipt_id(method, &params) else {
         return call(host, client, method, params).await;
     };
-    if let Some((_, result)) = host.db.receipt(&command_id) {
-        return Ok(result);
-    }
     let thread = receipt_thread(method, &params);
-    if !host.db.claim_command(&command_id, thread.as_deref()) {
-        // Another call holds this id: wait for its result rather than running the method a second time.
-        for _ in 0..40 {
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            if let Some((_, result)) = host.db.receipt(&command_id) {
-                return Ok(result);
-            }
-            if !host.db.command_pending(&command_id) {
-                break;
-            }
+    // While another call holds this id, wait for its result however long it takes (a clone, a worktree): the caller
+    // resent it after a dropped socket and would otherwise be told that a command which worked had failed. A call that
+    // fails lets go of the id, and then this one runs it.
+    let mut pause = std::time::Duration::from_millis(50);
+    loop {
+        if let Some((_, result)) = host.db.receipt(&command_id) {
+            return Ok(result);
         }
-        return Err(RpcError::new(ErrorCode::Conflict, "That command is still running on this host."));
+        if host.db.claim_command(&command_id, thread.as_deref()) {
+            break;
+        }
+        tokio::time::sleep(pause).await;
+        pause = (pause * 2).min(std::time::Duration::from_secs(1));
     }
-    match call(host, client, method, params).await {
-        Ok(result) => {
-            let _ = host.db.commit_command(&command_id, thread.as_deref(), method, &Value::Null, &result);
-            Ok(result)
-        }
-        Err(why) => {
-            // A call that failed leaves nothing behind: a retry with the same id may run it.
-            host.db.release_command(&command_id);
-            Err(why)
-        }
+    // Lets go of the id unless the result was stored, also when the call panics, so a waiting retry can run it.
+    let claim = Claim { host: host.clone(), id: command_id };
+    let result = call(host, client, method, params).await?;
+    let _ = host.db.commit_command(&claim.id, thread.as_deref(), method, &Value::Null, &result);
+    Ok(result)
+}
+
+/// A command id held by the call that runs it. Releasing one whose result was stored does nothing.
+struct Claim {
+    host: Arc<Host>,
+    id: String,
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        self.host.db.release_command(&self.id);
     }
 }
 
-/// The id a mutating call carries so that a retry returns the first result. Per-keystroke terminal calls carry none: a
-/// receipt for each would be a row per character typed.
+/// The id a mutating call carries so that a retry returns the first result. Per-keystroke calls (a terminal's, a
+/// language server's) carry none: a receipt for each would be a row per character typed.
 fn receipt_id(method: &str, params: &Value) -> Option<String> {
-    if matches!(method, "terminal.input" | "terminal.resize") {
+    if matches!(method, "terminal.input" | "terminal.resize" | "lsp.send") {
         return None;
     }
     params.get("commandId").and_then(Value::as_str).filter(|id| !id.is_empty()).map(String::from)
@@ -202,6 +208,14 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                 seq: host.seq(),
             };
             Ok(serde_json::to_value(welcome)?)
+        }
+        // The ids of the files a user message went out with: the entry itself holds only its words.
+        "threads.entryAttachments" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct P { id: String, entry_index: usize }
+            let P { id, entry_index } = parse(params)?;
+            Ok(json!(host.db.entry_attachments(&id, entry_index)))
         }
         "threads.get" => {
             #[derive(Deserialize)]
@@ -294,8 +308,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             if matches!(category.as_str(), "model" | "thought_level") {
                 super::intelligence::bust(host, &id, "settings");
                 if category == "thought_level" {
-                    let mut meta = host.db.thread_meta(&id);
-                    if meta["autoEffort"] == true { meta["autoEffort"] = json!(false); host.db.set_thread_meta(&id, &meta); }
+                    host.db.update_thread_meta(&id, |meta| if meta["autoEffort"] == true { meta["autoEffort"] = json!(false) });
                 }
             }
             host.publish_row(&id);
@@ -482,9 +495,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                 None => {
                     let entries = host.db.entries(&id);
                     host.db.save_entries(&id, &[], len.min(entries.len()));
-                    let mut meta = host.db.thread_meta(&id);
-                    meta["seedHistory"] = json!(len > 0);
-                    host.db.set_thread_meta(&id, &meta);
+                    host.db.update_thread_meta(&id, |meta| meta["seedHistory"] = json!(len > 0));
                     host.db.set_session_id(&id, None);
                     host.publish_thread(Event::Truncate { thread_id: id.clone(), len: len as u32 }, &id);
                 }
@@ -506,10 +517,12 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             thread.model = source.model.clone();
             thread.effort = source.effort.clone();
             thread.permission = source.permission;
+            thread.worktree = source.worktree.clone();
             host.db.insert_thread(&thread).map_err(RpcError::from)?;
             // A client may name any index, including one past the end: the fork keeps what the source has.
             let kept: Vec<_> = entries.iter().take(entry_index.saturating_add(1).min(entries.len())).enumerate().collect();
             host.db.save_entries(&thread.id, &kept, kept.len());
+            host.db.copy_entry_attachments(&id, &thread.id, kept.len());
             host.db.set_thread_meta(&thread.id, &json!({"seedHistory": true}));
             host.publish(Event::Thread { seq: host.next_seq(), thread: thread.clone() });
             Ok(serde_json::to_value(thread)?)
@@ -529,6 +542,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             if p.text.trim().is_empty() && p.attachments.is_empty() {
                 return Err(RpcError::new(ErrorCode::BadRequest, "Nothing to send."));
             }
+            host.check_attachments(&p.attachments)?;
             let busy = matches!(thread.status, ThreadStatus::Working | ThreadStatus::NeedsYou | ThreadStatus::Starting);
             // Auto effort moves before the message goes, while nothing is running.
             if !busy && p.handoff.is_none()
@@ -564,7 +578,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                         return Ok(json!({"queued": true, "outcome": "queued"}));
                     }
                     handoff(host, &p.thread_id, target.harness, target.model, target.effort).await?;
-                    host.session(&p.thread_id).send(Command::Send(message, false));
+                    host.deliver(&p.thread_id, message, false);
                     return Ok(json!({"queued": false, "outcome": if busy { "restarted" } else { "sent" }}));
                 }
                 apply_same_harness_options(host, &p.thread_id, target.model, target.effort);
@@ -585,7 +599,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             };
             let queued = outcome == "queued";
             let message = QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text: p.text, attachments: p.attachments, created_at: now_ms(), origin };
-            host.session(&p.thread_id).send(Command::Send(message, steer));
+            host.deliver(&p.thread_id, message, steer);
             Ok(json!({"queued": queued, "outcome": outcome}))
         }
         "queue.sendNow" | "queue.remove" => {
@@ -855,6 +869,7 @@ pub(super) fn prepare_thread(
 pub(super) async fn create_profiled_thread(
     host: &Arc<Host>, p: CreateThread, anywhere: bool, worker: Option<(crate::mcp::McpProfile, &str, &str)>,
 ) -> Result<crate::protocol::ThreadSummary, RpcError> {
+    host.check_attachments(&p.attachments)?;
     let path = host.workspace(&p.cwd, anywhere).map_err(|(code, why)| RpcError::new(code, why))?;
     let settings = host.settings();
     let harness = p.harness.unwrap_or(settings.harness);
@@ -930,7 +945,7 @@ pub(super) async fn create_profiled_thread(
     // Saved before the session is announced, so a client asking about it right away sees Auto effort on.
     if let Some(level) = auto { super::intelligence::start_auto(host, &thread.id, level); }
     host.publish(Event::Thread { seq: host.next_seq(), thread: thread.clone() });
-    let session = host.session(&thread.id);
+    host.session(&thread.id);
     if let Some(prompt) = p.prompt.filter(|t| !t.trim().is_empty()) {
         if auto == Some(super::intelligence::Level::Hard)
             && let Some(plan) = super::intelligence::asymmetric::plan_turn0_scout(host, &thread, &prompt, p.attachments.clone(), p.origin.clone(), super::intelligence::Level::Hard)
@@ -938,7 +953,7 @@ pub(super) async fn create_profiled_thread(
             super::intelligence::asymmetric::spawn_turn0_scout(host.clone(), plan);
         } else {
             let message = QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text: prompt, attachments: p.attachments, created_at: now_ms(), origin: p.origin };
-            session.send(Command::Send(message, false));
+            host.deliver(&thread.id, message, false);
         }
     }
     Ok(thread)
@@ -1033,12 +1048,12 @@ pub async fn handoff(
     host.db.set_harness(id, harness, model.as_deref(), effort.as_deref());
     host.db.set_session_id(id, None);
     let mut entries = host.db.entries(id);
-    let mut meta = host.db.thread_meta(id);
-    meta["seedHistory"] = json!(!entries.is_empty());
-    meta["seedFrom"] = json!(from);
-    meta["handoffBrief"] = json!(brief);
-    meta["cacheBust"] = json!("handoff");
-    host.db.set_thread_meta(id, &meta);
+    host.db.update_thread_meta(id, |meta| {
+        meta["seedHistory"] = json!(!entries.is_empty());
+        meta["seedFrom"] = json!(from);
+        meta["handoffBrief"] = json!(brief);
+        meta["cacheBust"] = json!("handoff");
+    });
     entries.push(crate::harness::thread::Entry::notice(format!("Handed off from {from} to {}.", harness.name()), false));
     let len = entries.len();
     host.db.save_entries(id, &[(len - 1, &entries[len - 1])], len);
@@ -1068,6 +1083,15 @@ async fn delete_thread(host: &Arc<Host>, id: &str) -> Result<(), RpcError> {
         }
         host.forget_session(thread);
         host.set_cache_deadline(thread, None);
+        if let Some(row) = host.db.thread(thread) {
+            // Its checkpoints' refs are in the project's repository, which its worktree may no longer be there to name.
+            let project = row.project_id.and_then(|id| host.db.projects().into_iter().find(|p| p.id == id)).map(|p| std::path::PathBuf::from(p.path));
+            let folder = Some(std::path::PathBuf::from(row.cwd)).filter(|cwd| cwd.is_dir()).or(project);
+            let id = thread.clone();
+            if let Some(folder) = folder {
+                let _ = tokio::task::spawn_blocking(move || crate::git::snapshot::forget(&folder, &id)).await;
+            }
+        }
         host.db.delete_thread(thread);
         host.publish(Event::ThreadRemoved { seq: host.next_seq(), id: thread.clone() });
     }
@@ -1186,18 +1210,29 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_command_id_another_call_holds_is_busy_rather_than_run_twice() {
+    async fn a_retry_waits_for_the_call_that_holds_its_command_id() {
         let (host, _data) = host();
         thread(&host, "t", None);
         assert!(host.db.claim_command("c1", Some("t")));
         let mut client = client(&["read", "write"]);
-        let error = dispatch(&host, &mut client, "threads.rename", json!({"id": "t", "title": "x", "commandId": "c1"})).await.unwrap_err();
-        assert_eq!(error.code, ErrorCode::Conflict);
-        assert_ne!(host.db.thread("t").unwrap().title, "x");
-        // A claim that dies with its call leaves the id usable again.
-        host.db.release_command("c1");
-        dispatch(&host, &mut client, "threads.rename", json!({"id": "t", "title": "y", "commandId": "c1"})).await.unwrap();
+        let first = host.clone();
+        tokio::spawn(async move {
+            // Longer than the two seconds a retry used to wait.
+            tokio::time::sleep(std::time::Duration::from_millis(2_500)).await;
+            first.db.commit_command("c1", Some("t"), "threads.rename", &Value::Null, &json!("first")).unwrap();
+        });
+        let result = dispatch(&host, &mut client, "threads.rename", json!({"id": "t", "title": "x", "commandId": "c1"})).await.unwrap();
+        assert_eq!(result, json!("first"));
+        assert_ne!(host.db.thread("t").unwrap().title, "x", "it never ran a second time");
+
+        // A claim whose call failed leaves the id to the retry.
+        assert!(host.db.claim_command("c2", Some("t")));
+        host.db.release_command("c2");
+        dispatch(&host, &mut client, "threads.rename", json!({"id": "t", "title": "y", "commandId": "c2"})).await.unwrap();
         assert_eq!(host.db.thread("t").unwrap().title, "y");
+        // So does a call that fails here.
+        dispatch(&host, &mut client, "threads.rename", json!({"id": "t", "commandId": "c3"})).await.unwrap_err();
+        assert!(!host.db.command_pending("c3"));
     }
 
     #[tokio::test]

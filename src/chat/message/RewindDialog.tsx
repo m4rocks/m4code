@@ -1,3 +1,6 @@
+import { useEffect, useState } from "react";
+
+import { api } from "@/runtime/api";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -17,6 +20,8 @@ import { Checkbox } from "@/ui/checkbox";
  */
 export function RewindDialog({
   open,
+  threadId,
+  ordinal,
   title,
   prompt = null,
   restoreFiles,
@@ -26,6 +31,9 @@ export function RewindDialog({
   onOpenChange,
 }: {
   open: boolean;
+  threadId: string;
+  /** The checkpoint the files would go back to. */
+  ordinal: number;
   title: string;
   /** First line of the turn's prompt, when there is one, so the reader knows which turn this is. */
   prompt?: string | null;
@@ -37,6 +45,18 @@ export function RewindDialog({
 }) {
   // Messages sent before the composer stopped escaping markdown hold `ask\_user`; the preview shows what was typed.
   const preview = (prompt?.trim() ?? "").replace(/\\([\\`*_[\]~])/g, "$1");
+  // Restoring puts the whole folder back, edits of the reader's own and other sessions' included, so it says which.
+  const [files, setFiles] = useState<string[] | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    api.checkpointFiles(threadId, ordinal).then(
+      (found) => !cancelled && setFiles(found),
+      () => undefined,
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [threadId, ordinal]);
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent>
@@ -51,6 +71,27 @@ export function RewindDialog({
             <Checkbox checked={restoreFiles} onCheckedChange={(checked) => onRestoreFilesChange(checked === true)} />
             Also restore the files to how they were
           </label>
+          {restoreFiles && files !== null ? (
+            <div className="rounded-md bg-inset px-2 py-1.5 text-xs leading-4 text-subtle-foreground">
+              {files.length === 0 ? (
+                "No file has changed since."
+              ) : (
+                <>
+                  <p>
+                    {files.length === 1 ? "1 file goes back" : `${files.length} files go back`}, including changes you or
+                    another session made since:
+                  </p>
+                  <ul className="mt-1 max-h-32 overflow-y-auto font-mono text-[11px] text-foreground">
+                    {files.map((file) => (
+                      <li key={file} className="truncate" title={file}>
+                        {file}
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
+            </div>
+          ) : null}
           {preview !== "" ? (
             <p className="line-clamp-3 rounded-md bg-inset px-2 py-1 text-xs leading-4 text-subtle-foreground">
               {preview}

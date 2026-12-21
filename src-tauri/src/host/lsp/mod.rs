@@ -143,18 +143,6 @@ pub struct LanguageServers {
     pub pool: pool::LspPool,
 }
 
-impl LanguageServers {
-    /// Whether `event` may go to `connection`: a server's messages belong to the socket that started it.
-    pub fn visible_to(&self, event: &Event, connection: &str) -> bool {
-        match event {
-            Event::Lsp { id, .. } | Event::LspExit { id } => {
-                self.owners.lock().unwrap().get(id).is_none_or(|owner| owner == connection)
-            }
-            _ => true,
-        }
-    }
-}
-
 pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value, RpcError> {
     match method {
         "lsp.start" => start(host, params).await,
@@ -202,7 +190,8 @@ async fn start(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
     let id = uuid::Uuid::now_v7().to_string();
     let servers = &host.language_servers;
     servers.servers.lock().unwrap().insert(id.clone(), Server { root, stdin: Arc::new(tokio::sync::Mutex::new(stdin)), cased: Default::default(), _child: child });
-    if let Some(owner) = connection() {
+    let owner = connection();
+    if let Some(owner) = owner.clone() {
         servers.owners.lock().unwrap().insert(id.clone(), owner);
     }
     let reader_host = host.clone();
@@ -211,12 +200,17 @@ async fn start(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
         let mut reader = BufReader::new(stdout);
         while let Some(mut message) = read_message(&mut reader).await {
             decode_file_uris(&mut message);
-            reader_host.publish(Event::Lsp { id: reader_id.clone(), message });
+            reader_host.publish_to(Event::Lsp { id: reader_id.clone(), message }, owner.as_deref());
         }
         // The server ended (or wrote something unreadable): forget it and say so, so the editor can start another.
         forget(&reader_host, &reader_id);
-        reader_host.publish(Event::LspExit { id: reader_id });
+        reader_host.publish_to(Event::LspExit { id: reader_id }, owner.as_deref());
     });
+    // The socket closed while this started, perhaps before the server was there for `close_of` to find.
+    if super::terminals::caller().is_some_and(|caller| caller.is_gone()) {
+        forget(host, &id);
+        return Err(no_such_server());
+    }
     Ok(json!({ "id": id, "languages": spec.languages }))
 }
 

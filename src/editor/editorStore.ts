@@ -21,6 +21,8 @@ interface EditorState {
   active: number;
   /** Unsaved text per file tab. A key here is exactly what the dirty dot means. */
   drafts: Record<string, string>;
+  /** What the file held when each draft was started: a save over anything newer would undo it unseen. */
+  bases: Record<string, string>;
   /** The index of a tab whose unsaved text would be lost by closing it, while the reader decides. */
   closing: number | null;
   /** The Mod+P finder: in the store because its command has to work while the pane is closed. */
@@ -33,8 +35,10 @@ interface EditorState {
   requestClose: (index: number) => void;
   confirmClose: () => void;
   cancelClose: () => void;
-  /** Records unsaved text, or forgets it (null) once the text is back on disk. */
-  setDraft: (key: string, text: string | null) => void;
+  /** Records unsaved text, or forgets it (null) once the text is back on disk. `base` is the text it started from. */
+  setDraft: (key: string, text: string | null, base?: string) => void;
+  /** Keeps a draft over the newer text on disk, as the reader chose. */
+  rebase: (key: string, base: string) => void;
   saved: (key: string, text: string) => void;
   moveFiles: (hostId: string | null, from: string, to: string) => void;
   setQuickOpen: (open: boolean) => void;
@@ -46,8 +50,12 @@ function afterClose(state: EditorState, index: number): Partial<EditorState> {
   if (!closing) return {};
   const tabs = state.tabs.filter((_, at) => at !== index);
   const drafts = { ...state.drafts };
-  if (closing.kind === "file") delete drafts[tabKey(closing)];
-  return { tabs, drafts, active: Math.min(state.active > index ? state.active - 1 : state.active, Math.max(0, tabs.length - 1)), closing: null };
+  const bases = { ...state.bases };
+  if (closing.kind === "file") {
+    delete drafts[tabKey(closing)];
+    delete bases[tabKey(closing)];
+  }
+  return { tabs, drafts, bases, active: Math.min(state.active > index ? state.active - 1 : state.active, Math.max(0, tabs.length - 1)), closing: null };
 }
 
 /** Whether closing this tab would throw away text the reader typed. */
@@ -60,6 +68,7 @@ export const useEditor = create<EditorState>()((set) => ({
   tabs: [],
   active: 0,
   drafts: {},
+  bases: {},
   closing: null,
   quickOpen: false,
 
@@ -93,26 +102,39 @@ export const useEditor = create<EditorState>()((set) => ({
 
   cancelClose: () => set({ closing: null }),
 
-  setDraft: (key, text) =>
+  setDraft: (key, text, base) =>
     set((state) => {
       const drafts = { ...state.drafts };
-      if (text === null) delete drafts[key];
-      else drafts[key] = text;
-      return { drafts };
+      const bases = { ...state.bases };
+      if (text === null) {
+        delete drafts[key];
+        delete bases[key];
+      } else {
+        drafts[key] = text;
+        if (base !== undefined && bases[key] === undefined) bases[key] = base;
+      }
+      return { drafts, bases };
     }),
+
+  rebase: (key, base) => set((state) => ({ bases: { ...state.bases, [key]: base } })),
 
   saved: (key, text) =>
     set((state) => {
-      if (state.drafts[key] !== text) return state;
+      if (state.drafts[key] === undefined) return state;
+      // Typed on while it saved: what is left unsaved started from the text that just landed.
+      if (state.drafts[key] !== text) return { bases: { ...state.bases, [key]: text } };
       const drafts = { ...state.drafts };
+      const bases = { ...state.bases };
       delete drafts[key];
-      return { drafts };
+      delete bases[key];
+      return { drafts, bases };
     }),
 
   moveFiles: (hostId, from, to) =>
     set((state) => {
       const base = normalizePath(from);
       const drafts = { ...state.drafts };
+      const bases = { ...state.bases };
       const tabs = state.tabs.map((tab) => {
         if (tab.kind !== "file" || tab.hostId !== hostId) return tab;
         const path = normalizePath(tab.path);
@@ -122,10 +144,13 @@ export const useEditor = create<EditorState>()((set) => ({
         if (draft !== undefined) {
           delete drafts[tabKey(tab)];
           drafts[tabKey(moved)] = draft;
+          const from = bases[tabKey(tab)];
+          delete bases[tabKey(tab)];
+          if (from !== undefined) bases[tabKey(moved)] = from;
         }
         return moved;
       });
-      return { tabs, drafts };
+      return { tabs, drafts, bases };
     }),
 
   setQuickOpen: (open) => set({ quickOpen: open }),

@@ -509,12 +509,10 @@ pub(crate) async fn run_turn0_scout(host: Arc<Host>, plan: Turn0ScoutPlan, messa
     .await;
 
     if let Ok((_, pack)) = scout {
-        let mut meta = host.db.thread_meta(&plan.thread.id);
-        meta["autoScoutPack"] = json!(format!("[Context Scout pack]\n{pack}"));
-        host.db.set_thread_meta(&plan.thread.id, &meta);
+        host.db.update_thread_meta(&plan.thread.id, |meta| meta["autoScoutPack"] = json!(format!("[Context Scout pack]\n{pack}")));
     }
 
-    host.session(&plan.thread.id).send(Command::Send(message, false));
+    host.deliver(&plan.thread.id, message, false);
 }
 
 pub(crate) fn can_advise(host: &Host, parent: &ThreadSummary) -> bool {

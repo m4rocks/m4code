@@ -230,13 +230,44 @@ function isDirectImageUrl(src: string | undefined): boolean {
   return /^https?:\/\//i.test(src) || /^data:image\/(?:png|jpe?g|gif|webp|bmp|ico|avif|svg\+xml);/i.test(src);
 }
 
+/** Web images the reader asked for, so one scrolled out of view and back does not ask again. */
+const shownRemote = new Set<string>();
+
+/** The site a web image would come from; `null` for one that needs no request. */
+function remoteImageHost(src: string | undefined): string | null {
+  if (!src || !/^https?:\/\//i.test(src)) return null;
+  try {
+    return new URL(src).host;
+  } catch {
+    return null;
+  }
+}
+
 function MarkdownImage({ src, alt }: { src?: string; alt: string }) {
   const [open, setOpen] = useState(false);
+  const [asked, setAsked] = useState<string | null>(null);
   const localPath = localImagePathOf(src);
   const loaded = useImageFile(localPath);
   const resolvedSrc = localPath !== null ? loaded?.url : isDirectImageUrl(src) ? src : null;
   if (!resolvedSrc) {
     return alt ? <span className="text-[13px] text-muted-foreground">{alt}</span> : null;
+  }
+  // Loading a web image tells its site that this was read, and its address can carry what the agent read elsewhere.
+  const site = remoteImageHost(src);
+  if (site !== null && asked !== resolvedSrc && !shownRemote.has(resolvedSrc)) {
+    return (
+      <button
+        type="button"
+        title={resolvedSrc}
+        onClick={() => {
+          shownRemote.add(resolvedSrc);
+          setAsked(resolvedSrc);
+        }}
+        className="my-1 inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-[6px] bg-card px-2 py-1 align-middle text-[13px] text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+      >
+        <span className="truncate">{alt ? `Show image “${alt}”` : "Show image"} from {site}</span>
+      </button>
+    );
   }
 
   return (

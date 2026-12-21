@@ -24,7 +24,8 @@ import { TerminalSurface } from "./TerminalSurface";
  *
  * A shell lives exactly as long as its tab: hiding the pane in `PaneLayout` collapses the panel and leaves the
  * xterms, and the processes behind them, alone. A tab's close button ends its shell, and a shell that exits
- * closes its tab. One lost with its connection stays on screen, ended, scrollback and all, until closed.
+ * closes its tab. One lost with its connection stays on screen, ended, scrollback and all, until closed or replaced
+ * by a new shell.
  */
 
 function TerminalView({
@@ -39,7 +40,7 @@ function TerminalView({
   const { key, cwd } = tab;
   const [owner] = useState(() => (scope === HOME_SCOPE ? null : useAppStore.getState().threadHosts[scope]) ?? activeSessionHostId());
   const connected = useAppStore((s) => (owner ? s.environments[owner]?.status : s.status) === "open");
-  return (
+  const surface = (
     <TerminalSurface
       key={`${key}:${cwd}:${scope}`}
       open={({ cols, rows }) => {
@@ -60,6 +61,18 @@ function TerminalView({
       connected={connected}
       className="absolute inset-0"
     />
+  );
+  return (
+    <>
+      {surface}
+      {tab.ended && active ? (
+        <div className="absolute inset-x-0 bottom-3 flex justify-center">
+          <Button size="sm" variant="secondary" disabled={!connected} onClick={() => useTerminals.getState().restart(key)}>
+            {connected ? "New shell here" : "Waiting for the device…"}
+          </Button>
+        </div>
+      ) : null}
+    </>
   );
 }
 

@@ -5,7 +5,7 @@ import type { Replica } from "@/protocol/Replica";
 import type { ThreadDetail } from "@/protocol/ThreadDetail";
 import type { ThreadState } from "@/protocol/ThreadState";
 
-import { clearCachedThreads, loadThread, releaseThread, routeEvent } from "./details";
+import { clearCachedThreads, loadThread, releaseThread, routeEvent, useLoadFailures } from "./details";
 import { replicas, replicaKey } from "./sessionCache";
 import { useAppStore } from "./store";
 
@@ -118,6 +118,26 @@ describe("thread details", () => {
     expect(mocks.getThread).toHaveBeenCalledTimes(1);
     expect(useAppStore.getState().details.t1?.entries).toEqual([user]);
     expect(useAppStore.getState().openThreads).toEqual(["t1"]);
+  });
+
+  it("fetches again when an event that arrived meanwhile skipped past the answer", async () => {
+    const first = deferred<ThreadDetail>();
+    mocks.getThread.mockReturnValueOnce(first.promise).mockResolvedValueOnce(detail([user, agent, user]));
+    const loading = loadThread("t1");
+    routeEvent({ type: "entry", threadId: "t1", index: 2, entry: user });
+    first.resolve(detail([user]));
+    await loading;
+    await vi.waitFor(() => expect(useAppStore.getState().details.t1?.entries).toHaveLength(3));
+    expect(mocks.getThread).toHaveBeenCalledTimes(2);
+  });
+
+  it("says why a conversation could not be loaded until it is tried again", async () => {
+    mocks.getThread.mockRejectedValueOnce(new Error("too far away")).mockResolvedValueOnce(detail([user]));
+    await loadThread("t1");
+    expect(useLoadFailures.getState().t1).toBe("too far away");
+    await loadThread("t1");
+    expect(useLoadFailures.getState().t1).toBeUndefined();
+    expect(useAppStore.getState().details.t1?.entries).toEqual([user]);
   });
 
   it("re-fetches when asked to refresh, for a reconnect that lost the subscription", async () => {

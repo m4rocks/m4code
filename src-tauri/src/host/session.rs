@@ -138,7 +138,7 @@ pub enum Command {
     SubagentNotice { text: String, thread_id: String },
     /// A subagent's report the parent should hear now: steered into the running turn where the harness can take it
     /// without an interrupt, with `notice` as the line the timeline shows; queued like any message otherwise.
-    ReportLive { message: QueuedMessage, notice: String },
+    ReportLive { message: QueuedMessage, notice: Option<String> },
     /// Record a user message in the timeline ahead of its submission, so notices that precede the
     /// submission (the turn-0 scout) land below it. `id` matches the QueuedMessage that submits it later.
     RecordSent { id: String, text: String, origin: Option<EntryOrigin> },
@@ -182,7 +182,16 @@ impl Handle {
     }
 
     pub fn send(&self, command: Command) -> bool {
-        self.tx.send(command).is_ok()
+        self.offer(command).is_ok()
+    }
+
+    /// Like `send`, giving the command back when the actor has already let go of its thread.
+    pub(super) fn offer(&self, command: Command) -> Result<(), Box<Command>> {
+        self.tx.send(command).map_err(|refused| Box::new(refused.0))
+    }
+
+    pub(super) fn is_closed(&self) -> bool {
+        self.tx.is_closed()
     }
 
     /// The conversation as the actor holds it now, or `None` when the actor is gone or too busy to answer in time.
@@ -328,6 +337,8 @@ struct NativeSubagent {
 struct Compaction {
     at: usize,
     automatic: bool,
+    /// Why m4code started an automatic one (`compact_automatically`).
+    reason: Option<String>,
     /// Started by the agent mid-turn rather than by a compact command, so it ends on the agent's own signal and the
     /// turn's reply is not swallowed as a summary.
     native: bool,
@@ -523,29 +534,74 @@ async fn run(
     actor.seed_history = seeded;
     actor.settle_running_tools(true);
     let mut failed = false;
-    match actor.open(&summary).await {
-        Ok(()) => {
+    let mut stopping = false;
+    let mut stop_reason = None;
+    // Commands that come in while the session opens wait for it, except a stop: starting an agent can take many
+    // seconds, and a session being deleted, moved or closed must not finish that and then send its first message.
+    let mut early = Vec::new();
+    let opened = {
+        let opening = actor.open(&summary);
+        tokio::pin!(opening);
+        loop {
+            tokio::select! {
+                biased;
+                command = commands.recv() => match command {
+                    Some(Command::Stop(reason)) => {
+                        stop_reason = reason;
+                        break None;
+                    }
+                    Some(command) => early.push(command),
+                    None => break None,
+                },
+                opened = &mut opening => break Some(opened),
+            }
+        }
+    };
+    match opened {
+        None => {
+            stopping = true;
+            for command in early {
+                actor.keep_command(command);
+            }
+        }
+        Some(Ok(())) => {
             actor.set_status(ThreadStatus::Idle, None);
-            // Commands that came in while the session opened. A "send now" among them names what goes first, so it
-            // moves to the front before the queue's head is sent; the rest follow in order once it is.
-            let mut early = Vec::new();
-            while let Ok(command) = commands.try_recv() {
-                if let Command::SendQueued(chosen) = &command
+            // What waited when the user pressed Stop stays put until they send again.
+            let mut sends = !queue_stopped(&host, &id);
+            // A "send now" among the early commands names what goes first, so it moves to the front before the queue's
+            // head is sent; the rest follow in order once it is.
+            early.retain(|command| {
+                if let Command::SendQueued(chosen) = command
                     && let Some(at) = actor.queue.iter().position(|m| &m.id == chosen)
                 {
                     let message = actor.queue.remove(at).unwrap();
                     host.db.promote_queued(&id, &message.id);
                     actor.queue.push_front(message);
-                    continue;
+                    sends = true;
+                    return false;
                 }
-                early.push(command);
+                // Taken back while the agent was starting: gone before the queue's head is sent.
+                if let Command::RemoveQueued(removed) = command
+                    && let Some(at) = actor.queue.iter().position(|m| &m.id == removed)
+                {
+                    actor.queue.remove(at);
+                    actor.prerecorded.remove(removed);
+                    host.db.set_queued(removed, "cancelled", None);
+                    return false;
+                }
+                true
+            });
+            if sends {
+                actor.send_next().await;
             }
-            actor.send_next().await;
             for command in early {
                 actor.on_command(command).await;
             }
         }
-        Err(why) => {
+        Some(Err(why)) => {
+            for command in early {
+                actor.keep_command(command);
+            }
             actor.fail(why);
             failed = true;
             // A failed session reads no commands, so no `Release` would ever lift a hold on its queue.
@@ -558,9 +614,7 @@ async fn run(
     // The usage foot is polled by the host's jobs; this reads what that stored, a minute apart, as the old app did.
     let mut limits = tokio::time::interval(LIMITS_TICK);
     limits.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut stopping = false;
-    let mut stop_reason = None;
-    if !failed {
+    if !failed && !stopping {
         loop {
             let due = actor.publish_due;
             let hold_due = actor.hold_due();
@@ -620,14 +674,40 @@ async fn run(
     // it there, beside any failure, where it can be edited or removed.
     actor.queue = host.db.queued(&id).into();
     actor.publish_state();
-    host.forget_session(&id);
+    // Whatever is sent up to here is kept, and whatever is sent after finds the actor gone and starts another: the
+    // channel closes and the thread is let go of under one lock (`Host::tell`).
+    let handed = host.retire_session(&id, || {
+        commands.close();
+        actor.drain_commands(&mut commands)
+    });
+    if handed && (failed || stopping) {
+        host.publish_attached_state(&id);
+    }
     fire_waiters(&waiters);
     // A message handed over as the agent died, or as this actor stopped, is in the store's queue: start the actor that
     // will send it. Not after a stop (the user asked for quiet) and not for a session that cannot start at all.
-    if !failed && !stopping && !host.db.queued(&id).is_empty() && host.db.thread(&id).is_some() {
+    if !failed && !stopping && !queue_stopped(&host, &id) && !host.db.queued(&id).is_empty() && host.db.thread(&id).is_some() {
         host.session(&id);
     }
 }
+
+/// Whether the user stopped this session with messages still waiting: they stay in the queue, across a restart too,
+/// until the user sends something.
+pub(super) fn queue_stopped(host: &Host, id: &str) -> bool {
+    host.db.thread_meta(id)[QUEUE_STOPPED] == true
+}
+
+fn set_queue_stopped(host: &Host, id: &str, stopped: bool) {
+    host.db.update_thread_meta(id, |meta| {
+        if stopped {
+            meta[QUEUE_STOPPED] = json!(true);
+        } else if let Some(fields) = meta.as_object_mut() {
+            fields.remove(QUEUE_STOPPED);
+        }
+    });
+}
+
+const QUEUE_STOPPED: &str = "queueStopped";
 
 /// Whether a session that could not apply its requested options fails its start: bounded workers and delegated
 /// children answer to someone, so the refusal reaches them (the parent, as the child's failure reason), while a
@@ -636,7 +716,6 @@ async fn run(
 fn fails_start_on_config_errors(mcp_profile: crate::mcp::McpProfile, summary: &crate::protocol::ThreadSummary) -> bool {
     mcp_profile != crate::mcp::McpProfile::Main || (summary.is_subagent() && !summary.native)
 }
-
 impl Actor {
     // ---- startup ------------------------------------------------------------------------------------------------
 
@@ -912,25 +991,24 @@ impl Actor {
     /// What `session/new` answered about the harness's models and permission modes is the freshest catalog there is:
     /// keep it in the settings, where the harness page and the model picker read it.
     fn record_catalog(&self) {
-        let before = self.host.settings();
-        let mut after = before.clone();
-        let mut changed = false;
-        if let Some(option) = self.thread.option("model") {
-            let models: Vec<crate::harness::subagents::AgentModel> = option
-                .choices
-                .iter()
-                // Claude Code's `default` ("Default (recommended)") names no model, so it is no choice in the catalog.
-                .filter(|(id, _)| !id.is_empty() && id != "default")
-                .map(|(id, name)| crate::harness::subagents::AgentModel {
-                    id: id.clone(),
-                    name: name.clone(),
-                    efforts: before.harness_models(self.harness).iter().find(|model| &model.id == id).and_then(|model| model.efforts.clone()),
-                })
-                .collect();
-            changed |= after.set_harness_models(self.harness, models);
-        }
-        changed |= after.set_harness_modes(self.harness, self.thread.modes.clone());
-        if changed && let Err(why) = self.host.save_settings(&before, &after) {
+        let saved = self.host.edit_settings(|settings| {
+            if let Some(option) = self.thread.option("model") {
+                let models: Vec<crate::harness::subagents::AgentModel> = option
+                    .choices
+                    .iter()
+                    // Claude Code's `default` ("Default (recommended)") names no model, so it is no choice in the catalog.
+                    .filter(|(id, _)| !id.is_empty() && id != "default")
+                    .map(|(id, name)| crate::harness::subagents::AgentModel {
+                        id: id.clone(),
+                        name: name.clone(),
+                        efforts: settings.harness_models(self.harness).iter().find(|model| &model.id == id).and_then(|model| model.efforts.clone()),
+                    })
+                    .collect();
+                settings.set_harness_models(self.harness, models);
+            }
+            settings.set_harness_modes(self.harness, self.thread.modes.clone());
+        });
+        if let Err(why) = saved {
             eprintln!(
                 "the models {} reported were not saved: {why}",
                 self.harness.name()
@@ -940,11 +1018,10 @@ impl Actor {
 
     /// The commands a session advertised, kept for the harness so a box with no session yet can offer them too.
     fn record_commands(&self) {
-        let before = self.host.settings();
-        let mut after = before.clone();
-        if after.set_harness_commands(self.harness, self.thread.commands.clone())
-            && let Err(why) = self.host.save_settings(&before, &after)
-        {
+        let saved = self.host.edit_settings(|settings| {
+            settings.set_harness_commands(self.harness, self.thread.commands.clone());
+        });
+        if let Err(why) = saved {
             eprintln!(
                 "the commands {} reported were not saved: {why}",
                 self.harness.name()
@@ -1339,9 +1416,10 @@ impl Actor {
                 self.save();
             }
             Command::ReportLive { message, notice } => {
-                if self.deliver_hidden_nudge(message.text.clone(), notice).await {
-                    super::subagents::delivered_live(&message.id);
-                } else {
+                if super::subagents::begin_live(&message.id)
+                    && !self.deliver_hidden_nudge(message.text.clone(), notice).await
+                    && super::subagents::not_live(&message.id)
+                {
                     self.submit(message, false, false).await;
                 }
             }
@@ -1428,9 +1506,8 @@ impl Actor {
                     c.terminate();
                 }
                 self.session_id = None;
-                let mut meta = self.host.db.thread_meta(&self.id);
-                meta["seedHistory"] = json!(self.seed_history);
-                self.host.db.set_thread_meta(&self.id, &meta);
+                let seed = self.seed_history;
+                self.host.db.update_thread_meta(&self.id, |meta| meta["seedHistory"] = json!(seed));
                 if let Some(summary) = self.host.db.thread(&self.id)
                     && let Err(why) = self.open(&summary).await
                 {
@@ -1599,11 +1676,14 @@ impl Actor {
                         if let Some(turn) = self.turn.as_mut() {
                             turn.generation = generation;
                         }
-                        let _ = self.sent(
+                        let at = self.sent(
                             message.text.clone(),
                             Some(message.origin.clone().unwrap_or(EntryOrigin::Steer)),
                             Some(prompt_text(&prompt)),
                         );
+                        if let Some(at) = at {
+                            self.host.db.set_entry_attachments(&self.id, at, &message.attachments);
+                        }
                         let request = connection.request(
                             "session/prompt",
                             json!({"sessionId": sid, "prompt": prompt}),
@@ -1635,11 +1715,14 @@ impl Actor {
                         match deadline("steering the session", reply).await {
                             Ok(result) if result["outcome"] == "injected" => {
                                 // A message from another session keeps saying so; otherwise it reads as steered in.
-                                let _ = self.sent(
+                                let at = self.sent(
                                     message.text.clone(),
                                     Some(message.origin.clone().unwrap_or(EntryOrigin::Steer)),
                                     Some(prompt_text(&prepared.blocks)),
                                 );
+                                if let Some(at) = at {
+                                    self.host.db.set_entry_attachments(&self.id, at, &message.attachments);
+                                }
                                 self.commit_prepared_prompt(&prepared);
                             }
                             _ => {
@@ -1769,13 +1852,13 @@ impl Actor {
             event: Some(NoticeEvent { kind: NoticeKind::Compaction, active: true }),
             thread_id: None,
         });
-        self.compaction = Some(Compaction { at, automatic: false, native, reply: String::new(), failure: None, call: None });
+        self.compaction = Some(Compaction { at, automatic: false, reason: None, native, reply: String::new(), failure: None, call: None });
         self.changed(at);
     }
 
     /// `failure` says why, in a sentence, so an idle compaction that failed unattended still explains itself.
     fn end_compaction(&mut self, failure: Option<&str>) {
-        if let Some(Compaction { at, .. }) = self.compaction.take()
+        if let Some(Compaction { at, reason, .. }) = self.compaction.take()
             && let Some(Entry::Notice { text, error, event: Some(event), .. }) = self.thread.entries.get_mut(at)
         {
             if failure.is_none() {
@@ -1784,7 +1867,7 @@ impl Actor {
             event.active = false;
             *error = failure.is_some();
             *text = match failure {
-                None => "Context compacted.".into(),
+                None => reason.map_or_else(|| "Context compacted.".into(), |why| format!("Context compacted: {why}.")),
                 Some(why) => format!("Context compaction failed: {}", why.trim()),
             };
             self.changed(at);
@@ -1815,11 +1898,13 @@ impl Actor {
             return;
         }
         if self.thread.context.is_some_and(|(used, _)| used >= crate::harness::compaction::MIN_IDLE_TOKENS) {
-            self.compact_automatically().await;
+            self.compact_automatically("the agent's prompt cache was about to expire (Compact when idle)".into()).await;
         }
     }
 
-    async fn compact_automatically(&mut self) {
+    /// `reason` says which setting asked for it, as a clause. The notice shows it, since the two that do are easily
+    /// taken for each other.
+    async fn compact_automatically(&mut self, reason: String) {
         if self.turn.is_some() || !self.queue.is_empty() || !self.waiting.is_empty() || self.gone
             || self.connection.is_none() || self.session_id.is_none() || self.has_pending_prerecorded()
         {
@@ -1831,6 +1916,12 @@ impl Actor {
             self.compact().await;
             if let Some(compaction) = &mut self.compaction {
                 compaction.automatic = true;
+                let at = compaction.at;
+                if let Some(Entry::Notice { text, .. }) = self.thread.entries.get_mut(at) {
+                    *text = format!("Compacting context: {reason}.");
+                }
+                compaction.reason = Some(reason);
+                self.changed(at);
             }
         }
     }
@@ -1878,9 +1969,10 @@ impl Actor {
                 None => return,
             }
         }
-        let Some(message) = self.queue.pop_front() else {
+        let Some(mut message) = self.queue.pop_front() else {
             return;
         };
+        set_queue_stopped(&self.host, &self.id, false);
         // A child's request may have been answered or declined while its notice waited here. Drop the notice then:
         // a turn spent on it could only end in "no longer pending".
         if super::subagents::blocked_notice_is_stale(&self.host, &message) {
@@ -1889,11 +1981,15 @@ impl Actor {
             return Box::pin(self.send_next()).await;
         }
         self.host.db.set_queued(&message.id, "sent", None);
+        for id in super::subagents::gather_reports(&mut message, &mut self.queue) {
+            self.host.db.set_queued(&id, "sent", None);
+        }
         // A recorded message already sits in the timeline; start its turn at that entry instead of appending
         // a duplicate, unless a rewind cut the entry away.
         let recorded = self.prerecorded.remove(&message.id).filter(|at| *at < self.thread.entries.len());
         let entry_index = recorded.unwrap_or(self.thread.entries.len());
         self.host.note_send(&message.id, entry_index);
+        self.host.db.set_entry_attachments(&self.id, entry_index, &message.attachments);
         let slash = message.text.starts_with('/');
         if !slash && self.brief.is_none() && self.worker.is_none() {
             self.advisor_monitor.reset_turn();
@@ -1927,7 +2023,7 @@ impl Actor {
         // A checkpoint is captured before the turn starts, never mid-turn (invariant 6).
         if !slash && self.brief.is_none() && !self.read_only_worker() {
             let cwd = self.cwd.clone();
-            let session = format!("{}-{ordinal}", self.id);
+            let session = self.id.clone();
             if let Ok(Ok(git_ref)) =
                 tokio::task::spawn_blocking(move || crate::git::snapshot::take(&cwd, &session))
                     .await
@@ -1974,14 +2070,12 @@ impl Actor {
         });
         let text = if self.seed_history && !slash {
             self.seed_history = false;
-            let mut meta = self.host.db.thread_meta(&self.id);
-            let from = meta["seedFrom"].as_str().unwrap_or("previous").to_string();
-            let brief = meta.as_object_mut().and_then(|obj| obj.remove("handoffBrief"));
-            meta["seedHistory"] = json!(false);
-            if let Some(obj) = meta.as_object_mut() {
-                obj.remove("seedFrom");
-            }
-            self.host.db.set_thread_meta(&self.id, &meta);
+            let (from, brief) = self.host.db.update_thread_meta(&self.id, |meta| {
+                let mut take = |key: &str| meta.as_object_mut().and_then(|fields| fields.remove(key));
+                let (from, brief) = (take("seedFrom"), take("handoffBrief"));
+                meta["seedHistory"] = json!(false);
+                (from.as_ref().and_then(Value::as_str).unwrap_or("previous").to_string(), brief)
+            });
             // Exclude the just-appended user message at `entry_index` so it is not repeated at the end of the transcript.
             let history = brief.as_ref().and_then(Value::as_str).map(str::to_owned)
                 .unwrap_or_else(|| crate::harness::thread::transcript_of(&self.thread.entries[..entry_index], 0, 400));
@@ -2695,6 +2789,9 @@ impl Actor {
                 // message may be its answer.)
                 // Stop leaves unsent messages editable in the queue, including deferred steers; a steer-triggered
                 // interrupt-restart immediately dispatches the steered prompt.
+                if cancelled && !steer_restart && !self.queue.is_empty() {
+                    set_queue_stopped(&self.host, &self.id, true);
+                }
                 if !cancelled || steer_restart {
                     Box::pin(self.send_next()).await;
                 }
@@ -2732,8 +2829,14 @@ impl Actor {
                     if regular && turn.context_updated {
                         let settings = self.host.settings();
                         let threshold = settings.auto_compact_k.clamp(1, 10_000) * 1_000;
-                        if settings.auto_compact && self.thread.context.is_some_and(|(used, _)| used >= threshold) {
-                            self.compact_automatically().await;
+                        if let Some((used, _)) = self.thread.context
+                            && settings.auto_compact && used >= threshold
+                        {
+                            self.compact_automatically(format!(
+                                "it reached {}k tokens, past the Auto-compact limit of {}k",
+                                used / 1_000,
+                                threshold / 1_000,
+                            )).await;
                         }
                     }
                 }
@@ -2779,8 +2882,14 @@ impl Actor {
                     // notice, while still flushing any truncation from `take_limit_reply`.
                     self.changed(self.thread.entries.len());
                     self.set_status(ThreadStatus::Limited, Some(why.clone()));
-                    self.host
-                        .notify(Some(&self.id), &thread_title, &why, NotifyKind::Limited);
+                    let resumes = matches!(self.host.settings().limit_policy, crate::protocol::LimitPolicy::AutoResume)
+                        && self.host.db.thread(&self.id).is_some_and(|row| !row.is_subagent());
+                    let body = if resumes {
+                        format!("{} The turn carries on by itself once the usage window resets.", why.trim())
+                    } else {
+                        why.clone()
+                    };
+                    self.host.notify(Some(&self.id), &thread_title, &body, NotifyKind::Limited);
                     self.host.on_limited(&self.id, turn.ordinal);
                     super::usage::refresh_after_turn(self.host.clone(), self.harness);
                     return;
@@ -2837,7 +2946,7 @@ impl Actor {
             return;
         }
         if let Some(nudge) = self.evaluate_usage_pace()
-            && self.deliver_hidden_nudge(nudge.message.clone(), nudge.notice.clone()).await
+            && self.deliver_hidden_nudge(nudge.message.clone(), Some(nudge.notice.clone())).await
         {
             self.pace_tracker.commit(&nudge);
         }
@@ -2916,7 +3025,7 @@ impl Actor {
                         "Nudged the agent to consult the advisor (repeating tool calls).".to_owned()
                     }
                 };
-                if !self.deliver_hidden_nudge(text.clone(), notice.clone()).await {
+                if !self.deliver_hidden_nudge(text.clone(), Some(notice.clone())).await {
                     self.pending_advisor_nudge = Some(PendingAdvisorNudge { prompt: text, notice });
                 }
             }
@@ -2928,7 +3037,7 @@ impl Actor {
     /// `outcome == "injected"`. Adapters without dedicated `_session/steering` (including `LiveSteering::Prompt`,
     /// where a concurrent `session/prompt` would race the active turn's generation) return `false` so the caller
     /// defers cleanly to the next prompt without touching the running turn.
-    async fn deliver_hidden_nudge(&mut self, text: String, notice: String) -> bool {
+    async fn deliver_hidden_nudge(&mut self, text: String, notice: Option<String>) -> bool {
         if !self.can_steer() || self.live_steering != LiveSteering::SessionSteering || self.turn.is_none() {
             return false;
         }
@@ -2947,8 +3056,10 @@ impl Actor {
         match tokio::time::timeout(Duration::from_secs(5), req).await {
             Ok(Ok(result)) if result["outcome"] == "injected" => {
                 self.thread.expect_echo(text);
-                let at = self.thread.notice(notice, false);
-                self.changed(at);
+                if let Some(notice) = notice {
+                    let at = self.thread.notice(notice, false);
+                    self.changed(at);
+                }
                 true
             }
             _ => false,
@@ -3758,10 +3869,8 @@ impl Actor {
     }
 
     fn take_scout_pack(&self) -> Option<String> {
-        let mut meta = self.host.db.thread_meta(&self.id);
-        let pack = meta.as_object_mut()?.remove("autoScoutPack")?.as_str()?.to_owned();
-        self.host.db.set_thread_meta(&self.id, &meta);
-        Some(pack)
+        let pack = self.host.db.update_thread_meta(&self.id, |meta| meta.as_object_mut()?.remove("autoScoutPack"))?;
+        pack.as_str().map(str::to_owned)
     }
 
     fn shutdown(&mut self, stop_reason: Option<String>) {
@@ -3798,15 +3907,45 @@ impl Actor {
 
     /// Keep what was still in the channel when the actor stopped: a message sent at the moment of a stop belongs in the
     /// store's queue, where the next actor picks it up, not in a channel that is about to be dropped.
-    fn drain_commands(&mut self, commands: &mut mpsc::UnboundedReceiver<Command>) {
+    /// Returns whether a message was among them.
+    fn drain_commands(&mut self, commands: &mut mpsc::UnboundedReceiver<Command>) -> bool {
+        let mut handed = false;
         while let Ok(command) = commands.try_recv() {
-            match command {
-                Command::Send(message, _) if matches!(message.origin, Some(EntryOrigin::GithubCleanup)) => {}
-                Command::Send(message, _) => self.host.db.enqueue(&self.id, &message),
-                Command::RemoveQueued(id) => self.host.db.set_queued(&id, "cancelled", None),
-                _ => {}
-            }
+            handed |= self.keep_command(command);
         }
+        handed
+    }
+
+    /// Keep what a command this actor will not run asked of the queue. Returns whether it was a message.
+    fn keep_command(&mut self, command: Command) -> bool {
+        match command {
+            Command::Send(message, _) if matches!(message.origin, Some(EntryOrigin::GithubCleanup)) => {}
+            Command::Send(message, _) => {
+                self.host.db.enqueue(&self.id, &message);
+                set_queue_stopped(&self.host, &self.id, false);
+                return true;
+            }
+            Command::ReportLive { message, .. } => {
+                if super::subagents::not_live(&message.id) {
+                    self.host.db.enqueue(&self.id, &message);
+                    return true;
+                }
+            }
+            // Its sender counts on this actor to lift the hold; kept, it would hold every later message too.
+            Command::Release(message) => {
+                self.host.release_queue(&self.id);
+                if let Some(message) = message {
+                    self.host.db.enqueue(&self.id, &message);
+                    self.host.db.promote_queued(&self.id, &message.id);
+                    self.host.db.remove_pending_handoff(&message.id);
+                    set_queue_stopped(&self.host, &self.id, false);
+                    return true;
+                }
+            }
+            Command::RemoveQueued(id) => self.host.db.set_queued(&id, "cancelled", None),
+            _ => {}
+        }
+        false
     }
 }
 
@@ -4546,6 +4685,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reports_that_waited_out_a_turn_reach_the_parent_in_one() {
+        let (_dir, host) = host();
+        let parent = session_thread(&host, Harness::Claude);
+        let mut actor = actor(&host, &parent);
+        let _agent = connect(&mut actor);
+        for (id, text) in [("report:1", "first report"), ("mine", "my message"), ("report:2", "second report"), ("report:3", "third report")] {
+            let waiting = QueuedMessage { id: id.into(), ..message(text) };
+            host.db.enqueue(&parent.id, &waiting);
+            actor.queue.push_back(waiting);
+        }
+        actor.send_next().await;
+        let sent = format!("{:?}", actor.thread.entries);
+        assert!(["first report", "second report", "third report"].iter().all(|report| sent.contains(report)));
+        assert!(!sent.contains("my message"), "the user's message keeps its own turn");
+        assert_eq!(actor.queue.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["mine"]);
+        assert_eq!(host.db.queued(&parent.id).len(), 1, "a restart does not send the reports again");
+    }
+
+    #[tokio::test]
     async fn finished_subagents_are_not_compacted_while_idle() {
         let (_dir, host) = host();
         let parent = session_thread(&host, Harness::OpenCode);
@@ -4755,6 +4913,55 @@ mod tests {
             "the stopped actor did not keep what it was handed"
         );
         assert_eq!(queued[0].id, sent.id);
+    }
+
+    #[tokio::test]
+    async fn a_message_sent_as_an_actor_lets_go_is_kept_or_refused_but_never_lost() {
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::Claude);
+        let mut actor = actor(&host, &summary);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let handle = Handle { tx, waiters: Default::default() };
+        host.sessions.lock().unwrap().insert(summary.id.clone(), handle.clone());
+        let late = message("after the last drain");
+        assert!(handle.send(Command::Send(late.clone(), false)));
+        assert!(host.retire_session(&summary.id, || {
+            rx.close();
+            actor.drain_commands(&mut rx)
+        }));
+        assert_eq!(host.db.queued(&summary.id).iter().map(|m| &m.id).collect::<Vec<_>>(), [&late.id]);
+        // Anything later gets its command back, and finds no actor in its way.
+        let refused = handle.offer(Command::Send(message("too late"), false)).unwrap_err();
+        assert!(matches!(*refused, Command::Send(m, _) if m.text == "too late"));
+        assert!(host.running_session(&summary.id).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_release_an_ending_actor_never_ran_still_lifts_the_hold_and_keeps_its_message() {
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::Claude);
+        let mut actor = actor(&host, &summary);
+        host.db.enqueue(&summary.id, &message("waiting"));
+        host.hold_queue(&summary.id);
+        assert!(actor.keep_command(Command::Release(Some(message("carried over")))));
+        assert!(!host.queue_held(&summary.id));
+        assert_eq!(host.db.queued(&summary.id).iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["carried over", "waiting"]);
+    }
+
+    #[tokio::test]
+    async fn what_waited_when_the_user_pressed_stop_stays_held_until_they_send() {
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::Claude);
+        let mut actor = actor(&host, &summary);
+        let _agent = connect(&mut actor);
+        actor.on_command(Command::Send(message("first"), false)).await;
+        actor.on_command(Command::Send(message("second"), false)).await;
+        assert!(!queue_stopped(&host, &summary.id));
+        actor.finish_turn(Ok(json!({"stopReason": "cancelled"}))).await;
+        assert!(actor.turn.is_none() && queue_stopped(&host, &summary.id), "a restarted host must not send it");
+        assert_eq!(host.db.queued(&summary.id).len(), 1);
+        actor.on_command(Command::Send(message("third"), false)).await;
+        assert!(actor.turn.is_some() && !queue_stopped(&host, &summary.id));
     }
 
     #[tokio::test]

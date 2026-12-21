@@ -38,6 +38,7 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `threads.linkSession` | `{ id, targetId }` symmetrically links two sessions so both list each other in the right sidebar | `null` |
 | `threads.unlinkSession` | `{ id, targetId }` removes the link between two sessions | `null` |
 | `threads.rewind` | `{ id, ordinal, files: boolean }` cuts the conversation back to before turn `ordinal`, and restores files when `files`. Restoring files fails, changing nothing, when the session now works in a different folder from the one the checkpoint was taken in | `null` |
+| `threads.entryAttachments` | `{ id, entryIndex }` | `string[]`: the ids of the files that user message went out with |
 | `threads.fork` | `{ id, entryIndex }` | `ThreadSummary` |
 | `message.send` | `SendMessage` (with optional `handoff` to move to another harness on send, and optional `origin`, of which only `retry` is kept) | `{ queued: boolean }` |
 | `queue.remove` | `{ threadId, id }` | `null` |
@@ -50,7 +51,7 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `fs.browse` | `{ path?: string }` (under `$HOME`) | `{ path, parent: string \| null, entries: DirEntry[] }` |
 | `files.list` | `{ root, path? }` | `DirEntry[]` |
 | `files.read` | `{ path }` | `{ text: string \| null, binary: boolean, size: number }` |
-| `files.write` | `{ path, text }` | `null` |
+| `files.write` | `{ path, text, expected?, absent? }`; refused with `conflict` when the file no longer holds the `expected` text, or when `absent: true` and something is already there | `null` |
 | `files.create` | `{ path, dir?: boolean }` | `null`: an empty file, or a folder; `Conflict` when the name is taken |
 | `files.rename` | `{ from, to }` | `null`: moves a file or folder (also how a cut is pasted); `Conflict` when `to` exists |
 | `files.copy` | `{ from, into }` | `string`: the copy's path, under the first free `name`, `name copy`, `name copy 2`… in `into` |
@@ -64,6 +65,7 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `files.symbols` | `{ root, query, limit? }` | `CodeSymbol[]`: definitions (`fn`, `class`, `struct`, `interface`, `def`, …) whose name holds `query`, exact and prefix matches first |
 | `git.status` | `{ cwd }` | `GitStatus` |
 | `git.diff` | `{ cwd, path?, staged?: boolean }` | `FileDiff[]` |
+| `git.checkpointFiles` | `{ threadId, ordinal }` | `string[]`: every file that differs from that checkpoint now, which a rewind restoring files would change |
 | `git.checkpointDiff` | `{ threadId, ordinal }` (changes made during turn `ordinal`) | `FileDiff[]` |
 | `git.generateMessage` | `{ cwd }` | `string` |
 | `git.commit` | `{ cwd, message, push: boolean }` | `string` (summary) |
