@@ -441,7 +441,7 @@ fn resume(host: &Arc<Host>, request: Continue) -> Result<Value, RpcError> {
         &settings,
         &cwd,
         Some(project.id.clone()),
-        super::rpc::ThreadOptions { harness, model, effort, permission: None, in_linked_worktree },
+        super::rpc::ThreadOptions { harness, model, effort, permission: None, in_linked_worktree, parented: false },
     );
     thread.title = source_snapshot.title;
     Db::insert_thread_in(&tx, &thread)?;

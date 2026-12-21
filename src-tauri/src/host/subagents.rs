@@ -125,6 +125,37 @@ fn child(host: &Host, asking: &str, args: &Value) -> Result<ThreadSummary, Strin
     host.db.thread(id).filter(|t| t.parent_id.as_deref() == Some(asking)).ok_or_else(|| format!("This session has no subagent {id}; list_subagents shows them."))
 }
 
+/// An effort the chosen model does not offer fails the spawn naming the valid levels, so the caller learns the
+/// model's limits instead of the child running silently at another level. Efforts not discovered yet pass; a
+/// harness refusal at the child's start still reaches the parent as the failure reason.
+fn check_model_effort(model: &crate::harness::CatalogModel, effort: &str) -> Result<(), String> {
+    let Some(offered) = &model.efforts else { return Ok(()); };
+    if offered.is_empty() {
+        return Err(format!("{} has no effort control; omit `effort`.", model.name));
+    }
+    if offered.iter().any(|level| level.name() == effort) {
+        return Ok(());
+    }
+    let names = offered.iter().map(|level| level.name()).collect::<Vec<_>>().join(", ");
+    Err(format!("{} offers effort {names}, not `{effort}`; pick one of those or omit `effort`.", model.name))
+}
+
+/// The model a spawn will run when m4code can know it: the one the caller named, or the user's default
+/// model on the default harness when it is listed there, which prepare_thread applies. Anything else is
+/// the harness's own default, which m4code cannot see, so nothing is checked and a refusal still reaches
+/// the parent at the child's start. Only an exact catalog match counts: a fallback must never validate
+/// against a model the child would not run.
+fn spawn_model(available: &[crate::harness::CatalogModel], settings: &crate::store::Settings, harness: Harness, named: Option<&str>, key: &str) -> Result<Option<crate::harness::CatalogModel>, String> {
+    match named.map(str::trim).filter(|m| !m.is_empty()) {
+        Some(wanted) => {
+            let wanted = if wanted.contains(':') { wanted.to_string() } else { format!("{key}:{wanted}") };
+            super::bridge::find_model(available, &wanted).map(Some)
+        }
+        None if settings.harness == harness => Ok(settings.new_session.model.as_deref().filter(|m| !m.is_empty()).and_then(|id| available.iter().find(|m| m.harness == harness && m.id == id).cloned())),
+        None => Ok(None),
+    }
+}
+
 async fn spawn(host: &Arc<Host>, asking: &str, args: &Value) -> Result<String, String> {
     let parent = host.db.thread(asking).ok_or("m4code doesn't know this session.")?;
     let settings = host.settings();
@@ -135,15 +166,15 @@ async fn spawn(host: &Arc<Host>, asking: &str, args: &Value) -> Result<String, S
         return Err(why.into());
     }
     let prompt = prompt_of(args)?;
-    let model = match args["model"].as_str().map(str::trim).filter(|m| !m.is_empty()) {
-        Some(wanted) => {
-            let wanted = if wanted.contains(':') { wanted.to_string() } else { format!("{key}:{wanted}") };
-            let found = super::bridge::find_model(&host.available_models(), &wanted)?;
-            Some(found.id)
-        }
-        None => None,
-    };
     let effort = args["effort"].as_str().map(str::trim).filter(|e| !e.is_empty()).map(String::from);
+    if let Some(effort) = &effort {
+        super::bridge::check_effort(effort)?;
+    }
+    let found = spawn_model(&host.available_models(), &settings, harness, args["model"].as_str(), key)?;
+    if let (Some(effort), Some(model)) = (&effort, &found) {
+        check_model_effort(model, effort)?;
+    }
+    let model = found.map(|found| found.id);
     // A child never gets more than its parent, and edits only where the harness's subagents may make them.
     let permission = match parent.permission {
         _ if !settings.subagent_access(harness).edits => Permission::ReadOnly,
@@ -648,5 +679,92 @@ mod tests {
         assert!(prompt.starts_with("[m4code notice] Subagent "));
         assert!(prompt.contains("ran out of usage and could not finish"));
         assert!(prompt.contains("You've hit your 5-hour limit; resets at 6:00 PM."));
+    }
+
+    #[test]
+    fn spawn_effort_is_checked_against_what_the_model_offers() {
+        use crate::harness::defaults::Effort;
+        let model = |efforts: Option<Vec<Effort>>| crate::harness::CatalogModel {
+            harness: Harness::Vibe,
+            id: "flash".into(),
+            name: "Flash".into(),
+            efforts,
+        };
+        // Undiscovered efforts cannot refuse anything; the child's start still reports a refusal.
+        assert!(check_model_effort(&model(None), "medium").is_ok());
+        // No effort control refuses any level.
+        let err = check_model_effort(&model(Some(vec![])), "medium").unwrap_err();
+        assert!(err.contains("no effort control"), "{err}");
+        // An offered level passes; a missing one names the valid choices.
+        assert!(check_model_effort(&model(Some(vec![Effort::Low, Effort::High])), "high").is_ok());
+        let err = check_model_effort(&model(Some(vec![Effort::Low, Effort::High])), "medium").unwrap_err();
+        assert!(err.contains("low, high") && err.contains("`medium`"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn spawn_refuses_an_effort_the_childs_model_does_not_offer() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::open(dir.path().to_path_buf()).unwrap();
+        let harnesses: Vec<crate::protocol::HarnessInfo> = serde_json::from_value(serde_json::json!([
+            {
+                "harness": "claude", "name": "Claude Code", "enabled": true, "problem": null,
+                "models": [{ "id": "opus", "name": "Opus" }, { "id": "flash", "name": "Flash" }],
+                "efforts": [], "permissions": [], "capabilities": [], "commands": []
+            }
+        ])).unwrap();
+        *host.harnesses.lock().unwrap() = harnesses;
+        host.set_settings(&[
+            ("claude_models".into(), serde_json::json!([
+                { "id": "opus", "name": "Opus", "efforts": ["low", "high"] },
+                { "id": "flash", "name": "Flash", "efforts": [] }
+            ])),
+            // The default harness with a default model: a spawn naming no model runs it, so its efforts
+            // are checked too.
+            ("new_session".into(), serde_json::json!({ "model": "flash" })),
+        ]).unwrap();
+        let parent = crate::host::new_thread("/tmp", None, Harness::Claude);
+        host.db.insert_thread(&parent).unwrap();
+
+        // A level the named model does not offer fails the call, naming the valid ones.
+        let err = spawn(&host, &parent.id, &serde_json::json!({ "harness": "claude", "model": "opus", "effort": "medium", "prompt": "task" })).await.unwrap_err();
+        assert!(err.contains("low, high") && err.contains("`medium`"), "{err}");
+        // A model with no effort control refuses any level.
+        let err = spawn(&host, &parent.id, &serde_json::json!({ "harness": "claude", "model": "flash", "effort": "low", "prompt": "task" })).await.unwrap_err();
+        assert!(err.contains("no effort control"), "{err}");
+        // Naming no model still checks the default model the child would run.
+        let err = spawn(&host, &parent.id, &serde_json::json!({ "harness": "claude", "effort": "low", "prompt": "task" })).await.unwrap_err();
+        assert!(err.contains("no effort control"), "{err}");
+        // An unknown level name is refused before any model lookup.
+        let err = spawn(&host, &parent.id, &serde_json::json!({ "harness": "claude", "model": "opus", "effort": "banana", "prompt": "task" })).await.unwrap_err();
+        assert!(err.contains("Choose low, medium, high, xhigh or max"), "{err}");
+    }
+
+    #[test]
+    fn spawn_model_only_checks_a_model_the_child_would_actually_run() {
+        use crate::harness::defaults::Effort;
+        let catalog = |harness: Harness, id: &str, efforts: Option<Vec<Effort>>| crate::harness::CatalogModel {
+            harness,
+            id: id.into(),
+            name: id.into(),
+            efforts,
+        };
+        let available = vec![
+            catalog(Harness::Claude, "opus", Some(vec![Effort::Low, Effort::High])),
+            catalog(Harness::Codex, "gpt", Some(vec![])),
+        ];
+        let mut settings = crate::store::Settings::default();
+        // The named model is found as harness:model-id.
+        let found = spawn_model(&available, &settings, Harness::Claude, Some("opus"), "claude").unwrap().unwrap();
+        assert_eq!(found.id, "opus");
+        // No model named: the default model on the default harness is checked when it is listed...
+        settings.new_session.model = Some("opus".into());
+        let found = spawn_model(&available, &settings, Harness::Claude, None, "claude").unwrap().unwrap();
+        assert_eq!(found.id, "opus");
+        // ...but an unlisted default model matches nothing, never another harness's model with that id.
+        settings.new_session.model = Some("gpt".into());
+        assert!(spawn_model(&available, &settings, Harness::Claude, None, "claude").unwrap().is_none());
+        // A non-default harness picks its own default, which m4code cannot see.
+        settings.new_session.model = Some("opus".into());
+        assert!(spawn_model(&available, &settings, Harness::Codex, None, "codex").unwrap().is_none());
     }
 }

@@ -115,6 +115,8 @@ pub struct CatalogModel {
     /// Model id sent to the harness (`""` means let the harness pick its default).
     pub id: String,
     pub name: String,
+    /// The efforts the model offers: `None` when not discovered yet, an empty list when it has no effort control.
+    pub efforts: Option<Vec<defaults::Effort>>,
 }
 
 /// Standard ACP `_session/steering` negotiation from `initialize`.
