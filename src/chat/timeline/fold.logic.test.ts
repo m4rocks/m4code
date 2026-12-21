@@ -182,7 +182,7 @@ describe("foldTurns", () => {
   });
 
   it("folds every informational notice of a turn into its one trace, in order, and summarizes them", () => {
-    const advisor = "Nudged the agent to consult the advisor (3 recent tool failures).";
+    const advisor = "Nudged the agent to consult the advisor (3 consecutive tool failures).";
     const turn: Entry[] = [
       { User: "go" },
       tool("a"),

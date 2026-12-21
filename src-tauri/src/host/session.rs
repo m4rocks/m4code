@@ -2844,7 +2844,7 @@ impl Actor {
                 let text = super::intelligence::asymmetric::advisor_nudge_prompt(reason);
                 let notice = match reason {
                     super::intelligence::asymmetric::NudgeReason::MultipleFailures(count) => {
-                        format!("Nudged the agent to consult the advisor ({count} recent tool failures).")
+                        format!("Nudged the agent to consult the advisor ({count} consecutive tool failures).")
                     }
                     super::intelligence::asymmetric::NudgeReason::Loop => {
                         "Nudged the agent to consult the advisor (repeating tool calls).".to_owned()
@@ -5367,7 +5367,7 @@ mod tests {
         assert!(!a1.thread.entries.iter().any(|e| matches!(e, Entry::User(_))));
         assert!(a1.thread.entries.iter().any(|e| matches!(
             e,
-            Entry::Notice { text, error: false, .. } if text.contains("consult the advisor") && text.contains("3 recent tool failures")
+            Entry::Notice { text, error: false, .. } if text.contains("consult the advisor") && text.contains("3 consecutive tool failures")
         )));
         assert!(a1.queue.is_empty());
 
@@ -5391,12 +5391,24 @@ mod tests {
             run: run2, ordinal: 1, generation: 1, from: 0, prompted: true, context_updated: false,
             hold: None, paused_idle: None,
         });
+        // A failing [edit, execute] cycle: successful edits keep the failure streak below 3, so the
+        // loop detector (which now requires a failure in the window) is what nudges. A cycle of
+        // only successful calls would not nudge at all.
         for i in 1..=3 {
-            let id = format!("loop-{i}");
+            let edit_id = format!("loop-edit-{i}");
             a2.on_event(event(json!({
-                "sessionUpdate": "tool_call", "toolCallId": id, "kind": "execute",
-                "title": "Bash cargo check", "status": "completed",
-                "rawInput": {"command": "cargo check"}, "rawOutput": {"exitCode": 0}
+                "sessionUpdate": "tool_call", "toolCallId": edit_id, "kind": "edit",
+                "title": "Edit src/x.rs", "status": "completed"
+            }))).await;
+            let exec_id = format!("loop-exec-{i}");
+            a2.on_event(event(json!({
+                "sessionUpdate": "tool_call", "toolCallId": exec_id, "kind": "execute",
+                "title": "Bash cargo check", "status": "in_progress",
+                "rawInput": {"command": "cargo check"}
+            }))).await;
+            a2.on_event(event(json!({
+                "sessionUpdate": "tool_call_update", "toolCallId": exec_id, "status": "failed",
+                "rawOutput": {"exitCode": 101}
             }))).await;
         }
         assert!(!a2.steer_restarting);

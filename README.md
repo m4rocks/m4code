@@ -41,7 +41,7 @@ Sign in through the CLI of each agent you plan to use. m4code uses your existing
 
 Antigravity exposes thinking effort for models that advertise it. Subagents use the requested effort, including Max, when their model offers it. Otherwise they use the closest lower option or keep the model default.
 
-m4code instructs agents to prefer its MCP tools whenever one applies. For a focused second opinion, `ask_advisor` sends a question and up to 6,000 characters of context to a read-only worker with workspace access. It returns up to 3,000 characters. The worker does not receive the conversation history. When m4code detects repeated failures or a tool loop, it invisibly nudges the agent to consult `ask_advisor` without cluttering the chat. If a model or tool is unavailable, agents should report that instead of calling a provider CLI or API directly.
+m4code instructs agents to prefer its MCP tools whenever one applies. For a focused second opinion, `ask_advisor` sends a question and up to 6,000 characters of context to a read-only worker with workspace access. It returns up to 3,000 characters. The worker does not receive the conversation history. When m4code detects a streak of consecutive tool failures or a failing tool loop, it invisibly nudges the agent to consult `ask_advisor` without cluttering the chat. If a model or tool is unavailable, agents should report that instead of calling a provider CLI or API directly.
 
 You only need one coding agent to start. In setup, choose an agent you have an account with, select **Install** if needed, sign in and turn it on. Once it shows **Ready**, select **Finish setup** or continue to tools and remote access. If the agent cannot confirm your sign-in, it stays marked **Installed**. You can still continue.
 

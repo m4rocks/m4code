@@ -545,13 +545,14 @@ struct SettledTool {
     failed: bool,
 }
 
-/// Watches settled tool calls in a live turn to detect repeated failures or repeating loops
-/// so m4code can invisibly nudge the model to consult `ask_advisor`.
+/// Watches settled tool calls in a live turn to detect a streak of consecutive failures or a
+/// failing loop so m4code can invisibly nudge the model to consult `ask_advisor`.
 #[derive(Default)]
 pub(crate) struct AdvisorMonitor {
     seen: HashMap<String, bool>,
     recent: VecDeque<SettledTool>,
     settled_count: usize,
+    failure_streak: usize,
     last_nudge_at: Option<usize>,
     nudges_this_turn: usize,
 }
@@ -559,6 +560,7 @@ pub(crate) struct AdvisorMonitor {
 impl AdvisorMonitor {
     const WINDOW: usize = 8;
     const REPEAT_WINDOW: usize = 6;
+    /// Consecutive failed execute or check calls before the advisor nudge fires.
     const FAILURE_THRESHOLD: usize = 3;
     const REPEAT_THRESHOLD: usize = 3;
     const COOLDOWN_CALLS: usize = 6;
@@ -568,6 +570,7 @@ impl AdvisorMonitor {
         self.seen.clear();
         self.recent.clear();
         self.settled_count = 0;
+        self.failure_streak = 0;
         self.last_nudge_at = None;
         self.nudges_this_turn = 0;
     }
@@ -576,6 +579,7 @@ impl AdvisorMonitor {
         self.nudges_this_turn += 1;
         self.last_nudge_at = Some(self.settled_count);
         self.recent.clear();
+        self.failure_streak = 0;
     }
 
     pub(crate) fn observe(&mut self, call: &ToolCall) -> MonitorOutcome {
@@ -588,6 +592,7 @@ impl AdvisorMonitor {
         if is_m4code_tool(call, "ask_advisor") {
             self.seen.insert(call.id.clone(), call.status == ToolStatus::Failed);
             self.recent.clear();
+            self.failure_streak = 0;
             self.last_nudge_at = Some(self.settled_count);
             return MonitorOutcome::Advised;
         }
@@ -602,9 +607,7 @@ impl AdvisorMonitor {
             }
             return MonitorOutcome::None;
         }
-        let failed = call.status == ToolStatus::Failed
-            || call.details.exit_code.is_some_and(|code| code != 0)
-            || response_text.is_some_and(|t| t.contains("FAILED (exit ") || t.contains("TIMED OUT (exit "));
+        let failed = call_failed(call, is_check, response_text);
 
         if let Some(prev_failed) = self.seen.get_mut(&call.id) {
             // An adapter can report `completed` before `terminal_exit` sets a non-zero exit code.
@@ -612,6 +615,10 @@ impl AdvisorMonitor {
                 *prev_failed = true;
                 if let Some(item) = self.recent.iter_mut().rev().find(|item| item.id == call.id) {
                     item.failed = true;
+                }
+                // The call first settled as a success; the late failure extends the streak from there.
+                if call.kind == "execute" || is_check {
+                    self.failure_streak += 1;
                 }
             } else {
                 return MonitorOutcome::None;
@@ -631,6 +638,7 @@ impl AdvisorMonitor {
             while self.recent.len() > Self::WINDOW {
                 self.recent.pop_front();
             }
+            self.update_streak(call, is_check, failed);
         }
 
         if self.nudges_this_turn >= Self::MAX_NUDGES_PER_TURN
@@ -639,9 +647,8 @@ impl AdvisorMonitor {
             return MonitorOutcome::None;
         }
 
-        let failures = self.recent.iter().filter(|item| item.failed).count();
-        if failures >= Self::FAILURE_THRESHOLD {
-            return MonitorOutcome::Nudge(NudgeReason::MultipleFailures(failures));
+        if self.failure_streak >= Self::FAILURE_THRESHOLD {
+            return MonitorOutcome::Nudge(NudgeReason::MultipleFailures(self.failure_streak));
         }
 
         if self.detect_loop() {
@@ -651,7 +658,24 @@ impl AdvisorMonitor {
         MonitorOutcome::None
     }
 
+    /// Only a failed execute or check call extends the streak, and only a successful execute,
+    /// check, or edit resets it. Reads and other tools in between leave the streak untouched, so
+    /// retrying a failed command between reads still trips the nudge.
+    fn update_streak(&mut self, call: &ToolCall, is_check: bool, failed: bool) {
+        let counts = call.kind == "execute" || is_check;
+        if counts && failed {
+            self.failure_streak += 1;
+        } else if (counts || call.kind == "edit") && !failed {
+            self.failure_streak = 0;
+        }
+    }
+
     fn detect_loop(&self) -> bool {
+        // Repeating successful calls are normal edit-test work; only a loop whose recent window
+        // also holds a failure earns a nudge.
+        if !self.recent.iter().any(|item| item.failed) {
+            return false;
+        }
         let len = self.recent.len();
         if len < Self::REPEAT_THRESHOLD {
             return false;
@@ -702,6 +726,33 @@ fn tool_response_text(call: &ToolCall) -> Option<&str> {
     })
 }
 
+/// Whether a settled call counts as a failure for advisor nudges: the harness marked it failed, it
+/// exited non-zero, or a check response reports a failure. Exit code 1 from a query-style command
+/// is an answer, not a failure (see `benign_exit_code`).
+fn call_failed(call: &ToolCall, is_check: bool, response_text: Option<&str>) -> bool {
+    if is_check && response_text.is_some_and(|t| t.contains("FAILED (exit ") || t.contains("TIMED OUT (exit ")) {
+        return true;
+    }
+    (call.status == ToolStatus::Failed || call.details.exit_code.is_some_and(|code| code != 0))
+        && !benign_exit_code(call)
+}
+
+/// Exit code 1 from a query-style command — grep with no match, diff with differences, a false
+/// test — is a normal answer, so it never counts as a failure toward advisor nudges.
+fn benign_exit_code(call: &ToolCall) -> bool {
+    if call.details.exit_code != Some(1) {
+        return false;
+    }
+    let program = call
+        .details
+        .command
+        .as_deref()
+        .and_then(|cmd| cmd.split_whitespace().next())
+        .and_then(|token| token.rsplit('/').next())
+        .unwrap_or("");
+    matches!(program, "grep" | "egrep" | "fgrep" | "rg" | "diff" | "test" | "[")
+}
+
 fn normalize_ws(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -739,7 +790,7 @@ fn tool_signature(call: &ToolCall) -> String {
 pub(crate) fn advisor_nudge_prompt(reason: NudgeReason) -> String {
     match reason {
         NudgeReason::MultipleFailures(count) => format!(
-            "[m4code notice] {count} recent tool or command calls failed. Pause before retrying the same approach \
+            "[m4code notice] {count} consecutive tool or command calls failed. Pause before retrying the same approach \
              and call m4code's `ask_advisor` MCP tool with the specific blocker, key evidence, and what you already tried \
              so a strong read-only advisor can give you a focused second opinion. Always prefer m4code's MCP tools \
              (`ask_advisor`, `offload_fix`, `lsp_*`, `run_check`) over repeating ad-hoc commands."
@@ -1078,33 +1129,76 @@ mod tests {
         assert_eq!(mon.observe(&read("r2", "src/a.rs", 101, 200)), MonitorOutcome::None);
         assert_eq!(mon.observe(&read("r3", "src/a.rs", 201, 300)), MonitorOutcome::None);
 
-        // Edit-fail-edit-fail-edit-fail triggers MultipleFailures(3) even though edits succeed.
+        // Three failed executes nudge even with reads in between: reads never reset the streak.
         mon.reset_turn();
-        assert_eq!(mon.observe(&edit("e1", "src/a.rs")), MonitorOutcome::None);
         assert_eq!(mon.observe(&exec("c1", "cargo test a", ToolStatus::Failed, Some(101))), MonitorOutcome::None);
-        assert_eq!(mon.observe(&edit("e2", "src/a.rs")), MonitorOutcome::None);
-        assert_eq!(mon.observe(&exec("c2", "cargo test b", ToolStatus::Done, Some(1))), MonitorOutcome::None);
-        assert_eq!(mon.observe(&edit("e3", "src/a.rs")), MonitorOutcome::None);
-        // Duplicate update for the same id is ignored; late terminal_exit flip on a new id counts once.
-        assert_eq!(mon.observe(&exec("c2", "cargo test b", ToolStatus::Failed, Some(1))), MonitorOutcome::None);
-        assert_eq!(mon.observe(&exec("c3", "cargo test c", ToolStatus::Done, None)), MonitorOutcome::None);
+        assert_eq!(mon.observe(&read("r4", "src/a.rs", 1, 50)), MonitorOutcome::None);
+        assert_eq!(mon.observe(&exec("c2", "cargo test b", ToolStatus::Failed, Some(101))), MonitorOutcome::None);
+        assert_eq!(mon.observe(&read("r5", "src/a.rs", 51, 100)), MonitorOutcome::None);
         assert_eq!(
             mon.observe(&exec("c3", "cargo test c", ToolStatus::Failed, Some(101))),
             MonitorOutcome::Nudge(NudgeReason::MultipleFailures(3))
         );
         mon.note_nudged();
         // Cooldown prevents spamming right after a nudge.
-        assert_eq!(mon.observe(&exec("c4", "cargo test d", ToolStatus::Failed, Some(1))), MonitorOutcome::None);
+        assert_eq!(mon.observe(&exec("c4", "cargo test d", ToolStatus::Failed, Some(101))), MonitorOutcome::None);
 
-        // Alternating [edit, execute] x 3 cycle triggers Loop even when commands exit 0.
+        // A successful edit or execute resets the streak.
         mon.reset_turn();
-        for i in 0..2 {
+        assert_eq!(mon.observe(&exec("s1", "cargo test a", ToolStatus::Failed, Some(101))), MonitorOutcome::None);
+        assert_eq!(mon.observe(&exec("s2", "cargo test b", ToolStatus::Failed, Some(101))), MonitorOutcome::None);
+        assert_eq!(mon.observe(&edit("s3", "src/a.rs")), MonitorOutcome::None);
+        assert_eq!(mon.observe(&exec("s4", "cargo test c", ToolStatus::Failed, Some(101))), MonitorOutcome::None);
+        assert_eq!(mon.observe(&exec("s5", "cargo test d", ToolStatus::Done, Some(0))), MonitorOutcome::None);
+        assert_eq!(mon.observe(&exec("s6", "cargo test e", ToolStatus::Failed, Some(101))), MonitorOutcome::None);
+        assert_eq!(mon.observe(&exec("s7", "cargo test f", ToolStatus::Failed, Some(101))), MonitorOutcome::None);
+        assert_eq!(
+            mon.observe(&exec("s8", "cargo test g", ToolStatus::Failed, Some(101))),
+            MonitorOutcome::Nudge(NudgeReason::MultipleFailures(3))
+        );
+
+        // A late terminal_exit flip on an already-settled call counts once; duplicates are ignored.
+        mon.reset_turn();
+        assert_eq!(mon.observe(&exec("f1", "cargo test a", ToolStatus::Done, None)), MonitorOutcome::None);
+        assert_eq!(mon.observe(&exec("f1", "cargo test a", ToolStatus::Failed, Some(101))), MonitorOutcome::None);
+        assert_eq!(mon.observe(&exec("f1", "cargo test a", ToolStatus::Failed, Some(101))), MonitorOutcome::None);
+        assert_eq!(mon.observe(&exec("f2", "cargo test b", ToolStatus::Failed, Some(101))), MonitorOutcome::None);
+        assert_eq!(
+            mon.observe(&exec("f3", "cargo test c", ToolStatus::Failed, Some(101))),
+            MonitorOutcome::Nudge(NudgeReason::MultipleFailures(3))
+        );
+
+        // Exit code 1 from a query-style command is an answer, not a failure; a real error counts.
+        mon.reset_turn();
+        for id in ["g1", "g2", "g3"] {
+            assert_eq!(
+                mon.observe(&exec(id, "grep error src/log.txt", ToolStatus::Failed, Some(1))),
+                MonitorOutcome::None
+            );
+        }
+        assert_eq!(mon.observe(&exec("g4", "grep panic src/log.txt", ToolStatus::Failed, Some(2))), MonitorOutcome::None);
+        assert_eq!(mon.observe(&exec("g5", "grep panic src/log.txt", ToolStatus::Failed, Some(2))), MonitorOutcome::None);
+        assert_eq!(
+            mon.observe(&exec("g6", "grep panic src/log.txt", ToolStatus::Failed, Some(2))),
+            MonitorOutcome::Nudge(NudgeReason::MultipleFailures(3))
+        );
+
+        // An alternating [edit, execute] cycle where every execute passes is normal work: no nudge.
+        mon.reset_turn();
+        for i in 0..3 {
             assert_eq!(mon.observe(&edit(&format!("le{i}"), "src/x.rs")), MonitorOutcome::None);
             assert_eq!(mon.observe(&exec(&format!("lx{i}"), "cargo check", ToolStatus::Done, Some(0))), MonitorOutcome::None);
         }
-        assert_eq!(mon.observe(&edit("le2", "src/x.rs")), MonitorOutcome::None);
+
+        // The same cycle with failing executes trips the loop nudge while edits keep the streak low.
+        mon.reset_turn();
+        for i in 0..2 {
+            assert_eq!(mon.observe(&edit(&format!("lf{i}"), "src/x.rs")), MonitorOutcome::None);
+            assert_eq!(mon.observe(&exec(&format!("lxf{i}"), "cargo check", ToolStatus::Failed, Some(101))), MonitorOutcome::None);
+        }
+        assert_eq!(mon.observe(&edit("lf2", "src/x.rs")), MonitorOutcome::None);
         assert_eq!(
-            mon.observe(&exec("lx2", "cargo check", ToolStatus::Done, Some(0))),
+            mon.observe(&exec("lxf2", "cargo check", ToolStatus::Failed, Some(101))),
             MonitorOutcome::Nudge(NudgeReason::Loop)
         );
 

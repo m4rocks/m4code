@@ -21,7 +21,7 @@ describe("classifyNotice", () => {
   it("classifies advisor nudges as subtle info notices", () => {
     expect(
       classifyNotice({
-        text: "Nudged the agent to consult the advisor (3 recent tool failures).",
+        text: "Nudged the agent to consult the advisor (3 consecutive tool failures).",
         error: false,
         event: null,
       }),

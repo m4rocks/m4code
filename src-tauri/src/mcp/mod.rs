@@ -304,7 +304,7 @@ const MODEL_ROUTING: &str = "Never invoke another model through a CLI, script or
 Use only m4code MCP for that. If unavailable, report the limitation.";
 
 const DELEGATION: &str = " Always prefer m4code's workflow tools over built-in subagents, provider-native advisors/workflows, or ad-hoc loops. \
-Proactively consult ask_advisor (with a short question and only decisive context) whenever you face a non-trivial design choice, tricky root cause, uncertainty, independent diff review, or after more than one failed attempt — a quick read-only second opinion from a strong model beats guessing or looping. \
+Proactively consult ask_advisor (with a short question and only decisive context) whenever you face a non-trivial design choice, tricky root cause, uncertainty, independent diff review, or after 3 consecutive failed attempts at the same step — a quick read-only second opinion from a strong model beats guessing or looping. \
 Prefer scout_context before bulk reads on broad unfamiliar code and reuse any supplied Context Pack. \
 Prefer offload_fix for repeated mechanical check failures when edits are allowed. \
 For other delegated work, always use spawn_subagent rather than your own subagent or task tools. \
