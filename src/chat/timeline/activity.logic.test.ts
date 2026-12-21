@@ -2,7 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import type { ToolCall } from "@/protocol/ToolCall";
 
-import { failedSteps, workSummary } from "./activity.logic";
+import { failedSteps, noticeSummary, workSummary } from "./activity.logic";
 import type { ActivityStep } from "./fold.logic";
 
 function step(index: number, call: Partial<ToolCall>): ActivityStep {
@@ -36,5 +36,18 @@ describe("settled activity", () => {
     const read = step(1, { kind: "read" });
     expect(workSummary([start])).toBeNull();
     expect(workSummary([start, read])).toBe("explored 1 item");
+  });
+});
+
+
+describe("notice summary", () => {
+  it("keeps first occurrence order, counts repeats and stacks each kind once", () => {
+    const notice = (index: number, kind: "advisor" | "compaction", label: string): ActivityStep => ({
+      kind: "notice", key: `n${index}`, index, text: label,
+      notice: { kind, label, active: false, boundary: kind === "compaction" },
+    });
+    expect(noticeSummary([notice(0, "advisor", "advisor nudged"), command(1, 0), notice(2, "compaction", "compacted"), notice(3, "advisor", "advisor nudged")]))
+      .toEqual({ kinds: ["advisor", "compaction"], text: "Advisor nudged ×2, compacted" });
+    expect(noticeSummary([command(0, 0)])).toBeNull();
   });
 });

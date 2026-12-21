@@ -29,6 +29,7 @@ export interface NoticeCardProps {
   title?: ReactNode;
   /** Single-line notice body, or secondary line under `title`. */
   description?: ReactNode;
+  wrapDescription?: boolean;
   badge?: ReactNode;
   action?: ReactNode;
   /** Makes the primary card surface clickable (e.g. opening the linked subagent split pane). */
@@ -44,6 +45,7 @@ export function NoticeCard({
   tone,
   title,
   description,
+  wrapDescription = false,
   badge,
   action,
   onClick,
@@ -68,7 +70,7 @@ export function NoticeCard({
           <span className="min-w-0 truncate text-[11.5px] leading-[1.35] text-muted-foreground">{description}</span>
         </span>
       ) : (
-        <span className={cn("min-w-0 flex-1 truncate text-left text-[12px] leading-[1.35]", title !== undefined && title !== null ? titleColor : descriptionColor)}>
+        <span className={cn("min-w-0 flex-1 text-left text-[12px] leading-[1.35]", wrapDescription ? "whitespace-normal break-words" : "truncate", title !== undefined && title !== null ? titleColor : descriptionColor)}>
           {description ?? title}
         </span>
       )}
