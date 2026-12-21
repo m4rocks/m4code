@@ -213,21 +213,70 @@ pub fn allowed_tools(off: &[&str]) -> Vec<String> {
         .collect()
 }
 
-/// Whether a tool call's title is one of m4code's own tools and nothing else, as a harness names it
-/// (`m4code: list_models`, `m4code_list_models`, `mcp__m4code__list_models`, and Antigravity's
-/// `Run mcp_m4code_list_models` for a server it loads eagerly). Their permission prompts are answered yes: the
-/// instructions already limit them to what the user asked for. The whole title must match, because a shell command or
-/// a file path can contain the same words. Antigravity's `MCP Tool list_models`, for a server it loads lazily, names
-/// no server and comes as `execute`, so it is left to the user.
-/// `CHECK_TOOLS` (`run_check`) is explicitly excluded so shell commands are never silently auto-approved.
+/// Whether `tool` is one of m4code's built-in MCP tools (including `run_check` and `workspace_context`).
+fn is_known_tool(tool: &str) -> bool {
+    OWN_TOOLS.contains(&tool)
+        || MODEL_TOOLS.contains(&tool)
+        || INTERACTIVE_TOOLS.contains(&tool)
+        || ARCHITECTURE_TOOLS.contains(&tool)
+        || LSP_TOOLS.contains(&tool)
+        || CHECK_TOOLS.contains(&tool)
+        || BRIDGE_TOOLS.contains(&tool)
+        || SUBAGENT_TOOLS.contains(&tool)
+        || ASYMMETRIC_TOOLS.contains(&tool)
+        || tool == "workspace_context"
+}
+
+/// Extract the bare tool name from a title/name emitted by any harness for m4code's MCP server.
+pub(crate) fn m4code_tool_name(title: &str) -> Option<&str> {
+    let title = title.trim();
+    const UNAMBIGUOUS: [&str; 7] = [
+        "mcp__m4code__",
+        "Run mcp_m4code_",
+        "Run mcp_m4code.",
+        "mcp_m4code.",
+        "mcp_m4code_",
+        "mcp.m4code.",
+        "m4code: ",
+    ];
+    if let Some(rest) = UNAMBIGUOUS.iter().find_map(|prefix| title.strip_prefix(prefix)) {
+        if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+            return Some(rest);
+        }
+        return None;
+    }
+    const AMBIGUOUS: [&str; 4] = ["m4code__", "m4code_", "m4code.", "m4code/"];
+    AMBIGUOUS.iter().find_map(|prefix| title.strip_prefix(prefix)).filter(|rest| is_known_tool(rest))
+}
+
 /// Whether `title` names m4code's MCP tool `tool` (and nothing else), in any harness's title format.
 pub(crate) fn is_named_tool(title: &str, tool: &str) -> bool {
     let title = title.trim();
-    ["mcp__m4code__", "m4code: ", "m4code_", "m4code.", "m4code/", "m4code__", "Run mcp_m4code_"]
-        .iter()
-        .any(|prefix| title.strip_prefix(prefix) == Some(tool))
+    [
+        "mcp__m4code__",
+        "Run mcp_m4code_",
+        "Run mcp_m4code.",
+        "mcp_m4code.",
+        "mcp_m4code_",
+        "mcp.m4code.",
+        "m4code: ",
+        "m4code__",
+        "m4code_",
+        "m4code.",
+        "m4code/",
+    ]
+    .iter()
+    .any(|prefix| title.strip_prefix(prefix) == Some(tool))
 }
 
+/// Whether a tool call's title is one of m4code's own tools and nothing else, as a harness names it
+/// (`m4code: list_models`, `m4code_list_models`, `mcp__m4code__list_models`, `mcp.m4code.list_models`, and
+/// Antigravity's `mcp_m4code.list_models`, `mcp_m4code_list_models`, `Run mcp_m4code_list_models` /
+/// `Run mcp_m4code.list_models`). Their permission prompts are answered yes: the instructions already limit them to
+/// what the user asked for. The whole title must match, because a shell command or a file path can contain the same
+/// words. Antigravity's `MCP Tool list_models`, for a server it loads lazily, names no server and comes as `execute`,
+/// so it is left to the user.
+/// `CHECK_TOOLS` (`run_check`) is explicitly excluded so shell commands are never silently auto-approved.
 pub fn is_own_tool(title: &str) -> bool {
     OWN_TOOLS.iter()
         .chain(&MODEL_TOOLS)
@@ -1409,6 +1458,28 @@ mod tests {
         }
         assert!(is_named_tool("m4code: ask_advisor", "ask_advisor"));
         assert!(is_named_tool("mcp__m4code__ask_advisor", "ask_advisor"));
+        assert!(is_named_tool("mcp_m4code.ask_advisor", "ask_advisor"));
         assert!(!is_named_tool("Bash ask_advisor", "ask_advisor"));
+
+        for title in [
+            "mcp__m4code__ask_advisor",
+            "mcp_m4code.ask_advisor",
+            "mcp_m4code_ask_advisor",
+            "Run mcp_m4code_ask_advisor",
+            "Run mcp_m4code.ask_advisor",
+            "mcp.m4code.ask_advisor",
+            "m4code: ask_advisor",
+            "m4code_ask_advisor",
+            "m4code.ask_advisor",
+            "m4code/ask_advisor",
+            "m4code__ask_advisor",
+        ] {
+            assert_eq!(m4code_tool_name(title), Some("ask_advisor"), "{title}");
+        }
+        assert_eq!(m4code_tool_name("mcp_m4code.run_check"), Some("run_check"));
+        assert!(is_own_tool("mcp_m4code.list_models"));
+        assert!(!is_own_tool("mcp_m4code.run_check"));
+        assert_eq!(m4code_tool_name("m4code.rs"), None);
+        assert_eq!(m4code_tool_name("m4code/src/main.rs"), None);
     }
 }
