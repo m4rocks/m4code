@@ -258,11 +258,29 @@ async fn write(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
     struct Params {
         path: String,
         text: String,
+        /// What the file held when the editor read it. Saving over anything newer would undo it unseen.
+        #[serde(default)]
+        expected: Option<String>,
+        /// Puts a deleted file back, and so refuses one that something else has put there since.
+        #[serde(default)]
+        absent: bool,
     }
     let params: Params = parse(params)?;
     let path = guarded(host, &params.path)?;
-    let text = params.text;
-    run(move || write_atomic(&path, &text)).await?;
+    run(move || {
+        if params.absent && std::fs::symlink_metadata(&path).is_ok() {
+            return Err(RpcError::new(ErrorCode::Conflict, "This file was written again since it was deleted."));
+        }
+        if let Some(expected) = params.expected {
+            if !path.is_file() {
+                return Err(RpcError::new(ErrorCode::Conflict, "This file was deleted since you opened it."));
+            }
+            if read_file(&path)?["text"].as_str() != Some(&expected) {
+                return Err(RpcError::new(ErrorCode::Conflict, "This file changed on disk since you opened it."));
+            }
+        }
+        write_atomic(&path, &params.text)
+    }).await?;
     Ok(Value::Null)
 }
 
@@ -600,6 +618,29 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[tokio::test]
+    async fn a_save_over_newer_text_is_refused() {
+        let (host, dir) = host();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, "read").unwrap();
+        let save = |text: &'static str, expected: &'static str| ask(&host, "files.write", json!({"path": path, "text": text, "expected": expected}));
+        save("mine", "read").await.unwrap();
+        std::fs::write(&path, "the agent's").unwrap();
+        assert_eq!(save("mine again", "mine").await.unwrap_err().code, ErrorCode::Conflict);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "the agent's");
+        save("mine again", "the agent's").await.unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "mine again");
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(save("mine", "mine again").await.unwrap_err().code, ErrorCode::Conflict);
+        assert!(!path.exists(), "a deleted file is not put back unasked");
+        let again = || ask(&host, "files.write", json!({"path": path, "text": "mine", "absent": true}));
+        again().await.unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "mine");
+        std::fs::write(&path, "the agent's").unwrap();
+        assert_eq!(again().await.unwrap_err().code, ErrorCode::Conflict);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "the agent's");
+    }
+
     #[tokio::test]
     async fn deleting_a_link_leaves_its_target_and_a_root_is_never_deleted() {
         let (host, data) = host();

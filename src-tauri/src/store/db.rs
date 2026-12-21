@@ -339,6 +339,12 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("0017_pending_handoffs", r#"
         CREATE TABLE pending_handoffs (id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, message TEXT NOT NULL, target TEXT NOT NULL);
     "#),
+    ("0018_entry_attachments", r#"
+        CREATE TABLE entry_attachments (
+            thread_id TEXT NOT NULL, position INTEGER NOT NULL, ordinal INTEGER NOT NULL, attachment_id TEXT NOT NULL,
+            PRIMARY KEY (thread_id, position, ordinal)
+        );
+    "#),
 ];
 
 pub struct Db(Mutex<Connection>);
@@ -396,10 +402,6 @@ impl Stamp {
         }
     }
 }
-
-/// How long a claimed command id is held for the call that claimed it: past this the call is taken for dead and a
-/// retry may run, so a host that died mid-call cannot block a command id forever.
-const CLAIM_MS: i64 = 10 * 60 * 1000;
 
 /// A linked peer host stored in the `peers` table.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -474,11 +476,9 @@ impl Db {
         }).optional().ok().flatten()
     }
 
-    /// Take a command id for this call; false when another call already runs it or holds its result. A claim left
-    /// behind by a host that died heals after [`CLAIM_MS`].
+    /// Take a command id for this call; false when another call already runs it or holds its result.
     pub fn claim_command(&self, command_id: &str, thread_id: Option<&str>) -> bool {
         let connection = self.lock();
-        let _ = connection.execute("DELETE FROM command_receipts WHERE result_sequence = 0 AND created_at < ?1", [now_ms() - CLAIM_MS]);
         connection.execute(
             "INSERT OR IGNORE INTO command_receipts (command_id, thread_id, result_sequence, result, created_at) VALUES (?1, ?2, 0, 'null', ?3)",
             params![command_id, thread_id, now_ms()],
@@ -494,6 +494,11 @@ impl Db {
     /// Drop a claim whose call did not finish, so a retry may run it.
     pub fn release_command(&self, command_id: &str) {
         let _ = self.lock().execute("DELETE FROM command_receipts WHERE command_id = ?1 AND result_sequence = 0", [command_id]);
+    }
+
+    /// Drop every open claim, as the host starts: the calls that held them died with the last one.
+    pub fn release_all_commands(&self) {
+        let _ = self.lock().execute("DELETE FROM command_receipts WHERE result_sequence = 0", []);
     }
 
     /// Record a command's event and its receipt in one transaction, so a retry of `command_id` returns this result.
@@ -513,10 +518,13 @@ impl Db {
         Ok(sequence)
     }
 
-    /// Keep a day of events; receipts stay until their thread goes.
-    pub fn prune_events(&self) {
-        let cutoff = now_ms() - 24 * 3600 * 1000;
-        let _ = self.lock().execute("DELETE FROM events WHERE at < ?1 AND kind != 'thread.created'", [cutoff]);
+    /// Drop the results of commands about no thread once nobody can still be retrying them. A thread's own receipts
+    /// stay until it goes.
+    pub fn prune_receipts(&self, before: i64) {
+        let _ = self.lock().execute(
+            "DELETE FROM command_receipts WHERE thread_id IS NULL AND result_sequence > 0 AND created_at < ?1",
+            [before],
+        );
     }
 
     // ---- projects -----------------------------------------------------------------------------------------------
@@ -767,6 +775,7 @@ impl Db {
             "DELETE FROM command_receipts WHERE thread_id = ?1",
             "DELETE FROM effects WHERE thread_id = ?1",
             "DELETE FROM attachments WHERE thread_id = ?1",
+            "DELETE FROM entry_attachments WHERE thread_id = ?1",
             "DELETE FROM queued_messages WHERE thread_id = ?1",
             "DELETE FROM pending_handoffs WHERE thread_id = ?1",
             "DELETE FROM runs WHERE thread_id = ?1",
@@ -1082,6 +1091,21 @@ impl Db {
         out
     }
 
+    /// Change a thread's metadata under one lock, so two writers that own different keys never undo each other.
+    /// `change` must not use the store: its lock is held.
+    pub fn update_thread_meta<R>(&self, thread_id: &str, change: impl FnOnce(&mut Value) -> R) -> R {
+        let connection = self.lock();
+        let stored = connection.query_row("SELECT meta FROM threads WHERE id = ?1", [thread_id], |r| r.get::<_, String>(0)).optional().ok().flatten()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok()).unwrap_or_else(|| Value::Object(Default::default()));
+        let mut meta = stored.clone();
+        let result = change(&mut meta);
+        if meta != stored {
+            let _ = connection.execute("UPDATE threads SET meta = ?2 WHERE id = ?1", params![thread_id, meta.to_string()]);
+        }
+        result
+    }
+
+    /// Replace a thread's metadata whole. Only for a thread nothing else writes yet; see `update_thread_meta`.
     pub fn set_thread_meta(&self, thread_id: &str, meta: &Value) {
         let _ = self.lock().execute("UPDATE threads SET meta = ?2 WHERE id = ?1", params![thread_id, meta.to_string()]);
     }
@@ -1132,6 +1156,7 @@ impl Db {
             }
         }
         let _ = tx.execute("DELETE FROM thread_items WHERE thread_id = ?1 AND position >= ?2", params![thread_id, len as i64]);
+        let _ = tx.execute("DELETE FROM entry_attachments WHERE thread_id = ?1 AND position >= ?2", params![thread_id, len as i64]);
         let _ = tx.commit();
     }
 
@@ -1291,6 +1316,54 @@ impl Db {
             "INSERT INTO attachments (id, sha256, name, mime, bytes, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![id, sha, name, mime, bytes as i64, expires],
         );
+    }
+
+    /// The files the user message at `position` went out with, so a retry or a rewind can bring them back.
+    pub fn set_entry_attachments(&self, thread_id: &str, position: usize, ids: &[String]) {
+        let mut connection = self.lock();
+        let Ok(tx) = connection.transaction() else { return };
+        let _ = tx.execute("DELETE FROM entry_attachments WHERE thread_id = ?1 AND position = ?2", params![thread_id, position as i64]);
+        for (ordinal, id) in ids.iter().enumerate() {
+            let _ = tx.execute(
+                "INSERT INTO entry_attachments (thread_id, position, ordinal, attachment_id) VALUES (?1, ?2, ?3, ?4)",
+                params![thread_id, position as i64, ordinal as i64, id],
+            );
+        }
+        let _ = tx.commit();
+    }
+
+    pub fn entry_attachments(&self, thread_id: &str, position: usize) -> Vec<String> {
+        let connection = self.lock();
+        let mut statement = connection.prepare("SELECT attachment_id FROM entry_attachments WHERE thread_id = ?1 AND position = ?2 ORDER BY ordinal").unwrap();
+        statement.query_map(params![thread_id, position as i64], |r| r.get(0)).unwrap().filter_map(Result::ok).collect()
+    }
+
+    /// Give a fork its own record of the files the first `len` entries went out with. The rows are copies, since a file
+    /// belongs to one session and goes when that session is deleted.
+    pub fn copy_entry_attachments(&self, from: &str, to: &str, len: usize) {
+        let mut connection = self.lock();
+        let Ok(tx) = connection.transaction() else { return };
+        let rows: Vec<(i64, i64, String)> = {
+            let mut statement = tx.prepare("SELECT position, ordinal, attachment_id FROM entry_attachments WHERE thread_id = ?1 AND position < ?2").unwrap();
+            statement.query_map(params![from, len as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().filter_map(Result::ok).collect()
+        };
+        for (position, ordinal, id) in rows {
+            let copy = uuid::Uuid::now_v7().to_string();
+            let _ = tx.execute(
+                "INSERT INTO attachments (id, sha256, name, mime, bytes, state, thread_id)
+                 SELECT ?2, sha256, name, mime, bytes, 'claimed', ?3 FROM attachments WHERE id = ?1",
+                params![id, copy, to],
+            );
+            let _ = tx.execute(
+                "INSERT INTO entry_attachments (thread_id, position, ordinal, attachment_id) VALUES (?1, ?2, ?3, ?4)",
+                params![to, position, ordinal, copy],
+            );
+        }
+        let _ = tx.commit();
+    }
+
+    pub fn attachment_sha(&self, id: &str) -> Option<String> {
+        self.lock().query_row("SELECT sha256 FROM attachments WHERE id = ?1", [id], |r| r.get(0)).optional().ok().flatten()
     }
 
     /// `(sha256, name, mime)` of an attachment, claiming it for the thread so the sweep keeps it.
@@ -1683,6 +1756,65 @@ mod tests {
         assert_eq!(db.receipt("c1"), Some((first, serde_json::json!({"ok": 1}))));
         assert!(!db.command_pending("c1"));
         assert!(!db.claim_command("c1", Some("t1")), "a finished command keeps its id");
+    }
+
+    #[test]
+    fn a_messages_files_stay_with_its_entry_until_it_is_cut() {
+        let db = Db::in_memory();
+        db.insert_thread(&ThreadSummary { id: "t".into(), cwd: "/w".into(), ..Default::default() }).unwrap();
+        db.set_entry_attachments("t", 0, &["b".into(), "a".into()]);
+        db.set_entry_attachments("t", 4, &["c".into()]);
+        assert_eq!(db.entry_attachments("t", 0), ["b", "a"]);
+        db.save_entries("t", &[], 4);
+        assert_eq!((db.entry_attachments("t", 0).len(), db.entry_attachments("t", 4).len()), (2, 0));
+    }
+
+    #[test]
+    fn a_fork_keeps_its_files_when_the_session_it_came_from_is_deleted() {
+        let db = Db::in_memory();
+        for id in ["source", "fork"] {
+            db.insert_thread(&ThreadSummary { id: id.into(), cwd: "/w".into(), ..Default::default() }).unwrap();
+        }
+        for id in ["a", "b", "late"] {
+            db.add_attachment(id, &format!("sha-{id}"), "a.png", "image/png", 1);
+            db.claim_attachment(id, "source");
+        }
+        db.set_entry_attachments("source", 0, &["b".into(), "a".into()]);
+        db.set_entry_attachments("source", 4, &["late".into()]);
+        db.copy_entry_attachments("source", "fork", 4);
+        db.delete_thread("source");
+        let shas: Vec<_> = db.entry_attachments("fork", 0).iter().map(|id| db.attachment_sha(id)).collect();
+        assert_eq!(shas, [Some("sha-b".to_string()), Some("sha-a".to_string())]);
+        assert!(db.entry_attachments("fork", 4).is_empty(), "past where the fork was cut");
+    }
+
+    #[test]
+    fn two_writers_of_a_threads_metadata_keep_each_others_keys() {
+        let db = std::sync::Arc::new(Db::in_memory());
+        db.insert_thread(&ThreadSummary { id: "t".into(), cwd: "/w".into(), ..Default::default() }).unwrap();
+        std::thread::scope(|scope| {
+            for key in ["a", "b"] {
+                let db = db.clone();
+                scope.spawn(move || for _ in 0..200 {
+                    db.update_thread_meta("t", |meta| meta[key] = serde_json::json!(meta[key].as_i64().unwrap_or(0) + 1));
+                });
+            }
+        });
+        assert_eq!(db.thread_meta("t"), serde_json::json!({"a": 200, "b": 200}));
+    }
+
+    #[test]
+    fn old_results_of_commands_about_no_thread_are_pruned() {
+        let db = Db::in_memory();
+        for (id, thread) in [("free", None), ("owned", Some("t"))] {
+            assert!(db.claim_command(id, thread));
+            db.commit_command(id, thread, "k", &Value::Null, &serde_json::json!(1)).unwrap();
+        }
+        assert!(db.claim_command("open", None));
+        db.prune_receipts(now_ms() + 1);
+        assert!(db.receipt("free").is_none() && db.receipt("owned").is_some() && db.command_pending("open"));
+        db.release_all_commands();
+        assert!(!db.command_pending("open") && db.receipt("owned").is_some());
     }
 
     #[test]

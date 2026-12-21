@@ -36,6 +36,9 @@ use crate::store::db::{Db, now_ms};
 #[derive(Clone, Debug)]
 pub struct Published {
     pub thread: Option<String>,
+    /// The one socket the event is for: the output of a terminal or a language server that socket opened. Decided
+    /// when it is published, since the terminal may be gone by the time a socket's queue reaches it.
+    pub socket: Option<String>,
     pub event: Event,
     pub native_only: bool,
 }
@@ -44,6 +47,8 @@ const UPDATE_BUSY: &str = "Finish active sessions, clear queued messages and clo
 
 pub struct Host {
     pub db: Db,
+    /// Held while an upload stores its file and its row, and while the sweep deletes files no row names.
+    pub blobs: Mutex<()>,
     pub data: PathBuf,
     pub environment_id: String,
     pub host_name: String,
@@ -78,7 +83,9 @@ pub struct Host {
     /// Last error from `tailscale serve`, shown in Setup / Devices when HTTPS Serve could not be enabled.
     tailscale_https_error: Mutex<Option<String>>,
     /// Serialize incoming skill revisions across the filesystem work and its sync timestamp.
+    /// Held while the managed skills change, by the user or by a linked device.
     skill_sync: tokio::sync::Mutex<()>,
+    settings_edits: Mutex<()>,
     /// Peers learned transitively through directly linked peers.
     discovered_peers: Mutex<HashMap<String, peers::DiscoveredPeer>>,
     /// Active WebSocket connections mapped to their paired device id.
@@ -135,6 +142,7 @@ impl Host {
     pub fn open(data: PathBuf) -> Result<Arc<Self>, String> {
         std::fs::create_dir_all(data.join("blobs")).map_err(|e| format!("Could not create {}: {e}", data.display()))?;
         let db = Db::open(&Db::path(&data))?;
+        db.release_all_commands();
         migrate_scout_setting(&db);
         let environment_id = match db.setting("host", "environmentId").and_then(|v| v.as_str().map(String::from)) {
             Some(id) => id,
@@ -176,6 +184,7 @@ impl Host {
             public_url: Default::default(),
             tailscale_https_error: Default::default(),
             skill_sync: Default::default(),
+            settings_edits: Default::default(),
             discovered_peers: Default::default(),
             active_connections: Default::default(),
             visible_connections: Default::default(),
@@ -189,6 +198,7 @@ impl Host {
             failed_pulls: Default::default(),
             wake_lock: Default::default(),
             queue_holds: Default::default(),
+            blobs: Default::default(),
             watched_sends: Default::default(),
         });
         host.recover();
@@ -482,11 +492,16 @@ impl Host {
     }
 
     pub fn publish(&self, event: Event) {
-        let _ = self.events.send(Published { thread: None, event, native_only: false });
+        let _ = self.events.send(Published { thread: None, socket: None, event, native_only: false });
     }
 
     pub fn publish_thread(&self, event: Event, thread: &str) {
-        let _ = self.events.send(Published { thread: Some(thread.to_string()), event, native_only: false });
+        let _ = self.events.send(Published { thread: Some(thread.to_string()), socket: None, event, native_only: false });
+    }
+
+    /// Publish to the socket that owns what the event is about, or to every socket when none does (a host job's).
+    pub fn publish_to(&self, event: Event, socket: Option<&str>) {
+        let _ = self.events.send(Published { thread: None, socket: socket.map(String::from), event, native_only: false });
     }
 
     // ---- settings -----------------------------------------------------------------------------------------------
@@ -582,6 +597,16 @@ impl Host {
     pub fn set_settings(&self, updates: &[(String, Value)]) -> Result<(), String> {
         let refs: Vec<(&str, &Value)> = updates.iter().map(|(p, v)| (p.as_str(), v)).collect();
         self.apply_setting_updates(&refs, true)
+    }
+
+    /// Read the settings, change them and save what changed, one such edit at a time: agents report their models at the
+    /// same moment as a rule, into the same maps, and each would otherwise put back what the other had not seen yet.
+    pub fn edit_settings(&self, change: impl FnOnce(&mut crate::store::Settings)) -> Result<(), String> {
+        let _editing = self.settings_edits.lock().unwrap();
+        let before = self.settings();
+        let mut after = before.clone();
+        change(&mut after);
+        self.save_settings(&before, &after)
     }
 
     /// Write what changed between two settings values, one top-level key at a time, through `set_setting`, which
@@ -786,6 +811,34 @@ impl Host {
         sessions.entry(id.to_string()).or_insert_with(|| session::spawn(self.clone(), id.to_string())).clone()
     }
 
+    /// Hand `command` to the thread's session, started when there is none. An actor that lets go of the thread in
+    /// between refuses it, and the next one takes it.
+    pub(crate) fn tell(self: &Arc<Self>, id: &str, mut command: session::Command) {
+        while let Err(refused) = self.session(id).offer(command) {
+            if self.db.thread(id).is_none() {
+                return;
+            }
+            command = *refused;
+            // An actor lets go of its thread as it closes; one whose task died instead is still in the map.
+            self.sessions.lock().unwrap().retain(|key, handle| key != id || !handle.is_closed());
+        }
+    }
+
+    /// Send a message to the thread's session.
+    pub(crate) fn deliver(self: &Arc<Self>, id: &str, message: crate::protocol::QueuedMessage, steer: bool) {
+        self.tell(id, session::Command::Send(message, steer));
+    }
+
+    /// Forget a session whose actor is ending. `last` closes its channel and keeps what was still in it, while no
+    /// caller can be handed this actor or start the next one.
+    pub(crate) fn retire_session<R>(&self, id: &str, last: impl FnOnce() -> R) -> R {
+        let mut sessions = self.sessions.lock().unwrap();
+        let result = last();
+        sessions.remove(id);
+        self.live.lock().unwrap().remove(id);
+        result
+    }
+
     pub fn running_session(&self, id: &str) -> Option<session::Handle> {
         self.sessions.lock().unwrap().get(id).cloned()
     }
@@ -957,7 +1010,7 @@ impl Host {
         // Decide once for both delivery paths. The native shell handles its own focus and notification policy.
         let native_only = kind != NotifyKind::Info && !self.visible_connections.lock().unwrap().is_empty();
         let event = Event::Notify { thread_id: thread_id.map(String::from), title: title.into(), body: body.into(), kind };
-        let _ = self.events.send(Published { thread: None, event, native_only });
+        let _ = self.events.send(Published { thread: None, socket: None, event, native_only });
         if !native_only && kind != NotifyKind::Info {
             push::deliver(self, thread_id, title, body, kind);
         }
@@ -969,6 +1022,16 @@ impl Host {
     }
 
     // ---- attachments --------------------------------------------------------------------------------------------
+
+    /// Refuse a message that names an attachment this host does not have (uploaded to another device, or expired in
+    /// an old draft), so it is never sent without what the user attached to it.
+    pub fn check_attachments(&self, ids: &[String]) -> Result<(), RpcError> {
+        let missing = ids.iter().any(|id| self.db.attachment_sha(id).is_none_or(|sha| !self.blob_path(&sha).is_file()));
+        if missing {
+            return Err(RpcError::new(ErrorCode::NotFound, "An attachment is no longer available on this device. Remove it and attach it again."));
+        }
+        Ok(())
+    }
 
     pub fn blob_path(&self, sha: &str) -> PathBuf {
         self.data.join("blobs").join(sha)
@@ -1097,11 +1160,11 @@ impl Host {
             match found {
                 Ok(catalog) => {
                     host.lookup_errors.lock().unwrap().remove(&harness);
-                    let before = host.settings();
-                    let mut after = before.clone();
-                    after.set_harness_models(harness, catalog.models);
-                    after.set_harness_modes(harness, catalog.modes);
-                    if let Err(why) = host.save_settings(&before, &after) {
+                    let saved = host.edit_settings(|settings| {
+                        settings.set_harness_models(harness, catalog.models);
+                        settings.set_harness_modes(harness, catalog.modes);
+                    });
+                    if let Err(why) = saved {
                         tracing::warn!(harness = harness.key(), %why, "the models a harness listed were not saved");
                     }
                 }
@@ -1401,9 +1464,9 @@ pub async fn start(options: Options) -> Result<Launch, String> {
     let warm = host.clone();
     std::thread::spawn(move || warm.refresh_harnesses());
     host.refresh_models();
-    // Deliver any messages that were queued before the previous host stopped, once each.
+    // Deliver any messages that were queued before the previous host stopped, once each. Not what the user stopped.
     for thread in host.db.threads() {
-        if !host.db.queued(&thread.id).is_empty() {
+        if !session::queue_stopped(&host, &thread.id) && !host.db.queued(&thread.id).is_empty() {
             host.session(&thread.id);
         }
     }

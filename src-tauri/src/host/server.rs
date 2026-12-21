@@ -304,6 +304,12 @@ fn identify(host: &Host, headers: &HeaderMap, query: Option<&str>) -> Result<(Id
     Ok((identity, token))
 }
 
+/// `identify`, refusing a device that lacks `scope`, as `rpc::dispatch` does for a call.
+fn identify_for(host: &Host, headers: &HeaderMap, query: Option<&str>, scope: &str) -> Result<(), (StatusCode, &'static str)> {
+    let (identity, _) = identify(host, headers, query)?;
+    if identity.allows(scope) { Ok(()) } else { Err((StatusCode::FORBIDDEN, "This device may not do that.")) }
+}
+
 fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
     headers.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(';'))
         .filter_map(|pair| pair.trim().split_once('=')).find(|(k, _)| *k == name).map(|(_, v)| v.to_string())
@@ -352,7 +358,6 @@ async fn connection(host: Arc<Host>, socket: WebSocket, identity: Identity, toke
     let forward = {
         let client = client.clone();
         let out = out_tx.clone();
-        let host = host.clone();
         let connection = connection.clone();
         tokio::spawn(async move {
             // The socket missed events and has not yet been told to reload: nothing else goes out until it has.
@@ -366,8 +371,7 @@ async fn connection(host: Arc<Host>, socket: WebSocket, identity: Identity, toke
                 {
                     continue;
                 }
-                // A terminal's bytes belong to the socket that opened it.
-                if !host.terminals.visible_to(&published.event, &connection) || !host.language_servers.visible_to(&published.event, &connection) {
+                if published.socket.as_ref().is_some_and(|socket| *socket != connection) {
                     continue;
                 }
                 let message = json!({"jsonrpc": "2.0", "method": "event", "params": published.event}).to_string();
@@ -387,6 +391,8 @@ async fn connection(host: Arc<Host>, socket: WebSocket, identity: Identity, toke
     let mut revalidate = tokio::time::interval(REVALIDATE);
     revalidate.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     revalidate.tick().await;
+    let gone: Arc<std::sync::atomic::AtomicBool> = Default::default();
+    let mut lanes = Lanes::default();
     loop {
         let message = tokio::select! {
             next = stream.next() => match next {
@@ -427,10 +433,11 @@ async fn connection(host: Arc<Host>, socket: WebSocket, identity: Identity, toke
         let host = host.clone();
         let client = client.clone();
         let out = out_tx.clone();
-        let caller = terminals::Caller { connection: connection.clone(), scopes: scopes.clone() };
+        let caller = terminals::Caller { connection: connection.clone(), scopes: scopes.clone(), gone: gone.clone() };
         // Each call runs on its own task so a slow one (a git push) never holds up the socket.
         // Visibility must be applied in socket order and cannot outlive the disconnect guard.
         let presence = method == "host.visibility";
+        let lane = lane_of(&method, &params);
         let call = terminals::as_caller(caller, async move {
             let result = {
                 let mut client = client.lock().await;
@@ -451,16 +458,59 @@ async fn connection(host: Arc<Host>, socket: WebSocket, identity: Identity, toke
         });
         if presence {
             call.await;
+        } else if let Some(lane) = lane {
+            lanes.run(lane, call);
         } else {
             tokio::spawn(call);
         }
     }
     forward.abort();
+    gone.store(true, std::sync::atomic::Ordering::SeqCst);
     // Its terminals belong to this socket: close them so no PTY outlives the connection that drove it.
     terminals::close_of(&host, &connection).await;
     super::lsp::close_of(&host, &connection);
     drop(out_tx);
     let _ = writer.await;
+}
+
+/// The calls that must run in the order they arrived: what is typed into one terminal, and its sizes. A shell that
+/// stopped reading holds up its own typing alone, and never its resize or its close.
+fn lane_of(method: &str, params: &Value) -> Option<String> {
+    matches!(method, "terminal.input" | "terminal.resize").then(|| format!("{method} {}", params["id"].as_str().unwrap_or_default()))
+}
+
+type LaneCall = futures::future::BoxFuture<'static, ()>;
+
+/// One socket's ordered calls, a task per lane that ends once it has nothing left to run.
+#[derive(Default)]
+struct Lanes(Arc<std::sync::Mutex<std::collections::HashMap<String, std::collections::VecDeque<LaneCall>>>>);
+
+impl Lanes {
+    fn run(&mut self, lane: String, call: impl Future<Output = ()> + Send + 'static) {
+        let mut lanes = self.0.lock().unwrap();
+        // A lane is in the map for as long as its task runs, so a waiting call always has one to take it.
+        if let Some(waiting) = lanes.get_mut(&lane) {
+            waiting.push_back(Box::pin(call));
+            return;
+        }
+        lanes.insert(lane.clone(), Default::default());
+        drop(lanes);
+        let lanes = self.0.clone();
+        let mut next: LaneCall = Box::pin(call);
+        tokio::spawn(async move {
+            loop {
+                next.await;
+                let mut lanes = lanes.lock().unwrap();
+                match lanes.get_mut(&lane).and_then(std::collections::VecDeque::pop_front) {
+                    Some(call) => next = call,
+                    None => {
+                        lanes.remove(&lane);
+                        break;
+                    }
+                }
+            }
+        });
+    }
 }
 
 fn resync() -> String {
@@ -510,36 +560,39 @@ async fn send(out: &tokio::sync::mpsc::Sender<String>, text: String) {
 }
 
 async fn upload(State(host): State<Arc<Host>>, headers: HeaderMap, body: Bytes) -> Response {
-    if let Err((status, why)) = identify(&host, &headers, None) {
+    if let Err((status, why)) = identify_for(&host, &headers, None, "write") {
         return (status, why).into_response();
     }
     if body.len() > MAX_UPLOAD {
         return (StatusCode::PAYLOAD_TOO_LARGE, "Attachments are limited to 50 MB.").into_response();
     }
     // Hashing and writing up to 50 MB is blocking work: off the async workers, so the sockets they serve keep moving.
-    let store = {
-        let host = host.clone();
-        let body = body.clone();
-        tokio::task::spawn_blocking(move || -> Result<String, String> {
+    let name = headers.get(FILE_NAME).and_then(|v| v.to_str().ok()).map(percent_decode).unwrap_or_else(|| "file".into());
+    let mime = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("application/octet-stream").to_string();
+    let attachment = crate::protocol::Attachment { id: uuid::Uuid::now_v7().to_string(), name, mime, bytes: body.len() as u64 };
+    let stored = {
+        let attachment = attachment.clone();
+        tokio::task::spawn_blocking(move || -> Result<(), String> {
             use sha2::{Digest, Sha256};
             let sha: String = Sha256::digest(&body).iter().map(|b| format!("{b:02x}")).collect();
             let path = host.blob_path(&sha);
+            // The file and its row go in together: the sweep would delete a file it finds no row for.
+            let _blobs = host.blobs.lock().unwrap();
             if !path.exists() {
-                std::fs::write(&path, &body).map_err(|error| error.to_string())?;
+                // Written beside it first, so a host that stops halfway never leaves half a file under its hash.
+                let partial = path.with_extension("partial");
+                std::fs::write(&partial, &body).and_then(|()| std::fs::rename(&partial, &path)).map_err(|error| error.to_string())?;
             }
-            Ok(sha)
+            host.db.add_attachment(&attachment.id, &sha, &attachment.name, &attachment.mime, attachment.bytes);
+            Ok(())
         })
+        .await
     };
-    let sha = match store.await {
-        Ok(Ok(sha)) => sha,
-        Ok(Err(error)) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("Could not store the file: {error}")).into_response(),
-        Err(error) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("Could not store the file: {error}")).into_response(),
-    };
-    let name = headers.get(FILE_NAME).and_then(|v| v.to_str().ok()).map(percent_decode).unwrap_or_else(|| "file".into());
-    let mime = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("application/octet-stream").to_string();
-    let id = uuid::Uuid::now_v7().to_string();
-    host.db.add_attachment(&id, &sha, &name, &mime, body.len() as u64);
-    axum::Json(crate::protocol::Attachment { id, name, mime, bytes: body.len() as u64 }).into_response()
+    match stored {
+        Ok(Ok(())) => axum::Json(attachment).into_response(),
+        Ok(Err(error)) => (StatusCode::INTERNAL_SERVER_ERROR, format!("Could not store the file: {error}")).into_response(),
+        Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, format!("Could not store the file: {error}")).into_response(),
+    }
 }
 
 /// An attachment's file name, on an upload and on its download.
@@ -550,7 +603,7 @@ fn percent_decode(text: &str) -> String {
 }
 
 async fn download(State(host): State<Arc<Host>>, headers: HeaderMap, Query(query): Query<TokenQuery>, UrlPath(id): UrlPath<String>) -> Response {
-    if let Err((status, why)) = identify(&host, &headers, query.token.as_deref()) {
+    if let Err((status, why)) = identify_for(&host, &headers, query.token.as_deref(), "read") {
         return (status, why).into_response();
     }
     let found = host.db.lock().query_row("SELECT sha256, mime, name FROM attachments WHERE id = ?1", [&id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))).ok();
@@ -585,7 +638,7 @@ fn image_mime(path: &std::path::Path) -> Option<&'static str> {
 }
 
 async fn download_image(State(host): State<Arc<Host>>, headers: HeaderMap, Query(query): Query<ImageFileQuery>) -> Response {
-    if let Err((status, why)) = identify(&host, &headers, query.token.as_deref()) {
+    if let Err((status, why)) = identify_for(&host, &headers, query.token.as_deref(), "read") {
         return (status, why).into_response();
     }
     let path = match super::workers::files::guarded_image(&host, &query.path) {

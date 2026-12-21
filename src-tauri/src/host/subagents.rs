@@ -413,11 +413,10 @@ fn watch(host: &Arc<Host>, id: &str, since: usize) {
             _ => None,
         };
         hand_off(&id, since, queued, || {
-            let session = host.session(&parent);
             match failed {
-                Some(what) => session.send(Command::ReportLive { message, notice: format!("Subagent {} {what}.", child.title) }),
-                None => session.send(Command::Send(message, false)),
-            };
+                Some(what) => host.tell(&parent, Command::ReportLive { message, notice: format!("Subagent {} {what}.", child.title) }),
+                None => host.deliver(&parent, message, false),
+            }
         });
     });
 }

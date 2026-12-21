@@ -89,16 +89,12 @@ pub(super) fn call(host: &Host, method: &str, p: Value) -> Result<Value, RpcErro
                 Value::Null => Value::Null,
                 model => json!(serde_json::from_value::<crate::store::TextGenerationModel>(model.clone()).map_err(|_| invalid())?),
             };
-            let mut meta = host.db.thread_meta(id);
-            meta["advisorModel"] = model;
-            host.db.set_thread_meta(id, &meta);
+            host.db.update_thread_meta(id, |meta| meta["advisorModel"] = model);
             Ok(json!(true))
         }
         "intelligence.autoEffort" => {
             let id = p["id"].as_str().ok_or_else(invalid)?;
-            let mut meta = host.db.thread_meta(id);
-            meta["autoEffort"] = json!(p["on"] == true);
-            host.db.set_thread_meta(id, &meta);
+            host.db.update_thread_meta(id, |meta| meta["autoEffort"] = json!(p["on"] == true));
             Ok(json!(true))
         }
         "intelligence.nudge" => Ok(nudge(host, p["id"].as_str(), p["harness"].as_str()).unwrap_or(Value::Null)),
@@ -111,7 +107,7 @@ pub(super) fn call(host: &Host, method: &str, p: Value) -> Result<Value, RpcErro
 pub(super) fn record(host: &Host, id: &str, entry: usize, start: i64, result: Option<&Value>, kind: &str) {
     let c = config(host);
     if c["autoEffort"] != true && c["suggestions"] != true { return; }
-    let mut meta = host.db.thread_meta(id);
+    let meta = host.db.thread_meta(id);
     let Some(thread) = host.db.thread(id) else { return };
     let at = now_ms();
     let level = if meta["autoEffort"] == true { meta["autoLevel"].as_str().unwrap_or("Normal") } else { "Manual" };
@@ -133,7 +129,7 @@ pub(super) fn record(host: &Host, id: &str, entry: usize, start: i64, result: Op
         }
         row["written"] = json!(u.cached_write_tokens);
     }
-    match kind {
+    host.db.update_thread_meta(id, |meta| match kind {
         "turn" => {
             if let Some(last) = meta["lastTurnEnd"].as_i64() { row["gap"] = json!((start - last).max(0)); }
             if meta.as_object_mut().and_then(|o| o.remove("cacheBust")).is_some() { row["bust"] = json!(true); }
@@ -149,8 +145,7 @@ pub(super) fn record(host: &Host, id: &str, entry: usize, start: i64, result: Op
         // A compaction rewrites the conversation: whatever comes next starts cold.
         "compact" => { meta["cacheBust"] = json!("compaction"); meta["lastTurnEnd"] = json!(at); }
         _ => {}
-    }
-    host.db.set_thread_meta(id, &meta);
+    });
     if let Err(e) = merge(host, vec![row]) {
         tracing::warn!("Could not record observation: {}", e.message);
     }
@@ -296,10 +291,10 @@ pub(super) fn first_effort(host: &Host, harness: Harness, model: Option<&str>, p
 }
 
 pub(super) fn start_auto(host: &Host, id: &str, level: Level) {
-    let mut meta = host.db.thread_meta(id);
-    meta["autoEffort"] = json!(true);
-    meta["autoLevel"] = json!(level.label());
-    host.db.set_thread_meta(id, &meta);
+    host.db.update_thread_meta(id, |meta| {
+        meta["autoEffort"] = json!(true);
+        meta["autoLevel"] = json!(level.label());
+    });
 }
 
 /// Whether the session's cache is most likely gone: lost for a known reason, or idle past its lifetime.
@@ -319,10 +314,10 @@ fn cold(host: &Host, thread: &ThreadSummary) -> bool {
 /// after the last two turns failed or were undone; on most models it moves only while the cache is cold,
 /// because changing it rereads the whole conversation.
 pub(super) fn next_effort(host: &Host, thread: &ThreadSummary, text: &str) -> Option<String> {
-    let mut meta = host.db.thread_meta(&thread.id);
+    let meta = host.db.thread_meta(&thread.id);
     if config(host)["autoEffort"] != true || meta["autoEffort"] != true || text.trim_start().starts_with('/') { return None; }
-    let hint = meta.as_object_mut().and_then(|o| o.remove("autoHint")).and_then(|h| h.as_str().and_then(Level::parse));
-    if hint.is_some() { host.db.set_thread_meta(&thread.id, &meta); }
+    let hint = host.db.update_thread_meta(&thread.id, |meta| meta.as_object_mut().and_then(|o| o.remove("autoHint")))
+        .and_then(|h| h.as_str().and_then(Level::parse));
     let levels = efforts(host, thread.harness, thread.model.as_deref());
     let current = thread.effort.as_deref();
     let escalate = struggling(host, &thread.id);
@@ -336,10 +331,10 @@ pub(super) fn next_effort(host: &Host, thread: &ThreadSummary, text: &str) -> Op
     if target.is_none() || target.as_deref() == current { return None; }
     let keeps = effort_keeps_cache(host, thread.harness, thread.model.as_deref());
     if !(escalate || keeps || cold(host, thread)) { return None; }
-    let mut meta = host.db.thread_meta(&thread.id);
-    meta["autoLevel"] = json!(level.label());
-    if !keeps { meta["cacheBust"] = json!("effort"); }
-    host.db.set_thread_meta(&thread.id, &meta);
+    host.db.update_thread_meta(&thread.id, |meta| {
+        meta["autoLevel"] = json!(level.label());
+        if !keeps { meta["cacheBust"] = json!("effort"); }
+    });
     target
 }
 
@@ -362,13 +357,14 @@ fn recent(host: &Host, id: &str, n: usize) -> Vec<Value> {
 /// A rewind undoes the turns from `from` on: their observations count against the setting that made them, and the
 /// conversation that follows starts cold.
 pub(super) fn rewound(host: &Host, id: &str, from: usize) {
-    let mut meta = host.db.thread_meta(id);
-    meta["cacheBust"] = json!("rewind");
-    let gone: Vec<String> = meta["observations"].as_object().map(|map| map.iter()
-        .filter(|(index, _)| index.parse::<usize>().is_ok_and(|i| i >= from))
-        .filter_map(|(_, key)| key.as_str().map(str::to_owned)).collect()).unwrap_or_default();
-    if let Some(map) = meta["observations"].as_object_mut() { map.retain(|index, _| index.parse::<usize>().is_ok_and(|i| i < from)); }
-    host.db.set_thread_meta(id, &meta);
+    let gone: Vec<String> = host.db.update_thread_meta(id, |meta| {
+        meta["cacheBust"] = json!("rewind");
+        let gone = meta["observations"].as_object().map(|map| map.iter()
+            .filter(|(index, _)| index.parse::<usize>().is_ok_and(|i| i >= from))
+            .filter_map(|(_, key)| key.as_str().map(str::to_owned)).collect()).unwrap_or_default();
+        if let Some(map) = meta["observations"].as_object_mut() { map.retain(|index, _| index.parse::<usize>().is_ok_and(|i| i < from)); }
+        gone
+    });
     for key in gone {
         let Ok(raw) = host.db.lock().query_row("SELECT data FROM observations WHERE id=?", [&key], |r| r.get::<_, String>(0)) else { continue };
         let Ok(mut row) = serde_json::from_str::<Value>(&raw) else { continue };
@@ -386,18 +382,18 @@ pub(super) fn worker_effort(host: &Host, harness: Harness, model: Option<&str>, 
 
 /// A change that rereads the whole conversation on the next turn: a model change, a manual effort change, a handoff.
 pub(super) fn bust(host: &Host, id: &str, why: &str) {
-    let mut meta = host.db.thread_meta(id);
-    meta["cacheBust"] = json!(why);
-    host.db.set_thread_meta(id, &meta);
+    host.db.update_thread_meta(id, |meta| meta["cacheBust"] = json!(why));
 }
 
 /// The agent's `suggest_effort` hint, applied at the user's next message.
 pub(super) fn hint(host: &Host, id: &str, args: &Value) -> Result<String, String> {
-    let mut meta = host.db.thread_meta(id);
-    if meta["autoEffort"] != true { return Err("Auto effort is off for this session.".into()); }
-    let Some(level) = args["level"].as_str().and_then(Level::parse) else { return Err("Use light, normal or hard.".into()) };
-    meta["autoHint"] = json!(level.label());
-    host.db.set_thread_meta(id, &meta);
+    let level = args["level"].as_str().and_then(Level::parse);
+    host.db.update_thread_meta(id, |meta| {
+        if meta["autoEffort"] != true { return Err("Auto effort is off for this session.".to_string()); }
+        let Some(level) = level else { return Err("Use light, normal or hard.".to_string()) };
+        meta["autoHint"] = json!(level.label());
+        Ok(())
+    })?;
     Ok("Noted. m4code adjusts the effort at the user's next message if it can do so without losing the cache.".into())
 }
 

@@ -35,9 +35,16 @@ tokio::task_local! {
 pub struct Caller {
     pub connection: String,
     pub scopes: Vec<String>,
+    /// Set once the socket has closed. What it opened is closed with it, and a call still running then must not leave
+    /// a terminal or a language server behind.
+    pub gone: Arc<AtomicBool>,
 }
 
 impl Caller {
+    pub fn is_gone(&self) -> bool {
+        self.gone.load(Ordering::SeqCst)
+    }
+
     fn opens_terminals(&self) -> bool {
         self.scopes.iter().any(|scope| scope == "terminal")
     }
@@ -48,7 +55,7 @@ pub async fn as_caller<F: Future>(caller: Caller, work: F) -> F::Output {
     CALLER.scope(caller, work).await
 }
 
-fn caller() -> Option<Caller> {
+pub(super) fn caller() -> Option<Caller> {
     CALLER.try_with(Clone::clone).ok()
 }
 
@@ -133,13 +140,18 @@ pub async fn open_command(
         return Err(RpcError::new(ErrorCode::Forbidden, "This device may not terminal.open (needs the terminal scope)."));
     }
     let id = uuid::Uuid::now_v7().to_string();
-    let owner = caller.map(|caller| caller.connection);
+    let owner = caller.as_ref().map(|caller| caller.connection.clone());
     let opening = Opening { cwd, program, args, cols, rows };
     let started = id.clone();
-    let host = host.clone();
-    tokio::task::spawn_blocking(move || host.terminals.start(&host, started, owner, opening, on_exit))
+    let starting = host.clone();
+    tokio::task::spawn_blocking(move || starting.terminals.start(&starting, started, owner, opening, on_exit))
         .await
         .map_err(stopped)??;
+    // The socket closed while this started, perhaps before the terminal was there for `close_of` to find.
+    if caller.is_some_and(|caller| caller.is_gone()) {
+        end(host, &id).await;
+        return Err(no_such_terminal());
+    }
     Ok(id)
 }
 
@@ -204,15 +216,6 @@ impl Terminals {
         self.owners.lock().unwrap().get(id).cloned()
     }
 
-    /// Whether `event` may go to the socket `connection`. A terminal opened by a socket is that socket's alone; one
-    /// with no owner (opened by a host job, or in a test) still goes everywhere.
-    pub fn visible_to(&self, event: &Event, connection: &str) -> bool {
-        match event {
-            Event::Terminal { id, .. } | Event::TerminalExit { id, .. } => self.owner(id).is_none_or(|owner| owner == connection),
-            _ => true,
-        }
-    }
-
     /// Start `program` in a new PTY and read it on a thread of its own. Creating a process can take a moment, which is
     /// why every caller runs this off the async runtime.
     fn start(
@@ -250,7 +253,7 @@ impl Terminals {
         let exit_code: Arc<Mutex<Option<i32>>> = Arc::new(Mutex::new(None));
         let writer = Arc::new(Mutex::new(writer));
         self.sessions.lock().unwrap().insert(id.clone(), Session { master, writer, killer, closed: closed.clone() });
-        if let Some(owner) = owner {
+        if let Some(owner) = owner.clone() {
             self.owners.lock().unwrap().insert(id.clone(), owner);
         }
         let waiter_terminals = self.clone();
@@ -264,9 +267,8 @@ impl Terminals {
             let session = waiter_terminals.sessions.lock().unwrap().remove(&waiter_id);
             drop(session);
         });
-        let terminals = self.clone();
         let host = host.clone();
-        std::thread::spawn(move || pump(host, terminals, id, reader, exit_code, closed, on_exit));
+        std::thread::spawn(move || pump(host, id, owner, reader, exit_code, closed, on_exit));
         Ok(())
     }
 }
@@ -304,12 +306,11 @@ fn size(cols: u16, rows: u16) -> PtySize {
 }
 
 /// Read the child's output until the PTY closes, publishing what the client draws; then report the exit and forget
-/// the terminal so a closed one holds nothing. The events carry the terminal id, which is how `server.rs` knows whose
-/// socket they belong to.
+/// the terminal so a closed one holds nothing. The events go to `owner`, the socket that opened it.
 fn pump(
     host: Arc<Host>,
-    terminals: Terminals,
     id: String,
+    owner: Option<String>,
     mut reader: Box<dyn Read + Send>,
     exit_code: Arc<Mutex<Option<i32>>>,
     closed: Arc<AtomicBool>,
@@ -324,17 +325,17 @@ fn pump(
                 pending.extend_from_slice(&chunk[..n]);
                 let text = take_text(&mut pending);
                 if !text.is_empty() {
-                    host.publish(Event::Terminal { id: id.clone(), data: text });
+                    host.publish_to(Event::Terminal { id: id.clone(), data: text }, owner.as_deref());
                 }
             }
         }
     }
-    let session = terminals.sessions.lock().unwrap().remove(&id);
+    let session = host.terminals.sessions.lock().unwrap().remove(&id);
     drop(session);
     // A terminal a client closed gets no event: the client knows it closed it.
     if !closed.load(Ordering::Acquire) {
         let code = wait_for_code(&exit_code);
-        host.publish(Event::TerminalExit { id: id.clone(), code });
+        host.publish_to(Event::TerminalExit { id: id.clone(), code }, owner.as_deref());
         if let Some(callback) = on_exit {
             std::thread::spawn(move || callback(code));
         }
@@ -342,9 +343,7 @@ fn pump(
         // Still run cleanup callbacks (e.g. releasing an in-flight guard) when cancelled.
         std::thread::spawn(move || callback(None));
     }
-    // The exit is the last word on this terminal. Its owner is dropped afterwards, so a socket that asks late
-    // sees the event rather than nobody seeing it.
-    terminals.owners.lock().unwrap().remove(&id);
+    host.terminals.owners.lock().unwrap().remove(&id);
 }
 
 /// Wait briefly for the waiter thread to record the exit code when the PTY hits EOF right before `wait()` returns.
@@ -434,7 +433,7 @@ mod tests {
     }
 
     fn socket(connection: &str, scopes: &[&str]) -> Caller {
-        Caller { connection: connection.into(), scopes: scopes.iter().map(|s| s.to_string()).collect() }
+        Caller { connection: connection.into(), scopes: scopes.iter().map(|s| s.to_string()).collect(), gone: Default::default() }
     }
 
     async fn open_on(host: &Arc<Host>, cwd: &Path, connection: &str, scopes: &[&str]) -> Result<String, RpcError> {
@@ -457,15 +456,33 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_terminal_belongs_to_the_socket_that_opened_it() {
+    async fn a_terminals_output_goes_to_the_socket_that_opened_it_to_its_last_word() {
         let (host, data) = host();
+        let mut events = host.subscribe();
         let id = open_on(&host, data.path(), "socket-a", &["read", "terminal"]).await.unwrap();
         assert_eq!(host.terminals.owner(&id).as_deref(), Some("socket-a"));
-        let output = Event::Terminal { id: id.clone(), data: "hi".into() };
-        assert!(host.terminals.visible_to(&output, "socket-a"));
-        assert!(!host.terminals.visible_to(&output, "socket-b"));
-        assert!(!host.terminals.visible_to(&Event::TerminalExit { id: id.clone(), code: Some(0) }, "socket-b"));
-        close_of(&host, "socket-a").await;
+        call(&host, "terminal.input", json!({ "id": id, "data": "echo hi\nexit\n" })).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let published = events.recv().await.unwrap();
+                let exited = matches!(published.event, Event::TerminalExit { .. });
+                if exited || matches!(published.event, Event::Terminal { .. }) {
+                    assert_eq!(published.socket.as_deref(), Some("socket-a"));
+                }
+                if exited {
+                    break;
+                }
+            }
+        }).await.expect("the shell exits");
+    }
+
+    #[tokio::test]
+    async fn a_terminal_whose_socket_closed_while_it_opened_is_ended() {
+        let (host, data) = host();
+        let caller = socket("socket-a", &["terminal"]);
+        caller.gone.store(true, Ordering::SeqCst);
+        as_caller(caller, call(&host, "terminal.open", json!({ "cwd": data.path().to_string_lossy(), "cols": 80, "rows": 24 }))).await.unwrap_err();
+        assert!(!host.terminals.has_sessions());
     }
 
     #[tokio::test]

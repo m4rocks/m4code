@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 
 use super::commit::git_with;
 
-const KEPT: usize = 20;
+/// Snapshots kept per session, newest first.
+const KEPT: usize = 100;
 
 fn prefix(session: &str) -> String {
     format!("refs/m4code/{}", crate::datadir::safe_file_stem(session))
@@ -45,6 +46,17 @@ fn forget_old(root: &Path, session: &str) {
     let Ok(refs) = git_with(root, &["for-each-ref", "--sort=-refname", "--format=%(refname)", &prefix(session)], None, &[]) else { return };
     for name in refs.lines().skip(KEPT) {
         let _ = git_with(root, &["update-ref", "-d", name], None, &[]);
+    }
+}
+
+/// Delete every snapshot of `session`, as it is deleted. Older versions kept each one under a name of its own,
+/// `<session>-<turn>`.
+pub fn forget(cwd: &Path, session: &str) {
+    let Ok(root) = root(cwd) else { return };
+    let prefix = prefix(session);
+    let Ok(refs) = git_with(&root, &["for-each-ref", "--format=delete %(refname)", &prefix, &format!("{prefix}-*/*")], None, &[]) else { return };
+    if !refs.trim().is_empty() {
+        let _ = git_with(&root, &["update-ref", "--stdin"], Some(&refs), &[]);
     }
 }
 

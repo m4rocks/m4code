@@ -77,7 +77,7 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
             if let Some(main) = &main_checkout {
                 guard(host, main)?;
             }
-            Ok(Value::String(remove(host, folder, main_checkout, discard).await?))
+            Ok(Value::String(remove(host, folder, main_checkout, if discard { Losing::Everything } else { Losing::NoChanges }).await?))
         }
         "worktrees.stored" => {
             let threads = host.db.threads();
@@ -361,9 +361,8 @@ pub async fn switch(host: &Arc<Host>, id: &str, wanted: &str, base: WorktreeBase
     host.db.set_folder(id, &folder, (!is_main).then_some(folder.as_str()));
     if !can_resume && session_id.is_some() {
         host.db.set_session_id(id, None);
-        let mut meta = host.db.thread_meta(id);
-        meta["seedHistory"] = json!(!host.db.entries(id).is_empty());
-        host.db.set_thread_meta(id, &meta);
+        let seed = !host.db.entries(id).is_empty();
+        host.db.update_thread_meta(id, |meta| meta["seedHistory"] = json!(seed));
     }
     let label = if is_main { "main checkout".to_string() } else { name_of(&target.folder) };
     let target_folder = target.folder.clone();
@@ -483,7 +482,18 @@ pub async fn describe(host: &Arc<Host>, id: &str) -> Result<String, String> {
 
 // ---- removing ------------------------------------------------------------------------------------------------------
 
-async fn remove(host: &Arc<Host>, folder: PathBuf, main_checkout: Option<PathBuf>, discard: bool) -> Result<String, RpcError> {
+/// What removing a worktree may delete along with it.
+#[derive(Clone, Copy)]
+enum Losing {
+    /// Changed and new files, as the user chose.
+    Everything,
+    /// Nothing git knows to be new: it refuses instead.
+    NoChanges,
+    /// Nothing at all, as nobody was asked: looked at again once the sessions in it have stopped.
+    Nothing { pull_merged: bool },
+}
+
+async fn remove(host: &Arc<Host>, folder: PathBuf, main_checkout: Option<PathBuf>, losing: Losing) -> Result<String, RpcError> {
     vacate(host, &folder).await?;
     let (dir, named) = (folder.clone(), main_checkout.clone());
     let (main, message) = blocking(move || {
@@ -493,6 +503,17 @@ async fn remove(host: &Arc<Host>, folder: PathBuf, main_checkout: Option<PathBuf
             crate::git::commit::prune_worktrees(&main)?;
             return Ok((main, format!("Removed the missing worktree {}.", name_of(&dir))));
         }
+        let discard = match losing {
+            Losing::Everything => true,
+            Losing::NoChanges => false,
+            Losing::Nothing { pull_merged } => {
+                if !worktree::merged(&main, &dir, pull_merged)? || !worktree::ignored_only_here(&main, &dir)?.is_empty() {
+                    return Err("something in it changed.".to_string());
+                }
+                // Only files under `.claude/` can be left (`merged` checked), and those are the agent's, not the user's.
+                worktree::leftovers(&dir)?.files > 0
+            }
+        };
         let message = worktree::remove(&main, &dir, discard, REMOVE_GRACE)?;
         Ok((main, message))
     })
@@ -506,8 +527,8 @@ async fn remove(host: &Arc<Host>, folder: PathBuf, main_checkout: Option<PathBuf
 }
 
 /// A session just archived, with `remove_merged_worktrees` on: the worktree m4code made for it goes, without asking,
-/// once no other open session is in it and nothing in it would be lost. That is: no changed files, and its commits
-/// are on the default branch, or a pull request attached to the session merged (a squash merge leaves no commits behind).
+/// once no other open session is in it and nothing in it would be lost. That is: no changed files, no ignored ones that
+/// exist nowhere else (an `.env.local`), and its commits are on the default branch, or a pull request attached to the session merged (a squash merge leaves no commits behind).
 pub async fn remove_if_merged(host: &Arc<Host>, id: &str) {
     if !host.settings().remove_merged_worktrees {
         return;
@@ -526,15 +547,21 @@ pub async fn remove_if_merged(host: &Arc<Host>, id: &str) {
         if git.is_main(&folder) || !worktree::created_by_m4code(&main, &folder) || !worktree::merged(&main, &folder, pull_merged)? {
             return Ok(None);
         }
-        Ok(Some((main, folder)))
+        let ignored = worktree::ignored_only_here(&main, &folder)?;
+        Ok(Some((main, folder, ignored)))
     })
     .await;
-    let Ok(Some((main, folder))) = found else { return };
+    let Ok(Some((main, folder, ignored))) = found else { return };
     if open_elsewhere(&folder) || host.db.thread(id).is_none_or(|current| current.archived_at.is_none() || current.cwd != thread.cwd) {
         return;
     }
-    // Only files under `.claude/` can be left (`merged` checked), and those are the agent's, not the user's.
-    let text = match remove(host, folder, Some(main), true).await {
+    if let Some(first) = ignored.first() {
+        let more = if ignored.len() > 1 { format!(" and {} more", ignored.len() - 1) } else { String::new() };
+        add_notice(host, id, format!("Archived with its changes merged. Kept the worktree {}: git ignores files in it that exist nowhere else ({first}{more}).", name_of(&folder)));
+        host.publish_row(id);
+        return;
+    }
+    let text = match remove(host, folder, Some(main), Losing::Nothing { pull_merged }).await {
         Ok(message) => format!("Archived with its changes merged. {message}"),
         Err(why) => format!("Couldn't remove the merged worktree: {}", why.message),
     };
@@ -604,8 +631,40 @@ mod tests {
         let main = Some(root.clone());
         let left = call(&host, "worktrees.inspect", json!({"folder": folder, "mainCheckout": main})).await.unwrap();
         assert_eq!((left["files"].as_u64(), left["createdByM4code"].as_bool()), (Some(1), Some(true)));
-        let message = remove(&host, folder.clone(), main, true).await.unwrap();
+        let message = remove(&host, folder.clone(), main, Losing::Everything).await.unwrap();
         assert!(message.starts_with("Removed worktree fix-login"), "{message}");
+        assert!(!folder.exists());
+    }
+
+    #[tokio::test]
+    async fn archiving_keeps_a_merged_worktree_whose_ignored_files_exist_nowhere_else() {
+        crate::datadir::use_throwaway_folders();
+        let dir = repo();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        std::fs::write(root.join(".gitignore"), ".env*\nnode_modules/\n").unwrap();
+        std::fs::write(root.join(".env"), "SHARED=1").unwrap();
+        git(&root, &["add", ".gitignore"]);
+        git(&root, &["commit", "-q", "-m", "ignore"]);
+        let data = tempfile::tempdir().unwrap();
+        let host = Host::open(data.path().to_path_buf()).unwrap();
+        host.db.insert_thread(&ThreadSummary { id: "t".into(), cwd: root.to_string_lossy().into_owned(), ..Default::default() }).unwrap();
+        host.db.add_project(&root.to_string_lossy(), "repo", true).unwrap();
+        let WorktreeSwitch::Switched { folder, .. } = switch(&host, "t", "keeps-env", WorktreeBase::Current, false).await.unwrap() else { panic!() };
+        let folder = PathBuf::from(folder);
+        std::fs::create_dir(folder.join("node_modules")).unwrap();
+        std::fs::write(folder.join("node_modules/a.js"), "").unwrap();
+        std::fs::write(folder.join(".env"), "SHARED=1").unwrap();
+        std::fs::write(folder.join(".env.local"), "SECRET=1").unwrap();
+        host.db.set_stamp("t", crate::store::db::Stamp::Archived, Some(1));
+
+        remove_if_merged(&host, "t").await;
+        assert_eq!(std::fs::read_to_string(folder.join(".env.local")).unwrap(), "SECRET=1");
+        let last = host.db.entries("t").pop().unwrap();
+        assert!(matches!(&last, Entry::Notice { text, .. } if text.contains("Kept the worktree keeps-env") && text.contains("(.env.local)")), "{last:?}");
+
+        // What an install makes again, and a copy of the main checkout's own file, hold nothing back.
+        std::fs::remove_file(folder.join(".env.local")).unwrap();
+        remove_if_merged(&host, "t").await;
         assert!(!folder.exists());
     }
 

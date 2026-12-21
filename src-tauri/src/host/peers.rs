@@ -1165,6 +1165,14 @@ pub fn start(host: Arc<Host>) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_client_lists_the_same_shared_settings() {
+        let writer = include_str!("../../../src/settings/writer.ts");
+        let list = writer.split("SHARED_SETTING_PATHS = new Set<string>([").nth(1).and_then(|rest| rest.split("]);").next()).unwrap();
+        let client: Vec<&str> = list.split('"').skip(1).step_by(2).collect();
+        assert_eq!(client, SHARED_SETTINGS);
+    }
+
     fn test_host(name: &str) -> (tempfile::TempDir, Arc<Host>) {
         let dir = tempfile::tempdir().unwrap();
         let host = Host::open(dir.path().to_path_buf()).unwrap();

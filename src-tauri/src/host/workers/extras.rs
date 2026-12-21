@@ -1,23 +1,16 @@
 //! `skills.*`: managed `SKILL.md` packages, `skills.sh` catalog, global and per-project toggles, and harness sync (CONTRACT.md).
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use serde::Deserialize;
 use serde_json::Value;
-use tokio::sync::Mutex;
 
 use crate::harness::Harness;
 use crate::host::Host;
 use crate::protocol::{ErrorCode, RepoSkillInfo, RpcError, SkillCatalogEntry, SkillInfo, SkillsUpdateResult};
 use crate::skills::registry::{self, CatalogEntry};
 use crate::skills::{self, CatalogStatus, InstalledSkill, SkillsConfig};
-
-/// Serializes skill writes and symlink syncs so concurrent RPCs cannot race on `Settings.skills` or harness dirs.
-fn write_lock() -> &'static Mutex<()> {
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(()))
-}
 
 pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value, RpcError> {
     match method {
@@ -134,7 +127,7 @@ pub fn sync_skills_background(host: Arc<Host>, extra: Option<Harness>) {
         return;
     }
     tokio::spawn(async move {
-        let _guard = write_lock().lock().await;
+        let _guard = host.skill_sync.lock().await;
         let current = host.settings().skills;
         if let Err(error) = sync_links(&host, &current, extra).await {
             tracing::warn!(error = %error.message, "could not sync skills");
@@ -217,7 +210,7 @@ async fn skills_toggle(host: &Arc<Host>, params: Value) -> Result<Value, RpcErro
         project_id: Option<String>,
     }
     let P { name, enabled, project_id } = parse(params)?;
-    let _guard = write_lock().lock().await;
+    let _guard = host.skill_sync.lock().await;
     let mut config = host.settings().skills;
     if !config.is_installed(&name) {
         return Err(RpcError::new(ErrorCode::NotFound, format!("There is no skill called {name}.")));
@@ -251,7 +244,7 @@ async fn skills_install(host: &Arc<Host>, params: Value) -> Result<Value, RpcErr
     }
     let P { entry, project_id } = parse(params)?;
     let catalog = from_catalog_wire(entry);
-    let _guard = write_lock().lock().await;
+    let _guard = host.skill_sync.lock().await;
     let existing = host.settings().skills;
     match existing.catalog_status(&catalog) {
         CatalogStatus::Installed => {
@@ -295,7 +288,7 @@ async fn skills_install_repo(host: &Arc<Host>, params: Value) -> Result<Value, R
         project_id: Option<String>,
     }
     let P { source, project_id } = parse(params)?;
-    let _guard = write_lock().lock().await;
+    let _guard = host.skill_sync.lock().await;
     let root = skills_root(host);
     let root_for_task = root.clone();
     let existing = host.settings().skills.installed;
@@ -328,7 +321,7 @@ async fn skills_update(host: &Arc<Host>, params: Value) -> Result<Value, RpcErro
         names: Vec<String>,
     }
     let P { names } = parse(params)?;
-    let _guard = write_lock().lock().await;
+    let _guard = host.skill_sync.lock().await;
     let entries: Vec<(String, CatalogEntry)> = host
         .settings()
         .skills
@@ -375,7 +368,7 @@ async fn skills_uninstall(host: &Arc<Host>, params: Value) -> Result<Value, RpcE
         name: String,
     }
     let P { name } = parse(params)?;
-    let _guard = write_lock().lock().await;
+    let _guard = host.skill_sync.lock().await;
     let mut config = host.settings().skills;
     if !config.remove(&name) {
         return Err(RpcError::new(ErrorCode::NotFound, format!("There is no skill called {name}.")));

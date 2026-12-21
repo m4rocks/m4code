@@ -83,6 +83,21 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
             .await?;
             Ok(serde_json::to_value(files)?)
         }
+        // What restoring a checkpoint would touch: every file that differs from it now, whoever changed it.
+        "git.checkpointFiles" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct P {
+                thread_id: String,
+                ordinal: u32,
+            }
+            let P { thread_id, ordinal } = parse(params)?;
+            let thread = host.db.thread(&thread_id).ok_or_else(|| not_found("thread"))?;
+            let cwd = folder(host, &thread.cwd)?;
+            let checkpoint = host.db.checkpoints(&thread_id).into_iter().find(|c| c.ordinal == ordinal).ok_or_else(|| not_found("checkpoint"))?;
+            let files = blocking(move || diffs(&root(&cwd)?, Range::Since(&checkpoint.git_ref), None)).await?;
+            Ok(serde_json::to_value(files.into_iter().map(|file| file.path).collect::<Vec<_>>())?)
+        }
         "git.generateMessage" => {
             let Cwd { cwd } = parse::<Cwd>(params)?;
             let cwd = folder(host, &cwd)?;
@@ -140,9 +155,7 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
             let url = blocking(move || create_pr(&cwd, &title, &body)).await?;
             // The thread shows the pull request it opened.
             if let Some(id) = thread_id.filter(|id| host.db.thread(id).is_some()) {
-                let mut meta = host.db.thread_meta(&id);
-                meta["pullRequestUrl"] = json!(url);
-                host.db.set_thread_meta(&id, &meta);
+                host.db.update_thread_meta(&id, |meta| meta["pullRequestUrl"] = json!(url));
             }
             Ok(Value::String(url))
         }
@@ -370,6 +383,10 @@ fn numstat(text: &str) -> HashMap<String, (u32, u32)> {
 
 /// How many lines a file git has never seen holds; 0 when it cannot be read as text.
 fn lines_in(path: &Path) -> u32 {
+    // The size first: this runs over every new file for a status, and one may be a database or a video.
+    if !std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_TEXT as u64) {
+        return 0;
+    }
     match std::fs::read(path) {
         Ok(bytes) if bytes.len() <= MAX_TEXT && !bytes.contains(&0) => {
             let newlines = bytes.iter().filter(|byte| **byte == b'\n').count();
