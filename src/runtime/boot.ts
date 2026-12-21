@@ -6,6 +6,7 @@ import { getPlatform, type Platform } from "@/platform";
 import type { Event } from "@/protocol/Event";
 import type { NotifyKind } from "@/protocol/NotifyKind";
 import type { PeerSummary } from "@/protocol/PeerSummary";
+import { useNewSessionTarget } from "@/sessions/newSession";
 
 import { api, registerConnection, rekeyConnection, unregisterConnection } from "./api";
 import { loadThread, routeEvent } from "./details";
@@ -189,6 +190,8 @@ async function reloadHost(entry: MountedHost, platform: Platform): Promise<void>
     isLocal: entry.isLocal,
     address: welcome.host.address ?? displayHostAddress(entry.url),
   });
+  // The welcome may have renamed the environment id; keep the new-session target on the same host.
+  if (entry.slotId !== entry.realId) useNewSessionTarget.getState().remapHost(entry.slotId, entry.realId);
   entry.slotId = entry.realId;
   void syncArchives(entry.realId, welcome.threads, api.triageThread);
   tryRestoreSelection();
