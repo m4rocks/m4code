@@ -617,7 +617,6 @@ mod tests {
         assert!(!work.join("dir").exists());
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_save_over_newer_text_is_refused() {
         let (host, dir) = host();
@@ -641,6 +640,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "the agent's");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn deleting_a_link_leaves_its_target_and_a_root_is_never_deleted() {
         let (host, data) = host();
