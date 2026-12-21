@@ -14,6 +14,13 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | --- | --- | --- |
 | `host.hello` | `{ clientKind: ClientKind, clientId: string, deviceName: string }` | `Welcome`. The paired device keeps `clientKind` and `clientId`, the id the client gives every host it pairs with |
 | `host.visibility` | `{ visible: boolean }` | `null` |
+| `replicas.list` | `{ known: { [hostId]: { [threadId]: [version, checkpointVersion] } } }` | `{ heads, rows: Replica[], changes: ArchiveChange[] }`. Heads have the same shape as known. Zero means no checkpoint. A null summary records a deletion. |
+| `replicas.snapshot` | `{ id, version }` | `ConversationCheckpoint` for a settled local thread at this content revision. |
+| `replicas.block` | `{ hash }` | UTF-8 string for a SHA-256 digest. Join blocks in order and decode the JSON array of `[Entry, timestamp or null, EntryOrigin or null]` tuples. |
+| `replicas.missing` | `{ blocks: string[] }` | Missing digests to upload. |
+| `replicas.upload` | `{ hash, data }` | `null`. Stage a verified block of at most 256 KiB. |
+| `replicas.apply` | `{ rows?: Replica[], changes?: ArchiveChange[] }` | `{ stale: string[], unlinked: string[] }`. Commit manifests and triage decisions atomically. Stale operation IDs and unlinked host IDs are skipped. A missing block aborts the transaction. |
+| `replicas.continue` | `{ hostId, id, version, projectId, confirmed? }` | `{ warning: string }` to confirm a checkout mismatch, or `{ thread: ThreadSummary }`. A retry for the same source checkpoint and project returns the same local continuation. |
 | `threads.get` | `{ id }` | `ThreadDetail`; also subscribes this socket to the thread's `entry`/`truncate`/`state` events |
 | `threads.unsubscribe` | `{ id }` | `null` |
 | `threads.create` | `CreateThread`, plus optional `autoEffort: true` to let the first message set the effort, and later messages adjust it | `ThreadSummary`. `worktreeName` starts it in an existing worktree of the project, or makes a new one from `worktreeBase` |
@@ -135,6 +142,7 @@ HTTP besides `/ws`:
   by design: the code is the credential. If `peer` is included, this host automatically links back to it. The device that
   `replaces` (or the `m4code_token` cookie) names is revoked, so a client pairing again is listed once. Several codes can
   be open at once; a wrong guess spends an attempt from each.
+- `POST /session-sync` requires a linked peer's orchestrate token. The request names a read method (`list`, `snapshot` or `block`) and its parameters. The list returns the server's own rows and only archive changes addressed to the authenticated caller, and `block` serves only blocks referenced by the server's own checkpoints. The WebSocket `replicas.*` methods require the `orchestrate` scope and are advertised by the `session-replication` capability. A trusted paired client can forward records for directly linked desktops. Only a session's owner applies its archive decision. Activity, rewinds and local triage advance the guard. For a common guard, the larger `(order, op)` wins. Clients retain a pending change until a decision or a newer guard supersedes it.
 - `POST /sync` (orchestrate bearer auth) with `SyncPayload` → `SyncPayload`. Bi-directional LWW merge of shared settings, managed skills, and peer discovery.
   Each host advertises only the peers it links to itself, and a host a sender stops naming is dropped.
 - `POST /peer-code` (orchestrate bearer auth) → `PeerInvite`. Issues a fresh pairing code for this host to an already-linked peer.

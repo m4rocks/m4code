@@ -1,3 +1,5 @@
+import type { ArchiveChange } from "@/protocol/ArchiveChange";
+import type { Replica } from "@/protocol/Replica";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 
 /**
@@ -12,6 +14,16 @@ const PER_HOST = 100;
 export interface RememberedHost {
   name: string;
   threads: ThreadSummary[];
+}
+
+export const replicas = new Map<string, Replica>();
+
+export function replicaKey(host: string, id: string): string {
+  return JSON.stringify([host, id]);
+}
+
+export function replicaFor(host: string, id: string): Replica | undefined {
+  return replicas.get(replicaKey(host, id));
 }
 
 let remembered: Record<string, RememberedHost> = load();
@@ -54,6 +66,8 @@ export function rememberHost(id: string, name: string, threads: readonly ThreadS
 }
 
 export function forgetHost(id: string): void {
+  for (const [key, row] of replicas) if (row.hostId === id) replicas.delete(key);
+  try { localStorage.removeItem(archiveKey(id)); } catch { /* Storage is unavailable. */ }
   if (!(id in remembered)) return;
   const { [id]: _gone, ...rest } = remembered;
   remembered = rest;
@@ -61,7 +75,7 @@ export function forgetHost(id: string): void {
 }
 
 /** Keep offline choices separate from snapshots, which any linked desktop can replace. */
-interface PendingArchive {
+export interface PendingArchive extends Partial<ArchiveChange> {
   id: string;
   archivedAt: number | null;
   lastActivity: number;
@@ -86,8 +100,70 @@ function saveArchives(host: string, rows: PendingArchive[]): void {
 }
 
 export function queueArchive(host: string, thread: ThreadSummary, archivedAt: number | null): void {
-  const remaining = pendingArchives(host).filter((row) => row.id !== thread.id);
-  saveArchives(host, [...remaining, { id: thread.id, archivedAt, lastActivity: thread.lastActivity }]);
+  const previous = pendingArchives(host).find((row) => row.id === thread.id);
+  const replica = replicaFor(host, thread.id);
+  const guard = replica?.guard;
+  const change = { id: thread.id, archivedAt, lastActivity: thread.lastActivity };
+  if (guard === undefined) {
+    saveArchives(host, [...pendingArchives(host).filter((row) => row.id !== thread.id), change]);
+    return;
+  }
+  acceptChange({ ...change, hostId: host, guard, op: crypto.randomUUID(), order: Math.max(previous?.order ?? 0, replica?.decision?.order ?? 0) + 1 });
+  window.dispatchEvent(new Event("m4code:archive"));
+}
+
+export function superseded(edit: ArchiveChange): boolean {
+  const row = replicaFor(edit.hostId, edit.id);
+  const old = row?.decision;
+  return row?.summary === null || (row?.guard ?? 0) > edit.guard ||
+    (old?.guard === edit.guard && (old.order > edit.order || (old.order === edit.order && old.op >= edit.op)));
+}
+
+export function acceptChange(edit: ArchiveChange): boolean {
+  if (superseded(edit)) return false;
+  const rows = pendingArchives(edit.hostId);
+  const old = rows.find((row) => row.id === edit.id);
+  if (old?.guard !== undefined && (old.guard > edit.guard ||
+    (old.guard === edit.guard && ((old.order ?? 0) > edit.order ||
+      (old.order === edit.order && (old.op ?? "") >= edit.op))))) return false;
+  saveArchives(edit.hostId, [...rows.filter((row) => row.id !== edit.id), edit]);
+  return true;
+}
+
+export function acknowledge(edit: ArchiveChange): void {
+  saveArchives(edit.hostId, pendingArchives(edit.hostId).filter((row) => row.op !== edit.op));
+}
+
+export function pendingArchiveApplies(row: PendingArchive, hostId: string, summary: ThreadSummary): boolean {
+  if (row.id !== summary.id || row.lastActivity < summary.lastActivity) return false;
+  if (row.hostId === hostId && row.guard !== undefined && row.op !== undefined && row.order !== undefined) {
+    return !superseded(row as ArchiveChange);
+  }
+  const replica = replicaFor(hostId, summary.id);
+  return row.guard === undefined || !replica || row.guard >= replica.guard;
+}
+
+export function upgradePendingArchives(row: Replica): boolean {
+  const rows = pendingArchives(row.hostId);
+  const unguarded = rows.find((entry) => entry.id === row.id && entry.guard === undefined);
+  if (!unguarded) return false;
+  const remaining = rows.filter((entry) => !(entry.id === row.id && entry.guard === undefined));
+  saveArchives(row.hostId, remaining);
+  if (row.summary !== null && row.summary.lastActivity <= unguarded.lastActivity) {
+    acceptChange({
+      ...unguarded,
+      hostId: row.hostId,
+      guard: row.guard,
+      op: crypto.randomUUID(),
+      order: (row.decision?.order ?? 0) + 1,
+    });
+  }
+  return true;
+}
+
+export function archiveChanges(host: string): ArchiveChange[] {
+  return pendingArchives(host).filter((row): row is ArchiveChange =>
+    row.hostId === host && row.guard !== undefined && row.op !== undefined && row.order !== undefined);
 }
 
 export async function syncArchives(
@@ -95,7 +171,7 @@ export async function syncArchives(
   threads: readonly ThreadSummary[],
   triage: (id: string, action: "archive" | "unarchive") => Promise<null>,
 ): Promise<void> {
-  const pending = pendingArchives(host);
+  const pending = pendingArchives(host).filter((row) => row.guard === undefined);
   if (!pending.length) return;
   await Promise.all(pending.map(async ({ id, archivedAt, lastActivity }) => {
     const thread = threads.find((item) => item.id === id);

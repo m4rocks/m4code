@@ -15,7 +15,7 @@ import type { Welcome } from "@/protocol/Welcome";
 
 import type { ConnectionStatus } from "./rpc";
 import { reachableSocketUrl, useHosts } from "./hosts";
-import { pendingArchives, rememberedHosts } from "./sessionCache";
+import { pendingArchiveApplies, pendingArchives, rememberedHosts, replicas, replicaFor, type RememberedHost } from "./sessionCache";
 
 /**
  * The workspace across every connected host. Each host fills its own `EnvironmentState` via `host.hello` and live
@@ -60,7 +60,7 @@ export interface RemoteHost {
 }
 
 /** What a turn in flight looks like when its desktop cannot say otherwise: no agent running, for all this client knows. */
-const STALE_BUSY = new Set<ThreadSummary["status"]>(["starting", "working", "needsYou"]);
+export const STALE_BUSY = new Set<ThreadSummary["status"]>(["starting", "working", "needsYou"]);
 
 export interface AppState {
   status: ConnectionStatus;
@@ -208,6 +208,7 @@ function projectEnvironments(
       threads = {};
       threadHosts = {};
       for (const env of ordered) {
+        if (hostOffline(env.status)) continue;
         for (const thread of Object.values(env.threads)) {
           threads[thread.id] = thread;
           threadHosts[thread.id] = env.id;
@@ -217,23 +218,35 @@ function projectEnvironments(
       // linked desktop last heard them, else as this client last saw them.
       remoteHosts = {};
       // A desktop this client disconnected from stays out, as it does from auto-connect.
-      const filled = new Set<string>(useHosts.getState().dismissedPeerIds);
+      const dismissed = new Set<string>(useHosts.getState().dismissedPeerIds);
       const fill = (hostId: string, name: string, list: readonly ThreadSummary[]) => {
-        if (environments[hostId]?.welcome != null || filled.has(hostId) || list.length === 0) return;
-        filled.add(hostId);
+        const env = environments[hostId];
+        if ((env?.welcome && !hostOffline(env.status)) || dismissed.has(hostId) || list.length === 0) return;
         if (environments[hostId] === undefined) remoteHosts[hostId] = { name, away: "offline" };
         const pending = pendingArchives(hostId);
         for (const summary of list) {
-          const choice = pending.find((row) => row.id === summary.id && row.lastActivity >= summary.lastActivity);
+          const replica = replicaFor(hostId, summary.id);
+          if (replica?.summary === null) continue;
+          const choice = pending.find((row) => pendingArchiveApplies(row, hostId, summary));
           const thread = choice
             ? { ...summary, archivedAt: choice.archivedAt, ...(choice.archivedAt === null ? {} : { snoozedUntil: null }) }
             : summary;
-          if (threads[thread.id] !== undefined) continue;
+          const current = threads[thread.id];
+          if (current && (threadHosts[thread.id] !== hostId || current.lastActivity >= thread.lastActivity)) continue;
           threads[thread.id] = STALE_BUSY.has(thread.status) ? { ...thread, status: "closed" } : thread;
           threadHosts[thread.id] = hostId;
         }
       };
+      const cached = new Map<string, RememberedHost>();
+      for (const row of replicas.values()) {
+        if (!row.summary) continue;
+        const host = cached.get(row.hostId) ?? { name: row.hostName, threads: [] };
+        host.threads.push(row.summary);
+        cached.set(row.hostId, host);
+      }
+      for (const [id, host] of cached) fill(id, host.name, host.threads);
       for (const env of ordered) {
+        if (hostOffline(env.status)) fill(env.id, env.name, Object.values(env.threads));
         for (const peer of env.peers) fill(peer.hostId, peer.hostName, peer.threads ?? []);
       }
       for (const [id, host] of Object.entries(rememberedHosts())) fill(id, host.name, host.threads);
@@ -396,7 +409,7 @@ export function createAppStore() {
         return {
           environments,
           // A host now among the environments is no longer a remote one.
-          ...projectEnvironments(environments, state.primaryHostId, state, { threads: added, projects: false }),
+          ...projectEnvironments(environments, state.primaryHostId, state, { threads: added || hostOffline(current.status) !== hostOffline(status), projects: false }),
         };
       }),
 
@@ -741,3 +754,7 @@ export function patchThreadStateOptimistic(
 }
 
 export const useAppStore = createAppStore();
+
+export function refreshReplicas(): void {
+  useAppStore.setState((state) => projectEnvironments(state.environments, state.primaryHostId, state, { projects: false }));
+}

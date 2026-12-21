@@ -1,5 +1,7 @@
 import type { Architecture } from "@/protocol/Architecture";
+import type { ArchiveChange } from "@/protocol/ArchiveChange";
 import type { CodeSymbol } from "@/protocol/CodeSymbol";
+import type { ConversationCheckpoint } from "@/protocol/ConversationCheckpoint";
 import type { CreateThread } from "@/protocol/CreateThread";
 import type { Device } from "@/protocol/Device";
 import type { DirEntry } from "@/protocol/DirEntry";
@@ -12,6 +14,7 @@ import type { PeerInvite } from "@/protocol/PeerInvite";
 import type { PeerSummary } from "@/protocol/PeerSummary";
 import type { Permission } from "@/protocol/Permission";
 import type { Project } from "@/protocol/Project";
+import type { Replica } from "@/protocol/Replica";
 import type { RepoSkillInfo } from "@/protocol/RepoSkillInfo";
 import type { SendMessage } from "@/protocol/SendMessage";
 import type { JsonValue } from "@/protocol/serde_json/JsonValue";
@@ -436,6 +439,25 @@ export const api = {
   syncPeers: (hostId?: string | null) => call<PeerSummary[]>("peers.sync", {}, hostId),
   invitePeer: (peerHostId: string, hostId?: string | null) =>
     call<PeerInvite>("peers.invite", { hostId: peerHostId }, hostId),
+
+  replicasList: (known: Record<string, Record<string, [number, number]>>, hostId: string) =>
+    call<{ heads: Record<string, Record<string, [number, number]>>; rows: Replica[]; changes: ArchiveChange[] }>(
+      "replicas.list",
+      { known },
+      hostId,
+    ),
+  replicasSnapshot: (id: string, version: number, hostId: string) =>
+    call<ConversationCheckpoint>("replicas.snapshot", { id, version }, hostId),
+  replicasBlock: (hash: string, hostId: string) => call<string>("replicas.block", { hash }, hostId),
+  replicasMissing: (blocks: string[], hostId: string) => call<string[]>("replicas.missing", { blocks }, hostId),
+  replicasUpload: (hash: string, data: string, hostId: string) =>
+    call<null>("replicas.upload", { hash, data }, hostId),
+  replicasApply: (rows: Replica[], changes: ArchiveChange[], hostId: string) =>
+    call<{ stale: string[]; unlinked: string[] }>("replicas.apply", { rows, changes }, hostId),
+  replicasContinue: (
+    params: { hostId: string; id: string; version: number; projectId: string; confirmed?: boolean },
+    hostId: string,
+  ) => call<{ thread: ThreadSummary } | { warning: string }>("replicas.continue", params, hostId),
 
   editors: (hostId?: string | null) => callForSession<EditorChoice[]>("platform.editors", {}, hostId),
   platformChecks: (hostId?: string | null) => call<SystemChecks>("platform.checks", {}, hostId),

@@ -1101,16 +1101,26 @@ async fn receive_moved_session(host: &Arc<Host>, args: &Value, from_host: Option
     }).await.map_err(|e| e.message)?;
 
     let from_label = from_host.unwrap_or("another device");
-    let mut entries = transfer.entries;
-    let had_history = !entries.is_empty();
-    entries.push(Entry::notice(format!("Moved from {from_label}."), false));
-    let changed: Vec<(usize, &Entry)> = entries.iter().enumerate().collect();
-    host.db.save_entries(&created.id, &changed, entries.len());
-    host.db.set_title(&created.id, &transfer.title);
-    let mut meta = host.db.thread_meta(&created.id);
-    meta["seedHistory"] = json!(had_history);
-    meta["seedFrom"] = json!(format!("device {from_label}"));
-    host.db.set_thread_meta(&created.id, &meta);
+    let now = now_ms();
+    let entries: Vec<(Entry, Option<i64>, Option<crate::protocol::EntryOrigin>)> =
+        transfer.entries.into_iter().map(|entry| (entry, Some(now), None)).collect();
+    {
+        let mut db = host.db.lock();
+        let tx = db.transaction().map_err(|e| e.to_string())?;
+        tx.execute("UPDATE threads SET title=?2 WHERE id=?1", rusqlite::params![created.id, transfer.title])
+            .map_err(|e| e.to_string())?;
+        super::replication::seed_imported_history_in(
+            &tx,
+            &created.id,
+            &entries,
+            from_label,
+            format!("Moved from {from_label}."),
+            None,
+            None,
+        )
+        .map_err(|e| e.message)?;
+        tx.commit().map_err(|e| e.to_string())?;
+    }
     host.publish_row(&created.id);
 
     if let Some(text) = prompt {

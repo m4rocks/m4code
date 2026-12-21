@@ -210,6 +210,7 @@ pub fn router(host: Arc<Host>) -> Router {
         .route("/files/image", get(download_image))
         .route("/pair", post(pair))
         .route("/sync", post(peer_sync))
+        .route("/session-sync", post(session_sync))
         .route("/peer-code", post(peer_code))
         .route("/peer-invite", post(peer_invite))
         .route("/peer-unlink", post(peer_unlink))
@@ -663,6 +664,25 @@ fn require_orchestrate(host: &Host, headers: &HeaderMap) -> Result<Identity, (St
         return Err((StatusCode::FORBIDDEN, "This device lacks orchestrate permission."));
     }
     Ok(identity)
+}
+
+async fn session_sync(
+    State(host): State<Arc<Host>>,
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<serde_json::Value>,
+) -> Response {
+    let identity = match require_orchestrate(&host, &headers) {
+        Ok(identity) => identity,
+        Err((status, why)) => return (status, axum::Json(json!({"error": why}))).into_response(),
+    };
+    let Some(sender) = super::peers::authenticated_sender(&host, identity.device.as_deref()) else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    match tokio::task::spawn_blocking(move || super::replication::peer_read(&host, &sender, body)).await {
+        Ok(Ok(reply)) => axum::Json(reply).into_response(),
+        Ok(Err(err)) => (StatusCode::BAD_REQUEST, axum::Json(json!({"error": err.message}))).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 
 async fn peer_sync(
