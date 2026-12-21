@@ -8,8 +8,8 @@ import { useAppStore, type EnvironmentState } from "@/runtime/store";
 
 /**
  * The device, project and chip choices the next session starts with. The Home composer reads this when no session
- * is selected, so the sidebar's "New session" button and the Home composer stay in sync. Everything here survives
- * navigation within the app; only an explicit "New session" action or a sent message clears it.
+ * is selected, so the sidebar's "New session" button and the Home composer stay in sync. Choices survive navigation
+ * within the app; a sent message or an explicit device switch clears them.
  */
 interface NewSessionTarget {
   hostId: string | null;

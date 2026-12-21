@@ -11,6 +11,7 @@ import { useComposerDraft } from "@/composer/composerDraft";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
 import { usePendingSends } from "@/runtime/pendingSends";
+import { useNewSessionTarget } from "@/sessions/newSession";
 import { registerCommand } from "@/shell/commands/registry";
 
 import { Composer } from "./Composer";
@@ -151,6 +152,7 @@ beforeEach(() => {
   setThreadHarness.mockReset().mockResolvedValue(null);
   interruptThread.mockReset().mockResolvedValue(null);
   useComposerDraft.setState({ pending: {}, handoff: {} });
+  useNewSessionTarget.setState({ hostId: null, projectId: null, picked: {} });
   useAppStore.setState({ threads: {}, details: {}, projects: [], harnesses: [] });
 });
 
@@ -760,5 +762,47 @@ describe("Composer", () => {
     expect(screen.getByRole("button", { name: "Continue fresh" })).toBeTruthy();
     expect(screen.queryByText("Switch agents")).toBeNull();
     callForSession.mockImplementation(() => Promise.resolve(null));
+  });
+
+  it("clears picked chip choices after a session is created", async () => {
+    seed();
+    createThread.mockResolvedValue({ id: "t2" });
+    useNewSessionTarget.getState().pick({ model: "opus", permission: "full-access" }, null);
+    render(<Composer threadId={null} />);
+    const box = screen.getByLabelText("First message");
+    type(box, "build it");
+
+    fireEvent.keyDown(box, { key: "Enter" });
+
+    await waitFor(() => expect(createThread).toHaveBeenCalledTimes(1));
+    expect(useNewSessionTarget.getState().picked).toEqual({});
+  });
+
+  it("falls back to an available model when the picked model leaves the catalog", () => {
+    seed();
+    useNewSessionTarget.getState().pick({ harness: "claude", model: "opus" }, null);
+    // The host refreshes its catalog: opus is gone, sonnet remains.
+    useAppStore.setState({
+      harnesses: [
+        {
+          harness: "claude",
+          name: "Claude Code",
+          enabled: true,
+          problem: null,
+          models: [{ id: "sonnet", name: "Sonnet", efforts: ["low", "high"] }],
+          efforts: ["low", "high"],
+          permissions: ["read-only", "auto", "full-access"],
+          capabilities: [],
+          steering: "active",
+          steeringInterruptsTools: false,
+          steeringAcceptsAttachments: true,
+          commands: [],
+        },
+      ],
+    });
+    render(<Composer threadId={null} />);
+    // The model chip should show Sonnet (the first available), not the removed Opus.
+    expect(screen.queryByText("Opus")).toBeNull();
+    expect(screen.getByText("Sonnet")).toBeTruthy();
   });
 });

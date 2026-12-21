@@ -1,4 +1,4 @@
-import { Check, ChevronDown, Plus } from "lucide-react";
+import { Check, ChevronDown, Plus, WifiOff } from "lucide-react";
 import { useState } from "react";
 
 import { DeviceIcon } from "@/components/DeviceIcon";
@@ -59,20 +59,31 @@ export function DeviceChip({
     );
   }
 
-  const chosen = owner ?? environments[0] ?? null;
-  if (chosen === null) return null;
+  // A picked host that is not among the connected environments stays the target (sticky); show it as unavailable
+  // rather than substituting a connected device, which would misrepresent where the session would start.
+  const missing = value !== null && owner === undefined;
+  const chosen = missing ? null : (owner ?? environments[0] ?? null);
+  if (chosen === null && !missing) return null;
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild disabled={disabled}>
-        <ComposerChip tone="strip" aria-label={`Device: ${chosen.name}`} title={`Run session on ${chosen.name}`}>
-          <DeviceIcon name={chosen.name} isLocal={chosen.isLocal} className="size-[13px] shrink-0" />
-          <span className="max-w-36 truncate">{chosen.name}</span>
-          <ChevronDown aria-hidden className="size-[11px] opacity-70" />
-        </ComposerChip>
+        {missing ? (
+          <ComposerChip tone="strip" aria-label="Device unavailable" title="The picked device is not connected">
+            <WifiOff aria-hidden className="size-[13px] shrink-0" />
+            <span className="max-w-36 truncate">Device unavailable</span>
+            <ChevronDown aria-hidden className="size-[11px] opacity-70" />
+          </ComposerChip>
+        ) : (
+          <ComposerChip tone="strip" aria-label={`Device: ${chosen!.name}`} title={`Run session on ${chosen!.name}`}>
+            <DeviceIcon name={chosen!.name} isLocal={chosen!.isLocal} className="size-[13px] shrink-0" />
+            <span className="max-w-36 truncate">{chosen!.name}</span>
+            <ChevronDown aria-hidden className="size-[11px] opacity-70" />
+          </ComposerChip>
+        )}
       </PopoverTrigger>
       <PopoverContent align="start" side="top" collisionPadding={8} className="w-[280px] p-0">
-        <Command defaultValue={chosen.id}>
+        <Command defaultValue={chosen?.id ?? ""}>
           {environments.length > 4 ? <CommandInput placeholder="Search devices" aria-label="Search devices" /> : null}
           <CommandList className="max-h-[260px]">
             <CommandEmpty className="py-3 text-center text-xs text-subtle-foreground">
@@ -107,7 +118,7 @@ export function DeviceChip({
                         {env.isLocal ? "This computer" : (env.address ?? "Remote")}
                       </span>
                     </div>
-                    {env.id === chosen.id ? <Check aria-hidden className="size-[15px] shrink-0" /> : null}
+                    {env.id === chosen?.id ? <Check aria-hidden className="size-[15px] shrink-0" /> : null}
                   </CommandItem>
                 );
               })}

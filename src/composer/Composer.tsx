@@ -118,8 +118,11 @@ export function Composer({
     : threadId !== null && targetEnv !== undefined && hostOffline(targetEnv.status)
       ? targetEnv.name
       : null;
-  const projects = targetEnv ? targetEnv.projects : allProjects;
-  const harnesses = targetEnv ? targetEnv.harnesses : allHarnesses;
+  // While a picked host is missing (offline, reconnecting), show no projects or harnesses rather than another
+  // host's — substituting would look like the target switched on its own.
+  const stickyHostMissing = threadId === null && targetHostPref !== null && targetEnv === undefined;
+  const projects = stickyHostMissing ? [] : targetEnv ? targetEnv.projects : allProjects;
+  const harnesses = stickyHostMissing ? [] : targetEnv ? targetEnv.harnesses : allHarnesses;
   const settings = useAppStore((s) => (targetHostId !== null ? s.environments[targetHostId]?.settings : null) ?? s.settings);
 
   useEffect(() => {
@@ -224,27 +227,40 @@ export function Composer({
   // A project the user picked stays the target even while the host's project list is stale (reconnecting); only a
   // null preference falls back to the derived default. The project lookup below yields null while it is unavailable.
   const knownTarget = threadId === null ? targetProjectId : null;
-  // Validate picked harness/model only against fresh data: while the target host has not sent its welcome (first
-  // connect, reconnect) or is temporarily missing, its harness list may be empty or stale, and resetting here would
-  // silently drop the choice. With no host preference and no host at all, the merged list is all there is.
+  // Validate picked harness/model only against fresh data: while the target host is reconnecting (stale welcome)
+  // or temporarily missing, its harness list may be empty or outdated, and resetting here would silently drop the
+  // choice. With no host preference and no host at all, the merged list is all there is.
   const harnessDataFresh =
-    threadId !== null || targetEnv?.welcome != null || (targetEnv === undefined && targetHostPref === null);
-  const pickedStillAvailable =
-    !harnessDataFresh ||
-    picked.harness == null ||
-    harnesses.some((info) => info.harness === picked.harness && info.enabled && info.problem === null && info.models.length > 0);
+    threadId !== null ||
+    (targetEnv?.welcome != null && targetEnv.status === "open") ||
+    (targetEnv === undefined && targetHostPref === null);
+  const pickedHarnessInfo =
+    picked.harness != null
+      ? harnesses.find((info) => info.harness === picked.harness && info.enabled && info.problem === null && info.models.length > 0)
+      : undefined;
+  const pickedStillAvailable = !harnessDataFresh || picked.harness == null || pickedHarnessInfo !== undefined;
   const pickedHarness = pickedStillAvailable ? (picked.harness ?? fallback.harness) : fallback.harness;
+  // The model must also still be in the effective harness's catalog; a refreshed catalog can drop a model while
+  // keeping its harness, and submitting a removed model would fail at session creation.
+  const effectiveHarnessInfo = harnesses.find((info) => info.harness === pickedHarness);
+  const pickedModelAvailable =
+    !harnessDataFresh ||
+    picked.model == null ||
+    effectiveHarnessInfo?.models.some((m) => m.id === picked.model) === true;
+  const effectiveModel = pickedModelAvailable
+    ? (picked.model ?? fallback.model)
+    : (effectiveHarnessInfo?.models[0]?.id ?? fallback.model);
   const newSession: NewSessionDraft = {
     projectId: knownTarget ?? fallback.projectId,
     harness: pickedHarness,
-    model: pickedStillAvailable ? (picked.model ?? fallback.model) : fallback.model,
+    model: effectiveModel,
     effort:
       threadId !== null
         ? null
         : defaultEffort(
-            harnesses.find((info) => info.harness === pickedHarness),
+            effectiveHarnessInfo,
             picked.effort ?? fallback.effort ?? readSetting(settings, "new_session.effort"),
-            pickedStillAvailable ? (picked.model ?? fallback.model) : fallback.model,
+            effectiveModel,
           ),
     permission: picked.permission ?? fallback.permission,
     worktree: picked.worktree ?? false,
@@ -423,6 +439,7 @@ export function Composer({
         useAppStore.getState().applyEnvironmentEvent(targetHostId, { type: "thread", seq: 0, thread: created });
       }
       cleared();
+      useNewSessionTarget.getState().clearPicked();
       usePendingSends.getState().add({ threadId: created.id, text: prompt, after: 0 });
       useSelection.getState().select(created.id);
       onCreated?.(created.id);
