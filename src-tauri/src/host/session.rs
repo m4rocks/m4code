@@ -1408,9 +1408,10 @@ impl Actor {
                 self.save();
             }
             Command::ReportLive { message, notice } => {
-                if self.deliver_hidden_nudge(message.text.clone(), notice).await {
-                    super::subagents::delivered_live(&message.id);
-                } else {
+                if super::subagents::begin_live(&message.id)
+                    && !self.deliver_hidden_nudge(message.text.clone(), notice).await
+                    && super::subagents::not_live(&message.id)
+                {
                     self.submit(message, false, false).await;
                 }
             }
@@ -3917,8 +3918,10 @@ impl Actor {
                 return true;
             }
             Command::ReportLive { message, .. } => {
-                self.host.db.enqueue(&self.id, &message);
-                return true;
+                if super::subagents::not_live(&message.id) {
+                    self.host.db.enqueue(&self.id, &message);
+                    return true;
+                }
             }
             // Its sender counts on this actor to lift the hold; kept, it would hold every later message too.
             Command::Release(message) => {

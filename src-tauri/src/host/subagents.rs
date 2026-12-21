@@ -43,22 +43,68 @@ fn with_turns<T>(f: impl FnOnce(&mut HashMap<String, Turn>) -> T) -> T {
     f(turns.get_or_insert_with(HashMap::new))
 }
 
-/// Reports steered into the parent's running turn (`Command::ReportLive`), by message id: `wait_subagent` must not
-/// hand the same report over a second time.
-static LIVE: Mutex<Option<HashSet<String>>> = Mutex::new(None);
-
-pub(super) fn delivered_live(message_id: &str) {
-    let mut live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
-    let live = live.get_or_insert_with(HashSet::new);
-    // Entries leave when a wait takes them; this only guards against a pile-up.
-    if live.len() > 1000 {
-        live.clear();
-    }
-    live.insert(message_id.to_owned());
+/// Where a report on its way to the parent stands, by message id, while neither the queue nor a turn holds it.
+#[derive(PartialEq)]
+enum Report {
+    /// Steered into the parent's running turn (`Command::ReportLive`), so nothing hands it over a second time.
+    Live,
+    /// Taken back by a wait or a stop before the parent's session got to it, which then drops it.
+    Retracted,
 }
 
-fn take_live(message_id: &str) -> bool {
-    LIVE.lock().unwrap_or_else(|e| e.into_inner()).as_mut().is_some_and(|live| live.remove(message_id))
+static REPORTS: Mutex<Option<HashMap<String, Report>>> = Mutex::new(None);
+
+fn with_reports<T>(f: impl FnOnce(&mut HashMap<String, Report>) -> T) -> T {
+    let mut reports = REPORTS.lock().unwrap_or_else(|e| e.into_inner());
+    let reports = reports.get_or_insert_with(HashMap::new);
+    // Entries leave when a wait or the parent's session takes them; this only guards against a pile-up.
+    if reports.len() > 1000 {
+        reports.clear();
+    }
+    f(reports)
+}
+
+/// The parent's session is about to steer a report into its turn. `false` when it was taken back meanwhile.
+pub(super) fn begin_live(message_id: &str) -> bool {
+    with_reports(|reports| {
+        if reports.remove(message_id) == Some(Report::Retracted) {
+            return false;
+        }
+        reports.insert(message_id.to_owned(), Report::Live);
+        true
+    })
+}
+
+/// The report could not be steered in, or its session is ending: it goes to the queue. `false` when it was taken back.
+pub(super) fn not_live(message_id: &str) -> bool {
+    with_reports(|reports| reports.remove(message_id)) != Some(Report::Retracted)
+}
+
+/// Take back a report on its way to `parent`, wherever it is. `true` when it already reached the turn that is running.
+fn retract(host: &Host, parent: &str, message_id: String) -> bool {
+    let state = host.db.queued_state(&message_id);
+    // An earlier turn took it in: that one is sent, not cancelled.
+    if state.as_deref().is_some_and(|state| state != "queued") {
+        return false;
+    }
+    let live = with_reports(|reports| {
+        if reports.remove(&message_id) == Some(Report::Live) {
+            return true;
+        }
+        if state.is_none() {
+            reports.insert(message_id.clone(), Report::Retracted);
+        }
+        false
+    });
+    if live {
+        return true;
+    }
+    // It comes after the report in the session's channel, so it also finds one queued since.
+    let told = host.running_session(parent).is_some_and(|session| session.send(Command::RemoveQueued(message_id.clone())));
+    if !told {
+        host.db.set_queued(&message_id, "cancelled", None);
+    }
+    false
 }
 
 /// The watcher's claim on the report of `id`'s turn from `since`: queues it with `deliver` unless the turn was claimed,
@@ -355,16 +401,12 @@ async fn wait(host: &Arc<Host>, asking: &str, args: &Value, deadline: i64) -> Re
         let status = host.db.thread(&child.id).map(|t| t.status);
         return Ok(format!("{} is still working ({status:?}). Its report arrives as a message when its turn ends.", child.id));
     }
-    // The watcher may have seen the turn end first and queued the report. This call returns it, so take that back,
-    // unless an earlier turn of the parent already took it in: that one is sent, not cancelled.
+    // The watcher may have seen the turn end first and sent the report. This call returns it, so take that back.
     let latest = host.db.thread(&child.id).unwrap_or(child);
-    if let Some(queued) = take_for_wait(&latest.id, since) {
-        if take_live(&queued) {
-            return Ok(format!("{}'s report already reached you during your turn ({:?}).", latest.id, latest.status));
-        }
-        if host.db.queued(asking).iter().any(|message| message.id == queued) {
-            host.session(asking).send(Command::RemoveQueued(queued));
-        }
+    if let Some(queued) = take_for_wait(&latest.id, since)
+        && retract(host, asking, queued)
+    {
+        return Ok(format!("{}'s report already reached you during your turn ({:?}).", latest.id, latest.status));
     }
     Ok(outcome_body(host, &latest, since))
 }
@@ -396,14 +438,8 @@ fn stop(host: &Host, asking: &str, args: &Value) -> Result<String, String> {
         });
         if let Some(queued) = queued
             && let Some(parent) = all.iter().find(|t| &t.id == id).and_then(|t| t.parent_id.clone())
-            && host.db.queued(&parent).iter().any(|message| message.id == queued)
         {
-            match host.running_session(&parent) {
-                Some(session) => {
-                    session.send(Command::RemoveQueued(queued));
-                }
-                None => host.db.set_queued(&queued, "cancelled", None),
-            }
+            retract(host, &parent, queued);
         }
     }
     Ok(format!("Stopped {} and {} under it. send_subagent_message resumes it.", child.id, tree.len() - 1))
@@ -494,7 +530,8 @@ async fn wait_for_turn(host: &Host, id: &str, since: usize, patience: Duration, 
             return false;
         }
         let running = busy(status);
-        began |= running;
+        // Not `Starting`: a session is idle for a moment between its agent's start and its first message.
+        began |= matches!(status, Some(ThreadStatus::Working | ThreadStatus::NeedsYou));
         let settled = matches!(status, Some(ThreadStatus::Limited | ThreadStatus::Failed));
         let answered = host.db.entries(id).iter().skip(since).any(|e| matches!(e, Entry::Agent(_) | Entry::Notice { .. }));
         if status.is_none() || (!running && (began || answered || settled || started.elapsed() >= START_PATIENCE)) {
@@ -595,11 +632,43 @@ mod tests {
         assert!(host.db.queued("parent").is_empty(), "the stale report stayed queued");
     }
 
-    #[test]
-    fn a_report_steered_into_the_turn_is_not_handed_over_again() {
-        delivered_live("live-report");
-        assert!(take_live("live-report"));
-        assert!(!take_live("live-report"));
+    #[tokio::test]
+    async fn a_report_steered_into_the_turn_is_not_handed_over_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::open(dir.path().to_path_buf()).unwrap();
+        assert!(begin_live("live-report"));
+        assert!(retract(&host, "parent", "live-report".into()), "the turn has it");
+
+        // Taken back while still on its way to the parent's session, which then neither steers nor queues it.
+        assert!(!retract(&host, "parent", "on-its-way".into()));
+        assert!(!begin_live("on-its-way"));
+        assert!(!retract(&host, "parent", "on-its-way-too".into()));
+        assert!(!not_live("on-its-way-too"));
+
+        // One the agent would not take mid-turn is queued, and can be taken back from there.
+        assert!(begin_live("refused"));
+        assert!(not_live("refused"));
+        let queued = QueuedMessage { id: "refused".into(), text: "r".into(), attachments: vec![], created_at: 1, origin: None };
+        host.db.enqueue("parent", &queued);
+        assert!(!retract(&host, "parent", "refused".into()));
+        assert!(host.db.queued("parent").is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_session_that_is_idle_before_its_first_message_has_not_ended_its_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::open(dir.path().to_path_buf()).unwrap();
+        host.db.insert_thread(&ThreadSummary { id: "child".into(), cwd: "/w".into(), ..Default::default() }).unwrap();
+        host.db.set_status("child", ThreadStatus::Starting, None, false);
+        let waiting = { let host = host.clone(); tokio::spawn(async move { turn_done(&host, "child", 0, Duration::from_secs(3)).await }) };
+        tokio::time::sleep(HANDOFF_POLL / 2).await;
+        host.db.set_status("child", ThreadStatus::Idle, None, false);
+        assert!(!waiting.await.unwrap(), "no turn has run yet");
+        host.db.set_status("child", ThreadStatus::Working, None, false);
+        let waiting = { let host = host.clone(); tokio::spawn(async move { turn_done(&host, "child", 0, Duration::from_secs(3)).await }) };
+        tokio::time::sleep(HANDOFF_POLL / 2).await;
+        host.db.set_status("child", ThreadStatus::Idle, None, false);
+        assert!(waiting.await.unwrap(), "its turn ran and ended");
     }
 
     #[test]

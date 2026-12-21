@@ -1268,6 +1268,11 @@ impl Db {
             .collect()
     }
 
+    /// Where a queued message stands: `queued`, `sent` or `cancelled`; `None` for one that was never stored.
+    pub fn queued_state(&self, id: &str) -> Option<String> {
+        self.lock().query_row("SELECT state FROM queued_messages WHERE id = ?1", [id], |r| r.get(0)).optional().ok().flatten()
+    }
+
     pub fn queued(&self, thread_id: &str) -> Vec<QueuedMessage> {
         let connection = self.lock();
         let mut statement = connection.prepare("SELECT id, text, attachments, created_at, origin FROM queued_messages WHERE thread_id = ?1 AND state = 'queued' ORDER BY created_at, rowid").unwrap();

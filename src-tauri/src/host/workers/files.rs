@@ -268,8 +268,8 @@ async fn write(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
     let params: Params = parse(params)?;
     let path = guarded(host, &params.path)?;
     run(move || {
-        if params.absent && std::fs::symlink_metadata(&path).is_ok() {
-            return Err(RpcError::new(ErrorCode::Conflict, "This file was written again since it was deleted."));
+        if params.absent {
+            return create_with(&path, &params.text);
         }
         if let Some(expected) = params.expected {
             if !path.is_file() {
@@ -438,6 +438,17 @@ async fn delete(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
 
 fn write_failed(name: &str, error: std::io::Error) -> RpcError {
     RpcError::new(ErrorCode::Failed, format!("Could not write {name}: {error}"))
+}
+
+/// Write a file that must not be there yet; the system refuses it when something else has put one there.
+fn create_with(path: &Path, text: &str) -> Result<(), RpcError> {
+    use std::io::Write;
+    let name = path.file_name().map_or_else(|| "file".to_string(), |name| name.to_string_lossy().into_owned());
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => RpcError::new(ErrorCode::Conflict, "This file was written again since it was deleted."),
+        _ => write_failed(&name, e),
+    })?;
+    file.write_all(text.as_bytes()).map_err(|e| write_failed(&name, e))
 }
 
 /// Write `text` over `path` without ever leaving half a file behind: the text goes to a temporary file beside it, which
