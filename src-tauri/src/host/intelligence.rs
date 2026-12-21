@@ -360,17 +360,6 @@ pub(super) fn rewound(host: &Host, id: &str, from: usize) {
     }
 }
 
-/// Capture a Blueprint once when a session moves from Hard planning/research into Normal implementation.
-pub(super) fn maybe_capture_blueprint(host: &Host, thread: &ThreadSummary, text: &str) {
-    let meta = host.db.thread_meta(&thread.id);
-    if meta["autoLevel"].as_str() == Some("Hard")
-        && meta["blueprint"].is_null()
-        && Level::of(text) == Some(Level::Normal)
-    {
-        asymmetric::capture_blueprint(host, &thread.id);
-    }
-}
-
 /// Supported effort string for an asymmetric worker on `harness`/`model`, respecting its advertised efforts.
 pub(super) fn worker_effort(host: &Host, harness: Harness, model: Option<&str>, level: Level) -> Option<String> {
     effort_for(level, &efforts(host, harness, model), host.settings().new_session.effort)

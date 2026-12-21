@@ -511,7 +511,6 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                 return Err(RpcError::new(ErrorCode::BadRequest, "Nothing to send."));
             }
             let busy = matches!(thread.status, ThreadStatus::Working | ThreadStatus::NeedsYou | ThreadStatus::Starting);
-            super::intelligence::maybe_capture_blueprint(host, &thread, &p.text);
             // Auto effort moves before the message goes, while nothing is running.
             if !busy && p.handoff.is_none()
                 && let Some(effort) = super::intelligence::next_effort(host, &thread, &p.text)

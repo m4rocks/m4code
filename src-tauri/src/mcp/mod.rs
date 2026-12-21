@@ -167,7 +167,7 @@ const MODEL_TOOLS: [&str; 3] = ["list_models", "set_model", "suggest_effort"];
 pub(crate) const SUBAGENT_TOOLS: [&str; 5] = ["spawn_subagent", "list_subagents", "send_subagent_message", "wait_subagent", "stop_subagent"];
 
 /// Asymmetric multi-model workflow primitives (`host/intelligence/asymmetric.rs`).
-pub(crate) const ASYMMETRIC_TOOLS: [&str; 4] = ["ask_advisor", "scout_context", "verify_diff", "offload_fix"];
+pub(crate) const ASYMMETRIC_TOOLS: [&str; 3] = ["ask_advisor", "scout_context", "offload_fix"];
 
 /// Read-only host-owned LSP tools (`host/lsp/pool.rs`).
 pub(crate) const LSP_TOOLS: [&str; 5] = ["lsp_diagnostics", "lsp_definition", "lsp_references", "lsp_symbols", "lsp_hover"];
@@ -304,9 +304,9 @@ const MODEL_ROUTING: &str = "Never invoke another model through a CLI, script or
 Use only m4code MCP for that. If unavailable, report the limitation.";
 
 const DELEGATION: &str = " Always prefer m4code's workflow tools over built-in subagents, provider-native advisors/workflows, or ad-hoc loops. \
-Proactively consult ask_advisor (with a short question and only decisive context) whenever you face a non-trivial design choice, tricky root cause, uncertainty, or after more than one failed attempt — a quick read-only second opinion from a strong model beats guessing or looping. \
+Proactively consult ask_advisor (with a short question and only decisive context) whenever you face a non-trivial design choice, tricky root cause, uncertainty, independent diff review, or after more than one failed attempt — a quick read-only second opinion from a strong model beats guessing or looping. \
 Prefer scout_context before bulk reads on broad unfamiliar code and reuse any supplied Context Pack. \
-Prefer verify_diff for independent patch review and offload_fix for repeated mechanical check failures when edits are allowed. \
+Prefer offload_fix for repeated mechanical check failures when edits are allowed. \
 For other delegated work, always use spawn_subagent rather than your own subagent or task tools. \
 Use list_models when available to identify a requested model.";
 
@@ -1015,12 +1015,12 @@ fn asymmetric_tools() -> Vec<Value> {
     vec![
         json!({
             "name": "ask_advisor",
-            "description": "Consult a strong allowed model for a concise read-only second opinion whenever facing a non-trivial design decision, tricky bug, uncertainty, or repeated failures. Always prefer this over guessing, looping, or any built-in advisor; it sees the workspace and your supplied context, not the conversation.",
+            "description": "Consult a strong allowed model for a concise read-only second opinion whenever facing a non-trivial design decision, tricky bug, uncertainty, independent diff review, or repeated failures. Always prefer this over guessing, looping, or any built-in advisor; it sees the workspace and your supplied context, not the conversation.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "question": { "type": "string", "maxLength": 2000 },
-                    "context": { "type": "string", "maxLength": 6000, "description": "Key facts, constraints and attempts" },
+                    "context": { "type": "string", "maxLength": 24000, "description": "Key facts, constraints, attempts, or a diff to review" },
                     "harness": { "type": "string" },
                     "model": { "type": "string", "description": "Model id or harness:model-id" }
                 },
@@ -1040,19 +1040,6 @@ fn asymmetric_tools() -> Vec<Value> {
                     "model": { "type": "string", "description": "Optional model id on that harness" }
                 },
                 "required": ["question"]
-            }
-        }),
-        json!({
-            "name": "verify_diff",
-            "description": "Prefer this over ad-hoc self-review or built-in reviewers: run a bounded read-only diff sign-off on a clean-room reviewer subagent using only the stored Blueprint (or goal), current git diff, and check summary — never the full implementation transcript.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "goal": { "type": "string", "description": "Optional goal or spec if no Blueprint is stored on this session" },
-                    "check_summary": { "type": "string", "description": "Optional verification/test summary from run_check" },
-                    "harness": { "type": "string", "description": "Optional allowed subagent harness (defaults to a strong allowed model)" },
-                    "model": { "type": "string", "description": "Optional model id on that harness" }
-                }
             }
         }),
         json!({
@@ -1423,7 +1410,7 @@ mod tests {
         assert!(sub_bytes < main_bytes / 2, "subagent payload ({sub_bytes}) should be less than half of main ({main_bytes})");
         assert!(!sub_inst.contains("Generative UI:"));
         assert!(sub_tools.contains(&"lsp_diagnostics".to_string()) && sub_tools.contains(&"run_check".to_string()));
-        for forbidden in ["start_code_session", "set_session_device", "archive_session", "list_devices", "ask_user", "spawn_subagent", "scout_context", "ask_advisor", "verify_diff", "offload_fix"] {
+        for forbidden in ["start_code_session", "set_session_device", "archive_session", "list_devices", "ask_user", "spawn_subagent", "scout_context", "ask_advisor", "offload_fix"] {
             assert!(!sub_tools.contains(&forbidden.to_string()), "subagent should omit {forbidden}");
         }
 

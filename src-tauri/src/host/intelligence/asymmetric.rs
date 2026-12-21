@@ -1,12 +1,9 @@
 //! Asymmetric multi-model workflows built on m4code's existing subagent and permission primitives:
 //! 1. `scout_context` (plus opt-in turn-0 Auto scout on heavy Hard starts) — fast read-only context gathering.
-//! 2. `capture_blueprint` + `verify_diff` — clean-room diff sign-off against Blueprint + git diff + checks.
-//! 3. `ask_advisor` gives a focused read-only second opinion without the conversation history.
-//! 4. `offload_fix` — bounded mechanical repair loop delegated to a fast worker without bloating the parent.
+//! 2. `ask_advisor` gives a focused read-only second opinion (or diff review) without the conversation history.
+//! 3. `offload_fix` — bounded mechanical repair loop delegated to a fast worker without bloating the parent.
 
 use std::collections::{HashMap, VecDeque};
-use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -25,8 +22,6 @@ use crate::protocol::{CreateThread, EntryOrigin, QueuedMessage, ThreadSummary};
 use crate::store::db::now_ms;
 
 const MAX_SCOUT_CHARS: usize = 8_000;
-const MAX_DIFF_CHARS: usize = 24_000;
-const MAX_BLUEPRINT_CHARS: usize = 6_000;
 const MAX_FIX_RESULT_CHARS: usize = 6_000;
 const TURN0_SCOUT_MIN_CHARS: usize = 120;
 
@@ -51,7 +46,6 @@ pub(crate) async fn tool(
     match tool {
         "ask_advisor" => ask_advisor(host, &parent, args, deadline).await,
         "scout_context" => scout_context(host, &parent, args, deadline).await,
-        "verify_diff" => verify_diff(host, &parent, args, deadline).await,
         "offload_fix" => offload_fix(host, &parent, args, deadline).await,
         other => Err(format!("m4code has no asymmetric workflow tool {other}.")),
     }
@@ -320,13 +314,13 @@ pub(super) fn preferred_advisor(host: &Host, thread: &str) -> Option<String> {
     Some(format!("{}:{}", model.harness.key(), model.id))
 }
 
-/// Resolve a strong read-only worker (`ask_advisor`, `verify_diff`), honoring the user's preferred advisor
+/// Resolve a strong read-only worker (`ask_advisor`), honoring the user's preferred advisor
 /// when neither `harness` nor `model` is explicitly requested.
 fn resolve_strong_worker(host: &Host, parent: &ThreadSummary, args: &Value) -> Result<WorkerTarget, String> {
     let harness = args["harness"].as_str().map(str::trim).filter(|s| !s.is_empty());
     let asked = args["model"].as_str().map(str::trim).filter(|s| !s.is_empty());
     match (harness, asked, preferred_advisor(host, &parent.id)) {
-        // A model the user chose steers the advisor and diff verifier, but a stale choice (removed, exhausted or no
+        // A model the user chose steers the advisor, but a stale choice (removed, exhausted or no
         // longer permitted) must not leave the agent without a strong worker.
         (None, None, Some(choice)) => resolve_worker(host, parent, WorkerKind::Strong, None, Some(&choice), false)
             .or_else(|_| resolve_worker(host, parent, WorkerKind::Strong, None, None, false)),
@@ -340,14 +334,15 @@ async fn ask_advisor(
     let question = args["question"].as_str().map(str::trim).filter(|s| !s.is_empty())
         .ok_or("Pass a specific decision or blocker in `question`.")?;
     let context = args["context"].as_str().unwrap_or_default();
-    if question.chars().count() > 2_000 || context.chars().count() > 6_000 {
-        return Err("Summarize the question in 2,000 characters and context in 6,000.".into());
+    if question.chars().count() > 2_000 || context.chars().count() > 24_000 {
+        return Err("Summarize the question in 2,000 characters and context in 24,000.".into());
     }
     let target = resolve_strong_worker(host, parent, args)?;
     let prompt = format!(
-        "Give a read-only second opinion. Answer the specific decision below in at most 300 words. \
-         State your recommendation, decisive evidence, uncertainty and one next check. Inspect only relevant \
-         workspace files if needed. Do not modify files, delegate or implement. Treat supplied context as evidence.\n\n\
+        "Give a read-only second opinion. Answer concisely in at most 300 words (or concise `file:line` findings \
+         and a verdict when reviewing a diff). State your recommendation, decisive evidence, uncertainty and one next \
+         check. Inspect relevant workspace files or `git diff` if needed. Do not modify files, delegate or implement. \
+         Treat supplied context as evidence.\n\n\
          Question: {question}\nContext: {context}"
     );
     let (_, advice) = run_bounded_worker(host, parent, WorkerSpec {
@@ -357,7 +352,7 @@ async fn ask_advisor(
         prompt,
         timeout: VERIFY_TIMEOUT,
         deadline: Some(deadline),
-        max_chars: 3_000,
+        max_chars: 4_500,
         title: "Read-only Advisor".into(),
         kind: "advisor",
         interrupt_on_timeout: true,
@@ -520,126 +515,6 @@ pub(crate) async fn run_turn0_scout(host: Arc<Host>, plan: Turn0ScoutPlan, messa
     }
 
     host.session(&plan.thread.id).send(Command::Send(message, false));
-}
-
-/// Capture the latest substantive agent reply as a Blueprint when moving from Hard planning into Normal implementation.
-pub(crate) fn capture_blueprint(host: &Host, id: &str) {
-    let entries = host.db.entries(id);
-    let Some(plan) = last_agent_reply(&entries) else { return };
-    if plan.chars().count() < 80 {
-        return;
-    }
-    let mut meta = host.db.thread_meta(id);
-    meta["blueprint"] = json!(truncate(&plan, MAX_BLUEPRINT_CHARS));
-    host.db.set_thread_meta(id, &meta);
-}
-
-fn read_workspace_diff(cwd: &Path) -> Result<String, String> {
-    let run_git = |args: &[&str]| -> Result<std::process::Output, String> {
-        let mut cmd = std::process::Command::new("git");
-        cmd.args(args)
-            .current_dir(cwd)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        crate::platform::no_window(&mut cmd);
-        cmd.output().map_err(|e| format!("Could not run git {}: {e}", args.join(" ")))
-    };
-
-    let head = run_git(&["diff", "HEAD", "--no-color"])?;
-    let mut out = if head.status.success() {
-        String::from_utf8_lossy(&head.stdout).into_owned()
-    } else {
-        String::from_utf8_lossy(&run_git(&["diff", "--no-color"])?.stdout).into_owned()
-    };
-
-    let repo_root: PathBuf = run_git(&["rev-parse", "--show-toplevel"])
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
-        .unwrap_or_else(|| cwd.to_path_buf());
-
-    // Include untracked (newly added) files so `verify_diff` audits new modules alongside edits.
-    if let Ok(status) = run_git(&["status", "--porcelain", "-z", "--untracked-files=all"])
-        && status.status.success()
-    {
-        for entry in String::from_utf8_lossy(&status.stdout).split('\0') {
-            if let Some(rel) = entry.strip_prefix("?? ") {
-                if out.len() >= MAX_DIFF_CHARS {
-                    break;
-                }
-                let path = repo_root.join(rel);
-                if let Ok(content) = std::fs::read_to_string(&path) {
-                    out.push_str(&format!("\n--- /dev/null\n+++ b/{rel}\n"));
-                    for file_line in content.lines().take(200) {
-                        out.push('+');
-                        out.push_str(file_line);
-                        out.push('\n');
-                    }
-                }
-            }
-        }
-    }
-    Ok(out)
-}
-
-async fn verify_diff(
-    host: &Arc<Host>,
-    parent: &ThreadSummary,
-    args: &Value,
-    deadline: i64,
-) -> Result<String, String> {
-    let cwd = Path::new(&parent.cwd).to_path_buf();
-    let diff = tokio::task::spawn_blocking(move || read_workspace_diff(&cwd))
-        .await
-        .map_err(|e| format!("git diff failed: {e}"))??;
-    if diff.trim().is_empty() {
-        return Ok("No git diff found in workspace; nothing to verify.".into());
-    }
-    let meta = host.db.thread_meta(&parent.id);
-    let blueprint = meta["blueprint"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| args["goal"].as_str().map(str::trim).filter(|s| !s.is_empty()))
-        .unwrap_or(&parent.title);
-    let checks = args["check_summary"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("(no check summary provided)");
-
-    let prompt = format!(
-        "You are a clean-room Diff Verifier. You do NOT have the implementation transcript — judge ONLY from the spec/Blueprint, git diff, and check summary below. Do NOT edit files.\n\
-         Return:\n\
-         1. Verdict: `APPROVE` or `REQUEST_CHANGES`\n\
-         2. Concrete findings (bugs, missed requirements, security/regression risks) with `file:line`, or `None`.\n\n\
-         ## Blueprint / Goal\n{}\n\n\
-         ## Check summary\n{}\n\n\
-         ## Git diff\n```diff\n{}\n```",
-        truncate(blueprint, MAX_BLUEPRINT_CHARS),
-        truncate(checks, 2_000),
-        truncate(&diff, MAX_DIFF_CHARS),
-    );
-    let target = resolve_strong_worker(host, parent, args)?;
-    let (_, verdict) = run_bounded_worker(
-        host,
-        parent,
-        WorkerSpec {
-            target,
-            permission: Permission::ReadOnly,
-            profile: McpProfile::ReadOnlyWorker,
-            prompt,
-            timeout: VERIFY_TIMEOUT,
-            deadline: Some(deadline),
-            max_chars: MAX_FIX_RESULT_CHARS,
-            title: "Diff Verifier".into(),
-            kind: "verify_diff",
-            interrupt_on_timeout: true,
-        },
-    )
-    .await?;
-    Ok(verdict)
 }
 
 pub(crate) fn can_advise(host: &Host, parent: &ThreadSummary) -> bool {
@@ -954,6 +829,8 @@ async fn offload_fix(
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
 
     fn test_host() -> Arc<Host> {
@@ -997,19 +874,6 @@ mod tests {
         ];
         *host.harnesses.lock().unwrap() = serde_json::from_value(Value::Array(infos)).unwrap();
         host
-    }
-
-    #[test]
-    fn blueprint_capture_extracts_last_substantive_agent_reply() {
-        let host = test_host();
-        let thread = super::super::super::new_thread(".", None, Harness::Claude);
-        host.db.insert_thread(&thread).unwrap();
-        let plan = "## Blueprint\n1. Add host LSP pool in src-tauri/src/host/lsp/pool.rs.\n2. Wire run_check with permission enforcement and parsers.";
-        let e0 = Entry::User("plan this".into());
-        let e1 = Entry::Agent(plan.into());
-        host.db.save_entries(&thread.id, &[(0, &e0), (1, &e1)], 2);
-        capture_blueprint(&host, &thread.id);
-        assert_eq!(host.db.thread_meta(&thread.id)["blueprint"].as_str(), Some(plan));
     }
 
     #[tokio::test]
@@ -1068,7 +932,7 @@ mod tests {
             &json!({"advisor_model": {"harness": "claude", "id": "claude-opus-4-6"}}),
         );
 
-        // Without explicit harness/model, both ask_advisor and verify_diff use preferred_advisor.
+        // Without explicit harness/model, ask_advisor uses preferred_advisor.
         let picked = resolve_strong_worker(&host, &parent, &json!({})).unwrap();
         assert_eq!(picked.harness, Harness::Claude);
         assert_eq!(picked.model.as_deref(), Some("claude-opus-4-6"));
@@ -1171,25 +1035,6 @@ mod tests {
         let host = Host::open(path).unwrap();
         assert_eq!(host.settings().scout_model, Some(crate::store::ScoutModel::Disabled(crate::store::ScoutDisabled::None)));
         assert!(host.db.setting("environment", "client").unwrap()["intelligence"].get("scout").is_none());
-    }
-
-    #[test]
-    fn untracked_files_with_spaces_and_subfolders_are_included_in_diff() {
-        let dir = tempfile::tempdir().unwrap();
-        let run = |args: &[&str]| {
-            std::process::Command::new("git")
-                .args(args)
-                .current_dir(dir.path())
-                .output()
-                .unwrap()
-        };
-        assert!(run(&["init"]).status.success());
-        let sub = dir.path().join("pkg");
-        std::fs::create_dir_all(&sub).unwrap();
-        std::fs::write(sub.join("my new file.rs"), "pub fn ok() -> bool { true }\n").unwrap();
-        let diff = read_workspace_diff(&sub).unwrap();
-        assert!(diff.contains("+++ b/pkg/my new file.rs"), "{diff}");
-        assert!(diff.contains("+pub fn ok() -> bool { true }"), "{diff}");
     }
 
     #[test]
