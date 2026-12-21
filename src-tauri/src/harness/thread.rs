@@ -184,6 +184,11 @@ impl ToolDetails {
             .or_else(|| update["name"].as_str().or_else(|| update["title"].as_str())?.strip_prefix("mcp__")?.split_once("__").map(|(server, _)| server));
         // Adapters that rewrite their MCP calls name the server themselves (`codex::rewrite_update`).
         let server = server.or_else(|| update["_meta"]["m4code"]["mcpServer"].as_str());
+        // Antigravity, OpenCode and Vibe pass m4code MCP titles through without `_meta` server fields.
+        let server = server.or_else(|| {
+            let candidate = update["name"].as_str().or_else(|| update["title"].as_str())?;
+            crate::mcp::m4code_tool_name(candidate).map(|_| "m4code")
+        });
         if let Some(server) = server {
             self.server = Some(server.to_string());
         }
@@ -1065,5 +1070,43 @@ mod tests {
         let anthropic = TurnUsage::parse(&json!({"input_tokens": 1_000, "cache_read_input_tokens": 7_000, "cache_creation_input_tokens": 2_000, "output_tokens": 300})).unwrap();
         assert_eq!(anthropic, TurnUsage { input_tokens: 10_000, cached_read_tokens: 7_000, cached_write_tokens: 2_000, output_tokens: 300 });
         assert_eq!(TurnUsage::parse(&json!({})), None);
+    }
+
+    #[test]
+    fn m4code_mcp_titles_from_every_harness_set_server_and_capture_json() {
+        for (id, title) in [
+            ("claude", "mcp__m4code__ask_advisor"),
+            ("antigravity", "mcp_m4code.ask_advisor"),
+            ("antigravity_eager", "Run mcp_m4code_list_models"),
+            ("codex", "m4code: ask_advisor"),
+            ("opencode", "m4code_ask_advisor"),
+        ] {
+            let state = thread(&[
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": id,
+                    "title": title,
+                    "kind": "other",
+                    "rawInput": {"question": "check"},
+                }),
+                json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": id,
+                    "status": "completed",
+                    "rawOutput": {"answer": "ok"},
+                }),
+            ]);
+            let tool = state.tool(id).unwrap();
+            assert_eq!(tool.details.server.as_deref(), Some("m4code"), "{title}");
+            assert!(tool.details.request.as_deref().unwrap_or("").contains("check"), "{title}");
+            assert!(tool.details.response.as_deref().unwrap_or("").contains("ok"), "{title}");
+        }
+
+        let control = thread(&[
+            json!({"sessionUpdate": "tool_call", "toolCallId": "file", "title": "m4code.rs", "kind": "read"}),
+            json!({"sessionUpdate": "tool_call", "toolCallId": "other_mcp", "title": "mcp__github__list_issues", "kind": "other"}),
+        ]);
+        assert_eq!(control.tool("file").unwrap().details.server, None);
+        assert_eq!(control.tool("other_mcp").unwrap().details.server.as_deref(), Some("github"));
     }
 }

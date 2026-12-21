@@ -75,6 +75,104 @@ export function isHarnessStartCall(call: ToolCall): boolean {
   return call.id.startsWith(HARNESS_START_ID_PREFIX);
 }
 
+const M4CODE_UNAMBIGUOUS_PREFIXES = [
+  "mcp__m4code__",
+  "Run mcp_m4code_",
+  "Run mcp_m4code.",
+  "mcp_m4code.",
+  "mcp_m4code_",
+  "mcp.m4code.",
+  "m4code: ",
+] as const;
+
+const M4CODE_AMBIGUOUS_PREFIXES = ["m4code__", "m4code_", "m4code.", "m4code/"] as const;
+
+// Fallback for saved sessions without `details.server`; keep in sync with `is_known_tool` in `src-tauri/src/mcp/mod.rs`.
+const KNOWN_M4CODE_TOOLS = new Set([
+  "workspace_context",
+  "link_session",
+  "unlink_session",
+  "suggest_effort",
+  "list_models",
+  "set_model",
+  "ask_user",
+  "ask_user_async",
+  "architecture_map",
+  "architecture_lookup",
+  "lsp_diagnostics",
+  "lsp_definition",
+  "lsp_references",
+  "lsp_symbols",
+  "lsp_hover",
+  "run_check",
+  "ask_advisor",
+  "scout_context",
+  "verify_diff",
+  "offload_fix",
+  "list_devices",
+  "list_code_sessions",
+  "read_code_session",
+  "search_sessions",
+  "search_projects",
+  "start_code_session",
+  "send_session_message",
+  "set_session_device",
+  "archive_session",
+  "list_worktrees",
+  "switch_worktree",
+  "spawn_subagent",
+  "list_subagents",
+  "send_subagent_message",
+  "wait_subagent",
+  "stop_subagent",
+]);
+
+const TOOL_IDENTIFIER = /^[a-zA-Z0-9_-]+$/;
+const TOOL_ACRONYMS = new Set(["lsp", "mcp", "ui", "id", "pr", "api"]);
+
+/** Extract the bare tool name for an m4code MCP call, regardless of which harness formatted its title. */
+export function m4codeToolName(call: ToolCall): string | null {
+  const title = call.title.trim();
+  for (const prefix of M4CODE_UNAMBIGUOUS_PREFIXES) {
+    if (title.startsWith(prefix)) {
+      const rest = title.slice(prefix.length);
+      return TOOL_IDENTIFIER.test(rest) ? rest : null;
+    }
+  }
+  if (call.details?.server === "m4code") {
+    if (title.length === 0) return null;
+    for (const prefix of M4CODE_AMBIGUOUS_PREFIXES) {
+      if (title.startsWith(prefix) && title.length > prefix.length) {
+        return title.slice(prefix.length);
+      }
+    }
+    return title;
+  }
+  for (const prefix of M4CODE_AMBIGUOUS_PREFIXES) {
+    if (title.startsWith(prefix)) {
+      const rest = title.slice(prefix.length);
+      if (KNOWN_M4CODE_TOOLS.has(rest)) return rest;
+    }
+  }
+  return null;
+}
+
+export function isM4codeToolCall(call: ToolCall): boolean {
+  return call.details?.server === "m4code" || m4codeToolName(call) !== null;
+}
+
+function humanizeToolName(name: string): string {
+  const words = name.split(/[_-]+/).filter((word) => word.length > 0);
+  if (words.length === 0) return name;
+  return words
+    .map((word, index) => {
+      const lower = word.toLowerCase();
+      if (TOOL_ACRONYMS.has(lower)) return lower.toUpperCase();
+      return index === 0 ? `${lower[0]!.toUpperCase()}${lower.slice(1)}` : lower;
+    })
+    .join(" ");
+}
+
 /** `Changed 2 files and ran 1 command`: the two loudest actions, in the order a reader cares about them. */
 export function summarizeTools(calls: ToolCall[]): WorkSummary {
   const counted = calls.filter((call) => !isHarnessStartCall(call));
@@ -290,8 +388,12 @@ export function thoughtPreview(text: string, max = 120): string {
   return cleaned.length > max ? `${cleaned.slice(0, max).trimEnd()}…` : cleaned;
 }
 
-/** A call's title, with the session's own folder cut off the paths in it. */
+/** A call's title, humanized for m4code MCP tools and with the session's own folder cut off the paths in it. */
 export function titleInCwd(call: ToolCall, cwd: string | null): string {
+  const m4codeName = m4codeToolName(call);
+  if (m4codeName !== null) {
+    return TOOL_IDENTIFIER.test(m4codeName) ? humanizeToolName(m4codeName) : m4codeName;
+  }
   const title = call.title.length > 0 ? call.title : call.kind.length > 0 ? call.kind : "Tool";
   if (cwd === null || cwd.length === 0) return title;
   const base = cwd.replace(/\/+$/, "").replace(/\\/g, "/");

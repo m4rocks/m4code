@@ -3,6 +3,7 @@ import { lazy, Suspense, useState } from "react";
 
 import { HarnessLogo } from "@/components/HarnessLogo";
 import { ImageViewer } from "@/components/ImageViewer";
+import { M4codeLogo } from "@/components/M4codeLogo";
 import { cn } from "@/lib/utils";
 import { useShellLayout } from "@/shell/layout";
 import type { Harness } from "@/protocol/Harness";
@@ -24,6 +25,7 @@ import { CodeBlock, outputBlock } from "../markdown/CodeBlock";
 import {
   hasToolDetails,
   isHarnessStartCall,
+  isM4codeToolCall,
   labeledOutput,
   locationLabel,
   titleInCwd,
@@ -62,6 +64,9 @@ export function KindIcon({ kind, className }: { kind: string; className?: string
 export function ToolGlyph({ call, harness }: { call: ToolCall; harness?: Harness }) {
   if (harness !== undefined && isHarnessStartCall(call)) {
     return <HarnessLogo harness={harness} size={14} className="size-3.5" />;
+  }
+  if (isM4codeToolCall(call)) {
+    return <M4codeLogo />;
   }
   return <KindIcon kind={call.kind} />;
 }
