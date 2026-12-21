@@ -595,7 +595,12 @@ fn model_lines(host: &Host, asking: &str) -> String {
     let thread = (!asking.is_empty()).then(|| host.db.thread(asking)).flatten();
     let lines: Vec<String> = models.iter().filter(|model| !model.id.is_empty()).map(|model| {
         let here = thread.as_ref().is_some_and(|thread| thread.harness == model.harness && thread.model.as_deref() == Some(model.id.as_str()));
-        format!("- {}:{} · {} ({}){}", model.harness.key(), model.id, model.name, model.harness.name(), if here { " · current" } else { "" })
+        let efforts = match &model.efforts {
+            Some(levels) if levels.is_empty() => " · no effort control".to_string(),
+            Some(levels) => format!(" · efforts: {}", levels.iter().map(|level| level.name()).collect::<Vec<_>>().join(", ")),
+            None => String::new(),
+        };
+        format!("- {}:{} · {} ({}){}{}", model.harness.key(), model.id, model.name, model.harness.name(), efforts, if here { " · current" } else { "" })
     }).collect();
     let mut out = if lines.is_empty() { "No models are listed yet.".into() } else { lines.join("\n") };
     if let Some(usage) = super::usage::usage_overview(host, now_ms()) {
@@ -706,7 +711,7 @@ async fn set_model_local(host: &Arc<Host>, asking: &str, args: &Value) -> Result
     }
 }
 
-fn check_effort(effort: &str) -> Result<(), String> {
+pub(super) fn check_effort(effort: &str) -> Result<(), String> {
     if crate::harness::defaults::Effort::ALL.iter().any(|known| known.name() == effort) {
         Ok(())
     } else {
@@ -1480,5 +1485,37 @@ mod tests {
         assert!(text.contains("Claude Code (claude): 5-hour: 45% used"), "{text}");
         assert!(text.contains("+25 pts ahead"), "{text}");
         assert!(text.contains("Codex (codex): 5-hour: 10% used"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn list_models_shows_the_efforts_each_model_supports() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::open(dir.path().to_path_buf()).unwrap();
+        let harnesses: Vec<crate::protocol::HarnessInfo> = serde_json::from_value(json!([
+            {
+                "harness": "claude", "name": "Claude Code", "enabled": true, "problem": null,
+                "models": [
+                    { "id": "claude-opus-4-6", "name": "Opus" },
+                    { "id": "claude-haiku-4-5", "name": "Haiku" },
+                    { "id": "claude-mystery", "name": "Mystery" }
+                ],
+                "efforts": [], "permissions": [], "capabilities": [], "commands": []
+            }
+        ])).unwrap();
+        *host.harnesses.lock().unwrap() = harnesses;
+        host.set_settings(&[(
+            "claude_models".into(),
+            json!([
+                { "id": "claude-opus-4-6", "name": "Opus", "efforts": ["low", "medium", "high"] },
+                { "id": "claude-haiku-4-5", "name": "Haiku", "efforts": [] },
+                { "id": "claude-mystery", "name": "Mystery" }
+            ]),
+        )]).unwrap();
+
+        let text = model_lines(&host, "");
+        assert!(text.contains("claude-opus-4-6 · Opus (Claude Code) · efforts: low, medium, high"), "{text}");
+        assert!(text.contains("claude-haiku-4-5 · Haiku (Claude Code) · no effort control"), "{text}");
+        let mystery = text.lines().find(|line| line.contains("claude-mystery")).unwrap();
+        assert!(!mystery.contains("effort"), "undiscovered efforts print nothing: {mystery}");
     }
 }

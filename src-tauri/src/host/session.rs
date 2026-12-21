@@ -604,6 +604,14 @@ async fn run(
     }
 }
 
+/// Whether a session that could not apply its requested options fails its start: bounded workers and delegated
+/// children answer to someone, so the refusal reaches them (the parent, as the child's failure reason), while a
+/// main session keeps running and shows it in its own state. Native children are managed by their harness and
+/// never apply options here.
+fn fails_start_on_config_errors(mcp_profile: crate::mcp::McpProfile, summary: &crate::protocol::ThreadSummary) -> bool {
+    mcp_profile != crate::mcp::McpProfile::Main || (summary.is_subagent() && !summary.native)
+}
+
 impl Actor {
     // ---- startup ------------------------------------------------------------------------------------------------
 
@@ -812,13 +820,14 @@ impl Actor {
         if let Some(permission) = permission {
             self.apply_permission(permission).await;
         }
-        if mcp_profile != crate::mcp::McpProfile::Main {
-            if !self.config_errors.is_empty() {
-                return Err(self.config_errors.join(" "));
-            }
-            if self.permission() != summary.permission {
-                return Err("The worker could not apply the requested permissions.".into());
-            }
+        // A delegated child that could not apply what it was spawned with fails its start, so its parent hears
+        // the reason instead of the child running silently on the harness's defaults. A main session keeps
+        // running and shows the refusal in its own state.
+        if fails_start_on_config_errors(mcp_profile, summary) && !self.config_errors.is_empty() {
+            return Err(self.config_errors.join(" "));
+        }
+        if mcp_profile != crate::mcp::McpProfile::Main && self.permission() != summary.permission {
+            return Err("The worker could not apply the requested permissions.".into());
         }
         self.sync_summary_options();
         self.started_adapter = true;
@@ -3923,6 +3932,30 @@ mod tests {
             created_at: now_ms(),
             origin: None,
         }
+    }
+
+    #[test]
+    fn config_errors_fail_the_start_only_where_someone_answers_for_the_session() {
+        use crate::mcp::McpProfile;
+        let thread = |parent_id: Option<String>, native: bool, side: bool| {
+            let mut thread = crate::host::new_thread("/tmp", None, Harness::Codex);
+            thread.parent_id = parent_id;
+            thread.native = native;
+            thread.side = side;
+            thread
+        };
+        let main = thread(None, false, false);
+        assert!(!fails_start_on_config_errors(McpProfile::Main, &main));
+        assert!(fails_start_on_config_errors(McpProfile::Subagent, &main));
+        assert!(fails_start_on_config_errors(McpProfile::ReadOnlyWorker, &main));
+        // A delegated child answers to its parent, so a refused option fails its start and the parent hears why.
+        let child = thread(Some("parent".into()), false, false);
+        assert!(fails_start_on_config_errors(McpProfile::Main, &child));
+        // Native children are managed by their harness; side threads are not delegated children.
+        let native = thread(Some("parent".into()), true, false);
+        assert!(!fails_start_on_config_errors(McpProfile::Main, &native));
+        let side = thread(Some("parent".into()), false, true);
+        assert!(!fails_start_on_config_errors(McpProfile::Main, &side));
     }
 
     /// The actor's own construction, without an agent behind it.
