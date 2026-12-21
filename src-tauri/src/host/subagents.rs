@@ -2,7 +2,7 @@
 //! (`parent_id`) on the harness the model picked, in the parent's folder. When a child's turn ends its last message goes
 //! back to the parent as a message, unless `wait_subagent` already returned it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -254,6 +254,24 @@ pub(super) fn notify_blocked(host: &Arc<Host>, child: &ThreadSummary, request: &
     });
 }
 
+/// What the id of a queued report starts with.
+const REPORT: &str = "report:";
+
+/// Take every other report waiting in `queue` into `message`, when it is one itself, and return their ids. Children
+/// that end during one turn of their parent would otherwise each start a turn of their own after it.
+pub(super) fn gather_reports(message: &mut QueuedMessage, queue: &mut VecDeque<QueuedMessage>) -> Vec<String> {
+    if !message.id.starts_with(REPORT) {
+        return Vec::new();
+    }
+    let (reports, rest): (Vec<_>, Vec<_>) = queue.drain(..).partition(|waiting| waiting.id.starts_with(REPORT));
+    queue.extend(rest);
+    for report in &reports {
+        message.text.push_str("\n\n");
+        message.text.push_str(&report.text);
+    }
+    reports.into_iter().map(|report| report.id).collect()
+}
+
 /// A queued blocked notice whose request is no longer pending, so it should not be delivered.
 pub(super) fn blocked_notice_is_stale(host: &Host, message: &QueuedMessage) -> bool {
     let (Some(request_id), Some(EntryOrigin::Session { id: child, .. })) = (message.id.strip_prefix("blocked:"), &message.origin) else {
@@ -403,20 +421,19 @@ fn watch(host: &Arc<Host>, id: &str, since: usize) {
         let Some(parent) = child.parent_id.clone() else { return };
         // The spawn notice updates in-place from the live child thread; deliver only the hidden prompt to wake the parent.
         let prompt = parent_report_prompt(&host, &child, since);
-        let message = QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text: prompt, attachments: vec![], created_at: now_ms(), origin: None };
+        let message = QueuedMessage { id: format!("{REPORT}{}", uuid::Uuid::now_v7()), text: prompt, attachments: vec![], created_at: now_ms(), origin: None };
         let queued = message.id.clone();
-        // A failure is news the parent can act on now (a child that failed in its first second otherwise waits out
-        // the parent's whole turn); a finished report waits for the turn, where wait_subagent usually takes it.
-        let failed = match child.status {
-            ThreadStatus::Failed => Some("failed"),
-            ThreadStatus::Limited => Some("ran out of usage"),
+        // The report joins the parent's running turn, while it is still news; kept for later it would interrupt work
+        // that has moved on. A `wait_subagent` on this child returns it instead, so that one goes first.
+        tokio::time::sleep(HANDOFF_POLL * 2).await;
+        // The card in the timeline shows a finished child already; a failure gets a line of its own.
+        let notice = match child.status {
+            ThreadStatus::Failed => Some(format!("Subagent {} failed.", child.title)),
+            ThreadStatus::Limited => Some(format!("Subagent {} ran out of usage.", child.title)),
             _ => None,
         };
         hand_off(&id, since, queued, || {
-            match failed {
-                Some(what) => host.tell(&parent, Command::ReportLive { message, notice: format!("Subagent {} {what}.", child.title) }),
-                None => host.deliver(&parent, message, false),
-            }
+            host.tell(&parent, Command::ReportLive { message, notice });
         });
     });
 }

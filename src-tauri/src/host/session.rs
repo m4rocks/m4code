@@ -138,7 +138,7 @@ pub enum Command {
     SubagentNotice { text: String, thread_id: String },
     /// A subagent's report the parent should hear now: steered into the running turn where the harness can take it
     /// without an interrupt, with `notice` as the line the timeline shows; queued like any message otherwise.
-    ReportLive { message: QueuedMessage, notice: String },
+    ReportLive { message: QueuedMessage, notice: Option<String> },
     /// Record a user message in the timeline ahead of its submission, so notices that precede the
     /// submission (the turn-0 scout) land below it. `id` matches the QueuedMessage that submits it later.
     RecordSent { id: String, text: String, origin: Option<EntryOrigin> },
@@ -1960,7 +1960,7 @@ impl Actor {
                 None => return,
             }
         }
-        let Some(message) = self.queue.pop_front() else {
+        let Some(mut message) = self.queue.pop_front() else {
             return;
         };
         set_queue_stopped(&self.host, &self.id, false);
@@ -1972,6 +1972,9 @@ impl Actor {
             return Box::pin(self.send_next()).await;
         }
         self.host.db.set_queued(&message.id, "sent", None);
+        for id in super::subagents::gather_reports(&mut message, &mut self.queue) {
+            self.host.db.set_queued(&id, "sent", None);
+        }
         // A recorded message already sits in the timeline; start its turn at that entry instead of appending
         // a duplicate, unless a rewind cut the entry away.
         let recorded = self.prerecorded.remove(&message.id).filter(|at| *at < self.thread.entries.len());
@@ -2934,7 +2937,7 @@ impl Actor {
             return;
         }
         if let Some(nudge) = self.evaluate_usage_pace()
-            && self.deliver_hidden_nudge(nudge.message.clone(), nudge.notice.clone()).await
+            && self.deliver_hidden_nudge(nudge.message.clone(), Some(nudge.notice.clone())).await
         {
             self.pace_tracker.commit(&nudge);
         }
@@ -3013,7 +3016,7 @@ impl Actor {
                         "Nudged the agent to consult the advisor (repeating tool calls).".to_owned()
                     }
                 };
-                if !self.deliver_hidden_nudge(text.clone(), notice.clone()).await {
+                if !self.deliver_hidden_nudge(text.clone(), Some(notice.clone())).await {
                     self.pending_advisor_nudge = Some(PendingAdvisorNudge { prompt: text, notice });
                 }
             }
@@ -3025,7 +3028,7 @@ impl Actor {
     /// `outcome == "injected"`. Adapters without dedicated `_session/steering` (including `LiveSteering::Prompt`,
     /// where a concurrent `session/prompt` would race the active turn's generation) return `false` so the caller
     /// defers cleanly to the next prompt without touching the running turn.
-    async fn deliver_hidden_nudge(&mut self, text: String, notice: String) -> bool {
+    async fn deliver_hidden_nudge(&mut self, text: String, notice: Option<String>) -> bool {
         if !self.can_steer() || self.live_steering != LiveSteering::SessionSteering || self.turn.is_none() {
             return false;
         }
@@ -3044,8 +3047,10 @@ impl Actor {
         match tokio::time::timeout(Duration::from_secs(5), req).await {
             Ok(Ok(result)) if result["outcome"] == "injected" => {
                 self.thread.expect_echo(text);
-                let at = self.thread.notice(notice, false);
-                self.changed(at);
+                if let Some(notice) = notice {
+                    let at = self.thread.notice(notice, false);
+                    self.changed(at);
+                }
                 true
             }
             _ => false,
@@ -4642,6 +4647,25 @@ mod tests {
             assert!(result.unwrap().starts_with("Sent to"));
             assert!(matches!(rx.try_recv(), Ok(Command::Send(m, false)) if m.text == "Carry on."));
         }
+    }
+
+    #[tokio::test]
+    async fn reports_that_waited_out_a_turn_reach_the_parent_in_one() {
+        let (_dir, host) = host();
+        let parent = session_thread(&host, Harness::Claude);
+        let mut actor = actor(&host, &parent);
+        let _agent = connect(&mut actor);
+        for (id, text) in [("report:1", "first report"), ("mine", "my message"), ("report:2", "second report"), ("report:3", "third report")] {
+            let waiting = QueuedMessage { id: id.into(), ..message(text) };
+            host.db.enqueue(&parent.id, &waiting);
+            actor.queue.push_back(waiting);
+        }
+        actor.send_next().await;
+        let sent = format!("{:?}", actor.thread.entries);
+        assert!(["first report", "second report", "third report"].iter().all(|report| sent.contains(report)));
+        assert!(!sent.contains("my message"), "the user's message keeps its own turn");
+        assert_eq!(actor.queue.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["mine"]);
+        assert_eq!(host.db.queued(&parent.id).len(), 1, "a restart does not send the reports again");
     }
 
     #[tokio::test]
