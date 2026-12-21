@@ -166,9 +166,9 @@ async function reloadHost(entry: MountedHost, platform: Platform): Promise<void>
     rekeyConnection(oldId, newId);
   }
   entry.name = welcome.host.hostName || entry.name;
-  // Sync current page visibility immediately on (re)connect so a backgrounded mobile tab still receives web push.
+  // Sync whether the app is in use immediately on (re)connect so a backgrounded mobile tab still receives web push.
   if (typeof document !== "undefined") {
-    void api.setVisibility(document.visibilityState === "visible", entry.realId).catch(() => {});
+    void api.setVisibility(inUse(), entry.realId).catch(() => {});
   }
 
   // Keep saved remote host metadata (display name / id) fresh in localStorage.
@@ -524,6 +524,15 @@ function rememberSessions(): () => void {
   };
 }
 
+/**
+ * Whether the user is looking at the app, which is what the host's `host.visibility` means: it holds web push back
+ * while any client is in use. A desktop window stays `visible` behind other apps, so it counts only while focused;
+ * otherwise an open desktop window would keep every notice off the phone.
+ */
+export function inUse(): boolean {
+  return document.visibilityState === "visible" && document.hasFocus();
+}
+
 /** How long the app may be out of sight before coming back reloads every host, rather than trusting its socket. */
 export const RESUME_RELOAD_AFTER_MS = 30_000;
 
@@ -588,15 +597,19 @@ async function start(): Promise<Runtime> {
 
   // A phone freezes a backgrounded page's sockets; on its way back every host's socket proves it is alive or is
   // replaced, instead of the conversation sitting stale until the silence check notices. Also tell every host
-  // whether the app is open so it skips web push while the user is already looking at it.
+  // whether the app is in use so it skips web push while the user is already looking at it.
   const away = createAwayClock(() => Date.now());
   away.visible(document.visibilityState === "visible");
+  const reportAttention = () => {
+    const using = inUse();
+    for (const hostId of mounted.keys()) void api.setVisibility(using, hostId).catch(() => {});
+  };
   const reportVisibility = () => {
     const visible = document.visibilityState === "visible";
     const wasAway = away.visible(visible);
-    for (const [hostId, entry] of mounted.entries()) {
-      void api.setVisibility(visible, hostId).catch(() => {});
-      if (!visible) continue;
+    reportAttention();
+    if (!visible) return;
+    for (const entry of mounted.values()) {
       entry.connection.check();
       // Back after a while on a socket that still looks open: reload what it shows anyway, as a fresh launch would.
       // A socket that is not open reloads on its own once it opens again.
@@ -613,6 +626,8 @@ async function start(): Promise<Runtime> {
   document.addEventListener("visibilitychange", reportVisibility);
   window.addEventListener("pageshow", restored);
   window.addEventListener("online", reportVisibility);
+  window.addEventListener("focus", reportAttention);
+  window.addEventListener("blur", reportAttention);
   const detachBadge = platform.kind === "desktop" ? () => {} : installAppBadge();
   const detachMemory = rememberSessions();
 
@@ -629,6 +644,8 @@ async function start(): Promise<Runtime> {
       document.removeEventListener("visibilitychange", reportVisibility);
       window.removeEventListener("pageshow", restored);
       window.removeEventListener("online", reportVisibility);
+      window.removeEventListener("focus", reportAttention);
+      window.removeEventListener("blur", reportAttention);
       detachBadge();
       detachMemory();
       for (const entry of [...mounted.values()]) {

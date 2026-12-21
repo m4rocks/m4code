@@ -889,13 +889,14 @@ impl Host {
             NotifyKind::Limited => settings.notify_limited,
             NotifyKind::Info => true,
         };
-        if !wanted {
+        // Only a top-level session's news reaches the user. Subagents, context scouts, diff reviews, advisors and side
+        // chats report to the session that started them (a blocked subagent tells its parent), which notifies itself.
+        let child = || thread_id.and_then(|id| self.db.thread(id)).is_some_and(|thread| thread.parent_id.is_some());
+        if !wanted || child() {
             return;
         }
         // Decide once for both delivery paths. The native shell handles its own focus and notification policy.
-        let native_only = kind != NotifyKind::Info && (!self.visible_connections.lock().unwrap().is_empty()
-            || (kind == NotifyKind::Finished && thread_id.and_then(|id| self.db.thread(id))
-                .is_some_and(|thread| thread.is_subagent())));
+        let native_only = kind != NotifyKind::Info && !self.visible_connections.lock().unwrap().is_empty();
         let event = Event::Notify { thread_id: thread_id.map(String::from), title: title.into(), body: body.into(), kind };
         let _ = self.events.send(Published { thread: None, event, native_only });
         if !native_only && kind != NotifyKind::Info {
@@ -1495,12 +1496,22 @@ mod tests {
     }
 
     #[test]
-    fn web_notices_wait_for_the_last_window_and_skip_child_completions() {
+    fn web_notices_wait_for_the_last_window_and_skip_child_threads() {
         let (host, _dir) = host();
         let mut events = host.subscribe();
         let mut child = new_thread("/tmp", None, crate::harness::Harness::Claude);
         child.parent_id = Some("parent".into());
         host.db.insert_thread(&child).unwrap();
+        let mut scout = new_thread("/tmp", None, crate::harness::Harness::Claude);
+        scout.parent_id = Some("parent".into());
+        scout.side = true;
+        host.db.insert_thread(&scout).unwrap();
+        for id in [&child.id, &scout.id] {
+            for kind in [NotifyKind::Finished, NotifyKind::NeedsYou, NotifyKind::Failed, NotifyKind::Limited, NotifyKind::Info] {
+                host.notify(Some(id), "Session", "Notice", kind);
+                assert!(events.try_recv().is_err(), "a child notifies nobody, not even the desktop");
+            }
+        }
         let mut delivered = |id: Option<&str>, kind| {
             host.notify(id, "Session", "Notice", kind);
             !events.try_recv().unwrap().native_only
@@ -1513,8 +1524,6 @@ mod tests {
         assert!(!delivered(None, NotifyKind::NeedsYou));
         host.unregister_device_connection("local");
         assert!(delivered(None, NotifyKind::NeedsYou));
-        assert!(!delivered(Some(&child.id), NotifyKind::Finished));
-        assert!(delivered(Some(&child.id), NotifyKind::Failed));
     }
 
     #[test]
