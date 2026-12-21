@@ -340,10 +340,15 @@ export function buildTimeline(
 }
 
 export function userPromptText(entries: Entry[], index: number): string | null {
+  return userPrompt(entries, index)?.text ?? null;
+}
+
+/** `userPromptText` with the entry it is in. */
+export function userPrompt(entries: Entry[], index: number): { text: string; index: number } | null {
   for (let at = Math.min(index, entries.length - 1); at >= 0; at -= 1) {
     const entry = entries[at];
     if ("User" in entry && !isHiddenPrompt(entry.User)) {
-      return entry.User;
+      return { text: entry.User, index: at };
     }
   }
   return null;

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import type { Checkpoint } from "@/protocol/Checkpoint";
 import { useSelection } from "@/runtime/selection";
 
+import { retryTurn } from "../actions";
 import { AgentMessageActions, UserMessageActions } from "./MessageActions";
 
 /**
@@ -16,6 +17,8 @@ const host = vi.hoisted(() => ({
   forkThread: vi.fn(() => Promise.resolve({ id: "t2" })),
   sendMessage: vi.fn(() => Promise.resolve({ queued: false })),
   setThreadOption: vi.fn(() => Promise.resolve(null)),
+  entryAttachments: vi.fn(() => Promise.resolve([] as string[])),
+  checkpointFiles: vi.fn(() => Promise.resolve(["src/parser.ts"])),
 }));
 
 vi.mock("@/runtime/api", async (importOriginal) => {
@@ -28,6 +31,8 @@ vi.mock("@/runtime/api", async (importOriginal) => {
       forkThread: host.forkThread,
       sendMessage: host.sendMessage,
       setThreadOption: host.setThreadOption,
+      entryAttachments: host.entryAttachments,
+      checkpointFiles: host.checkpointFiles,
     },
   };
 });
@@ -83,10 +88,18 @@ describe("UserMessageActions", () => {
     expect(
       screen.getByText("Rewind to before this turn: the messages after it are removed."),
     ).toBeTruthy();
+    expect(await screen.findByText("src/parser.ts")).toBeTruthy();
     expect(host.rewindThread).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: "Rewind" }));
     await waitFor(() => expect(host.rewindThread).toHaveBeenCalledWith("t1", 0, true));
+  });
+
+  it("retries a message with the files it had", async () => {
+    host.entryAttachments.mockResolvedValueOnce(["shot-1"]);
+    await retryTurn("t1", 3, "Fix what this shows");
+    expect(host.entryAttachments).toHaveBeenCalledWith("t1", 3);
+    expect(host.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ attachments: ["shot-1"] }));
   });
 
   it("keeps the files when the checkbox is cleared", async () => {

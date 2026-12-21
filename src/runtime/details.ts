@@ -1,3 +1,5 @@
+import { create } from "zustand";
+
 import type { Entry } from "@/protocol/Entry";
 import type { EntryOrigin } from "@/protocol/EntryOrigin";
 import type { Event } from "@/protocol/Event";
@@ -82,6 +84,17 @@ const gaps = new Map<string, number>();
 /** Past this, the host is not keeping up and a refetch loop would only spin. */
 const MAX_GAP_REFETCHES = 3;
 
+/** Why a conversation on screen could not be fetched, by thread, until it is asked for again. */
+export const useLoadFailures = create<Record<string, string>>()(() => ({}));
+
+function setLoadFailure(id: string, why: string | null): void {
+  if (why === null && useLoadFailures.getState()[id] === undefined) return;
+  useLoadFailures.setState((failures) => {
+    const { [id]: _, ...others } = failures;
+    return why === null ? others : { ...others, [id]: why };
+  }, true);
+}
+
 /**
  * Fetches one conversation and subscribes this socket to it: `threads.get` is what subscribes, and the host drops
  * subscriptions with the socket, so a reconnect passes `refresh` to fetch again over the details it holds.
@@ -94,6 +107,7 @@ export function loadThread(id: string, options: { refresh?: boolean } = {}): Pro
     return Promise.resolve();
   }
   store.openThread(id);
+  setLoadFailure(id, null);
   // The offline checkpoint outranks the LRU seed below: a rewind on another device intentionally shortened the
   // conversation, and the cached snapshot still holds the entries it deleted. showCheckpoint's own guard still
   // protects details that are live (a fetch that failed, a checkpoint relayed mid-view).
@@ -136,6 +150,7 @@ export function showCheckpoint(id: string): boolean {
 }
 
 async function fetchDetails(id: string, attempt: number): Promise<void> {
+  let missed = false;
   const owns = () => owning.get(id) === attempt && useAppStore.getState().openThreads.includes(id);
   try {
     const detail = await api.getThread(id);
@@ -151,15 +166,16 @@ async function fetchDetails(id: string, attempt: number): Promise<void> {
       if (hostId !== undefined) useAppStore.getState().applyEnvironmentEvent(hostId, event);
       else useAppStore.getState().applyEvent(event);
     }
-    if (replay(id)) refetchAfterGap(id);
-    else gaps.delete(id);
-  } catch {
+    missed = replay(id);
+    if (!missed) gaps.delete(id);
+  } catch (error) {
     if (!owns()) return;
     if (showCheckpoint(id)) return;
     snapshotCache.delete(id);
     useAppStore.getState().closeThread(id);
     useAppStore.getState().dropDetails(id);
     gaps.delete(id);
+    setLoadFailure(id, error instanceof Error ? error.message : String(error));
   } finally {
     if (owning.get(id) === attempt) {
       owning.delete(id);
@@ -168,6 +184,8 @@ async function fetchDetails(id: string, attempt: number): Promise<void> {
       summaryEvents.delete(id);
     }
   }
+  // Only now: until this fetch has let go of the thread, asking for it again answers with this one.
+  if (missed && useAppStore.getState().openThreads.includes(id)) refetchAfterGap(id);
 }
 
 /** Applies the buffered events over the fresh snapshot, in arrival order. True when one of them skipped a gap. */
@@ -239,6 +257,7 @@ export function releaseThread(id: string): void {
   loading.delete(id);
   gaps.delete(id);
   summaryEvents.delete(id);
+  setLoadFailure(id, null);
   useAppStore.getState().closeThread(id);
   useAppStore.getState().dropDetails(id);
   // A deleted thread cannot be unsubscribed, and that is the same outcome as releasing it.

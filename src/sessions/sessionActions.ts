@@ -45,7 +45,7 @@ export function regenerateSessionTitle(id: string): void {
 
 export function setPinned(id: string, pinned: boolean): void {
   const rollback = patchThreadOptimistic(id, { pinnedAt: pinned ? Date.now() : null, position: null });
-  call(api.triageThread(id, pinned ? "pin" : "unpin"), "Cannot pin the session", rollback);
+  call(api.triageThread(id, pinned ? "pin" : "unpin"), pinned ? "Cannot pin the session" : "Cannot unpin the session", rollback);
 }
 
 export function setArchived(id: string, archived: boolean): void {
@@ -70,7 +70,7 @@ export function setArchived(id: string, archived: boolean): void {
       ...(archived ? { snoozedUntil: null } : {}),
     });
     if (offline) return;
-    call(api.triageThread(id, archived ? "archive" : "unarchive"), "Cannot archive the session", rollback);
+    call(api.triageThread(id, archived ? "archive" : "unarchive"), archived ? "Cannot archive the session" : "Cannot unarchive the session", rollback);
   };
   // A session leaving the live list drops into the Archived shelf before the list closes over it.
   if (archived) sendOff(id, "archived", write);

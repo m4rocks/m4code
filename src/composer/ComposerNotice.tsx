@@ -2,7 +2,7 @@ import { CircleAlert, Clock, Gauge, RefreshCw, X } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import { continueFreshThread, retryTurn } from "@/chat/actions";
-import { userPromptText } from "@/chat/timeline/timeline.logic";
+import { userPrompt } from "@/chat/timeline/timeline.logic";
 import { cn } from "@/lib/utils";
 import type { LimitPolicy } from "@/protocol/LimitPolicy";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
@@ -138,10 +138,10 @@ export function SessionStatusNotice({ thread }: { thread: ThreadSummary | undefi
   );
   if (notice === null || thread === undefined) return null;
 
-  const prompt = entries && entries.length > 0 ? userPromptText(entries, entries.length - 1) : null;
+  const prompt = entries && entries.length > 0 ? userPrompt(entries, entries.length - 1) : null;
   const retry =
     prompt !== null ? (
-      <NoticeAction onClick={() => void retryTurn(thread.id, prompt)}>
+      <NoticeAction onClick={() => void retryTurn(thread.id, prompt.index, prompt.text)}>
         <RefreshCw aria-hidden />
         Retry
       </NoticeAction>

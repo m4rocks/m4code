@@ -601,11 +601,14 @@ function FilesTab({ files, detail, repo }: { files: GithubFile[]; detail: Github
   const additions = files.reduce((sum, f) => sum + f.additions, 0);
   const deletions = files.reduce((sum, f) => sum + f.deletions, 0);
   const url = repo && repo.repo.url !== "" ? `${repo.repo.url}/pull/${detail.item.number}/files` : null;
+  // The host reads the first 300 of them.
+  const total = Math.max(detail.pr?.files ?? 0, files.length);
   return (
     <div className="flex flex-col gap-2.5">
       <p className="text-[13px] text-muted-foreground">
-        {plural(files.length, "file")} · <span className="text-state-open">+{additions}</span>{" "}
+        {total > files.length ? `First ${files.length} of ${total} files` : plural(files.length, "file")} · <span className="text-state-open">+{additions}</span>{" "}
         <span className="text-state-closed">−{deletions}</span>
+        {total > files.length ? " in these. Open the pull request on GitHub for the rest." : null}
       </p>
       {files.map((file) => (
         <FileCard

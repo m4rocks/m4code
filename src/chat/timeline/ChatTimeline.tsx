@@ -10,8 +10,11 @@ import type { Entry } from "@/protocol/Entry";
 import type { QueuedMessage } from "@/protocol/QueuedMessage";
 import type { TurnSpan } from "@/protocol/TurnSpan";
 import { pendingFor, settledSends, usePendingSends } from "@/runtime/pendingSends";
+import { loadThread, useLoadFailures } from "@/runtime/details";
 import { useAppStore } from "@/runtime/store";
 import { registerCommands } from "@/shell/commands/registry";
+import { Button } from "@/ui/button";
+import { Spinner } from "@/ui/spinner";
 
 import { focusComposer, interruptThread } from "../actions";
 import { matchesForFolded } from "../find/find.logic";
@@ -563,6 +566,8 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
           </div>
         </div>
 
+        <LoadState threadId={threadId} />
+
         {readOnly ? null : <SelectionQuote threadId={threadId} container={scrollRef} />}
 
         {/* The old app's 18px fade: content dissolves into the strip above the message box. */}
@@ -592,6 +597,30 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+/** Over a conversation that is not here yet: that it is on its way, or why it did not come, with another try. */
+function LoadState({ threadId }: { threadId: string }) {
+  const held = useAppStore((store) => store.details[threadId] !== undefined);
+  const failure = useLoadFailures((failures) => failures[threadId]);
+  if (held) return null;
+  if (failure === undefined) {
+    return (
+      // A fetch that answers quickly never shows it.
+      <div role="status" className="pointer-events-none absolute inset-0 flex animate-in items-center justify-center gap-2 text-xs text-subtle-foreground delay-500 fill-mode-backwards fade-in">
+        <Spinner className="size-3.5" />
+        Loading the conversation…
+      </div>
+    );
+  }
+  return (
+    <div role="alert" className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-6 text-center text-xs text-muted-foreground">
+      <p>This conversation could not be loaded: {failure}</p>
+      <Button size="sm" variant="secondary" onClick={() => void loadThread(threadId)}>
+        Try again
+      </Button>
     </div>
   );
 }

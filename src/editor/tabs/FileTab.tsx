@@ -3,6 +3,8 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
 import { api } from "@/runtime/api";
+import { RpcError } from "@/runtime/rpc";
+import { Button } from "@/ui/button";
 
 import { tabKey, fileProblem, fileProblemMessage, languageForPath, type FileProblem } from "../editor.logic";
 import { useEditor, type EditorTab } from "../editorStore";
@@ -28,18 +30,26 @@ function rememberFileView(path: string, next: Exclude<View, { kind: "loading" }>
   fileViewCache.set(path, next);
 }
 
+/** The save under way for each file, so two quick ones land in the order they were made. */
+const saving = new Map<string, Promise<void>>();
+
 /**
  * One file in the editor: Monaco on the host's copy of it. Mod+S writes it back; the dirty dot in the tab bar comes
  * from the store, so an unsaved edit survives a look at another tab. A file the host says is binary or enormous
- * shows a sentence instead of the editor.
+ * shows a sentence instead of the editor. When the file changes on disk under an unsaved edit (an agent wrote it),
+ * nothing is saved until the reader picks which one stays.
  */
 export function FileTab({ tab, root }: { tab: Extract<EditorTab, { kind: "file" }>; root: string | null }) {
   const { path, hostId } = tab;
   const key = tabKey(tab);
   const mode = useThemeMode();
   const draft = useEditor((store) => store.drafts[key]);
+  const base = useEditor((store) => store.bases[key]);
   const setDraft = useEditor((store) => store.setDraft);
-  const revision = useFileChanged(path);
+  const revision = useFileChanged(path, hostId);
+  const [reread, setReread] = useState(0);
+  /** The file was deleted under an unsaved edit, which stays on screen to be saved again or dropped. */
+  const [gone, setGone] = useState(false);
   const language = languageForPath(path);
 
   useEffect(() => {
@@ -54,6 +64,7 @@ export function FileTab({ tab, root }: { tab: Extract<EditorTab, { kind: "file" 
       .readFile(path, hostId)
       .then((file) => {
         if (cancelled) return;
+        setGone(false);
         const problem = fileProblem(file);
         if (problem !== null) {
           const next: Exclude<View, { kind: "loading" }> = { kind: "problem", problem, size: file.size };
@@ -70,6 +81,8 @@ export function FileTab({ tab, root }: { tab: Extract<EditorTab, { kind: "file" 
         // reader sees, and the view is the baseline a save leaves behind. Skipping it here used to leave the tab
         // on "Reading file…" forever once the draft was saved away.
         setView(next);
+        // Someone else wrote exactly what is unsaved here: there is nothing left to save.
+        if (useEditor.getState().drafts[key] === nextText) useEditor.getState().saved(key, nextText);
         // A draft keeps the mounted editor as it is, and an unchanged SWR revalidation does not remount Monaco.
         if (!unchanged && useEditor.getState().drafts[key] === undefined) {
           setGeneration((current) => current + 1);
@@ -77,26 +90,45 @@ export function FileTab({ tab, root }: { tab: Extract<EditorTab, { kind: "file" 
       })
       .catch((error: unknown) => {
         if (cancelled) return;
+        if (error instanceof RpcError && error.code === "not_found" && useEditor.getState().drafts[key] !== undefined) {
+          setGone(true);
+          return;
+        }
         toast.error("Cannot read the file", { description: String(error) });
         setView({ kind: "problem", problem: "unreadable", size: 0 });
       });
     return () => {
       cancelled = true;
     };
-  }, [path, revision, key, hostId]);
+  }, [path, revision, reread, key, hostId]);
 
-  function save(text: string): void {
-    api
-      .writeFile(path, text, hostId)
-      .then(() => {
+  function save(text: string, recreate = false): void {
+    const write = async () => {
+      // Read once its turn comes: an earlier save moves what this one starts from, or leaves it nothing to do.
+      const { drafts, bases } = useEditor.getState();
+      if (drafts[key] === undefined) return false;
+      await api.writeFile(path, text, hostId, recreate ? null : bases[key]);
+      return true;
+    };
+    const work = (saving.get(key) ?? Promise.resolve())
+      .then(write)
+      .then((written) => {
+        if (!written) return;
+        setGone(false);
         useEditor.getState().saved(key, text);
         // The saved text is the new baseline, whatever the view held before; a problem view stays put until reread.
         rememberFileView(key, { kind: "ready", text });
         setView((current) => (current.kind === "problem" ? current : { kind: "ready", text }));
       })
       .catch((error: unknown) => {
+        // The bar above the editor says what happened once the newer text is here.
+        if (error instanceof RpcError && error.code === "conflict") return setReread((current) => current + 1);
         toast.error("Cannot save the file", { description: String(error) });
+      })
+      .finally(() => {
+        if (saving.get(key) === work) saving.delete(key);
       });
+    saving.set(key, work);
   }
 
   if (view.kind === "problem") {
@@ -114,8 +146,9 @@ export function FileTab({ tab, root }: { tab: Extract<EditorTab, { kind: "file" 
 
   const baseline = view.kind === "ready" ? view.text : null;
   const text = draft ?? baseline ?? "";
+  const conflict = !gone && draft !== undefined && base !== undefined && baseline !== null && baseline !== base && baseline !== draft;
 
-  return (
+  const editor = (
     <Editor
       key={generation}
       height="100%"
@@ -130,8 +163,57 @@ export function FileTab({ tab, root }: { tab: Extract<EditorTab, { kind: "file" 
       }}
       onChange={(value) => {
         if (value === undefined) return;
-        setDraft(key, value === baseline ? null : value);
+        setDraft(key, value === baseline ? null : value, baseline ?? undefined);
       }}
     />
+  );
+
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      {gone && draft !== undefined ? (
+        <div role="alert" className="flex shrink-0 flex-wrap items-center gap-2 bg-inset px-3 py-1.5 text-xs text-foreground">
+          <span className="min-w-0 flex-1">This file was deleted while you were editing it.</span>
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={() => {
+              setDraft(key, null);
+              setReread((current) => current + 1);
+            }}
+          >
+            Discard mine
+          </Button>
+          <Button size="xs" variant="outline" onClick={() => save(draft, true)}>
+            Save it again
+          </Button>
+        </div>
+      ) : null}
+      {conflict ? (
+        <div role="alert" className="flex shrink-0 flex-wrap items-center gap-2 bg-inset px-3 py-1.5 text-xs text-foreground">
+          <span className="min-w-0 flex-1">This file changed on disk while you were editing it.</span>
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={() => {
+              setDraft(key, null);
+              setGeneration((current) => current + 1);
+            }}
+          >
+            Discard mine and reload
+          </Button>
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={() => {
+              useEditor.getState().rebase(key, baseline);
+              save(draft);
+            }}
+          >
+            Overwrite with mine
+          </Button>
+        </div>
+      ) : null}
+      <div className="min-h-0 flex-1">{editor}</div>
+    </div>
   );
 }

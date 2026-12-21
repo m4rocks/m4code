@@ -5,9 +5,9 @@ import { tabKey } from "./editor.logic";
 const file = { kind: "file", path: "/repo/src/a.ts", hostId: "a" } as const;
 
 beforeEach(() => {
-  useEditor.setState({ tabs: [], drafts: {}, active: 0, closing: null });
+  useEditor.setState({ tabs: [], drafts: {}, bases: {}, active: 0, closing: null });
   useEditor.getState().open(file);
-  useEditor.getState().setDraft(tabKey(file), "edited");
+  useEditor.getState().setDraft(tabKey(file), "edited", "original");
 });
 
 it("keeps same-path files on two hosts separate", () => {
@@ -39,4 +39,17 @@ it("keeps edits made during a save", () => {
   expect(useEditor.getState().drafts[tabKey(file)]).toBe("edited");
   useEditor.getState().saved(tabKey(file), "edited");
   expect(useEditor.getState().drafts).toEqual({});
+});
+
+it("remembers what an edit started from until it is saved or dropped", () => {
+  const key = tabKey(file);
+  const base = () => useEditor.getState().bases[key];
+  // The agent rewrote the file meanwhile, so the editor reads newer text: the edit still started from the old.
+  useEditor.getState().setDraft(key, "edited more", "rewritten");
+  expect(base()).toBe("original");
+  // A save that lands while typing goes on is what the rest starts from.
+  useEditor.getState().saved(key, "edited");
+  expect(base()).toBe("edited");
+  useEditor.getState().setDraft(key, null);
+  expect(base()).toBeUndefined();
 });

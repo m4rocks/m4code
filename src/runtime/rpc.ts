@@ -58,10 +58,10 @@ export function isMutating(method: string): boolean {
 }
 
 /**
- * Methods that never carry a `commandId`. Terminal traffic is one request per keystroke and one per resize: the
- * host has nothing to deduplicate, and a replayed keystroke types the character twice.
+ * Methods that never carry a `commandId`. Terminal and language server traffic is one request per keystroke: the
+ * host has nothing to deduplicate, and would keep a result for each.
  */
-const UNREPEATABLE = new Set(["terminal.input", "terminal.resize", "peers.invite"]);
+const UNREPEATABLE = new Set(["terminal.input", "terminal.resize", "lsp.send", "peers.invite"]);
 
 /**
  * Methods whose result hands back a PTY owned by the calling socket. The host kills those PTYs when the socket
@@ -107,6 +107,7 @@ interface InFlight {
   method: string;
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
+  answer?: Promise<unknown>;
 }
 
 function withToken(url: string, token: string | null | undefined): string {
@@ -208,7 +209,7 @@ export class Connection {
 
   /** Sends a request. While the socket is down it is queued and sent once the socket opens. */
   request<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
-    if (method.startsWith("replicas.") && this.status !== "open") return Promise.reject(new Error("Device disconnected."));
+    if (this.closed || (method.startsWith("replicas.") && this.status !== "open")) return Promise.reject(new Error("Device disconnected."));
     const id = this.nextId++;
     const body = JSON.stringify({
       jsonrpc: "2.0",
@@ -216,7 +217,7 @@ export class Connection {
       method,
       params: this.bodyParams(method, params),
     });
-    return new Promise<T>((resolve, reject) => {
+    const answer = new Promise<T>((resolve, reject) => {
       this.inFlight.set(id, {
         body,
         method,
@@ -225,6 +226,9 @@ export class Connection {
       });
       this.deliver(id);
     });
+    const entry = this.inFlight.get(id);
+    if (entry) entry.answer = answer;
+    return answer;
   }
 
   /**
@@ -257,9 +261,17 @@ export class Connection {
   close(): void {
     this.closed = true;
     this.clearTimers();
-    this.socket?.close();
-    this.socket = null;
+    this.detach();
     this.setStatus("offline");
+    // No socket will ever answer these, and what waits on them would wait forever.
+    const waiting = [...this.inFlight.values()];
+    this.inFlight.clear();
+    this.queued.length = 0;
+    for (const entry of waiting) {
+      // Closing is not a failure to a caller that never looks at the answer.
+      entry.answer?.catch(() => undefined);
+      entry.reject(new Error("Device disconnected."));
+    }
   }
 
   private bodyParams(method: string, params: Record<string, unknown>): Record<string, unknown> {

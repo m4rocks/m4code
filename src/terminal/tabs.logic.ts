@@ -48,6 +48,8 @@ export interface TerminalTabsState {
   exit: (hostId: string) => void;
   /** Marks the tab whose shell was lost with its connection, leaving it on screen until closed by hand. */
   disconnect: (hostId: string) => void;
+  /** Puts a new shell, in the same folder, in the place of one that was lost with its connection. */
+  restart: (key: string) => void;
   setOpen: (scope: string, open: boolean) => void;
   toggle: (scope: string) => void;
   /**
@@ -243,6 +245,22 @@ export function createTerminalTabs({ persist = false }: { persist?: boolean } = 
             }),
           ),
         })),
+
+      restart: (key) => {
+        counter += 1;
+        const next = `terminal-${counter}`;
+        focusKey = next;
+        set((state) => ({
+          scopes: mapScopes(
+            state.scopes,
+            (tab) => tab.key === key,
+            (scope) => ({
+              tabs: scope.tabs.map((tab) => (tab.key === key ? { ...tab, key: next, hostId: null, ended: false } : tab)),
+              activeKey: scope.activeKey === key ? next : scope.activeKey,
+            }),
+          ),
+        }));
+      },
 
       setOpen: (scope, open) => {
         if (Boolean(get().open[scope]) === open) return;

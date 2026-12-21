@@ -479,7 +479,8 @@ export function Composer({
     cleared();
     requestAnimationFrame(() => editorRef.current?.focus());
     const pendingId =
-      intent !== "queue" && text.trim().length > 0
+      // A bare /compact shows as a compaction, never as a message, so there would be nothing to replace its bubble.
+      intent !== "queue" && text.trim().length > 0 && text.trim() !== "/compact"
         ? usePendingSends.getState().add({
             threadId,
             text,
@@ -566,6 +567,12 @@ export function Composer({
   };
   const pickDevice = (nextHostId: string) => {
     if (nextHostId === targetHostId) return;
+    if (attachmentCount > 0 || uploading > 0) {
+      toast.error("Remove the attached files first", {
+        description: "They were uploaded to the current device. Attach them again after switching.",
+      });
+      return;
+    }
     useNewSessionTarget.getState().setHost(nextHostId);
   };
   const picker =
@@ -783,7 +790,10 @@ export function Composer({
                   ? { on: newAutoEffort, onChange: setNewAutoEffort }
                   : sessionAuto?.id === threadId ? { on: sessionAuto.on, onChange: (on) => {
                     setSessionAuto({ id: threadId, on });
-                    void callForSession("intelligence.autoEffort", { id: threadId, on }, targetHostId).catch(() => undefined);
+                    void callForSession("intelligence.autoEffort", { id: threadId, on }, targetHostId).catch((error: unknown) => {
+                      setSessionAuto((current) => (current?.id === threadId ? { id: threadId, on: !on } : current));
+                      toast.error(on ? "Could not turn Auto effort on" : "Could not turn Auto effort off", { description: messageOf(error) });
+                    });
                   } } : undefined} />
               <PermissionChip
                 value={threadId === null ? newSession.permission : (summary?.permission ?? null)}

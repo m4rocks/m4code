@@ -117,6 +117,23 @@ describe("Connection", () => {
     connection.close();
   });
 
+  it("fails what is still waiting when it is closed for good", async () => {
+    const { connection, sockets } = connect();
+    sockets[0].open();
+    const sent = connection.request("files.read", { path: "/tmp/x" });
+    connection.close();
+    await expect(sent).rejects.toThrow("Device disconnected.");
+    await expect(connection.request("files.read", { path: "/tmp/x" })).rejects.toThrow("Device disconnected.");
+  });
+
+  it("sends language server traffic without a commandId", () => {
+    const { connection, sockets } = connect();
+    sockets[0].open();
+    void connection.request("lsp.send", { id: "l1", messages: [] });
+    expect(sockets[0].frames()[0].params.commandId).toBeUndefined();
+    connection.close();
+  });
+
   it("keeps terminal traffic free of commandIds", async () => {
     const { connection, sockets } = connect();
     const socket = sockets[0];

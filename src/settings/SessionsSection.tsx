@@ -270,7 +270,7 @@ export function SessionsSection() {
         />
         <SettingRow
           label="Remove its worktree once merged"
-          description="Archiving a session deletes the worktree m4code made for it, without asking, when it has no changed files and its commits or its pull request are merged. Worktrees another open session uses stay."
+          description="Archiving a session deletes the worktree m4code made for it, without asking, when it has no changed files and its commits or its pull request are merged. Worktrees with ignored files that exist nowhere else, such as .env.local, stay, and so do those another open session uses."
           onReset={!removeMerged ? () => writeSetting("remove_merged_worktrees", true) : undefined}
           control={
             <Switch

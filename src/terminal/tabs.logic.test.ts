@@ -33,6 +33,20 @@ describe("terminal tabs", () => {
     expect(tabs.getState().scopes.session?.activeKey).toBe(only);
   });
 
+  it("puts a new shell in the place of one that was lost", () => {
+    const tabs = createTerminalTabs();
+    const { add, attach, disconnect, restart } = tabs.getState();
+    const lost = add("session", "/repo");
+    add("session", "/other");
+    attach(lost, "pty-1");
+    disconnect("pty-1");
+    restart(lost);
+    const [first, second] = tabs.getState().scopes.session!.tabs;
+    expect(first).toMatchObject({ cwd: "/repo", ended: false, hostId: null });
+    expect(first!.key).not.toBe(lost);
+    expect(second!.cwd).toBe("/other");
+  });
+
   it("hands the keyboard to the tab that takes the active tab's place", () => {
     const tabs = createTerminalTabs();
     const { add, close, setOpen, takeFocus } = tabs.getState();

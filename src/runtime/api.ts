@@ -33,7 +33,7 @@ import type { WorktreeLeftovers } from "@/protocol/WorktreeLeftovers";
 import type { WorktreeList } from "@/protocol/WorktreeList";
 import type { WorktreeSwitch } from "@/protocol/WorktreeSwitch";
 
-import type { Connection } from "./rpc";
+import { RpcError, type Connection } from "./rpc";
 import { useAppStore } from "./store";
 import { downloadAttachment, downloadImageFile, uploadAttachment } from "./upload";
 
@@ -314,6 +314,12 @@ export const api = {
     call<ThreadSummary>("threads.fork", { id, entryIndex }, hostForThread(id)),
   continueFresh: (id: string) => call<ThreadSummary>("threads.continueFresh", { id }, hostForThread(id)),
 
+  /** The files a sent message went out with. A host too old to know answers that it does not support this. */
+  entryAttachments: (threadId: string, entryIndex: number) =>
+    call<string[]>("threads.entryAttachments", { id: threadId, entryIndex }, hostForThread(threadId)).catch((error: unknown) => {
+      if (error instanceof RpcError && error.code === "unsupported") return [];
+      throw error;
+    }),
   sendMessage: (message: SendMessage) =>
     call<{ queued: boolean; outcome?: "sent" | "queued" | "steered" | "restarted" }>(
       "message.send",
@@ -352,8 +358,16 @@ export const api = {
     callForSession<null>("architecture.assign", { root, path, component }, hostId),
   exportArchitecture: (root: string, hostId?: string | null) =>
     callForSession<{ path: string }>("architecture.export", { root }, hostId),
-  writeFile: (path: string, text: string, hostId?: string | null) =>
-    callForSession<null>("files.write", { path, text }, hostId),
+  /**
+   * `over` is what the save may replace: the text the edit started from, or `null` for a file that is gone. The host
+   * refuses to save over anything else.
+   */
+  writeFile: (path: string, text: string, hostId?: string | null, over?: string | null) =>
+    callForSession<null>(
+      "files.write",
+      { path, text, ...(over === null ? { absent: true } : over !== undefined && { expected: over }) },
+      hostId,
+    ),
   createFile: (path: string, dir: boolean, hostId?: string | null) =>
     callForSession<null>("files.create", { path, dir }, hostId),
   renameFile: (from: string, to: string, hostId?: string | null) =>
@@ -375,6 +389,9 @@ export const api = {
       },
       hostId,
     ),
+  /** Every file a rewind to this checkpoint would change, whoever changed it since. */
+  checkpointFiles: (threadId: string, ordinal: number) =>
+    call<string[]>("git.checkpointFiles", { threadId, ordinal }, hostForThread(threadId)),
   checkpointDiff: (threadId: string, ordinal: number) =>
     call<FileDiff[]>("git.checkpointDiff", { threadId, ordinal }, hostForThread(threadId)),
   generateCommitMessage: (cwd: string, hostId?: string | null) =>
