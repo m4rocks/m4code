@@ -231,6 +231,24 @@ fn efforts(host: &Host, harness: Harness, model: Option<&str>) -> Vec<Effort> {
     Effort::ALL.into_iter().filter(|e| listed.contains(e)).collect()
 }
 
+/// `wanted` if the model takes it, else the closest effort it does take: the next one up, short of Max, or the next
+/// one down. A model whose efforts are unknown keeps `wanted`. A default effort the model lacks (Medium on a model
+/// that offers only Low, High and Max) would otherwise fail the session's first request.
+pub(super) fn fit_effort(host: &Host, harness: Harness, model: Option<&str>, wanted: Option<String>) -> Option<String> {
+    fitted(&efforts(host, harness, model), wanted)
+}
+
+fn fitted(levels: &[Effort], wanted: Option<String>) -> Option<String> {
+    let Some(want) = Effort::ALL.into_iter().find(|e| Some(e.name()) == wanted.as_deref()) else { return wanted };
+    if levels.is_empty() || levels.contains(&want) {
+        return wanted;
+    }
+    let rank = |e: &Effort| Effort::ALL.iter().position(|x| x == e).unwrap_or(0);
+    let up = levels.iter().filter(|e| rank(e) > rank(&want) && **e != Effort::Max).min_by_key(|e| rank(e));
+    let down = levels.iter().filter(|e| rank(e) < rank(&want)).max_by_key(|e| rank(e));
+    up.or(down).or(levels.first()).map(|e| e.name().to_owned())
+}
+
 /// The catalog's name for a model id: Claude lists aliases such as `opus` with the model they stand for ("Opus 5.5").
 fn model_name(host: &Host, harness: Harness, model: &str) -> Option<String> {
     host.harnesses().iter().find(|h| h.harness == harness)?.models.iter().find(|m| m.id == model).map(|m| m.name.clone())
@@ -545,7 +563,19 @@ mod tests {
     }
 
     #[test]
-    fn efforts_follow_the_task_and_never_reach_max() {
+    fn an_effort_the_model_lacks_moves_to_the_closest_it_has() {
+        let flash = [Effort::Low, Effort::High, Effort::Max];
+        assert_eq!(fitted(&flash, Some("medium".into())).as_deref(), Some("high"));
+        assert_eq!(fitted(&flash, Some("xhigh".into())).as_deref(), Some("high"));
+        assert_eq!(fitted(&flash, Some("low".into())).as_deref(), Some("low"));
+        assert_eq!(fitted(&[], Some("medium".into())).as_deref(), Some("medium"), "unknown efforts keep the choice");
+        assert_eq!(fitted(&[Effort::Max], Some("medium".into())).as_deref(), Some("max"));
+        assert_eq!(fitted(&flash, None), None);
+        assert_eq!(fitted(&flash, Some("minimal".into())).as_deref(), Some("minimal"), "a name m4code does not know passes through");
+    }
+
+    #[test]
+        fn efforts_follow_the_task_and_never_reach_max() {
         let all = [Effort::Low, Effort::Medium, Effort::High, Effort::Xhigh, Effort::Max];
         assert_eq!(effort_for(Level::Light, &all, None), Some(Effort::Low));
         assert_eq!(effort_for(Level::Hard, &all, None), Some(Effort::High));

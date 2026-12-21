@@ -43,6 +43,24 @@ fn with_turns<T>(f: impl FnOnce(&mut HashMap<String, Turn>) -> T) -> T {
     f(turns.get_or_insert_with(HashMap::new))
 }
 
+/// Reports steered into the parent's running turn (`Command::ReportLive`), by message id: `wait_subagent` must not
+/// hand the same report over a second time.
+static LIVE: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+pub(super) fn delivered_live(message_id: &str) {
+    let mut live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+    let live = live.get_or_insert_with(HashSet::new);
+    // Entries leave when a wait takes them; this only guards against a pile-up.
+    if live.len() > 1000 {
+        live.clear();
+    }
+    live.insert(message_id.to_owned());
+}
+
+fn take_live(message_id: &str) -> bool {
+    LIVE.lock().unwrap_or_else(|e| e.into_inner()).as_mut().is_some_and(|live| live.remove(message_id))
+}
+
 /// The watcher's claim on the report of `id`'s turn from `since`: queues it with `deliver` unless the turn was claimed,
 /// and remembers the message. `deliver` runs under the lock, so a `wait_subagent` that ends at the same moment finds
 /// the message already queued and takes it back (`take_for_wait`).
@@ -321,12 +339,15 @@ async fn wait(host: &Arc<Host>, asking: &str, args: &Value, deadline: i64) -> Re
     }
     // The watcher may have seen the turn end first and queued the report. This call returns it, so take that back,
     // unless an earlier turn of the parent already took it in: that one is sent, not cancelled.
-    if let Some(queued) = take_for_wait(&child.id, since)
-        && host.db.queued(asking).iter().any(|message| message.id == queued)
-    {
-        host.session(asking).send(Command::RemoveQueued(queued));
-    }
     let latest = host.db.thread(&child.id).unwrap_or(child);
+    if let Some(queued) = take_for_wait(&latest.id, since) {
+        if take_live(&queued) {
+            return Ok(format!("{}'s report already reached you during your turn ({:?}).", latest.id, latest.status));
+        }
+        if host.db.queued(asking).iter().any(|message| message.id == queued) {
+            host.session(asking).send(Command::RemoveQueued(queued));
+        }
+    }
     Ok(outcome_body(host, &latest, since))
 }
 
@@ -347,12 +368,25 @@ fn stop(host: &Host, asking: &str, args: &Value) -> Result<String, String> {
         if let Some(session) = host.running_session(id) {
             session.send(Command::Interrupt);
         }
-        // A stopped child sends no report: the parent asked for the stop.
-        with_turns(|turns| {
-            if let Some(turn) = turns.get_mut(id) {
+        // A stopped child sends no report: the parent asked for the stop. One the watcher already queued, from a
+        // turn that ended before the stop, is taken back while the parent has not read it yet.
+        let queued = with_turns(|turns| {
+            turns.get_mut(id).and_then(|turn| {
                 turn.claimed = true;
-            }
+                turn.queued.take()
+            })
         });
+        if let Some(queued) = queued
+            && let Some(parent) = all.iter().find(|t| &t.id == id).and_then(|t| t.parent_id.clone())
+            && host.db.queued(&parent).iter().any(|message| message.id == queued)
+        {
+            match host.running_session(&parent) {
+                Some(session) => {
+                    session.send(Command::RemoveQueued(queued));
+                }
+                None => host.db.set_queued(&queued, "cancelled", None),
+            }
+        }
     }
     Ok(format!("Stopped {} and {} under it. send_subagent_message resumes it.", child.id, tree.len() - 1))
 }
@@ -371,8 +405,19 @@ fn watch(host: &Arc<Host>, id: &str, since: usize) {
         let prompt = parent_report_prompt(&host, &child, since);
         let message = QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text: prompt, attachments: vec![], created_at: now_ms(), origin: None };
         let queued = message.id.clone();
+        // A failure is news the parent can act on now (a child that failed in its first second otherwise waits out
+        // the parent's whole turn); a finished report waits for the turn, where wait_subagent usually takes it.
+        let failed = match child.status {
+            ThreadStatus::Failed => Some("failed"),
+            ThreadStatus::Limited => Some("ran out of usage"),
+            _ => None,
+        };
         hand_off(&id, since, queued, || {
-            host.session(&parent).send(Command::Send(message, false));
+            let session = host.session(&parent);
+            match failed {
+                Some(what) => session.send(Command::ReportLive { message, notice: format!("Subagent {} {what}.", child.title) }),
+                None => session.send(Command::Send(message, false)),
+            };
         });
     });
 }
@@ -515,6 +560,30 @@ mod tests {
         assert!(!targets(&settings, Harness::Claude).contains(&"antigravity"));
         assert!(targets(&settings, Harness::Antigravity).contains(&"antigravity"));
         assert!(!targets(&settings, Harness::Antigravity).contains(&"claude"));
+    }
+
+    #[tokio::test]
+    async fn stopping_a_child_takes_back_the_report_its_parent_has_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::open(dir.path().to_path_buf()).unwrap();
+        for (id, parent) in [("parent", None), ("child-stop", Some("parent"))] {
+            let thread = ThreadSummary { id: id.into(), cwd: "/w".into(), parent_id: parent.map(String::from), ..Default::default() };
+            host.db.insert_thread(&thread).unwrap();
+        }
+        // The child failed at once; the watcher queued its report to the busy parent.
+        with_turns(|turns| turns.insert("child-stop".into(), Turn::new(0)));
+        let report = QueuedMessage { id: "report".into(), text: "[m4code notice] failed".into(), attachments: vec![], created_at: 1, origin: None };
+        host.db.enqueue("parent", &report);
+        assert!(hand_off("child-stop", 0, "report".into(), || {}));
+        stop(&host, "parent", &serde_json::json!({"id": "child-stop"})).unwrap();
+        assert!(host.db.queued("parent").is_empty(), "the stale report stayed queued");
+    }
+
+    #[test]
+    fn a_report_steered_into_the_turn_is_not_handed_over_again() {
+        delivered_live("live-report");
+        assert!(take_live("live-report"));
+        assert!(!take_live("live-report"));
     }
 
     #[test]

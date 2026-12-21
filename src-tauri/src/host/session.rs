@@ -136,6 +136,9 @@ pub enum Command {
     Notice(String),
     /// Append a subagent notice linked to its child session id.
     SubagentNotice { text: String, thread_id: String },
+    /// A subagent's report the parent should hear now: steered into the running turn where the harness can take it
+    /// without an interrupt, with `notice` as the line the timeline shows; queued like any message otherwise.
+    ReportLive { message: QueuedMessage, notice: String },
     /// Record a user message in the timeline ahead of its submission, so notices that precede the
     /// submission (the turn-0 scout) land below it. `id` matches the QueuedMessage that submits it later.
     RecordSent { id: String, text: String, origin: Option<EntryOrigin> },
@@ -1325,6 +1328,13 @@ impl Actor {
                 let at = self.thread.notice(text, false);
                 self.changed(at);
                 self.save();
+            }
+            Command::ReportLive { message, notice } => {
+                if self.deliver_hidden_nudge(message.text.clone(), notice).await {
+                    super::subagents::delivered_live(&message.id);
+                } else {
+                    self.submit(message, false, false).await;
+                }
             }
             Command::SubagentNotice { text, thread_id } => {
                 let at = self.thread.subagent_notice(text, thread_id);

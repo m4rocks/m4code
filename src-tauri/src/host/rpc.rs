@@ -891,6 +891,7 @@ pub(super) async fn create_profiled_thread(
         project_id,
         ThreadOptions { harness, model: p.model, effort: p.effort, permission: p.permission, in_linked_worktree },
     );
+    thread.effort = super::intelligence::fit_effort(host, harness, thread.model.as_deref(), thread.effort.take());
     if let Some(name) = p.worktree_name.as_deref().map(str::trim).filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case("main")) {
         let (main, name, base) = (path.clone(), name.to_string(), super::worktrees::base_of(p.worktree_base.unwrap_or_default()));
         let folder = tokio::task::spawn_blocking(move || super::worktrees::start_in(&main, &name, base))
