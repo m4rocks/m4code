@@ -355,7 +355,7 @@ describe("ChatTimeline", () => {
     expect(screen.getByText("Reading the grammar.")).toBeTruthy();
   });
 
-  it("separates activity blocks around notices and toggles them independently", () => {
+  it("keeps a notice inside the one Working trace and summarizes it above while closed", () => {
     useAppStore.getState().setDetails("t1", {
       ...detail,
       summary: { ...detail.summary, status: "working" },
@@ -390,19 +390,22 @@ describe("ChatTimeline", () => {
     });
     renderChat();
 
-    const workedBtn = screen.getByRole("button", { name: /^Worked/ });
-    const noticeEl = screen.getByText("Moved into a new worktree terminal-fixes.");
+    // One trace for the turn, with the notice summarized above it instead of splitting it.
+    expect(screen.queryByRole("button", { name: /^Worked/ })).toBeNull();
     const workingBtn = screen.getByRole("button", { name: /^Working/ });
+    const summary = screen.getByRole("button", { name: /^Moved into worktree\./ });
+    expect(summary.compareDocumentPosition(workingBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByText("Moved into a new worktree terminal-fixes.")).toBeNull();
 
-    // Chronological order: settled pre-notice block -> notice -> live post-notice block.
-    expect(workedBtn.compareDocumentPosition(noticeEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(noticeEl.compareDocumentPosition(workingBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-
-    // Expanding the first block reveals its tool without opening the live block.
-    expect(screen.queryByText("Read terminal.tsx")).toBeNull();
-    fireEvent.click(workedBtn);
-    expect(screen.getByText("Read terminal.tsx")).toBeTruthy();
-    expect(workingBtn.getAttribute("aria-expanded")).toBe("false");
+    // Pressing the summary opens the trace: the notice sits between the steps it came between, and the summary goes.
+    fireEvent.click(summary);
+    expect(workingBtn.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.queryByRole("button", { name: /^Moved into worktree\./ })).toBeNull();
+    const read = screen.getByText("Read terminal.tsx");
+    const notice = screen.getByText("Moved into a new worktree terminal-fixes.");
+    const grep = screen.getByText("grep font package.json");
+    expect(read.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(notice.compareDocumentPosition(grep) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it("shows Starting <adapter> as a line under the Working header while starting a session", () => {

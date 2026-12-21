@@ -18,8 +18,17 @@ import {
 
 import { ChatMarkdown } from "../markdown/ChatMarkdown";
 import { renderedPreview } from "../markdown/markdown.logic";
-import { explorationSummary, failedSteps, groupExpandedSteps, stepExpandKey, stepLine, workSummary } from "./activity.logic";
+import {
+  explorationSummary,
+  failedSteps,
+  groupExpandedSteps,
+  noticeSummary,
+  stepExpandKey,
+  stepLine,
+  workSummary,
+} from "./activity.logic";
 import type { ActivityBlockData, ActivityStep } from "./fold.logic";
+import { NoticeStepRow, NoticeSummaryLine } from "./NoticeStep";
 import { formatDuration } from "./status.logic";
 import { ToolCard, ToolGlyph } from "./ToolCard";
 import { toolCallIsLive } from "./timeline.logic";
@@ -77,7 +86,8 @@ function LiveTail({
   harness?: Harness;
   streaming: boolean;
 }) {
-  const rows = steps.slice(-3);
+  // Notices have the summary line above the trace; the tail is what the agent itself is doing.
+  const rows = steps.filter((step) => step.kind !== "notice").slice(-3);
   const newest = rows[rows.length - 1]?.key;
   const [opened] = useState(newest);
   const scrolls = rows.length === 3;
@@ -155,6 +165,8 @@ function Step({
   switch (step.kind) {
     case "commentary":
       return <ChatMarkdown text={step.text} className="py-1.5 text-[13.5px] text-foreground/85" />;
+    case "notice":
+      return <NoticeStepRow step={step} />;
     case "thought":
       return <ThoughtStep text={step.text} open={stepOpen(key)} streaming={streaming && last} onToggle={() => onToggleStep(key)} />;
     case "tool":
@@ -194,6 +206,7 @@ export const ActivityBlock = memo(function ActivityBlock({
       ? duration === null ? "Stopped" : `Stopped after ${duration}`
       : duration === null ? "Worked" : `Worked for ${duration}`;
   const summary = live ? null : workSummary(steps);
+  const notices = noticeSummary(steps);
 
   const line = (
     <TraceLine status={live ? "running" : undefined}>
@@ -220,6 +233,9 @@ export const ActivityBlock = memo(function ActivityBlock({
       aria-live={live ? "polite" : undefined}
       className="py-1"
     >
+      {notices !== null && !expanded ? (
+        <NoticeSummaryLine summary={notices} onOpen={() => onToggleBlock(block.foldKey)} />
+      ) : null}
       <div
         className={cn(
           "flex min-h-7 min-w-0 items-center gap-2",
@@ -238,7 +254,7 @@ export const ActivityBlock = memo(function ActivityBlock({
           </Button>
         ) : null}
       </div>
-      {live && !expanded && steps.length > 0 ? <LiveTail steps={steps} cwd={cwd} harness={harness} streaming={streaming} /> : null}
+      {live && !expanded && steps.some((step) => step.kind !== "notice") ? <LiveTail steps={steps} cwd={cwd} harness={harness} streaming={streaming} /> : null}
       {steps.length > 0 ? (
         <TraceCollapsibleContent>
           <Trace className="gap-0">

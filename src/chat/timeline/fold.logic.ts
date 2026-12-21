@@ -1,6 +1,7 @@
 import type { ToolCall } from "@/protocol/ToolCall";
 import type { TurnSpan } from "@/protocol/TurnSpan";
 
+import { noticeStep, type NoticeStepInfo } from "./notice.logic";
 import { retainedReplies } from "./reply.logic";
 import { extractSpawnToolRef, isSubagentSpawnTool, parseSubagentNotice } from "./subagentNotice.logic";
 import type { TimelineRow } from "./timeline.logic";
@@ -9,9 +10,13 @@ import type { TimelineRow } from "./timeline.logic";
  * Turns, each drawn the way a chat with an agent reads best: the user's message, one trace that holds everything the
  * agent did along the way (tools, thoughts and the words it wrote while working), and the last thing it said.
  *
+ * Informational notices (compactions, handoffs, worktree moves, usage pacing, advisor nudges) are steps of the trace, in
+ * the order they happened, so they no longer split a turn's work; `noticeStep` (notice.logic.ts) says which ones.
+ *
  * What stays outside the trace, in the order it happened:
- * - Notices (compaction, usage limits, errors, stops, handoffs, fresh sessions) and subagent reports — each notice
- *   separates the trace so work before and after it stays on its own side of the notice
+ * - Errors, stops, fresh-session links and subagent reports — each separates the trace so work before and after it
+ *   stays on its own side of the notice. So does an informational notice after the turn's answer, or in a turn with no
+ *   work, which has no trace to go in.
  * - The agent's latest message, while it works as well as once it is done. A newer message takes its place and the
  *   older one goes into the trace. After a steer the agent answered, nothing before the steer stays out unless
  *   `retainedReplies` keeps it.
@@ -23,7 +28,8 @@ import type { TimelineRow } from "./timeline.logic";
 export type ActivityStep =
   | { kind: "tool"; key: string; index: number; call: ToolCall }
   | { kind: "thought"; key: string; index: number; text: string }
-  | { kind: "commentary"; key: string; index: number; text: string };
+  | { kind: "commentary"; key: string; index: number; text: string }
+  | { kind: "notice"; key: string; index: number; text: string; notice: NoticeStepInfo };
 
 export interface ActivityBlockData {
   key: string;
@@ -173,7 +179,11 @@ export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
 
     body.forEach((row, idx) => {
       const current = segments[segments.length - 1]!;
-      if (row.kind === "notice") {
+      // While the turn runs its latest message still moves into the trace, so a notice after it belongs there too.
+      const info = row.kind === "notice" && (live || answer === -1 || idx < answer) ? noticeStep(row) : null;
+      if (row.kind === "notice" && info !== null) {
+        current.steps.push({ kind: "notice", key: row.key, index: row.index, text: row.text, notice: info });
+      } else if (row.kind === "notice") {
         current.notice = row;
         segments.push({ afterNotice: row.index, steps: [], outside: [], notice: null });
       } else if (row.kind === "boundary" || row.kind === "user" || idx === answer || retained.has(idx)) {
@@ -189,6 +199,14 @@ export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
           );
         }
       }
+    });
+
+    // Notices alone make no trace: a settled segment without work shows them as they are, in order with its other rows.
+    segments.forEach((seg, segIdx) => {
+      if ((live && segIdx === segments.length - 1) || !seg.steps.every((step) => step.kind === "notice")) return;
+      const notices = new Set(seg.steps.map((step) => step.index));
+      seg.outside = body.filter((row) => notices.has(row.index) || seg.outside.includes(row));
+      seg.steps = [];
     });
 
     const activityIndices = segments.flatMap((seg, segIdx) =>
