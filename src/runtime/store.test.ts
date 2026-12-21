@@ -216,6 +216,19 @@ describe("workspace store", () => {
     expect(store.getState().threadHosts).toEqual({ tA: "env-a" });
   });
 
+  it("keeps a relayed archive over a disconnected desktop's last welcome", () => {
+    const store = createAppStore();
+    const buzzard = welcome();
+    buzzard.host.environmentId = "buzzard";
+    buzzard.threads = [thread({ id: "away-thread" })];
+    store.getState().applyEnvironmentWelcome("buzzard", buzzard);
+    store.getState().setEnvironmentStatus("buzzard", "offline");
+    queueArchive("buzzard", buzzard.threads[0]!, 100);
+    store.getState().applyEnvironmentWelcome("viglen", { ...welcome(), host: { ...welcome().host, environmentId: "viglen" } });
+    expect(store.getState().threads["away-thread"]?.archivedAt).toBe(100);
+    forgetHost("buzzard");
+  });
+
   it("keeps an offline archive across fresh session lists until undone", async () => {
     rememberHost("away", "Away", [thread({ id: "offline" })]);
     useAppStore.getState().applyEnvironmentWelcome("env-a", welcome());

@@ -65,7 +65,8 @@ const UNREPEATABLE = new Set(["terminal.input", "terminal.resize", "peers.invite
 
 /** Whether a request gets a `commandId`, so a retry after a drop replays the first result instead of rerunning. */
 export function needsCommandId(method: string): boolean {
-  return isMutating(method) && !UNREPEATABLE.has(method);
+  // Replication has its own durable revisions and receipts, including continuation retries.
+  return !method.startsWith("replicas.") && isMutating(method) && !UNREPEATABLE.has(method);
 }
 
 const CONNECTING = 0;
@@ -185,6 +186,7 @@ export class Connection {
 
   /** Sends a request. While the socket is down it is queued and sent once the socket opens. */
   request<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+    if (method.startsWith("replicas.") && this.status !== "open") return Promise.reject(new Error("Device disconnected."));
     const id = this.nextId++;
     const body = JSON.stringify({
       jsonrpc: "2.0",
@@ -416,7 +418,11 @@ export class Connection {
     this.sent = [];
     for (const id of ids.slice().reverse()) {
       const entry = this.inFlight.get(id);
-      if (entry) this.queued.unshift(entry.body);
+      if (entry?.method.startsWith("replicas.")) {
+        // The next exchange starts with a fresh inventory. Never replay a stale batch after re-pairing.
+        this.inFlight.delete(id);
+        entry.reject(new Error("Device disconnected."));
+      } else if (entry) this.queued.unshift(entry.body);
     }
   }
 

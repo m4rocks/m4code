@@ -279,6 +279,63 @@ const MIGRATIONS: &[(&str, &str)] = &[
         CREATE TABLE observations (id TEXT PRIMARY KEY, at INTEGER NOT NULL, updated INTEGER NOT NULL, data TEXT NOT NULL);
         CREATE INDEX observations_time ON observations(at DESC);
     "#),
+    ("0016_session_replicas", r#"
+        CREATE TABLE session_versions (
+            id TEXT PRIMARY KEY, version INTEGER DEFAULT 1, guard INTEGER DEFAULT 1,
+            content INTEGER DEFAULT 1, floor INTEGER DEFAULT 1, deleted INTEGER DEFAULT 0, checkpoint TEXT, decision TEXT
+        );
+        INSERT INTO session_versions(id) SELECT id FROM threads WHERE parent_id IS NULL;
+        CREATE TRIGGER session_created AFTER INSERT ON threads WHEN NEW.parent_id IS NULL BEGIN
+            INSERT INTO session_versions(id) VALUES(NEW.id);
+        END;
+        CREATE TRIGGER session_updated AFTER UPDATE OF title,status,status_reason,archived_at,snoozed_until,pinned_at,last_activity,model,effort,harness,cwd,project_id,worktree,permission ON threads BEGIN
+            UPDATE session_versions SET version=version+1 WHERE id=NEW.id;
+        END;
+        CREATE TRIGGER session_guard AFTER UPDATE OF archived_at,snoozed_until,last_activity,status ON threads
+        WHEN OLD.archived_at IS NOT NEW.archived_at OR OLD.snoozed_until IS NOT NEW.snoozed_until
+            OR OLD.last_activity != NEW.last_activity OR (NEW.status IN ('working','starting') AND NEW.status != OLD.status) BEGIN
+            UPDATE session_versions SET guard=guard+1, decision=NULL WHERE id=NEW.id;
+        END;
+        CREATE TRIGGER session_removed AFTER DELETE ON threads BEGIN
+            DELETE FROM continuations WHERE thread=OLD.id;
+            UPDATE session_versions SET version=version+1, guard=guard+1, deleted=1, checkpoint=NULL, decision=NULL WHERE id=OLD.id;
+        END;
+        CREATE TRIGGER item_added AFTER INSERT ON thread_items BEGIN
+            UPDATE session_versions SET version=version+1, content=content+1, guard=guard+1, decision=NULL WHERE id=NEW.thread_id;
+        END;
+        CREATE TRIGGER item_changed AFTER UPDATE ON thread_items WHEN OLD.item IS NOT NEW.item BEGIN
+            UPDATE session_versions SET version=version+1, content=content+1, guard=guard+1, decision=NULL WHERE id=NEW.thread_id;
+        END;
+        CREATE TRIGGER item_removed AFTER DELETE ON thread_items BEGIN
+            UPDATE session_versions SET version=version+1, content=content+1, floor=content+1,
+                checkpoint=NULL, guard=guard+1, decision=NULL WHERE id=OLD.thread_id;
+        END;
+        CREATE TABLE session_replicas (
+            owner TEXT, id TEXT, version INTEGER, data TEXT NOT NULL, PRIMARY KEY(owner,id)
+        );
+        CREATE TABLE archive_changes (owner TEXT, id TEXT, data TEXT NOT NULL, PRIMARY KEY(owner,id));
+        CREATE TABLE session_blocks (hash TEXT PRIMARY KEY, data TEXT NOT NULL, touched INTEGER);
+        CREATE VIEW published_blocks AS
+            SELECT value AS hash FROM session_versions,json_each(checkpoint,'$.blocks')
+            UNION ALL SELECT value FROM session_replicas,json_each(data,'$.checkpoint.blocks');
+        CREATE TRIGGER drop_local_blocks AFTER UPDATE OF checkpoint ON session_versions
+        WHEN OLD.checkpoint IS NOT NULL AND NEW.checkpoint IS NOT OLD.checkpoint BEGIN
+            DELETE FROM session_blocks WHERE hash IN (SELECT value FROM json_each(OLD.checkpoint,'$.blocks'))
+                AND hash NOT IN (SELECT hash FROM published_blocks);
+        END;
+        CREATE TRIGGER drop_replaced_blocks AFTER UPDATE OF data ON session_replicas
+        WHEN json_extract(OLD.data,'$.checkpoint.blocks') IS NOT json_extract(NEW.data,'$.checkpoint.blocks') BEGIN
+            DELETE FROM session_blocks WHERE hash IN (SELECT value FROM json_each(OLD.data,'$.checkpoint.blocks'))
+                AND hash NOT IN (SELECT hash FROM published_blocks);
+        END;
+        CREATE TABLE continuations (owner TEXT, source TEXT, revision INTEGER, project TEXT, thread TEXT,
+            PRIMARY KEY(owner,source,revision,project));
+        CREATE TRIGGER forget_replicas AFTER DELETE ON peers BEGIN
+            DELETE FROM session_replicas WHERE owner=OLD.host_id;
+            DELETE FROM archive_changes WHERE owner=OLD.host_id;
+            DELETE FROM session_blocks WHERE touched=0 AND hash NOT IN (SELECT hash FROM published_blocks);
+        END;
+    "#),
 ];
 
 pub struct Db(Mutex<Connection>);
@@ -505,11 +562,11 @@ impl Db {
 
     // ---- threads ------------------------------------------------------------------------------------------------
 
-    const THREAD_COLUMNS: &'static str = "id, project_id, cwd, title, harness, model, effort, permission, status, status_reason, created_at, \
+    pub(crate) const THREAD_COLUMNS: &'static str = "id, project_id, cwd, title, harness, model, effort, permission, status, status_reason, created_at, \
         last_activity, last_visited_at, snoozed_until, pinned_at, archived_at, parent_id, side, worktree, tokens, cost_usd, \
         context_used, context_size, position, native";
 
-    fn thread_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ThreadSummary> {
+    pub(crate) fn thread_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ThreadSummary> {
         let text = |value: Option<String>| value.map(Value::String);
         Ok(ThreadSummary {
             id: r.get(0)?,
@@ -568,7 +625,10 @@ impl Db {
     }
 
     pub fn insert_thread(&self, thread: &ThreadSummary) -> Result<(), String> {
-        let connection = self.lock();
+        Self::insert_thread_in(&self.lock(), thread)
+    }
+
+    pub(crate) fn insert_thread_in(connection: &Connection, thread: &ThreadSummary) -> Result<(), String> {
         let enum_text = |value: Value| value.as_str().map(String::from);
         connection.execute(
             "INSERT INTO threads (id, project_id, cwd, title, harness, model, effort, permission, status, created_at, last_activity, parent_id, side, worktree, native)
@@ -645,10 +705,11 @@ impl Db {
 
     /// One triage stamp, and nothing else on the row.
     pub fn set_stamp(&self, id: &str, stamp: Stamp, at: Option<i64>) -> bool {
-        self.lock()
-            .execute(&format!("UPDATE threads SET {} = ?2 WHERE id = ?1", stamp.column()), params![id, at])
-            .map(|rows| rows > 0)
-            .unwrap_or(false)
+        Self::set_stamp_in(&self.lock(), id, stamp, at).map(|rows| rows > 0).unwrap_or(false)
+    }
+
+    pub(crate) fn set_stamp_in(conn: &Connection, id: &str, stamp: Stamp, at: Option<i64>) -> rusqlite::Result<usize> {
+        conn.execute(&format!("UPDATE threads SET {} = ?2 WHERE id = ?1", stamp.column()), params![id, at])
     }
 
     pub fn set_title(&self, id: &str, title: &str) -> bool {
@@ -946,13 +1007,15 @@ impl Db {
 
     /// Symmetrically link two sessions. Returns true when a new link was created.
     pub fn link_sessions(&self, a: &str, b: &str) -> bool {
-        let Some((lo, hi)) = Self::link_pair(a, b) else { return false };
-        self.lock()
-            .execute(
+        Self::link_in(&self.lock(), a, b).is_ok_and(|rows| rows > 0)
+    }
+
+    pub(crate) fn link_in(db: &Connection, a: &str, b: &str) -> rusqlite::Result<usize> {
+        let Some((lo, hi)) = Self::link_pair(a, b) else { return Ok(0) };
+        db.execute(
                 "INSERT OR IGNORE INTO thread_links (thread_a, thread_b, created_at) VALUES (?1, ?2, ?3)",
                 params![lo, hi, now_ms()],
             )
-            .is_ok_and(|rows| rows > 0)
     }
 
     /// Remove the symmetric link between two sessions. Returns true if a link existed.

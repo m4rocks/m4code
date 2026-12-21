@@ -7,6 +7,7 @@ use serde_json::Value;
 use ts_rs::TS;
 
 pub mod github;
+pub mod replica;
 pub mod harness_config;
 
 pub use crate::harness::{Harness, SteeringMode};
@@ -24,7 +25,7 @@ pub const CAPABILITIES: &[&str] = &[
     "thread.snooze", "thread.pin", "thread.archive", "usage.windows", "usage.pace",
     "git.status", "git.diff", "git.commit", "git.push", "git.checkpoints", "git.worktrees", "worktrees.switch", "files.read",
     "files.write", "files.search", "terminal", "skills", "github", "platform", "devices.pair", "peers", "handoff", "side-chat",
-    "cards", "lsp",
+    "cards", "lsp", "session-replication",
 ];
 
 /// `GET /.well-known/m4code/host`, unauthenticated.

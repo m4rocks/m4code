@@ -1,0 +1,396 @@
+import { toast } from "sonner";
+import { create } from "zustand";
+
+import type { ArchiveChange } from "@/protocol/ArchiveChange";
+import type { ConversationCheckpoint } from "@/protocol/ConversationCheckpoint";
+import type { Replica } from "@/protocol/Replica";
+
+import { api } from "./api";
+import { showCheckpoint } from "./details";
+import { useHosts } from "./hosts";
+import { mergeReplica, pruneCheckpoints, readReplicas, writeReplicas } from "./replicaDb";
+import { tryRestoreSelection, useSelection } from "./selection";
+import {
+  acceptChange,
+  acknowledge,
+  archiveChanges,
+  replicaFor,
+  replicaKey,
+  replicas,
+  superseded,
+  upgradePendingArchives,
+} from "./sessionCache";
+import { refreshReplicas, STALE_BUSY, useAppStore, type EnvironmentState } from "./store";
+
+type Heads = Record<string, Record<string, [number, number]>>;
+const key = (row: Replica) => replicaKey(row.hostId, row.id);
+const active = (row: Replica) => row.summary !== null && STALE_BUSY.has(row.summary.status);
+const supported = (env: EnvironmentState) => env.status === "open" && env.welcome?.host.capabilities.includes("session-replication");
+const linked = (env: EnvironmentState, owner: string) => env.id === owner || env.peers.some((p) => p.hostId === owner && p.linked);
+const dismissed = (owner: string) => useHosts.getState().dismissedPeerIds.includes(owner);
+
+/** Checkpoints advertised by each connected host (`viaHostId -> Map<replicaKey(owner, threadId), cpVersion>`). */
+const remoteCheckpoints = new Map<string, Map<string, number>>();
+
+export function hasDestinationCheckpoint(hostId: string, threadId: string): boolean {
+  const owner = useAppStore.getState().threadHosts[threadId];
+  return Boolean(owner && (remoteCheckpoints.get(hostId)?.get(replicaKey(owner, threadId)) ?? 0) > 0);
+}
+
+export function clearRemoteCheckpoints(hostId: string): void {
+  if (remoteCheckpoints.delete(hostId)) refreshReplicas();
+}
+
+export function useCheckpoint(id: string | null): number | null {
+  return useAppStore((s) => id ? (replicaFor(s.threadHosts[id] ?? "", id)?.checkpoint?.savedAt ?? null) : null);
+}
+
+const budgetKey = "m4code.replicaBudget";
+export function cacheBudget(): number {
+  return Math.max(8, Math.min(512, Number(localStorage.getItem(budgetKey)) || 64));
+}
+
+export function setCacheBudget(mb: number): void {
+  localStorage.setItem(budgetKey, String(mb));
+  evicted.clear();
+  void trimCache().catch(storageFailure);
+}
+
+// A pruned revision stays out until the user opens it, increases the budget, or the source advances.
+const evicted = new Map<string, number>();
+// A revision whose capture hits the storage limit is skipped on background polls until contentVersion advances.
+const failedCapture = new Map<string, number>();
+function storageFailure() {
+  toast.error("Could not save offline conversations. Check this device’s storage.", { id: "session-quota" });
+}
+
+async function trimCache(): Promise<void> {
+  let remaining = cacheBudget() * 1024 * 1024;
+  const dropped: Replica[] = [];
+  for (const row of recent()) {
+    if (!row.checkpoint?.chunks) continue;
+    const bytes = row.checkpoint.chunks.reduce((sum, chunk) => sum + chunk.length * 2, 0);
+    if (bytes <= remaining) {
+      remaining -= bytes;
+    } else {
+      evicted.set(key(row), row.contentVersion);
+      replicas.set(key(row), { ...row, checkpoint: undefined });
+      dropped.push(row);
+    }
+  }
+  if (dropped.length) {
+    refreshReplicas();
+    await pruneCheckpoints(dropped);
+  }
+}
+
+function recent() {
+  return Array.from(replicas.values()).sort((a, b) => (b.summary?.lastActivity ?? 0) - (a.summary?.lastActivity ?? 0));
+}
+
+function headsFor(env: EnvironmentState, requested?: string): Heads {
+  const heads: Heads = Object.create(null);
+  const remote = remoteCheckpoints.get(env.id);
+  for (const row of replicas.values()) {
+    if (!linked(env, row.hostId)) continue;
+    const rowKey = key(row);
+    // Avoid re-downloading manifests on every poll for checkpoints intentionally evicted or skipped by storage limits.
+    const skipped = !requested && !row.checkpoint &&
+      (evicted.get(rowKey) === row.contentVersion || failedCapture.get(rowKey) === row.contentVersion);
+    const cpVersion = row.checkpoint?.version ?? (skipped ? (remote?.get(rowKey) ?? 0) : 0);
+    (heads[row.hostId] ??= Object.create(null))[row.id] = [row.version, cpVersion];
+  }
+  return heads;
+}
+
+function install(rows: Replica[]) {
+  let changed = false;
+  for (const row of rows) {
+    if (dismissed(row.hostId)) continue;
+    const rowKey = key(row);
+    const prev = replicas.get(rowKey);
+    const merged = mergeReplica(prev, row);
+    if (merged) {
+      if (merged !== prev) changed = true;
+      replicas.set(rowKey, merged);
+      if (upgradePendingArchives(merged)) changed = true;
+    }
+  }
+  if (changed) refreshReplicas();
+  for (const row of rows) {
+    if (useSelection.getState().threadId !== row.id) continue;
+    if (replicaFor(row.hostId, row.id)?.summary === null) useSelection.getState().select(null);
+    else if (row.checkpoint) {
+      useAppStore.getState().openThread(row.id);
+      showCheckpoint(row.id);
+    }
+  }
+  tryRestoreSelection();
+}
+
+async function persist(rows: Replica[]): Promise<void> {
+  if (!rows.length) return;
+  await writeReplicas(rows);
+  install(rows);
+}
+
+async function download(via: string, row: Replica, cp: ConversationCheckpoint): Promise<Replica> {
+  const previous = replicaFor(row.hostId, row.id)?.checkpoint;
+  const chunks: string[] = [];
+  for (const hash of cp.blocks) {
+    const index = previous?.blocks.indexOf(hash) ?? -1;
+    const cached = previous?.chunks?.[index];
+    if (cached !== undefined) { chunks.push(cached); continue; }
+    const data = await api.replicasBlock(hash, via);
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(data));
+    if (Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("") !== hash) {
+      throw new Error("The conversation transfer was interrupted.");
+    }
+    chunks.push(data);
+  }
+  if (!Array.isArray(JSON.parse(chunks.join("")))) throw new Error("Invalid conversation.");
+  return { ...row, checkpoint: { ...cp, chunks } };
+}
+
+// Upload only missing blocks. None of them can be opened as a session until apply commits.
+async function send(host: string, rows: Replica[], changes: ArchiveChange[]) {
+  const manifests: Replica[] = [];
+  for (const row of rows) {
+    const cp = row.checkpoint;
+    if (!cp?.chunks) { manifests.push(row); continue; }
+    const missing = await api.replicasMissing(cp.blocks, host);
+    for (const hash of missing) {
+      await api.replicasUpload(hash, cp.chunks[cp.blocks.indexOf(hash)]!, host);
+    }
+    manifests.push({ ...row, checkpoint: { ...cp, chunks: undefined } });
+  }
+  const { stale, unlinked } = await api.replicasApply(manifests, changes, host);
+  for (const edit of changes) {
+    // Keep an accepted edit until the matching decision arrives. A quick undo still needs its order.
+    if (edit.hostId === host && stale.includes(edit.op)) {
+      acknowledge(edit);
+      toast.info("Skipped an offline archive change because the session changed.");
+    }
+  }
+  return unlinked;
+}
+
+async function sync(id: string, requested?: string) {
+  const initial = useAppStore.getState().environments[id];
+  if (!initial || !supported(initial)) return;
+  const allowed = (owner: string) => {
+    const current = useAppStore.getState().environments[id];
+    return Boolean(current && supported(current) && !dismissed(id) && !dismissed(owner) && linked(current, owner));
+  };
+  const known = headsFor(initial, requested);
+  const inventory = await api.replicasList(known, id);
+  const advertised = new Map<string, number>();
+  for (const [owner, rows] of Object.entries(inventory.heads)) {
+    for (const [threadId, [, cpVersion]] of Object.entries(rows)) {
+      if (cpVersion > 0) advertised.set(replicaKey(owner, threadId), cpVersion);
+    }
+  }
+  const prevAdvertised = remoteCheckpoints.get(id);
+  const advertisedChanged = !prevAdvertised || prevAdvertised.size !== advertised.size ||
+    Array.from(advertised.entries()).some(([entry, ver]) => prevAdvertised.get(entry) !== ver);
+  if (advertisedChanged) remoteCheckpoints.set(id, advertised);
+  const incoming = inventory.rows.filter((row) => allowed(row.hostId));
+  if (!allowed(id)) return;
+  await persist(incoming.map((row) => ({ ...row, checkpoint: undefined })));
+  if (advertisedChanged && incoming.length === 0) refreshReplicas();
+  const current = useAppStore.getState().environments[id];
+  if (!current || !allowed(id)) return;
+  const owners = [id, ...current.peers.filter((p) => p.linked).map((p) => p.hostId)].filter(allowed);
+  let changed = false;
+  for (const edit of inventory.changes) {
+    if (allowed(edit.hostId) && edit.guard >= (replicaFor(edit.hostId, edit.id)?.guard ?? 0)) {
+      changed = acceptChange(edit) || changed;
+    }
+  }
+  const edits = owners.flatMap(archiveChanges).filter((edit) => {
+    if (superseded(edit)) {
+      acknowledge(edit);
+      changed = true;
+      const replica = replicaFor(edit.hostId, edit.id);
+      const alreadyApplied = replica?.summary !== null && replica?.summary !== undefined &&
+        (replica.summary.archivedAt !== null) === (edit.archivedAt !== null);
+      if (!alreadyApplied && edit.guard < (replica?.guard ?? 0)) {
+        toast.info("Skipped an offline archive change because the session changed.");
+      }
+      return false;
+    }
+    return !inventory.changes.some((seen) => seen.op === edit.op);
+  });
+  if (changed) refreshReplicas();
+  const outgoing = recent().filter((row) => {
+    if (!allowed(row.hostId) || row.hostId === id) return false;
+    const [version, cp] = inventory.heads[row.hostId]?.[row.id] ?? [0, 0];
+    return row.version > version || (row.checkpoint?.version ?? 0) > cp;
+  });
+  // Make metadata and pending decisions durable even if a large transcript never finishes.
+  if (edits.length || outgoing.length) {
+    const summaries = outgoing.filter((row) => row.version > (inventory.heads[row.hostId]?.[row.id]?.[0] ?? 0));
+    if (edits.length || summaries.length) {
+      // Keep requests below the socket frame limit for large session lists.
+      for (let start = 0; start < Math.max(1, summaries.length); start += 100) {
+        const batch = summaries.slice(start, start + 100).map((row) => ({ ...row, checkpoint: undefined }));
+        await send(id, batch, start === 0 ? edits : []);
+      }
+      refreshReplicas();
+    }
+  }
+  for (const row of outgoing) {
+    if (!allowed(row.hostId) || !row.checkpoint || (inventory.heads[row.hostId]?.[row.id]?.[1] ?? 0) >= row.checkpoint.version) continue;
+    try {
+      await send(id, [row], []);
+    } catch (error) {
+      if (!allowed(id)) throw error;
+      console.warn("Could not relay a conversation", error);
+    }
+  }
+  const candidates = recent().filter((row) => row.summary && allowed(row.hostId));
+  const selected = requested ?? useSelection.getState().threadId;
+  const targets = requested ? candidates.filter((row) => row.id === requested) : candidates.slice(0, 100);
+  const priority = candidates.find((row) => row.id === selected);
+  if (priority) targets.unshift(priority);
+  let count = 0;
+  for (const row of new Set(targets)) {
+    if (!allowed(row.hostId) || useAppStore.getState().environments[id]?.status !== "open") break;
+    if (!requested && (evicted.get(key(row)) === row.contentVersion || failedCapture.get(key(row)) === row.contentVersion)) continue;
+    const current = row.checkpoint?.version ?? 0;
+    const owner = id === row.hostId;
+    const available = inventory.heads[row.hostId]?.[row.id]?.[1] ?? 0;
+    if (current >= row.contentVersion && !requested) continue;
+    const capture = owner && !active(row) && (available < row.contentVersion || requested);
+    if (!capture && available <= current) continue;
+    try {
+      const cp = capture
+        ? await api.replicasSnapshot(row.id, row.contentVersion, id)
+        : incoming.find((r) => r.hostId === row.hostId && r.id === row.id)?.checkpoint;
+      if (!cp || !allowed(row.hostId) || cp.version < row.floor) continue;
+      const full = await download(id, row, cp);
+      if (allowed(row.hostId)) await persist([full]);
+    } catch (error) {
+      if (requested || error instanceof DOMException) throw error;
+      if (capture && error instanceof Error && error.message.toLowerCase().includes("limit")) {
+        failedCapture.set(key(row), row.contentVersion);
+      }
+      // A turn may have started between list and snapshot. Other sessions are still available.
+      continue;
+    }
+    if (++count >= 8) break;
+  }
+  if (count && !requested) await trimCache();
+}
+
+const inFlight = new Map<string, Promise<void>>();
+async function exchange(env: EnvironmentState, requested?: string) {
+  while (inFlight.has(env.id)) {
+    await inFlight.get(env.id)!.catch(() => undefined);
+    if (!requested) return;
+  }
+  const current = useAppStore.getState().environments[env.id];
+  if (!current || !supported(current)) return;
+  const task = sync(current.id, requested);
+  inFlight.set(env.id, task);
+  try { await task; } finally { if (inFlight.get(env.id) === task) inFlight.delete(env.id); }
+}
+
+export function startRelay(): () => void {
+  let stopped = false;
+  let ready = false;
+  let timer: number | undefined;
+
+  const run = () => {
+    timer = undefined;
+    if (stopped || !ready) return;
+    for (const env of Object.values(useAppStore.getState().environments)) {
+      if (!supported(env) || inFlight.has(env.id)) continue;
+      void exchange(env).catch((error: unknown) => {
+        if (error instanceof DOMException && error.name === "QuotaExceededError") toast.error("Offline session storage is full.", { id: "session-quota" });
+        else console.warn("Session sync failed", error);
+      });
+    }
+  };
+  const schedule = () => { timer ??= window.setTimeout(run, 350); };
+  const detach = useAppStore.subscribe((state, last) => {
+    if (state.environments !== last.environments) {
+      let cleared = false;
+      for (const hostId of remoteCheckpoints.keys()) {
+        if (state.environments[hostId]?.status !== "open") {
+          remoteCheckpoints.delete(hostId);
+          cleared = true;
+        }
+      }
+      if (cleared) refreshReplicas();
+      schedule();
+    }
+  });
+  window.addEventListener("m4code:archive", schedule);
+  const detachSelection = useSelection.subscribe((state) => {
+    if (!state.threadId) return;
+    const owner = useAppStore.getState().threadHosts[state.threadId];
+    if (owner) evicted.delete(replicaKey(owner, state.threadId));
+    schedule();
+  });
+  const poll = window.setInterval(run, 5000);
+  void readReplicas().then(async (rows) => {
+    if (!stopped) {
+      install(rows);
+      await trimCache();
+    }
+  }).catch(() => {}).finally(() => { ready = true; run(); });
+  return () => {
+    stopped = true;
+    window.clearTimeout(timer);
+    window.clearInterval(poll);
+    window.removeEventListener("m4code:archive", schedule);
+    detachSelection();
+    detach();
+  };
+}
+
+type Choice = { title: string; message: string; options: { id: string; name: string }[]; resolve: (value: string | null) => void };
+export const useContinuationChoice = create<{ choice: Choice | null }>(() => ({ choice: null }));
+
+function choose(title: string, message: string, options: Choice["options"]): Promise<string | null> {
+  return new Promise((resolve) => {
+    useContinuationChoice.getState().choice?.resolve(null);
+    useContinuationChoice.setState({ choice: { title, message, options, resolve: (value) => {
+      useContinuationChoice.setState({ choice: null });
+      resolve(value);
+    } } });
+  });
+}
+
+export async function continueOnDevice(id: string, hostId: string): Promise<void> {
+  const { environments, threadHosts } = useAppStore.getState();
+  const owner = threadHosts[id];
+  const target = environments[hostId];
+  if (!target || !owner || !supported(target) || !linked(target, owner)) throw new Error("Link both desktops and update m4code first.");
+  const source = environments[owner];
+  if (source?.status === "open" && !supported(source)) throw new Error("Update m4code on the source desktop first.");
+  if (source && supported(source)) await exchange(source, id);
+  if (source?.status !== "open") await exchange(target, id);
+  const row = replicaFor(owner, id);
+  if (!row?.summary || !row.checkpoint?.chunks) throw new Error("No complete conversation is available yet.");
+  if (source?.status === "open" && (active(row) || row.contentVersion !== row.checkpoint.version)) throw new Error("Wait for the current turn to finish.");
+  const projects = target.projects.filter((p) => p.trusted);
+  if (!projects.length) throw new Error("Add a trusted project on the destination first.");
+  const match = projects.filter((p) => p.name === row?.projectName);
+  const projectId = match.length === 1 ? match[0]!.id : await choose(`Continue on ${target.name}`,
+    `Choose the local project for ${row.projectName ?? row.summary.title}. Files stay on the original desktop.`,
+    projects.map((p) => ({ id: p.id, name: p.path })));
+  if (!projectId) return;
+  if ((await send(hostId, [row], [])).length) throw new Error("Link these desktops before continuing.");
+  const params = { hostId: owner, id, version: row.checkpoint.version, projectId };
+  let result = await api.replicasContinue(params, hostId);
+  if ("warning" in result) {
+    if (!await choose(`Continue on ${target.name}?`, result.warning, [{ id: "yes", name: "Continue" }])) return;
+    result = await api.replicasContinue({ ...params, confirmed: true }, hostId);
+  }
+  if (!("thread" in result)) throw new Error(result.warning);
+  useAppStore.getState().applyEnvironmentEvent(hostId, { type: "thread", seq: 0, thread: result.thread });
+  useSelection.getState().select(result.thread.id);
+  void trimCache().catch(storageFailure);
+}

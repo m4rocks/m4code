@@ -1,3 +1,6 @@
+import { useState } from "react";
+
+import { cacheBudget, setCacheBudget } from "@/runtime/relay";
 import { modelEfforts } from "@/composer/controls.logic";
 import { ModelPicker, modelCatalog, type PickerModel } from "@/components/ModelPicker";
 import {
@@ -43,6 +46,7 @@ const EFFORTS: readonly Effort[] = ["low", "medium", "high", "xhigh", "max"];
  * what happens near and at a usage limit, the models that name things, and how finished turns went.
  */
 export function SessionsSection() {
+  const [budget, setBudget] = useState(cacheBudget);
   const settings = useAppStore((state) => state.settings);
   const infos = useAppStore((state) => state.harnesses);
   const known: Harness[] = infos.length > 0 ? infos.map((info) => info.harness) : [...HARNESSES];
@@ -345,6 +349,13 @@ export function SessionsSection() {
             />
           }
         />
+      </SettingsSection>
+
+      <SettingsSection title="Offline conversations" footnote="Keep recent conversations on this device to read or continue on a linked desktop. Older copies make room for newer ones. Project files stay on their original computer.">
+        <SettingRow label="Storage on this device" control={
+          <SettingNumber label="Offline conversation storage" value={budget} min={8} max={512} suffix="MB"
+            onCommit={(value) => { setCacheBudget(value); setBudget(value); }} />
+        } />
       </SettingsSection>
 
       <SettingsSection

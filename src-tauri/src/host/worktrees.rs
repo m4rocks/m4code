@@ -523,7 +523,7 @@ pub async fn remove_if_merged(host: &Arc<Host>, id: &str) {
     })
     .await;
     let Ok(Some((main, folder))) = found else { return };
-    if open_elsewhere(&folder) {
+    if open_elsewhere(&folder) || host.db.thread(id).is_none_or(|current| current.archived_at.is_none() || current.cwd != thread.cwd) {
         return;
     }
     // Only files under `.claude/` can be left (`merged` checked), and those are the agent's, not the user's.

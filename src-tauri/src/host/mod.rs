@@ -10,6 +10,7 @@ mod intelligence;
 pub mod lsp;
 pub mod peers;
 pub mod push;
+mod replication;
 pub mod rpc;
 pub mod server;
 pub mod session;
@@ -96,6 +97,10 @@ pub struct Host {
     peer_threads: Mutex<HashMap<String, Vec<ThreadSummary>>>,
     /// Serializes read-modify-write updates to persisted settings so concurrent writes cannot clobber each other.
     settings_lock: Mutex<()>,
+    /// Linked peers whose background replica pull is currently running, so overlapping syncs don't stack pulls.
+    pub(super) replica_pulls: Mutex<HashSet<String>>,
+    /// Per-peer `(peer_id, thread_id) -> content_version` captures that failed permanently (e.g. >64 MiB), skipped until the version advances.
+    pub(super) failed_pulls: Mutex<HashMap<(String, String), i64>>,
     /// Prevents automatic idle sleep while the host is running (display may still sleep), toggled via `wake_lock`.
     wake_lock: Mutex<Option<crate::platform::WakeLock>>,
 }
@@ -174,6 +179,8 @@ impl Host {
             peer_clients: Default::default(),
             peer_threads: Default::default(),
             settings_lock: Default::default(),
+            replica_pulls: Default::default(),
+            failed_pulls: Default::default(),
             wake_lock: Default::default(),
         });
         host.recover();

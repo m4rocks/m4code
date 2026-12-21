@@ -697,7 +697,7 @@ pub async fn accept_backlink(host: &Arc<Host>, backlink: PeerBacklink, device_id
     });
 }
 
-fn post_json<T: for<'de> Deserialize<'de>>(url: &str, token: Option<&str>, body: &Value) -> Result<T, String> {
+pub(super) fn post_json<T: for<'de> Deserialize<'de>>(url: &str, token: Option<&str>, body: &Value) -> Result<T, String> {
     let mut req = http_agent().post(url).header("Content-Type", "application/json");
     if let Some(token) = token {
         req = req.header("Authorization", &format!("Bearer {token}"));
@@ -755,6 +755,8 @@ pub async fn sync_peer(host: &Arc<Host>, peer_id: &str) -> Result<(), String> {
                 publish_peers(host);
             }
             let _ = apply_sync_payload(host, reply).await;
+            // Keep the discovery protocol compatible with older hosts and independent of transcript size.
+            super::replication::schedule_pull(host, peer);
             Ok(())
         }
         Err(error) => {
@@ -1306,6 +1308,34 @@ mod tests {
         *host.listen_addr.lock().unwrap() = Some(bound.addr);
         let url = format!("http://{}", bound.addr);
         (dir, host, url, handle)
+    }
+
+    #[tokio::test]
+    async fn direct_sync_keeps_the_other_desktops_checkpoint_after_it_goes_away() {
+        let (_da, a, _url_a, ha) = serve_test_host().await;
+        let (_db, b, url_b, hb) = serve_test_host().await;
+        let (code, _) = b.auth.open_pairing();
+        link_peer(&a, &url_b, &code).await.unwrap();
+        b.db.insert_thread(&ThreadSummary { id: "portable".into(), cwd: "/w".into(), ..Default::default() }).unwrap();
+        b.db.save_entries("portable", &[(0, &crate::protocol::Entry::User("portable history".into()))], 1);
+        sync_peer(&a, &b.environment_id).await.unwrap();
+        // `sync_peer` detaches replica pulls so linking and pushes never block on transcript transfers.
+        for _ in 0..100 {
+            if !a.replica_pulls.lock().unwrap().contains(&b.environment_id) {
+                let inv = crate::host::replication::call(&a, "replicas.list", json!({"known":{}})).unwrap();
+                if inv["rows"].as_array().is_some_and(|rows| rows.iter().any(|r| r["id"] == "portable" && r["checkpoint"].is_object())) {
+                    break;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        hb.abort();
+        let inventory = crate::host::replication::call(&a, "replicas.list", json!({"known":{}})).unwrap();
+        let row = &inventory["rows"][0];
+        assert_eq!(row["id"], "portable");
+        let data = crate::host::replication::call(&a, "replicas.block", json!({"hash":row["checkpoint"]["blocks"][0]})).unwrap();
+        assert!(data.as_str().unwrap().contains("portable history"));
+        ha.abort();
     }
 
     #[tokio::test]

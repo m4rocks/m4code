@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 
+import { ContinueDialog } from "@/composer/ContinueDialog";
 import { ChatView } from "@/chat/ChatView";
 import { ContextPanel } from "@/context/ContextPanel";
 import { Home } from "@/home/Home";
@@ -333,6 +334,7 @@ export function Shell() {
       <Suspense fallback={null}>
         <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
       </Suspense>
+      <ContinueDialog />
       <SettingsDialog />
     </div>
   );

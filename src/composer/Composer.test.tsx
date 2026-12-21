@@ -24,6 +24,12 @@ const uploadAttachment = vi.fn();
 const setThreadHarness = vi.fn();
 const interruptThread = vi.fn();
 const callForSession = vi.fn((..._args: unknown[]) => Promise.resolve(null as unknown));
+let checkpointValue: number | null = null;
+
+vi.mock("@/runtime/relay", () => ({
+  useCheckpoint: () => checkpointValue,
+  continueOnDevice: vi.fn().mockResolvedValue(undefined),
+}));
 
 vi.mock("@/runtime/api", () => ({
   api: {
@@ -151,6 +157,7 @@ beforeEach(() => {
   uploadAttachment.mockReset();
   setThreadHarness.mockReset().mockResolvedValue(null);
   interruptThread.mockReset().mockResolvedValue(null);
+  checkpointValue = null;
   useComposerDraft.setState({ pending: {}, handoff: {} });
   useNewSessionTarget.setState({ hostId: null, projectId: null, picked: {} });
   useAppStore.setState({ threads: {}, details: {}, projects: [], harnesses: [] });
@@ -804,5 +811,85 @@ describe("Composer", () => {
     // The model chip should show Sonnet (the first available), not the removed Opus.
     expect(screen.queryByText("Opus")).toBeNull();
     expect(screen.getByText("Sonnet")).toBeTruthy();
+  });
+
+  it("shows checkpoint readiness instead of 'opens when back' when the session's desktop is unreachable", () => {
+    seed();
+    // The thread's owning host is not among the connected environments: a desktop this client is not connected to.
+    useAppStore.setState((current) => ({
+      ...current,
+      environments: {},
+      threadHosts: { t1: "remote-host" },
+      remoteHosts: { "remote-host": { name: "Office desktop", away: "offline" } },
+      primaryHostId: null,
+    }));
+    checkpointValue = null;
+    renderComposer();
+    expect(screen.getByText(/No checkpoint cached here yet/)).toBeTruthy();
+    expect(screen.queryByText(/opens when it is back/)).toBeNull();
+  });
+
+  it("names the cached checkpoint time in the offline notice when one is available", () => {
+    seed();
+    useAppStore.setState((current) => ({
+      ...current,
+      environments: {},
+      threadHosts: { t1: "remote-host" },
+      remoteHosts: { "remote-host": { name: "Office desktop", away: "offline" } },
+      primaryHostId: null,
+    }));
+    checkpointValue = 1_700_000_000_000;
+    renderComposer();
+    expect(screen.getByText(/Checkpoint from/)).toBeTruthy();
+    expect(screen.getByText(/Choose a device below to continue/)).toBeTruthy();
+    expect(screen.queryByText(/opens when it is back/)).toBeNull();
+  });
+
+  it("renders the device chip as an interactive dropdown for an existing session", () => {
+    seed();
+    useAppStore.setState((current) => ({
+      ...current,
+      environments: {
+        local: {
+          id: "local",
+          name: "This computer",
+          url: "",
+          address: null,
+          isLocal: true,
+          status: "open",
+          welcome: null,
+          projects: [],
+          threads: {},
+          harnesses: [],
+          usage: [],
+          settings: null,
+          peers: [],
+        },
+        desktop: {
+          id: "desktop",
+          name: "Office desktop",
+          url: "",
+          address: "100.x.y.z",
+          isLocal: false,
+          status: "open",
+          welcome: null,
+          projects: [],
+          threads: {},
+          harnesses: [],
+          usage: [],
+          settings: null,
+          peers: [],
+        },
+      },
+      threadHosts: { t1: "local" },
+      primaryHostId: "local",
+    }));
+    renderComposer();
+    // The chip is a button (not a static badge) and opens a dropdown.
+    const chip = screen.getByRole("button", { name: "Device: This computer" });
+    expect(chip).toBeTruthy();
+    fireEvent.click(chip);
+    expect(screen.getByText("Continue on device")).toBeTruthy();
+    expect(screen.getByRole("option", { name: /Office desktop/ })).toBeTruthy();
   });
 });

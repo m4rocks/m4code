@@ -23,9 +23,11 @@ import {
   useHosts,
   type SavedHost,
 } from "./hosts";
+import { clearRemoteCheckpoints, startRelay } from "./relay";
+import { deleteReplicas } from "./replicaDb";
 import { Connection } from "./rpc";
 import { tryRestoreSelection, useSelection } from "./selection";
-import { forgetHost, rememberedHosts, rememberHost, syncArchives } from "./sessionCache";
+import { forgetHost, rememberedHosts, rememberHost, replicas, syncArchives } from "./sessionCache";
 import { installAppBadge } from "./appBadge";
 import { pushEnabled, registerPush } from "./push";
 import { useAppStore } from "./store";
@@ -494,8 +496,11 @@ export async function disconnectHost(hostId: string): Promise<void> {
   }
   // Forgotten and dismissed before it goes, so the list it leaves behind is drawn without its sessions, which a linked
   // desktop or this client's memory would otherwise list again.
-  forgetHost(entry?.realId ?? hostId);
-  useHosts.getState().removeHost(entry?.realId ?? hostId, true);
+  const id = entry?.realId ?? hostId;
+  useHosts.getState().removeHost(id, true);
+  forgetHost(id);
+  clearRemoteCheckpoints(id);
+  await deleteReplicas(id).catch(() => undefined);
   if (entry && !entry.isLocal) unmountHost(entry);
 }
 
@@ -512,11 +517,19 @@ function rememberSessions(): () => void {
       if (!env.isLocal && env.welcome !== null) rememberHost(env.id, env.name, Object.values(env.threads));
     }
     // A desktop nothing names any more (removed, or back under a new id) would stay listed as offline for good.
+    // Wait until every mounted host has reported its peers before pruning, so an offline or slow startup cannot
+    // discard cached peer sessions or pending archive decisions.
+    if (environments.length === 0 || environments.some((env) => env.welcome === null)) return;
     const known = new Set([
       ...useHosts.getState().hosts.map((host) => host.id),
       ...environments.flatMap((env) => [env.id, ...env.peers.map((peer) => peer.hostId)]),
     ]);
-    for (const id of Object.keys(rememberedHosts())) if (!known.has(id)) forgetHost(id);
+    const cachedHosts = new Set([...Object.keys(rememberedHosts()), ...Array.from(replicas.values(), (row) => row.hostId)]);
+    for (const id of cachedHosts) if (!known.has(id)) {
+      forgetHost(id);
+      clearRemoteCheckpoints(id);
+      void deleteReplicas(id).catch(() => undefined);
+    }
   };
   const unsubscribe = useAppStore.subscribe((state, previous) => {
     if (state.environments !== previous.environments) timer ??= window.setTimeout(save, 2000);
@@ -633,6 +646,7 @@ async function start(): Promise<Runtime> {
   window.addEventListener("blur", reportAttention);
   const detachBadge = platform.kind === "desktop" ? () => {} : installAppBadge();
   const detachMemory = rememberSessions();
+  const detachRelay = startRelay();
 
   const fallbackConnection = primaryConnection ?? new Connection({ url: "", token: null });
   const runtime: Runtime = {
@@ -650,6 +664,7 @@ async function start(): Promise<Runtime> {
       window.removeEventListener("focus", reportAttention);
       window.removeEventListener("blur", reportAttention);
       detachBadge();
+      detachRelay();
       detachMemory();
       for (const entry of [...mounted.values()]) {
         unmountHost(entry);

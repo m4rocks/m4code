@@ -1,5 +1,8 @@
+import type { Entry } from "@/protocol/Entry";
+import type { EntryOrigin } from "@/protocol/EntryOrigin";
 import type { Event } from "@/protocol/Event";
 
+import { replicaFor } from "./sessionCache";
 import { api } from "./api";
 import { useAppStore, type ThreadDetails } from "./store";
 
@@ -94,6 +97,7 @@ export function loadThread(id: string, options: { refresh?: boolean } = {}): Pro
     }
   }
   store.openThread(id);
+  if (showCheckpoint(id)) return Promise.resolve();
   const attempt = nextAttempt;
   nextAttempt += 1;
   owning.set(id, attempt);
@@ -101,6 +105,25 @@ export function loadThread(id: string, options: { refresh?: boolean } = {}): Pro
   const fetched = fetchDetails(id, attempt);
   loading.set(id, fetched);
   return fetched;
+}
+
+export function showCheckpoint(id: string): boolean {
+  const store = useAppStore.getState();
+  const owner = store.threadHosts[id];
+  if (!owner || store.environments[owner]?.status === "open" || !store.openThreads.includes(id)) return false;
+  const cp = replicaFor(owner, id)?.checkpoint;
+  if (!cp?.chunks) return false;
+  const rows = JSON.parse(cp.chunks.join("")) as [Entry, number | null, EntryOrigin | null][];
+  const existing = store.details[id];
+  if (existing && existing.entries.length >= rows.length) return true;
+  const detail = {
+    entries: rows.map(([entry]) => entry),
+    entryTimestamps: rows.map(([, at]) => at),
+    entryOrigins: rows.map(([, , origin]) => origin),
+    state: null,
+  };
+  useAppStore.setState({ details: { ...store.details, [id]: detail } });
+  return true;
 }
 
 async function fetchDetails(id: string, attempt: number): Promise<void> {
@@ -114,6 +137,7 @@ async function fetchDetails(id: string, attempt: number): Promise<void> {
     else gaps.delete(id);
   } catch {
     if (!owns()) return;
+    if (showCheckpoint(id)) return;
     snapshotCache.delete(id);
     useAppStore.getState().closeThread(id);
     useAppStore.getState().dropDetails(id);

@@ -104,6 +104,7 @@ const EXECUTES: &[&str] = &[
 /// The scope a method needs. Reads need `read`; everything else `write`, except terminals, pairing, the settings that
 /// shape every session, and the ways to make the host run a program (`orchestrate`).
 fn scope(method: &str) -> &'static str {
+    if method.starts_with("replicas.") { return "orchestrate"; }
     if method.starts_with("terminal.") {
         return "terminal";
     }
@@ -177,6 +178,11 @@ fn receipt_thread(method: &str, params: &Value) -> Option<String> {
 
 async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value) -> Result<Value, RpcError> {
     match method {
+        name if name.starts_with("replicas.") => {
+            let host = host.clone();
+            let name = name.to_owned();
+            tokio::task::spawn_blocking(move || super::replication::call(&host, &name, params)).await?
+        }
         "host.hello" => {
             if let Some(device_id) = client.identity.device.as_deref() {
                 let kind = params.get("clientKind").and_then(|k| serde_json::from_value::<crate::protocol::ClientKind>(k.clone()).ok());
@@ -813,6 +819,31 @@ pub async fn create_thread_in(host: &Arc<Host>, p: CreateThread, anywhere: bool)
     create_profiled_thread(host, p, anywhere, None).await
 }
 
+pub(super) struct ThreadOptions {
+    pub harness: crate::harness::Harness,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub permission: Option<crate::protocol::Permission>,
+    pub in_linked_worktree: bool,
+}
+
+/// Builds a `ThreadSummary` with consistent model, effort, permission, and linked-worktree defaults.
+pub(super) fn prepare_thread(
+    settings: &crate::store::Settings,
+    cwd: &str,
+    project_id: Option<String>,
+    options: ThreadOptions,
+) -> crate::protocol::ThreadSummary {
+    let mut thread = new_thread(cwd, project_id, options.harness);
+    if options.in_linked_worktree {
+        thread.worktree = Some(cwd.to_owned());
+    }
+    thread.model = options.model.or_else(|| (settings.harness == options.harness).then(|| settings.new_session.model.clone()).flatten());
+    thread.effort = options.effort.or_else(|| settings.new_session.effort.map(|e| e.name().to_string()));
+    thread.permission = options.permission.or(settings.new_session.permission_mode);
+    thread
+}
+
 pub(super) async fn create_profiled_thread(
     host: &Arc<Host>, p: CreateThread, anywhere: bool, worker: Option<(crate::mcp::McpProfile, &str, &str)>,
 ) -> Result<crate::protocol::ThreadSummary, RpcError> {
@@ -851,10 +882,12 @@ pub(super) async fn create_profiled_thread(
         }
         None => None,
     };
-    let mut thread = new_thread(&cwd, project_id, harness);
-    if in_linked_worktree {
-        thread.worktree = Some(cwd.clone());
-    }
+    let mut thread = prepare_thread(
+        &settings,
+        &cwd,
+        project_id,
+        ThreadOptions { harness, model: p.model, effort: p.effort, permission: p.permission, in_linked_worktree },
+    );
     if let Some(name) = p.worktree_name.as_deref().map(str::trim).filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case("main")) {
         let (main, name, base) = (path.clone(), name.to_string(), super::worktrees::base_of(p.worktree_base.unwrap_or_default()));
         let folder = tokio::task::spawn_blocking(move || super::worktrees::start_in(&main, &name, base))
@@ -870,15 +903,12 @@ pub(super) async fn create_profiled_thread(
         thread.cwd = cwd.clone();
         thread.worktree = Some(cwd.clone());
     }
-    thread.model = p.model.or_else(|| (settings.harness == harness).then(|| settings.new_session.model.clone()).flatten());
-    thread.effort = p.effort.or_else(|| settings.new_session.effort.map(|e| e.name().to_string()));
     // Auto effort: the first message decides how hard the session starts thinking.
     let auto = (p.auto_effort == Some(true) && super::intelligence::config(host)["autoEffort"] == true).then(|| {
         let (level, effort) = super::intelligence::first_effort(host, harness, thread.model.as_deref(), p.prompt.as_deref().unwrap_or_default());
         if effort.is_some() { thread.effort = effort; }
         level
     });
-    thread.permission = p.permission.or(settings.new_session.permission_mode);
     thread.parent_id = p.parent_id;
     thread.side = p.side;
     host.db.insert_thread(&thread).map_err(RpcError::from)?;

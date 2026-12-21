@@ -6,6 +6,8 @@ use ts_rs::TS;
 #[test]
 #[ignore = "run by `just protocol`"]
 fn export_protocol() {
+    crate::protocol::replica::Replica::export_all().unwrap();
+    crate::protocol::replica::ArchiveChange::export_all().unwrap();
     crate::protocol::github::export_all().unwrap();
     crate::protocol::harness_config::export_all().unwrap();
     crate::harness::permission::Permission::export_all().unwrap();

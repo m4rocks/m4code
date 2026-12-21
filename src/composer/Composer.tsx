@@ -16,6 +16,7 @@ import { cn } from "@/lib/utils";
 import type { CodeSymbol } from "@/protocol/CodeSymbol";
 import { api, callForSession } from "@/runtime/api";
 import { usePendingSends } from "@/runtime/pendingSends";
+import { useCheckpoint } from "@/runtime/relay";
 import { useSelection } from "@/runtime/selection";
 import { hostOffline, patchThreadOptimistic, useAppStore } from "@/runtime/store";
 import { resolveNewSessionTarget, useNewSessionTarget } from "@/sessions/newSession";
@@ -211,6 +212,7 @@ export function Composer({
   };
 
   const working = isBusy(summary?.status);
+  const checkpoint = useCheckpoint(threadId);
   const sentPending = usePendingSends((s) => threadId !== null && (s.byThread[threadId]?.length ?? 0) > 0);
   const followUp = followUpSetting(settings);
 
@@ -691,9 +693,9 @@ export function Composer({
                   ? "needs Tailscale HTTPS to open here."
                   : remoteHost?.away === "notConnected"
                     ? "is not connected here yet."
-                    : unreachable
-                      ? "is offline. Its conversation opens when it is back."
-                      : "is offline. Messages send when it reconnects."}
+                    : checkpoint !== null
+                      ? `is offline. Checkpoint from ${new Date(checkpoint).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}. Choose a device below to continue.`
+                      : unreachable ? "is offline. No checkpoint cached here yet." : "is offline. Messages send when it reconnects."}
               </ComposerNotice>
             )}
 
@@ -874,6 +876,8 @@ export function Composer({
                 locked={threadId !== null}
                 remoteName={remoteHostName}
                 onPick={pickDevice}
+                threadId={threadId}
+                working={working}
               />
               <ProjectChip
                 projects={projects}
