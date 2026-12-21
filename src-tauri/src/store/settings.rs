@@ -395,7 +395,7 @@ impl Settings {
             if catalog.is_empty() {
                 continue;
             }
-            let all = catalog.iter().map(|m| CatalogModel { harness, id: m.id.clone(), name: m.name.clone() }).collect();
+            let all = catalog.iter().map(|m| CatalogModel { harness, id: m.id.clone(), name: m.name.clone(), efforts: m.efforts.clone() }).collect();
             out.extend(keep_picked(all, self.picked_models(harness), |m| &m.id));
         }
         out
@@ -413,7 +413,7 @@ impl Settings {
                 return found.clone();
             }
             if models.iter().any(|m| m.harness == harness) {
-                return CatalogModel { harness, id: id.to_string(), name: id.to_string() };
+                return CatalogModel { harness, id: id.to_string(), name: id.to_string(), efforts: None };
             }
         }
         models
@@ -421,7 +421,7 @@ impl Settings {
             .find(|m| m.harness == harness)
             .or_else(|| models.first())
             .cloned()
-            .unwrap_or_else(|| CatalogModel { harness, id: String::new(), name: harness.name().into() })
+            .unwrap_or_else(|| CatalogModel { harness, id: String::new(), name: harness.name().into(), efforts: None })
     }
 
     /// Default model for new sessions (across all enabled harnesses).

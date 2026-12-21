@@ -97,7 +97,7 @@ fn resolve_worker(
         }
         for m in info.models {
             if !m.id.is_empty() {
-                catalog.push(crate::harness::CatalogModel { harness, id: m.id, name: m.name });
+                catalog.push(crate::harness::CatalogModel { harness, id: m.id, name: m.name, efforts: m.efforts });
             }
         }
     }

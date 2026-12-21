@@ -842,6 +842,9 @@ pub(super) struct ThreadOptions {
     pub effort: Option<String>,
     pub permission: Option<crate::protocol::Permission>,
     pub in_linked_worktree: bool,
+    /// A thread with a parent (a delegated child or a bounded worker): it runs at its model's own
+    /// defaults unless told otherwise, and never inherits the user's default effort.
+    pub parented: bool,
 }
 
 /// Builds a `ThreadSummary` with consistent model, effort, permission, and linked-worktree defaults.
@@ -856,7 +859,9 @@ pub(super) fn prepare_thread(
         thread.worktree = Some(cwd.to_owned());
     }
     thread.model = options.model.or_else(|| (settings.harness == options.harness).then(|| settings.new_session.model.clone()).flatten());
-    thread.effort = options.effort.or_else(|| settings.new_session.effort.map(|e| e.name().to_string()));
+    // The default effort is for the user's own sessions. A parented thread inherits nothing: a default
+    // its model refuses would fail its start for a spawn the caller did nothing wrong on.
+    thread.effort = options.effort.or_else(|| if options.parented { None } else { settings.new_session.effort.map(|e| e.name().to_string()) });
     thread.permission = options.permission.or(settings.new_session.permission_mode);
     thread
 }
@@ -904,7 +909,7 @@ pub(super) async fn create_profiled_thread(
         &settings,
         &cwd,
         project_id,
-        ThreadOptions { harness, model: p.model, effort: p.effort, permission: p.permission, in_linked_worktree },
+        ThreadOptions { harness, model: p.model, effort: p.effort, permission: p.permission, in_linked_worktree, parented: p.parent_id.is_some() },
     );
     thread.effort = super::intelligence::fit_effort(host, harness, thread.model.as_deref(), thread.effort.take());
     if let Some(name) = p.worktree_name.as_deref().map(str::trim).filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case("main")) {
@@ -1142,6 +1147,27 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let host = Host::open(dir.path().to_path_buf()).unwrap();
         (host, dir)
+    }
+
+    #[test]
+    fn a_parented_thread_does_not_inherit_the_default_effort() {
+        let mut settings = crate::store::Settings::default();
+        settings.new_session.effort = Some(crate::harness::defaults::Effort::High);
+        let options = |parented: bool| ThreadOptions {
+            harness: crate::harness::Harness::Claude,
+            model: None,
+            effort: None,
+            permission: None,
+            in_linked_worktree: false,
+            parented,
+        };
+        // The user's own sessions keep the default; a parented thread runs at its model's own default.
+        assert_eq!(prepare_thread(&settings, "/tmp", None, options(false)).effort.as_deref(), Some("high"));
+        assert_eq!(prepare_thread(&settings, "/tmp", None, options(true)).effort, None);
+        // An effort asked for still applies to a parented thread.
+        let mut asked = options(true);
+        asked.effort = Some("low".into());
+        assert_eq!(prepare_thread(&settings, "/tmp", None, asked).effort.as_deref(), Some("low"));
     }
 
     fn client(scopes: &[&str]) -> Client {

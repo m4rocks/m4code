@@ -774,7 +774,7 @@ fn model_tools() -> Vec<Value> {
                     "id": { "type": "string", "description": "Optional session id to update (defaults to this session)" },
                     "device": { "type": "string", "description": "Optional device name or host id when updating a session on a linked peer (auto-detected if omitted)" },
                     "model": { "type": "string", "description": "harness:model-id, as list_models prints it (e.g. codex:gpt-6, claude:opus)" },
-                    "effort": { "type": "string", "description": "Only when the user named one: low, medium, high, xhigh or max. Left out, a new model runs at medium." },
+                    "effort": { "type": "string", "description": "Only when the user named one: low, medium, high, xhigh or max. list_models shows which levels each model supports." },
                 },
             },
         }),
@@ -789,7 +789,7 @@ fn subagent_tools(targets: &[String]) -> Vec<Value> {
     let id = json!({"type": "string", "description": "The subagent id returned by spawn_subagent"});
     let prompt = json!({"type": "string", "description": "The task or follow-up, at most 20,000 characters"});
     vec![
-        tool("spawn_subagent", "Start a model-owned worker for delegated work within the current session. Its report returns to this chat. Sessions are user-owned conversations; use a subagent when you need another agent to help with your task. Returns at once. Follow the user's and project's delegation rules. The child uses the configured edit permissions; read-only parents cannot grant edits. Use list_models for model ids.", json!({"harness": {"type": "string", "enum": targets}, "model": {"type": "string"}, "effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"]}, "prompt": prompt}), json!(["harness", "prompt"])),
+        tool("spawn_subagent", "Start a model-owned worker for delegated work within the current session. Its report returns to this chat. Sessions are user-owned conversations; use a subagent when you need another agent to help with your task. Returns at once. Follow the user's and project's delegation rules. The child uses the configured edit permissions; read-only parents cannot grant edits. Use list_models for model ids and the efforts each model supports; omit `effort` for the model's default.", json!({"harness": {"type": "string", "enum": targets}, "model": {"type": "string"}, "effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Optional; list_models shows the levels the chosen model supports. Omit for the model's default."}, "prompt": prompt}), json!(["harness", "prompt"])),
         tool("list_subagents", "List this session's children, their states and latest reports.", json!({}), json!([])),
         tool("send_subagent_message", "Send a follow-up to a child, resuming it if stopped. A message sent during its turn runs after that turn. Its report arrives as a message. If the child is blocked on a request, pass the exact decline_request_id from its notice to decline that request and give alternative instructions. This never approves access or answers as the user. Leave decisions that require the user pending.", json!({"id": id, "prompt": prompt, "decline_request_id": {"type": "string", "minLength": 1}}), json!(["id", "prompt"])),
         tool("wait_subagent", "Block this turn until a child's turn finishes and return its latest report; a report the wait returns does not also arrive as a message. Only needed when you can't go on without it. Returns early when the child is blocked on a question or permission request; calling it again returns at once until that request is settled. A timeout returns its current state without stopping it.", json!({"id": id, "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 240}}), json!(["id"])),
@@ -806,7 +806,7 @@ fn bridge_tools() -> Vec<Value> {
     let keys = crate::harness::Harness::registered().map(|h| h.key()).collect::<Vec<_>>().join(", ");
     let harness = json!({ "type": "string", "description": format!("Filter by harness ({keys})") });
     let device = json!({ "type": "string", "description": "Optional device name or host id from list_devices (auto-detected for known sessions; defaults to this device)" });
-    let effort = json!({ "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Only when the user named one (optional)" });
+    let effort = json!({ "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Only when the user named one (optional); list_models shows which levels each model supports." });
     vec![
         tool(
             "list_devices",
