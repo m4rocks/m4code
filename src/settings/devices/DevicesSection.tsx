@@ -1,3 +1,4 @@
+import { LoadingRows } from "@/ui/loading-rows";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Check,
@@ -43,8 +44,6 @@ import { formatPairCode, momentLabel, remainingLabel } from "../settings.logic";
 import { DevicesMap, type SelectedMapTarget } from "./DevicesMap";
 import { QrCode } from "./QrCode";
 import {
-  buildNetworkSnapshot,
-  loadDeviceMapCache,
   saveDeviceMapCache,
   scanNetwork,
   type NetworkScanSnapshot,
@@ -190,14 +189,10 @@ export function DevicesSection({ envs = [], hostId, onPickHost }: {
         .join("|"),
     [orderedEnvs],
   );
-  const initialCached = useMemo(() => loadDeviceMapCache(), []);
 
   const networkQuery = useQuery<NetworkScanSnapshot>({
     queryKey: ["network-device-map", envSignature],
     queryFn: () => scanNetwork(useAppStore.getState().environments, { forceSync: true }),
-    // The scan syncs every host's peers before it returns, so until then draw the hosts the store already knows.
-    placeholderData: (prev) =>
-      prev ?? initialCached ?? buildNetworkSnapshot(orderedEnvs.map((env) => ({ env, devices: null, peers: env.peers }))),
     staleTime: RESCAN_MS / 2,
     refetchInterval: RESCAN_MS,
     refetchOnWindowFocus: true,
@@ -363,7 +358,8 @@ export function DevicesSection({ envs = [], hostId, onPickHost }: {
         saveDeviceMapCache(next);
         queryClient.setQueryData(["network-device-map", envSignature], next);
         setSelected(null);
-        toast.success(`Revoked ${client.name}`);
+        if (left.length) toast.warning(`${client.name} is still paired with ${left.map((pair) => pair.hostName).join(", ")}`);
+        else toast.success(`Revoked ${client.name}`);
         rescanNetwork();
       })
       .catch((err: unknown) => toast.error(`Cannot revoke ${client.name}`, { description: messageOf(err) }))
@@ -373,7 +369,8 @@ export function DevicesSection({ envs = [], hostId, onPickHost }: {
   const clientCount = snapshot.clients.length + Number(!isDesktop && !snapshot.clients.some((c) => c.current));
   const desktopCount = snapshot.hosts.length;
   const connectedHostsCount = snapshot.hosts.filter((h) => h.connected && h.status === "open").length;
-  const defaultPairHost = (localEnv?.status === "open" ? localEnv : null) ?? orderedEnvs.find((e) => e.status === "open") ?? null;
+  const defaultPairHost = hostId ? environments[hostId] : localEnv ?? orderedEnvs.find((e) => e.status === "open");
+  const canPair = (id: string) => environments[id]?.status === "open" && settingFlag(environments[id]?.settings ?? null, "tailscale_serve", true);
   const pairingExpired = pairingState !== null && pairingState.pairing.expiresAt <= now;
 
   /** One device with its status and what can be done to it: a row of the list, or the card the map opens. */
@@ -417,7 +414,7 @@ export function DevicesSection({ envs = [], hostId, onPickHost }: {
               type="button"
               size="sm"
               variant="secondary"
-              disabled={busy === `pair:${selectedHost.id}`}
+              disabled={!canPair(selectedHost.id) || busy === `pair:${selectedHost.id}`}
               onClick={() => {
                 setSelected(null);
                 startPairing(selectedHost.id, selectedHost.name);
@@ -564,7 +561,7 @@ export function DevicesSection({ envs = [], hostId, onPickHost }: {
     <div className="mx-4 mt-1 flex min-h-0 md:mx-6 flex-1 flex-col gap-2.5">
       <SettingRow
         label="Remote access"
-        description="Let other devices connect over Tailscale. Restart m4code to apply changes."
+        description="Let other devices connect over Tailscale. Restart m4code on that computer after changing this setting."
         onReset={!remote ? () => writeSetting("tailscale_serve", true, hostId) : undefined}
         control={
           <>
@@ -595,7 +592,7 @@ export function DevicesSection({ envs = [], hostId, onPickHost }: {
               type="button"
               size="sm"
               variant="secondary"
-              disabled={busy === `pair:${defaultPairHost.id}`}
+              disabled={!canPair(defaultPairHost.id) || busy === `pair:${defaultPairHost.id}`}
               onClick={() => startPairing(defaultPairHost.id, defaultPairHost.name)}
               className="h-7 gap-1.5 px-2.5 text-xs"
             >
@@ -706,7 +703,11 @@ export function DevicesSection({ envs = [], hostId, onPickHost }: {
         </DialogContent>
       </Dialog>
 
-      {view === "map" ? (
+      {networkQuery.isPending ? (
+        <LoadingRows label="Checking devices…" rows={5} />
+      ) : networkQuery.isError && !networkQuery.data ? (
+        <Button type="button" variant="secondary" onClick={rescanNetwork}>Retry device scan</Button>
+      ) : view === "map" ? (
         <>
           <DevicesMap
             snapshot={snapshot}

@@ -14,6 +14,7 @@ import { useSelection } from "@/runtime/selection";
 // to happens to be in the tree.
 import "@/chat/find/commands";
 import "@/editor/editorCommands";
+import { useEditor } from "@/editor/editorStore";
 import "@/sessions/sessionCommands";
 import { SessionRail } from "@/sessions/SessionRail";
 import { SessionsPanel } from "@/sessions/SessionsPanel";
@@ -90,8 +91,12 @@ export function Shell() {
   const splitFits = useWindowMinWidth(leftWidth + splitMinWidth(split) + CHAT_MIN_WIDTH) && !narrow;
   const rightOpen = useShellLayout((state) => state.rightOpen);
   const rightShown = rightFits && rightOpen && split === null;
-  // The code editor is hidden on mobile viewports; keep GitHub and subagent overlays available.
-  const splitActive = split !== null && !(narrow && split.kind === "editor");
+  // A review can open from the timeline even on a phone. Keep Monaco desktop-only.
+  const reviewing = useEditor((state) => {
+    const tab = state.tabs[state.active];
+    return tab?.kind === "diff" || tab?.kind === "checkpoint";
+  });
+  const splitActive = split !== null && !(narrow && split.kind === "editor" && !reviewing);
 
   // Mount the terminal lazily on first open and keep it alive afterward so shells persist.
   const [terminalMounted, setTerminalMounted] = useState(terminalOpen || hasTerminalTabs);

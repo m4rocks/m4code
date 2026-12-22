@@ -2,7 +2,7 @@ import { Markdown } from "@tiptap/markdown";
 import { EditorContent, useEditor, type Editor, type JSONContent } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import Placeholder from "@tiptap/extension-placeholder";
-import { useEffect, useImperativeHandle, useRef, type Ref, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useImperativeHandle, useRef, type Ref, type CSSProperties } from "react";
 
 import type { ComposerInsert } from "@/composer/composerDraft";
 import { NARROW_QUERY } from "@/hooks/useMediaQuery";
@@ -191,7 +191,7 @@ export function MessageEditor({
 }) {
   // The editor is made once; the props it calls back into change every render, so it reads them through a ref.
   const latest = useRef({ onChange, onTrigger, onKeyDown, onFiles, onFocus, onBlur });
-  useEffect(() => {
+  useLayoutEffect(() => {
     latest.current = { onChange, onTrigger, onKeyDown, onFiles, onFocus, onBlur };
   });
 

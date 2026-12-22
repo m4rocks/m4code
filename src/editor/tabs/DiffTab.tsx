@@ -1,3 +1,4 @@
+import { LoadingRows } from "@/ui/loading-rows";
 import { FileDiff as PierreFileDiff, type FileDiffOptions } from "@pierre/diffs/react";
 import { parseDiffFromFile, registerCustomTheme, resolveTheme, type DiffLineAnnotation, type SelectedLineRange } from "@pierre/diffs";
 import { ChevronDown, ChevronRight, Columns2, MessageSquareText, RefreshCw, Rows2, Undo2, X } from "lucide-react";
@@ -9,14 +10,13 @@ import { useGitStatus } from "@/context/useGitStatus";
 import { messageOf } from "@/lib/errors";
 import type { FileDiff } from "@/protocol/FileDiff";
 import { cn } from "@/lib/utils";
-import { activeSessionHostId, api, hostForThread } from "@/runtime/api";
-import { useSelection } from "@/runtime/selection";
+import { api, hostForThread } from "@/runtime/api";
 import { useAppStore } from "@/runtime/store";
 import { Button } from "@/ui/button";
 import { Checkbox } from "@/ui/checkbox";
 import { Textarea } from "@/ui/textarea";
 
-import type { EditorTab } from "../editorStore";
+import { useEditor, type EditorTab } from "../editorStore";
 import {
   diffCitation,
   diffFileEntries,
@@ -40,26 +40,20 @@ type View = { kind: "loading" } | { kind: "error"; message: string } | { kind: "
 const NO_COMMENTS: ReviewComment[] = [];
 
 /** Sends a review to its session: queued behind a turn that runs, and kept when the host refuses it. */
+const sendingComments = new Set<string>();
+
 async function sendReview(threadId: string, comments: readonly ReviewComment[], order: readonly string[]): Promise<void> {
+  if (comments.some((comment) => sendingComments.has(comment.id))) return;
+  for (const comment of comments) sendingComments.add(comment.id);
   try {
     const { queued } = await api.sendMessage({ threadId, text: reviewMessage(comments, order), attachments: [], steer: false });
     for (const comment of comments) useReviewComments.getState().remove(threadId, comment.id);
     toast.success(queued ? "Sent. The agent gets it after this turn." : "Sent to the agent");
   } catch (cause) {
     toast.error("Could not send the comments", { description: messageOf(cause) });
+  } finally {
+    for (const comment of comments) sendingComments.delete(comment.id);
   }
-}
-
-const MAX_CACHED_DIFFS = 16;
-const diffCache = new Map<string, FileDiff[]>();
-
-function rememberDiff(id: string, files: FileDiff[]): void {
-  diffCache.delete(id);
-  if (diffCache.size >= MAX_CACHED_DIFFS) {
-    const oldest = diffCache.keys().next();
-    if (!oldest.done) diffCache.delete(oldest.value);
-  }
-  diffCache.set(id, files);
 }
 
 /** Unified unless the reader asks for two columns; remembered across diff tabs for the session. */
@@ -215,8 +209,8 @@ const DiffFile = memo(function DiffFile({
   const addComment = (text: string, send: boolean) => {
     if (commentOn === null || draft === null) return;
     const comment = { path: file.path, ...draft, text };
-    if (send) void sendReview(commentOn, [{ ...comment, id: "" }], []);
-    else useReviewComments.getState().add(commentOn, comment);
+    const queued = useReviewComments.getState().add(commentOn, comment);
+    if (send) void sendReview(commentOn, [queued], []);
     setDraft(null);
   };
 
@@ -239,7 +233,9 @@ const DiffFile = memo(function DiffFile({
     <div ref={onMountSection} className="mb-2">
       <div className="flex w-full items-center gap-1 pr-2 pl-3 transition-colors hover:bg-row-hover">
       {ticked !== null && (
-        <Checkbox checked={ticked} onCheckedChange={() => onTick(file.path)} data-touch="off" aria-label={`Commit ${entry.path}`} title="Include in the commit" className="size-3.5 [&_svg]:size-3" />
+        <label className="inline-flex shrink-0 items-center justify-center max-md:size-(--touch-target) [@media(pointer:coarse)]:size-(--touch-target)">
+          <Checkbox checked={ticked} onCheckedChange={() => onTick(file.path)} data-touch="off" aria-label={`Commit ${entry.path}`} title="Include in the commit" className="size-3.5 [&_svg]:size-3" />
+        </label>
       )}
       <button
         type="button"
@@ -283,7 +279,7 @@ const DiffFile = memo(function DiffFile({
       </div>
       {!collapsed &&
         (diff === null ? (
-          <p className="px-3 pb-2 text-xs text-subtle-foreground">Binary file, so there is nothing to compare.</p>
+          <p className="px-3 pb-2 text-xs text-subtle-foreground">This change cannot be verified as text. Use Git to review and commit it.</p>
         ) : (
           <PierreFileDiff<Note>
             fileDiff={diff}
@@ -322,8 +318,8 @@ const DiffFile = memo(function DiffFile({
  */
 export function DiffTab({ tab }: { tab: DiffKind }) {
   const mode = useThemeMode();
-  const selected = useSelection((state) => state.threadId);
-  const commentOn = tab.kind === "checkpoint" ? tab.threadId : selected;
+  const commentOn = tab.threadId;
+  const [message, setMessage] = useState("");
   const [style, setStyle] = useState(preferredStyle);
   const [collapsed, setCollapsed] = useState<string[]>([]);
   const [revision, setRevision] = useState(0);
@@ -332,42 +328,37 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
   // Where the files are: the turn's own session, or the folder the diff was taken in.
   const thread = useAppStore((state) => (tab.kind === "checkpoint" ? state.threads[tab.threadId] : undefined));
   const cwd = tab.kind === "checkpoint" ? (thread?.cwd ?? null) : tab.cwd;
-  const [diffHost] = useState(activeSessionHostId);
-  const hostId = tab.kind === "checkpoint" ? hostForThread(tab.threadId) : diffHost;
+  const hostId = tab.kind === "checkpoint" ? hostForThread(tab.threadId) : tab.hostId;
   const git = useGitStatus(cwd, thread?.status ?? null, hostId);
   // The files the reader ticked or unticked, against what they start as.
   const [flipped, setFlipped] = useState<string[]>([]);
   const tick = useCallback((path: string) => setFlipped((current) => toggleCollapsed(current, path)), []);
-  const sessionEntries = useAppStore((state) => (tab.kind === "diff" && selected !== null ? state.details[selected]?.entries : undefined));
+  const sessionEntries = useAppStore((state) => (tab.kind === "diff" && commentOn !== null ? state.details[commentOn]?.entries : undefined));
   const edited = useMemo(() => editedPaths(sessionEntries ?? [], cwd ?? ""), [sessionEntries, cwd]);
 
   const id = tabKey(tab);
   // The answer is stamped with the request it belongs to, so a reload shows "loading" without setting state in an
   // effect and a late answer for the old request cannot paint over the new one.
   const key = `${id}:${revision}`;
-  const [answer, setAnswer] = useState<{ key: string; view: View } | null>(() => {
-    const cached = diffCache.get(id);
-    return cached !== undefined ? { key, view: { kind: "ready", files: cached } } : null;
-  });
+  const [answer, setAnswer] = useState<{ key: string; tab: DiffKind; view: View } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     const request =
-      tab.kind === "diff" ? api.gitDiff(tab.cwd, tab.path, tab.staged) : api.checkpointDiff(tab.threadId, tab.ordinal);
+      tab.kind === "diff" ? api.gitDiff(tab.cwd, tab.path, tab.staged, tab.hostId, !tab.staged) : api.checkpointDiff(tab.threadId, tab.ordinal);
     request
       .then((files) => {
-        rememberDiff(id, files);
-        if (!cancelled) setAnswer({ key, view: { kind: "ready", files } });
+        if (!cancelled) setAnswer({ key, tab, view: { kind: "ready", files } });
       })
       .catch((error: unknown) => {
-        if (!cancelled) setAnswer({ key, view: { kind: "error", message: String(error) } });
+        if (!cancelled) setAnswer({ key, tab, view: { kind: "error", message: String(error) } });
       });
     return () => {
       cancelled = true;
     };
   }, [tab, id, key]);
 
-  const view: View = answer !== null && answer.key === key ? answer.view : { kind: "loading" };
+  const view: View = answer !== null && answer.tab === tab && answer.key === key ? answer.view : { kind: "loading" };
 
   const { reload } = git;
   const refresh = useCallback(() => {
@@ -414,8 +405,8 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
   const written = useReviewComments((state) => (commentOn === null ? undefined : state.byThread[commentOn])) ?? NO_COMMENTS;
   // A turn's files stay in its diff once they are committed; only what git still calls changed can be committed.
   const changed = new Set(git.status?.files.map((file) => file.path));
-  const open = entries.filter((entry) => changed.has(entry.path));
-  const chosen = open.filter((entry) => ticked(entry.path));
+  const open = entries.filter((entry) => !entry.binary && changed.has(entry.path));
+  const chosen = files.filter((file) => !file.binary && changed.has(file.path) && ticked(file.path));
   const summary = view.kind === "ready" ? `${entries.length} ${entries.length === 1 ? "file" : "files"}` : null;
 
   return (
@@ -435,7 +426,7 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
           <span className="truncate">{view.kind === "loading" ? "Loading diff…" : "Cannot read the diff"}</span>
         )}
         {commentOn !== null && entries.length > 0 && (
-          <span className="min-w-0 truncate text-subtle-foreground">Click + beside a line to comment</span>
+          <span className="min-w-0 truncate text-subtle-foreground max-md:hidden">Click + beside a line to comment</span>
         )}
         <div className="ml-auto flex shrink-0 items-center gap-1">
           <div role="group" aria-label="Diff layout" className="mr-1 flex rounded-md bg-inset p-0.5">
@@ -496,7 +487,7 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
 
         <div className="min-h-0 flex-1 overflow-auto">
           {view.kind === "loading" && (
-            <p className="px-3 py-2 text-xs text-subtle-foreground">Reading the diff from the host…</p>
+            <LoadingRows label="Reading the diff…" rows={8} />
           )}
           {view.kind === "error" && <p className="px-3 py-2 text-xs text-destructive">{view.message}</p>}
           {view.kind === "ready" && view.files.length === 0 && (
@@ -517,7 +508,7 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
                 mode={mode}
                 collapsed={collapsed.includes(file.path)}
                 commentOn={commentOn}
-                ticked={git.status === null || !changed.has(file.path) ? null : ticked(file.path)}
+                ticked={tab.kind === "checkpoint" || file.binary || git.status === null || !changed.has(file.path) ? null : ticked(file.path)}
                 committed={git.status !== null && !changed.has(file.path)}
                 onTick={tick}
                 onRevert={cwd === null ? null : revert}
@@ -541,8 +532,16 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
           </Button>
         </div>
       )}
-      {cwd !== null && open.length > 0 && (
-        <CommitBar cwd={cwd} hostId={hostId} branch={git.status?.branch ?? null} paths={committedPaths(chosen)}
+      {cwd !== null && tab.kind === "checkpoint" && open.length > 0 && (
+        <div className="flex shrink-0 justify-end border-t border-panel-border p-2">
+          <Button type="button" size="sm" variant="secondary"
+            onClick={() => useEditor.getState().open({ kind: "diff", cwd, hostId, threadId: tab.threadId })}>
+            Review current changes to commit
+          </Button>
+        </div>
+      )}
+      {cwd !== null && tab.kind === "diff" && open.length > 0 && (
+        <CommitBar cwd={cwd} message={message} setMessage={setMessage} hostId={hostId} branch={git.status?.branch ?? null} paths={committedPaths(chosen)} reviewed={chosen}
           count={chosen.length} of={open.length} quiet={written.length > 0} onDone={refresh} />
       )}
     </div>

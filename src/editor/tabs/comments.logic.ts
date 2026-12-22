@@ -20,7 +20,7 @@ export interface ReviewComment {
 interface CommentState {
   /** By session, so leaving a review and coming back keeps what was written. */
   byThread: Record<string, ReviewComment[]>;
-  add: (threadId: string, comment: Omit<ReviewComment, "id">) => void;
+  add: (threadId: string, comment: Omit<ReviewComment, "id">) => ReviewComment;
   remove: (threadId: string, id: string) => void;
   clear: (threadId: string) => void;
 }
@@ -32,7 +32,11 @@ export const useReviewComments = create<CommentState>()((set) => {
     set((state) => ({ byThread: { ...state.byThread, [threadId]: change(state.byThread[threadId] ?? []) } }));
   return {
     byThread: {},
-    add: (threadId, comment) => edit(threadId, (list) => [...list, { ...comment, id: `c${(next += 1)}` }]),
+    add: (threadId, comment) => {
+      const queued = { ...comment, id: `c${(next += 1)}` };
+      edit(threadId, (list) => [...list, queued]);
+      return queued;
+    },
     remove: (threadId, id) => edit(threadId, (list) => list.filter((comment) => comment.id !== id)),
     clear: (threadId) => edit(threadId, () => []),
   };

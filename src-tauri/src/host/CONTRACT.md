@@ -67,11 +67,11 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `architecture.export` | `{ root }` | `{ path }`: writes the map, with each component's files and dependencies, to `.m4code/architecture.json` under `root` |
 | `files.symbols` | `{ root, query, limit? }` | `CodeSymbol[]`: definitions (`fn`, `class`, `struct`, `interface`, `def`, …) whose name holds `query`, exact and prefix matches first |
 | `git.status` | `{ cwd }` | `GitStatus` |
-| `git.diff` | `{ cwd, path?, staged?: boolean }` | `FileDiff[]` |
+| `git.diff` | `{ cwd, path?, staged?: boolean, review?: boolean }` | `FileDiff[]` |
 | `git.checkpointFiles` | `{ threadId, ordinal }` | `string[]`: every file that differs from that checkpoint now, which a rewind restoring files would change |
 | `git.checkpointDiff` | `{ threadId, ordinal }` (changes made during turn `ordinal`) | `FileDiff[]` |
 | `git.generateMessage` | `{ cwd, paths?: string[] }` | `string` |
-| `git.commit` | `{ cwd, message, push: boolean, paths?: string[] }` (only those files, else everything that changed) | `string` (summary) |
+| `git.commit` | `{ cwd, message, push: boolean, paths?: string[], reviewed?: FileDiff[] }` (only those files, else everything that changed) | `string` (summary) |
 | `git.putFile` | `{ cwd, path, expected: string \| null, text: string \| null }`; `null` is no file. Refused with `conflict` when the file is not as `expected` | `null` |
 | `git.pull` | `{ cwd }` | `string` (summary); fast-forward only |
 | `git.push` | `{ cwd }` | `string` |

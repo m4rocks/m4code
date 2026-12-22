@@ -1,3 +1,4 @@
+import { LoadingRows } from "@/ui/loading-rows";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowDownToLine,
@@ -211,6 +212,7 @@ function Changes({ cwd, hostId, threadStatus }: ReturnType<typeof useTargetFolde
   const unpublished = isRepo && git.status?.branch != null && git.status?.upstream == null;
   const nothing = isRepo && !dirty && !unpublished && ahead === 0;
   if (git.error !== null) return null;
+  if (git.loading) return <LoadingRows label="Reading changes…" />;
 
   const run = async (op: GitOp, work: () => Promise<string>, failure: string) => {
     setBusy(op);
@@ -223,7 +225,7 @@ function Changes({ cwd, hostId, threadStatus }: ReturnType<typeof useTargetFolde
       git.reload();
     }
   };
-  const review = () => useEditor.getState().open({ kind: "diff", cwd });
+  const review = () => useEditor.getState().open({ kind: "diff", cwd, hostId, threadId });
   // Another session, or the user, may be changing the same folder: this session's commit takes only its own files.
   const { own, others } = splitChanges(files, edited, cwd);
   const shared = own.length > 0 && others.length > 0;

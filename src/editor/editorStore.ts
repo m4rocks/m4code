@@ -13,7 +13,7 @@ import { normalizePath, tabKey } from "./editor.logic";
 
 export type EditorTab =
   | { kind: "file"; path: string; hostId?: string | null }
-  | { kind: "diff"; cwd: string; path?: string; staged?: boolean }
+  | { kind: "diff"; cwd: string; hostId: string | null; threadId: string | null; path?: string; staged?: boolean }
   | { kind: "checkpoint"; threadId: string; ordinal: number };
 
 interface EditorState {
@@ -84,7 +84,10 @@ export const useEditor = create<EditorState>()((set) => ({
     set((state) => {
       const key = tabKey(tab);
       const at = state.tabs.findIndex((candidate) => tabKey(candidate) === key);
-      if (at >= 0) return { active: at };
+      if (at >= 0) {
+        // Reopening a review asks for the current patch, even when its tab was already selected.
+        return tab.kind === "file" ? { active: at } : { active: at, tabs: state.tabs.map((item, index) => index === at ? tab : item) };
+      }
       return { tabs: [...state.tabs, tab], active: state.tabs.length };
     });
   },

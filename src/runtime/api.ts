@@ -386,12 +386,13 @@ export const api = {
     callForSession<string[]>("files.search", { root, query, ...(limit === undefined ? {} : { limit }) }, hostId),
 
   gitStatus: (cwd: string, hostId?: string | null) => callForSession<GitStatus>("git.status", { cwd }, hostId),
-  gitDiff: (cwd: string, path?: string, staged?: boolean, hostId?: string | null) =>
+  gitDiff: (cwd: string, path?: string, staged?: boolean, hostId?: string | null, review = false) =>
     callForSession<FileDiff[]>(
       "git.diff",
       {
         cwd,
         ...(path === undefined ? {} : { path }),
+        ...(review ? { review } : {}),
         ...(staged === undefined ? {} : { staged }),
       },
       hostId,
@@ -404,8 +405,8 @@ export const api = {
   /** `paths` limits the message, and the commit below, to those files; without it both cover everything that changed. */
   generateCommitMessage: (cwd: string, hostId?: string | null, paths?: string[]) =>
     callForSession<string>("git.generateMessage", { cwd, ...(paths === undefined ? {} : { paths }) }, hostId),
-  commit: (cwd: string, message: string, push: boolean, hostId?: string | null, paths?: string[]) =>
-    callForSession<string>("git.commit", { cwd, message, push, ...(paths === undefined ? {} : { paths }) }, hostId),
+  commit: (cwd: string, message: string, push: boolean, hostId?: string | null, paths?: string[], reviewed?: FileDiff[]) =>
+    callForSession<string>("git.commit", { cwd, message, push, ...(reviewed ? { reviewed } : {}), ...(paths === undefined ? {} : { paths }) }, hostId),
   /** Puts one file of a checkout from the state a diff showed to another; `null` is no file there. */
   putFile: (cwd: string, path: string, expected: string | null, text: string | null, hostId?: string | null) =>
     callForSession<null>("git.putFile", { cwd, path, expected, text }, hostId),

@@ -14,7 +14,7 @@ import { loadThread, useLoadFailures } from "@/runtime/details";
 import { useAppStore } from "@/runtime/store";
 import { registerCommands } from "@/shell/commands/registry";
 import { Button } from "@/ui/button";
-import { Spinner } from "@/ui/spinner";
+import { LoadingRows } from "@/ui/loading-rows";
 
 import { focusComposer, interruptThread } from "../actions";
 import { matchesForFolded } from "../find/find.logic";
@@ -640,10 +640,8 @@ function LoadState({ threadId }: { threadId: string }) {
   if (held) return null;
   if (failure === undefined) {
     return (
-      // A fetch that answers quickly never shows it.
-      <div role="status" className="pointer-events-none absolute inset-0 flex animate-in items-center justify-center gap-2 text-xs text-subtle-foreground delay-500 fill-mode-backwards fade-in">
-        <Spinner className="size-3.5" />
-        Loading the conversation…
+      <div className="pointer-events-none absolute inset-0 mx-auto max-w-3xl">
+        <LoadingRows label="Loading the conversation…" rows={5} />
       </div>
     );
   }

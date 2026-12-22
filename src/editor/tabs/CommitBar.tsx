@@ -3,6 +3,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 
 import { messageOf } from "@/lib/errors";
+import type { FileDiff } from "@/protocol/FileDiff";
 import { api } from "@/runtime/api";
 import { Button } from "@/ui/button";
 import { Spinner } from "@/ui/spinner";
@@ -12,19 +13,21 @@ import { Textarea } from "@/ui/textarea";
  * The foot of a review: a message, and the commit of the files ticked above it. An empty message is written by the
  * text generation model as part of the commit, as the side panel's one press does.
  */
-export function CommitBar({ cwd, hostId, branch, paths, count, of, quiet, onDone }: {
+export function CommitBar({ cwd, hostId, branch, paths, reviewed, message, setMessage, count, of, quiet, onDone }: {
   cwd: string;
   hostId: string | null;
   branch: string | null;
   /** The ticked files, old names of renamed ones included. */
   paths: string[];
+  reviewed: FileDiff[];
+  message: string;
+  setMessage: (value: string) => void;
   count: number;
   of: number;
   /** Comments wait to be sent, so committing is not the next step. */
   quiet: boolean;
   onDone: () => void;
 }) {
-  const [message, setMessage] = useState("");
   const [busy, setBusy] = useState<"write" | "commit" | "push" | null>(null);
 
   const run = async (kind: "write" | "commit" | "push") => {
@@ -35,7 +38,7 @@ export function CommitBar({ cwd, hostId, branch, paths, count, of, quiet, onDone
         setMessage(text);
         return;
       }
-      toast.success(await api.commit(cwd, text, kind === "push", hostId, paths));
+      toast.success(await api.commit(cwd, text, kind === "push", hostId, paths, reviewed));
       setMessage("");
       onDone();
     } catch (cause) {
@@ -56,6 +59,7 @@ export function CommitBar({ cwd, hostId, branch, paths, count, of, quiet, onDone
       }}
     >
       <Textarea
+        disabled={busy !== null}
         value={message}
         onChange={(event) => setMessage(event.target.value)}
         onKeyDown={(event) => {
@@ -64,23 +68,23 @@ export function CommitBar({ cwd, hostId, branch, paths, count, of, quiet, onDone
           void run("commit");
         }}
         aria-label="Commit message"
-        placeholder="Commit message, or leave it empty to have one written"
+        placeholder="Commit message (optional)"
         rows={1}
         className="max-h-40 min-h-9 resize-none py-2 text-[13.5px] md:text-[13.5px]"
       />
       <div className="flex flex-wrap items-center gap-2">
-        <span className="min-w-0 flex-1 truncate text-[13px] text-muted-foreground">
+        <span className="min-w-0 flex-1 truncate text-[13px] text-muted-foreground max-md:basis-full">
           {count === 0 ? "Tick a file to commit it" : `${count === of ? (of === 1 ? "1 file" : `All ${of} files`) : `${count} of ${of} files`}${branch === null ? "" : ` to ${branch}`}`}
         </span>
-        <Button type="button" size="sm" variant="ghost" disabled={!idle} className="text-muted-foreground" onClick={() => void run("write")}>
+        <Button type="button" size="sm" variant="ghost" aria-label="Write message" title="Write message" disabled={!idle} className="text-muted-foreground" onClick={() => void run("write")}>
           {busy === "write" ? <Spinner /> : <Sparkles aria-hidden />}
-          Write message
+          <span className="max-md:sr-only">Write message</span>
         </Button>
-        <Button type="button" size="sm" variant="secondary" disabled={!idle} onClick={() => void run("push")}>
+        <Button type="button" size="sm" variant="secondary" className="max-md:flex-1" disabled={!idle} onClick={() => void run("push")}>
           {busy === "push" ? <Spinner /> : <ArrowUpFromLine aria-hidden />}
           Commit &amp; Push
         </Button>
-        <Button type="submit" size="sm" variant={quiet ? "secondary" : "default"} disabled={!idle}>
+        <Button type="submit" size="sm" variant={quiet ? "secondary" : "default"} className="max-md:flex-1" disabled={!idle}>
           {busy === "commit" ? <Spinner /> : <GitCommitHorizontal aria-hidden />}
           Commit
         </Button>

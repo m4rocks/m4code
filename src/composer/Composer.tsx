@@ -460,7 +460,10 @@ export function Composer({
 
   // Typed under a question that takes an answer of the user's own, a message is that answer.
   const asked = state?.pending[0];
-  const answerField = ownAnswerField(asked);
+  // A question arriving mid-draft must not turn a follow-up into an answer.
+  const [question, setQuestion] = useState({ id: asked?.id, useBox: empty });
+  if (question.id !== asked?.id) setQuestion({ id: asked?.id, useBox: empty && attachmentCount === 0 });
+  const answerField = question.useBox ? ownAnswerField(asked) : null;
   const answers = asked !== undefined && answerField !== null ? { request: asked.id, field: answerField } : null;
 
   const submit = async (intent: "send" | "queue" | "steer") => {

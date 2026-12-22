@@ -1,5 +1,6 @@
+import { LoadingRows } from "@/ui/loading-rows";
 import { ArrowLeft, Check, ChevronDown, Download, LogIn, LogOut, RefreshCw, X } from "lucide-react";
-import { keepPreviousData, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { toast } from "sonner";
 
@@ -115,10 +116,7 @@ function HarnessRow({
           error ? (
             <span className="text-warning">Couldn't read settings: {messageOf(error)}</span>
           ) : (
-            <span className="inline-flex items-center gap-1.5">
-              <Spinner className="size-[13px]" />
-              Loading…
-            </span>
+            <LoadingRows label={`Loading ${name}…`} rows={1} />
           )
         }
         control={
@@ -674,7 +672,6 @@ export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
         queryFn: () => readHarness(harness, hostId),
         enabled: targetReady,
         gcTime: Infinity,
-        placeholderData: keepPreviousData,
       };
     }),
   });
