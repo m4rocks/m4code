@@ -1,21 +1,16 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import replies from "../../../src-tauri/src/mcp/replies.md?raw";
 import { useEditor } from "@/editor/editorStore";
 import { useSelection } from "@/runtime/selection";
 
 import { ChatMarkdown } from "./ChatMarkdown";
+// Loaded here, so the conversation's own lazy load of it answers at once.
+import "./GenerativeUi";
 import { isFollowUpOnlySpec, parseGenerativeUiSpec } from "./generativeUi.logic";
 import { isGenerativeUiLanguage } from "./markdown.logic";
 import { extractSuggestions } from "./suggestions.logic";
-
-// The renderer loads on demand: have it here, then let React take it in.
-beforeAll(() => import("./GenerativeUi"));
-async function show(text: string): Promise<void> {
-  render(<ChatMarkdown text={text} />);
-  await act(async () => {});
-}
 
 beforeEach(() => {
   useSelection.setState({ threadId: "t1" });
@@ -24,8 +19,8 @@ beforeEach(() => {
 afterEach(cleanup);
 
 it("renders the agent prompt progress example and extracts native suggestions without rendering them inline", async () => {
-  await show(replies);
-  expect(screen.getByText("3 of 4 checks complete")).toBeTruthy();
+  render(<ChatMarkdown text={replies} />);
+  expect(await screen.findByText("3 of 4 checks complete")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Explain failures" })).toBeNull();
   expect(extractSuggestions(replies)).toEqual([
     { label: "Explain failures", text: "Explain the failed checks." },
@@ -168,9 +163,9 @@ describe("ChatMarkdown generative UI", () => {
     };
 
     const markdown = `Here is the summary:\n\n\`\`\`json-render\n${JSON.stringify(spec)}\n\`\`\``;
-    await show(markdown);
+    render(<ChatMarkdown text={markdown} />);
 
-    expect(screen.getByText("Build Status")).toBeTruthy();
+    expect(await screen.findByText("Build Status")).toBeTruthy();
     expect(screen.getByText("Passing")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Run again" })).toBeNull();
 
@@ -194,8 +189,8 @@ describe("ChatMarkdown generative UI", () => {
     expect(screen.getByText("json-render")).toBeTruthy();
   });
 
-  it("shows a streaming placeholder while incomplete JSON is arriving", async () => {
-    await show('```json-render\n{"root":"card","elements":');
+  it("shows a streaming placeholder while incomplete JSON is arriving", () => {
+    render(<ChatMarkdown text={'```json-render\n{"root":"card","elements":'} />);
     expect(screen.getByRole("status", { name: "Rendering UI" })).toBeTruthy();
   });
 
@@ -219,8 +214,8 @@ describe("ChatMarkdown generative UI", () => {
         bar: { type: "Progress", props: { value: { $bindState: "/progress" }, max: 100 } },
       },
     };
-    await show(`\`\`\`json-render\n${JSON.stringify(spec)}\n\`\`\``);
-    expect(screen.getByText("On track")).toBeTruthy();
+    render(<ChatMarkdown text={`\`\`\`json-render\n${JSON.stringify(spec)}\n\`\`\``} />);
+    expect(await screen.findByText("On track")).toBeTruthy();
     const openBtn = screen.getByRole("button", { name: "Open package.json" });
     const openSpy = vi.spyOn(useEditor.getState(), "open").mockImplementation(() => undefined);
     fireEvent.click(openBtn);
@@ -242,8 +237,9 @@ describe("ChatMarkdown generative UI", () => {
         },
       },
     };
-    await show(`Done.\n\n\`\`\`json-render\n${JSON.stringify(spec)}\n\`\`\``);
+    render(<ChatMarkdown text={`Done.\n\n\`\`\`json-render\n${JSON.stringify(spec)}\n\`\`\``} />);
     expect(screen.getByText("Done.")).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole("status", { name: "Rendering UI" })).toBeNull());
     expect(screen.queryByRole("button", { name: "Commit & push" })).toBeNull();
   });
 

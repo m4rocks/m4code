@@ -4,10 +4,9 @@ import type { Entry } from "@/protocol/Entry";
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 import type { ThreadDetails } from "@/runtime/store";
 
+import { harnessFromName, parseSubagentNotice } from "./notice.logic";
 import {
   extractReportPreview,
-  harnessFromName,
-  parseSubagentNotice,
   phaseLabel,
   resolveSubagentNotices,
   summarizeSubagentGroup,
@@ -146,7 +145,6 @@ describe("resolveSubagentNotices & summarizeSubagentGroup", () => {
       heading: "2 subagents",
       breakdown: "1 working · 1 done",
       tone: "running",
-      anyRunning: true,
       startedAt: 10_000,
       durationMs: null,
     });
@@ -169,7 +167,6 @@ describe("resolveSubagentNotices & summarizeSubagentGroup", () => {
       heading: "2 subagents",
       breakdown: "2 done",
       tone: "done",
-      anyRunning: false,
       durationMs: 8_000,
     });
   });

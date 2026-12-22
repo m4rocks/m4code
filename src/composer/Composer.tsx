@@ -1,7 +1,8 @@
-import { interruptThread, respondQuestion, useStopping } from "@/chat/actions";
+import { interruptThread, notifyFailure, respondQuestion, showPending, useStopping } from "@/chat/actions";
 import { ownAnswerField } from "@/chat/dock/question.logic";
 import { PendingRequestCard } from "@/chat/dock/PendingRequests";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { plural } from "@/chat/markdown/markdown.logic";
+import { useCallback, useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import type { Editor, JSONContent } from "@tiptap/react";
 import { ArrowLeftRight, ArrowUp, Bot, Clock, CornerDownRight, GitBranch, Paperclip, Square, WifiOff } from "lucide-react";
 import { toast } from "sonner";
@@ -15,7 +16,6 @@ import { rememberSentImages } from "@/composer/sentImages";
 import { useNarrow } from "@/hooks/useMediaQuery";
 import { useNow } from "@/hooks/useNow";
 import { useModifierHeld } from "@/hooks/useModifierHeld";
-import { messageOf } from "@/lib/errors";
 import { lastPathSegment } from "@/lib/path";
 import { cn } from "@/lib/utils";
 import type { CodeSymbol } from "@/protocol/CodeSymbol";
@@ -43,7 +43,6 @@ import { newSessionPicker, threadPicker } from "./chips/pickers";
 import {
   clampIndex,
   commandsFor,
-  hasSendableContent,
   isBusy,
   localDrafts,
   mentionRows,
@@ -56,7 +55,7 @@ import {
   writeDraft,
   type MenuRow,
 } from "./composer.logic";
-import { defaultEffort, initialNewSession, type NewSessionDraft } from "./controls.logic";
+import { availableHarnesses, defaultEffort, initialNewSession, type NewSessionDraft } from "./controls.logic";
 import {
   MessageEditor,
   addToDraft,
@@ -82,6 +81,21 @@ const EMPTY_NEW_SESSION: NewSessionDraft = {
 
 interface OpenMenu extends EditorTrigger {
   index: number;
+}
+
+const BOX_BUTTON =
+  "inline-flex size-8 shrink-0 items-center justify-center outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none";
+
+/** Send or stop: a round button at the end of the box that says its keys on hover. */
+function RoundButton({ tooltip, className, ...props }: ComponentProps<"button"> & { tooltip: ReactNode }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button type="button" className={cn(BOX_BUTTON, "rounded-full", className)} {...props} />
+      </TooltipTrigger>
+      <TooltipContent side="top">{tooltip}</TooltipContent>
+    </Tooltip>
+  );
 }
 
 export function Composer({
@@ -159,7 +173,6 @@ export function Composer({
   type Nudge = { kind: string; text: string; harness: string; model: string | null };
   const [nudge, setNudge] = useState<(Nudge & { key: string }) | null>(null);
   const [dismissed, setDismissed] = useState<string[]>([]);
-  const usageWindows = useAppStore((s) => s.usage);
   const narrow = useNarrow();
 
   const editorRef = useRef<MessageEditorHandle>(null);
@@ -248,22 +261,14 @@ export function Composer({
     threadId !== null ||
     (targetEnv?.welcome != null && targetEnv.status === "open") ||
     (targetEnv === undefined && targetHostPref === null);
-  const pickedHarnessInfo =
-    picked.harness != null
-      ? harnesses.find((info) => info.harness === picked.harness && info.enabled && info.problem === null && info.models.length > 0)
-      : undefined;
-  const pickedStillAvailable = !harnessDataFresh || picked.harness == null || pickedHarnessInfo !== undefined;
-  const pickedHarness = pickedStillAvailable ? (picked.harness ?? fallback.harness) : fallback.harness;
+  const harnessStands = !harnessDataFresh || availableHarnesses(harnesses).some((info) => info.harness === picked.harness);
+  const pickedHarness = (harnessStands ? picked.harness : null) ?? fallback.harness;
   // The model must also still be in the effective harness's catalog; a refreshed catalog can drop a model while
   // keeping its harness, and submitting a removed model would fail at session creation.
   const effectiveHarnessInfo = harnesses.find((info) => info.harness === pickedHarness);
-  const pickedModelAvailable =
-    !harnessDataFresh ||
-    picked.model == null ||
-    effectiveHarnessInfo?.models.some((m) => m.id === picked.model) === true;
-  const effectiveModel = pickedModelAvailable
-    ? (picked.model ?? fallback.model)
-    : (effectiveHarnessInfo?.models[0]?.id ?? fallback.model);
+  const modelGone =
+    harnessDataFresh && picked.model != null && !effectiveHarnessInfo?.models.some((m) => m.id === picked.model);
+  const effectiveModel = (modelGone ? effectiveHarnessInfo?.models[0]?.id : picked.model) ?? fallback.model;
   const newSession: NewSessionDraft = {
     projectId: knownTarget ?? fallback.projectId,
     harness: pickedHarness,
@@ -290,7 +295,7 @@ export function Composer({
     void callForSession<Nudge | null>("intelligence.nudge", params, targetHostId)
       .then((n) => { if (active) setNudge(n ? { ...n, key: nudgeKey + ":" + n.kind } : null); }).catch(() => undefined);
     return () => { active = false; };
-  }, [auto.suggestions, threadId, targetHostId, nudgeKey, summary?.status, summary?.harness, state?.cacheExpired, newSession.harness, usageWindows]);
+  }, [auto.suggestions, threadId, targetHostId, nudgeKey, summary?.status, summary?.harness, state?.cacheExpired, newSession.harness, primaryUsage]);
 
   const rawStaged = useComposerDraft((s) => (threadId === null ? null : (s.handoff[threadId] ?? null)));
   const staged = rawStaged !== null && summary !== undefined && rawStaged.harness !== summary.harness ? rawStaged : null;
@@ -300,8 +305,8 @@ export function Composer({
   const steeringReason = staged !== null ? null : (activeHarnessInfo?.steeringReason ?? null);
   const primaryFollowUp: "queue" | "steer" = !canSteer || isSlash ? "queue" : followUp;
   const modHeld = useModifierHeld();
-  const buttonFollowUp: "queue" | "steer" =
-    modHeld && canSteer && !isSlash ? (primaryFollowUp === "steer" ? "queue" : "steer") : primaryFollowUp;
+  const otherFollowUp = primaryFollowUp === "steer" ? "queue" : "steer";
+  const buttonFollowUp = modHeld && canSteer && !isSlash ? otherFollowUp : primaryFollowUp;
 
   const commands = commandsFor(staged !== null ? undefined : state?.commands, harnesses, effectiveHarness);
   const project = threadId === null ? (projects.find((p) => p.id === newSession.projectId) ?? null) : null;
@@ -344,26 +349,19 @@ export function Composer({
   const nothingToSend = empty && attachmentCount === 0 && uploading === 0;
   const canSend =
     (!empty || attachmentCount > 0) && uploading === 0 && (threadId !== null || !sending) && canStart && !unreachable;
-  const modLabel = modifierLabel(typeof navigator === "undefined" ? "" : navigator.userAgent);
+  const modLabel = modifierLabel(navigator.userAgent);
 
   useEffect(() => {
     if (mentionQuery === null || cwd === null) return;
     let cancelled = false;
     const parsed = parseMention(mentionQuery);
+    const host = targetHostId ? ([targetHostId] as const) : [];
     const timer = setTimeout(() => {
-      const search =
-        parsed.kind === "symbol"
-          ? parsed.name === ""
-            ? Promise.resolve({ paths: [], symbols: [] })
-            : (targetHostId ? api.searchSymbols(cwd, parsed.name, 20, targetHostId) : api.searchSymbols(cwd, parsed.name, 20)).then(
-                (symbols) => ({ paths: [], symbols }),
-              )
-          : (targetHostId ? api.searchFiles(cwd, parsed.path, 20, targetHostId) : api.searchFiles(cwd, parsed.path, 20)).then(
-              (paths) => ({ paths, symbols: [] }),
-            );
-      search
-        .then((result) => !cancelled && setFound({ root: mentionRoot, ...result }))
-        .catch(() => !cancelled && setFound({ root: mentionRoot, paths: [], symbols: [] }));
+      const show = (paths: string[], symbols: CodeSymbol[]) => !cancelled && setFound({ root: mentionRoot, paths, symbols });
+      const none = () => show([], []);
+      if (parsed.kind === "path") api.searchFiles(cwd, parsed.path, 20, ...host).then((paths) => show(paths, []), none);
+      else if (parsed.name === "") none();
+      else api.searchSymbols(cwd, parsed.name, 20, ...host).then((symbols) => show([], symbols), none);
     }, 120);
     return () => {
       cancelled = true;
@@ -416,9 +414,7 @@ export function Composer({
           );
         }
       })
-      .catch((error: unknown) => {
-        toast.error("Could not attach the files", { description: messageOf(error) });
-      })
+      .catch((error: unknown) => notifyFailure("Could not attach the files", error))
       .finally(() => setUploading((n) => Math.max(0, n - files.length)));
   };
 
@@ -454,7 +450,7 @@ export function Composer({
           worktreeBase: newSession.worktreeBase,
         }),
       };
-      const created = targetHostId ? await api.createThread(payload, targetHostId) : await api.createThread(payload);
+      const created = await api.createThread(payload, targetHostId);
       rememberSentImages(created.id, doc);
       // The answer is the session as it was made. Over a slow link the news that it is working can get here first.
       if (targetHostId !== null && useAppStore.getState().threads[created.id] === undefined) {
@@ -466,7 +462,7 @@ export function Composer({
       useSelection.getState().select(created.id);
       onCreated?.(created.id);
     } catch (error) {
-      toast.error("Could not start the session", { description: messageOf(error) });
+      notifyFailure("Could not start the session", error);
     }
   };
 
@@ -484,7 +480,7 @@ export function Composer({
     if (threadId === null && sendingRef.current) return;
     const text = box.markdown();
     const ids = box.attachmentIds();
-    if (!hasSendableContent(text, ids.length)) return;
+    if (text.trim() === "" && ids.length === 0) return;
     const sent = box.json();
     if (threadId !== null && answers !== null && ids.length === 0) {
       cleared();
@@ -504,23 +500,15 @@ export function Composer({
       return;
     }
     const handoff = staged;
-    const rollbackHandoff =
-      handoff !== null && (!working || intent === "steer")
-        ? patchThreadOptimistic(threadId, { harness: handoff.harness, model: handoff.model, effort: handoff.effort })
-        : null;
+    const rollbackHandoff = handoff !== null && (!working || intent === "steer") ? patchThreadOptimistic(threadId, handoff) : null;
     if (handoff !== null) useComposerDraft.getState().setHandoff(threadId, null);
     rememberSentImages(threadId, sent);
     cleared();
     requestAnimationFrame(() => editorRef.current?.focus());
-    const pendingId =
-      // A bare /compact shows as a compaction, never as a message, so there would be nothing to replace its bubble.
-      intent !== "queue" && text.trim().length > 0 && text.trim() !== "/compact"
-        ? usePendingSends.getState().add({
-            threadId,
-            text,
-            origin: intent === "steer" ? { kind: "steer" } : undefined,
-            after: useAppStore.getState().details[threadId]?.entries.length ?? 0,
-          })
+    // A bare /compact shows as a compaction, never as a message, so there would be nothing to replace its bubble.
+    const takeBack =
+      intent !== "queue" && text.trim() !== "/compact"
+        ? showPending(threadId, text, intent === "steer" ? { kind: "steer" } : undefined)
         : null;
     try {
       await api.sendMessage({
@@ -528,12 +516,12 @@ export function Composer({
         text,
         attachments: ids,
         steer: intent === "steer",
-        ...(handoff !== null && { handoff: { harness: handoff.harness, model: handoff.model, effort: handoff.effort } }),
+        ...(handoff !== null && { handoff }),
       });
     } catch (error) {
       rollbackHandoff?.();
       if (handoff !== null) useComposerDraft.getState().setHandoff(threadId, handoff);
-      if (pendingId !== null) usePendingSends.getState().remove(threadId, [pendingId]);
+      takeBack?.();
       const back = editorRef.current;
       if (back !== null) back.restore(sent);
       else if (useSelection.getState().threadId === threadId) {
@@ -541,15 +529,13 @@ export function Composer({
       } else {
         writeDraft(drafts, threadId, addToDraft(readDraft(drafts, threadId), sent.content ?? [], true));
       }
-      toast.error(intent === "steer" ? "Could not steer the turn" : "Could not send the message", {
-        description: messageOf(error),
-      });
+      notifyFailure(intent === "steer" ? "Could not steer the turn" : "Could not send the message", error);
     }
   };
 
   const onKeyDown = (event: KeyboardEvent, editor: Editor): boolean => {
     const composing = event.isComposing || event.key === "Process";
-    if (event.key === "Escape" && !event.repeat && !composing && menu === null && threadId !== null && (working || sentPending)) {
+    if (event.key === "Escape" && !event.repeat && !composing && menu === null && stoppable) {
       event.preventDefault();
       void interruptThread(threadId);
       return true;
@@ -640,7 +626,7 @@ export function Composer({
       if (cannotCreate !== null) throw new Error(cannotCreate);
       pick({ worktree: true, worktreeName: suggestedName, worktreeBase: "main" });
     } catch (error) {
-      toast.error("Could not make a worktree", { description: messageOf(error) });
+      notifyFailure("Could not make a worktree", error);
     }
   };
 
@@ -651,7 +637,7 @@ export function Composer({
 
   const takeNudge = (choice: ModelChoice, key: string) => {
     picker.onPickModel(choice);
-    setDismissed((d) => [...d, key]);
+    dismiss(key);
   };
   // A session stopped at its limit shows one notice, with the way on inside it.
   const limitOffer = summary?.status === "limited" && shownNudge !== null && nudgeChoice !== undefined
@@ -674,12 +660,8 @@ export function Composer({
   const sendLabel = answers !== null
     ? "Send your answer"
     : working
-    ? buttonFollowUp === "steer"
-      ? "Steer message"
-      : "Queue message"
-    : threadId === null
-      ? "Start the session"
-      : "Send message";
+      ? buttonFollowUp === "steer" ? "Steer message" : "Queue message"
+      : threadId === null ? "Start the session" : "Send message";
   const sendKey = narrow ? `${modLabel}Enter` : "Enter";
   const sendTooltip = answers !== null ? `Answer · ${sendKey}` : !working
     ? `Send · ${sendKey}`
@@ -687,13 +669,12 @@ export function Composer({
       ? `${sendKey} queues · ${steeringReason ?? "Steering unavailable for this agent"}`
       : isSlash
         ? `Slash commands always queue · ${sendKey}`
-        : narrow
-          ? primaryFollowUp === "steer"
-            ? `${sendKey} steers`
-            : `${sendKey} queues`
-          : primaryFollowUp === "steer"
-            ? `Enter steers · ${modLabel}Enter queues`
-            : `Enter queues · ${modLabel}Enter steers`;
+        : `${sendKey} ${primaryFollowUp}s${narrow ? "" : ` · ${modLabel}Enter ${otherFollowUp}s`}`;
+  const SendIcon = !working || answers !== null ? ArrowUp : buttonFollowUp === "steer" ? CornerDownRight : Clock;
+
+  const cacheNotice = `cache:${nudgeKey}:${summary?.lastActivity ?? 0}`;
+  const cacheExpired = state?.cacheExpired === true && !working && staged === null && !dismissed.includes(cacheNotice);
+  const dismiss = (key: string) => setDismissed((keys) => [...keys, key]);
 
   // On a phone the top bar names an open session's project and device, so the strip under the box goes and what can
   // still change moves into the box: the branch, and the device when there is another to continue on. A new session
@@ -781,7 +762,7 @@ export function Composer({
                 offer={limitOffer === null ? null : { name: limitOffer.choice.harnessName, room: otherAgents.find((agent) => agent.name === limitOffer.choice.harnessName)?.room ?? null, reason: limitOffer.text, onSwitch: () => takeNudge(limitOffer.choice, limitOffer.key) }}
               />
             )}
-            {shownNudge !== null && limitOffer === null && !(state?.cacheExpired && state.coldPivot && !working && staged === null && !dismissed.includes(`cache:${threadId ?? "new"}:${summary?.lastActivity ?? 0}`)) ? (
+            {shownNudge !== null && limitOffer === null && !(cacheExpired && state.coldPivot) ? (
               <ComposerNotice
                 icon={<ArrowLeftRight />}
                 tone="warning"
@@ -791,17 +772,17 @@ export function Composer({
                     Switch to {nudgeChoice.harnessName}
                   </Button>
                 ) : undefined}
-                onDismiss={() => setDismissed((d) => [...d, shownNudge.key])}
+                onDismiss={() => dismiss(shownNudge.key)}
                 dismissLabel="Dismiss suggestion"
               >
                 {shownNudge.text}
               </ComposerNotice>
-            ) : state?.cacheExpired && !working && staged === null && !dismissed.includes(`cache:${threadId ?? "new"}:${summary?.lastActivity ?? 0}`) && (
+            ) : cacheExpired && (
               <CacheExpiredNotice
                 threadId={threadId}
                 usedTokens={summary?.context?.used ?? 0}
                 coldPivot={state.coldPivot === true}
-                onDismiss={() => setDismissed((d) => [...d, `cache:${threadId ?? "new"}:${summary?.lastActivity ?? 0}`])}
+                onDismiss={() => dismiss(cacheNotice)}
               />
             )}
 
@@ -831,12 +812,7 @@ export function Composer({
                 icon={<Bot />}
                 tone="warning"
                 action={
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    onClick={() => runCommand("settings.harnesses")}
-                  >
+                  <Button type="button" variant="outline" size="xs" onClick={() => runCommand("settings.harnesses")}>
                     Set up agents
                   </Button>
                 }
@@ -853,7 +829,7 @@ export function Composer({
                     Use a new worktree
                   </Button>
                 }
-                onDismiss={() => setDismissed((d) => [...d, `shared:${busyHere.id}`])}
+                onDismiss={() => dismiss(`shared:${busyHere.id}`)}
                 dismissLabel="Dismiss"
               >
                 <span className="font-medium text-foreground">{busyHere.title}</span> is working in this folder.
@@ -875,7 +851,7 @@ export function Composer({
 
             {uploading > 0 && (
               <ComposerNotice icon={<Spinner />}>
-                Uploading {uploading} {uploading === 1 ? "file" : "files"} before sending
+                Uploading {plural(uploading, "file")} before sending
               </ComposerNotice>
             )}
 
@@ -933,7 +909,7 @@ export function Composer({
                   const rollback = patchThreadOptimistic(threadId, { permission });
                   void api.setThreadPermission(threadId, permission).catch((error: unknown) => {
                     rollback?.();
-                    toast.error("Could not change the permission mode", { description: messageOf(error) });
+                    notifyFailure("Could not change the permission mode", error);
                   });
                 }}
               />
@@ -947,53 +923,37 @@ export function Composer({
                   aria-label="Attach files"
                   title="Attach files, or paste and drop them"
                   onClick={() => fileInputRef.current?.click()}
-                  className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-row-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
+                  className={cn(BOX_BUTTON, "rounded-md text-muted-foreground hover:bg-row-hover hover:text-foreground")}
                 >
                   <Paperclip className="size-[18px]" aria-hidden="true" />
                 </button>
 
                 {stoppable && answers === null && (
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <button
-                        type="button"
-                        aria-label={stopping ? "Stopping the turn" : "Stop the turn"}
-                        onClick={() => void interruptThread(threadId)}
-                        className="inline-flex size-8 shrink-0 items-center justify-center rounded-full border border-destructive-subtle-border bg-destructive-solid text-destructive-solid-foreground outline-none transition-colors hover:bg-destructive-solid-hover focus-visible:ring-1 focus-visible:ring-ring"
-                      >
-                        {stopping ? <Spinner className="size-[15px]" /> : <Square aria-hidden className="size-[14px] fill-current" />}
-                      </button>
-                    </TooltipTrigger>
-                    <TooltipContent side="top">{stopping ? "Stopping…" : "Stop · Esc in the session"}</TooltipContent>
-                  </Tooltip>
+                  <RoundButton
+                    aria-label={stopping ? "Stopping the turn" : "Stop the turn"}
+                    tooltip={stopping ? "Stopping…" : "Stop · Esc in the session"}
+                    onClick={() => void interruptThread(threadId)}
+                    className="border border-destructive-subtle-border bg-destructive-solid text-destructive-solid-foreground hover:bg-destructive-solid-hover"
+                  >
+                    {stopping ? <Spinner className="size-[15px]" /> : <Square aria-hidden className="size-[14px] fill-current" />}
+                  </RoundButton>
                 )}
                 {/* A running turn can be stopped with a message half written; with nothing written there is nothing to send. */}
                 {stoppable && nothingToSend && answers === null ? null : (
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <button
-                        type="button"
-                        aria-label={sendLabel}
-                        aria-busy={sending || undefined}
-                        disabled={!canSend}
-                        onClick={() => void submit(working ? buttonFollowUp : "send")}
-                        className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground outline-none transition-colors hover:bg-primary-hover focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-30"
-                      >
-                        {sending ? (
-                          <Spinner className="size-[15px]" />
-                        ) : working && answers === null ? (
-                          buttonFollowUp === "steer" ? (
-                            <CornerDownRight className="size-[17px]" aria-hidden="true" />
-                          ) : (
-                            <Clock className="size-[17px]" aria-hidden="true" />
-                          )
-                        ) : (
-                          <ArrowUp className="size-[19px]" aria-hidden="true" />
-                        )}
-                      </button>
-                    </TooltipTrigger>
-                    <TooltipContent side="top">{sendTooltip}</TooltipContent>
-                  </Tooltip>
+                  <RoundButton
+                    aria-label={sendLabel}
+                    aria-busy={sending || undefined}
+                    tooltip={sendTooltip}
+                    disabled={!canSend}
+                    onClick={() => void submit(working ? buttonFollowUp : "send")}
+                    className="bg-primary text-primary-foreground hover:bg-primary-hover disabled:opacity-30"
+                  >
+                    {sending ? (
+                      <Spinner className="size-[15px]" />
+                    ) : (
+                      <SendIcon className={SendIcon === ArrowUp ? "size-[19px]" : "size-[17px]"} aria-hidden="true" />
+                    )}
+                  </RoundButton>
                 )}
               </div>
             </div>

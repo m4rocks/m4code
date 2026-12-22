@@ -14,6 +14,7 @@ import {
 import { useRef, useState } from "react";
 import { toast } from "sonner";
 
+import { notifyFailure } from "@/chat/actions";
 import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 import { api, type Branches } from "@/runtime/api";
@@ -49,7 +50,7 @@ import { ComposerChip } from "@/components/ComposerChip";
 import { nameProblem, removalQuestion, switchQuestion, type Question } from "./worktree.logic";
 
 /** Where a new session will start: the project itself (null), an existing worktree's folder, or a new one by name. */
-export interface WorktreeChoice {
+interface WorktreeChoice {
   /** An existing worktree's folder, or the name of a new one. */
   name: string;
   isNew: boolean;
@@ -63,6 +64,8 @@ interface Asking extends Question {
 
 /** How long a folder's branches and worktrees stay cached after its last composer closes. */
 const KEEP = 30 * 60_000;
+
+const COUNT_PILL = "inline-flex shrink-0 items-center gap-1 rounded-full bg-muted px-1.5 text-[11.5px] text-muted-foreground";
 
 const BASE_LABEL: Record<WorktreeBase, string> = { main: "Default branch", current: "Current commit" };
 
@@ -80,23 +83,21 @@ export function GitChip({
   worktree,
   choice,
   onChoose,
-  disabled,
-  compact = false,
+  compact,
 }: {
   /** The folder the session runs in, or the chosen project's; null before there is one. */
   cwd: string | null;
-  /** The host that owns `cwd`; defaults to the active session's host. */
-  hostId?: string | null;
+  /** The host that owns `cwd`; null means the active session's host. */
+  hostId: string | null;
   /** The open session, which a worktree row moves; null before a session starts. */
   threadId: string | null;
   /** An open session's worktree folder; null when it runs in the main checkout. */
   worktree: string | null;
   /** Before a session starts: the worktree it will start in. */
-  choice?: WorktreeChoice | null;
+  choice: WorktreeChoice | null;
   onChoose?: (choice: WorktreeChoice | null) => void;
-  disabled?: boolean;
   /** In the box's own toolbar on a phone: just its mark, for the room; its list names the branch. */
-  compact?: boolean;
+  compact: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [switching, setSwitching] = useState(false);
@@ -110,22 +111,11 @@ export function GitChip({
   const client = useQueryClient();
   // Both lists load with the composer and stay cached per folder, so the picker opens on the last answer and
   // re-reads them behind it (`openPicker`) instead of starting from a spinner.
-  const branchesKey = ["branches", hostId ?? null, cwd];
-  const worktreesKey = ["worktrees", hostId ?? null, cwd];
-  const branches = useQuery<Branches>({
-    queryKey: branchesKey,
-    queryFn: () => api.branches(cwd ?? "", hostId),
-    enabled: cwd !== null,
-    staleTime: 15_000,
-    gcTime: KEEP,
-  });
-  const worktrees = useQuery<WorktreeList>({
-    queryKey: worktreesKey,
-    queryFn: () => api.worktrees(cwd ?? "", hostId),
-    enabled: cwd !== null,
-    staleTime: 15_000,
-    gcTime: KEEP,
-  });
+  const branchesKey = ["branches", hostId, cwd];
+  const worktreesKey = ["worktrees", hostId, cwd];
+  const caching = { enabled: cwd !== null, staleTime: 15_000, gcTime: KEEP };
+  const branches = useQuery<Branches>({ queryKey: branchesKey, queryFn: () => api.branches(cwd ?? "", hostId), ...caching });
+  const worktrees = useQuery<WorktreeList>({ queryKey: worktreesKey, queryFn: () => api.worktrees(cwd ?? "", hostId), ...caching });
   /**
    * Draw `change` at once; the returned undo puts the old answer back if the host refuses. A read already on its way
    * (the picker re-reads on open) is cancelled first so it cannot land over the change.
@@ -139,55 +129,50 @@ export function GitChip({
     };
   };
   const current = branches.data?.current ?? null;
-  const linked =
-    threadId !== null
-      ? worktree === null
-        ? null
-        : lastPathSegment(worktree)
-      : choice
-        ? choice.isNew
-          ? `${choice.name} (new)`
-          : lastPathSegment(choice.name)
-        : null;
+  const folder = threadId !== null ? worktree : (choice?.name ?? null);
+  const linked = folder === null ? null : threadId === null && choice?.isNew ? `${folder} (new)` : lastPathSegment(folder);
   const refresh = () => {
-    void client.invalidateQueries({ queryKey: ["branches", hostId ?? null] });
-    void client.invalidateQueries({ queryKey: ["worktrees", hostId ?? null] });
+    void client.invalidateQueries({ queryKey: ["branches", hostId] });
+    void client.invalidateQueries({ queryKey: ["worktrees", hostId] });
   };
-
-  const switchTo = async (name: string) => {
-    if (cwd === null || name === current) return;
+  /** Closes the picker and shows the chip busy while `work` runs, then reads both lists again. */
+  const switchWith = async (failure: string, work: () => Promise<void>) => {
     setOpen(false);
     setSwitching(true);
-    const undo = await patch<Branches>(branchesKey, (old) => ({ ...old, current: name }));
     try {
-      toast.success(await api.switchBranch(cwd, name, false, hostId));
+      await work();
     } catch (cause) {
-      undo();
-      toast.error(`Could not switch to ${name}`, { description: messageOf(cause) });
+      notifyFailure(failure, cause);
     } finally {
       setSwitching(false);
       refresh();
     }
   };
 
+  const switchTo = async (name: string) => {
+    if (cwd === null || name === current) return;
+    await switchWith(`Could not switch to ${name}`, async () => {
+      const undo = await patch<Branches>(branchesKey, (old) => ({ ...old, current: name }));
+      try {
+        toast.success(await api.switchBranch(cwd, name, false, hostId));
+      } catch (cause) {
+        undo();
+        throw cause;
+      }
+    });
+  };
+
   /** Moves the open session into `target` (a folder, or a name for a new worktree). */
   const moveSession = async (target: string, label: string, force = false) => {
     if (threadId === null) return;
-    setOpen(false);
-    setSwitching(true);
-    try {
+    await switchWith("Could not switch worktree", async () => {
       const done = await api.switchWorktree(threadId, target, base, force);
       if (done.kind === "uncommitted") {
         setAsking({ ...switchQuestion(done.files, done.from, label), act: () => void moveSession(target, label, true) });
       } else {
         toast.success(done.label === "main checkout" ? "Back in the main checkout" : `Moved to ${done.label}`);
       }
-    } catch (cause) {
-      toast.error("Could not switch worktree", { description: messageOf(cause) });
-    } finally {
-      setSwitching(false);
-      refresh();
-    }
+    });
   };
 
   const pickWorktree = (row: WorktreeInfo) => {
@@ -206,7 +191,8 @@ export function GitChip({
 
   const typed = draft.trim();
   const typedProblem = nameProblem(typed);
-  const newName = typed || (choice?.isNew ? choice.name : worktrees.data?.suggestedName) || "";
+  const suggested = choice?.isNew ? choice.name : worktrees.data?.suggestedName;
+  const newName = typed || suggested || "";
   const canCreate = worktrees.data?.cannotCreate === null && typedProblem === null && newName !== "";
   const createNew = () => {
     if (!canCreate) return;
@@ -242,14 +228,14 @@ export function GitChip({
             .then((message) => toast.success(message))
             .catch(async (cause: unknown) => {
               (await hidden)();
-              toast.error(`Could not remove ${row.label}`, { description: messageOf(cause) });
+              notifyFailure(`Could not remove ${row.label}`, cause);
             })
             .finally(refresh);
           if (choice && !choice.isNew && choice.name === row.folder) onChoose?.(null);
         },
       });
     } catch (cause) {
-      toast.error(`Could not look at ${row.label}`, { description: messageOf(cause) });
+      notifyFailure(`Could not look at ${row.label}`, cause);
     }
   };
 
@@ -266,10 +252,14 @@ export function GitChip({
   const showing: Tab = repo ? tab : "branches";
   const fetching = branches.isFetching || worktrees.isFetching;
 
-  const tabs: { id: Tab; label: string; count: number | null }[] = [
-    { id: "worktrees", label: "Worktrees", count: worktrees.data ? rows.length : null },
-    { id: "branches", label: "Branches", count: branches.data ? branches.data.local.length : null },
-  ];
+  const tabs = [
+    { id: "worktrees", label: "Worktrees", icon: FolderGit2, count: worktrees.data?.worktrees.length },
+    { id: "branches", label: "Branches", icon: GitBranch, count: branches.data?.local.length },
+  ] as const;
+  const [search, none, picked] =
+    showing === "worktrees"
+      ? ["Search worktrees", "No worktree matches.", chosenRow && `worktree ${chosenRow.folder}`]
+      : ["Search branches", "No branch matches.", current && `branch ${current}`];
 
   return (
     <>
@@ -286,17 +276,13 @@ export function GitChip({
           }
         }}
       >
-        <PopoverTrigger asChild disabled={disabled || cwd === null}>
+        <PopoverTrigger asChild disabled={cwd === null}>
           <ComposerChip
             tone="strip"
             className={compact ? "shrink px-1.5" : undefined}
             aria-label={`Branch: ${current ?? "none"}${linked ? `, worktree ${linked}` : ""}`}
           >
-            {switching ? (
-              <Spinner className="size-[13px] shrink-0" />
-            ) : (
-              <GitBranch aria-hidden className="size-[13px] shrink-0" />
-            )}
+            {switching ? <Spinner className="size-[13px] shrink-0" /> : <GitBranch aria-hidden className="size-[13px] shrink-0" />}
             <span className={cn("max-w-36 truncate", compact && "hidden")}>{current ?? (branches.isError ? "No repository" : "Branch")}</span>
             {linked && !compact ? (
               <>
@@ -321,7 +307,7 @@ export function GitChip({
           <div className="flex items-center gap-1.5 px-2 pt-2">
             {repo ? (
               <div role="tablist" aria-label="Show" className="flex flex-1 gap-0.5 rounded-lg bg-muted p-0.5">
-                {tabs.map(({ id, label, count }) => (
+                {tabs.map(({ id, label, icon: Icon, count }) => (
                   <button
                     key={id}
                     type="button"
@@ -339,13 +325,9 @@ export function GitChip({
                         : "text-muted-foreground hover:text-foreground",
                     )}
                   >
-                    {id === "worktrees" ? (
-                      <FolderGit2 aria-hidden className="size-[13px]" />
-                    ) : (
-                      <GitBranch aria-hidden className="size-[13px]" />
-                    )}
+                    <Icon aria-hidden className="size-[13px]" />
                     {label}
-                    {count !== null ? <span className="text-[12px] tabular-nums opacity-60">{count}</span> : null}
+                    {count !== undefined ? <span className="text-[12px] tabular-nums opacity-60">{count}</span> : null}
                   </button>
                 ))}
               </div>
@@ -365,27 +347,19 @@ export function GitChip({
 
           <Command
             key={showing}
-            defaultValue={
-              showing === "worktrees"
-                ? chosenRow
-                  ? `worktree ${chosenRow.folder}`
-                  : undefined
-                : current === null
-                  ? undefined
-                  : `branch ${current}`
-            }
+            defaultValue={picked ?? undefined}
             className="rounded-none"
           >
             <CommandInput
               ref={searchRef}
-              placeholder={showing === "worktrees" ? "Search worktrees" : "Search branches"}
-              aria-label={showing === "worktrees" ? "Search worktrees" : "Search branches"}
+              placeholder={search}
+              aria-label={search}
               value={query}
               onValueChange={setQuery}
             />
             <CommandList className="max-h-[300px]">
               <CommandEmpty className="py-6 text-center text-xs text-subtle-foreground">
-                {showing === "worktrees" ? "No worktree matches." : "No branch matches."}
+                {none}
               </CommandEmpty>
               {showing === "worktrees" ? (
                 <CommandGroup>
@@ -401,6 +375,7 @@ export function GitChip({
                   ) : null}
                   {rows.map((row) => {
                     const chosen = isChosen(row);
+                    const Mark = row.missing ? TriangleAlert : row.main ? House : FolderGit2;
                     return (
                       <CommandItem
                         key={row.folder}
@@ -416,13 +391,7 @@ export function GitChip({
                             row.missing && "border-destructive/40 text-destructive",
                           )}
                         >
-                          {row.missing ? (
-                            <TriangleAlert aria-hidden className="size-[14px] text-current" />
-                          ) : row.main ? (
-                            <House aria-hidden className="size-[14px] text-current" />
-                          ) : (
-                            <FolderGit2 aria-hidden className="size-[14px] text-current" />
-                          )}
+                          <Mark aria-hidden className="size-[14px] text-current" />
                         </span>
                         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                           <span className="flex min-w-0 items-center gap-1.5">
@@ -430,10 +399,7 @@ export function GitChip({
                               {row.main ? "Main checkout" : row.label}
                             </span>
                             {row.sessions.length > 0 ? (
-                              <span
-                                title={row.sessions.map((session) => session.title).join("\n")}
-                                className="inline-flex shrink-0 items-center gap-1 rounded-full bg-muted px-1.5 text-[11.5px] text-muted-foreground"
-                              >
+                              <span title={row.sessions.map((session) => session.title).join("\n")} className={COUNT_PILL}>
                                 <MessageSquare aria-hidden className="size-[10px] text-current" />
                                 {row.sessions.length}
                               </span>
@@ -492,7 +458,7 @@ export function GitChip({
                         {other ? (
                           <span
                             title={`Checked out in ${other.main ? "the main checkout" : other.label}; picking it opens that worktree`}
-                            className="inline-flex max-w-32 shrink-0 items-center gap-1 rounded-full bg-muted px-1.5 text-[11.5px] text-muted-foreground"
+                            className={cn(COUNT_PILL, "max-w-32")}
                           >
                             <FolderGit2 aria-hidden className="size-[10px] text-current" />
                             <span className="truncate">{other.main ? "main checkout" : other.label}</span>
@@ -533,7 +499,7 @@ export function GitChip({
                     <Input
                       value={draft}
                       onChange={(event) => setDraft(event.target.value)}
-                      placeholder={(choice?.isNew ? choice.name : worktrees.data.suggestedName) || "name"}
+                      placeholder={suggested || "name"}
                       aria-label="New worktree name"
                       aria-invalid={typedProblem !== null || undefined}
                       spellCheck={false}
@@ -546,11 +512,7 @@ export function GitChip({
                   </form>
                   <div className="flex items-center gap-1.5 text-[12px] text-subtle-foreground">
                     <span className="me-auto">
-                      {typedProblem !== null ? (
-                        <span className="text-destructive">{typedProblem}</span>
-                      ) : (
-                        "Branch from"
-                      )}
+                      {typedProblem !== null ? <span className="text-destructive">{typedProblem}</span> : "Branch from"}
                     </span>
                     {typedProblem === null ? (
                       <div role="radiogroup" aria-label="Branch from" className="flex gap-0.5 rounded-md bg-muted p-0.5">
@@ -585,9 +547,7 @@ export function GitChip({
       {asking !== null ? (
         <AlertDialog
           open
-          onOpenChange={(next) => {
-            if (!next) setAsking(null);
-          }}
+          onOpenChange={() => setAsking(null)}
         >
           <AlertDialogContent>
             <AlertDialogHeader>
@@ -599,9 +559,8 @@ export function GitChip({
               <AlertDialogAction
                 variant={asking.danger ? "destructive" : undefined}
                 onClick={() => {
-                  const act = asking.act;
                   setAsking(null);
-                  act();
+                  asking.act();
                 }}
               >
                 {asking.confirm}

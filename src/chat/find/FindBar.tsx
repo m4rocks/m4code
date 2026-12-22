@@ -10,13 +10,7 @@ import { useFind } from "./useFind";
  * anywhere in the session; Esc closes it before the session's own Esc does.
  */
 export function FindBar() {
-  const open = useFind((state) => state.open);
-  const query = useFind((state) => state.query);
-  const cursor = useFind((state) => state.cursor);
-  const count = useFind((state) => state.count);
-  const setQuery = useFind((state) => state.setQuery);
-  const step = useFind((state) => state.step);
-  const close = useFind((state) => state.close);
+  const { open, query, cursor, count, setQuery, step, close } = useFind();
   const field = useRef<HTMLInputElement>(null);
 
   useEffect(() => {

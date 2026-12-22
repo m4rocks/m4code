@@ -18,52 +18,16 @@ export interface ExpandState {
 
 export const INITIAL_EXPAND: ExpandState = { detail: false, expanded: [], collapsed: [] };
 
-export type ExpandAction =
-  | { type: "toggle"; key: string }
-  | { type: "open"; key: string }
-  | { type: "detail"; value: boolean }
-  | { type: "reset" };
-
-/** The keys the old app used, so a step keeps its state as entries stream in. */
-export function thoughtKey(index: number): string {
-  return `thought:${index}`;
-}
-
-export function toolKey(id: string): string {
-  return `tool:${id}`;
-}
-
-function without(keys: string[], key: string): string[] {
-  return keys.filter((candidate) => candidate !== key);
-}
-
-function toggleIn(keys: string[], key: string): string[] {
-  return keys.includes(key) ? without(keys, key) : [...keys, key];
-}
+export type ExpandAction = { type: "toggle"; key: string } | { type: "detail" };
 
 export function expandReducer(state: ExpandState, action: ExpandAction): ExpandState {
-  switch (action.type) {
-    case "reset":
-      return INITIAL_EXPAND;
-    case "detail":
-      return action.value === state.detail ? state : { ...state, detail: action.value };
-    case "open": {
-      // Opening while everything is already open means "not closed by hand"; closing always lands in `expanded`
-      // only when it was open by hand, so an untouched step stays closed once detail is off.
-      if (state.detail) return { ...state, collapsed: without(state.collapsed, action.key) };
-      return state.expanded.includes(action.key)
-        ? state
-        : { ...state, expanded: [...state.expanded, action.key] };
-    }
-    case "toggle": {
-      if (state.detail) return { ...state, collapsed: toggleIn(state.collapsed, action.key) };
-      return { ...state, expanded: toggleIn(state.expanded, action.key) };
-    }
-  }
+  if (action.type === "detail") return { ...state, detail: !state.detail };
+  const set = state.detail ? "collapsed" : "expanded";
+  const keys = state[set];
+  return { ...state, [set]: keys.includes(action.key) ? keys.filter((key) => key !== action.key) : [...keys, action.key] };
 }
 
-/** Whether `key` is open under the current mode. A single-step run is always open; pass `alwaysOpen` for those. */
-export function isExpanded(state: ExpandState, key: string, alwaysOpen = false): boolean {
-  if (alwaysOpen) return true;
+/** Whether `key` is open under the current mode. */
+export function isExpanded(state: ExpandState, key: string): boolean {
   return state.detail ? !state.collapsed.includes(key) : state.expanded.includes(key);
 }

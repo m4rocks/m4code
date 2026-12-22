@@ -90,8 +90,6 @@ describe("SubagentNoticeGroup", () => {
       <SubagentNoticeGroup
         threadId="parent"
         group={{
-          key: "subagents-0",
-          foldKey: "subagents:0",
           notices: [
             { kind: "notice", key: "notice-0", index: 0, text: "Spawned subagent New session (OpenCode).", error: false, event: null, timestamp: 10_000 },
             { kind: "notice", key: "notice-3", index: 3, text: "Spawned subagent New session (OpenCode).", error: false, event: null, timestamp: 10_500 },
@@ -109,8 +107,6 @@ describe("SubagentNoticeGroup", () => {
       <SubagentNoticeGroup
         threadId="parent"
         group={{
-          key: "subagents-0",
-          foldKey: "subagents:0",
           notices: [
             { kind: "notice", key: "notice-0", index: 0, text: "Spawned subagent New session (OpenCode).", error: false, event: null, threadId: "sub-1", timestamp: 10_000 },
           ],

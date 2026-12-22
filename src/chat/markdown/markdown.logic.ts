@@ -4,14 +4,22 @@
  * `elements::extract_citations`), where they were pure functions with their own tests.
  */
 
+interface Fence {
+  marker: string;
+  length: number;
+  /** What follows the marker: a language on the line that opens a block, nothing on one that closes it. */
+  info: string;
+}
+
 /** A line that opens or closes a fenced code block, as its marker character and how many of it there are. */
-function fenceMarker(line: string): { marker: string; length: number } | null {
-  const trimmed = line.trimStart();
-  const marker = trimmed[0];
-  if (marker !== "`" && marker !== "~") return null;
-  let length = 0;
-  while (trimmed[length] === marker) length += 1;
-  return length >= 3 ? { marker, length } : null;
+export function fenceMarker(line: string): Fence | null {
+  const match = /^\s*(([`~])\2{2,})(.*)$/s.exec(line);
+  return match === null ? null : { marker: match[2]!, length: match[1]!.length, info: match[3]!.trim() };
+}
+
+/** Whether `fence` can close `open`: the same marker, at least as many of it. */
+export function closesFence(fence: Fence | null, open: Fence): boolean {
+  return fence !== null && fence.marker === open.marker && fence.length >= open.length;
 }
 
 /**
@@ -22,28 +30,27 @@ function fenceMarker(line: string): { marker: string; length: number } | null {
  */
 export function keepLineBreaks(text: string): string {
   const lines = text.split("\n");
-  let open: { marker: string; length: number } | null = null;
+  let open: Fence | null = null;
   let out = "";
   lines.forEach((line, index) => {
     const marker = fenceMarker(line);
-    let fence = false;
-    if (marker !== null) {
-      if (open === null) {
-        open = marker;
-        fence = true;
-      } else if (marker.marker === open.marker && marker.length >= open.length) {
-        open = null;
-        fence = true;
-      }
-    }
-    const inFence = open !== null;
+    const inFence = open !== null || marker !== null;
+    if (open === null) open = marker;
+    else if (closesFence(marker, open)) open = null;
     out += line;
     const next = lines[index + 1];
     if (next === undefined) return;
-    const breaks = !inFence && !fence && line.trim() !== "" && next.trim() !== "";
+    const breaks = !inFence && line.trim() !== "" && next.trim() !== "";
     out += breaks ? "  \n" : "\n";
   });
   return out;
+}
+
+const GENERATIVE_UI_LANGUAGES = new Set(["json-render", "spec", "jsonrender"]);
+
+/** Fence languages that `ChatMarkdown` renders with `json-render` instead of a syntax-highlighted code block. */
+export function isGenerativeUiLanguage(language: string): boolean {
+  return GENERATIVE_UI_LANGUAGES.has(language.trim().toLowerCase());
 }
 
 /** A list item's first line: a bullet or a number, then a space. */
@@ -64,13 +71,13 @@ export function markdownBlocks(text: string): string[] {
   const lines = text.split("\n");
   const blocks: string[] = [];
   let current: string[] = [];
-  let open: { marker: string; length: number } | null = null;
+  let open: Fence | null = null;
   let blank = false;
   for (const line of lines) {
     const marker = fenceMarker(line);
     if (open !== null) {
       current.push(line);
-      if (marker !== null && marker.marker === open.marker && marker.length >= open.length) open = null;
+      if (closesFence(marker, open)) open = null;
       continue;
     }
     if (line.trim() === "") {
@@ -93,33 +100,33 @@ export function markdownBlocks(text: string): string[] {
 
 /** A message's first line with text in it, for a one-line row. */
 export function firstLine(text: string): string {
-  return (
-    text
-      .split("\n")
-      .find((line) => line.trim() !== "")
-      ?.trim() ?? ""
-  );
+  return text.trim().split("\n", 1)[0]!.trim();
+}
+
+/** `1 file`, `3 files`. */
+export function plural(count: number, one: string, many = `${one}s`): string {
+  return `${count} ${count === 1 ? one : many}`;
 }
 
 /**
- * The first line of a *rendered* thought, for the preview a collapsed row shows: markdown that a single line cannot
- * show — a fence, a heading marker, bold, a link — is stripped rather than printed raw.
+ * The first line of some markdown, for a one-line row: what a single line cannot show (a heading marker, a bullet, the
+ * `marks`, a link's address) is stripped rather than printed raw.
  */
-export function renderedPreview(text: string, max = 120): string {
-  const line = firstLine(text);
-  if (line.length === 0) return "";
-  const cleaned = line
+function previewLine(text: string, marks: RegExp, max: number): string {
+  const cleaned = firstLine(text)
     .replace(/^#{1,6}\s+/, "")
     .replace(/^[-*+]\s+/, "")
-    .replace(/^>\s?/, "")
-    .replace(/\*\*|__|\*|_|~~|`/g, "")
+    .replace(marks, "")
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1");
   return cleaned.length > max ? `${cleaned.slice(0, max).trimEnd()}…` : cleaned;
 }
 
-const GENERATIVE_UI_LANGUAGES = new Set(["json-render", "spec", "jsonrender"]);
+/** A thought or a reply beside live work, where a lone `_` or `*` is likelier part of a name than formatting. */
+export function thoughtPreview(text: string, max: number): string {
+  return previewLine(text, /\*\*|__|`/g, max);
+}
 
-/** Fence languages that `ChatMarkdown` renders with `json-render` instead of a syntax-highlighted code block. */
-export function isGenerativeUiLanguage(language: string): boolean {
-  return GENERATIVE_UI_LANGUAGES.has(language.trim().toLowerCase());
+/** A collapsed thought's own row. */
+export function renderedPreview(text: string): string {
+  return previewLine(text, /^>\s?|\*\*|__|\*|_|~~|`/g, 120);
 }

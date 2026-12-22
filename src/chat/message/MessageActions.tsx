@@ -10,7 +10,7 @@ import {
   Undo2,
   type LucideIcon,
 } from "lucide-react";
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useState } from "react";
 
 import { useNarrow } from "@/hooks/useMediaQuery";
 
@@ -29,7 +29,6 @@ import type { ConfigOption } from "@/protocol/ConfigOption";
 
 import { RewindDialog } from "./RewindDialog";
 import {
-  copyText,
   forkFrom,
   otherModels,
   quoteMessage,
@@ -37,6 +36,7 @@ import {
   retryWithHigherThinking,
   retryWithModel,
   rewindToMessage,
+  useCopy,
 } from "../actions";
 import { nextThinkingLevel } from "./retry.logic";
 import { MessageActionButton } from "../parts";
@@ -53,31 +53,12 @@ import { checkpointForEntry } from "../timeline/timeline.logic";
 
 const iconClass = "size-[15px]";
 
-/** Copy, with the 1.5 s tick the old app showed in place of the icon. */
-function CopyAction({ text, label }: { text: string; label: string }) {
-  const [copied, setCopied] = useState(false);
-  const timer = useRef<number | null>(null);
-  useEffect(
-    () => () => {
-      if (timer.current !== null) window.clearTimeout(timer.current);
-    },
-    [],
-  );
+function CopyAction({ text }: { text: string }) {
+  const [copied, copy] = useCopy(text);
+  const Icon = copied ? Check : Copy;
   return (
-    <MessageActionButton
-      label={copied ? "Copied" : label}
-      onClick={() => {
-        copyText(text);
-        setCopied(true);
-        if (timer.current !== null) window.clearTimeout(timer.current);
-        timer.current = window.setTimeout(() => setCopied(false), 1500);
-      }}
-    >
-      {copied ? (
-        <Check className={iconClass} aria-hidden />
-      ) : (
-        <Copy className={iconClass} aria-hidden />
-      )}
+    <MessageActionButton label={copied ? "Copied" : "Copy message"} onClick={copy}>
+      <Icon className={iconClass} aria-hidden />
     </MessageActionButton>
   );
 }
@@ -133,7 +114,7 @@ function MessageActionRow({ text, share = false, actions }: { text: string; shar
   const narrow = useNarrow();
   return (
     <div className="flex items-center gap-[4px]">
-      <CopyAction text={text} label="Copy message" />
+      <CopyAction text={text} />
       {share ? <ShareAction text={text} /> : null}
       {narrow ? (
         <DropdownMenu>
@@ -187,15 +168,7 @@ function MessageActionRow({ text, share = false, actions }: { text: string; shar
   );
 }
 
-export function AgentMessageActions({
-  threadId,
-  entryIndex,
-  text,
-}: {
-  threadId: string;
-  entryIndex: number;
-  text: string;
-}) {
+export function AgentMessageActions({ threadId, entryIndex, text }: { threadId: string; entryIndex: number; text: string }) {
   return (
     <MessageActionRow
       text={text}
@@ -222,10 +195,9 @@ export function UserMessageActions({
   config?: ConfigOption[];
 }) {
   const [rewinding, setRewinding] = useState(false);
-  const [restoreFiles, setRestoreFiles] = useState(true);
   // Copy works before the host assigns a position to rewind or fork from. It also
   // gives the footer its normal height on both touch and pointer devices.
-  if (entryIndex === null) return <CopyAction text={text} label="Copy message" />;
+  if (entryIndex === null) return <CopyAction text={text} />;
   const thinking = nextThinkingLevel(config);
   // Only a message that started a turn of its own has a point to rewind to; a slash command does not.
   const checkpoint = checkpointForEntry(checkpoints, entryIndex);
@@ -241,10 +213,7 @@ export function UserMessageActions({
             : [{
                 label: "Edit and rewind to this message",
                 icon: Undo2,
-                run: () => {
-                  setRestoreFiles(true);
-                  setRewinding(true);
-                },
+                run: () => setRewinding(true),
               }]),
           ...(thinking.kind === "unsupported"
             ? []
@@ -277,18 +246,11 @@ export function UserMessageActions({
 
       {rewinding && checkpoint !== null ? (
         <RewindDialog
-          open={rewinding}
           threadId={threadId}
           ordinal={checkpoint.ordinal}
-          title="Rewind to before this message?"
           prompt={text}
-          restoreFiles={restoreFiles}
-          onRestoreFilesChange={setRestoreFiles}
-          onOpenChange={setRewinding}
-          onConfirm={() => {
-            setRewinding(false);
-            void rewindToMessage(threadId, entryIndex, text, checkpoints, restoreFiles);
-          }}
+          onClose={() => setRewinding(false)}
+          onConfirm={(files) => void rewindToMessage(threadId, entryIndex, text, checkpoints, files)}
         />
       ) : null}
     </>

@@ -1,14 +1,12 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDownToLine } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
+import { shallow } from "zustand/shallow";
 
-import { effortLabel } from "@/composer/controls.logic";
 import { useNarrow } from "@/hooks/useMediaQuery";
+import type { QueuedMessage } from "@/protocol/QueuedMessage";
 import type { Checkpoint } from "@/protocol/Checkpoint";
 import type { ConfigOption } from "@/protocol/ConfigOption";
-import type { Entry } from "@/protocol/Entry";
-import type { QueuedMessage } from "@/protocol/QueuedMessage";
-import type { TurnSpan } from "@/protocol/TurnSpan";
 import { pendingFor, settledSends, usePendingSends } from "@/runtime/pendingSends";
 import { loadThread, useLoadFailures } from "@/runtime/details";
 import { useAppStore } from "@/runtime/store";
@@ -22,25 +20,16 @@ import { useFind } from "../find/useFind";
 import { FindBar } from "../find/FindBar";
 import { withHarnessOptions } from "../message/retry.logic";
 import { SelectionQuote } from "../message/SelectionQuote";
-import { DockChip } from "../parts";
-import { ActivityBlock } from "./ActivityBlock";
-import {
-  INITIAL_EXPAND,
-  expandReducer,
-  isExpanded,
-} from "./expand.logic";
-import { foldTurns, type ActivityBlockData, type SubagentGroupData } from "./fold.logic";
+import { DockChip, overlayOpen } from "../parts";
+import { ActivityBlock, StartingRow } from "./ActivityBlock";
+import { INITIAL_EXPAND, expandReducer, isExpanded } from "./expand.logic";
+import { foldTurns, type FoldedItem, type LooseRow } from "./fold.logic";
 import { isHiddenPrompt } from "./report.logic";
 import { turnIsRunning } from "./status.logic";
 import { SubagentNoticeGroup } from "./SubagentNoticeGroup";
-import {
-  AgentMessageRow,
-  NoticeRow,
-  UserMessageRow,
-} from "./TimelineRows";
-import { buildTimeline, type TimelineRow } from "./timeline.logic";
+import { AgentMessageRow, NoticeRow, UserMessageRow } from "./TimelineRows";
+import { buildTimeline } from "./timeline.logic";
 import { TurnChanges } from "./TurnChanges";
-import { StartingRow } from "./TurnHeader";
 
 /**
  * The conversation, virtualized so a long session stays smooth.
@@ -56,16 +45,10 @@ import { StartingRow } from "./TurnHeader";
 const TOP_INSET = 16;
 const COLUMN = "mx-auto w-full max-w-3xl";
 
-const EMPTY_ENTRIES: Entry[] = [];
-const EMPTY_CHECKPOINTS: Checkpoint[] = [];
-const EMPTY_CONFIG: ConfigOption[] = [];
-const EMPTY_SPANS: TurnSpan[] = [];
-const EMPTY_QUEUED: QueuedMessage[] = [];
+const EMPTY: never[] = [];
 
 type TimelineItem =
-  | { kind: "row"; key: string; row: TimelineRow; streaming?: boolean }
-  | { kind: "activity"; key: string; block: ActivityBlockData }
-  | { kind: "subagents"; key: string; group: SubagentGroupData }
+  | FoldedItem
   | { kind: "starting"; key: string }
   | { kind: "changes"; key: string; ordinal: number };
 
@@ -74,104 +57,39 @@ type TimelineItem =
  * replies, not the twenty of them that would fit if each were one line.
  */
 function estimatedHeight(item: TimelineItem, narrow: boolean): number {
-  if (item.kind !== "row" || !("text" in item.row)) return 64;
+  if (item.kind !== "row") return 64;
   return 64 + Math.floor(item.row.text.length / (narrow ? 40 : 90)) * 24;
-}
-
-function sameTimelineRow(a: TimelineRow, b: TimelineRow): boolean {
-  if (a === b) return true;
-  if (a.kind !== b.kind || a.key !== b.key || a.index !== b.index) return false;
-  switch (a.kind) {
-    case "user":
-      return (
-        b.kind === "user" &&
-        a.text === b.text &&
-        a.ordinal === b.ordinal &&
-        a.timestamp === b.timestamp &&
-        a.origin === b.origin &&
-        a.pending === b.pending
-      );
-    case "agent":
-      return b.kind === "agent" && a.text === b.text && a.timestamp === b.timestamp;
-    case "notice":
-      return (
-        b.kind === "notice" &&
-        a.text === b.text &&
-        a.error === b.error &&
-        a.event === b.event &&
-        a.threadId === b.threadId &&
-        a.timestamp === b.timestamp
-      );
-    case "boundary":
-      return b.kind === "boundary" && a.text === b.text;
-    case "work": {
-      if (b.kind !== "work" || a.items.length !== b.items.length) return false;
-      for (let i = 0; i < a.items.length; i++) {
-        const ai = a.items[i]!;
-        const bi = b.items[i]!;
-        if (ai.kind !== bi.kind || ai.index !== bi.index) return false;
-        if (ai.kind === "tool" && bi.kind === "tool" && ai.call !== bi.call) return false;
-        if (ai.kind === "thought" && bi.kind === "thought" && ai.text !== bi.text) return false;
-      }
-      return true;
-    }
-  }
 }
 
 interface StepRowProps {
   threadId: string;
-  row: TimelineRow;
+  row: LooseRow;
   checkpoints: Checkpoint[];
   config: ConfigOption[];
   readOnly: boolean;
   streaming: boolean;
 }
 
-function areStepRowPropsEqual(prev: StepRowProps, next: StepRowProps): boolean {
-  return (
-    prev.threadId === next.threadId &&
-    prev.streaming === next.streaming &&
-    prev.readOnly === next.readOnly &&
-    prev.checkpoints === next.checkpoints &&
-    prev.config === next.config &&
-    sameTimelineRow(prev.row, next.row)
-  );
-}
-
-const StepRow = memo(function StepRow({
-  threadId,
-  row,
-  checkpoints,
-  config,
-  readOnly,
-  streaming,
-}: StepRowProps) {
-  switch (row.kind) {
-    case "user":
-      return (
-        <UserMessageRow
-          threadId={threadId}
-          row={row}
-          checkpoints={checkpoints}
-          config={config}
-          readOnly={readOnly}
-        />
-      );
-    case "agent":
-      return <AgentMessageRow streaming={streaming} threadId={threadId} row={row} readOnly={readOnly} />;
-    case "notice":
-      return <NoticeRow row={row} />;
-    case "boundary":
-      return null;
-    case "work":
-      // `foldTurns` converts every work row into an `ActivityBlockData`.
-      return null;
-  }
-}, areStepRowPropsEqual);
+// The rows are built anew with every entry, so they are compared by what they hold.
+const StepRow = memo(
+  function StepRow({ row, checkpoints, config, streaming, ...shared }: StepRowProps) {
+    switch (row.kind) {
+      case "user":
+        return <UserMessageRow {...shared} row={row} checkpoints={checkpoints} config={config} />;
+      case "agent":
+        return <AgentMessageRow {...shared} row={row} streaming={streaming} />;
+      case "notice":
+        return <NoticeRow row={row} />;
+      case "boundary":
+        return null;
+    }
+  },
+  ({ row: before, ...prev }, { row: after, ...next }) => shallow(prev, next) && shallow(before, after),
+);
 
 export function ChatTimeline({ threadId, readOnly = false }: { threadId: string; readOnly?: boolean }) {
   const narrow = useNarrow();
-  const entries = useAppStore((state) => state.details[threadId]?.entries) ?? EMPTY_ENTRIES;
+  const entries = useAppStore((state) => state.details[threadId]?.entries) ?? EMPTY;
   const entryTimestamps = useAppStore((state) => state.details[threadId]?.entryTimestamps);
   const entryOrigins = useAppStore((state) => state.details[threadId]?.entryOrigins);
   const state = useAppStore((state) => state.details[threadId]?.state) ?? null;
@@ -182,16 +100,16 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
   const waiting = state?.pending[0]?.kind ?? null;
 
   const [expand, dispatch] = useReducer(expandReducer, INITIAL_EXPAND);
-  const spans = state?.turns ?? EMPTY_SPANS;
+  const spans = state?.turns ?? EMPTY;
   const turnStartedAt = state?.turnStartedAt ?? null;
-  const checkpoints = state?.checkpoints ?? EMPTY_CHECKPOINTS;
-  const liveConfig = state?.config ?? EMPTY_CONFIG;
+  const checkpoints = state?.checkpoints ?? EMPTY;
+  const liveConfig = state?.config ?? EMPTY;
   const harness = useAppStore((store) => store.harnesses.find((info) => info.harness === thread?.harness));
   const threadEffort = thread?.effort ?? null;
   const threadModel = thread?.model ?? null;
   // A session whose agent is not running has no live config; the retry buttons fall back to the harness's own.
   const config = useMemo(
-    () => withHarnessOptions(liveConfig, harness, { effort: threadEffort, model: threadModel }, effortLabel),
+    () => withHarnessOptions(liveConfig, harness, { effort: threadEffort, model: threadModel }),
     [liveConfig, harness, threadEffort, threadModel],
   );
 
@@ -201,7 +119,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
 
   // What the user sent that the host has not shown yet goes at the end, as their own messages.
   const pending = usePendingSends(pendingFor(threadId));
-  const queued = state?.queued ?? EMPTY_QUEUED;
+  const queued = state?.queued ?? EMPTY;
   // A steer the host holds until the agent reads it shows here rather than in the queue dock. A notice m4code steers in
   // for the model (a usage warning) shows as its compact notice row, not as the user's words.
   const { settled, waiting: held, inline, arrived } = useMemo(() => {
@@ -244,7 +162,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
   );
   // Drawn after the fold, not folded with the turns: a message sent while a turn runs waits for the host, and must not
   // become the last turn and take the running one's header.
-  const pendingRows = useMemo<Extract<TimelineRow, { kind: "user" }>[]>(
+  const pendingRows = useMemo<Extract<LooseRow, { kind: "user" }>[]>(
     () =>
       [
         // Sent from another device, or before this conversation was opened here.
@@ -296,23 +214,16 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
 
   // Matches are counted across both rows and activity blocks so Find in Session highlights and scrolls to either.
   const matchedRows = useMemo(
-    () => (findOpen ? matchesForFolded(items, findQuery) : []),
+    () => (findOpen ? matchesForFolded(items, findQuery) : EMPTY),
     [findOpen, items, findQuery],
   );
-  const matchedSet = useMemo(() => (matchedRows.length === 0 ? null : new Set(matchedRows)), [matchedRows]);
   const matchKey = matchedRows.join(",");
   const matchCount = matchedRows.length;
   useEffect(() => {
-    if (readOnly) return;
-    useFind.getState().setCount(matchCount);
+    if (!readOnly) useFind.getState().setCount(matchCount);
   }, [matchCount, readOnly]);
-  // The last content item gets the wider bottom gap.
-  const lastRowIndex = useMemo(() => {
-    for (let at = items.length - 1; at >= 0; at -= 1) {
-      if (items[at]!.kind !== "starting") return at;
-    }
-    return -1;
-  }, [items]);
+  // The last content item gets the wider bottom gap; only the last item can be the starting line.
+  const lastRowIndex = items.length - (items.at(-1)?.kind === "starting" ? 2 : 1);
 
   // Track visible user openers so sending a message anchors that bubble at the top of the viewport, while
   // acknowledging a pending send (same visible count) does not restart the scroll.
@@ -323,7 +234,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
     userCount += 1;
     latestUserIndex = index;
   }
-  const loaded = entries !== EMPTY_ENTRIES;
+  const loaded = entries !== EMPTY;
   const [turn, setTurn] = useState({ loaded, count: userCount, anchored: !readOnly && pendingRows.length > 0 });
   if (turn.count !== userCount || turn.loaded !== loaded) {
     const newTurn = !readOnly && userCount > turn.count && (turn.loaded || pendingRows.length > 0);
@@ -376,10 +287,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
     }
     if (follow.current !== "sending") return;
     const { from, started } = slide.current;
-    const reduced =
-      typeof window !== "undefined" &&
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     let frame = 0;
     const move = () => {
       if (follow.current !== "sending") return;
@@ -440,8 +348,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
     const content = contentRef.current;
     if (!scroller || !content || !loaded) return;
     const syncEnd = () => {
-      if (follow.current === "latest") scroller.scrollTop = scroller.scrollHeight;
-      if (follow.current === "opening") scroller.scrollTop = scroller.scrollHeight;
+      if (follow.current === "latest" || follow.current === "opening") scroller.scrollTop = scroller.scrollHeight;
       setAtEnd(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 1);
     };
     syncEnd();
@@ -460,7 +367,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
     }
   }, [height, loaded]);
 
-  const onToggleFold = useCallback((key: string) => dispatch({ type: "toggle", key }), []);
+  const onToggle = useCallback((key: string) => dispatch({ type: "toggle", key }), []);
   const isStepOpen = useCallback((key: string) => isExpanded(expand, key), [expand]);
 
   // Ctrl+O opens every step (and every folded output); Esc stops the turn, as the old app's chat scope did.
@@ -473,7 +380,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
         (target.tagName === "TEXTAREA" || target.tagName === "INPUT" || target.isContentEditable);
       if (event.ctrlKey && !event.metaKey && !event.altKey && event.key.toLowerCase() === "o") {
         event.preventDefault();
-        dispatch({ type: "detail", value: !expand.detail });
+        dispatch({ type: "detail" });
         return;
       }
       if (event.key === "Escape" && !event.defaultPrevented && useFind.getState().open) {
@@ -484,14 +391,14 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
       if (event.key === "Escape" && !typing && busy && !event.defaultPrevented) {
         // An overlay or dialog that is open owns Escape: it closes (or the pane inside it steps back) instead of
         // stopping the turn behind it.
-        if (document.querySelector('[role="dialog"], [role="alertdialog"], [data-slot="backdrop"], [data-slot="dialog-overlay"]')) return;
+        if (overlayOpen()) return;
         event.preventDefault();
         void interruptThread(threadId);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [busy, expand.detail, readOnly, threadId]);
+  }, [busy, readOnly, threadId]);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -569,13 +476,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
                   } : undefined}
                   className={`px-6 ${lastEntryRow ? "pb-8" : item.kind === "row" && (item.row.kind === "user" || items[virtual.index + 1]?.kind === "changes") ? "pb-0" : "pb-4"}`}
                 >
-                  <div
-                    className={
-                      matchedSet !== null && matchedSet.has(virtual.index)
-                        ? `${COLUMN} rounded-[5px] bg-card`
-                        : COLUMN
-                    }
-                  >
+                  <div className={matchedRows.includes(virtual.index) ? `${COLUMN} rounded-[5px] bg-card` : COLUMN}>
                     {item.kind === "activity" ? (
                       <ActivityBlock
                         block={item.block}
@@ -585,8 +486,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
                         harness={thread?.harness}
                         full={expand.detail}
                         stepOpen={isStepOpen}
-                        onToggleBlock={onToggleFold}
-                        onToggleStep={onToggleFold}
+                        onToggle={onToggle}
                         waiting={item.block.live ? waiting : null}
                       />
                     ) : item.kind === "subagents" ? (
@@ -606,8 +506,8 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
                         threadId={threadId}
                         row={item.row}
                         streaming={item.streaming === true}
-                        checkpoints={item.row.kind === "user" ? checkpoints : EMPTY_CHECKPOINTS}
-                        config={item.row.kind === "user" ? config : EMPTY_CONFIG}
+                        checkpoints={item.row.kind === "user" ? checkpoints : EMPTY}
+                        config={item.row.kind === "user" ? config : EMPTY}
                         readOnly={readOnly}
                       />
                     )}

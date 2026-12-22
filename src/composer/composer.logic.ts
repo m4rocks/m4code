@@ -6,6 +6,7 @@ import type { Command } from "@/protocol/Command";
 import type { Harness } from "@/protocol/Harness";
 import type { HarnessInfo } from "@/protocol/HarnessInfo";
 import type { ThreadStatus } from "@/protocol/ThreadStatus";
+import type { FollowUp } from "@/settings/settings.logic";
 
 /**
  * Whether the box treats the session as busy. A pending approval reads as `needsYou`, not `working`, yet the turn
@@ -16,11 +17,9 @@ export function isBusy(status: ThreadStatus | null | undefined): boolean {
 }
 
 /** What a keypress in the composer should do. */
-export type KeyIntent = "send" | "queue" | "steer" | "newline" | "menu" | "none";
+type KeyIntent = "send" | "queue" | "steer" | "newline" | "menu" | "none";
 
-export type FollowUpBehavior = "queue" | "steer";
-
-export interface KeyPress {
+interface KeyPress {
   key: string;
   shiftKey: boolean;
   /** Command on macOS, Control elsewhere. */
@@ -28,7 +27,7 @@ export interface KeyPress {
   /** The thread is mid-turn: Enter uses `followUp` and Mod+Enter does the opposite. */
   working: boolean;
   /** Default follow-up action while a turn is running (defaults to `"queue"`). */
-  followUp?: FollowUpBehavior;
+  followUp?: FollowUp;
   /** Slash commands always queue while a turn runs so they never replace the agent's task. */
   isSlash?: boolean;
   /** False for harnesses whose adapter declares `queueOnly` steering. */
@@ -56,9 +55,9 @@ export function resolveKeyIntent(press: KeyPress): KeyIntent {
   if (press.enterNewline && !press.modKey) return "newline";
   if (!press.working) return "send";
   if (press.isSlash || press.canSteer === false) return "queue";
-  const primary: FollowUpBehavior = press.followUp ?? "queue";
-  const opposite: FollowUpBehavior = primary === "steer" ? "queue" : "steer";
-  return press.modKey && !press.enterNewline ? opposite : primary;
+  const primary = press.followUp ?? "queue";
+  if (!press.modKey || press.enterNewline) return primary;
+  return primary === "steer" ? "queue" : "steer";
 }
 
 /** `⌘` on a Mac, `Ctrl` elsewhere; the hint under the box names the steering chord. */
@@ -68,31 +67,24 @@ export function modifierLabel(agent: string): string {
 
 export type TriggerKind = "slash" | "mention";
 
-/** An open menu's token in the draft: where it starts, where the caret is, and what has been typed after it. */
-export interface Trigger {
+/** An open menu's token in the draft: where it starts, and what has been typed after it. */
+interface Trigger {
   kind: TriggerKind;
   query: string;
   start: number;
-  end: number;
 }
 
 /** A mention starts a word, so the character before `@` has to be one of these (or nothing at all). */
 const MENTION_BOUNDARY = /[\s([{,"'`]/;
 
-/** Agent commands and `@` paths only make sense where they are typed: `/` opens the menu at the message start. */
-export function detectTrigger(text: string, caret: number): Trigger | null {
-  const before = text.slice(0, caret);
-  if (before.startsWith("/")) {
-    const match = /^\/(\S*)$/.exec(before);
-    return match ? { kind: "slash", query: match[1], start: 0, end: caret } : null;
-  }
+/** The trigger the text before the caret ends in: `/` opens its menu only where the text starts. */
+export function detectTrigger(before: string): Trigger | null {
+  if (before.startsWith("/")) return /\s/.test(before) ? null : { kind: "slash", query: before.slice(1), start: 0 };
   const at = before.lastIndexOf("@");
   if (at === -1) return null;
   const query = before.slice(at + 1);
-  if (/\s/.test(query)) return null;
-  const previous = at === 0 ? "" : before[at - 1];
-  if (previous && !MENTION_BOUNDARY.test(previous)) return null;
-  return { kind: "mention", query, start: at, end: caret };
+  if (/\s/.test(query) || (at > 0 && !MENTION_BOUNDARY.test(before[at - 1]!))) return null;
+  return { kind: "mention", query, start: at };
 }
 
 /**
@@ -118,18 +110,10 @@ const MENU_LIMIT = 20;
 
 function ranked<T>(items: T[], query: string, value: (item: T) => string): T[] {
   const needle = query.toLowerCase();
-  if (!needle) return items.slice(0, MENU_LIMIT);
-  const starts: T[] = [];
-  const contains: T[] = [];
-  for (const item of items) {
-    const haystack = value(item).toLowerCase();
-    if (haystack.startsWith(needle)) starts.push(item);
-    else if (haystack.includes(needle)) contains.push(item);
-  }
-  return [...starts, ...contains].slice(0, MENU_LIMIT);
+  const found = items.map((item) => ({ item, at: value(item).toLowerCase().indexOf(needle) })).filter(({ at }) => at !== -1);
+  return [...found.filter(({ at }) => at === 0), ...found.filter(({ at }) => at > 0)].slice(0, MENU_LIMIT).map(({ item }) => item);
 }
 
-/** The agent's slash commands for the typed query. */
 /**
  * The slash commands a box offers: its session's own once the agent has said what it has, and until then (a new
  * session, or one whose agent is still starting) what the harness's last session advertised.
@@ -143,6 +127,7 @@ export function commandsFor(
   return harnesses.find((info) => info.harness === harness)?.commands ?? session ?? [];
 }
 
+/** The agent's slash commands for the typed query. */
 export function slashRows(commands: Command[], query: string): MenuRow[] {
   return ranked(commands, query, (command) => command.name).map((command) => ({
     key: `slash:${command.name}`,
@@ -156,7 +141,7 @@ export function slashRows(commands: Command[], query: string): MenuRow[] {
  * What an `@` query asks for: `@#parse` a symbol by name; `@src/main.rs:12` or `@src/main.rs:12-30` a file at a line
  * or a range; anything else a file or a session by name.
  */
-export type MentionQuery =
+type MentionQuery =
   | { kind: "symbol"; name: string }
   | { kind: "path"; path: string; line: number | null; endLine: number | null };
 
@@ -216,7 +201,6 @@ export function mentionRows({
   }
   const at = lineLabel(parsed.line, parsed.endLine);
   const files: MenuRow[] = ranked(paths, parsed.path, (path) => path)
-    .slice()
     .sort((left, right) => left.length - right.length || left.localeCompare(right))
     .map((path) => {
       const cut = path.lastIndexOf("/");
@@ -252,10 +236,6 @@ export function stepIndex(index: number, delta: number, length: number): number 
 export function clampIndex(index: number, length: number): number {
   if (length <= 0) return 0;
   return Math.min(Math.max(index, 0), length - 1);
-}
-
-export function hasSendableContent(text: string, attachmentCount: number): boolean {
-  return text.trim().length > 0 || attachmentCount > 0;
 }
 
 /** The slice of `localStorage` drafts use, so tests can hand in a fake. */

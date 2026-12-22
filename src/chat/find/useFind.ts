@@ -1,6 +1,6 @@
 import { create } from "zustand";
 
-import { stepped } from "./find.logic";
+import { clampIndex, stepIndex } from "@/composer/composer.logic";
 
 /**
  * Find in session, shared between the right sidebar's row, the bar over the conversation and the timeline that
@@ -31,6 +31,6 @@ export const useFind = create<FindState>((set) => ({
   openFind: () => set({ open: true }),
   close: () => set({ open: false, query: "", cursor: 0, count: 0 }),
   setQuery: (query) => set({ query, cursor: 0 }),
-  step: (delta) => set((state) => ({ cursor: stepped(state.cursor, delta, state.count) })),
-  setCount: (count) => set((state) => ({ count, cursor: count === 0 ? 0 : Math.min(state.cursor, count - 1) })),
+  step: (delta) => set((state) => ({ cursor: stepIndex(state.cursor, delta, state.count) })),
+  setCount: (count) => set((state) => ({ count, cursor: clampIndex(state.cursor, count) })),
 }));

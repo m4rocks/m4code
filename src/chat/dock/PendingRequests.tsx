@@ -1,5 +1,5 @@
 import { Check, TriangleAlert } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { useGitStatus } from "@/context/useGitStatus";
 import { lastPathSegment } from "@/lib/path";
@@ -16,6 +16,7 @@ import { Textarea } from "@/ui/textarea";
 
 import { commandEffects } from "./command.logic";
 import { respondApproval, respondQuestion } from "../actions";
+import { overlayOpen } from "../parts";
 import { collectAnswers, type Answer } from "./question.logic";
 import { Kbd } from "@/ui/kbd";
 
@@ -38,11 +39,9 @@ function isChoice(field: ElicitationField): boolean {
 
 /** One tally of what the card holds selected, across every field. */
 function chosenCount(fields: ElicitationField[], answers: Record<string, Answer>): number {
-  return fields.reduce((total, field) => {
-    const value = answers[field.field];
-    if (Array.isArray(value)) return total + value.length;
-    if (typeof value === "string" && value.trim() !== "") return total + 1;
-    return total;
+  return fields.reduce((total, { field }) => {
+    const value = answers[field];
+    return total + (Array.isArray(value) ? value.length : value === undefined ? 0 : 1);
   }, 0);
 }
 
@@ -68,7 +67,7 @@ function OptionRow({
 }: {
   index: number;
   title: string;
-  description?: string | null;
+  description: string | null;
   checked: boolean;
   multi: boolean;
   onChoose: () => void;
@@ -159,28 +158,6 @@ function ApprovalButton({ index, name, title, tone, onChoose }: {
   );
 }
 
-function SubmitButton({
-  count,
-  disabled,
-  onClick,
-}: {
-  count: number;
-  disabled: boolean;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      disabled={disabled}
-      onClick={onClick}
-      className="flex h-[26px] shrink-0 items-center gap-[6px] rounded-[6px] bg-primary px-[10px] text-[13px] font-medium text-primary-foreground outline-none hover:bg-primary-hover disabled:pointer-events-none disabled:bg-secondary disabled:text-subtle-foreground"
-    >
-      <Check className="size-[13px]" aria-hidden />
-      {count === 0 ? "Submit" : `Submit (${count})`}
-    </button>
-  );
-}
-
 /** An elicitation field that is not a choice list: a line, a number, a paragraph or a switch. */
 function FieldControl({
   field,
@@ -195,7 +172,7 @@ function FieldControl({
     return (
       <Switch
         checked={value === true}
-        onCheckedChange={(checked) => onChange(checked)}
+        onCheckedChange={onChange}
         aria-label={field.title}
       />
     );
@@ -236,29 +213,18 @@ export function PendingRequestCard({
   /** The message box under the card takes an answer of the user's own, so the card needs no field for one. */
   answeredBelow?: boolean;
 }) {
-  const request = requests[0];
+  const request = requests[0]!;
   // Answers belong to one request: when the agent moves on to the next one, the card starts empty again.
-  const [draft, setDraft] = useState<{ id: string | null; answers: Record<string, Answer> }>({
-    id: request?.id ?? null,
-    answers: {},
-  });
-  if (draft.id !== (request?.id ?? null)) setDraft({ id: request?.id ?? null, answers: {} });
+  const [draft, setDraft] = useState<{ id: string; answers: Record<string, Answer> }>({ id: request.id, answers: {} });
+  if (draft.id !== request.id) setDraft({ id: request.id, answers: {} });
   const answers = draft.answers;
   // A lasting grant is asked for twice: the first press spells out what it covers.
   const [granting, setGranting] = useState<{ request: string; option: string } | null>(null);
   const setAnswers = (update: (current: Record<string, Answer>) => Record<string, Answer>) =>
     setDraft((current) => ({ id: current.id, answers: update(current.answers) }));
 
-  const choices =
-    request.kind === "permission"
-      ? request.options.map((option) => ({
-          id: option.id,
-          name: option.name,
-          description: null as string | null,
-          kind: option.kind,
-        }))
-      : [];
-  const lasting = granting !== null && granting.request === request?.id ? choices.find((choice) => choice.id === granting.option) : undefined;
+  const choices = request.kind === "permission" ? request.options : [];
+  const lasting = granting?.request === request.id ? choices.find((choice) => choice.id === granting.option) : undefined;
   const answerApproval = (option: { id: string; kind: string }) => {
     if (option.kind === "allow_always") setGranting({ request: request.id, option: option.id });
     else void respondApproval(threadId, request.id, option.id);
@@ -269,29 +235,13 @@ export function PendingRequestCard({
   const response = collectAnswers(fields, answers);
   const canSubmit = Object.keys(response).length > 0;
 
-  /** Every option the card offers, in key order: permissions first, then each question's options. */
-  const numbered: { field: string | null; value: string }[] = [
-    ...choices.map((choice) => ({ field: null, value: choice.id })),
-    ...choiceFields.flatMap((field) =>
-      field.options.map((option) => ({ field: field.field, value: option.value })),
-    ),
-  ];
-
   const decline = () => {
-    if (lasting !== undefined) {
-      setGranting(null);
-      return;
-    }
-    if (request.kind === "permission") void respondApproval(threadId, request.id, null);
+    if (lasting !== undefined) setGranting(null);
+    else if (request.kind === "permission") void respondApproval(threadId, request.id, null);
     else void respondQuestion(threadId, request.id, null);
   };
 
   const submit = () => {
-    if (request.kind === "permission") {
-      const picked = choices.find((choice) => !isReject(choice.kind))?.id ?? choices[0]?.id;
-      if (picked !== undefined) void respondApproval(threadId, request.id, picked);
-      return;
-    }
     if (canSubmit) void respondQuestion(threadId, request.id, response);
   };
 
@@ -302,7 +252,8 @@ export function PendingRequestCard({
         if (field.note) delete next[field.note.field];
         return next;
       }
-      const existing = Array.isArray(current[field.field]) ? (current[field.field] as string[]) : [];
+      const held = current[field.field];
+      const existing = Array.isArray(held) ? held : [];
       return {
         ...current,
         [field.field]: existing.includes(value)
@@ -312,88 +263,56 @@ export function PendingRequestCard({
     });
   };
 
-  const latestKeyRef = useRef({
-    embedded,
-    request,
-    threadId,
-    numbered,
-    choiceFields,
-    decline,
-    submit,
-    choose,
-    choices,
-    lasting,
-    answerApproval,
-  });
-  useEffect(() => {
-    latestKeyRef.current = {
-      embedded,
-      request,
-      threadId,
-      numbered,
-      choiceFields,
-      decline,
-      submit,
-      choose,
-      choices,
-      lasting,
-      answerApproval,
-    };
-  });
+  /** Every option the card offers, in key order: permissions first, then each question's options. */
+  const numbered = [
+    ...choices.map((choice) => ({
+      field: null as string | null,
+      pick: () => {
+        if (lasting === undefined) answerApproval(choice);
+      },
+    })),
+    ...choiceFields.flatMap((field) =>
+      field.options.map((option) => ({ field: field.field, pick: () => choose(field, option.value) })),
+    ),
+  ];
 
   const cardRef = useRef<HTMLDivElement>(null);
 
   // Digits, Enter and Esc, as the old app's chat scope handled them; a focused field keeps its own keys.
+  const onKey = useEffectEvent((event: KeyboardEvent) => {
+    // A dialog or overlay that is open owns the keyboard: a digit, Enter or Esc there must never answer the
+    // request behind it (Settings approving an agent action is the case this guards).
+    if (event.defaultPrevented || overlayOpen()) return;
+    const target = event.target as HTMLElement | null;
+    // A card in a subagent's pane only takes keys while focused, so one keystroke never answers both it and the
+    // conversation's card, which keeps Esc and the digits. Two conversation cards also need focus to choose.
+    const focused = target instanceof Node && cardRef.current?.contains(target);
+    if (!focused && (embedded || document.querySelectorAll('[data-pending-request="chat"]').length > 1)) return;
+    // A key pressed inside another card belongs to that card alone.
+    if (!focused && target instanceof Element && target.closest("[data-pending-request]")) return;
+    if (target?.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target?.tagName ?? "")) return;
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      decline();
+    } else if (/^[1-9]$/.test(event.key)) {
+      const at = Number(event.key) - 1;
+      const picked = numbered[at];
+      if (!picked) return;
+      event.preventDefault();
+      picked.pick();
+      // The key may pick an option scrolled out of the list; bring it into view so the choice is seen.
+      if (picked.field !== null) cardRef.current?.querySelector(`[data-option="${at}"]`)?.scrollIntoView({ block: "nearest" });
+    } else if (event.key === "Enter" && request.kind === "question" && target?.tagName !== "BUTTON") {
+      event.preventDefault();
+      submit();
+    }
+  });
   useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      const current = latestKeyRef.current;
-      if (!current.request) return;
-      // A dialog or overlay that is open owns the keyboard: a digit, Enter or Esc there must never answer the
-      // request behind it (Settings approving an agent action is the case this guards).
-      if (event.defaultPrevented) return;
-      if (document.querySelector('[role="dialog"], [role="alertdialog"], [data-slot="backdrop"], [data-slot="dialog-overlay"]')) return;
-      const target = event.target as HTMLElement | null;
-      // A card in a subagent's pane only takes keys while focused, so one keystroke never answers both it and the
-      // conversation's card, which keeps Esc and the digits. Two conversation cards also need focus to choose.
-      const focused = target instanceof Node && cardRef.current?.contains(target);
-      if (!focused && (current.embedded || document.querySelectorAll('[data-pending-request="chat"]').length > 1)) return;
-      // A key pressed inside another card belongs to that card alone.
-      if (!focused && target instanceof Element && target.closest("[data-pending-request]")) return;
-      if (target?.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target?.tagName ?? "")) return;
-      if (event.metaKey || event.ctrlKey || event.altKey) return;
-      if (event.key === "Escape") {
-        event.preventDefault();
-        current.decline();
-        return;
-      }
-      if (/^[1-9]$/.test(event.key)) {
-        const picked = current.numbered[Number(event.key) - 1];
-        if (!picked) return;
-        event.preventDefault();
-        if (picked.field === null) {
-          const option = current.choices.find((choice) => choice.id === picked.value);
-          if (option && current.lasting === undefined) current.answerApproval(option);
-          return;
-        }
-        const field = current.choiceFields.find((entry) => entry.field === picked.field);
-        if (field) current.choose(field, picked.value);
-        // The key may pick an option scrolled out of the list; bring it into view so the choice is seen.
-        cardRef.current
-          ?.querySelector(`[data-option="${Number(event.key) - 1}"]`)
-          ?.scrollIntoView({ block: "nearest" });
-        return;
-      }
-      if (event.key === "Enter" && current.request.kind === "question" && target?.tagName !== "BUTTON") {
-        event.preventDefault();
-        current.submit();
-      }
-    };
     // Capture phase: the old app declined a pending question before Escape reached the turn that queued it.
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, []);
-
-  if (!request) return null;
 
   const selected = chosenCount(choiceFields, response);
   const digits = numbered.length === 1 ? "1" : `1–${Math.min(9, numbered.length)}`;
@@ -404,6 +323,12 @@ export function PendingRequestCard({
   // A one-question form often names its field with the question itself (m4code's own ask tools always do); the card's
   // title already says it.
   const repeatsTitle = (label: string) => label.trim() === request.title.trim();
+
+  const declineButton = (
+    <button type="button" className="text-[13px] text-muted-foreground hover:text-foreground" onClick={decline}>
+      Decline
+    </button>
+  );
 
   return (
     // The title and the actions stay put; only the options scroll, on the app's own scrollbar. A long title scrolls
@@ -421,11 +346,13 @@ export function PendingRequestCard({
           ) : null}
         </div>
         {command === null ? null : (
-          <pre className="mx-3 mb-3 rounded-[8px] bg-inset px-[10px] py-[8px] font-mono text-[13px] leading-5 whitespace-pre-wrap text-foreground select-text">
-            {command}
-          </pre>
+          <>
+            <pre className="mx-3 mb-3 rounded-[8px] bg-inset px-[10px] py-[8px] font-mono text-[13px] leading-5 whitespace-pre-wrap text-foreground select-text">
+              {command}
+            </pre>
+            <CommandContext threadId={threadId} command={command} />
+          </>
         )}
-        {command === null ? null : <CommandContext threadId={threadId} command={command} />}
       </ScrollArea>
 
       <ScrollArea className="flex min-h-0 flex-1 flex-col" viewportClassName="overscroll-contain">
@@ -456,59 +383,57 @@ export function PendingRequestCard({
           ) : null}
 
           {choiceFields.length > 0 ? (
-            <div className="min-w-0">
-              <div className="flex flex-col gap-[10px]">
-                {choiceFields.map((field) => {
-                  const base = numbered.findIndex((entry) => entry.field === field.field);
-                  const value = answers[field.field];
-                  const note = field.note?.field;
-                  const custom = note ? answers[note] : undefined;
-                  return (
-                    <div key={field.field} className="flex flex-col gap-[6px]">
-                      {repeatsTitle(field.title) ? null : (
-                        <span className="text-[13px] font-medium text-muted-foreground">{field.title}</span>
-                      )}
-                      {field.options.map((option, index) => (
-                        <OptionRow
-                          key={option.value}
-                          index={base + index}
-                          title={option.label}
-                          description={option.description}
-                          checked={
-                            Array.isArray(value)
-                              ? value.includes(option.value)
-                              : value === option.value
+            <div className="flex min-w-0 flex-col gap-[10px]">
+              {choiceFields.map((field) => {
+                const base = numbered.findIndex((entry) => entry.field === field.field);
+                const value = answers[field.field];
+                const note = field.note?.field;
+                const custom = note ? answers[note] : undefined;
+                return (
+                  <div key={field.field} className="flex flex-col gap-[6px]">
+                    {repeatsTitle(field.title) ? null : (
+                      <span className="text-[13px] font-medium text-muted-foreground">{field.title}</span>
+                    )}
+                    {field.options.map((option, index) => (
+                      <OptionRow
+                        key={option.value}
+                        index={base + index}
+                        title={option.label}
+                        description={option.description}
+                        checked={
+                          Array.isArray(value)
+                            ? value.includes(option.value)
+                            : value === option.value
+                        }
+                        multi={field.kind === "MultiChoice"}
+                        onChoose={() => choose(field, option.value)}
+                      />
+                    ))}
+                    {note === undefined || answeredBelow ? null : (
+                      <Input
+                        value={typeof custom === "string" ? custom : ""}
+                        onChange={(event) => {
+                          const text = event.currentTarget.value;
+                          setAnswers((current) => {
+                            const next = { ...current, [note]: text };
+                            if (field.kind === "Choice") delete next[field.field];
+                            return next;
+                          });
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                            event.preventDefault();
+                            submit();
                           }
-                          multi={field.kind === "MultiChoice"}
-                          onChoose={() => choose(field, option.value)}
-                        />
-                      ))}
-                      {note === undefined || answeredBelow ? null : (
-                        <Input
-                          value={typeof custom === "string" ? custom : ""}
-                          onChange={(event) => {
-                            const text = event.currentTarget.value;
-                            setAnswers((current) => {
-                              const next = { ...current, [note]: text };
-                              if (field.kind === "Choice") delete next[field.field];
-                              return next;
-                            });
-                          }}
-                          onKeyDown={(event) => {
-                            if (event.key === "Enter" && !event.nativeEvent.isComposing) {
-                              event.preventDefault();
-                              submit();
-                            }
-                          }}
-                          placeholder="Or type your own answer"
-                          aria-label={`${field.title}: your own answer`}
-                          className="h-[28px] text-[13.5px]"
-                        />
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
+                        }}
+                        placeholder="Or type your own answer"
+                        aria-label={`${field.title}: your own answer`}
+                        className="h-[28px] text-[13.5px]"
+                      />
+                    )}
+                  </div>
+                );
+              })}
             </div>
           ) : null}
 
@@ -539,14 +464,16 @@ export function PendingRequestCard({
             <Kbd>Esc</Kbd> to decline
           </Hints>
           <div className="ml-auto flex items-center gap-3">
-            <button type="button" className="text-[13px] text-muted-foreground hover:text-foreground" onClick={decline}>
-              Decline
-            </button>
-            <SubmitButton
-              count={selected}
+            {declineButton}
+            <button
+              type="button"
               disabled={!canSubmit}
               onClick={submit}
-            />
+              className="flex h-[26px] shrink-0 items-center gap-[6px] rounded-[6px] bg-primary px-[10px] text-[13px] font-medium text-primary-foreground outline-none hover:bg-primary-hover disabled:pointer-events-none disabled:bg-secondary disabled:text-subtle-foreground"
+            >
+              <Check className="size-[13px]" aria-hidden />
+              {selected === 0 ? "Submit" : `Submit (${selected})`}
+            </button>
           </div>
         </div>
       ) : (
@@ -556,7 +483,7 @@ export function PendingRequestCard({
             <Kbd>{digits}</Kbd> to choose
             <Kbd>Esc</Kbd> {lasting === undefined ? "to decline" : "to go back"}
           </Hints>
-          {embedded && !choices.some((choice) => isReject(choice.kind)) && <button type="button" className="text-[13px] text-muted-foreground hover:text-foreground" onClick={decline}>Decline</button>}
+          {embedded && !choices.some((choice) => isReject(choice.kind)) && declineButton}
         </div>
       )}
     </div>

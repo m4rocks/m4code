@@ -33,23 +33,21 @@ const TONES: Record<Permission, string> = {
 export function PermissionChip({
   value,
   allowed,
-  disabled,
-  compact = false,
+  compact,
   onPick,
 }: {
   value: Permission | null;
   /** The modes the session's harness can run; the others stay listed but cannot be picked. */
   allowed?: readonly Permission[];
-  disabled?: boolean;
   /** In a phone's toolbar beside other chips: just its lock, whose shape and colour say the mode. */
-  compact?: boolean;
+  compact: boolean;
   onPick: (permission: Permission) => void;
 }) {
   const Icon = ICONS[value ?? "read-only"];
   const mode = value === null ? "Agent default" : permissionLabel(value);
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild disabled={disabled}>
+      <DropdownMenuTrigger asChild>
         <ComposerChip tone="ghost" aria-label="Permission mode" title={mode} className="max-md:px-0">
           <Icon
             aria-hidden

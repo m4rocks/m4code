@@ -19,32 +19,24 @@ import { Checkbox } from "@/ui/checkbox";
  * states the truncation outright and the checkbox offers the files.
  */
 export function RewindDialog({
-  open,
   threadId,
   ordinal,
-  title,
-  prompt = null,
-  restoreFiles,
-  onRestoreFilesChange,
-  busy = false,
+  prompt,
   onConfirm,
-  onOpenChange,
+  onClose,
 }: {
-  open: boolean;
   threadId: string;
   /** The checkpoint the files would go back to. */
   ordinal: number;
-  title: string;
-  /** First line of the turn's prompt, when there is one, so the reader knows which turn this is. */
-  prompt?: string | null;
-  restoreFiles: boolean;
-  onRestoreFilesChange: (next: boolean) => void;
-  busy?: boolean;
-  onConfirm: () => void;
-  onOpenChange: (open: boolean) => void;
+  /** The turn's prompt, so the reader knows which turn this is. */
+  prompt: string;
+  /** `files`: whether the files go back too. The dialog has closed by then. */
+  onConfirm: (files: boolean) => void;
+  onClose: () => void;
 }) {
+  const [restoreFiles, setRestoreFiles] = useState(true);
   // Messages sent before the composer stopped escaping markdown hold `ask\_user`; the preview shows what was typed.
-  const preview = (prompt?.trim() ?? "").replace(/\\([\\`*_[\]~])/g, "$1");
+  const preview = prompt.trim().replace(/\\([\\`*_[\]~])/g, "$1");
   // Restoring puts the whole folder back, edits of the reader's own and other sessions' included, so it says which.
   const [files, setFiles] = useState<string[] | null>(null);
   useEffect(() => {
@@ -58,17 +50,17 @@ export function RewindDialog({
     };
   }, [threadId, ordinal]);
   return (
-    <AlertDialog open={open} onOpenChange={onOpenChange}>
+    <AlertDialog open onOpenChange={onClose}>
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>{title}</AlertDialogTitle>
+          <AlertDialogTitle>Rewind to before this message?</AlertDialogTitle>
           <AlertDialogDescription>
             Rewind to before this turn: the messages after it are removed.
           </AlertDialogDescription>
         </AlertDialogHeader>
         <div className="flex flex-col gap-2">
           <label className="flex items-center gap-2 text-xs text-foreground">
-            <Checkbox checked={restoreFiles} onCheckedChange={(checked) => onRestoreFilesChange(checked === true)} />
+            <Checkbox checked={restoreFiles} onCheckedChange={(checked) => setRestoreFiles(checked === true)} />
             Also restore the files to how they were
           </label>
           {restoreFiles && files !== null ? (
@@ -100,7 +92,7 @@ export function RewindDialog({
         </div>
         <AlertDialogFooter>
           <AlertDialogCancel>Keep the conversation</AlertDialogCancel>
-          <AlertDialogAction variant="destructive" disabled={busy} onClick={onConfirm}>
+          <AlertDialogAction variant="destructive" onClick={() => onConfirm(restoreFiles)}>
             Rewind
           </AlertDialogAction>
         </AlertDialogFooter>

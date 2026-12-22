@@ -1,9 +1,7 @@
-import { cn } from "@/lib/utils";
-
 import { Kbd } from "@/ui/kbd";
 
 /** How many lines a closed block shows before it folds. */
-export const FOLDED_LINES = 6;
+const FOLDED_LINES = 6;
 
 /**
  * The old app's `code_block`: monospace on the window's own darker surface, a label row in the card above it, and,
@@ -13,20 +11,13 @@ export function CodeBlock({
   label,
   lines,
   hidden = 0,
-  className,
 }: {
   label?: string | null;
   lines: string[];
   hidden?: number;
-  className?: string;
 }) {
   return (
-    <div
-      className={cn(
-        "flex flex-col overflow-hidden rounded-[8px] bg-card font-mono text-[13px]",
-        className,
-      )}
-    >
+    <div className="flex flex-col overflow-hidden rounded-[8px] bg-card font-mono text-[13px]">
       {label ? (
         <div className="bg-card-header px-[9px] py-[4px] text-[12.5px] text-muted-foreground">
           {label}
@@ -57,13 +48,10 @@ export function outputBlock(
   label: string | null,
   text: string,
   full: boolean,
-  folded = FOLDED_LINES,
 ): { label: string | null; lines: string[]; hidden: number } {
   const all = text.replace(/\n+$/, "").split("\n");
-  if (full || all.length <= folded) return { label, lines: all, hidden: 0 };
-  const start = label === null ? 0 : all.length - folded;
-  const lines = all.slice(start, start + folded);
-  const title =
-    start > 0 ? `${label ?? "Output"} from line ${start + 1}` : label;
-  return { label: title, lines, hidden: all.length - folded };
+  const hidden = all.length - FOLDED_LINES;
+  if (full || hidden <= 0) return { label, lines: all, hidden: 0 };
+  if (label === null) return { label, lines: all.slice(0, FOLDED_LINES), hidden };
+  return { label: `${label} from line ${hidden + 1}`, lines: all.slice(hidden), hidden };
 }

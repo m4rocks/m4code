@@ -2,10 +2,8 @@ import { CornerDownRight } from "lucide-react";
 import { useState } from "react";
 
 import { api } from "@/runtime/api";
-import { usePendingSends } from "@/runtime/pendingSends";
-import { useAppStore } from "@/runtime/store";
 
-import { continueFreshThread, notifyFailure } from "../actions";
+import { continueFreshThread, notifyFailure, showPending } from "../actions";
 import type { Suggestion } from "../markdown/suggestions.logic";
 
 /**
@@ -32,20 +30,11 @@ export function SuggestionsDock({
       setSending(false);
       return;
     }
-    const pendingId = usePendingSends.getState().add({
-      threadId,
-      text: suggestion.text,
-      after: useAppStore.getState().details[threadId]?.entries.length ?? 0,
-    });
+    const takeBack = showPending(threadId, suggestion.text);
     try {
-      await api.sendMessage({
-        threadId,
-        text: suggestion.text,
-        attachments: [],
-        steer: false,
-      });
+      await api.sendMessage({ threadId, text: suggestion.text, attachments: [], steer: false });
     } catch (error) {
-      usePendingSends.getState().remove(threadId, [pendingId]);
+      takeBack();
       notifyFailure("Could not send suggestion", error);
       setSending(false);
     }

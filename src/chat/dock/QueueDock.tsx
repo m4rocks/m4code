@@ -6,13 +6,12 @@ import { usePicture } from "@/components/InlineBadge";
 import { parseReferences } from "@/composer/editor/references.logic";
 import { cn } from "@/lib/utils";
 import type { QueuedMessage } from "@/protocol/QueuedMessage";
-import { api } from "@/runtime/api";
-import { useAppStore, patchThreadStateOptimistic } from "@/runtime/store";
+import { useAppStore } from "@/runtime/store";
 import { Badge } from "@/ui/badge";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/ui/collapsible";
 
-import { editQueuedInComposer, notifyFailure, sendQueuedNow } from "../actions";
-import { firstLine } from "../markdown/markdown.logic";
+import { editQueuedInComposer, removeQueued, sendQueuedNow } from "../actions";
+import { firstLine, plural } from "../markdown/markdown.logic";
 import { shownText } from "../message/retry.logic";
 import { isHiddenPrompt } from "../timeline/report.logic";
 
@@ -62,7 +61,7 @@ function QueueImage({ threadId, id, name, compact = false }: {
       </button>
       {open && src ? (
         <ImageViewer
-          open={open}
+          open
           onOpenChange={setOpen}
           src={src}
           alt={name}
@@ -92,25 +91,10 @@ function QueueRow({
 }) {
   const [busy, setBusy] = useState(false);
 
-  const edit = async () => {
+  const run = async (work: Promise<unknown>) => {
     setBusy(true);
-    await editQueuedInComposer(threadId, message);
+    await work;
     setBusy(false);
-  };
-
-  const remove = async () => {
-    const rollback = patchThreadStateOptimistic(threadId, (state) => ({
-      ...state,
-      queued: state.queued.filter((item) => item.id !== message.id),
-    }));
-    setBusy(true);
-    try {
-      await api.removeQueued(threadId, message.id);
-    } catch (error) {
-      rollback?.();
-      notifyFailure("Could not remove the queued message", error);
-      setBusy(false);
-    }
   };
 
   const { text, images } = queueContent(message);
@@ -140,7 +124,7 @@ function QueueRow({
             className="h-5 w-fit gap-1 rounded-md bg-secondary px-1.5 text-[12px] font-normal text-muted-foreground"
           >
             <Paperclip className="size-2.5" aria-hidden />
-            {`${attachmentCount} ${attachmentCount === 1 ? "attachment" : "attachments"}`}
+            {plural(attachmentCount, "attachment")}
           </Badge>
         ) : null}
       </div>
@@ -152,11 +136,7 @@ function QueueRow({
           title={canSteer ? "Send now" : (steeringReason ?? "Steering is unavailable for this agent")}
           disabled={busy || !canSteer}
           onClick={() => void sendQueuedNow(threadId, message)}
-          className={cn(
-            "inline-flex h-6 shrink-0 cursor-pointer items-center justify-center gap-1 rounded-md bg-secondary px-2 text-[12.5px] text-muted-foreground transition-colors outline-none",
-            "hover:border-ring hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring",
-            "disabled:pointer-events-none disabled:opacity-40",
-          )}
+          className={cn(iconAction, "w-auto gap-1 bg-secondary px-2 text-[12.5px] text-muted-foreground")}
         >
           <Send className="size-3.5" aria-hidden />
           <span className="hidden sm:inline">Send now</span>
@@ -166,7 +146,7 @@ function QueueRow({
           aria-label="Edit the queued message"
           title="Edit in the message box"
           disabled={busy}
-          onClick={() => void edit()}
+          onClick={() => void run(editQueuedInComposer(threadId, message))}
           className={iconAction}
         >
           <Pencil className="size-3.5" aria-hidden />
@@ -176,7 +156,7 @@ function QueueRow({
           aria-label="Remove the queued message"
           title="Remove"
           disabled={busy}
-          onClick={() => void remove()}
+          onClick={() => void run(removeQueued(threadId, message.id))}
           className={cn(iconAction, "hover:text-destructive")}
         >
           <X className="size-3.5" aria-hidden />
@@ -197,23 +177,19 @@ export function QueueDock({
 }) {
   const queued = rawQueued.filter((message) => !isHiddenPrompt(message.text));
   const [tray, setTray] = useState({ count: queued.length, open: queued.length > 0 });
-  const harness = useAppStore((state) => state.threads[threadId]?.harness ?? null);
-  const harnessInfo = useAppStore((state) =>
-    harness === null ? undefined : state.harnesses.find((info) => info.harness === harness),
-  );
+  const harnessInfo = useAppStore((state) => state.harnesses.find((info) => info.harness === state.threads[threadId]?.harness));
   const canSteer = !running || harnessInfo?.steering !== "queueOnly";
   const steeringReason = harnessInfo?.steeringReason ?? null;
 
   // A message joining the queue opens the tray, so a queued send is never silent. Adjusted here rather than in an
   // effect: the count is what decides, and it is already known.
   if (tray.count !== queued.length) {
-    setTray({ count: queued.length, open: queued.length > tray.count ? true : tray.open });
+    setTray({ count: queued.length, open: queued.length > tray.count || tray.open });
   }
 
   if (queued.length === 0) return null;
   const open = tray.open;
-  const next = queued[0]!;
-  const preview = open ? null : queueContent(next);
+  const preview = open ? null : queueContent(queued[0]!);
 
   return (
     <Collapsible

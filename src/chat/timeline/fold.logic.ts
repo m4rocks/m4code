@@ -1,9 +1,9 @@
 import type { ToolCall } from "@/protocol/ToolCall";
 import type { TurnSpan } from "@/protocol/TurnSpan";
 
-import { noticeStep, type NoticeStepInfo } from "./notice.logic";
+import { noticeStep, parseSubagentNotice, type NoticeStepInfo } from "./notice.logic";
 import { retainedReplies } from "./reply.logic";
-import { extractSpawnToolRef, isSubagentSpawnTool, parseSubagentNotice } from "./subagentNotice.logic";
+import { extractSpawnToolRef, isSubagentSpawnTool } from "./subagentNotice.logic";
 import type { TimelineRow } from "./timeline.logic";
 
 /**
@@ -53,14 +53,14 @@ export interface ActivityBlockData {
 export type SubagentNoticeRow = Extract<TimelineRow, { kind: "notice" }>;
 
 export interface SubagentGroupData {
-  key: string;
-  /** Expand key in `ExpandState` (`subagents:<firstNoticeIndex>`). */
-  foldKey: string;
   notices: SubagentNoticeRow[];
 }
 
+/** A row outside the trace; the work rows all go into it. */
+export type LooseRow = Exclude<TimelineRow, { kind: "work" }>;
+
 export type FoldedItem =
-  | { kind: "row"; key: string; row: TimelineRow; streaming?: boolean }
+  | { kind: "row"; key: string; row: LooseRow; streaming?: boolean }
   | { kind: "activity"; key: string; block: ActivityBlockData }
   | { kind: "subagents"; key: string; group: SubagentGroupData };
 
@@ -68,7 +68,7 @@ export function foldKey(start: number): string {
   return `fold:${start}`;
 }
 
-export interface FoldInput {
+interface FoldInput {
   spans: ReadonlyArray<TurnSpan>;
   /** Entry timestamps, for a turn that began with a steer and has no run of its own. */
   timestamps?: ReadonlyArray<number | null>;
@@ -116,14 +116,6 @@ export function turnTiming(
 
 const hasText = (row: TimelineRow) => row.kind === "agent" && row.text.trim().length > 0;
 
-/** Index of the agent row that stays outside the activity block as the turn's visible answer. */
-function terminalAgentIndex(body: TimelineRow[]): number {
-  for (let at = body.length - 1; at >= 0; at -= 1) {
-    if (hasText(body[at]!)) return at;
-  }
-  return -1;
-}
-
 export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
   // Each user message starts a turn; whatever comes before the first one is a turn of its own.
   const turns: TimelineRow[][] = [];
@@ -133,7 +125,7 @@ export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
   }
 
   // A steer only splits the work once the agent produces something after it.
-  const waiting: TimelineRow[] = [];
+  const waiting: LooseRow[] = [];
   while (input.running && turns.length > 0) {
     const tail = turns[turns.length - 1]!;
     const row = tail[0]!;
@@ -169,15 +161,16 @@ export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
     const steeredPast =
       next !== undefined && next[0]!.kind === "user" && next[0]!.origin?.kind === "steer" &&
       !input.spans.some((span) => span.entryIndex === end) && next.some(hasText);
-    const answer = steeredPast ? -1 : terminalAgentIndex(body);
+    const answer = steeredPast ? -1 : body.map(hasText).lastIndexOf(true);
     const retained = retainedReplies(body, { steered: steeredPast, settled: !live });
 
     const segments: Array<{
-      afterNotice: number | null;
+      /** Sets a later segment's trace apart from the turn's first one. */
+      suffix: string;
       steps: ActivityStep[];
-      outside: TimelineRow[];
-      notice: TimelineRow | null;
-    }> = [{ afterNotice: null, steps: [], outside: [], notice: null }];
+      outside: LooseRow[];
+      notice: SubagentNoticeRow | null;
+    }> = [{ suffix: "", steps: [], outside: [], notice: null }];
 
     body.forEach((row, idx) => {
       const current = segments[segments.length - 1]!;
@@ -187,11 +180,7 @@ export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
         current.steps.push({ kind: "notice", key: row.key, index: row.index, text: row.text, notice: info });
       } else if (row.kind === "notice") {
         current.notice = row;
-        segments.push({ afterNotice: row.index, steps: [], outside: [], notice: null });
-      } else if (row.kind === "boundary" || row.kind === "user" || idx === answer || retained.has(idx)) {
-        current.outside.push(row);
-      } else if (row.kind === "agent") {
-        if (hasText(row)) current.steps.push({ kind: "commentary", key: row.key, index: row.index, text: row.text });
+        segments.push({ suffix: `-${row.index}`, steps: [], outside: [], notice: null });
       } else if (row.kind === "work") {
         for (const item of row.items) {
           current.steps.push(
@@ -200,6 +189,10 @@ export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
               : { kind: "thought", key: `thought-${item.index}`, index: item.index, text: item.text },
           );
         }
+      } else if (row.kind !== "agent" || idx === answer || retained.has(idx)) {
+        current.outside.push(row);
+      } else if (hasText(row)) {
+        current.steps.push({ kind: "commentary", key: row.key, index: row.index, text: row.text });
       }
     });
 
@@ -207,107 +200,76 @@ export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
     segments.forEach((seg, segIdx) => {
       if ((live && segIdx === segments.length - 1) || !seg.steps.every((step) => step.kind === "notice")) return;
       const notices = new Set(seg.steps.map((step) => step.index));
-      seg.outside = body.filter((row) => notices.has(row.index) || seg.outside.includes(row));
+      seg.outside = body.filter(
+        (row): row is LooseRow => row.kind !== "work" && (notices.has(row.index) || seg.outside.includes(row)),
+      );
       seg.steps = [];
     });
 
-    const activityIndices = segments.flatMap((seg, segIdx) =>
-      (live && segIdx === segments.length - 1) || seg.steps.length > 0 ? [segIdx] : [],
-    );
-    const singleActivity = activityIndices.length === 1;
+    const singleActivity =
+      segments.filter((seg, segIdx) => (live && segIdx === segments.length - 1) || seg.steps.length > 0).length === 1;
 
     segments.forEach((seg, segIdx) => {
       const segLive = live && segIdx === segments.length - 1;
-      const parsedNotice =
-        seg.notice !== null && seg.notice.kind === "notice" && !seg.notice.error
-          ? parseSubagentNotice(seg.notice.text)
-          : null;
+      const { notice, steps } = seg;
+      const subagent = notice !== null && !notice.error ? parseSubagentNotice(notice.text) : null;
+      const trace = (over: Partial<ActivityBlockData>): ActivityBlockData => ({
+        key: `turn-${start}${seg.suffix}`,
+        foldKey: `${foldKey(start)}${seg.suffix}`,
+        steps,
+        live: false,
+        startedAt: null,
+        durationMs: null,
+        expanded: input.unfoldAll === true || input.isOpen(`${foldKey(start)}${seg.suffix}`),
+        ended: null,
+        streaming: false,
+        ...over,
+      });
 
       // Parallel subagent spawns often interleave `spawn_subagent` tool calls (or brief thoughts) with their
       // `Spawned subagent` notices. When no non-spawn tool call or agent commentary sits between two matching
       // subagent notices, fold them into one group so parallel spawns stay together.
-      const prev = out[out.length - 1];
-      const prevAction =
-        prev?.kind === "subagents" ? parseSubagentNotice(prev.group.notices[0]!.text)?.action ?? null : null;
-      const onlySpawnSteps =
-        seg.outside.length === 0 &&
-        seg.steps.every(
-          (step) => step.kind === "thought" || (step.kind === "tool" && isSubagentSpawnTool(step.call)),
-        );
-
+      const prev = out.at(-1);
       if (
         !segLive &&
-        parsedNotice !== null &&
-        seg.notice !== null &&
-        seg.notice.kind === "notice" &&
+        notice !== null &&
+        subagent !== null &&
         prev?.kind === "subagents" &&
-        prevAction === parsedNotice.action &&
-        onlySpawnSteps
+        parseSubagentNotice(prev.group.notices[0]!.text)?.action === subagent.action &&
+        seg.outside.length === 0 &&
+        steps.every((step) => step.kind === "thought" || (step.kind === "tool" && isSubagentSpawnTool(step.call)))
       ) {
-        if (seg.steps.length > 0) {
-          const beforeGroup = out[out.length - 2];
-          if (beforeGroup?.kind === "activity") {
-            beforeGroup.block.steps.push(...seg.steps);
-          } else {
-            const key = `turn-${start}-${seg.afterNotice ?? segIdx}`;
-            const fk = `${foldKey(start)}-${seg.afterNotice ?? segIdx}`;
-            out.splice(out.length - 1, 0, {
-              kind: "activity",
-              key,
-              block: {
-                key,
-                foldKey: fk,
-                steps: [...seg.steps],
-                live: false,
-                startedAt: null,
-                durationMs: null,
-                expanded: input.unfoldAll === true || input.isOpen(fk),
-                ended: null,
-                streaming: false,
-              },
-            });
-          }
+        const beforeGroup = out.at(-2);
+        if (beforeGroup?.kind === "activity") beforeGroup.block.steps.push(...steps);
+        else if (steps.length > 0) {
+          const block = trace({});
+          out.splice(-1, 0, { kind: "activity", key: block.key, block });
         }
-        prev.group.notices.push(seg.notice);
+        prev.group.notices.push(notice);
         return;
       }
 
-      if (segLive || seg.steps.length > 0) {
-        const key = seg.afterNotice === null ? `turn-${start}` : `turn-${start}-${seg.afterNotice}`;
-        const fk = seg.afterNotice === null ? foldKey(start) : `${foldKey(start)}-${seg.afterNotice}`;
-        const lastStep = seg.steps[seg.steps.length - 1];
-        lastTrace = {
-          key,
-          foldKey: fk,
-          steps: seg.steps,
-          live: segLive,
-          startedAt: segLive ? (input.turnStartedAt ?? (open ? timing.startedAt : null)) : singleActivity ? timing.startedAt : null,
-          durationMs: segLive ? null : singleActivity ? timing.durationMs : null,
-          expanded: input.unfoldAll === true || input.isOpen(fk),
-          ended: null,
-          streaming: segLive && lastStep?.kind === "thought" && body[body.length - 1]?.kind === "work",
-        };
-        out.push({ kind: "activity", key, block: lastTrace });
+      if (segLive || steps.length > 0) {
+        lastTrace = trace(
+          segLive
+            ? {
+                live: true,
+                startedAt: input.turnStartedAt ?? (open ? timing.startedAt : null),
+                streaming: steps.at(-1)?.kind === "thought" && body.at(-1)?.kind === "work",
+              }
+            : singleActivity
+              ? { startedAt: timing.startedAt, durationMs: timing.durationMs }
+              : {},
+        );
+        out.push({ kind: "activity", key: lastTrace.key, block: lastTrace });
       }
       for (const row of seg.outside) {
         // Only the answer can still be streaming; a kept earlier message is finished.
         out.push({ kind: "row", key: row.key, row, streaming: live && row.kind === "agent" && row === body[answer] });
       }
-      if (seg.notice !== null) {
-        if (parsedNotice !== null && seg.notice.kind === "notice") {
-          out.push({
-            kind: "subagents",
-            key: `subagents-${seg.notice.index}`,
-            group: {
-              key: `subagents-${seg.notice.index}`,
-              foldKey: `subagents:${seg.notice.index}`,
-              notices: [seg.notice],
-            },
-          });
-        } else {
-          out.push({ kind: "row", key: seg.notice.key, row: seg.notice });
-        }
-      }
+      if (notice === null) return;
+      if (subagent === null) out.push({ kind: "row", key: notice.key, row: notice });
+      else out.push({ kind: "subagents", key: `subagents-${notice.index}`, group: { notices: [notice] } });
     });
     // A stop after unanswered steers still belongs to the work above them.
     if (lastTrace && wasStopped(body)) lastTrace.ended = "stopped";
@@ -317,49 +279,32 @@ export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
 
   // Legacy hosts deduplicated consecutive identical "Spawned subagent New session (...)" notices, leaving one notice
   // after two+ parallel spawn_subagent tool calls. Recover any missing spawned child ids from the adjacent tool calls.
-  for (let i = 0; i < out.length; i += 1) {
-    const item = out[i]!;
-    if (item.kind !== "subagents") continue;
-    const first = item.group.notices[0];
-    if (first === undefined || parseSubagentNotice(first.text)?.action !== "spawned") continue;
+  out.forEach((item, i) => {
+    const prev = out[i - 1];
+    if (item.kind !== "subagents" || prev?.kind !== "activity") return;
+    const { notices } = item.group;
+    const first = parseSubagentNotice(notices[0]!.text);
+    if (first?.action !== "spawned") return;
 
-    const prev = i > 0 ? out[i - 1] : undefined;
-    if (prev?.kind !== "activity") continue;
-
-    const refs = prev.block.steps.flatMap((step) => {
-      if (step.kind !== "tool") return [];
-      const ref = extractSpawnToolRef(step.call);
-      return ref === null ? [] : [{ step, ref }];
-    });
-    if (refs.length <= item.group.notices.length) continue;
-
-    const seenIds = new Set(
-      item.group.notices.map((n) => n.threadId).filter((id): id is string => Boolean(id)),
-    );
-    const missing = refs.filter(({ ref }) => !seenIds.has(ref.id));
-    if (missing.length === 0) continue;
+    const refs = prev.block.steps.flatMap((step) => (step.kind === "tool" ? (extractSpawnToolRef(step.call) ?? []) : []));
+    if (refs.length <= notices.length) return;
+    const seen = new Set(notices.map((notice) => notice.threadId));
+    const missing = refs.filter((ref) => !seen.has(ref.id));
 
     // Bind unclaimed notices first, then append synthetic notices for any remaining dropped spawns.
-    let refAt = 0;
-    const nextNotices: SubagentNoticeRow[] = item.group.notices.map((notice) => {
-      if (notice.threadId || refAt >= missing.length) return notice;
-      const bound = missing[refAt]!;
-      refAt += 1;
-      return { ...notice, threadId: bound.ref.id };
+    item.group.notices = notices.map((notice) => {
+      const bound = notice.threadId ? undefined : missing.shift();
+      return bound === undefined ? notice : { ...notice, threadId: bound.id };
     });
-    while (refAt < missing.length) {
-      const extra = missing[refAt]!;
-      refAt += 1;
-      const harnessLabel = extra.ref.harnessName ?? parseSubagentNotice(first.text)?.harnessName ?? "Subagent";
-      nextNotices.push({
-        ...first,
-        key: `notice-spawn-${extra.ref.id}`,
-        text: `Spawned subagent New session (${harnessLabel}).`,
-        threadId: extra.ref.id,
+    for (const { id, harnessName } of missing) {
+      item.group.notices.push({
+        ...notices[0]!,
+        key: `notice-spawn-${id}`,
+        text: `Spawned subagent New session (${harnessName ?? first.harnessName}).`,
+        threadId: id,
       });
     }
-    item.group.notices = nextNotices;
-  }
+  });
 
   for (const row of waiting) out.push({ kind: "row", key: row.key, row });
   return out;

@@ -1,15 +1,17 @@
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { create } from "zustand";
 
 import { useEditor } from "@/editor/editorStore";
+import { messageOf } from "@/lib/errors";
 import type { Checkpoint } from "@/protocol/Checkpoint";
 import type { ConfigOption } from "@/protocol/ConfigOption";
 import type { QueuedMessage } from "@/protocol/QueuedMessage";
 import { api } from "@/runtime/api";
 import { usePendingSends } from "@/runtime/pendingSends";
+import { loadThread, releaseThread } from "@/runtime/details";
 import { useSelection } from "@/runtime/selection";
-import { patchThreadOptimistic, patchThreadStateOptimistic, useAppStore } from "@/runtime/store";
-import { messageOf } from "@/lib/errors";
+import { patchThreadStateOptimistic, useAppStore } from "@/runtime/store";
 import { useShellLayout } from "@/shell/layout";
 
 import { clipQuote, useComposerDraft } from "@/composer/composerDraft";
@@ -21,6 +23,24 @@ import { checkpointForEntry } from "./timeline/timeline.logic";
 /** One place for the "it did not work" toast, so every failed host call reads the same. */
 export function notifyFailure(title: string, error: unknown): void {
   toast.error(title, { description: messageOf(error) });
+}
+
+/** Runs `work`, saying `failure` when it does not work, once anything drawn ahead of the answer is taken back. */
+async function attempt(failure: string, work: () => Promise<unknown>, takeBack?: (() => void) | null): Promise<boolean> {
+  try {
+    await work();
+    return true;
+  } catch (error) {
+    takeBack?.();
+    notifyFailure(failure, error);
+    return false;
+  }
+}
+
+/** The folder relative links resolve against: the conversation on screen. Read at click time, not through a hook. */
+export function selectedCwd(): string | null {
+  const { threadId } = useSelection.getState();
+  return threadId === null ? null : (useAppStore.getState().threads[threadId]?.cwd ?? null);
 }
 
 export function openFile(path: string): void {
@@ -37,6 +57,20 @@ export function copyText(text: string): void {
     return;
   }
   void clipboard.writeText(text).catch((error: unknown) => notifyFailure("Could not copy", error));
+}
+
+/** Copying `text`, and whether it was just copied: the 1.5 s tick a copy button shows in place of its icon. */
+export function useCopy(text: string): [copied: boolean, copy: () => void] {
+  const [copied, setCopied] = useState(false);
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  const copy = () => {
+    copyText(text);
+    setCopied(true);
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setCopied(false), 1500);
+  };
+  return [copied, copy];
 }
 
 /**
@@ -57,30 +91,39 @@ async function downloadAll(threadId: string, ids: string[]) {
   }));
 }
 
+/** Takes a message out of the queue on screen; the answer puts it back. */
+function hideQueued(threadId: string, id: string) {
+  return patchThreadStateOptimistic(threadId, (state) => ({ ...state, queued: state.queued.filter((item) => item.id !== id) }));
+}
+
+export function removeQueued(threadId: string, id: string): Promise<boolean> {
+  return attempt("Could not remove the queued message", () => api.removeQueued(threadId, id), hideQueued(threadId, id));
+}
+
 /**
  * Takes a queued message out of the queue and puts it, with its files, back in the composer to be edited and sent
  * again. The files are fetched first, so a host that cannot send them leaves the message queued as it was.
  */
 export async function editQueuedInComposer(threadId: string, message: QueuedMessage): Promise<void> {
-  try {
-    const files = await downloadAll(threadId, message.attachments);
-    const rollback = patchThreadStateOptimistic(threadId, (state) => ({
-      ...state,
-      queued: state.queued.filter((item) => item.id !== message.id),
-    }));
-    try {
+  let putBack: (() => void) | null = null;
+  await attempt(
+    "Could not edit the queued message",
+    async () => {
+      const files = await downloadAll(threadId, message.attachments);
+      putBack = hideQueued(threadId, message.id);
       await api.removeQueued(threadId, message.id);
-    } catch (error) {
-      rollback?.();
-      throw error;
-    }
-    const draft = useComposerDraft.getState();
-    draft.insert(threadId, { kind: "text", text: message.text });
-    draft.insert(threadId, { kind: "files", files });
-    focusComposer();
-  } catch (error) {
-    notifyFailure("Could not edit the queued message", error);
-  }
+      draftAgain(threadId, message.text, files);
+    },
+    () => putBack?.(),
+  );
+}
+
+/** Puts a message's words and files in the composer. */
+function draftAgain(threadId: string, text: string, files: Awaited<ReturnType<typeof downloadAll>>): void {
+  const draft = useComposerDraft.getState();
+  draft.insert(threadId, { kind: "text", text });
+  draft.insert(threadId, { kind: "files", files });
+  focusComposer();
 }
 
 /** Cites a message, or the part of one that is selected, in the composer as a citation block. */
@@ -92,7 +135,7 @@ export function quoteMessage(threadId: string, text: string): void {
 }
 
 /** Draws a message in the conversation before the host has it; the answer takes it back out when the send fails. */
-function showPending(threadId: string, text: string, origin: QueuedMessage["origin"]): () => void {
+export function showPending(threadId: string, text: string, origin?: QueuedMessage["origin"]): () => void {
   if (text.trim().length === 0) return () => undefined;
   const id = usePendingSends.getState().add({
     threadId,
@@ -139,47 +182,51 @@ export function useStopping(threadId: string | null): boolean {
   return startedAt !== null && stopped === startedAt;
 }
 
+/** Holds `threadId`'s conversation while it is on screen beside the selected one, which the main chat holds itself. */
+export function useFollowThread(threadId: string | null): void {
+  // The main chat releases its subscription when changing sessions, so this takes over one still shown here.
+  const selected = useSelection((selection) => selection.threadId === threadId);
+  useEffect(() => {
+    if (threadId === null || selected) return;
+    void loadThread(threadId);
+    return () => {
+      if (useSelection.getState().threadId !== threadId) releaseThread(threadId);
+    };
+  }, [selected, threadId]);
+}
+
 /** Stops the running turn. The contract's `threads.interrupt`, which every Stop uses. */
 export async function interruptThread(threadId: string): Promise<void> {
-  const startedAt = useAppStore.getState().details[threadId]?.state?.turnStartedAt ?? null;
+  const startedAt = turnStart(threadId);
   if (startedAt !== null) useStops.setState({ [threadId]: startedAt });
-  try {
-    // Through `api` so the call routes to the session's owning host, not whichever connection is the default.
-    await api.interruptThread(threadId);
-  } catch (error) {
+  // Through `api` so the call routes to the session's owning host, not whichever connection is the default.
+  await attempt("Could not stop the turn", () => api.interruptThread(threadId), () => {
     if (startedAt !== null) useStops.setState({ [threadId]: undefined });
-    notifyFailure("Could not stop the turn", error);
-  }
+  });
+}
+
+function turnStart(threadId: string): number | null {
+  return useAppStore.getState().details[threadId]?.state?.turnStartedAt ?? null;
 }
 
 /** Summarizes `threadId` into a linked fresh session and selects it. Shared by the sidebar and cold-cache notice. */
-export async function continueFreshThread(threadId: string): Promise<boolean> {
-  try {
+export function continueFreshThread(threadId: string): Promise<boolean> {
+  return attempt("Could not continue in a fresh session", async () => {
     const fresh = await api.continueFresh(threadId);
     useSelection.getState().select(fresh.id);
-    return true;
-  } catch (error) {
-    notifyFailure("Could not continue in a fresh session", error);
-    return false;
-  }
+  });
 }
 
 /** Promote by ID so a turn ending during the click cannot send a second copy. */
 export async function sendQueuedNow(threadId: string, message: QueuedMessage): Promise<void> {
-  const running = (useAppStore.getState().details[threadId]?.state?.turnStartedAt ?? null) !== null;
   // Out of the queue first: a pending message whose words are still queued counts as shown there.
-  const rollback = patchThreadStateOptimistic(threadId, (state) => ({
-    ...state,
-    queued: state.queued.filter((item) => item.id !== message.id),
-  }));
-  const takeBack = showPending(threadId, message.text, message.origin ?? (running ? { kind: "steer" } : undefined));
-  try {
-    await api.sendQueued(threadId, message.id);
-  } catch (error) {
+  const putBack = hideQueued(threadId, message.id);
+  const origin = message.origin ?? (turnStart(threadId) !== null ? { kind: "steer" as const } : undefined);
+  const takeBack = showPending(threadId, message.text, origin);
+  await attempt("Could not send the queued message", () => api.sendQueued(threadId, message.id), () => {
     takeBack();
-    rollback?.();
-    notifyFailure("Could not send the queued message", error);
-  }
+    putBack?.();
+  });
 }
 
 /** The models this session can be retried with: the model option's other choices. */
@@ -202,21 +249,15 @@ export async function retryWithModel(
   category: string,
   model: { value: string; label: string },
 ): Promise<void> {
-  try {
+  await attempt("Could not retry with that model", async () => {
     await api.setThreadOption(threadId, category, model.value);
     await sendRetry(threadId, entryIndex, buildRetryPrompt(prompt, false), { model: model.label });
-  } catch (error) {
-    notifyFailure("Could not retry with that model", error);
-  }
+  });
 }
 
 /** Sends the turn's prompt again, framed so the agent knows it is a second attempt. */
 export async function retryTurn(threadId: string, entryIndex: number, prompt: string): Promise<void> {
-  try {
-    await sendRetry(threadId, entryIndex, buildRetryPrompt(prompt, false));
-  } catch (error) {
-    notifyFailure("Could not retry the turn", error);
-  }
+  await attempt("Could not retry the turn", () => sendRetry(threadId, entryIndex, buildRetryPrompt(prompt, false)));
 }
 
 /** Raises `thought_level` one step, then resends the prompt. */
@@ -235,23 +276,19 @@ export async function retryWithHigherThinking(
     toast.info("Already at the highest thinking level");
     return;
   }
-  try {
+  await attempt("Could not raise the thinking level", async () => {
     await api.setThreadOption(threadId, next.level.category, next.level.value);
     await sendRetry(threadId, entryIndex, buildRetryPrompt(prompt, true), { thinking: next.level.label });
     toast.success(`Resent with ${next.level.label} thinking`);
-  } catch (error) {
-    notifyFailure("Could not raise the thinking level", error);
-  }
+  });
 }
 
 /** Forks the session at `entryIndex`, which the host keeps along with everything before it. */
 export async function forkFrom(threadId: string, entryIndex: number): Promise<void> {
-  try {
+  await attempt("Could not fork the session", async () => {
     const forked = await api.forkThread(threadId, entryIndex);
     useSelection.getState().select(forked.id);
-  } catch (error) {
-    notifyFailure("Could not fork the session", error);
-  }
+  });
 }
 
 /**
@@ -271,71 +308,43 @@ export async function rewindToMessage(
     toast.error("This turn has no checkpoint to rewind to");
     return;
   }
-  try {
+  await attempt("Could not rewind to this message", async () => {
     // The message's own files come first: the rewind removes the entry they belong to.
     const attached = await downloadAll(threadId, await api.entryAttachments(threadId, entryIndex));
     await api.rewindThread(threadId, checkpoint.ordinal, files);
-    const draft = useComposerDraft.getState();
-    draft.insert(threadId, { kind: "text", text });
-    if (attached.length > 0) draft.insert(threadId, { kind: "files", files: attached });
-    focusComposer();
-  } catch (error) {
-    notifyFailure("Could not rewind to this message", error);
-  }
+    draftAgain(threadId, text, attached);
+  });
 }
 
 /** Asks the agent to summarise the conversation so far, so the turn keeps fitting in its context. */
 export async function compactThread(threadId: string): Promise<void> {
-  try {
+  await attempt("Could not compact the conversation", async () => {
     await api.compactThread(threadId);
     toast.success("Compacting the conversation");
-  } catch (error) {
-    notifyFailure("Could not compact the conversation", error);
-  }
+  });
 }
 
-export async function renameThread(threadId: string, title: string): Promise<void> {
-  const rollback = patchThreadOptimistic(threadId, { title });
-  try {
-    await api.renameThread(threadId, title);
-  } catch (error) {
-    rollback?.();
-    notifyFailure("Could not rename the session", error);
-  }
+/** Takes an answered request off the card before the host confirms it. */
+function hideRequest(threadId: string, id: string) {
+  return patchThreadStateOptimistic(threadId, (state) => ({ ...state, pending: state.pending.filter((item) => item.id !== id) }));
 }
 
-export async function respondApproval(
-  threadId: string,
-  requestId: string,
-  optionId: string | null,
-): Promise<void> {
-  const rollback = patchThreadStateOptimistic(threadId, (state) => ({
-    ...state,
-    pending: state.pending.filter((item) => item.id !== requestId),
-  }));
-  try {
-    await api.respondApproval(threadId, requestId, optionId);
-  } catch (error) {
-    rollback?.();
-    notifyFailure("Could not answer the request", error);
-  }
+export function respondApproval(threadId: string, requestId: string, optionId: string | null): Promise<boolean> {
+  return attempt(
+    "Could not answer the request",
+    () => api.respondApproval(threadId, requestId, optionId),
+    hideRequest(threadId, requestId),
+  );
 }
 
-export async function respondQuestion(
+export function respondQuestion(
   threadId: string,
   requestId: string,
   answers: Record<string, string | string[] | boolean> | null,
 ): Promise<boolean> {
-  const rollback = patchThreadStateOptimistic(threadId, (state) => ({
-    ...state,
-    pending: state.pending.filter((item) => item.id !== requestId),
-  }));
-  try {
-    await api.respondQuestion(threadId, requestId, answers);
-    return true;
-  } catch (error) {
-    rollback?.();
-    notifyFailure("Could not answer the question", error);
-    return false;
-  }
+  return attempt(
+    "Could not answer the question",
+    () => api.respondQuestion(threadId, requestId, answers),
+    hideRequest(threadId, requestId),
+  );
 }
