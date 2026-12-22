@@ -37,8 +37,8 @@ const PUBLISH_INTERVAL: Duration = Duration::from_millis(40);
 const RESUMED_QUIET: Duration = Duration::from_secs(3);
 /// A step that never sends its closing mark ends after this much silence with no tool running.
 const SILENCE_LIMIT: Duration = Duration::from_secs(60);
-/// A hold lets go after this whatever the agent says: one that lost a command's wake would otherwise keep the session
-/// working forever. Thirty minutes still leaves a long build room, as t3code's hold for agy does.
+/// A lost tool completion must not keep a session working forever. Count silence from the last update
+/// so a long turn that is still making progress stays open.
 const HOLD_LIMIT: Duration = Duration::from_secs(30 * 60);
 
 /// How a steering request executes for a given adapter and message.
@@ -281,38 +281,28 @@ struct Hold {
     /// Whether the last thing the agent sent closes a step: a usage report from agy, and the usage report with the
     /// turn's cost that claude-agent-acp sends after each result, its own turns included.
     closed: bool,
-    until: tokio::time::Instant,
 }
 
 impl Hold {
     fn new(result: Value, from: usize) -> Self {
-        let now = tokio::time::Instant::now();
         Self {
             result,
             from,
-            heard: now,
+            heard: tokio::time::Instant::now(),
             closed: false,
-            until: now + HOLD_LIMIT,
         }
     }
 
-    /// The step is over: closed and quiet since, or silent for long enough with nothing running.
-    fn settled(&self, tool_running: bool, now: tokio::time::Instant) -> bool {
-        !tool_running
-            && ((self.closed && now >= self.heard + RESUMED_QUIET)
-                || now >= self.heard + SILENCE_LIMIT)
-    }
-
-    /// When `settled` can next turn true, if nothing more arrives.
-    fn due(&self, tool_running: bool) -> tokio::time::Instant {
-        let due = if tool_running {
-            self.until
+    /// When and why the turn will end if nothing more arrives.
+    fn due(&self, tool_running: bool) -> (tokio::time::Instant, &'static str) {
+        let (quiet, reason) = if tool_running {
+            (HOLD_LIMIT, "tool inactivity timeout")
         } else if self.closed {
-            self.heard + RESUMED_QUIET
+            (RESUMED_QUIET, "step closed")
         } else {
-            self.heard + SILENCE_LIMIT
+            (SILENCE_LIMIT, "silent without a running tool")
         };
-        due.min(self.until)
+        (self.heard + quiet, reason)
     }
 }
 
@@ -625,7 +615,7 @@ async fn run(
     if !failed && !stopping {
         loop {
             let due = actor.publish_due;
-            let hold_due = actor.hold_due();
+            let hold_due = actor.hold_due().map(|(due, _)| due);
             let idle_due = actor.idle_due;
             tokio::select! {
                 command = commands.recv() => {
@@ -1226,7 +1216,7 @@ impl Actor {
                     && let Some(hold) = self.turn.as_mut().and_then(|turn| turn.hold.as_mut())
                 {
                     hold.result = json!({"stopReason": "cancelled"});
-                    self.let_go().await;
+                    self.let_go("cancelled").await;
                 }
             }
             Command::RedirectChild { request_id, message, accepted } => {
@@ -1443,7 +1433,7 @@ impl Actor {
                         self.host.db.remove_pending_handoff(&message.id);
                         self.submit(message, false, true).await;
                     }
-                    None if self.holding() => self.let_go().await,
+                    None if self.holding() => self.let_go("queue released").await,
                     None => self.send_next().await,
                 }
             }
@@ -1552,7 +1542,7 @@ impl Actor {
         }
         // A held turn has no prompt left to steer. Release it to send the next prompt now.
         if self.holding() {
-            self.let_go().await;
+            self.let_go("next message").await;
         } else {
             self.send_next().await;
         }
@@ -2480,28 +2470,25 @@ impl Actor {
         self.turn.as_ref().is_some_and(|turn| turn.hold.is_some())
     }
 
-    /// When the held turn should next be looked at: once its quiet spell is up, or at its limit while a tool still
-    /// runs or the step has not closed.
-    fn hold_due(&self) -> Option<tokio::time::Instant> {
+    fn hold_due(&self) -> Option<(tokio::time::Instant, &'static str)> {
         let hold = self.turn.as_ref()?.hold.as_ref()?;
         Some(hold.due(self.tool_running_from(hold.from)))
     }
 
     async fn check_hold(&mut self) {
-        let Some(hold) = self.turn.as_ref().and_then(|turn| turn.hold.as_ref()) else {
-            return;
-        };
-        let now = tokio::time::Instant::now();
-        if hold.settled(self.tool_running_from(hold.from), now) || now >= hold.until {
-            self.let_go().await;
+        if let Some((due, reason)) = self.hold_due()
+            && tokio::time::Instant::now() >= due
+        {
+            self.let_go(reason).await;
         }
     }
 
     /// End the held turn with the answer its prompt gave.
-    async fn let_go(&mut self) {
+    async fn let_go(&mut self, reason: &str) {
         let Some(hold) = self.turn.as_mut().and_then(|turn| turn.hold.take()) else {
             return;
         };
+        tracing::info!(thread = %self.id, reason, silent_secs = hold.heard.elapsed().as_secs(), "held turn ended");
         self.finish_turn(Ok(hold.result)).await;
     }
 
@@ -5201,6 +5188,54 @@ mod tests {
         assert!(crate::harness::thread::is_harness_start(call));
         assert_eq!(call.title, "Starting Claude Code");
         assert_eq!(call.status, ToolStatus::Done);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn claude_hold_without_tools_waits_for_silence_or_a_closed_step() {
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::Claude);
+        let mut actor = actor(&host, &summary);
+        let _agent = connect(&mut actor);
+        actor.on_event(update(json!({
+            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "resumed"}
+        }))).await;
+        let now = tokio::time::Instant::now();
+        assert_eq!(actor.hold_due().unwrap().0, now + Duration::from_secs(60));
+        tokio::time::advance(Duration::from_secs(59)).await;
+        actor.on_event(update(json!({"sessionUpdate": "usage_update", "cost": {"amount": 1, "currency": "USD"}}))).await;
+        assert_eq!(actor.hold_due().unwrap().0, now + Duration::from_secs(62));
+        tokio::time::advance(Duration::from_secs(3)).await;
+        actor.check_hold().await;
+        assert!(actor.turn.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn claude_hold_times_out_only_after_thirty_minutes_without_activity_while_a_tool_runs() {
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::Claude);
+        let mut actor = actor(&host, &summary);
+        let _agent = connect(&mut actor);
+        actor.on_event(update(json!({
+            "sessionUpdate": "tool_call", "toolCallId": "build", "kind": "execute", "status": "in_progress"
+        }))).await;
+        let run = actor.turn.as_ref().unwrap().run;
+        let original_due = tokio::time::Instant::now() + Duration::from_secs(30 * 60);
+        tokio::time::advance(Duration::from_secs(29 * 60)).await;
+        actor.on_event(update(json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": "build", "status": "in_progress"
+        }))).await;
+        let idle_due = tokio::time::Instant::now() + Duration::from_secs(30 * 60);
+        tokio::time::sleep_until(original_due).await;
+        actor.check_hold().await;
+        assert!(actor.holding(), "recent tool activity should keep Claude working at minute 30");
+        assert_eq!(actor.hold_due(), Some((idle_due, "tool inactivity timeout")));
+
+        tokio::time::sleep_until(idle_due - Duration::from_secs(1)).await;
+        actor.check_hold().await;
+        assert_eq!(actor.turn.as_ref().unwrap().run, run);
+        tokio::time::sleep_until(idle_due).await;
+        actor.check_hold().await;
+        assert!(actor.turn.is_none(), "a lost tool completion must not keep Claude working forever");
     }
 
     #[tokio::test]

@@ -79,6 +79,9 @@ tauri-plugin-os = { version = "2", optional = true }
 tauri-plugin-clipboard-manager = { version = "2", optional = true }
 tauri-plugin-updater = { version = "2", optional = true }
 
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
+
 [build-dependencies]
 tauri-build = { version = "2", features = [], optional = true }
 
