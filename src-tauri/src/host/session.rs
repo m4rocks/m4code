@@ -2266,11 +2266,12 @@ impl Actor {
                     .pointer("/toolCall/kind")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-                // Full Access on an adapter without a mode for it (Antigravity, OpenCode) is the host's to grant; m4code's
-                // own tools act only on what the user asked for, so their prompts are answered yes too.
-                // A mode switch (a plan's "ready to code?") is the user's to answer even under Full Access.
-                let full_access = self.permission().is_some_and(|p| p.host_approved(self.harness))
-                    && kind != "switch_mode";
+                // Full Access is the host's to grant on every adapter: the agent's own mode already skips its prompts,
+                // and the checks that still reach the host (a path outside the working folder, an always-ask tool) are
+                // answered yes too. m4code's own tools act only on what the user asked for, so their prompts are
+                // answered yes as well. A mode switch (a plan's "ready to code?") is the user's to answer even under
+                // Full Access.
+                let full_access = self.permission() == Some(Permission::FullAccess) && kind != "switch_mode";
                 if full_access
                     || (!matches!(kind, "execute" | "edit" | "delete" | "move")
                         && crate::mcp::is_own_tool(title))
@@ -4317,6 +4318,51 @@ mod tests {
             acp_response(agent2, 42)["result"]["outcome"],
             json!({ "outcome": "selected", "optionId": "decline" })
         );
+    }
+
+    #[tokio::test]
+    async fn full_access_answers_permission_without_asking_even_on_a_native_mode() {
+        let (_dir, host) = host();
+        let summary = session_thread(&host, Harness::Claude);
+
+        // A check that still reaches the host under bypassPermissions (a path outside the working folder) is
+        // answered yes, not shown as a pending request.
+        let mut a1 = actor(&host, &summary);
+        a1.chosen_permission = Some(Permission::FullAccess);
+        a1.thread.mode = Some("bypassPermissions".into());
+        let agent = connect(&mut a1);
+        a1.on_event(AcpEvent::Permission {
+            id: json!(43),
+            params: json!({
+                "toolCall": { "title": "Read ../outside.txt", "kind": "read" },
+                "options": [
+                    { "optionId": "allow_once", "kind": "allow_once" },
+                    { "optionId": "reject_once", "kind": "reject_once" }
+                ]
+            }),
+        }).await;
+        assert!(a1.waiting.is_empty());
+        assert_eq!(
+            acp_response(agent, 43)["result"]["outcome"],
+            json!({ "outcome": "selected", "optionId": "allow_once" })
+        );
+
+        // A mode switch is still the user's to answer even under Full Access.
+        let mut a2 = actor(&host, &summary);
+        a2.chosen_permission = Some(Permission::FullAccess);
+        a2.thread.mode = Some("bypassPermissions".into());
+        let _agent2 = connect(&mut a2);
+        a2.on_event(AcpEvent::Permission {
+            id: json!(44),
+            params: json!({
+                "toolCall": { "title": "Switch to plan mode", "kind": "switch_mode" },
+                "options": [
+                    { "optionId": "allow_once", "kind": "allow_once" },
+                    { "optionId": "reject_once", "kind": "reject_once" }
+                ]
+            }),
+        }).await;
+        assert_eq!(a2.waiting.len(), 1);
     }
 
     #[tokio::test]
