@@ -2,6 +2,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import type { QueuedMessage } from "@/protocol/QueuedMessage";
+import type { Entry } from "@/protocol/Entry";
 import type { ThreadDetail } from "@/protocol/ThreadDetail";
 import { api } from "@/runtime/api";
 import { usePendingSends } from "@/runtime/pendingSends";
@@ -332,6 +334,77 @@ describe("ChatTimeline", () => {
     });
     expect(screen.getAllByText("Now the lexer")).toHaveLength(1);
     expect(usePendingSends.getState().byThread.t1).toBeUndefined();
+  });
+
+  it("keeps one bubble for a steer, from sending it until the agent has read it", () => {
+    const now = Date.now();
+    const step = (id: string) => ({ Tool: { id, title: id, kind: "execute", status: "Done" as const, content: [], locations: [], subagent: null } });
+    const steer = { id: "q9", text: "Use the lexer", attachments: [], createdAt: now, origin: { kind: "steer" as const } };
+    const entries: Entry[] = [{ User: "Fix the parser" }, step("one")];
+    const show = (queued: QueuedMessage[], origins?: ThreadDetail["entryOrigins"]) => act(() => {
+      useAppStore.getState().setDetails("t1", {
+        ...detail, summary: { ...detail.summary, status: "working" }, entries: [...entries], entryTimestamps: entries.map(() => now + 1), entryOrigins: origins,
+        state: { ...detail.state, pending: [], queued, turnStartedAt: now },
+      });
+    });
+    show([]);
+    renderChat();
+    act(() => void usePendingSends.getState().add({ threadId: "t1", text: steer.text, origin: steer.origin, after: entries.length }));
+    const bubble = screen.getByText(steer.text);
+    const same = () => {
+      expect(screen.getByText(steer.text) === bubble).toBe(true);
+      expect(screen.getAllByText("Steered")).toHaveLength(1);
+    };
+    same();
+    // The agent goes on working, and the host queues the steer until it can be read.
+    entries.push(step("two"));
+    show([]);
+    same();
+    show([steer]);
+    same();
+    entries.push(step("three"));
+    show([steer]);
+    same();
+    // It joins the conversation a moment before it leaves the queue.
+    entries.push({ User: steer.text });
+    const origins = entries.map((entry) => ("User" in entry && entry.User === steer.text ? steer.origin : null));
+    show([steer], origins);
+    same();
+    show([], origins);
+    same();
+    expect(usePendingSends.getState().byThread.t1).toBeUndefined();
+  });
+
+  it("keeps one bubble for a steer sent from another device", () => {
+    const now = Date.now();
+    const steer = { id: "q9", text: "Use the lexer", attachments: [], createdAt: now, origin: { kind: "steer" as const } };
+    const show = (entries: Entry[], queued: QueuedMessage[]) => act(() => {
+      useAppStore.getState().setDetails("t1", {
+        ...detail, summary: { ...detail.summary, status: "working" }, entries, entryTimestamps: entries.map(() => now + 1),
+        entryOrigins: entries.map((_, at) => (at === 1 ? steer.origin : null)), state: { ...detail.state, pending: [], queued, turnStartedAt: now },
+      });
+    });
+    show([{ User: "Fix the parser" }], [steer]);
+    renderChat();
+    const bubble = screen.getByText(steer.text);
+    show([{ User: "Fix the parser" }, { User: steer.text }], [steer]);
+    expect(screen.getByText(steer.text) === bubble).toBe(true);
+    show([{ User: "Fix the parser" }, { User: steer.text }], []);
+    expect(screen.getByText(steer.text) === bubble).toBe(true);
+  });
+
+  it("drops a held steer that leaves the queue without being read", () => {
+    const steer = { id: "q9", text: "Use the lexer", attachments: [], createdAt: Date.now(), origin: { kind: "steer" as const } };
+    const show = (queued: QueuedMessage[]) => act(() => {
+      useAppStore.getState().setDetails("t1", { ...detail, summary: { ...detail.summary, status: "working" }, state: { ...detail.state, pending: [], queued, turnStartedAt: Date.now() } });
+    });
+    show([]);
+    renderChat();
+    act(() => void usePendingSends.getState().add({ threadId: "t1", text: steer.text, origin: steer.origin, after: detail.entries.length }));
+    show([steer]);
+    expect(screen.getAllByText(steer.text)).toHaveLength(1);
+    show([]);
+    expect(screen.queryByText(steer.text)).toBeNull();
   });
 
   it("folds a finished turn to its last words under an outcome receipt", () => {

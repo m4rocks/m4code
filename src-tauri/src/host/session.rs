@@ -1525,8 +1525,8 @@ impl Actor {
 
     /// Promotion takes the existing queue item before deciding whether it can join the live turn.
     async fn submit(&mut self, message: QueuedMessage, steer: bool, promoted: bool) {
-        let steer = steer && self.brief.is_none() && self.compaction.is_none() && !message.text.trim_start().starts_with('/');
-        if self.turn.is_some() && steer && self.can_steer() && !self.holding() {
+        let steer = steer && self.turn.is_some() && self.brief.is_none() && !message.text.trim_start().starts_with('/');
+        if steer && self.can_steer() && self.compaction.is_none() && !self.holding() {
             let id = promoted.then(|| message.id.clone());
             self.steer(message).await;
             if let Some(id) = id && !self.queue.iter().any(|m| m.id == id) {
@@ -1536,6 +1536,10 @@ impl Actor {
         }
         if promoted {
             self.queue.push_front(message);
+        } else if steer {
+            // The turn cannot take it (a held one has no prompt left, a compaction is not listening), so it goes next and
+            // still reads as steered in, which is how it was sent.
+            self.defer_steer(message);
         } else {
             self.host.db.enqueue(&self.id, &message);
             self.queue.push_back(message);
@@ -5293,6 +5297,9 @@ mod tests {
         actor.on_event(update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "resumed"}}))).await;
         assert!(actor.holding());
         let generation = actor.generation;
+        let later = message("later");
+        host.db.enqueue(&summary.id, &later);
+        actor.queue.push_back(later);
         actor
             .on_command(Command::Send(message("and then this"), true))
             .await;
@@ -5302,7 +5309,9 @@ mod tests {
             generation + 1,
             "the message did not start a turn of its own"
         );
-        assert!(actor.queue.is_empty());
+        let at = actor.thread.entries.iter().position(|entry| *entry == Entry::User("and then this".into())).expect("it went out first");
+        assert_eq!(actor.origins.get(&at), Some(&EntryOrigin::Steer), "it no longer says it was steered in");
+        assert_eq!(actor.queue.iter().map(|m| (m.text.as_str(), m.origin.clone())).collect::<Vec<_>>(), [("later", None)]);
     }
 
     #[tokio::test]

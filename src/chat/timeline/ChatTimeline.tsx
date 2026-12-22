@@ -202,30 +202,57 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
   // What the user sent that the host has not shown yet goes at the end, as their own messages.
   const pending = usePendingSends(pendingFor(threadId));
   const queued = state?.queued ?? EMPTY_QUEUED;
-  const settled = useMemo(() => settledSends(pending, entries, queued), [pending, entries, queued]);
-  const settledKey = [...settled].join(",");
+  // A steer the host holds until the agent reads it shows here rather than in the queue dock. A notice m4code steers in
+  // for the model (a usage warning) shows as its compact notice row, not as the user's words.
+  const { settled, waiting: held, inline, arrived } = useMemo(() => {
+    const isInline = (message: QueuedMessage) => busy && message.origin?.kind === "steer" && !isHiddenPrompt(message.text);
+    const sends = settledSends(pending, entries, queued, isInline);
+    const drawn = new Set(sends.waiting.values());
+    const inline: QueuedMessage[] = [];
+    // A message joins the conversation a moment before it leaves the queue, and must not show twice meanwhile.
+    const arrived: [string, number][] = [];
+    for (const message of queued) {
+      if (!isInline(message) || drawn.has(message.id)) continue;
+      const at = entries
+        .map((entry, index) => "User" in entry && entry.User.trim() === message.text.trim() && (entryTimestamps?.[index] ?? 0) >= message.createdAt)
+        .lastIndexOf(true);
+      if (at === -1) inline.push(message);
+      else arrived.push([message.id, at]);
+    }
+    return { ...sends, inline, arrived };
+  }, [pending, entries, entryTimestamps, queued, busy]);
   useEffect(() => {
-    if (settledKey !== "") usePendingSends.getState().remove(threadId, settledKey.split(","));
-  }, [settledKey, threadId]);
+    if (settled.size > 0) usePendingSends.getState().remove(threadId, [...settled.keys()]);
+    if (held.size > 0) usePendingSends.getState().wait(threadId, held);
+  }, [settled, held, threadId]);
+  // The host's row for a message takes the key the pending one had. Under a key of its own the bubble on screen would be
+  // thrown away and drawn again, in the middle of rising in.
+  const [sentKeys, setSentKeys] = useState<ReadonlyMap<number, string>>(new Map());
+  const landed = [
+    ...arrived.filter(([, at]) => !sentKeys.has(at)),
+    ...[...settled].filter((sent): sent is [string, number] => sent[1] !== "queue" && sentKeys.get(sent[1]) !== `user-${sent[0]}`),
+  ];
+  if (landed.length > 0) setSentKeys(new Map([...sentKeys, ...landed.map(([id, at]) => [at, `user-${id}`] as const)]));
 
   const rows = useMemo(
-    () => buildTimeline(entries, entryTimestamps, entryOrigins),
-    [entries, entryTimestamps, entryOrigins],
+    () =>
+      buildTimeline(entries, entryTimestamps, entryOrigins).map((row) => {
+        const key = row.kind === "user" ? sentKeys.get(row.index) : undefined;
+        return key === undefined ? row : { ...row, key };
+      }),
+    [entries, entryTimestamps, entryOrigins, sentKeys],
   );
   // Drawn after the fold, not folded with the turns: a message sent while a turn runs waits for the host, and must not
   // become the last turn and take the running one's header.
   const pendingRows = useMemo<Extract<TimelineRow, { kind: "user" }>[]>(
     () =>
       [
-        // A notice m4code steers in for the model (a usage warning) shows as its compact notice row, not as the user's words.
-        ...queued.filter((message) => busy && message.origin?.kind === "steer" && !isHiddenPrompt(message.text))
-          .map((message) => ({ text: message.text, at: message.createdAt, origin: message.origin })),
+        // Sent from another device, or before this conversation was opened here.
+        ...inline.map((message) => ({ id: message.id, text: message.text, at: message.createdAt, origin: message.origin })),
         ...pending.filter((send) => !settled.has(send.id)),
       ].map((send, at) => ({
         kind: "user",
-        // Keyed as the host's own row for it will be (`timeline.logic`), so the virtualizer keeps the height it
-        // measured when that row takes this one's place.
-        key: `user-${entries.length + at}`,
+        key: `user-${send.id}`,
         index: entries.length + at,
         text: send.text,
         ordinal: -1,
@@ -233,7 +260,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
         origin: send.origin ?? null,
         pending: true,
       })),
-    [pending, settled, entries.length, queued, busy],
+    [pending, settled, inline, entries.length],
   );
   // Find in session: only active on the main interactive conversation, never hijacked by read-only subagent panes.
   const findOpen = useFind((state) => !readOnly && state.open);
