@@ -5,6 +5,8 @@
 const CACHE = "m4code";
 /** Build files are named by content, so each is fetched once; the oldest go past this many. */
 const MAX_ASSETS = 400;
+/** How long a launch waits for the network's page before it opens with the one it kept. */
+const PAGE_WAIT_MS = 1000;
 
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
@@ -14,24 +16,32 @@ self.addEventListener("fetch", (event) => {
   if (request.method !== "GET") return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
-  if (request.mode === "navigate") event.respondWith(page(request));
+  if (request.mode === "navigate") event.respondWith(page(request, event));
   else if (url.pathname.startsWith("/assets/")) event.respondWith(asset(request, event));
 });
 
-/** The network's page when it answers, so a new release shows at once; the last one kept when it does not. */
-async function page(request) {
+/**
+ * The network's page when it answers in time, so a new release shows at once; the last one kept when it does not. A
+ * late answer is still kept, for the next launch.
+ */
+async function page(request, event) {
   // Mobile browsers can deny Cache Storage or evict it under storage pressure.
   // A cache failure must never turn a valid network response into a failed launch.
   const cache = await caches.open(CACHE).catch(() => null);
-  try {
-    const response = await fetch(request, { cache: "no-cache" });
-    if (response.ok && (response.headers.get("content-type") ?? "").includes("text/html")) {
-      await cache?.put("/", response.clone()).catch(() => {});
-    }
-    return response;
-  } catch {
-    return (await cache?.match("/")) ?? Response.error();
+  const fresh = freshPage(request, cache);
+  event.waitUntil(fresh.catch(() => {}));
+  const kept = await cache?.match("/").catch(() => undefined);
+  if (!kept) return fresh.catch(() => Response.error());
+  const late = new Promise((resolve) => setTimeout(() => resolve(kept), PAGE_WAIT_MS));
+  return Promise.race([fresh.catch(() => kept), late]);
+}
+
+async function freshPage(request, cache) {
+  const response = await fetch(request, { cache: "no-cache" });
+  if (response.ok && (response.headers.get("content-type") ?? "").includes("text/html")) {
+    await cache?.put("/", response.clone()).catch(() => {});
   }
+  return response;
 }
 
 async function asset(request, event) {

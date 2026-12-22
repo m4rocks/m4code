@@ -1,3 +1,4 @@
+import { interruptThread, useStopping } from "@/chat/actions";
 import { PendingRequestCard } from "@/chat/dock/PendingRequests";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Editor, JSONContent } from "@tiptap/react";
@@ -137,8 +138,8 @@ export function Composer({
   const [uploading, setUploading] = useState(0);
   const [sending, setSending] = useState(false);
   const [menu, setMenu] = useState<OpenMenu | null>(null);
-  const [found, setFound] = useState<{ query: string; paths: string[]; symbols: CodeSymbol[] }>({
-    query: "",
+  const [found, setFound] = useState<{ root: string; paths: string[]; symbols: CodeSymbol[] }>({
+    root: "",
     paths: [],
     symbols: [],
   });
@@ -213,6 +214,7 @@ export function Composer({
 
   const working = isBusy(summary?.status);
   const checkpoint = useCheckpoint(threadId);
+  const stopping = useStopping(threadId);
   const sentPending = usePendingSends((s) => threadId !== null && (s.byThread[threadId]?.length ?? 0) > 0);
   const followUp = followUpSetting(settings);
 
@@ -295,6 +297,7 @@ export function Composer({
   const project = threadId === null ? (projects.find((p) => p.id === newSession.projectId) ?? null) : null;
   const cwd = summary?.cwd ?? project?.path ?? null;
 
+  const mentionRoot = `${targetHostId ?? ""}\u0000${cwd ?? ""}`;
   const mentionQuery = menu?.kind === "mention" ? menu.query : null;
   const sessions =
     menu?.kind === "mention"
@@ -309,8 +312,9 @@ export function Composer({
         ? slashRows(commands, menu.query)
         : mentionRows({
             query: menu.query,
-            paths: found.query === menu.query ? found.paths : [],
-            symbols: found.query === menu.query ? found.symbols : [],
+            // The last answer stays up, narrowed to what is typed now, until the next one lands.
+            paths: found.root === mentionRoot ? found.paths : [],
+            symbols: found.root === mentionRoot ? found.symbols : [],
             sessions,
           });
   const highlighted = clampIndex(menu?.index ?? 0, rows.length);
@@ -336,14 +340,14 @@ export function Composer({
               (paths) => ({ paths, symbols: [] }),
             );
       search
-        .then((result) => !cancelled && setFound({ query: mentionQuery, ...result }))
-        .catch(() => !cancelled && setFound({ query: mentionQuery, paths: [], symbols: [] }));
+        .then((result) => !cancelled && setFound({ root: mentionRoot, ...result }))
+        .catch(() => !cancelled && setFound({ root: mentionRoot, paths: [], symbols: [] }));
     }, 120);
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [mentionQuery, cwd, targetHostId]);
+  }, [mentionQuery, mentionRoot, cwd, targetHostId]);
 
   const accept = (row: MenuRow) => {
     if (menu === null) return;
@@ -361,12 +365,6 @@ export function Composer({
     drainPending();
     return useComposerDraft.subscribe(drainPending);
   }, [drainPending]);
-
-  const interruptTurn = (id: string) => {
-    void api.interruptThread(id).catch((cause: unknown) => {
-      toast.error("Could not stop the turn", { description: messageOf(cause) });
-    });
-  };
 
   const addFiles = (files: File[]) => {
     if (files.length === 0) return;
@@ -517,7 +515,7 @@ export function Composer({
     const composing = event.isComposing || event.key === "Process";
     if (event.key === "Escape" && !event.repeat && !composing && menu === null && threadId !== null && (working || sentPending)) {
       event.preventDefault();
-      interruptTurn(threadId);
+      void interruptThread(threadId);
       return true;
     }
     const keyPress = {
@@ -824,14 +822,14 @@ export function Composer({
                     <TooltipTrigger asChild>
                       <button
                         type="button"
-                        aria-label="Stop the turn"
-                        onClick={() => interruptTurn(threadId)}
+                        aria-label={stopping ? "Stopping the turn" : "Stop the turn"}
+                        onClick={() => void interruptThread(threadId)}
                         className="inline-flex size-8 shrink-0 items-center justify-center rounded-full border border-destructive-subtle-border bg-destructive-solid text-destructive-solid-foreground outline-none transition-colors hover:bg-destructive-solid-hover focus-visible:ring-1 focus-visible:ring-ring"
                       >
-                        <Square aria-hidden className="size-[14px] fill-current" />
+                        {stopping ? <Spinner className="size-[15px]" /> : <Square aria-hidden className="size-[14px] fill-current" />}
                       </button>
                     </TooltipTrigger>
-                    <TooltipContent side="top">Stop · Esc in the session</TooltipContent>
+                    <TooltipContent side="top">{stopping ? "Stopping…" : "Stop · Esc in the session"}</TooltipContent>
                   </Tooltip>
                 ) : (
                   <Tooltip>

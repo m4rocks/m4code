@@ -461,6 +461,21 @@ describe("Composer", () => {
     expect(searchFiles).toHaveBeenCalledWith("/work/one", "src", 20);
   });
 
+  it("keeps the matches it has, narrowed to what is typed, while the next search is out", async () => {
+    seed();
+    searchFiles.mockResolvedValueOnce(["src/main.ts", "src/other.ts"]).mockReturnValue(new Promise(() => {}));
+    renderComposer();
+    const box = screen.getByLabelText("Message the agent");
+    type(box, "@src/");
+    await screen.findByRole("option", { name: /other\.ts/ });
+    type(box, "@src/m");
+    expect(screen.getByRole("option", { name: /main\.ts/ })).toBeTruthy();
+    expect(screen.queryByRole("option", { name: /other\.ts/ })).toBeNull();
+    // Another folder's files are not this one's matches.
+    act(() => useAppStore.setState((state) => ({ threads: { t1: { ...state.threads.t1!, cwd: "/work/two" } } })));
+    expect(screen.queryByRole("option", { name: /main\.ts/ })).toBeNull();
+  });
+
   it("sends a picked file at its line range as a path the agent reads", async () => {
     seed();
     searchFiles.mockResolvedValue(["src/main.ts"]);

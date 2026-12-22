@@ -201,7 +201,7 @@ export function mentionRows({
 }): MenuRow[] {
   const parsed = parseMention(query);
   if (parsed.kind === "symbol") {
-    return symbols.slice(0, MENU_LIMIT).map((symbol) => ({
+    return ranked(symbols, parsed.name.trim(), (symbol) => symbol.name).map((symbol) => ({
       key: `symbol:${symbol.path}:${symbol.line}:${symbol.name}`,
       title: symbol.name,
       subtitle: `${symbol.kind} · ${symbol.path}:${symbol.line}`,

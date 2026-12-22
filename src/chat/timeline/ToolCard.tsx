@@ -1,10 +1,11 @@
 import { Brackets, Clock, FileText, Globe, PanelRightOpen, Pencil, Search, Terminal } from "lucide-react";
-import { lazy, Suspense, useState } from "react";
+import { Suspense, useState } from "react";
 
 import { HarnessLogo } from "@/components/HarnessLogo";
 import { ImageViewer } from "@/components/ImageViewer";
 import { M4codeLogo } from "@/components/M4codeLogo";
 import { cn } from "@/lib/utils";
+import { lazyWarm } from "@/lib/warm";
 import { useShellLayout } from "@/shell/layout";
 import type { Harness } from "@/protocol/Harness";
 import type { ToolCall } from "@/protocol/ToolCall";
@@ -96,8 +97,8 @@ function LocationChip({
   );
 }
 
-// The diff renderer is the largest library the conversation uses; it loads with the first edit shown, not the app.
-const DiffView = lazy(() => import("../markdown/DiffView").then((m) => ({ default: m.DiffView })));
+// The diff renderer is the largest library the conversation uses; it loads once the app is idle, not with it.
+const DiffView = lazyWarm(() => import("../markdown/DiffView").then((m) => m.DiffView));
 
 /** A tool screenshot at its display size; clicking it opens the pane-sized lightbox the old app had. */
 function ToolImage({ part, onOpen }: { part: { mime: string; data: string }; onOpen: () => void }) {

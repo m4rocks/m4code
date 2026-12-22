@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { draftKey, moveDraft, readDraft, writeDraft, type DraftStorage } from "./composer.logic";
+import { draftKey, mentionRows, moveDraft, readDraft, writeDraft, type DraftStorage } from "./composer.logic";
 
 function memoryStorage(): DraftStorage & { data: Map<string, string> } {
   const data = new Map<string, string>();
@@ -39,5 +39,13 @@ describe("moveDraft", () => {
     moveDraft(storage, "same-id", "same-id");
 
     expect(readDraft(storage, "same-id")).toBe("text");
+  });
+});
+
+describe("mentionRows", () => {
+  it("drops symbols from an earlier search that the typed name no longer matches", () => {
+    const symbol = (name: string) => ({ name, kind: "function", path: "src/a.ts", line: 1 });
+    const rows = mentionRows({ query: "#open", paths: [], symbols: [symbol("open"), symbol("close"), symbol("reopen")], sessions: [] });
+    expect(rows.map((row) => row.title)).toEqual(["open", "reopen"]);
   });
 });

@@ -16,6 +16,7 @@ import {
   TraceTitle,
 } from "@/ui/trace";
 
+import { useStopping } from "../actions";
 import { ChatMarkdown } from "../markdown/ChatMarkdown";
 import { renderedPreview } from "../markdown/markdown.logic";
 import {
@@ -198,6 +199,7 @@ export const ActivityBlock = memo(function ActivityBlock({
   onStop,
 }: ActivityBlockProps) {
   const { steps, live, expanded, stopped, streaming } = block;
+  const stopping = useStopping(threadId ?? null);
   const failures = failedSteps(steps);
   const duration = block.durationMs === null ? null : formatDuration(block.durationMs);
   const title = live
@@ -249,8 +251,8 @@ export const ActivityBlock = memo(function ActivityBlock({
         )}
         {live && onStop ? (
           <Button variant="ghost" size="xs" onClick={onStop} className="ms-auto text-muted-foreground hover:text-destructive">
-            <Square className="fill-current" aria-hidden />
-            Stop
+            {stopping ? <Spinner className="size-3.5" /> : <Square className="fill-current" aria-hidden />}
+            {stopping ? "Stopping…" : "Stop"}
           </Button>
         ) : null}
       </div>

@@ -277,4 +277,51 @@ describe("thread details", () => {
     // The checkpoint is the rewound conversation: the cached snapshot still holds the deleted entry.
     expect(useAppStore.getState().details.t1?.entries).toEqual([user]);
   });
+
+  describe("a session whose checkpoint is on this device, with its host connected", () => {
+    const held = (contentVersion: number): Replica => ({
+      hostId: "source",
+      hostName: "Source",
+      id: "t1",
+      version: 13,
+      guard: 0,
+      contentVersion,
+      floor: 0,
+      summary: detail([user]).summary,
+      projectName: null,
+      checkpoint: { version: 12, savedAt: 3, branch: null, head: null, dirty: null, blocks: ["block"], chunks: [JSON.stringify([[user, 5, null]])] },
+    });
+    const connect = (change: Partial<ThreadDetail["summary"]> = {}) => {
+      useAppStore.getState().upsertEnvironment({ id: "source", status: "open" });
+      useAppStore.setState({ threads: { t1: { ...detail([]).summary, ...change } }, threadHosts: { t1: "source" } });
+    };
+
+    it("shows it before the host answers, then the host's answer", async () => {
+      connect();
+      replicas.set(replicaKey("source", "t1"), held(12));
+      const get = deferred<ThreadDetail>();
+      mocks.getThread.mockReturnValue(get.promise);
+      const loading = loadThread("t1");
+      expect(useAppStore.getState().details.t1?.entries).toEqual([user]);
+      get.resolve(detail([user, agent]));
+      await loading;
+      expect(useAppStore.getState().details.t1?.entries).toEqual([user, agent]);
+      expect(useAppStore.getState().details.t1?.state).not.toBeNull();
+    });
+
+    it.each([
+      ["its conversation moved on since", 13, {}],
+      ["the host reports later activity", 12, { lastActivity: Number.MAX_SAFE_INTEGER }],
+      ["a turn is running", 12, { status: "working" as const }],
+    ])("waits for the host when %s", (_why, contentVersion, change) => {
+      connect(change);
+      replicas.set(replicaKey("source", "t1"), held(contentVersion));
+      mocks.getThread.mockReturnValue(new Promise(() => {}));
+      void loadThread("t1");
+      expect(mocks.getThread).toHaveBeenCalled();
+      expect(useAppStore.getState().details.t1).toBeUndefined();
+      // Lets go of the fetch that never answers, or the next case would join it.
+      releaseThread("t1");
+    });
+  });
 });

@@ -611,7 +611,8 @@ async fn download(State(host): State<Arc<Host>>, headers: HeaderMap, Query(query
     // The name goes back the way it came in, form-encoded, so a queued message can be put back in the composer whole.
     let name: String = url::form_urlencoded::byte_serialize(name.as_bytes()).collect();
     match tokio::fs::read(host.blob_path(&sha)).await {
-        Ok(bytes) => ([(header::CONTENT_TYPE, mime), (FILE_NAME, name)], bytes).into_response(),
+        // An attachment's id never names other bytes, so the client that fetched it once keeps it.
+        Ok(bytes) => ([(header::CONTENT_TYPE, mime), (FILE_NAME, name), (header::CACHE_CONTROL, "private, max-age=31536000, immutable".into())], bytes).into_response(),
         Err(_) => (StatusCode::GONE, "That attachment expired.").into_response(),
     }
 }

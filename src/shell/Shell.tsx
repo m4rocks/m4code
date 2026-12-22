@@ -7,6 +7,7 @@ import { Home } from "@/home/Home";
 import { useNarrow, useWindowMinWidth } from "@/hooks/useMediaQuery";
 import { useVisualViewport } from "@/hooks/useVisualViewport";
 import { cn } from "@/lib/utils";
+import { lazyWarm, warmParts } from "@/lib/warm";
 import { currentRuntime } from "@/runtime/boot";
 import { useSelection } from "@/runtime/selection";
 // The side effects are the registrations: these commands answer to the keyboard whether or not the pane they belong
@@ -31,7 +32,7 @@ import { SplitPaneRoot } from "./SplitPane";
 import { TopBar } from "./TopBar";
 import { useMobileNavigation, type MobilePage } from "./useMobileNavigation";
 
-const TerminalPane = lazy(() => import("@/terminal/TerminalPane").then((m) => ({ default: m.TerminalPane })));
+const TerminalPane = lazyWarm(() => import("@/terminal/TerminalPane").then((m) => m.TerminalPane));
 // Loaded after the first paint rather than before it: it is not on screen when the app opens, and its open state lives
 // here, so a shortcut pressed before it arrives still opens it. (Settings stays: its commands register as it mounts.)
 const CommandPalette = lazy(() => import("./commands/CommandPalette").then((m) => ({ default: m.CommandPalette })));
@@ -60,6 +61,7 @@ export function Shell() {
   }, [narrow]);
   useEffect(() => applyLaunchIntent(), []);
   useEffect(() => offerInstall(), []);
+  useEffect(() => void warmParts(), []);
   useEffect(
     () =>
       listenForOpenedNotices((id) => {
