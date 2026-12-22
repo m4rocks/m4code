@@ -100,11 +100,6 @@ pub fn offered(harness: Harness, modes: &[(String, String)]) -> Vec<Permission> 
     Permission::ALL.into_iter().filter(|p| p.available(harness, modes).is_ok()).collect()
 }
 
-/// The permissions `harness` cannot run now, each with the sentence the UI shows.
-pub fn refused(harness: Harness, modes: &[(String, String)]) -> Vec<(Permission, String)> {
-    Permission::ALL.into_iter().filter_map(|p| p.available(harness, modes).err().map(|why| (p, why))).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

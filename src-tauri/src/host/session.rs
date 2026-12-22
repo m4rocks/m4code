@@ -834,9 +834,7 @@ impl Actor {
                 && settings.subagent_access(self.harness).edits
         });
         let input = crate::harness::SessionInput {
-            record: &self.id,
             cwd: &self.cwd,
-            session_id: self.session_id.as_deref(),
             name: Some(summary.title.clone()),
             child_edits,
             settings: &settings,
@@ -4877,7 +4875,7 @@ mod tests {
         assert!(actor.holding());
         let generation = actor.generation;
         let later = message("later");
-        host.db.enqueue(&summary.id, &later);
+        actor.host.db.enqueue(&actor.id, &later);
         actor.queue.push_back(later);
         actor
             .on_command(Command::Send(message("and then this"), true))

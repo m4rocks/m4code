@@ -42,7 +42,7 @@ fn rewrite_update(update: &mut Value) {
     }
 }
 
-const TERMS: Terms = Terms::Allowed {
+const TERMS: Terms = Terms {
     url: "https://github.com/mistralai/mistral-vibe/blob/main/LICENSE",
     sentence: "Subject to the terms and conditions of this License, each Contributor hereby grants to You a perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable copyright license to reproduce, prepare Derivative Works of, publicly display, publicly perform, sublicense, and distribute the Work and such Derivative Works in Source or Object form.",
 };
@@ -52,16 +52,14 @@ const CAPABILITIES: Capabilities = Capabilities {
     modes: Fact::supported(TERMS, "vibe::approval_policies"),
     effort: Fact::supported(TERMS, "vibe::session_options_and_updates"),
     mcp: Fact::supported(TERMS, "vibe::stdio_tools"),
-    images: Fact::supported(TERMS, "session::image_attachments"),
-    steering: Fact::supported(TERMS, "session::decide_steer"),
     compaction: Fact::supported(TERMS, "vibe::compact_start_keeps_the_call_id"),
     usage: Fact::unsupported("Vibe does not report subscription limits in ACP usage updates.", TERMS),
     windowing: Fact::supported(TERMS, "vibe::session_options_and_updates"),
     rewind: Fact::supported(TERMS, "db::a_turn_keeps_its_place_until_a_rewind_cuts_it_off"),
-    fork: Fact::supported(TERMS, "rpc::fork"),
-    subagents: Fact::supported(TERMS, "vibe::child_permissions_and_options"),
+    subagents: Fact::supported(TERMS, "vibe::a_read_only_child_is_refused"),
     text_generation: Fact::unsupported(NO_TEXT, TERMS),
     plans: Fact::supported(TERMS, "vibe::session_options_and_updates"),
+    ..Capabilities::shared(TERMS)
 };
 
 pub const ADAPTER: Adapter = Adapter {
@@ -93,7 +91,6 @@ pub const ADAPTER: Adapter = Adapter {
     config_root,
     global_skills: |home| config_root(home).join("skills"),
     project_skills: ".vibe/skills",
-    hidden_commands: &[],
     reset_commands: &[],
     worktree: super::WorktreeHooks::DEFAULT,
     protocol: super::ProtocolHooks {
@@ -124,30 +121,13 @@ pub const ADAPTER: Adapter = Adapter {
     steering_accepts_attachments: true,
     steering_reason: None,
     mcp_off: &[],
-    reports: None,
-    native_sessions: None,
-    tidy: || {},
 };
 
 pub const PROVIDER: Provider = Provider {
-    dashboard_url: None,
-    task_name: "Mistral Vibe",
-    triggers: "Mistral Vibe",
     program: PROGRAM,
     args: &[],
     windows_fallback: None,
-    server: PROGRAM,
     missing: "vibe-acp was not found on PATH. Install Mistral Vibe to use it.",
-    cross_harness_default: true,
-    task_args: |request| if request.edits { Ok(Vec::new()) } else { Err(READ_ONLY.into()) },
-    environment: super::runner::no_env,
-    config_options: |request| {
-        let mut options = super::runner::model_options(request);
-        options.push(("mode", "ask".into()));
-        options
-    },
-    steering: SteeringMode::QueueOnly,
-    deferred_tool_target: false,
     resumes_after_background: false,
 };
 
@@ -155,7 +135,7 @@ pub const PROVIDER: Provider = Provider {
 mod tests {
     use super::*;
     use crate::harness::permission::Permission;
-    use super::super::{Harness, SessionPlan, SessionTools, runner::Request, thread::Thread};
+    use super::super::{Harness, SessionInput, SessionPlan, SessionTools, thread::Thread};
     use serde_json::json;
 
     #[tokio::test]
@@ -220,17 +200,14 @@ mod tests {
     }
 
     #[test]
-    fn child_permissions_and_options() {
-        let mut request = Request {
-            agent: Agent::Vibe, model: Some("devstral".into()), effort: Some("high".into()),
-            edits: false, cwd: PathBuf::from("."), prompt: String::new(), live_messages: false,
+    fn a_read_only_child_is_refused() {
+        let settings = crate::store::Settings::default();
+        let prepare = |edits| {
+            let input = SessionInput { cwd: Path::new("."), name: None, child_edits: Some(edits), settings: &settings, executable_override: None, chrome: false };
+            (ADAPTER.prepare)(&input, &mut SessionPlan::default())
         };
-        assert_eq!((PROVIDER.task_args)(&request), Err(READ_ONLY.into()));
-        request.edits = true;
-        assert!((PROVIDER.task_args)(&request).unwrap().is_empty());
-        assert_eq!((PROVIDER.config_options)(&request), [
-            ("model", "devstral".to_string()), ("thought_level", "high".to_string()), ("mode", "ask".to_string()),
-        ]);
+        assert_eq!(prepare(false), Err(READ_ONLY.into()));
+        assert_eq!(prepare(true), Ok(()));
     }
 
     #[test]

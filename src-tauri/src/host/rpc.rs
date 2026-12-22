@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 use tokio::time::Instant;
 
-use crate::harness::capabilities::{self, Initiator};
+use crate::harness::capabilities::{self, Group};
 use crate::harness::permission::Permission;
 use crate::harness::thread::{Entry, ToolContent};
 use crate::protocol::{CreateThread, ErrorCode, Event, Project, QueuedMessage, RpcError, SendMessage, ThreadDetail, ThreadStatus, ThreadSummary, Welcome, ensure_protocol_version};
@@ -440,7 +440,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
         "threads.rewind" => {
             params!(params => id: String, ordinal: u32, files: bool);
             let thread = thread(host, &id)?;
-            if let Some(reason) = thread.harness.adapter().capabilities.rewind().refusal() {
+            if let Some(reason) = thread.harness.adapter().capabilities.get(Group::Rewind).refusal() {
                 return Err(RpcError::new(ErrorCode::Failed, reason));
             }
             let checkpoint = host.db.checkpoints(&id).into_iter().find(|c| c.ordinal == ordinal).ok_or_else(|| not_found("checkpoint"))?;
@@ -482,7 +482,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
         "threads.fork" => {
             params!(params => id: String, entry_index: usize);
             let source = thread(host, &id)?;
-            if let Some(reason) = source.harness.adapter().capabilities.fork().refusal() {
+            if let Some(reason) = source.harness.adapter().capabilities.get(Group::Fork).refusal() {
                 return Err(RpcError::new(ErrorCode::Failed, reason));
             }
             let entries = host.db.entries(&id);
@@ -504,7 +504,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
         "threads.continueFresh" => {
             let id = id_param(params)?;
             let source = thread(host, &id)?;
-            if let Some(reason) = source.harness.adapter().capabilities.continue_fresh().refusal() {
+            if let Some(reason) = source.harness.adapter().capabilities.get(Group::Fork).refusal() {
                 return Err(RpcError::new(ErrorCode::Failed, reason));
             }
             let thread = super::fresh::continue_fresh(host, &id).await?;
@@ -523,7 +523,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             let origin = p.origin.filter(crate::protocol::EntryOrigin::from_client);
             if let Some(target) = p.handoff {
                 if target.harness != thread.harness {
-                    if let Some(reason) = capabilities::handoff(thread.harness, target.harness, Initiator::User).refusal() {
+                    if let Some(reason) = capabilities::handoff(thread.harness, target.harness).refusal() {
                         return Err(RpcError::new(ErrorCode::Unsupported, reason));
                     }
                     let message = QueuedMessage { attachments: p.attachments, ..QueuedMessage::new(p.text, origin) };
@@ -946,7 +946,7 @@ pub async fn handoff(
         apply_same_harness_options(host, id, model, effort);
         return Ok(());
     }
-    if let Some(reason) = capabilities::handoff(thread.harness, harness, Initiator::User).refusal() {
+    if let Some(reason) = capabilities::handoff(thread.harness, harness).refusal() {
         return Err(RpcError::new(ErrorCode::Unsupported, reason));
     }
     // With a warm cache, the outgoing session writes the brief itself. It must then stop before anything queued can
@@ -1206,7 +1206,7 @@ mod tests {
         let (taken, now) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         std::fs::write(now.path().join("work.txt"), "the other checkout's own work").unwrap();
         for harness in crate::harness::Harness::registered() {
-            if harness.adapter().capabilities.rewind().refusal().is_none() {
+            if harness.adapter().capabilities.get(Group::Rewind).refusal().is_none() {
                 let summary = ThreadSummary { id: "t".into(), cwd: now.path().to_string_lossy().into(), harness, ..Default::default() };
                 host.db.insert_thread(&summary).unwrap();
                 break;

@@ -17,14 +17,12 @@ pub async fn call(host: &Arc<Host>, method: &str, params: Value) -> Result<Value
         "platform.checks" => {
             let host = host.clone();
             tokio::task::spawn_blocking(move || checks(&host))
-                .await
-                .map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()))?
+                .await?
         }
         "platform.enableTailscaleHttps" => {
             let host = host.clone();
             tokio::task::spawn_blocking(move || enable_tailscale_https(&host))
-                .await
-                .map_err(|e| RpcError::new(ErrorCode::Failed, e.to_string()))?
+                .await?
         }
         "platform.reveal" => reveal(host, params),
         "platform.openEditor" => open_editor(host, params),
@@ -260,10 +258,9 @@ fn open_editor(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
     let editor = chosen.ok_or_else(|| {
         RpcError::new(ErrorCode::Unsupported, "No editor was found on this machine; install VS Code or Zed.")
     })?;
-    editor.open(&folder).map_err(|e| RpcError::new(ErrorCode::Failed, e))?;
+    editor.open(&folder)?;
     if host.settings().editor != Some(editor) {
-        host.set_setting("editor", serde_json::to_value(editor)?)
-            .map_err(|e| RpcError::new(ErrorCode::Failed, e))?;
+        host.set_setting("editor", serde_json::to_value(editor)?)?;
     }
     Ok(Value::Null)
 }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::harness::Harness;
 
 /// Claude's older settings stored the two delegation switches independently.
 fn merged_subagent_access<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<crate::harness::SubagentAccess, D::Error> {
@@ -16,7 +17,7 @@ fn deserialize_features<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Re
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TextGenerationModel {
-    pub harness: crate::harness::Harness,
+    pub harness: Harness,
     pub id: String,
 }
 
@@ -36,15 +37,6 @@ pub enum ScoutModel {
 }
 
 fn default_true() -> bool {
-    true
-}
-
-fn default_auto_compact() -> bool {
-    true
-}
-
-/// The Notifications switches start on: a desktop notice is what a background session is for.
-fn default_notify() -> bool {
     true
 }
 
@@ -75,13 +67,13 @@ pub struct Settings {
     pub chrome_default: bool,
     /// The harness new sessions run in.
     #[serde(default)]
-    pub harness: crate::harness::Harness,
+    pub harness: Harness,
     /// What a session does when a usage window runs out mid-turn; one choice for every session.
     #[serde(default)]
     pub limit_policy: crate::protocol::LimitPolicy,
     /// Harnesses enabled under Settings → Harnesses. `None` (older state files) enables all supported harnesses.
     #[serde(default)]
-    pub enabled_harnesses: Option<Vec<crate::harness::Harness>>,
+    pub enabled_harnesses: Option<Vec<Harness>>,
     /// Model, effort and permission mode for new sessions; empty fields leave the harness's own default.
     #[serde(default)]
     pub new_session: crate::harness::defaults::NewSessionDefaults,
@@ -138,7 +130,7 @@ pub struct Settings {
     #[serde(default)]
     pub follow_up: FollowUp,
     /// Whether m4code automatically compacts conversation context between turns (Settings → General).
-    #[serde(default = "default_auto_compact")]
+    #[serde(default = "default_true")]
     pub auto_compact: bool,
     /// Compact once shortly before the estimated prompt cache expiry after a turn (Settings → Sessions).
     #[serde(default = "default_true")]
@@ -150,19 +142,20 @@ pub struct Settings {
     #[serde(default)]
     pub usage_display: UsageDisplay,
     /// Whether m4code notifies the model when usage outpaces the window or reaches 90% (Settings → Sessions).
-    #[serde(default = "default_auto_compact")]
+    #[serde(default = "default_true")]
     pub notify_model_on_limit: bool,
     #[serde(default)]
     pub disable_agent_attribution: bool,
     /// Whether the host tells the desktop it finished a turn (`notify_finished`). The four switches are the
-    /// Notifications page; `Host::notify` reads them, so a kind that is off is never sent at all.
-    #[serde(default = "default_notify")]
+    /// Notifications page and start on, since a desktop notice is what a background session is for; `Host::notify` reads
+    /// them, so a kind that is off is never sent at all.
+    #[serde(default = "default_true")]
     pub notify_finished: bool,
-    #[serde(default = "default_notify")]
+    #[serde(default = "default_true")]
     pub notify_needs_you: bool,
-    #[serde(default = "default_notify")]
+    #[serde(default = "default_true")]
     pub notify_failed: bool,
-    #[serde(default = "default_notify")]
+    #[serde(default = "default_true")]
     pub notify_limited: bool,
     /// Closing a session removes the worktree m4code made for it, without asking, once its changes are merged
     /// (Settings → Sessions; `host::worktrees::remove_if_merged`).
@@ -189,51 +182,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self {
-            claude_path: None,
-            shell: None,
-            update_url: None,
-            editor: None,
-            scale: None,
-            chrome_default: false,
-            harness: Default::default(),
-            limit_policy: Default::default(),
-            enabled_harnesses: None,
-            new_session: Default::default(),
-            text_generation_model: None,
-            architecture_model: None,
-            advisor_model: None,
-            scout_model: None,
-            m4code_tools_off: Vec::new(),
-            trimmed_tools: Vec::new(),
-            applied_trims: Vec::new(),
-            limits: Default::default(),
-            custom_subagents: Default::default(),
-            claude_subagents: Default::default(),
-            claude_models: Vec::new(),
-            claude_picked: Vec::new(),
-            harness_modes: BTreeMap::new(),
-            harness_commands: BTreeMap::new(),
-            skills: Default::default(),
-            follow_up: Default::default(),
-            auto_compact: default_auto_compact(),
-            idle_compact: true,
-            auto_compact_k: default_auto_compact_k(),
-            usage_display: Default::default(),
-            notify_model_on_limit: true,
-            disable_agent_attribution: false,
-            notify_finished: true,
-            notify_needs_you: true,
-            notify_failed: true,
-            notify_limited: true,
-            remove_merged_worktrees: true,
-            auto_close_github: true,
-            wake_lock: true,
-            close_to_tray: true,
-            tailscale_serve: true,
-            auto_update: true,
-            start_on_login: false,
-        }
+        serde_json::from_str("{}").expect("every setting has a default")
     }
 }
 
@@ -302,11 +251,11 @@ impl StoredSettings {
 impl Settings {
     /// The executable path set for `harness`. Only an adapter with `custom_path` has one; it is saved as
     /// `claude_path`, the key older versions read.
-    pub fn executable_path(&self, harness: crate::harness::Harness) -> Option<&std::path::Path> {
+    pub fn executable_path(&self, harness: Harness) -> Option<&std::path::Path> {
         self.claude_path.as_deref().filter(|_| harness.adapter().custom_path)
     }
 
-    pub fn subagent_access(&self, harness: crate::harness::Harness) -> crate::harness::SubagentAccess {
+    pub fn subagent_access(&self, harness: Harness) -> crate::harness::SubagentAccess {
         match harness.agent() {
             None => self.claude_subagents,
             Some(agent) => {
@@ -316,38 +265,19 @@ impl Settings {
         }
     }
 
-    fn harness_key(harness: crate::harness::Harness) -> &'static str {
-        harness.key()
+    /// Update the cached permission modes for `harness`; returns `true` when the list actually changed.
+    pub fn set_harness_modes(&mut self, harness: Harness, modes: Vec<(String, String)>) -> bool {
+        remember(&mut self.harness_modes, harness, modes)
     }
 
-    /// Update the cached permission modes for `harness`; returns `true` when the list actually changed.
-    pub fn set_harness_modes(&mut self, harness: crate::harness::Harness, modes: Vec<(String, String)>) -> bool {
-        if modes.is_empty() {
-            return false;
-        }
-        let key = Self::harness_key(harness).to_string();
-        if self.harness_modes.get(&key) == Some(&modes) {
-            return false;
-        }
-        self.harness_modes.insert(key, modes);
-        true
-    }
     /// Update the cached slash commands for `harness`; returns `true` when the list actually changed. An empty list is
     /// what an agent sends before it has loaded its commands, so it never replaces a known one.
-    pub fn set_harness_commands(&mut self, harness: crate::harness::Harness, commands: Vec<crate::protocol::Command>) -> bool {
-        if commands.is_empty() {
-            return false;
-        }
-        let key = Self::harness_key(harness).to_string();
-        if self.harness_commands.get(&key) == Some(&commands) {
-            return false;
-        }
-        self.harness_commands.insert(key, commands);
-        true
+    pub fn set_harness_commands(&mut self, harness: Harness, commands: Vec<crate::protocol::Command>) -> bool {
+        remember(&mut self.harness_commands, harness, commands)
     }
 
     /// Cached model catalog for `harness` (empty until its adapter or a live session reports models).
-    pub fn harness_models(&self, harness: crate::harness::Harness) -> &[crate::harness::subagents::AgentModel] {
+    pub fn harness_models(&self, harness: Harness) -> &[crate::harness::subagents::AgentModel] {
         match harness.agent() {
             None => &self.claude_models,
             Some(agent) => &self.custom_subagents.get(agent).catalog,
@@ -355,7 +285,7 @@ impl Settings {
     }
 
     /// Update the cached model catalog for `harness`; returns `true` when the list actually changed.
-    pub fn set_harness_models(&mut self, harness: crate::harness::Harness, models: Vec<crate::harness::subagents::AgentModel>) -> bool {
+    pub fn set_harness_models(&mut self, harness: Harness, models: Vec<crate::harness::subagents::AgentModel>) -> bool {
         let slot = match harness.agent() {
             None => &mut self.claude_models,
             Some(agent) => &mut self.custom_subagents.get_mut(agent).catalog,
@@ -369,7 +299,7 @@ impl Settings {
 
     /// The models ticked for `harness` in Settings → Harnesses. For custom agents the same ticks are
     /// the subagents Claude Code gets while "Allow use as subagents" is on.
-    pub fn picked_models(&self, harness: crate::harness::Harness) -> &[String] {
+    pub fn picked_models(&self, harness: Harness) -> &[String] {
         match harness.agent() {
             None => &self.claude_picked,
             Some(agent) => &self.custom_subagents.get(agent).models,
@@ -378,78 +308,45 @@ impl Settings {
 
     /// All selectable models across `enabled`, aggregated into one flat list. Harnesses that have not reported a live
     /// catalog yet contribute no models.
-    pub fn aggregated_models_for(&self, enabled: &[crate::harness::Harness]) -> Vec<crate::harness::CatalogModel> {
-        use crate::harness::{CatalogModel, Harness};
+    pub fn aggregated_models_for(&self, enabled: &[Harness]) -> Vec<crate::harness::CatalogModel> {
+        use crate::harness::CatalogModel;
         let mut out = Vec::new();
         for harness in Harness::registered().filter(|h| enabled.contains(h)) {
-            let catalog = self.harness_models(harness);
-            if catalog.is_empty() {
-                continue;
-            }
-            let all = catalog.iter().map(|m| CatalogModel { harness, id: m.id.clone(), name: m.name.clone(), efforts: m.efforts.clone() }).collect();
-            out.extend(keep_picked(all, self.picked_models(harness), |m| &m.id));
+            let (all, picked) = (self.harness_models(harness), self.picked_models(harness));
+            let every = !all.iter().any(|m| picked.contains(&m.id));
+            out.extend(all.iter().filter(|m| every || picked.contains(&m.id)).map(|m| {
+                CatalogModel { harness, id: m.id.clone(), name: m.name.clone(), efforts: m.efforts.clone() }
+            }));
         }
         out
     }
 
-    /// Resolve a `(harness, model_id)` pair against `models`, falling back to a model from `harness` or the first
-    /// available model. Keeps an unknown `model_id` when its harness is present in `models`.
-    pub fn resolve_model(models: &[crate::harness::CatalogModel], harness: crate::harness::Harness, model_id: Option<&str>) -> crate::harness::CatalogModel {
-        use crate::harness::CatalogModel;
-        if let Some(id) = model_id.filter(|id| !id.is_empty()) {
-            if let Some(found) = models.iter().find(|m| m.harness == harness && m.id == id) {
-                return found.clone();
-            }
-            if let Some(found) = models.iter().find(|m| m.id == id) {
-                return found.clone();
-            }
-            if models.iter().any(|m| m.harness == harness) {
-                return CatalogModel { harness, id: id.to_string(), name: id.to_string(), efforts: None };
-            }
-        }
-        models
-            .iter()
-            .find(|m| m.harness == harness)
-            .or_else(|| models.first())
-            .cloned()
-            .unwrap_or_else(|| CatalogModel { harness, id: String::new(), name: harness.name().into(), efforts: None })
-    }
-
-    /// Default model for new sessions (across all enabled harnesses).
-    pub fn default_model(&self) -> crate::harness::CatalogModel {
-        let enabled = self.enabled_harnesses_list();
-        let all = self.aggregated_models_for(&enabled);
-        let (preferred, model_id) = if enabled.contains(&self.harness) {
-            (self.harness, self.new_session.model.as_deref())
-        } else {
-            (enabled.first().copied().unwrap_or(self.harness), None)
-        };
-        Self::resolve_model(&all, preferred, model_id)
-    }
     /// Harnesses enabled by the user (Settings → Harnesses). Defaults to all supported harnesses equally when none
     /// have been explicitly stored yet.
-    pub fn enabled_harnesses_list(&self) -> Vec<crate::harness::Harness> {
-        use crate::harness::Harness;
-        let registered: Vec<_> = Harness::registered().collect();
-        self.enabled_harnesses.as_ref().map_or_else(|| registered.clone(), |list| {
-            let enabled: Vec<_> = registered.iter().copied().filter(|h| list.contains(h)).collect();
-            if enabled.is_empty() { registered.clone() } else { enabled }
-        })
+    pub fn enabled_harnesses_list(&self) -> Vec<Harness> {
+        let chosen: Vec<_> = Harness::registered().filter(|h| self.enabled_harnesses.as_ref().is_some_and(|list| list.contains(h))).collect();
+        if chosen.is_empty() { Harness::registered().collect() } else { chosen }
     }
 
-    pub fn harness_enabled(&self, harness: crate::harness::Harness) -> bool {
+    pub fn harness_enabled(&self, harness: Harness) -> bool {
         self.enabled_harnesses_list().contains(&harness)
     }
 }
-
+/// Keep a harness's last report under its key; true when it changed. An empty one never replaces a known one.
+fn remember<T: PartialEq>(cache: &mut BTreeMap<String, Vec<T>>, harness: Harness, report: Vec<T>) -> bool {
+    if report.is_empty() || cache.get(harness.key()) == Some(&report) {
+        return false;
+    }
+    cache.insert(harness.key().to_string(), report);
+    true
+}
 
 #[cfg(test)]
 mod tests {
-    use super::FollowUp;
+    use super::{FollowUp, Harness};
 
     #[test]
     fn a_harness_keeps_its_last_commands_until_it_reports_others() {
-        use crate::harness::Harness;
         use crate::protocol::Command;
         let review = || vec![Command { name: "review".into(), description: "Review a PR".into() }];
         let mut settings = super::Settings::default();
@@ -508,7 +405,6 @@ mod tests {
 
     #[test]
     fn uninitialized_harnesses_offer_no_fallback_models() {
-        use crate::harness::Harness;
         let settings = super::Settings::default();
         assert!(settings.aggregated_models_for(&Harness::ALL).is_empty());
     }

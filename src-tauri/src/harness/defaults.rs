@@ -32,16 +32,6 @@ impl Effort {
         }
     }
 
-    /// Plain-English label shown in Settings and pickers.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Low => "Low",
-            Self::Medium => "Medium",
-            Self::High => "High",
-            Self::Xhigh => "Extra High",
-            Self::Max => "Max",
-        }
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -81,29 +71,12 @@ impl From<SavedDefaults> for NewSessionDefaults {
     }
 }
 
-pub fn config_options(defaults: &NewSessionDefaults) -> Vec<(&'static str, String)> {
-    let mut options = vec![];
-    if let Some(model) = &defaults.model {
-        options.push(("model", model.clone()));
-    }
-    if let Some(effort) = defaults.effort {
-        options.push(("thought_level", effort.name().to_string()));
-    }
-    options
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn all_set(mode: Permission) -> NewSessionDefaults {
         NewSessionDefaults { model: Some("opus".into()), effort: Some(Effort::High), permission_mode: Some(mode) }
-    }
-
-    #[test]
-    fn options_are_set_by_category() {
-        assert!(config_options(&NewSessionDefaults::default()).is_empty());
-        assert_eq!(config_options(&all_set(Permission::Auto)), vec![("model", "opus".to_string()), ("thought_level", "high".to_string())]);
     }
 
     #[test]
