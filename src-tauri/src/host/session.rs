@@ -852,26 +852,18 @@ impl Actor {
             (adapter.prepare)(&input, &mut plan)?;
         }
         // Contextual MCP pruning: hide tools that cannot do anything in this session to keep prompt overhead lean.
-        if self.host.db.peers().is_empty() && self.host.discovered_peers().is_empty() {
-            for name in ["list_devices", "set_session_device"] {
-                if !plan.off.contains(&name) {
-                    plan.off.push(name);
-                }
-            }
-        }
-        if !super::workers::architecture::has_map(&self.host, std::path::Path::new(&self.cwd))
-            && !plan.off.contains(&"architecture")
-        {
-            plan.off.push("architecture");
-        }
-        if !super::lsp::pool::has_available_server(std::path::Path::new(&self.cwd))
-            && !plan.off.contains(&"lsp")
-        {
-            plan.off.push("lsp");
-        }
+        let alone = self.host.db.peers().is_empty() && self.host.discovered_peers().is_empty();
         let effective_permission = summary.permission.or(settings.new_session.permission_mode).unwrap_or(Permission::Auto);
-        if effective_permission == Permission::ReadOnly && !plan.off.contains(&"check") {
-            plan.off.push("check");
+        for (name, useless) in [
+            ("list_devices", alone),
+            ("set_session_device", alone),
+            ("architecture", !super::workers::architecture::has_map(&self.host, &self.cwd)),
+            ("lsp", !super::lsp::pool::has_available_server(&self.cwd)),
+            ("check", effective_permission == Permission::ReadOnly),
+        ] {
+            if useless && !plan.off.contains(&name) {
+                plan.off.push(name);
+            }
         }
         let thread_meta = self.host.db.thread_meta(&self.id);
         let mcp_profile = thread_meta["mcpProfile"]
@@ -969,8 +961,6 @@ impl Actor {
                         ));
                     }
                 };
-                // A load replays history the store already holds; drop the replay.
-                let before = self.thread.entries.clone();
                 let result = deadline(
                     "opening the session",
                     connection.request(method, params.clone()),
@@ -978,40 +968,22 @@ impl Actor {
                 .await;
                 match result {
                     Ok(result) => {
-                        self.drain_replay(before).await;
+                        self.drain_updates(true).await;
                         result
                     }
                     Err(why) => {
                         // The harness lost the session (deleted, expired); start a fresh one and seed it with the transcript.
                         tracing::warn!(thread = %self.id, "reopen failed, starting fresh: {why}");
-                        self.drain_replay(before).await;
+                        self.drain_updates(true).await;
                         params.as_object_mut().unwrap().remove("sessionId");
                         self.seed_history = !self.thread.entries.is_empty();
-                        let result = deadline(
-                            "starting a session",
-                            connection.request("session/new", params),
-                        )
-                        .await
-                        .map_err(|e| {
-                            format!("{} couldn't start a session: {e}", self.harness.name())
-                        })?;
-                        self.adopt_session(&result)?;
-                        result
+                        self.new_session(&connection, params).await?
                     }
                 }
             }
-            None => {
-                let result = deadline(
-                    "starting a session",
-                    connection.request("session/new", params),
-                )
-                .await
-                .map_err(|e| format!("{} couldn't start a session: {e}", self.harness.name()))?;
-                self.adopt_session(&result)?;
-                result
-            }
+            None => self.new_session(&connection, params).await?,
         };
-        self.drain_startup_updates().await;
+        self.drain_updates(false).await;
         self.thread.apply_session(&result);
         self.record_catalog();
         if !self.thread.commands.is_empty() {
@@ -1038,41 +1010,22 @@ impl Actor {
         Ok(())
     }
 
-    fn adopt_session(&mut self, result: &Value) -> Result<(), String> {
-        let id = result["sessionId"]
-            .as_str()
-            .ok_or("the agent named no session")?
-            .to_string();
+    async fn new_session(&mut self, connection: &Connection, params: Value) -> Result<Value, String> {
+        let result = deadline("starting a session", connection.request("session/new", params))
+            .await
+            .map_err(|e| format!("{} couldn't start a session: {e}", self.harness.name()))?;
+        let id = result["sessionId"].as_str().ok_or("the agent named no session")?.to_string();
         self.host.db.set_session_id(&self.id, Some(&id));
         self.session_id = Some(id);
-        Ok(())
+        Ok(result)
     }
 
-    /// Swallow the history a `session/load` replays: the store's copy is the canonical one.
-    async fn drain_replay(&mut self, before: Vec<Entry>) {
-        // Updates are queued before the load's reply, so whatever is already in the channel is the replay. Keep what
-        // is not conversation (commands, modes, usage); drop the replayed messages.
-        let mut deferred = vec![];
-        while let Ok(event) = self.events.try_recv() {
-            match event {
-                AcpEvent::Update { session_id, .. } if session_id.as_deref() != self.session_id.as_deref() => {}
-                AcpEvent::Update { update, .. } if is_conversation_update(&update) => {}
-                AcpEvent::Update { update, .. } => {
-                    self.thread.apply(&update);
-                }
-                other => deferred.push(other),
-            }
-        }
-        self.thread.entries = before;
-        for event in deferred {
-            Box::pin(self.on_event(event)).await;
-        }
-    }
-
-    /// Drain non-conversation updates queued during `session/new` (such as an initial `current_mode_update` with the
-    /// adapter's default mode) before applying the thread's saved options and permission, so they cannot briefly
-    /// overwrite the thread's permission mode once the main loop starts.
-    async fn drain_startup_updates(&mut self) {
+    /// Take in the updates queued behind a session request's reply. Commands, modes and usage apply at once: an
+    /// adapter's initial `current_mode_update` would otherwise overwrite the thread's own mode once the main loop
+    /// starts. The conversation a `session/load` replays (`replayed`) is dropped, since the store's copy is the
+    /// canonical one.
+    async fn drain_updates(&mut self, replayed: bool) {
+        let before = replayed.then(|| self.thread.entries.clone());
         let mut deferred = vec![];
         while let Ok(event) = self.events.try_recv() {
             match event {
@@ -1080,8 +1033,12 @@ impl Actor {
                 AcpEvent::Update { update, .. } if !is_conversation_update(&update) => {
                     self.thread.apply(&update);
                 }
+                AcpEvent::Update { .. } if replayed => {}
                 other => deferred.push(other),
             }
+        }
+        if let Some(before) = before {
+            self.thread.entries = before;
         }
         for event in deferred {
             Box::pin(self.on_event(event)).await;
@@ -1091,7 +1048,7 @@ impl Actor {
     /// What `session/new` answered about the harness's models and permission modes is the freshest catalog there is:
     /// keep it in the settings, where the harness page and the model picker read it.
     fn record_catalog(&self) {
-        let saved = self.host.edit_settings(|settings| {
+        self.record("models", |settings| {
             if let Some(option) = self.thread.option("model") {
                 let models: Vec<crate::harness::subagents::AgentModel> = option
                     .choices
@@ -1108,32 +1065,26 @@ impl Actor {
             }
             settings.set_harness_modes(self.harness, self.thread.modes.clone());
         });
-        if let Err(why) = saved {
-            eprintln!(
-                "the models {} reported were not saved: {why}",
-                self.harness.name()
-            );
+    }
+
+    fn record(&self, what: &str, edit: impl FnOnce(&mut crate::store::Settings)) {
+        if let Err(why) = self.host.edit_settings(edit) {
+            eprintln!("the {what} {} reported were not saved: {why}", self.harness.name());
         }
     }
 
     /// The commands a session advertised, kept for the harness so a box with no session yet can offer them too.
     fn record_commands(&self) {
-        let saved = self.host.edit_settings(|settings| {
+        self.record("commands", |settings| {
             settings.set_harness_commands(self.harness, self.thread.commands.clone());
         });
-        if let Err(why) = saved {
-            eprintln!(
-                "the commands {} reported were not saved: {why}",
-                self.harness.name()
-            );
-        }
     }
 
     async fn apply_option(&mut self, category: &str, value: &str) {
         let Some(option) = self.thread.option(category).cloned() else {
             if category == "model" && !value.is_empty() {
                 // Older adapters take the model through `session/set_model`.
-                if let (Some(c), Some(sid)) = (&self.connection, &self.session_id)
+                if let Some((c, sid)) = self.agent()
                     && c.request(
                         "session/set_model",
                         json!({"sessionId": sid, "modelId": value}),
@@ -1149,7 +1100,7 @@ impl Actor {
             }
             if category == "mode" && !value.is_empty() {
                 // Agents that report only ACP modes switch through `session/set_mode`.
-                if let (Some(c), Some(sid)) = (&self.connection, &self.session_id)
+                if let Some((c, sid)) = self.agent()
                     && c.request(
                         "session/set_mode",
                         json!({"sessionId": sid, "modeId": value}),
@@ -1166,10 +1117,7 @@ impl Actor {
         if option.current == value {
             return;
         }
-        let (Some(connection), Some(sid)) = (self.connection.clone(), self.session_id.clone())
-        else {
-            return;
-        };
+        let Some((connection, sid)) = self.agent() else { return };
         let reply = deadline(
             "applying session options",
             connection.request(
@@ -1207,10 +1155,7 @@ impl Actor {
         if self.thread.mode.as_deref() == Some(mode) {
             return;
         }
-        let (Some(connection), Some(sid)) = (self.connection.clone(), self.session_id.clone())
-        else {
-            return;
-        };
+        let Some((connection, sid)) = self.agent() else { return };
         let config = self.thread.option("mode").map(|o| o.id.clone());
         let request = match config {
             Some(id) => connection.request(
@@ -1252,14 +1197,8 @@ impl Actor {
 
     /// Mirror the live model, effort and permission onto the thread's row.
     fn sync_summary_options(&mut self) {
-        let model = self
-            .thread
-            .option("model")
-            .map(|option| option.current.clone());
-        let effort = self
-            .thread
-            .option("thought_level")
-            .map(|option| option.current.clone());
+        let model = self.choice("model");
+        let effort = self.choice("thought_level");
         let permission = self.permission();
         self.host
             .db
@@ -1349,14 +1288,8 @@ impl Actor {
                 request_id,
                 option_id,
             } => {
-                if let Some(at) = self.waiting.iter().position(|w| w.shown.id() == request_id) {
-                    let waiting = self.waiting.remove(at);
-                    if let Some(c) = &self.connection {
-                        c.respond(
-                            waiting.acp_id,
-                            acp::permission_outcome(option_id.as_deref()),
-                        );
-                    }
+                if let Some(waiting) = self.take_waiting(&request_id) {
+                    self.respond(waiting.acp_id, acp::permission_outcome(option_id.as_deref()));
                     self.after_answer().await;
                 }
             }
@@ -1364,8 +1297,7 @@ impl Actor {
                 request_id,
                 answers,
             } => {
-                if let Some(at) = self.waiting.iter().position(|w| w.shown.id() == request_id) {
-                    let waiting = self.waiting.remove(at);
+                if let Some(waiting) = self.take_waiting(&request_id) {
                     match waiting.asker {
                         Asker::Agent => {}
                         Asker::Tool(reply) => {
@@ -1444,9 +1376,7 @@ impl Actor {
                             acp::elicitation_accept(content)
                         }
                     };
-                    if let Some(c) = &self.connection {
-                        c.respond(waiting.acp_id, reply);
-                    }
+                    self.respond(waiting.acp_id, reply);
                     self.after_answer().await;
                 }
             }
@@ -1460,7 +1390,7 @@ impl Actor {
                     // A harness can reset the thinking level to the new model's own default; the user's level stays
                     // wherever the new model offers it, as it does when a session starts (model first, then effort).
                     let effort = (category == "model")
-                        .then(|| self.thread.option("thought_level").map(|o| o.current.clone()))
+                        .then(|| self.choice("thought_level"))
                         .flatten();
                     self.apply_option(&category, &value).await;
                     if let Some(effort) = effort
@@ -1483,7 +1413,7 @@ impl Actor {
             Command::Compact => self.compact().await,
             Command::Rename(title) => {
                 if self.harness == Harness::Claude
-                    && let (Some(connection), Some(sid)) = (self.connection.clone(), self.session_id.clone())
+                    && let Some((connection, sid)) = self.agent()
                 {
                     let _ = deadline(
                         "renaming the session",
@@ -1493,8 +1423,7 @@ impl Actor {
                 }
             }
             Command::Notice(text) => {
-                let at = self.thread.notice(text, false);
-                self.changed(at);
+                self.notice(text);
                 self.save();
             }
             Command::ReportLive { message, notice } => {
@@ -1691,13 +1620,11 @@ impl Actor {
 
     fn commit_prepared_prompt(&mut self, prepared: &PreparedPrompt) {
         if let Some(nudge) = &prepared.advisor_nudge {
-            let at = self.thread.notice(nudge.notice.clone(), false);
-            self.changed(at);
+            self.notice(nudge.notice.clone());
         }
         if let Some(nudge) = &prepared.pace_nudge {
             self.pace_tracker.commit(nudge);
-            let at = self.thread.notice(nudge.notice.clone(), false);
-            self.changed(at);
+            self.notice(nudge.notice.clone());
         }
     }
 
@@ -1715,11 +1642,7 @@ impl Actor {
                 self.interrupt_restart_steer(message);
             }
             SteerPlan::Active => {
-                let (Some(connection), Some(sid)) =
-                    (self.connection.clone(), self.session_id.clone())
-                else {
-                    return;
-                };
+                let Some((connection, sid)) = self.agent() else { return };
                 match self.live_steering {
                     LiveSteering::FollowUp => self.defer_steer(message),
                     LiveSteering::InterruptRestart => self.interrupt_restart_steer(message),
@@ -1731,81 +1654,62 @@ impl Actor {
                         }
                         let mut prompt = self.prompt_blocks(&message.text);
                         if adapter.steering_accepts_attachments {
-                            for attachment in &message.attachments {
-                                if let Some(block) = self.host.attachment_block(attachment, &self.id) {
-                                    prompt.push(block);
-                                }
-                            }
+                            self.attach(&mut prompt, &message);
                         }
                         self.generation += 1;
-                        let generation = self.generation;
                         if let Some(turn) = self.turn.as_mut() {
-                            turn.generation = generation;
+                            turn.generation = self.generation;
                         }
-                        let at = self.sent(
-                            message.text.clone(),
-                            Some(message.origin.clone().unwrap_or(EntryOrigin::Steer)),
-                            Some(prompt_text(&prompt)),
-                        );
-                        if let Some(at) = at {
-                            self.host.db.set_entry_attachments(&self.id, at, &message.attachments);
-                        }
-                        let request = connection.request(
-                            "session/prompt",
-                            json!({"sessionId": sid, "prompt": prompt}),
-                        );
-                        let turns = self.turns_tx.clone();
-                        tokio::spawn(async move {
-                            let _ = turns.send((generation, request.await));
-                        });
+                        self.steered(message, &prompt);
+                        self.send_prompt(&connection, &sid, prompt);
                     }
                     LiveSteering::SessionSteering => {
                         let mut prepared = self.build_prompt_blocks(&message.text);
                         if adapter.steering_accepts_attachments {
-                            for attachment in &message.attachments {
-                                if let Some(block) = self.host.attachment_block(attachment, &self.id) {
-                                    prepared.blocks.push(block);
-                                }
-                            }
+                            self.attach(&mut prepared.blocks, &message);
                         }
                         // Snapshot requests fall back to the store while the adapter answers.
                         self.save();
-                        let reply = connection.request(
-                            "_session/steering",
-                            json!({
-                                "sessionId": sid,
-                                "prompt": prepared.blocks,
-                                "_meta": {"steering": {"idleBehavior": "promptRequired"}}
-                            }),
-                        );
-                        match deadline("steering the session", reply).await {
-                            Ok(result) if result["outcome"] == "injected" => {
-                                // A message from another session keeps saying so; otherwise it reads as steered in.
-                                let at = self.sent(
-                                    message.text.clone(),
-                                    Some(message.origin.clone().unwrap_or(EntryOrigin::Steer)),
-                                    Some(prompt_text(&prepared.blocks)),
-                                );
-                                if let Some(at) = at {
-                                    self.host.db.set_entry_attachments(&self.id, at, &message.attachments);
-                                }
-                                self.commit_prepared_prompt(&prepared);
-                            }
-                            _ => {
-                                if let Some(advisor) = prepared.advisor_nudge {
-                                    self.pending_advisor_nudge = Some(advisor);
-                                }
-                                if self.turn.is_some() {
-                                    self.interrupt_restart_steer(message);
-                                } else {
-                                    self.defer_steer(message);
-                                    Box::pin(self.send_next()).await;
-                                }
-                            }
+                        if inject(&connection, &sid, &prepared.blocks, REQUEST_LIMIT).await {
+                            self.steered(message, &prepared.blocks);
+                            self.commit_prepared_prompt(&prepared);
+                            return;
+                        }
+                        if let Some(advisor) = prepared.advisor_nudge {
+                            self.pending_advisor_nudge = Some(advisor);
+                        }
+                        if self.turn.is_some() {
+                            self.interrupt_restart_steer(message);
+                        } else {
+                            self.defer_steer(message);
+                            Box::pin(self.send_next()).await;
                         }
                     }
                 }
             }
+        }
+    }
+
+    /// Add a message's files to the prompt that carries it.
+    fn attach(&self, prompt: &mut Vec<Value>, message: &QueuedMessage) {
+        prompt.extend(message.attachments.iter().filter_map(|id| self.host.attachment_block(id, &self.id)));
+    }
+
+    /// Prompt the agent for the current turn, whose result comes back over `turns`.
+    fn send_prompt(&self, connection: &Connection, sid: &str, prompt: Vec<Value>) {
+        let request = connection.request("session/prompt", json!({"sessionId": sid, "prompt": prompt}));
+        let (turns, generation) = (self.turns_tx.clone(), self.generation);
+        tokio::spawn(async move {
+            let _ = turns.send((generation, request.await));
+        });
+    }
+
+    /// Show a message that joined the running turn as `prompt`. One from another session keeps saying so; otherwise it
+    /// reads as steered in.
+    fn steered(&mut self, message: QueuedMessage, prompt: &[Value]) {
+        let origin = message.origin.unwrap_or(EntryOrigin::Steer);
+        if let Some(at) = self.sent(message.text, Some(origin), Some(prompt_text(prompt))) {
+            self.host.db.set_entry_attachments(&self.id, at, &message.attachments);
         }
     }
 
@@ -1826,7 +1730,7 @@ impl Actor {
     }
 
     fn interrupt(&mut self) {
-        if let (Some(c), Some(sid)) = (&self.connection, &self.session_id)
+        if let Some((c, sid)) = self.agent()
             && self.turn.is_some()
         {
             c.notify("session/cancel", json!({"sessionId": sid}));
@@ -1841,13 +1745,11 @@ impl Actor {
             .into_iter()
             .filter(|w| matches!(w.asker, Asker::Agent))
         {
-            if let Some(c) = &self.connection {
-                let reply = match waiting.shown {
-                    PendingRequest::Permission { .. } => acp::permission_outcome(None),
-                    PendingRequest::Question { .. } => acp::elicitation_cancel(),
-                };
-                c.respond(waiting.acp_id, reply);
-            }
+            let reply = match waiting.shown {
+                PendingRequest::Permission { .. } => acp::permission_outcome(None),
+                PendingRequest::Question { .. } => acp::elicitation_cancel(),
+            };
+            self.respond(waiting.acp_id, reply);
         }
     }
 
@@ -2000,10 +1902,7 @@ impl Actor {
         }
         // Look for somewhere to send before taking a message: with no live session the message must stay queued, not be
         // popped and marked sent into nothing.
-        let (Some(connection), Some(sid)) = (self.connection.clone(), self.session_id.clone())
-        else {
-            return;
-        };
+        let Some((connection, sid)) = self.agent() else { return };
         let Some(mut message) = self.queue.pop_front() else {
             return;
         };
@@ -2074,32 +1973,10 @@ impl Actor {
                 self.checkpoints.push(checkpoint);
             }
         }
-        let model = self.thread.option("model").map(|o| o.current.clone());
-        let effort = self
-            .thread
-            .option("thought_level")
-            .map(|o| o.current.clone());
-        let run = self.host.db.start_run(
-            &self.id,
-            self.harness.key(),
-            model.as_deref(),
-            self.thread.mode.as_deref(),
-            effort.as_deref(),
-            Some(entry_index),
-        );
-        self.spans = self.host.db.turn_spans(&self.id);
-        self.generation += 1;
-        let generation = self.generation;
-        self.turn = Some(Turn {
-            run,
-            ordinal,
-            generation,
-            from: entry_index,
-            hold: None,
-            prompted: !slash && self.brief.is_none(),
-            context_updated: false,
-            paused_idle,
-        });
+        let prompted = !slash && self.brief.is_none();
+        let turn = self.begin_turn(entry_index, ordinal);
+        turn.prompted = prompted;
+        turn.paused_idle = paused_idle;
         let text = if self.seed_history && !slash {
             self.seed_history = false;
             let (from, brief) = self.host.db.update_thread_meta(&self.id, |meta| {
@@ -2121,19 +1998,8 @@ impl Actor {
         };
         let mut prompt = self.prompt_blocks(&text);
         self.thread.expect_echo(prompt_text(&prompt));
-        for attachment in &message.attachments {
-            if let Some(block) = self.host.attachment_block(attachment, &self.id) {
-                prompt.push(block);
-            }
-        }
-        let request = connection.request(
-            "session/prompt",
-            json!({"sessionId": sid, "prompt": prompt}),
-        );
-        let turns = self.turns_tx.clone();
-        tokio::spawn(async move {
-            let _ = turns.send((generation, request.await));
-        });
+        self.attach(&mut prompt, &message);
+        self.send_prompt(&connection, &sid, prompt);
         if !slash && self.brief.is_none() && self.worker.is_none() {
             self.host.maybe_title(&self.id, &message.text);
         }
@@ -2157,12 +2023,10 @@ impl Actor {
                     _ => return,
                 }
             } else {
-                if let Some(c) = &self.connection {
-                    match event {
-                        AcpEvent::Permission { id, .. } => c.respond(id, acp::permission_outcome(None)),
-                        AcpEvent::Elicitation { id, .. } => c.respond(id, acp::elicitation_cancel()),
-                        _ => {}
-                    }
+                match event {
+                    AcpEvent::Permission { id, .. } => self.respond(id, acp::permission_outcome(None)),
+                    AcpEvent::Elicitation { id, .. } => self.respond(id, acp::elicitation_cancel()),
+                    _ => {}
                 }
                 return;
             }
@@ -2232,20 +2096,18 @@ impl Actor {
                 {
                     crate::harness::compaction::tool_update(&mut update);
                 }
-                match update["sessionUpdate"].as_str() {
+                let kind = update["sessionUpdate"].as_str();
+                if matches!(kind, Some("_m4code/compacting" | "_m4code/compacted")) && self.compaction.is_none() {
+                    self.begin_compaction(true);
+                }
+                match kind {
                     Some("_m4code/compacting") => {
-                        if self.compaction.is_none() {
-                            self.begin_compaction(true);
-                        }
                         if let Some(compaction) = &mut self.compaction {
                             compaction.call = update["toolCallId"].as_str().map(String::from);
                         }
                         return;
                     }
                     Some("_m4code/compacted") => {
-                        if self.compaction.is_none() {
-                            self.begin_compaction(true);
-                        }
                         let failure = update["error"].as_str().map(|e| if e.is_empty() { "the agent gave no reason." } else { e });
                         if let Some(compaction) = &mut self.compaction
                             && !compaction.native
@@ -2340,10 +2202,10 @@ impl Actor {
                 }
             }
             AcpEvent::Permission { id, .. } if self.brief.is_some() => {
-                if let Some(c) = &self.connection { c.respond(id, acp::permission_outcome(None)); }
+                self.respond(id, acp::permission_outcome(None));
             }
             AcpEvent::Elicitation { id, .. } if self.brief.is_some() || self.read_only_worker() => {
-                if let Some(c) = &self.connection { c.respond(id, acp::elicitation_cancel()); }
+                self.respond(id, acp::elicitation_cancel());
             }
             AcpEvent::Permission { id, params } => {
                 let title = params
@@ -2364,15 +2226,11 @@ impl Actor {
                     || (!matches!(kind, "execute" | "edit" | "delete" | "move")
                         && crate::mcp::is_own_tool(title))
                 {
-                    if let Some(c) = &self.connection {
-                        c.respond(id, json!({"outcome": crate::harness::runner::permission(&params["options"], true)}));
-                    }
+                    self.respond(id, json!({"outcome": crate::harness::runner::permission(&params["options"], true)}));
                     return;
                 }
                 if self.read_only_worker() {
-                    if let Some(c) = &self.connection {
-                        c.respond(id, json!({"outcome": crate::harness::runner::permission(&params["options"], false)}));
-                    }
+                    self.respond(id, json!({"outcome": crate::harness::runner::permission(&params["options"], false)}));
                     return;
                 }
                 let child_sid = params["sessionId"]
@@ -2418,9 +2276,7 @@ impl Actor {
                     self.harness.adapter().protocol.elicitation_note,
                 );
                 if fields.is_empty() {
-                    if let Some(c) = &self.connection {
-                        c.respond(id, acp::elicitation_decline());
-                    }
+                    self.respond(id, acp::elicitation_decline());
                     return;
                 }
                 let title = params["message"]
@@ -2464,11 +2320,7 @@ impl Actor {
         fields: Vec<ElicitationField>,
         asker: Asker,
     ) {
-        let title = match &shown {
-            PendingRequest::Permission { title, .. } | PendingRequest::Question { title, .. } => {
-                title.clone()
-            }
-        };
+        let title = title_of(&shown).to_string();
         self.waiting.push(Waiting {
             shown,
             acp_id,
@@ -2600,38 +2452,43 @@ impl Actor {
         {
             return;
         }
-        let model = self.thread.option("model").map(|o| o.current.clone());
-        let effort = self
-            .thread
-            .option("thought_level")
-            .map(|o| o.current.clone());
         let from = self.thread.entries.len();
-        let run = self.host.db.start_run(
-            &self.id,
-            self.harness.key(),
-            model.as_deref(),
-            self.thread.mode.as_deref(),
-            effort.as_deref(),
-            Some(from),
-        );
-        self.spans = self.host.db.turn_spans(&self.id);
-        self.generation += 1;
         let ordinal = self.checkpoints.last().map_or(0, |c| c.ordinal);
-        let hold = Hold::new(json!({"stopReason": "end_turn"}), from);
-        self.turn = Some(Turn {
-            run,
-            ordinal,
-            generation: self.generation,
-            from,
-            hold: Some(hold),
-            prompted: false,
-            context_updated: false,
-            paused_idle: None,
-        });
+        self.begin_turn(from, ordinal).hold = Some(Hold::new(json!({"stopReason": "end_turn"}), from));
         self.idle_due = None;
         self.set_cache_deadline(None);
         self.turn_started_at = Some(now_ms());
         self.set_status(ThreadStatus::Working, None);
+    }
+
+    /// Record a run that starts at entry `from`, and make it the current turn.
+    fn begin_turn(&mut self, from: usize, ordinal: u32) -> &mut Turn {
+        let (model, effort) = (self.choice("model"), self.choice("thought_level"));
+        let mode = self.thread.mode.as_deref();
+        let run = self.host.db.start_run(&self.id, self.harness.key(), model.as_deref(), mode, effort.as_deref(), Some(from));
+        self.spans = self.host.db.turn_spans(&self.id);
+        self.generation += 1;
+        self.turn.insert(Turn {
+            run,
+            ordinal,
+            generation: self.generation,
+            from,
+            hold: None,
+            prompted: false,
+            context_updated: false,
+            paused_idle: None,
+        })
+    }
+
+    fn end_run(&mut self, run: i64, status: &str, usage: Option<&Value>, error: Option<(&str, &str)>) {
+        self.host.db.end_run(run, status, usage, error);
+        self.spans = self.host.db.turn_spans(&self.id);
+    }
+
+    /// The status between turns. A question answered by a later message is still open once the turn that asked it ends.
+    fn rest(&mut self) {
+        let status = if self.waiting.is_empty() { ThreadStatus::Idle } else { ThreadStatus::NeedsYou };
+        self.set_status(status, None);
     }
 
     /// Claude Code moves itself into a worktree with its own `EnterWorktree`, and back with `ExitWorktree`. After a turn
@@ -2703,12 +2560,7 @@ impl Actor {
         self.thread.turn_over();
         self.settle_running_tools(false);
         self.waiting.retain(|w| matches!(w.asker, Asker::Message));
-        let thread_title = self
-            .host
-            .db
-            .thread(&self.id)
-            .map(|t| t.title)
-            .unwrap_or_default();
+        let thread_title = self.title();
         let result = match result {
             Err(why) => Err(compact_limit.unwrap_or(why)),
             Ok(value) if value["stopReason"] != "cancelled" => match compact_limit.or_else(|| self.thread.take_limit_reply()) {
@@ -2776,7 +2628,7 @@ impl Actor {
                     let cost = usage["costUsd"]
                         .as_f64()
                         .or_else(|| usage.pointer("/cost/amount").and_then(Value::as_f64));
-                    let model = self.thread.option("model").map(|o| o.current.clone());
+                    let model = self.choice("model");
                     self.host.db.add_usage_sample(
                         &self.id,
                         self.harness.key(),
@@ -2798,18 +2650,11 @@ impl Actor {
                 }
                 let steer_restart = std::mem::take(&mut self.steer_restarting);
                 let cancelled = value["stopReason"] == "cancelled";
-                self.host.db.end_run(
-                    turn.run,
-                    if cancelled { "cancelled" } else { "completed" },
-                    usage.as_ref(),
-                    None,
-                );
-                self.spans = self.host.db.turn_spans(&self.id);
+                self.end_run(turn.run, if cancelled { "cancelled" } else { "completed" }, usage.as_ref(), None);
                 // A brief m4code asked for and then stopped is not the user's turn to report,
                 // and a steer-triggered cancel immediately resumes with the steered message.
                 if cancelled && !steer_restart && !compacted && !automatic {
-                    let at = self.thread.notice("Stopped.", false);
-                    self.changed(at);
+                    self.notice("Stopped.");
                 }
                 self.follow_native_worktree(turn.from).await;
                 super::usage::refresh_after_turn(self.host.clone(), self.harness);
@@ -2828,15 +2673,7 @@ impl Actor {
                 if self.turn.is_some() {
                     return;
                 }
-                // A question answered by a later message is still open once the turn that asked it ends.
-                self.set_status(
-                    if self.waiting.is_empty() {
-                        ThreadStatus::Idle
-                    } else {
-                        ThreadStatus::NeedsYou
-                    },
-                    None,
-                );
+                self.rest();
                 if !automatic && !cancelled && self.queue.is_empty() && self.waiting.is_empty() {
                     if value["stopReason"] == "end_turn"
                         && matches!(self.origins.get(&turn.from), Some(EntryOrigin::GithubCleanup))
@@ -2872,33 +2709,16 @@ impl Actor {
                 }
             }
             Err((why, limited)) => {
-                let steer_restart = std::mem::take(&mut self.steer_restarting);
-                self.host.db.end_run(
-                    turn.run,
-                    if steer_restart && !limited { "cancelled" } else { "failed" },
-                    None,
-                    if steer_restart && !limited {
-                        None
-                    } else {
-                        Some((if limited { "usage_limit" } else { "error" }, &why))
-                    },
-                );
-                self.spans = self.host.db.turn_spans(&self.id);
-                if steer_restart && !limited {
+                if std::mem::take(&mut self.steer_restarting) && !limited {
+                    self.end_run(turn.run, "cancelled", None, None);
                     self.save();
                     Box::pin(self.send_next()).await;
                     if self.turn.is_none() {
-                        self.set_status(
-                            if self.waiting.is_empty() {
-                                ThreadStatus::Idle
-                            } else {
-                                ThreadStatus::NeedsYou
-                            },
-                            None,
-                        );
+                        self.rest();
                     }
                     return;
                 }
+                self.end_run(turn.run, "failed", None, Some((if limited { "usage_limit" } else { "error" }, &why)));
                 if automatic {
                     self.save();
                     Box::pin(self.send_next()).await;
@@ -2946,7 +2766,7 @@ impl Actor {
         if !settings.notify_model_on_limit {
             return;
         }
-        let model = self.thread.option("model").map(|o| o.current.clone());
+        let model = self.choice("model");
         let usage = crate::host::usage::limits_for(&self.host, self.harness, model.as_deref());
         let cached = &self.thread.cache_usage;
         let cumulative = cached.input_tokens.saturating_add(cached.output_tokens);
@@ -2955,14 +2775,7 @@ impl Actor {
             crate::protocol::LimitPolicy::Handoff { .. }
         );
         if let Some(nudge) = self.runway.observe(&usage, cumulative, handoff, now_ms()) {
-            let at = self.thread.notice(
-                format!(
-                    "Approaching the {} usage limit ({}%) — told the agent.",
-                    nudge.window_label, nudge.percent_used
-                ),
-                false,
-            );
-            self.changed(at);
+            self.notice(format!("Approaching the {} usage limit ({}%) — told the agent.", nudge.window_label, nudge.percent_used));
             let message = QueuedMessage::new(nudge.message, None);
             // Don't cancel a running turn just for a usage nudge on an interrupt-restart adapter.
             let steer = self.live_steering != LiveSteering::InterruptRestart;
@@ -2990,7 +2803,7 @@ impl Actor {
             return None;
         }
         let now = now_ms();
-        let model = self.thread.option("model").map(|o| o.current.clone()).or(thread.model);
+        let model = self.choice("model").or(thread.model);
         let current_windows = super::usage::pace_windows_for(&self.host, self.harness, model.as_deref());
         if current_windows.is_empty() {
             return None;
@@ -3063,29 +2876,21 @@ impl Actor {
         if !self.can_steer() || self.live_steering != LiveSteering::SessionSteering || self.turn.is_none() {
             return false;
         }
-        let (Some(connection), Some(sid)) = (self.connection.clone(), self.session_id.clone()) else {
-            return false;
-        };
-        let prompt = vec![json!({"type": "text", "text": text})];
-        let req = connection.request(
-            "_session/steering",
-            json!({
-                "sessionId": sid,
-                "prompt": prompt,
-                "_meta": {"steering": {"idleBehavior": "promptRequired"}}
-            }),
-        );
-        match tokio::time::timeout(Duration::from_secs(5), req).await {
-            Ok(Ok(result)) if result["outcome"] == "injected" => {
-                self.thread.expect_echo(text);
-                if let Some(notice) = notice {
-                    let at = self.thread.notice(notice, false);
-                    self.changed(at);
-                }
-                true
+        let Some((connection, sid)) = self.agent() else { return false };
+        let injected = inject(&connection, &sid, &[json!({"type": "text", "text": text})], Duration::from_secs(5)).await;
+        if injected {
+            self.thread.expect_echo(text);
+            if let Some(notice) = notice {
+                self.notice(notice);
             }
-            _ => false,
         }
+        injected
+    }
+
+    /// Add a line to the conversation.
+    fn notice(&mut self, text: impl Into<String>) {
+        let at = self.thread.notice(text, false);
+        self.changed(at);
     }
 
     fn settle_running_tools(&mut self, include_background: bool) {
@@ -3529,18 +3334,10 @@ impl Actor {
         self.idle_due = None;
         self.set_cache_deadline(None);
         self.finished = true;
-        let had_turn = if let Some(turn) = self.turn.take() {
-            self.host.db.end_run(
-                turn.run,
-                "failed",
-                None,
-                Some(("exited", why.as_deref().unwrap_or("the agent stopped"))),
-            );
-            self.spans = self.host.db.turn_spans(&self.id);
-            true
-        } else {
-            false
-        };
+        let had_turn = self.turn.is_some();
+        if let Some(turn) = self.turn.take() {
+            self.end_run(turn.run, "failed", None, Some(("exited", why.as_deref().unwrap_or("the agent stopped"))));
+        }
         self.turn_started_at = None;
         self.waiting.clear();
         self.settle_running_tools(true);
@@ -3562,12 +3359,7 @@ impl Actor {
 
     fn fail(&mut self, why: String) {
         tracing::warn!(thread = %self.id, harness = self.harness.key(), %why, "session failed");
-        let title = self
-            .host
-            .db
-            .thread(&self.id)
-            .map(|t| t.title)
-            .unwrap_or_default();
+        let title = self.title();
         self.set_status(ThreadStatus::Failed, Some(why.clone()));
         self.host
             .notify(Some(&self.id), &title, &why, NotifyKind::Failed);
@@ -3599,8 +3391,8 @@ impl Actor {
 
     /// What the row says the session is at: the request it waits on, else its running step.
     fn current_step(&self) -> Option<String> {
-        match self.waiting.first().map(|w| &w.shown) {
-            Some(PendingRequest::Permission { title, .. } | PendingRequest::Question { title, .. }) => Some(title.clone()),
+        match self.waiting.first() {
+            Some(waiting) => Some(title_of(&waiting.shown).to_string()),
             None => current_step_of(&self.thread.entries, &self.cwd.to_string_lossy(), self.turn.is_some()),
         }
     }
@@ -3651,6 +3443,8 @@ impl Actor {
     }
 
     fn state(&self) -> ThreadState {
+        let expired = self.cache_deadline.is_some_and(|at| now_ms() >= at);
+        let tokens = self.thread.context.map_or(0, |(used, _)| used);
         ThreadState {
             plan: self.thread.plan.clone(),
             commands: self.thread.commands.clone(),
@@ -3661,12 +3455,8 @@ impl Actor {
             pending: self.waiting.iter().map(|w| w.shown.clone()).collect(),
             queued: self.queue.iter().cloned().collect(),
             turn_started_at: self.turn_started_at,
-            cache_expired: self.cache_deadline.filter(|&at| now_ms() >= at).map(|_| true),
-            cold_pivot: {
-                let expired = self.cache_deadline.is_some_and(|at| now_ms() >= at);
-                let tokens = self.thread.context.map_or(0, |(used, _)| used);
-                (expired && tokens >= super::intelligence::COLD_PIVOT_TOKENS).then_some(true)
-            },
+            cache_expired: expired.then_some(true),
+            cold_pivot: (expired && tokens >= super::intelligence::COLD_PIVOT_TOKENS).then_some(true),
             checkpoints: self.checkpoints.clone(),
             turns: self.spans.clone(),
             config_errors: self.config_errors.clone(),
@@ -3730,12 +3520,10 @@ impl Actor {
         if let Some(c) = self.connection.take() {
             c.terminate();
         }
-        let had_turn = if let Some(turn) = self.turn.take() {
+        let had_turn = self.turn.is_some();
+        if let Some(turn) = self.turn.take() {
             self.host.db.end_run(turn.run, "cancelled", None, None);
-            true
-        } else {
-            false
-        };
+        }
         self.turn_started_at = None;
         self.host.set_current_step(&self.id, None);
         // A thread whose agent exited, or never started, keeps that status: closing it would hide why it stopped.
@@ -3799,6 +3587,12 @@ impl Actor {
 /// What `Connection::request` answers with once the agent's pipes are gone (`harness/acp.rs`): a prompt that fails
 /// this way says the transport died, not that the turn did.
 const AGENT_GONE: &str = "the agent stopped";
+
+fn title_of(request: &PendingRequest) -> &str {
+    match request {
+        PendingRequest::Permission { title, .. } | PendingRequest::Question { title, .. } => title,
+    }
+}
 
 /// The user's answer to a question nobody waits on, as the message that carries it to the agent: the question quoted, as
 /// a citation is, then the answer. `None` when nothing was chosen.
@@ -3873,11 +3667,27 @@ fn is_conversation_update(update: &Value) -> bool {
     )
 }
 
+/// Steer `prompt` into the running turn through `_session/steering`. Whether the adapter took it within `patience`.
+async fn inject(connection: &Connection, sid: &str, prompt: &[Value], patience: Duration) -> bool {
+    let request = connection.request(
+        "_session/steering",
+        json!({
+            "sessionId": sid,
+            "prompt": prompt,
+            "_meta": {"steering": {"idleBehavior": "promptRequired"}}
+        }),
+    );
+    matches!(tokio::time::timeout(patience, request).await, Ok(Ok(result)) if result["outcome"] == "injected")
+}
+
+/// How long an agent gets to answer a request that is not a prompt.
+const REQUEST_LIMIT: Duration = Duration::from_secs(90);
+
 async fn deadline<T>(
     step: &str,
     request: impl std::future::Future<Output = Result<T, String>>,
 ) -> Result<T, String> {
-    match tokio::time::timeout(Duration::from_secs(90), request).await {
+    match tokio::time::timeout(REQUEST_LIMIT, request).await {
         Ok(result) => result,
         Err(_) => Err(format!("Timed out while {step}.")),
     }
