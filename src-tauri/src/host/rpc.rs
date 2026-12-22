@@ -36,6 +36,12 @@ pub struct Client {
     pub lazy_images: bool,
 }
 
+impl Client {
+    pub fn new(connection: String, identity: Identity) -> Self {
+        Self { connection, identity, subscriptions: Default::default(), appends: false, lazy_images: false }
+    }
+}
+
 /// A call's named parameters, camelCase on the wire, each bound to a variable of its name.
 macro_rules! params {
     ($params:expr => $($(#[$attribute:meta])* $name:ident: $kind:ty),+) => {
@@ -1049,13 +1055,6 @@ pub(super) fn tree_of(all: &[ThreadSummary], id: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ThreadSummary;
-
-    fn host() -> (Arc<Host>, tempfile::TempDir) {
-        let dir = tempfile::tempdir().unwrap();
-        let host = Host::open(dir.path().to_path_buf()).unwrap();
-        (host, dir)
-    }
 
     #[test]
     fn a_parented_thread_does_not_inherit_the_default_effort() {
@@ -1079,12 +1078,12 @@ mod tests {
     }
 
     fn client(scopes: &[&str]) -> Client {
-        Client { connection: String::new(), identity: Identity { device: None, scopes: scopes.iter().map(|s| s.to_string()).collect() }, subscriptions: Default::default(), appends: false, lazy_images: false }
+        Client::new(String::new(), Identity { device: None, scopes: scopes.iter().map(|s| s.to_string()).collect() })
     }
 
     #[tokio::test]
     async fn hello_rejects_missing_and_mismatched_protocol_versions() {
-        let (host, _data) = host();
+        let (_data, host) = crate::host::test_host();
         let mut client = client(&["read", "write", "orchestrate"]);
         for params in [json!({}), json!({"protocolVersion": 1}), json!({"protocolVersion": 3})] {
             let error = dispatch(&host, &mut client, "host.hello", params).await.unwrap_err();
@@ -1123,7 +1122,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_retry_of_a_command_id_returns_the_first_result_and_does_not_run_again() {
-        let (host, _data) = host();
+        let (_data, host) = crate::host::test_host();
         thread(&host, "t", None);
         let mut client = client(&["read", "write"]);
         let first = dispatch(&host, &mut client, "threads.rename", json!({"id": "t", "title": "one", "commandId": "c1"})).await.unwrap();
@@ -1137,7 +1136,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_retry_waits_for_the_call_that_holds_its_command_id() {
-        let (host, _data) = host();
+        let (_data, host) = crate::host::test_host();
         thread(&host, "t", None);
         assert!(host.db.claim_command("c1", Some("t")));
         let mut client = client(&["read", "write"]);
@@ -1163,7 +1162,7 @@ mod tests {
 
     #[tokio::test]
     async fn opening_and_leaving_a_thread_tracks_who_is_viewing_it() {
-        let (host, _data) = host();
+        let (_data, host) = crate::host::test_host();
         thread(&host, "t", None);
         let mut client = client(&["read"]);
         client.connection = "socket-1".into();
@@ -1179,7 +1178,7 @@ mod tests {
     #[tokio::test]
     async fn a_client_that_asks_for_pictures_gets_the_conversation_without_them() {
         use crate::harness::thread::ToolCall;
-        let (host, _data) = host();
+        let (_data, host) = crate::host::test_host();
         thread(&host, "t", None);
         let picture = |data: &str| ToolContent::Image { mime: "image/png".into(), data: data.into() };
         let call = ToolCall { id: "shot".into(), content: vec![ToolContent::Text("two".into()), picture("AAAA"), picture("BBBB")], ..Default::default() };
@@ -1204,7 +1203,7 @@ mod tests {
 
     #[tokio::test]
     async fn rewinding_files_refuses_a_checkpoint_from_another_folder() {
-        let (host, _data) = host();
+        let (_data, host) = crate::host::test_host();
         let (taken, now) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         std::fs::write(now.path().join("work.txt"), "the other checkout's own work").unwrap();
         for harness in crate::harness::Harness::registered() {
@@ -1225,7 +1224,7 @@ mod tests {
 
     #[tokio::test]
     async fn deleting_a_thread_takes_its_children_and_grandchildren() {
-        let (host, _data) = host();
+        let (_data, host) = crate::host::test_host();
         thread(&host, "root", None);
         thread(&host, "child", Some("root"));
         thread(&host, "grandchild", Some("child"));
@@ -1240,7 +1239,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_whole_filesystem_is_no_workspace_for_a_thread_or_a_project() {
-        let (host, _data) = host();
+        let (_data, host) = crate::host::test_host();
         let mut wide = client(&["read", "write", "orchestrate"]);
         let create = json!({"cwd": "/", "attachments": [], "side": false, "worktree": false});
         let error = dispatch(&host, &mut wide, "threads.create", create).await.unwrap_err();
@@ -1259,7 +1258,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_send_with_handoff_moves_an_idle_thread_and_preserves_effort() {
-        let (host, _data) = host();
+        let (_data, host) = crate::host::test_host();
         thread(&host, "t", None);
         let prior = [
             crate::harness::thread::Entry::User("plan it".into()),

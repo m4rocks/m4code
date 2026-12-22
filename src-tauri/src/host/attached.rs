@@ -198,8 +198,7 @@ mod tests {
 
     #[tokio::test]
     async fn close_needs_open_then_closed_and_a_fresh_check_after_cleanup() {
-        let dir = tempfile::tempdir().unwrap();
-        let host = Host::open(dir.path().to_path_buf()).unwrap();
+        let (_dir, host) = crate::host::test_host();
         let id = "linked";
         host.db.insert_thread(&ThreadSummary { id: id.into(), ..Default::default() }).unwrap();
         for (pull, number) in [(true, 1), (false, 2)] {
@@ -235,8 +234,7 @@ mod tests {
 
     #[tokio::test]
     async fn automatic_close_waits_until_viewers_leave_the_session() {
-        let dir = tempfile::tempdir().unwrap();
-        let host = Host::open(dir.path().to_path_buf()).unwrap();
+        let (_dir, host) = crate::host::test_host();
         let id = "watched";
         host.db.insert_thread(&ThreadSummary { id: id.into(), ..Default::default() }).unwrap();
         host.attach_github(id, &AttachedGithub {
@@ -269,8 +267,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_open_item_closed_while_viewed_retries_when_the_viewer_leaves() {
-        let dir = tempfile::tempdir().unwrap();
-        let host = Host::open(dir.path().to_path_buf()).unwrap();
+        let (_dir, host) = crate::host::test_host();
         let id = "open-view";
         host.db.insert_thread(&ThreadSummary { id: id.into(), ..Default::default() }).unwrap();
         host.attach_github(id, &AttachedGithub {
@@ -286,8 +283,7 @@ mod tests {
 
     #[tokio::test]
     async fn drains_mcp_link_and_unlink_files_symmetrically() {
-        let dir = tempfile::tempdir().unwrap();
-        let host = Host::open(dir.path().to_path_buf()).unwrap();
+        let (_dir, host) = crate::host::test_host();
         host.db.insert_thread(&ThreadSummary { id: "t-1".into(), cwd: "/w".into(), title: "One".into(), ..Default::default() }).unwrap();
         host.db.insert_thread(&ThreadSummary { id: "t-2".into(), cwd: "/w".into(), title: "Two".into(), ..Default::default() }).unwrap();
 

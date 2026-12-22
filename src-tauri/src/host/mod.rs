@@ -156,6 +156,15 @@ impl QueuedMessage {
     }
 }
 
+/// Set `key` to `value`. Whether that changed anything.
+fn replace<T: PartialEq>(map: &mut HashMap<String, T>, key: &str, value: T) -> bool {
+    let changed = map.get(key) != Some(&value);
+    if changed {
+        map.insert(key.to_string(), value);
+    }
+    changed
+}
+
 /// Whether a dev or test host's agent stands in for every harness, whose real CLIs must then stay out of it.
 fn has_fake_agent() -> bool {
     std::env::var("M4CODE_ACP_SERVER").is_ok_and(|server| !server.is_empty())
@@ -329,11 +338,8 @@ impl Host {
         {
             return false;
         }
-        let changed = map.get(&peer.host_id) != Some(&peer);
-        if changed {
-            map.insert(peer.host_id.clone(), peer);
-        }
-        changed
+        let id = peer.host_id.clone();
+        replace(&mut map, &id, peer)
     }
 
     /// Drops the hosts heard of through `via` that it no longer names. Whether any went.
@@ -370,44 +376,30 @@ impl Host {
 
     /// Record that `connection_id` is (or is no longer) showing `thread_id`.
     pub fn set_thread_viewing(&self, connection_id: &str, thread_id: &str, viewing: bool) {
-        let released = {
-            let mut viewers = self.thread_viewers.lock().unwrap();
-            if viewing {
-                viewers.entry(thread_id.to_string()).or_default().insert(connection_id.to_string());
-                false
-            } else {
-                let mut released = false;
-                if let Some(connections) = viewers.get_mut(thread_id) {
-                    connections.remove(connection_id);
-                    if connections.is_empty() {
-                        viewers.remove(thread_id);
-                        released = true;
-                    }
-                }
-                released
-            }
-        };
-        if released {
-            self.release_viewed_thread(thread_id);
+        if viewing {
+            self.thread_viewers.lock().unwrap().entry(thread_id.to_string()).or_default().insert(connection_id.to_string());
+        } else {
+            self.stop_viewing(connection_id, Some(thread_id));
         }
     }
 
     /// Drop every viewing subscription held by a socket that disconnected.
     pub fn clear_connection_viewing(&self, connection_id: &str) {
-        let released: Vec<String> = {
-            let mut viewers = self.thread_viewers.lock().unwrap();
-            let mut released = Vec::new();
-            viewers.retain(|thread_id, connections| {
+        self.stop_viewing(connection_id, None);
+    }
+
+    /// Take a socket off `only` that thread, or off every one, and let go of those nobody shows any more.
+    fn stop_viewing(&self, connection_id: &str, only: Option<&str>) {
+        let mut released = Vec::new();
+        self.thread_viewers.lock().unwrap().retain(|thread_id, connections| {
+            if only.is_none_or(|only| only == thread_id) {
                 connections.remove(connection_id);
-                if connections.is_empty() {
-                    released.push(thread_id.clone());
-                    false
-                } else {
-                    true
-                }
-            });
-            released
-        };
+            }
+            if connections.is_empty() {
+                released.push(thread_id.clone());
+            }
+            !connections.is_empty()
+        });
         for thread_id in released {
             self.release_viewed_thread(&thread_id);
         }
@@ -463,12 +455,7 @@ impl Host {
         for client in &mut clients {
             client.current = false;
         }
-        let mut map = self.peer_clients.lock().unwrap();
-        let changed = map.get(host_id) != Some(&clients);
-        if changed {
-            map.insert(host_id.to_string(), clients);
-        }
-        changed
+        replace(&mut self.peer_clients.lock().unwrap(), host_id, clients)
     }
 
     pub fn peer_clients_for(&self, host_id: &str) -> Vec<Device> {
@@ -476,12 +463,7 @@ impl Host {
     }
 
     pub fn record_peer_threads(&self, host_id: &str, threads: Vec<ThreadSummary>) -> bool {
-        let mut map = self.peer_threads.lock().unwrap();
-        let changed = map.get(host_id) != Some(&threads);
-        if changed {
-            map.insert(host_id.to_string(), threads);
-        }
-        changed
+        replace(&mut self.peer_threads.lock().unwrap(), host_id, threads)
     }
 
     pub fn peer_threads_for(&self, host_id: &str) -> Vec<ThreadSummary> {
@@ -679,27 +661,15 @@ impl Host {
     /// Merge live in-memory fields (like the active running step) into a `ThreadSummary` read from SQLite.
     pub fn decorate_summary(&self, mut thread: ThreadSummary) -> ThreadSummary {
         thread.current_step = self.current_steps.lock().unwrap().get(&thread.id).cloned();
-        self.add_limit_reset(&mut thread);
+        if thread.status == ThreadStatus::Limited {
+            thread.limit_resets_at = self.db.limit_reset(&thread.id);
+            thread.resumes = workers::jobs::resumes(self, &thread);
+        }
         thread
     }
 
-    fn add_limit_reset(&self, thread: &mut ThreadSummary) {
-        if thread.status == ThreadStatus::Limited {
-            thread.limit_resets_at = self.db.limit_reset(&thread.id);
-            thread.resumes = workers::jobs::resumes(self, thread);
-        }
-    }
-
     pub fn decorate_summaries(&self, threads: Vec<ThreadSummary>) -> Vec<ThreadSummary> {
-        let steps = self.current_steps.lock().unwrap().clone();
-        threads
-            .into_iter()
-            .map(|mut thread| {
-                thread.current_step = steps.get(&thread.id).cloned();
-                self.add_limit_reset(&mut thread);
-                thread
-            })
-            .collect()
+        threads.into_iter().map(|thread| self.decorate_summary(thread)).collect()
     }
 
     /// Update the live running step label for a thread, publishing its row only when the label actually changes.
@@ -788,48 +758,33 @@ impl Host {
     }
 
     pub fn attach_github(&self, id: &str, item: &AttachedGithub) -> bool {
-        if !self.db.attach_github(id, item) {
-            return false;
-        }
-        self.publish_attached_state(id);
-        true
+        self.attached_changed(self.db.attach_github(id, item), &[id])
     }
 
     pub fn detach_github(&self, id: &str, repo: Option<&str>, pull: bool, number: u32) -> bool {
-        if !self.db.detach_github(id, repo, pull, number) {
-            return false;
-        }
-        self.publish_attached_state(id);
-        true
+        self.attached_changed(self.db.detach_github(id, repo, pull, number), &[id])
     }
 
     pub fn set_github_status(&self, id: &str, repo: Option<&str>, pull: bool, number: u32, title: &str, state: GithubState) -> bool {
-        if !self.db.set_github_status(id, repo, pull, number, title, state) {
-            return false;
+        self.attached_changed(self.db.set_github_status(id, repo, pull, number, title, state), &[id])
+    }
+
+    fn attached_changed(&self, changed: bool, ids: &[&str]) -> bool {
+        if changed {
+            ids.iter().for_each(|id| self.publish_attached_state(id));
         }
-        self.publish_attached_state(id);
-        true
+        changed
     }
 
     pub fn link_sessions(&self, a: &str, b: &str) -> bool {
         if a == b || self.db.thread(a).is_none() || self.db.thread(b).is_none() {
             return false;
         }
-        if !self.db.link_sessions(a, b) {
-            return false;
-        }
-        self.publish_attached_state(a);
-        self.publish_attached_state(b);
-        true
+        self.attached_changed(self.db.link_sessions(a, b), &[a, b])
     }
 
     pub fn unlink_sessions(&self, a: &str, b: &str) -> bool {
-        if !self.db.unlink_sessions(a, b) {
-            return false;
-        }
-        self.publish_attached_state(a);
-        self.publish_attached_state(b);
-        true
+        self.attached_changed(self.db.unlink_sessions(a, b), &[a, b])
     }
 
     pub(crate) fn publish_attached_state(&self, id: &str) {
@@ -1083,11 +1038,6 @@ impl Host {
         }
     }
 
-    /// A usage window ran out mid-turn: apply the thread's limit policy (D48).
-    pub fn on_limited(self: &Arc<Self>, id: &str, _ordinal: u32) {
-        workers::apply_limit_policy(self, id);
-    }
-
     // ---- attachments --------------------------------------------------------------------------------------------
 
     /// Refuse a message that names an attachment this host does not have (uploaded to another device, or expired in
@@ -1329,13 +1279,15 @@ fn reserved_folder(path: &Path) -> bool {
     if path.parent().is_none() {
         return true;
     }
-    if let Some(dirs) = directories::BaseDirs::new() {
-        let home = dunce::canonicalize(dirs.home_dir()).unwrap_or_else(|_| dirs.home_dir().to_path_buf());
-        if crate::platform::path_key(path) == crate::platform::path_key(&home) {
-            return true;
-        }
+    if home_folder().is_some_and(|home| crate::platform::path_key(path) == crate::platform::path_key(&home)) {
+        return true;
     }
     SYSTEM_FOLDERS.iter().filter_map(|root| dunce::canonicalize(root).ok()).any(|root| crate::platform::is_same_or_under(path, &root))
+}
+
+fn home_folder() -> Option<PathBuf> {
+    let home = directories::BaseDirs::new()?.home_dir().to_path_buf();
+    Some(dunce::canonicalize(&home).unwrap_or(home))
 }
 
 #[cfg(unix)]
@@ -1657,12 +1609,16 @@ fn clean_generated_title(raw: &str) -> Option<String> {
 
 #[cfg(test)]
 pub(crate) fn path_under_home(path: &Path) -> bool {
-    let Some(dirs) = directories::BaseDirs::new() else {
-        return false;
-    };
-    let home = dunce::canonicalize(dirs.home_dir()).unwrap_or_else(|_| dirs.home_dir().to_path_buf());
     let resolved = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    crate::platform::is_same_or_under(&resolved, &home)
+    home_folder().is_some_and(|home| crate::platform::is_same_or_under(&resolved, &home))
+}
+
+/// A host on a throwaway data folder, which goes with the first value.
+#[cfg(test)]
+pub(crate) fn test_host() -> (tempfile::TempDir, Arc<Host>) {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(dir.path().to_path_buf()).unwrap();
+    (dir, host)
 }
 
 #[cfg(test)]
@@ -1680,16 +1636,9 @@ mod tests {
         assert_eq!(explicit.data, inherited);
     }
 
-
-    fn host() -> (Arc<Host>, tempfile::TempDir) {
-        let dir = tempfile::tempdir().unwrap();
-        let host = Host::open(dir.path().to_path_buf()).unwrap();
-        (host, dir)
-    }
-
     #[test]
     fn web_notices_wait_for_the_last_window_and_skip_child_threads() {
-        let (host, _dir) = host();
+        let (_dir, host) = test_host();
         let mut events = host.subscribe();
         let mut child = new_thread("/tmp", None, crate::harness::Harness::Claude);
         child.parent_id = Some("parent".into());
@@ -1720,7 +1669,7 @@ mod tests {
 
     #[test]
     fn saving_a_setting_never_resets_the_others_when_one_is_unreadable() {
-        let (host, _data) = host();
+        let (_data, host) = test_host();
         let saved = json!({ "follow_up": "steer", "auto_compact_k": 50, "limit_policy": { "kind": "from-another-version" } });
         host.db.set_setting("environment", "settings", &saved);
         assert_eq!(host.settings().follow_up, crate::store::FollowUp::Steer, "the readable settings still load");
@@ -1735,7 +1684,7 @@ mod tests {
 
     #[test]
     fn the_guard_resolves_a_path_before_it_compares() {
-        let (host, data) = host();
+        let (data, host) = test_host();
         // A folder outside the host's own, reached directly and through `..` from one it may use.
         let outside = tempfile::tempdir().unwrap();
         std::fs::write(outside.path().join("secret.txt"), "x").unwrap();
@@ -1753,7 +1702,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_link_cannot_smuggle_a_path_out_of_the_folders_the_host_may_use() {
-        let (host, data) = host();
+        let (data, host) = test_host();
         let outside = tempfile::tempdir().unwrap();
         std::fs::write(outside.path().join("secret.txt"), "x").unwrap();
         if path_under_home(outside.path()) {
@@ -1766,7 +1715,7 @@ mod tests {
 
     #[test]
     fn a_system_folder_is_never_a_workspace() {
-        let (host, _data) = host();
+        let (_data, host) = test_host();
         assert_eq!(host.workspace("/", true).unwrap_err().0, ErrorCode::BadRequest);
         let home = directories::BaseDirs::new().unwrap().home_dir().to_path_buf();
         assert_eq!(host.workspace(&home.to_string_lossy(), true).unwrap_err().0, ErrorCode::BadRequest);
@@ -1778,7 +1727,7 @@ mod tests {
 
     #[test]
     fn a_folder_outside_home_needs_the_orchestrate_scope() {
-        let (host, data) = host();
+        let (data, host) = test_host();
         let outside = tempfile::tempdir().unwrap();
         let raw = outside.path().to_string_lossy().into_owned();
         let under_home = path_under_home(outside.path());
@@ -1813,7 +1762,7 @@ mod tests {
 
     #[tokio::test]
     async fn regenerate_title_rejects_missing_and_empty_sessions() {
-        let (host, _data) = host();
+        let (_data, host) = test_host();
         let err = host.regenerate_title("missing").await.unwrap_err();
         assert_eq!(err.code, ErrorCode::NotFound);
 

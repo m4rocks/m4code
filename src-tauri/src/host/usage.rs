@@ -4,8 +4,9 @@
 //! without spending tokens. Those readings are stored so a client draws them at once, and read again when they are
 //! older than five minutes.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -293,18 +294,13 @@ fn interval_ms(harness: Harness) -> i64 {
 }
 
 /// Harnesses with a usage refresh currently running, so overlapping turn completions or polls skip duplicates.
-fn refreshing_usage() -> &'static std::sync::Mutex<std::collections::HashSet<Harness>> {
-    use std::collections::HashSet;
-    use std::sync::{Mutex, OnceLock};
-    static SET: OnceLock<Mutex<HashSet<Harness>>> = OnceLock::new();
-    SET.get_or_init(|| Mutex::new(HashSet::new()))
-}
+static REFRESHING: LazyLock<Mutex<HashSet<Harness>>> = LazyLock::new(Default::default);
 
 struct UsageFlight(Harness);
 
 impl Drop for UsageFlight {
     fn drop(&mut self) {
-        refreshing_usage().lock().unwrap().remove(&self.0);
+        REFRESHING.lock().unwrap().remove(&self.0);
     }
 }
 
@@ -329,7 +325,7 @@ async fn refresh(host: &Arc<Host>, harnesses: Vec<Harness>) {
         .into_iter()
         .filter_map(|harness| {
             let usage = harness.adapter().usage.as_ref()?;
-            if !refreshing_usage().lock().unwrap().insert(harness) {
+            if !REFRESHING.lock().unwrap().insert(harness) {
                 return None;
             }
             let executable = settings.executable_path(harness).map(Path::to_path_buf);
@@ -497,8 +493,7 @@ mod tests {
     const NOW: i64 = 1_000 * 60_000;
 
     fn host() -> (Arc<Host>, tempfile::TempDir) {
-        let dir = tempfile::tempdir().unwrap();
-        let host = Host::open(dir.path().to_path_buf()).unwrap();
+        let (dir, host) = crate::host::test_host();
         (host, dir)
     }
 

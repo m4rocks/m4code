@@ -540,8 +540,7 @@ mod tests {
         crate::datadir::use_throwaway_folders();
         let dir = repo();
         let root = dunce::canonicalize(dir.path()).unwrap();
-        let data = tempfile::tempdir().unwrap();
-        let host = Host::open(data.path().to_path_buf()).unwrap();
+        let (_data, host) = crate::host::test_host();
         let thread = ThreadSummary { id: "t".into(), cwd: root.to_string_lossy().into_owned(), title: "work".into(), ..Default::default() };
         host.db.insert_thread(&thread).unwrap();
         // The repository is a project, so the host works in it wherever the system keeps temporary folders.
@@ -589,8 +588,7 @@ mod tests {
         std::fs::write(root.join(".env"), "SHARED=1").unwrap();
         git(&root, &["add", ".gitignore"]);
         git(&root, &["commit", "-q", "-m", "ignore"]);
-        let data = tempfile::tempdir().unwrap();
-        let host = Host::open(data.path().to_path_buf()).unwrap();
+        let (_data, host) = crate::host::test_host();
         host.db.insert_thread(&ThreadSummary { id: "t".into(), cwd: root.to_string_lossy().into_owned(), ..Default::default() }).unwrap();
         host.db.add_project(&root.to_string_lossy(), "repo", true).unwrap();
         let WorktreeSwitch::Switched { folder, .. } = switch(&host, "t", "keeps-env", WorktreeBase::Current, false).await.unwrap() else { panic!() };
@@ -617,8 +615,7 @@ mod tests {
         crate::datadir::use_throwaway_folders();
         let dir = repo();
         let root = dunce::canonicalize(dir.path()).unwrap();
-        let data = tempfile::tempdir().unwrap();
-        let host = Host::open(data.path().to_path_buf()).unwrap();
+        let (_data, host) = crate::host::test_host();
         let thread = ThreadSummary { id: "t".into(), cwd: root.to_string_lossy().into_owned(), status: crate::protocol::ThreadStatus::Working, ..Default::default() };
         host.db.insert_thread(&thread).unwrap();
         let error = switch(&host, "t", "", WorktreeBase::Main, true).await.unwrap_err();

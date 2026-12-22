@@ -252,7 +252,6 @@ struct Waiting {
 
 struct Turn {
     run: i64,
-    ordinal: u32,
     generation: u64,
     /// The first entry this turn added: its message, or the first thing the agent wrote unprompted.
     from: usize,
@@ -1974,7 +1973,7 @@ impl Actor {
             }
         }
         let prompted = !slash && self.brief.is_none();
-        let turn = self.begin_turn(entry_index, ordinal);
+        let turn = self.begin_turn(entry_index);
         turn.prompted = prompted;
         turn.paused_idle = paused_idle;
         let text = if self.seed_history && !slash {
@@ -2453,8 +2452,7 @@ impl Actor {
             return;
         }
         let from = self.thread.entries.len();
-        let ordinal = self.checkpoints.last().map_or(0, |c| c.ordinal);
-        self.begin_turn(from, ordinal).hold = Some(Hold::new(json!({"stopReason": "end_turn"}), from));
+        self.begin_turn(from).hold = Some(Hold::new(json!({"stopReason": "end_turn"}), from));
         self.idle_due = None;
         self.set_cache_deadline(None);
         self.turn_started_at = Some(now_ms());
@@ -2462,7 +2460,7 @@ impl Actor {
     }
 
     /// Record a run that starts at entry `from`, and make it the current turn.
-    fn begin_turn(&mut self, from: usize, ordinal: u32) -> &mut Turn {
+    fn begin_turn(&mut self, from: usize) -> &mut Turn {
         let (model, effort) = (self.choice("model"), self.choice("thought_level"));
         let mode = self.thread.mode.as_deref();
         let run = self.host.db.start_run(&self.id, self.harness.key(), model.as_deref(), mode, effort.as_deref(), Some(from));
@@ -2470,7 +2468,6 @@ impl Actor {
         self.generation += 1;
         self.turn.insert(Turn {
             run,
-            ordinal,
             generation: self.generation,
             from,
             hold: None,
@@ -2740,7 +2737,7 @@ impl Actor {
                         why.clone()
                     };
                     self.host.notify(Some(&self.id), &thread_title, &body, NotifyKind::Limited);
-                    self.host.on_limited(&self.id, turn.ordinal);
+                    super::workers::apply_limit_policy(&self.host, &self.id);
                     super::usage::refresh_after_turn(self.host.clone(), self.harness);
                     return;
                 }
@@ -3763,9 +3760,7 @@ mod tests {
     }
 
     fn host() -> (tempfile::TempDir, Arc<Host>) {
-        let dir = tempfile::tempdir().unwrap();
-        let host = Host::open(dir.path().to_path_buf()).unwrap();
-        (dir, host)
+        crate::host::test_host()
     }
 
     /// A thread row that a session can be started for.
@@ -4595,7 +4590,7 @@ mod tests {
         let summary = session_thread(&host, Harness::Claude);
         let mut actor = actor(&host, &summary);
         actor.generation = 6;
-        actor.begin_turn(0, 1);
+        actor.begin_turn(0);
         actor.turn_ended(6, Err("the agent stopped".into())).await;
         assert!(
             actor.turn.is_some(),
@@ -4910,7 +4905,7 @@ mod tests {
     #[tokio::test]
     async fn slash_command_always_queues_even_when_steer_is_requested() {
         let (_dir, _, _, mut actor, _agent) = live(Harness::Claude);
-        actor.begin_turn(0, 1);
+        actor.begin_turn(0);
 
         actor.on_command(Command::Send(message("/compact"), true)).await;
 
@@ -4941,7 +4936,7 @@ mod tests {
     #[tokio::test]
     async fn steers_wait_in_order_without_cancelling_the_running_prompt() {
         let (_dir, host, summary, mut actor, agent) = live(Harness::Antigravity);
-        actor.begin_turn(0, 1);
+        actor.begin_turn(0);
         // An already-queued message waits behind the promoted steer.
         let earlier = message("later");
         host.db.enqueue(&summary.id, &earlier);
@@ -4968,7 +4963,7 @@ mod tests {
     async fn antigravity_steers_with_concurrent_prompt_and_defers_while_waiting() {
         let (_dir, _, _, mut actor, agent) = live(Harness::Antigravity);
         actor.live_steering = LiveSteering::Prompt;
-        actor.begin_turn(0, 1);
+        actor.begin_turn(0);
 
         // Steer mid-turn: sends a concurrent session/prompt and supersedes generation 1.
         actor.on_command(Command::Send(message("focus on tests"), true)).await;
@@ -5045,7 +5040,7 @@ mod tests {
     async fn interrupt_restart_steer_cancels_and_dispatches_immediately_without_stopped_notice() {
         let (_dir, _, _, mut actor, agent) = live(Harness::OpenCode);
         actor.live_steering = LiveSteering::InterruptRestart;
-        actor.begin_turn(0, 1);
+        actor.begin_turn(0);
 
         // Steer mid-turn: enqueues at front and sends session/cancel immediately.
         actor.on_command(Command::Send(message("change direction"), true)).await;
@@ -5075,7 +5070,7 @@ mod tests {
     async fn interrupt_restart_steer_dispatches_even_when_cancel_returns_rpc_error() {
         let (_dir, _, _, mut actor, agent) = live(Harness::OpenCode);
         actor.live_steering = LiveSteering::InterruptRestart;
-        actor.begin_turn(0, 1);
+        actor.begin_turn(0);
 
         actor.on_command(Command::Send(message("pivot now"), true)).await;
         assert!(actor.steer_restarting);
@@ -5125,7 +5120,7 @@ mod tests {
         let mut a1 = actor(&host, &summary);
         let agent = connect(&mut a1);
         a1.live_steering = LiveSteering::SessionSteering;
-        a1.begin_turn(0, 1).prompted = true;
+        a1.begin_turn(0).prompted = true;
 
         let responder = answer_with(agent, "injected");
 
@@ -5171,7 +5166,7 @@ mod tests {
         let mut a2 = actor(&host, &summary2);
         let _agent2 = connect(&mut a2);
         a2.live_steering = LiveSteering::Prompt;
-        a2.begin_turn(0, 1).prompted = true;
+        a2.begin_turn(0).prompted = true;
         // A failing [edit, execute] cycle: successful edits keep the failure streak below 3, so the
         // loop detector (which now requires a failure in the window) is what nudges. A cycle of
         // only successful calls would not nudge at all.
@@ -5223,7 +5218,7 @@ mod tests {
         let mut a1 = actor(&host, &summary);
         let agent = connect(&mut a1);
         a1.live_steering = LiveSteering::SessionSteering;
-        a1.begin_turn(0, 1).prompted = true;
+        a1.begin_turn(0).prompted = true;
 
         let responder = answer_with(agent, "injected");
 
@@ -5248,7 +5243,7 @@ mod tests {
         let mut a2 = actor(&host, &summary2);
         let agent2 = connect(&mut a2);
         a2.live_steering = LiveSteering::SessionSteering;
-        a2.begin_turn(0, 1).prompted = true;
+        a2.begin_turn(0).prompted = true;
         let rejecter = answer_with(agent2, "promptRequired");
         a2.nudge_usage().await;
         rejecter.await.unwrap();
@@ -5274,7 +5269,7 @@ mod tests {
         let mut a3 = actor(&host, &summary3);
         let _agent3 = connect(&mut a3);
         a3.live_steering = LiveSteering::Prompt;
-        a3.begin_turn(0, 1).prompted = true;
+        a3.begin_turn(0).prompted = true;
         a3.nudge_usage().await;
         assert_eq!(a3.generation, 1);
         assert_eq!(a3.turn.as_ref().unwrap().generation, 1);

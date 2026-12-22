@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -170,7 +170,7 @@ fn resize(host: &Arc<Host>, params: Value) -> Result<Value, RpcError> {
     params!(params => id: String, cols: u16, rows: u16);
     let sessions = host.terminals.sessions.lock().unwrap();
     let session = sessions.get(&id).ok_or_else(no_such_terminal)?;
-    session.master.resize(size(cols, rows)).map_err(|e| RpcError::new(ErrorCode::Failed, format!("The terminal could not be resized: {e}")))?;
+    session.master.resize(size(cols, rows)).map_err(|e| format!("The terminal could not be resized: {e}"))?;
     Ok(Value::Null)
 }
 
@@ -186,11 +186,6 @@ impl Terminals {
         !self.sessions.lock().unwrap().is_empty()
     }
 
-    /// The socket that opened `id`, if one did.
-    pub fn owner(&self, id: &str) -> Option<String> {
-        self.owners.lock().unwrap().get(id).cloned()
-    }
-
     /// Start `program` in a new PTY and read it on a thread of its own. Creating a process can take a moment, which is
     /// why every caller runs this off the async runtime.
     fn start(
@@ -203,9 +198,9 @@ impl Terminals {
     ) -> Result<(), RpcError> {
         let Opening { cwd, program, args, cols, rows } = opening;
         let PtyPair { slave, master } = native_pty_system().openpty(size(cols, rows))
-            .map_err(|e| RpcError::new(ErrorCode::Failed, format!("The terminal could not be opened: {e}")))?;
-        let reader = master.try_clone_reader().map_err(|e| RpcError::new(ErrorCode::Failed, format!("The terminal's output could not be read: {e}")))?;
-        let writer = master.take_writer().map_err(|e| RpcError::new(ErrorCode::Failed, format!("The terminal could not be written to: {e}")))?;
+            .map_err(|e| format!("The terminal could not be opened: {e}"))?;
+        let reader = master.try_clone_reader().map_err(|e| format!("The terminal's output could not be read: {e}"))?;
+        let writer = master.take_writer().map_err(|e| format!("The terminal could not be written to: {e}"))?;
         let mut command = CommandBuilder::new(&program);
         command.args(&args);
         command.cwd(&cwd);
@@ -220,7 +215,7 @@ impl Terminals {
         // Git Bash's and MSYS2's login profile changes to the home folder unless this is set, which would drop the
         // folder the shell was opened in.
         command.env("CHERE_INVOKING", "1");
-        let mut child = slave.spawn_command(command).map_err(|e| RpcError::new(ErrorCode::Failed, format!("{program} could not be started: {e}")))?;
+        let mut child = slave.spawn_command(command).map_err(|e| format!("{program} could not be started: {e}"))?;
         // The slave must go, or the master never reads the end of the child's output.
         drop(slave);
         let killer = child.clone_killer();
@@ -377,32 +372,20 @@ fn guarded(host: &Host, raw: &str) -> Result<PathBuf, RpcError> {
     let asked = std::path::absolute(raw).map_err(|_| RpcError::new(ErrorCode::BadRequest, format!("{raw} is not a path.")))?;
     let path = dunce::canonicalize(&asked).ok().filter(|path| path.is_dir())
         .ok_or_else(|| RpcError::new(ErrorCode::NotFound, format!("{raw} is not a folder.")))?;
-    if allowed(host, &path) {
+    if host.allowed_path(&path) {
         Ok(path)
     } else {
         Err(RpcError::new(ErrorCode::Forbidden, "That folder is outside what this host can open."))
     }
 }
 
-/// Whether the host may open `path`, which is resolved already: its own guard, and the same guard against resolved
-/// roots, because a root stored through a link only matches once both sides are resolved.
-fn allowed(host: &Host, path: &Path) -> bool {
-    if host.allowed_path(path) {
-        return true;
-    }
-    let roots = std::iter::once(host.data.clone())
-        .chain(directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf()))
-        .chain(host.db.projects().into_iter().map(|project| PathBuf::from(project.path)));
-    roots.filter_map(|root| dunce::canonicalize(root).ok()).any(|root| path.starts_with(root))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     fn host() -> (Arc<Host>, tempfile::TempDir) {
-        let dir = tempfile::tempdir().unwrap();
-        let host = Host::open(dir.path().to_path_buf()).unwrap();
+        let (dir, host) = crate::host::test_host();
         host.set_setting("shell", json!(if cfg!(windows) { "cmd.exe" } else { "/bin/sh" })).unwrap();
         (host, dir)
     }
@@ -437,7 +420,7 @@ mod tests {
         let (host, data) = host();
         let mut events = host.subscribe();
         let id = open_on(&host, data.path(), "socket-a", &["read", "terminal"]).await.unwrap();
-        assert_eq!(host.terminals.owner(&id).as_deref(), Some("socket-a"));
+        assert_eq!(host.terminals.owners.lock().unwrap()[&id], "socket-a");
         call(&host, "terminal.input", json!({ "id": id, "data": "echo hi\nexit\n" })).await.unwrap();
         tokio::time::timeout(Duration::from_secs(20), async {
             loop {

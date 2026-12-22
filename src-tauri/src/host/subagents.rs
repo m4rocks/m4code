@@ -3,7 +3,7 @@
 //! back to the parent as a message, unless `wait_subagent` already returned it.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -23,7 +23,7 @@ const START_PATIENCE: Duration = Duration::from_secs(60);
 
 /// Per child, the turn being watched: the entry count when its message went in, whether its report was taken, and the
 /// message the watcher queued to the parent with it.
-static TURNS: Mutex<Option<HashMap<String, Turn>>> = Mutex::new(None);
+static TURNS: LazyLock<Mutex<HashMap<String, Turn>>> = LazyLock::new(Default::default);
 
 #[derive(Clone)]
 struct Turn {
@@ -39,8 +39,7 @@ impl Turn {
 }
 
 fn with_turns<T>(f: impl FnOnce(&mut HashMap<String, Turn>) -> T) -> T {
-    let mut turns = TURNS.lock().unwrap_or_else(|e| e.into_inner());
-    f(turns.get_or_insert_with(HashMap::new))
+    f(&mut TURNS.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
 /// Where a report on its way to the parent stands, by message id, while neither the queue nor a turn holds it.
@@ -52,16 +51,15 @@ enum Report {
     Retracted,
 }
 
-static REPORTS: Mutex<Option<HashMap<String, Report>>> = Mutex::new(None);
+static REPORTS: LazyLock<Mutex<HashMap<String, Report>>> = LazyLock::new(Default::default);
 
 fn with_reports<T>(f: impl FnOnce(&mut HashMap<String, Report>) -> T) -> T {
     let mut reports = REPORTS.lock().unwrap_or_else(|e| e.into_inner());
-    let reports = reports.get_or_insert_with(HashMap::new);
     // Entries leave when a wait or the parent's session takes them; this only guards against a pile-up.
     if reports.len() > 1000 {
         reports.clear();
     }
-    f(reports)
+    f(&mut reports)
 }
 
 /// The parent's session is about to steer a report into its turn. `false` when it was taken back meanwhile.
@@ -292,10 +290,7 @@ fn notice_id(request_id: &str) -> String {
 }
 
 /// Requests a `wait_subagent` already returned to the parent, so the delayed notice is not sent as well.
-fn reported() -> &'static Mutex<HashSet<String>> {
-    static REPORTED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-    REPORTED.get_or_init(Default::default)
-}
+static REPORTED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
 
 fn still_pending(host: &Host, child: &str, request_id: &str) -> bool {
     host.live_state(child).pending.iter().any(|p| p.id() == request_id)
@@ -314,7 +309,7 @@ pub(super) fn notify_blocked(host: &Arc<Host>, child: &ThreadSummary, request: &
     let (host, child, request_id) = (host.clone(), child.id.clone(), request.id().to_owned());
     tokio::spawn(async move {
         tokio::time::sleep(BLOCKED_GRACE).await;
-        let returned = reported().lock().unwrap().remove(&request_id);
+        let returned = REPORTED.lock().unwrap().remove(&request_id);
         if returned || !still_pending(&host, &child, &request_id) {
             return;
         }
@@ -408,7 +403,7 @@ async fn wait(host: &Arc<Host>, asking: &str, args: &Value, deadline: i64) -> Re
             // final report is still owed, so don't claim the watched turn.
             host.tell_running(asking, Command::RemoveQueued(notice_id(request.id())));
             if !BLOCKED_GRACE.is_zero() {
-                let mut reported = reported().lock().unwrap();
+                let mut reported = REPORTED.lock().unwrap();
                 // Entries leave when their notice's grace ends; this only guards against a pile-up.
                 if reported.len() > 1000 {
                     reported.clear();
@@ -624,8 +619,7 @@ mod tests {
 
     #[tokio::test]
     async fn stopping_a_child_takes_back_the_report_its_parent_has_not_read() {
-        let dir = tempfile::tempdir().unwrap();
-        let host = Host::open(dir.path().to_path_buf()).unwrap();
+        let (_dir, host) = crate::host::test_host();
         for (id, parent) in [("parent", None), ("child-stop", Some("parent"))] {
             let thread = ThreadSummary { id: id.into(), cwd: "/w".into(), parent_id: parent.map(String::from), ..Default::default() };
             host.db.insert_thread(&thread).unwrap();
@@ -641,8 +635,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_report_steered_into_the_turn_is_not_handed_over_again() {
-        let dir = tempfile::tempdir().unwrap();
-        let host = Host::open(dir.path().to_path_buf()).unwrap();
+        let (_dir, host) = crate::host::test_host();
         assert!(begin_live("live-report"));
         assert!(retract(&host, "parent", "live-report".into()), "the turn has it");
 
@@ -663,8 +656,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_session_that_is_idle_before_its_first_message_has_not_ended_its_turn() {
-        let dir = tempfile::tempdir().unwrap();
-        let host = Host::open(dir.path().to_path_buf()).unwrap();
+        let (_dir, host) = crate::host::test_host();
         host.db.insert_thread(&ThreadSummary { id: "child".into(), cwd: "/w".into(), ..Default::default() }).unwrap();
         host.db.set_status("child", ThreadStatus::Starting, None, false);
         let waiting = { let host = host.clone(); tokio::spawn(async move { turn_done(&host, "child", 0, Duration::from_secs(3)).await }) };
@@ -728,8 +720,7 @@ mod tests {
 
     #[test]
     fn limited_subagent_reports_usage_limit_to_parent() {
-        let dir = tempfile::tempdir().unwrap();
-        let host = Host::open(dir.path().to_path_buf()).unwrap();
+        let (_dir, host) = crate::host::test_host();
         let mut child = crate::host::new_thread("/tmp", None, Harness::Codex);
         child.title = "Audit auth".into();
         child.status = ThreadStatus::Limited;
@@ -764,8 +755,7 @@ mod tests {
 
     #[tokio::test]
     async fn spawn_refuses_an_effort_the_childs_model_does_not_offer() {
-        let dir = tempfile::tempdir().unwrap();
-        let host = Host::open(dir.path().to_path_buf()).unwrap();
+        let (_dir, host) = crate::host::test_host();
         let harnesses: Vec<crate::protocol::HarnessInfo> = serde_json::from_value(serde_json::json!([
             {
                 "harness": "claude", "name": "Claude Code", "enabled": true, "problem": null,
