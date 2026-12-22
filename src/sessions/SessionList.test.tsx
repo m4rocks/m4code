@@ -376,3 +376,23 @@ describe("the session list", () => {
 });
 
 const DAY_MS = 24 * HOUR;
+
+describe("a session's row", () => {
+  it("says a state in words where the time was, with no status mark", () => {
+    useAppStore.setState({ threads: { t1: thread({ status: "working" }), t2: thread({ id: "t2", title: "Session two" }) } });
+    render(<SessionList />);
+    const row = (id: string) => document.querySelector<HTMLElement>(`[data-session-id="${id}"]`)!;
+    expect(row("t1").textContent).toContain("Working");
+    expect(row("t1").textContent).not.toContain("1m");
+    expect(row("t2").textContent).toContain("1m");
+    // The agent's own mark is all a resting row draws; the rest are its hover actions.
+    expect([...row("t2").querySelectorAll("svg")].filter((svg) => !svg.closest("button"))).toHaveLength(1);
+  });
+
+  it("sets an unread session's title apart by weight", () => {
+    useAppStore.setState({ threads: { t1: thread({ lastVisitedAt: NOW - HOUR }), t2: thread({ id: "t2", title: "Session two" }) } });
+    render(<SessionList />);
+    expect(screen.getByText("Session one").className).toContain("font-semibold");
+    expect(screen.getByText("Session two").className).not.toContain("font-semibold");
+  });
+});
