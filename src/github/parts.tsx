@@ -31,6 +31,30 @@ export function PaneTab({ active, count, children, onClick }: { active: boolean;
   );
 }
 
+/** A small quiet button of the pane's own chrome. */
+export function IconButton({ label, onClick, className, children }: { label: string; onClick: () => void; className?: string; children: ReactNode }) {
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon-xs"
+      aria-label={label}
+      title={label}
+      onClick={onClick}
+      className={cn("size-6 rounded-[5px] text-muted-foreground hover:text-foreground", className)}
+    >
+      {children}
+    </Button>
+  );
+}
+
+/** A quiet word about a row or a person: `Draft`, `Outdated`, `Member`. */
+export function Tag({ children }: { children: ReactNode }) {
+  return (
+    <span className="shrink-0 rounded-full bg-secondary px-[7px] py-px text-[12.5px] font-medium text-muted-foreground">{children}</span>
+  );
+}
+
 /** The colour every GitHub state is drawn in; `currentColor` then colours washes and edges. */
 export const TONE_TEXT: Record<Tone, string> = {
   open: "text-state-open",
@@ -51,9 +75,9 @@ const ICONS: Record<StateIcon, LucideIcon> = {
 };
 
 /** An issue's or pull request's state as its icon, in the state's colour. */
-export function StateGlyph({ icon, tone, size = 14, className }: { icon: StateIcon; tone: Tone; size?: number; className?: string }) {
+export function StateGlyph({ icon, tone, size = 14 }: { icon: StateIcon; tone: Tone; size?: number }) {
   const Icon = ICONS[icon];
-  return <Icon aria-hidden size={size} className={cn(TONE_TEXT[tone], "shrink-0", className)} />;
+  return <Icon aria-hidden size={size} className={cn(TONE_TEXT[tone], "shrink-0")} />;
 }
 
 /** The detail's state badge: a pill in the state's colour, washed and edged from `currentColor`. */
@@ -76,11 +100,11 @@ export function StatePill({ style }: { style: StateStyle }) {
 }
 
 /** A label as GitHub draws it: its own colour, lifted enough to read on the panel. */
-export function LabelPill({ label, className }: { label: Pick<GithubLabel, "name" | "color">; className?: string }) {
+export function LabelPill({ label }: { label: GithubLabel }) {
   const style = labelStyle(label.color);
   return (
     <span
-      className={cn("inline-block max-w-full truncate rounded-full border px-[7px] text-xs font-medium", className)}
+      className="inline-block max-w-full truncate rounded-full border px-[7px] text-xs font-medium"
       style={{ borderColor: style.border, backgroundColor: style.background, color: style.text }}
     >
       {label.name}
@@ -100,7 +124,7 @@ export function EmptyState({
 }: {
   lead: ReactNode;
   title: string;
-  text?: string;
+  text: string;
   actions?: ReactNode;
 }) {
   return (
@@ -110,7 +134,7 @@ export function EmptyState({
           {lead}
         </div>
         <h2 className="text-sm font-semibold text-foreground">{title}</h2>
-        {text === undefined ? null : <p className="text-[13.5px] text-muted-foreground">{text}</p>}
+        <p className="text-[13.5px] text-muted-foreground">{text}</p>
         {actions === undefined ? null : <div className="mt-3 flex flex-wrap items-center justify-center gap-2">{actions}</div>}
       </div>
     </div>
@@ -118,11 +142,11 @@ export function EmptyState({
 }
 
 /** A monogram tile: GitHub has no avatars here, and a login's first letter is enough to tell people apart. */
-export function Avatar({ login, size = 20, className }: { login: string; size?: number; className?: string }) {
+export function Avatar({ login, size = 20 }: { login: string; size?: number }) {
   return (
     <span
       aria-hidden
-      className={cn("inline-flex shrink-0 items-center justify-center rounded-full font-bold text-primary-foreground", className)}
+      className="inline-flex shrink-0 items-center justify-center rounded-full font-bold text-primary-foreground"
       style={{ width: size, height: size, backgroundColor: avatarColor(login), fontSize: Math.round(size * 0.55) }}
     >
       {monogram(login)}

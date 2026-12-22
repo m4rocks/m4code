@@ -28,19 +28,21 @@ import {
   agentActions,
   ago,
   associationBadge,
-  commitsOf,
   openedLine,
   plural,
   reactionEmoji,
-  reviewVerb,
-  reviewerStyle,
+  reviewStyle,
   stateStyle,
   type AgentAction,
 } from "./pane.logic";
-import { Avatar, LabelPill, PaneTab, StateGlyph, StatePill, TONE_TEXT } from "./parts";
+import { Avatar, IconButton, LabelPill, PaneTab, StateGlyph, StatePill, TONE_TEXT, Tag } from "./parts";
 
 type Tab = "conversation" | "commits" | "files";
 const MAX_DIFF_LINES = 400;
+
+/** What the pane does to an item itself, and how it says it is at it. */
+export type Operation = "checkout" | "close" | "reopen";
+const DOING: Record<Operation, string> = { checkout: "Checking out", close: "Closing", reopen: "Reopening" };
 
 export function GithubDetailColumn({
   item,
@@ -72,8 +74,8 @@ export function GithubDetailColumn({
   onLoadMore?: () => void;
   loadingMore?: boolean;
   onAsk?: (action: AgentAction) => void;
-  onAction?: (operation: "checkout" | "close" | "reopen") => void;
-  pending: "checkout" | "close" | "reopen" | null;
+  onAction?: (operation: Operation) => void;
+  pending: Operation | null;
 }) {
   const [tab, setTab] = useState<Tab>("conversation");
   const pr = detail?.pr ?? null;
@@ -83,74 +85,66 @@ export function GithubDetailColumn({
       <div className="flex shrink-0 flex-col gap-2 bg-card-header/50 px-3 py-2.5">
         <div className="flex items-start gap-1.5">
           {stacked && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              aria-label="Back to list"
-              title="Back to list"
-              onClick={onBack}
-              className="mt-0.5 size-6 shrink-0 rounded-[5px] text-muted-foreground hover:text-foreground"
-            >
+            <IconButton label="Back to list" onClick={onBack} className="mt-0.5">
               <ArrowLeft size={14} />
-            </Button>
+            </IconButton>
           )}
           <h2 className="min-w-0 flex-1 text-[15px] leading-snug font-medium break-words text-foreground">
             {item.title} <span className="font-normal text-subtle-foreground">#{item.number}</span>
           </h2>
-        <div className="flex shrink-0 items-center gap-1.5">
-          {onAsk && (
+          <div className="flex shrink-0 items-center gap-1.5">
+            {onAsk && (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button size="sm" className="h-8 gap-1 px-3 text-[13px]">
+                    Ask agent
+                    <ChevronDown aria-hidden size={12} />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-[240px]">
+                  {agentActions(item).map((entry) => (
+                    <DropdownMenuItem key={entry.action} className="text-[13.5px]" onSelect={() => onAsk(entry.action)}>
+                      {entry.label}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
+
+            <Button variant="outline" size="icon-sm" aria-label="Open on GitHub" title="Open on GitHub"
+              onClick={() => onOpenUrl(item.url)}>
+              <ExternalLink />
+            </Button>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button size="sm" className="h-8 gap-1 px-3 text-[13px]">
-                  Ask agent
-                  <ChevronDown aria-hidden size={12} />
+                <Button variant="outline" size="sm" aria-label="More actions" className="size-8 justify-center p-0">
+                  <Ellipsis />
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-[240px]">
-                {agentActions(item).map((entry) => (
-                  <DropdownMenuItem key={entry.action} className="text-[13.5px]" onSelect={() => onAsk?.(entry.action)}>
-                    {entry.label}
+              <DropdownMenuContent align="end" className="w-[200px]">
+                {onAction && item.kind === "pulls" && (
+                  <DropdownMenuItem disabled={pending !== null} onSelect={() => onAction("checkout")}>
+                    Check out branch
                   </DropdownMenuItem>
-                ))}
+                )}
+                {onAction && item.state !== "merged" && (repo?.info.canTriage || detail?.mine) && (
+                  <DropdownMenuItem disabled={pending !== null || !detail}
+                    onSelect={() => onAction(item.state === "open" ? "close" : "reopen")}>
+                    {item.state === "open" ? "Close" : "Reopen"} {item.kind === "issues" ? "issue" : "pull request"}
+                  </DropdownMenuItem>
+                )}
+                <DropdownMenuItem className="text-[13.5px]" onSelect={() => copyText(item.url)}>Copy link</DropdownMenuItem>
+                <DropdownMenuItem className="text-[13.5px]" onSelect={() => copyText(item.title)}>Copy title</DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
-          )}
 
-          <Button variant="outline" size="icon-sm" aria-label="Open on GitHub" title="Open on GitHub"
-            onClick={() => onOpenUrl(item.url)}>
-            <ExternalLink />
-          </Button>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="outline" size="sm" aria-label="More actions" className="size-8 justify-center p-0">
-                <Ellipsis />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-[200px]">
-              {onAction && item.kind === "pulls" && (
-                <DropdownMenuItem disabled={pending !== null} onSelect={() => onAction?.("checkout")}>
-                  Check out branch
-                </DropdownMenuItem>
-              )}
-              {onAction && item.state !== "merged" && (repo?.info.canTriage || detail?.mine) && (
-                <DropdownMenuItem disabled={pending !== null || !detail}
-                  onSelect={() => onAction?.(item.state === "open" ? "close" : "reopen")}>
-                  {item.state === "open" ? "Close" : "Reopen"} {item.kind === "issues" ? "issue" : "pull request"}
-                </DropdownMenuItem>
-              )}
-              <DropdownMenuItem className="text-[13.5px]" onSelect={() => copyText(item.url)}>Copy link</DropdownMenuItem>
-              <DropdownMenuItem className="text-[13.5px]" onSelect={() => copyText(item.title)}>Copy title</DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-
-          {(fetching || pending !== null) && (
-            <span className="flex items-center gap-1.5 text-muted-foreground">
-              <Spinner className="size-[13px]" />
-              <span className="sr-only" role="status">{pending === "checkout" ? "Checking out" : pending === "close" ? "Closing" : pending === "reopen" ? "Reopening" : "Refreshing"}</span>
-            </span>
-          )}
-        </div>
+            {(fetching || pending !== null) && (
+              <span className="flex items-center gap-1.5 text-muted-foreground">
+                <Spinner className="size-[13px]" />
+                <span className="sr-only" role="status">{pending === null ? "Refreshing" : DOING[pending]}</span>
+              </span>
+            )}
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
@@ -172,7 +166,6 @@ export function GithubDetailColumn({
             </>
           )}
         </div>
-
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto">
@@ -193,7 +186,7 @@ export function GithubDetailColumn({
               {pr && tab === "commits" ? (
                 <CommitsTab detail={detail} now={now} />
               ) : pr && tab === "files" ? (
-                <FilesTab files={detail.files} detail={detail} repo={repo} />
+                <FilesTab detail={detail} repo={repo} />
               ) : (
                 <Conversation detail={detail} canTriage={repo?.info.canTriage ?? false} now={now} onComment={onComment} onLoadMore={onLoadMore} loadingMore={loadingMore} />
               )}
@@ -205,12 +198,8 @@ export function GithubDetailColumn({
   );
 }
 
-function Card({ children }: { children: ReactNode; outline?: string }) {
-  return (
-    <div className="flex flex-col overflow-hidden rounded-[8px] bg-background">
-      {children}
-    </div>
-  );
+function Card({ children }: { children: ReactNode }) {
+  return <div className="flex flex-col overflow-hidden rounded-[8px] bg-background">{children}</div>;
 }
 
 function CardHeader({ children }: { children: ReactNode }) {
@@ -265,7 +254,7 @@ function MetaCard({ detail }: { detail: GithubDetail }) {
             <MetaRow label="REVIEWERS">
               <span className="flex flex-wrap items-center gap-2">
                 {reviewers.map((reviewer) => {
-                  const style = reviewerStyle(reviewer.state);
+                  const style = reviewStyle(reviewer.state);
                   return (
                     <span key={reviewer.who} className="flex items-center gap-1.5 text-[13px] text-muted-foreground">
                       <StateGlyph icon={style.icon} tone={style.tone} size={13} />
@@ -316,11 +305,7 @@ function CommentCard({
         <Avatar login={author} size={20} />
         <span className="text-[14px] font-semibold text-foreground">{author}</span>
         <span className="text-[13px] text-muted-foreground">{meta}</span>
-        {badge && (
-          <span className="rounded-full bg-secondary px-[7px] py-px text-[12.5px] font-medium text-muted-foreground">
-            {badge}
-          </span>
-        )}
+        {badge && <Tag>{badge}</Tag>}
       </CardHeader>
       <div className="flex flex-col gap-2.5 p-3">
         {body.trim() === "" && emptyText ? (
@@ -450,9 +435,9 @@ function TimelineEntry({ entry, now }: { entry: GithubEntry; now: number }) {
     }
     case "review": {
       const { review } = entry;
-      const verdict = reviewVerb(review.state);
+      const verdict = reviewStyle(review.state);
       return (
-        <Card outline={`color-mix(in srgb, var(--state-${verdict.tone}) 50%, transparent)`}>
+        <Card>
           <CardHeader>
             <Avatar login={review.author} size={20} />
             <span className="text-[14px] font-semibold text-foreground">{review.author}</span>
@@ -474,11 +459,7 @@ function TimelineEntry({ entry, now }: { entry: GithubEntry; now: number }) {
                   {comment.path}
                   {comment.line === null ? "" : `:${comment.line}`}
                 </span>
-                {comment.outdated && (
-                  <span className="rounded-full bg-secondary px-1.5 py-px text-[12px] text-muted-foreground">
-                    Outdated
-                  </span>
-                )}
+                {comment.outdated && <Tag>Outdated</Tag>}
               </div>
               <Hunk hunk={comment.hunk} />
               <div className="p-3">
@@ -575,7 +556,7 @@ function CommentBox({ onComment }: { onComment: (body: string) => Promise<unknow
 }
 
 function CommitsTab({ detail, now }: { detail: GithubDetail; now: number }) {
-  const commits = commitsOf(detail.timeline);
+  const commits = detail.timeline.flatMap((entry) => (entry.type === "commit" ? [entry.commit] : []));
   if (commits.length === 0) return <p className="text-xs text-subtle-foreground">No commits loaded.</p>;
   return (
     <div className="flex flex-col gap-2">
@@ -589,7 +570,8 @@ function CommitsTab({ detail, now }: { detail: GithubDetail; now: number }) {
   );
 }
 
-function FilesTab({ files, detail, repo }: { files: GithubFile[]; detail: GithubDetail; repo: GithubRepo | null }) {
+function FilesTab({ detail, repo }: { detail: GithubDetail; repo: GithubRepo | null }) {
+  const { files } = detail;
   const [expanded, setExpanded] = useState<string | null>(null);
   if (files.length === 0) {
     return (
@@ -627,6 +609,7 @@ function FileCard({ file, open, onToggle, url }: { file: GithubFile; open: boole
   const [all, setAll] = useState(false);
   const shown = all ? file.lines : file.lines.slice(0, MAX_DIFF_LINES);
   const hidden = file.lines.length - shown.length;
+  const Chevron = open ? ChevronDown : ChevronRight;
   return (
     <Card>
       <button
@@ -634,14 +617,10 @@ function FileCard({ file, open, onToggle, url }: { file: GithubFile; open: boole
         onClick={onToggle}
         className="flex h-8 w-full items-center gap-2 bg-card-header/70 px-3 text-left transition-colors hover:bg-row-hover"
       >
-        {open ? (
-          <ChevronDown aria-hidden size={12} className="shrink-0 text-subtle-foreground" />
-        ) : (
-          <ChevronRight aria-hidden size={12} className="shrink-0 text-subtle-foreground" />
-        )}
+        <Chevron aria-hidden size={12} className="shrink-0 text-subtle-foreground" />
         <span className="min-w-0 flex-1 truncate font-mono text-[13px] text-foreground">{file.path}</span>
         {file.status && file.status !== "modified" && (
-          <span className="rounded-full bg-secondary px-1.5 py-px text-[12px] text-muted-foreground">{file.status}</span>
+          <Tag>{file.status}</Tag>
         )}
         <span className="text-[13px] text-state-open">+{file.additions}</span>
         <span className="text-[13px] text-state-closed">−{file.deletions}</span>
