@@ -61,6 +61,11 @@ describe("mentionRows", () => {
       expect(rows.map((row) => row.title)).toEqual(["Session away", "Session here6", "Session here5", "Session here4", "Session here3"]);
     });
 
+    it("puts a subagent last even when its title fits better", () => {
+      const rows = listed("parser", [session("child", 9, { title: "Parser", subagent: true }), session("own", 1, { title: "Fix parser" })]);
+      expect(rows.map((row) => row.title)).toEqual(["Fix parser", "Parser"]);
+    });
+
     it("finds one by the device it is on, and says which that is", () => {
       const rows = listed("buzz", [session("here", 2), session("away", 1, { device: "buzzard" })]);
       expect(rows).toEqual([

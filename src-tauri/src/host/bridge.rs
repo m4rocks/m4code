@@ -178,16 +178,15 @@ fn sender_harness(host: &Host, asking: &str) -> Option<Harness> {
 
 /// Resolve where a session `id` lives: explicit `device` wins, then local DB, then synced peer lists.
 fn resolve_session_target(host: &Host, id: &str, device: Option<&str>) -> Result<DeviceTarget, String> {
-    if device.is_some() {
-        return peers::resolve_device(host, device);
-    }
-    if host.db.thread(id).is_some() {
-        return Ok(DeviceTarget::Local);
-    }
-    if let Some(peer) = peers::peer_for_thread(host, id) {
+    let named = peers::resolve_device(host, device)?;
+    // Two computers can share a name, which then means this one: the id says which has the session.
+    if matches!(named, DeviceTarget::Local)
+        && host.db.thread(id).is_none()
+        && let Some(peer) = peers::peer_for_thread(host, id)
+    {
         return Ok(DeviceTarget::Peer(peer));
     }
-    Ok(DeviceTarget::Local)
+    Ok(named)
 }
 
 async fn forward_to_peer(
@@ -1415,6 +1414,27 @@ mod tests {
         assert!(effort.contains("Peer thread"), "{effort}");
         assert_eq!(host.db.thread("t2").unwrap().effort.as_deref(), Some("high"));
         assert_eq!(host.db.thread("t1").unwrap().effort, None);
+    }
+
+    #[tokio::test]
+    async fn a_session_is_found_on_a_computer_that_shares_this_ones_name() {
+        let (_dir, host) = host();
+        host.db.upsert_peer(&StoredPeer {
+            host_id: "twin".into(),
+            host_name: host.host_name.clone(),
+            address: "http://127.0.0.1:9".into(),
+            token: "t".into(),
+            return_device_id: None,
+            last_reached_at: None,
+            last_error: None,
+        });
+        host.record_peer_threads("twin", vec![ThreadSummary { id: "there".into(), ..Default::default() }]);
+        host.db.insert_thread(&ThreadSummary { id: "here".into(), cwd: "/w".into(), ..Default::default() }).unwrap();
+        for device in [None, Some(host.host_name.as_str())] {
+            assert!(matches!(resolve_session_target(&host, "there", device), Ok(DeviceTarget::Peer(peer)) if peer.host_id == "twin"));
+            assert!(matches!(resolve_session_target(&host, "here", device), Ok(DeviceTarget::Local)));
+        }
+        assert!(resolve_session_target(&host, "there", Some("nobody")).is_err());
     }
 
     #[tokio::test]

@@ -84,7 +84,12 @@ impl Outbox {
         self.waiting.push_back(Outgoing::Event { event: Box::new(event), appends });
     }
 
+    /// Past the limit an answer is dropped like the events: a client that asks and never reads must not fill memory.
     pub fn snapshot(&mut self, reply: String) {
+        if self.waiting.len() >= LIMIT {
+            self.behind = true;
+            return;
+        }
         self.waiting.push_back(Outgoing::Snapshot(reply));
     }
 
@@ -249,5 +254,9 @@ mod tests {
         assert_eq!(all.last().unwrap(), "resync");
         out.event(entry("t", 0, "after"), true);
         assert_eq!(sent(&mut out), ["t0=after"]);
+        for _ in 0..LIMIT + 5 {
+            out.snapshot("s".into());
+        }
+        assert_eq!(sent(&mut out).len(), LIMIT + 1);
     }
 }

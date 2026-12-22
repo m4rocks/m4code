@@ -8,8 +8,8 @@ a browser served by the host uses same-origin `/ws` with the cookie (visiting `/
 Requests: `{"jsonrpc":"2.0","id":N,"method":"<name>","params":{...}}`. Errors: `{"error":{"code":<int>,"message":"...","data":{"code":"<ErrorCode>"}}}`.
 Host notifications: `{"jsonrpc":"2.0","method":"event","params":<Event>}` (see `src/protocol/Event.ts`).
 Each socket takes events as fast as it can read them. While one waits, a newer copy of the same entry, session row or
-thread state takes its place, so a slow client gets the latest rather than every step. An event with a `seq` no higher
-than the last `Welcome.seq` is older than that welcome.
+thread state takes its place, so a slow client gets the latest rather than every step. An event that comes
+before the `Welcome` with a `seq` above `Welcome.seq` is newer than what the welcome says.
 Mutating methods accept an optional `commandId` (UUIDv7, client-generated); a retry with the same id returns the first result.
 
 All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod.rs`).

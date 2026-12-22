@@ -485,8 +485,12 @@ async fn connection(host: Arc<Host>, socket: WebSocket, identity: Identity, toke
 }
 
 /// The calls that must run in the order they arrived: what is typed into one terminal, and its sizes. A shell that
-/// stopped reading holds up its own typing alone, and never its resize or its close.
+/// stopped reading holds up its own typing alone, and never its resize or its close. And what the client follows:
+/// leaving a session and coming straight back must not end with the leaving.
 fn lane_of(method: &str, params: &Value) -> Option<String> {
+    if matches!(method, "host.hello" | "threads.get" | "threads.unsubscribe") {
+        return Some("following".into());
+    }
     matches!(method, "terminal.input" | "terminal.resize").then(|| format!("{method} {}", params["id"].as_str().unwrap_or_default()))
 }
 
@@ -1033,6 +1037,15 @@ mod tests {
         );
         let err = identify(&host, &cookie_headers, None).unwrap_err();
         assert_eq!(err.0, StatusCode::FORBIDDEN);
+    }
+
+    #[test]
+    fn leaving_a_session_and_coming_back_run_in_order() {
+        let lane = |method| lane_of(method, &json!({"id": "t"}));
+        assert!(lane("threads.get").is_some());
+        assert_eq!(lane("threads.get"), lane("threads.unsubscribe"));
+        assert_eq!(lane("threads.get"), lane("host.hello"));
+        assert_eq!(lane("threads.send"), None);
     }
 
     /// A socket following "t", with nothing read from it until the test does.

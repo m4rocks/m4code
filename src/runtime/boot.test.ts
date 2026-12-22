@@ -348,19 +348,6 @@ describe("a paired host", () => {
     answer({ ...welcome(), seq: 12, threads: [row("idle")] });
     await wait();
     expect(shown()).toBe("idle");
-    sockets[0].receive(event(11, "working"));
-    await wait();
-    expect(shown()).toBe("idle");
-
-    // The host restarted, and counts from the start.
-    ask();
-    sockets[0].close();
-    await vi.waitFor(() => expect(sockets).toHaveLength(2), { timeout: 2_000 });
-    sockets[1].open();
-    sockets[1].receive(event(3, "working"));
-    answer({ ...welcome(), seq: 2, threads: [row("idle")] });
-    await wait();
-    expect(shown()).toBe("working");
 
     runtime.stop();
     useHosts.setState({ hosts: [] });

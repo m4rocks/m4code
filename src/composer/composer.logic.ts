@@ -228,9 +228,11 @@ export function mentionRows({
         insert: { kind: "file", path, line: parsed.line, endLine: parsed.endLine },
       };
     });
-  const latest = sessions.slice().sort((a, b) => Number(a.subagent) - Number(b.subagent) || b.lastActivity - a.lastActivity);
+  const latest = sessions.slice().sort((a, b) => b.lastActivity - a.lastActivity);
+  const matching = (subagent: boolean) =>
+    ranked(latest.filter((session) => session.subagent === subagent), parsed.path, (session) => `${session.title} ${session.project} ${session.device ?? ""}`);
   // A line range names a file, never a session.
-  const named = at === "" ? ranked(latest, parsed.path, (session) => `${session.title} ${session.project} ${session.device ?? ""}`) : [];
+  const named = at === "" ? [...matching(false), ...matching(true)] : [];
   const sessionRows: MenuRow[] = named.slice(0, SESSION_ROWS).map((session) => ({
     key: `session:${session.id}`,
     title: session.title,
