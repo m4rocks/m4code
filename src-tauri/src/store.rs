@@ -37,13 +37,6 @@ pub fn read_settings(data_dir: &std::path::Path) -> Settings {
         .unwrap_or_default()
 }
 
-pub(crate) fn keep_picked<T>(models: Vec<T>, picked: &[String], id: impl Fn(&T) -> &str) -> Vec<T> {
-    if !models.iter().any(|m| picked.iter().any(|p| p == id(m))) {
-        return models;
-    }
-    models.into_iter().filter(|m| picked.iter().any(|p| p == id(m))).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
