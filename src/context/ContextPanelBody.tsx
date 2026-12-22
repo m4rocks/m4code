@@ -8,6 +8,7 @@ import {
   CircleCheck,
   CircleDot,
   CornerDownRight,
+  Ellipsis,
   ExternalLink,
   FileCode,
   FolderOpen,
@@ -22,7 +23,7 @@ import {
   type LucideIcon,
   SquareTerminal,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ComponentProps } from "react";
 import { toast } from "sonner";
 
 import { continueFreshThread } from "@/chat/actions";
@@ -57,6 +58,7 @@ import { Panel, PanelLabel, PanelRow, PanelRows } from "@/ui/panel";
 import { Spinner } from "@/ui/spinner";
 
 import { formatTokens } from "./format.logic";
+import { editedPaths, splitChanges } from "./sessionFiles.logic";
 import { contextFraction } from "./usage.logic";
 import { useGitStatus } from "./useGitStatus";
 
@@ -102,8 +104,8 @@ function useTargetFolder(): {
   return { cwd: resolved.cwd, hostId: resolved.hostId, threadStatus: null };
 }
 
-/** One square of the tool grid: an icon over a short word, with the full name and its shortcut on hover. */
-function Tool({ icon: Icon, label, name = label, shortcut = null, busy = false, active = false, disabled = false, onClick }: {
+/** One of the tools: an icon over a short word, with the full name and its shortcut on hover. */
+function Tool({ icon: Icon, label, name = label, shortcut = null, busy = false, active = false, disabled = false, ...props }: {
   icon: LucideIcon;
   label: string;
   /** What it does in full, when the word under the icon is short for it. */
@@ -112,19 +114,18 @@ function Tool({ icon: Icon, label, name = label, shortcut = null, busy = false, 
   busy?: boolean;
   active?: boolean;
   disabled?: boolean;
-  onClick?: () => void;
-}) {
+} & Omit<ComponentProps<"button">, "name" | "type">) {
   return (
     <button
+      {...props}
       type="button"
       data-touch="off"
       aria-label={name}
       aria-pressed={active || undefined}
       title={shortcut === null ? name : `${name} (${shortcut})`}
       disabled={disabled || busy}
-      onClick={onClick}
       className={cn(
-        "flex h-[52px] min-w-0 cursor-pointer flex-col items-center justify-center gap-1.5 rounded-md px-0.5 text-[12px] leading-none text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50",
+        "flex h-[52px] min-w-0 cursor-pointer flex-col items-center justify-center gap-1.5 rounded-md px-0.5 text-[12px] leading-none text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 data-[state=open]:bg-accent",
         active && "bg-row-active text-foreground",
       )}
     >
@@ -134,74 +135,59 @@ function Tool({ icon: Icon, label, name = label, shortcut = null, busy = false, 
   );
 }
 
-function OpenInEditor({ cwd, hostId }: { cwd: string | null; hostId: string | null }) {
-  const client = useQueryClient();
-  const editors = useQuery({ queryKey: ["editors", hostId], queryFn: () => api.editors(hostId), staleTime: 60_000 });
-  const available = (editors.data ?? []).filter((e) => e.available);
-  const preferred = available.find((e) => e.preferred) ?? available[0];
-  if (cwd === null || !preferred) return editors.isSuccess && !preferred ? null : <Tool icon={ExternalLink} label="Open in" name="Open in editor" disabled />;
-  const open = (id?: string) => attempt(() => api.openEditor(cwd, id, hostId), "Could not open the editor");
-  if (available.length === 1) return <Tool icon={ExternalLink} label={preferred.label} name={`Open in ${preferred.label}`} onClick={() => void open()} />;
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <button type="button" data-touch="off" aria-label="Open in another editor" title="Open in another editor"
-          className="flex h-[52px] min-w-0 cursor-pointer flex-col items-center justify-center gap-1.5 rounded-md px-0.5 text-[12px] leading-none text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring data-[state=open]:bg-accent">
-          <ExternalLink aria-hidden className="size-4" />
-          <span className="flex max-w-full items-center gap-0.5 truncate">Open in<ChevronDown aria-hidden className="size-[11px]" /></span>
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
-        {available.map((editor) => (
-          <DropdownMenuItem key={editor.id} onSelect={() => void open(editor.id).then(() => client.invalidateQueries({ queryKey: ["editors", hostId] }))}>
-            {editor.label}
-            {editor.id === preferred.id && <Check aria-hidden className="ml-auto size-3.5" />}
-          </DropdownMenuItem>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
-/** What opens beside the conversation or acts on it, in a grid small enough to leave the column to the task. */
+/** What opens beside the conversation, in one row; what is used less is behind its last button. */
 function Tools({ cwd, hostId }: { cwd: string | null; hostId: string | null }) {
   const narrow = useNarrow();
   const threadId = useSelection((s) => s.threadId);
   const terminalOpen = useTerminalOpen();
   const split = useShellLayout((s) => s.split);
   const [continuing, setContinuing] = useState(false);
+  const client = useQueryClient();
+  const editors = useQuery({ queryKey: ["editors", hostId], queryFn: () => api.editors(hostId), staleTime: 60_000, enabled: !narrow });
+  const available = (editors.data ?? []).filter((e) => e.available);
   const toggle = useShellLayout.getState().toggleSplit;
   return (
-    <Panel>
-      <div role="toolbar" aria-label="Tools" className="grid grid-cols-4 gap-0.5">
+    <Panel className="py-1.5">
+      <div role="toolbar" aria-label="Tools" className="grid auto-cols-fr grid-flow-col gap-0.5">
         {!narrow && (
           <>
-            <Tool icon={FileCode} label="Editor" name="Editor mode" shortcut={formatShortcut(APP_SHORTCUTS.editor)} active={split?.kind === "editor"}
+            <Tool icon={FileCode} label="Editor" shortcut={formatShortcut(APP_SHORTCUTS.editor)} active={split?.kind === "editor"}
               disabled={cwd === null} onClick={() => toggle({ kind: "editor" })} />
             <Tool icon={SquareTerminal} label="Terminal" shortcut={formatShortcut(APP_SHORTCUTS.terminal)} active={terminalOpen} onClick={toggleTerminal} />
           </>
         )}
         <Tool icon={GitPullRequest} label="GitHub" active={split?.kind === "github"} disabled={cwd === null} onClick={() => toggle({ kind: "github", cwd })} />
-        {threadId !== null && (
-          <Tool icon={Network} label="Map" name="Architecture" active={split?.kind === "architecture"} disabled={cwd === null} onClick={() => toggle({ kind: "architecture" })} />
-        )}
-        {!narrow && (
-          <>
-            <OpenInEditor cwd={cwd} hostId={hostId} />
-            <Tool icon={FolderOpen} label="Folder" name="Open folder" disabled={cwd === null}
-              onClick={() => cwd !== null && void attempt(() => api.revealFolder(cwd, hostId), "Could not open the folder")} />
-          </>
-        )}
-        {threadId !== null && (
-          <>
-            <Tool icon={Search} label="Find" name="Find in session" shortcut={narrow ? null : formatShortcut(APP_SHORTCUTS.find)} onClick={() => useFind.getState().openFind()} />
-            <Tool icon={CornerDownRight} label="Fresh" name="Continue in fresh session" busy={continuing}
-              onClick={() => {
-                setContinuing(true);
-                void continueFreshThread(threadId).finally(() => setContinuing(false));
-              }} />
-          </>
-        )}
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Tool icon={Ellipsis} label="More" name="More tools" busy={continuing} />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-60">
+            {threadId !== null && (
+              <>
+                <DropdownMenuItem disabled={cwd === null} onSelect={() => toggle({ kind: "architecture" })}><Network aria-hidden />Architecture map</DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => useFind.getState().openFind()}>
+                  <Search aria-hidden />Find in session
+                  {!narrow && <span className="ml-auto text-[12px] text-subtle-foreground">{formatShortcut(APP_SHORTCUTS.find)}</span>}
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => {
+                  setContinuing(true);
+                  void continueFreshThread(threadId).finally(() => setContinuing(false));
+                }}><CornerDownRight aria-hidden />Continue in fresh session</DropdownMenuItem>
+              </>
+            )}
+            {!narrow && cwd !== null && (
+              <>
+                {available.map((editor) => (
+                  <DropdownMenuItem key={editor.id} onSelect={() => void attempt(() => api.openEditor(cwd, editor.id, hostId), "Could not open the editor").then(() =>
+                    client.invalidateQueries({ queryKey: ["editors", hostId] }))}>
+                    <ExternalLink aria-hidden />Open in {editor.label}
+                  </DropdownMenuItem>
+                ))}
+                <DropdownMenuItem onSelect={() => void attempt(() => api.revealFolder(cwd, hostId), "Could not open the folder")}><FolderOpen aria-hidden />Open folder</DropdownMenuItem>
+              </>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
     </Panel>
   );
@@ -225,7 +211,7 @@ function Elapsed({ since }: { since: number }) {
   return formatDuration(useNow(1000) - since);
 }
 
-/** What the session is at: the step it runs or the answer it waits for, then the plan the agent keeps. */
+/** What the session is at: the step it runs, then the plan the agent keeps. */
 function Task() {
   const threadId = useSelection((s) => s.threadId);
   const thread = useAppStore((s) => (threadId === null ? undefined : s.threads[threadId]));
@@ -234,15 +220,16 @@ function Task() {
   const startedAt = state?.turnStartedAt ?? null;
   const running = thread?.status === "working" || thread?.status === "starting";
   const waits = thread?.status === "needsYou";
-  if (thread === undefined || (plan.length === 0 && !running && !waits)) return null;
+  // What it waits for is asked in the conversation, so without a plan there is nothing to add here.
+  if (thread === undefined || (plan.length === 0 && !running)) return null;
   const done = plan.filter((item) => item.status === "completed").length;
   return (
     <Panel>
       <PanelLabel>
-        <span className={cn(waits && "text-info")}>{running ? "Working" : waits ? "Waiting for you" : "Plan"}</span>
+        <span className={cn(waits && "text-info")}>{running ? "Working" : waits ? "Needs you" : "Plan"}</span>
         <span className="tabular-nums">{(running || waits) && startedAt !== null ? <Elapsed since={startedAt} /> : `${done} of ${plan.length} done`}</span>
       </PanelLabel>
-      {(running || waits) && thread.currentStep && (
+      {running && thread.currentStep && (
         <p title={thread.currentStep} className={cn("line-clamp-3 px-2.5 text-[13.5px] leading-[1.4] wrap-anywhere text-foreground", plan.length > 0 && "mb-1 border-b border-panel-border pb-2")}>{thread.currentStep}</p>
       )}
       {plan.length > 0 && <ol aria-label="Plan" className="flex flex-col">{plan.map((item, at) => <PlanStep key={at} item={item} />)}</ol>}
@@ -257,6 +244,9 @@ const SHOWN_FILES = 6;
 function Changes({ cwd, hostId, threadStatus }: ReturnType<typeof useTargetFolder> & { cwd: string }) {
   const git = useGitStatus(cwd, threadStatus, hostId);
   const [busy, setBusy] = useState<GitOp | null>(null);
+  const threadId = useSelection((s) => s.threadId);
+  const entries = useAppStore((s) => (threadId === null ? undefined : s.details[threadId]?.entries));
+  const edited = useMemo(() => editedPaths(entries ?? [], cwd), [entries, cwd]);
   const files = git.status?.files ?? [];
   const dirty = files.length > 0;
   const isRepo = git.status !== null;
@@ -280,11 +270,29 @@ function Changes({ cwd, hostId, threadStatus }: ReturnType<typeof useTargetFolde
     }
   };
   const review = () => useEditor.getState().open({ kind: "diff", cwd });
+  // Another session, or the user, may be changing the same folder: this session's commit takes only its own files.
+  const { own, others } = splitChanges(files, edited, cwd);
+  const shared = own.length > 0 && others.length > 0;
+  const paths = shared ? own.map((file) => file.path) : undefined;
+  const rows = (list: typeof files, shown: number) => (
+    <>
+      {list.slice(0, shown).map((file) => (
+        <PanelRow key={file.path} title={file.path} onClick={review}>
+          <span className="min-w-0 truncate text-[13.5px] text-foreground">{basename(file.path)}</span>
+          <span className="ml-auto flex shrink-0 gap-1.5 font-mono text-[12px] tabular-nums">
+            {file.added > 0 && <span className="text-success">+{file.added}</span>}
+            {file.removed > 0 && <span className="text-destructive">−{file.removed}</span>}
+          </span>
+        </PanelRow>
+      ))}
+      {list.length > shown && <p className="px-2.5 text-[12px] text-subtle-foreground">and {list.length - shown} more</p>}
+    </>
+  );
 
   return (
     <Panel>
       <PanelLabel>
-        <span>Changes</span>
+        <span>{own.length > 0 ? "Changed in this session" : threadId !== null && dirty ? "Changed outside this session" : "Changes"}</span>
         {git.status?.branch != null && (
           <span className="flex min-w-0 items-center gap-1">
             <GitBranch aria-hidden className="size-[11px] shrink-0" />
@@ -294,16 +302,16 @@ function Changes({ cwd, hostId, threadStatus }: ReturnType<typeof useTargetFolde
       </PanelLabel>
       {dirty ? (
         <PanelRows>
-          {files.slice(0, SHOWN_FILES).map((file) => (
-            <PanelRow key={file.path} title={file.path} onClick={review}>
-              <span className="min-w-0 truncate text-[13.5px] text-foreground">{basename(file.path)}</span>
-              <span className="ml-auto flex shrink-0 gap-1.5 font-mono text-[12px] tabular-nums">
-                {file.added > 0 && <span className="text-success">+{file.added}</span>}
-                {file.removed > 0 && <span className="text-destructive">−{file.removed}</span>}
-              </span>
-            </PanelRow>
-          ))}
-          {files.length > SHOWN_FILES && <p className="px-2.5 text-[12px] text-subtle-foreground">and {files.length - SHOWN_FILES} more</p>}
+          {rows(own.length > 0 ? own : files, SHOWN_FILES)}
+          {shared && (
+            <Collapsible>
+              <CollapsibleTrigger className="group flex h-7 w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-left text-[12.5px] text-muted-foreground outline-none transition-colors hover:bg-accent focus-visible:bg-accent">
+                <span className="min-w-0 flex-1 truncate">{others.length} from outside this session</span>
+                <ChevronDown aria-hidden className="size-[13px] shrink-0 -rotate-90 transition-transform group-data-[state=open]:rotate-0" />
+              </CollapsibleTrigger>
+              <CollapsibleContent>{rows(others, SHOWN_FILES)}</CollapsibleContent>
+            </Collapsible>
+          )}
         </PanelRows>
       ) : (
         <p className="px-2.5 text-[13px] text-muted-foreground">
@@ -317,7 +325,8 @@ function Changes({ cwd, hostId, threadStatus }: ReturnType<typeof useTargetFolde
           </Button>
         )}
         <Button type="button" size="xs" variant="secondary" className="h-7 flex-1" disabled={!isRepo || busy !== null || nothing}
-          onClick={() => void run("commit", async () => !dirty ? api.push(cwd, hostId) : api.commit(cwd, await api.generateCommitMessage(cwd, hostId), true, hostId), dirty ? "Could not commit and push" : "Could not push")}>
+          title={shared ? `Commits the ${own.length === 1 ? "file" : `${own.length} files`} this session changed` : undefined}
+          onClick={() => void run("commit", async () => !dirty ? api.push(cwd, hostId) : api.commit(cwd, await api.generateCommitMessage(cwd, hostId, paths), true, hostId, paths), dirty ? "Could not commit and push" : "Could not push")}>
           {busy === "commit" ? <Spinner /> : null}
           {dirty || nothing ? (busy === "commit" ? "Committing…" : "Commit & Push") : busy === "commit" ? "Pushing…" : unpublished ? "Publish branch" : "Push"}
         </Button>

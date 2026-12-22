@@ -3,14 +3,19 @@ import { useState } from "react";
 
 import { ComposerChip } from "@/components/ComposerChip";
 import { HarnessLogo } from "@/components/HarnessLogo";
+import { agentRoom, roomLabel } from "@/context/usage.logic";
+import { useNow } from "@/hooks/useNow";
 import { cn } from "@/lib/utils";
 import type { Harness } from "@/protocol/Harness";
 import type { HarnessInfo } from "@/protocol/HarnessInfo";
+import type { UsageWindow } from "@/protocol/UsageWindow";
 import { useAppStore } from "@/runtime/store";
+import { wakeTimeLabel } from "@/sessions/sessionList.logic";
 import {
   encodeModel,
   FAVORITE_MODELS_PATH,
   favoriteModelsSetting,
+  settingChoice,
   toggledFavoriteModel,
 } from "@/settings/settings.logic";
 import { writeSetting } from "@/settings/writer";
@@ -48,6 +53,8 @@ export interface DefaultOption {
 
 export interface PickerModel {
   models: ModelChoice[];
+  /** The usage windows of the device the choice is for, so each agent says what it has left; none leaves that out. */
+  usage?: UsageWindow[];
   selected: { harness: Harness | null; model: string | null };
   /** The name on the button. */
   modelName: string;
@@ -180,6 +187,19 @@ function byHarness(models: ModelChoice[]): ModelChoice[][] {
     else groups.push([model]);
   }
   return groups;
+}
+
+/** What an agent has left before a limit stops it, beside its name: picking a spent one would only wait. */
+function AgentUsage({ harness, windows }: { harness: Harness; windows: UsageWindow[] }) {
+  const left = useAppStore((state) => settingChoice(state.settings, "usage_display", ["used", "left"] as const, "used") === "left");
+  const now = useNow();
+  const room = agentRoom(windows, harness, now);
+  if (room === null) return null;
+  return (
+    <span className={cn("ms-auto font-normal tabular-nums", room.used >= 90 ? "text-destructive" : room.used >= 70 ? "text-warning" : "text-subtle-foreground")}>
+      {roomLabel(room, left, (time) => wakeTimeLabel(time, now))}
+    </span>
+  );
 }
 
 function ModelRow({
@@ -421,9 +441,10 @@ export function ModelPicker({
             ) : null}
             {byHarness(picker.models).map((group) => (
               <CommandGroup key={group[0].harness} heading={
-                <span className="flex items-center gap-1.5">
+                <span className="flex w-full items-center gap-1.5">
                   <HarnessLogo harness={group[0].harness} className="size-3.5 shrink-0" />
                   {group[0].harnessName}
+                  {picker.usage && <AgentUsage harness={group[0].harness} windows={picker.usage} />}
                 </span>
               }>
                 {group.map((model) => {

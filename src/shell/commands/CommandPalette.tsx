@@ -61,7 +61,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
                 <span className="truncate">{thread.title}</span>
                 <span className="ml-auto shrink-0 text-xs text-muted-foreground">
                   {thread.status === "needsYou"
-                    ? <span className="text-info">Waiting for you</span>
+                    ? <span className="text-info">Needs you</span>
                     : projects.find((project) => project.id === thread.projectId)?.name}
                 </span>
               </CommandItem>

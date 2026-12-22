@@ -122,9 +122,9 @@ export function CacheExpiredNotice({
 export function SessionStatusNotice({ thread, offer = null, others = [] }: {
   thread: ThreadSummary | undefined;
   /** Another agent with room left, for a session stopped at its limit: one notice holds the problem and the way on. */
-  offer?: { name: string; reason: string; onSwitch: () => void } | null;
-  /** Every other agent the session can go to, with what is left of its tightest window. */
-  others?: { name: string; left: number | null; onSwitch: () => void }[];
+  offer?: { name: string; room: string | null; reason: string; onSwitch: () => void } | null;
+  /** Every other agent the session can go to, with how full its tightest window is. */
+  others?: { name: string; room: string | null; onSwitch: () => void }[];
 }) {
   const entries = useAppStore((store) => (thread ? store.details[thread.id]?.entries : undefined));
   const settings = useAppStore((store) => store.settings);
@@ -181,7 +181,7 @@ export function SessionStatusNotice({ thread, offer = null, others = [] }: {
                   {others.map((other) => (
                     <DropdownMenuItem key={other.name} onSelect={other.onSwitch}>
                       <span className="flex-1">{other.name}</span>
-                      {other.left !== null && <span className="text-[12px] text-subtle-foreground tabular-nums">{other.left}% left</span>}
+                      {other.room !== null && <span className="text-[12px] text-subtle-foreground tabular-nums">{other.room}</span>}
                     </DropdownMenuItem>
                   ))}
                 </DropdownMenuContent>
@@ -195,7 +195,7 @@ export function SessionStatusNotice({ thread, offer = null, others = [] }: {
         <span className="block">
           {thread.resumes && thread.limitResetsAt !== undefined
             ? `The turn carries on by itself at ${wakeTimeLabel(thread.limitResetsAt, now)}.`
-            : (offer?.reason ?? `${notice.behavior}.`)}
+            : offer !== null ? `${offer.name}${offer.room === null ? " can take over" : ` has room: ${offer.room}`}.` : `${notice.behavior}.`}
         </span>
       </ComposerNotice>
     );

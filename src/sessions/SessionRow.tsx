@@ -103,7 +103,7 @@ function statusMark(thread: SessionThread, unread: boolean): { icon: LucideIcon;
   }
 }
 
-function StatusIndicator({ thread, unread }: { thread: SessionThread; unread: boolean }) {
+export function StatusIndicator({ thread, unread }: { thread: SessionThread; unread: boolean }) {
   const { icon: Icon, className } = statusMark(thread, unread);
   return <Icon aria-hidden className={cn("size-[14px] shrink-0", className)} />;
 }

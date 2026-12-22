@@ -532,7 +532,7 @@ describe("ChatTimeline", () => {
   });
 
   function mountClampedScroller(scroller: HTMLElement, clientHeight: number, getContentHeight: () => number) {
-    const content = scroller.querySelector<HTMLElement>("[data-timeline]")!;
+    const content = scroller.firstElementChild as HTMLElement;
     const effectiveScrollHeight = () => {
       const match = content.style.minHeight.match(/calc\(100% \+ (\d+(?:\.\d+)?)px\)/);
       const min = match ? clientHeight + Number.parseFloat(match[1]!) : 0;

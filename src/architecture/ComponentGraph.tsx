@@ -141,19 +141,15 @@ const EDGE_TYPES: EdgeTypes = { route: Route };
 
 export const linkKey = (link: { from: string; to: string }) => link.from + "\n" + link.to;
 
-/** A link this share of the level's heaviest, or more, is always drawn. */
-const MAIN_SHARE = 0.2;
-
 /**
- * The links worth drawing at rest: the heavy ones, and each component's heaviest, so none floats loose. A level's
- * many links of a few imports each are what made it unreadable; they show while their component is pointed at.
+ * The links worth drawing at rest: each component's heaviest, so the map reads as a tree of what leans on what most.
+ * All of a level's links at once cross each other past following; the rest show while their component is pointed at.
  */
 export function mainLinks(level: Level): Set<string> {
-  const most = Math.max(0, ...level.links.map((link) => link.imports.length));
-  const main = new Set(level.links.filter((link) => link.imports.length >= most * MAIN_SHARE).map(linkKey));
+  const main = new Set<string>();
   for (const node of level.nodes) {
     const own = level.links.filter((link) => link.from === node.key || link.to === node.key);
-    if (own.length === 0 || own.some((link) => main.has(linkKey(link)))) continue;
+    if (own.length === 0) continue;
     main.add(linkKey(own.reduce((best, link) => link.imports.length > best.imports.length ? link : best)));
   }
   return main;
@@ -244,8 +240,8 @@ export function ComponentGraph({ level, files, opens, selected, find, onOpen, on
         source: link.from,
         target: link.to,
         data: { ...(routes.get(key) ?? { points: [], at: null }), count: link.imports.length, active, faded, onPick: () => onInspect(link) },
-        markerEnd: { type: MarkerType.ArrowClosed, color, width: 10, height: 10 },
-        style: { stroke: color, strokeWidth: 1 + 2.5 * Math.log1p(link.imports.length) / Math.log1p(most), strokeOpacity: active || touches ? 1 : faded ? 0.1 : 0.4 },
+        markerEnd: { type: MarkerType.ArrowClosed, color, width: 9, height: 9 },
+        style: { stroke: color, strokeWidth: 1 + 2.5 * Math.log1p(link.imports.length) / Math.log1p(most), strokeOpacity: active || touches ? 1 : faded ? 0.1 : 0.65 },
       };
     });
   }, [level, main, routes, selected, pointed, onInspect]);
@@ -260,7 +256,7 @@ export function ComponentGraph({ level, files, opens, selected, find, onOpen, on
           nodeTypes={NODE_TYPES}
           edgeTypes={EDGE_TYPES}
           fitView
-          fitViewOptions={{ padding: 0.05, maxZoom: 0.9 }}
+          fitViewOptions={{ padding: 0.05, maxZoom: 1.1 }}
           minZoom={0.25}
           maxZoom={1.6}
           nodesConnectable={false}
@@ -273,7 +269,7 @@ export function ComponentGraph({ level, files, opens, selected, find, onOpen, on
           onPaneClick={() => onInspect(null)}
         >
           <Background variant={BackgroundVariant.Dots} gap={18} size={1} color="var(--border)" />
-          <FitViewOnChange signature={signature} padding={0.05} maxZoom={0.9} />
+          <FitViewOnChange signature={signature} padding={0.05} maxZoom={1.1} />
           <Controls
             showInteractive={false}
             position="bottom-right"

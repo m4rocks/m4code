@@ -2,7 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import type { UsageWindow } from "@/protocol/UsageWindow";
 
-import { windowElapsedShare, windowPace, windowPaceMark } from "./usage.logic";
+import { agentRoom, roomLabel, windowElapsedShare, windowPace, windowPaceMark } from "./usage.logic";
 
 const MINUTE = 60_000;
 const NOW = 1_700_000_000_000;
@@ -58,5 +58,29 @@ describe("usage pacing logic", () => {
     expect(windowPace(makeWindow({ ...base, usedPct: 90 }), NOW)).toEqual({ kind: "ahead", points: 15 });
     expect(windowPace(makeWindow({ ...base, usedPct: 60 }), NOW)).toEqual({ kind: "behind", points: 15 });
     expect(windowPace(makeWindow({ ...base, usedPct: null }), NOW)).toEqual({ kind: "unknown" });
+  });
+});
+
+describe("what an agent has left", () => {
+  const at = (time: number) => `t+${(time - NOW) / MINUTE}`;
+  const window = (id: string, usedPct: number, over: Partial<UsageWindow> = {}) => makeWindow({ id, usedPct, ...over });
+
+  it("is its tightest window, and skips one that has already reset", () => {
+    const windows = [window("five_hour", 20), window("seven_day", 70, { resetsAt: NOW + 600 * MINUTE }), window("five_hour", 99, { harness: "codex" })];
+    expect(agentRoom(windows, "claude", NOW)).toEqual({ used: 70, resetsAt: NOW + 600 * MINUTE });
+    expect(agentRoom([window("five_hour", 100, { resetsAt: NOW - 1 }), window("seven_day", 30)], "claude", NOW)?.used).toBe(30);
+    expect(agentRoom(windows, "vibe", NOW)).toBeNull();
+  });
+
+  it("takes the model group with the most room", () => {
+    const windows = [window("claude-models-five_hour", 100), window("gemini-models-five_hour", 10), window("gemini-models-seven_day", 40)];
+    expect(agentRoom(windows, "claude", NOW)?.used).toBe(40);
+  });
+
+  it("reads as the meters are set to", () => {
+    expect(roomLabel({ used: 38, resetsAt: null }, false, at)).toBe("38% used");
+    expect(roomLabel({ used: 38, resetsAt: null }, true, at)).toBe("62% left");
+    expect(roomLabel({ used: 100, resetsAt: NOW + 5 * MINUTE }, true, at)).toBe("At limit until t+5");
+    expect(roomLabel({ used: 100, resetsAt: null }, false, at)).toBe("At limit");
   });
 });

@@ -1,4 +1,15 @@
 import type { ElicitationField } from "@/protocol/ElicitationField";
+import type { PendingRequest } from "@/protocol/PendingRequest";
+
+/**
+ * The field a message typed under a question answers: the only one it asks, when it takes an answer of the user's own.
+ * With several questions, or several options to tick, the card keeps its own field, or a message would drop the rest.
+ */
+export function ownAnswerField(request: PendingRequest | undefined): string | null {
+  if (request?.kind !== "question" || request.fields.length !== 1) return null;
+  const [field] = request.fields;
+  return field!.kind === "Choice" && field!.note ? field!.field : null;
+}
 
 /** One answer to an ACP form elicitation, in the three shapes a field can take. */
 export type Answer = string | string[] | boolean;

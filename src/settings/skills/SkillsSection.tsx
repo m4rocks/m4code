@@ -396,7 +396,7 @@ export function SkillsSection() {
 
       <SettingsSection title="Scope">
         <SettingRow
-          label={tab === "installed" ? "Manage enablement for" : "Enable newly installed skills for"}
+          label={tab === "installed" ? "Turn skills on or off for" : "Turn new skills on for"}
           control={
             <SettingSelect
               label="Skill scope"

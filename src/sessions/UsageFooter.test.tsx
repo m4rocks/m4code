@@ -6,6 +6,8 @@ import type { UsageWindow } from "@/protocol/UsageWindow";
 import type { Welcome } from "@/protocol/Welcome";
 import { useAppStore } from "@/runtime/store";
 
+import { useShellLayout } from "@/shell/layout";
+
 import { UsageFooter } from "./UsageFooter";
 
 const MINUTE = 60_000;
@@ -43,6 +45,7 @@ function usageWindow(overrides: Partial<UsageWindow> = {}): UsageWindow {
 }
 
 beforeEach(() => {
+  useShellLayout.setState({ usageOpen: true });
   vi.useFakeTimers();
   vi.setSystemTime(NOW);
   useAppStore.setState({
@@ -60,6 +63,27 @@ afterEach(() => {
 });
 
 describe("UsageFooter", () => {
+  it("folds to each agent's tightest window, and unfolds from its line", () => {
+    useShellLayout.setState({ usageOpen: false });
+    useAppStore.setState({ usage: [
+      usageWindow({ id: "five_hour", usedPct: 45 }),
+      usageWindow({ id: "seven_day", label: "7-day", usedPct: 82, windowDurationMins: 10_080 }),
+    ] });
+    render(<UsageFooter />);
+    expect(screen.queryByLabelText(/5-hour/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Claude Code usage: 82% used/ }));
+    expect(screen.getByLabelText(/Claude Code 5-hour: 45% used/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Show less" }));
+    expect(screen.queryByLabelText(/5-hour/)).toBeNull();
+  });
+
+  it("says when a spent window is back", () => {
+    useShellLayout.setState({ usageOpen: false });
+    useAppStore.setState({ usage: [usageWindow({ usedPct: 100 })] });
+    render(<UsageFooter />);
+    expect(screen.getByText("back in 4h")).toBeTruthy();
+  });
+
   it("draws the pace line at elapsed share in used mode and remaining share in left mode", () => {
     useAppStore.setState({
       usage: [

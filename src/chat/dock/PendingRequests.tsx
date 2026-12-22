@@ -46,9 +46,10 @@ function chosenCount(fields: ElicitationField[], answers: Record<string, Answer>
   }, 0);
 }
 
-function Hints({ children }: { children: React.ReactNode }) {
+/** The card's keys. One in a pane takes them only while focused, so only then does it show them. */
+function Hints({ embedded, children }: { embedded: boolean; children: React.ReactNode }) {
   return (
-    <div className="hidden flex-wrap items-center gap-[6px] text-[12.5px] md:flex text-subtle-foreground">
+    <div className={cn("hidden flex-wrap items-center gap-[6px] text-[12.5px] text-subtle-foreground", embedded ? "md:group-focus-within/card:flex" : "md:flex")}>
       {children}
     </div>
   );
@@ -128,13 +129,12 @@ function CommandContext({ threadId, command }: { threadId: string; command: stri
 }
 
 /** One answer to an approval, with the digit that gives it. A long rule wraps rather than being cut. */
-function ApprovalButton({ index, name, title, tone, className, onChoose }: {
+function ApprovalButton({ index, name, title, tone, onChoose }: {
   index: number;
   name: string;
   /** All of it, when the button says it short. */
   title?: string;
   tone: "primary" | "allow" | "reject";
-  className?: string;
   onChoose: () => void;
 }) {
   return (
@@ -148,7 +148,6 @@ function ApprovalButton({ index, name, title, tone, className, onChoose }: {
       className={cn(
         "h-auto min-h-8 max-w-full py-1.5 text-left text-[13.5px] whitespace-normal max-sm:w-full max-sm:justify-start",
         tone === "reject" && "text-destructive hover:text-destructive",
-        className,
       )}
     >
       {name}
@@ -171,7 +170,7 @@ function SubmitButton({
       type="button"
       disabled={disabled}
       onClick={onClick}
-      className="flex h-[26px] shrink-0 items-center gap-[6px] rounded-[6px] bg-primary px-[10px] text-[13px] font-medium text-primary-foreground outline-none hover:bg-primary-hover disabled:pointer-events-none disabled:opacity-50"
+      className="flex h-[26px] shrink-0 items-center gap-[6px] rounded-[6px] bg-primary px-[10px] text-[13px] font-medium text-primary-foreground outline-none hover:bg-primary-hover disabled:pointer-events-none disabled:bg-secondary disabled:text-subtle-foreground"
     >
       <Check className="size-[13px]" aria-hidden />
       {count === 0 ? "Submit" : `Submit (${count})`}
@@ -226,10 +225,13 @@ export function PendingRequestCard({
   threadId,
   requests,
   embedded = false,
+  answeredBelow = false,
 }: {
   threadId: string;
   requests: PendingRequest[];
   embedded?: boolean;
+  /** The message box under the card takes an answer of the user's own, so the card needs no field for one. */
+  answeredBelow?: boolean;
 }) {
   const request = requests[0];
   // Answers belong to one request: when the agent moves on to the next one, the card starts empty again.
@@ -403,7 +405,7 @@ export function PendingRequestCard({
   return (
     // The title and the actions stay put; only the options scroll, on the app's own scrollbar. A long title scrolls
     // within its own third of the card, so it can never squeeze the options out.
-    <div data-pending-request={embedded ? "pane" : "chat"} ref={cardRef} className="flex max-h-[45dvh] flex-col rounded-t-[14px] border-b border-panel-border break-words">
+    <div data-pending-request={embedded ? "pane" : "chat"} ref={cardRef} className="group/card flex max-h-[45dvh] flex-col rounded-t-[14px] border-b border-panel-border break-words">
       <ScrollArea className="max-h-[15dvh] shrink-0" viewportClassName="overscroll-contain">
         <div className="flex items-baseline gap-[8px] px-3 pt-3 pb-2">
           <p className="min-w-0 flex-1 text-[14px] font-semibold text-foreground">
@@ -435,7 +437,7 @@ export function PendingRequestCard({
               <Button type="button" size="sm" autoFocus onClick={() => void respondApproval(threadId, request.id, lasting.id)}>Always allow</Button>
             </div>
           ) : choices.length > 0 ? (
-            // Side by side with the refusal set apart, so the three do not read as one list of equals.
+            // Side by side; the refusal keeps its own colour, so the three do not read as one list of equals.
             <div className="flex flex-wrap gap-2 max-sm:flex-col">
               {choices.map((choice, index) => (
                 <ApprovalButton
@@ -443,8 +445,7 @@ export function PendingRequestCard({
                   index={index}
                   name={choice.kind === "allow_always" ? "Always allow…" : choice.name}
                   title={choice.kind === "allow_always" ? choice.name : undefined}
-                  tone={isReject(choice.kind) ? "reject" : index === 0 && !(command !== null && commandEffects(command).length > 0) ? "primary" : "allow"}
-                  className={isReject(choice.kind) && !isReject(choices[index - 1]?.kind ?? "") ? "sm:ms-auto" : undefined}
+                  tone={isReject(choice.kind) ? "reject" : index === 0 ? "primary" : "allow"}
                   onChoose={() => answerApproval(choice)}
                 />
               ))}
@@ -479,7 +480,7 @@ export function PendingRequestCard({
                           onChoose={() => choose(field, option.value)}
                         />
                       ))}
-                      {note === undefined ? null : (
+                      {note === undefined || answeredBelow ? null : (
                         <Input
                           value={typeof custom === "string" ? custom : ""}
                           onChange={(event) => {
@@ -529,7 +530,7 @@ export function PendingRequestCard({
 
       {request.kind === "question" ? (
         <div className="flex items-center justify-between gap-[8px] border-t border-panel-border px-3 py-2">
-          <Hints>
+          <Hints embedded={embedded}>
             {choiceFields.length > 0 && <><Kbd>{digits}</Kbd> to choose</>}
             <Kbd>Enter</Kbd> to submit
             <Kbd>Esc</Kbd> to decline
@@ -548,11 +549,11 @@ export function PendingRequestCard({
       ) : (
         // Only the digits and Esc act on an approval; a row is a button, so Tab and Enter work as they would anywhere.
         <div className="flex items-center justify-between px-3 pb-3">
-          <Hints>
-            {embedded && "Focused: "}<Kbd>{digits}</Kbd> to choose
+          <Hints embedded={embedded}>
+            <Kbd>{digits}</Kbd> to choose
             <Kbd>Esc</Kbd> {lasting === undefined ? "to decline" : "to go back"}
           </Hints>
-          {embedded && <button type="button" className="text-[13px] text-muted-foreground hover:text-foreground" onClick={decline}>Decline</button>}
+          {embedded && !choices.some((choice) => isReject(choice.kind)) && <button type="button" className="text-[13px] text-muted-foreground hover:text-foreground" onClick={decline}>Decline</button>}
         </div>
       )}
     </div>

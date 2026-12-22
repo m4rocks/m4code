@@ -75,7 +75,9 @@ export function TopBar({ narrow, onOpenLeft, onOpenRight, onCloseOverlay }: TopB
   const nativeWindow = mac ? null : (platform?.window ?? null);
   // The bar starts right of the session list, which keeps macOS's window buttons; with the list gone, the bar does.
   const sidebarShown = !narrow && leftOpen && !leftHiddenBySplit;
-  const waiting = useAppStore((state) => sidebarShown ? 0 : Object.values(state.threads).filter((other) =>
+  // The rail shows each waiting session itself.
+  const railShown = !narrow && leftOpen && leftHiddenBySplit;
+  const waiting = useAppStore((state) => sidebarShown || railShown ? 0 : Object.values(state.threads).filter((other) =>
     other.status === "needsYou" && other.closedAt === null && other.parentId === null && other.id !== activeThreadId).length);
   const barStart = mac && !sidebarShown ? 84 : 8;
 

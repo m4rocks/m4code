@@ -15,6 +15,7 @@ import { useSelection } from "@/runtime/selection";
 import "@/chat/find/commands";
 import "@/editor/editorCommands";
 import "@/sessions/sessionCommands";
+import { SessionRail } from "@/sessions/SessionRail";
 import { SessionsPanel } from "@/sessions/SessionsPanel";
 import { SettingsDialog } from "@/settings/SettingsDialog";
 import { chooseTheme } from "@/settings/writer";
@@ -36,6 +37,9 @@ const TerminalPane = lazyWarm(() => import("@/terminal/TerminalPane").then((m) =
 // Loaded after the first paint rather than before it: it is not on screen when the app opens, and its open state lives
 // here, so a shortcut pressed before it arrives still opens it. (Settings stays: its commands register as it mounts.)
 const CommandPalette = lazy(() => import("./commands/CommandPalette").then((m) => ({ default: m.CommandPalette })));
+
+/** The session rail's width (`SessionRail`). */
+const RAIL_WIDTH = 52;
 
 /**
  * The window: top bar, connection state, the desktop panes, the palette, and on mobile a two-page flow (`sessions` →
@@ -78,7 +82,8 @@ export function Shell() {
   // session's shells.
   const terminalOpen = useTerminalOpen();
   const hasTerminalTabs = useTerminals((state) => allTabs(state).length > 0);
-  const leftWidth = !narrow && leftOpen && !hidesLeft(split) ? loadWidth("left") : 0;
+  const railShown = !narrow && leftOpen && hidesLeft(split);
+  const leftWidth = railShown ? RAIL_WIDTH : !narrow && leftOpen ? loadWidth("left") : 0;
   // The right column never coexists with `split`, so measure it against the left sidebar's unhidden width.
   const rightMinWidth = (!narrow && leftOpen ? loadWidth("left") : 0) + loadWidth("cards") + CHAT_MIN_WIDTH;
   const rightFits = useWindowMinWidth(rightMinWidth) && !narrow;
@@ -305,6 +310,7 @@ export function Shell() {
               </>
             }
             left={<SessionsPanel />}
+            rail={railShown ? <SessionRail /> : null}
             main={threadId ? <ChatView key={threadId} threadId={threadId} /> : <Home />}
             right={rightFits ? <ContextPanel /> : null}
             split={splitFits ? splitNode : null}

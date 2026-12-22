@@ -230,8 +230,8 @@
   /* Text. Every tier, subtle included, clears WCAG AA (4.5:1) on every surface; only disabled controls fade below
      it, through opacity. */
   --foreground: #f0f0f0;
-  --muted-foreground: #b8b8bd;
-  --subtle-foreground: #96969c;
+  --muted-foreground: #c3c3c8;
+  --subtle-foreground: #a5a5ab;
 
   /* Controls. */
   --primary: #ffffff;

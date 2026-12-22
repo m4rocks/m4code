@@ -1,9 +1,10 @@
 import { FileDiff as PierreFileDiff, type FileDiffOptions } from "@pierre/diffs/react";
 import { parseDiffFromFile, registerCustomTheme, resolveTheme, type DiffLineAnnotation, type SelectedLineRange } from "@pierre/diffs";
 import { ChevronDown, ChevronRight, Columns2, RefreshCw, Rows2, Undo2 } from "lucide-react";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
+import { editedPaths, splitChanges } from "@/context/sessionFiles.logic";
 import { useGitStatus } from "@/context/useGitStatus";
 import { messageOf } from "@/lib/errors";
 import type { FileDiff } from "@/protocol/FileDiff";
@@ -251,8 +252,11 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
   const [diffHost] = useState(activeSessionHostId);
   const hostId = tab.kind === "checkpoint" ? hostForThread(tab.threadId) : diffHost;
   const git = useGitStatus(cwd, thread?.status ?? null, hostId);
-  const [left, setLeft] = useState<string[]>([]);
-  const tick = useCallback((path: string) => setLeft((current) => toggleCollapsed(current, path)), []);
+  // The files the reader ticked or unticked, against what they start as.
+  const [flipped, setFlipped] = useState<string[]>([]);
+  const tick = useCallback((path: string) => setFlipped((current) => toggleCollapsed(current, path)), []);
+  const sessionEntries = useAppStore((state) => (tab.kind === "diff" && selected !== null ? state.details[selected]?.entries : undefined));
+  const edited = useMemo(() => editedPaths(sessionEntries ?? [], cwd ?? ""), [sessionEntries, cwd]);
 
   const id = tabKey(tab);
   // The answer is stamped with the request it belongs to, so a reload shows "loading" without setting state in an
@@ -317,12 +321,17 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
     sections.current.get(path)?.scrollIntoView({ block: "start" });
   }
 
-  const entries = view.kind === "ready" ? diffFileEntries(view.files) : [];
+  // In a folder others change too, this session's files come first and are the ones a commit starts with.
+  const { own, others } = splitChanges(view.kind === "ready" ? view.files : [], edited, cwd ?? "");
+  const shared = own.length > 0 && others.length > 0;
+  const files = shared ? [...own, ...others] : view.kind === "ready" ? view.files : [];
+  const ticked = (path: string) => (shared && others.some((file) => file.path === path)) === flipped.includes(path);
+  const entries = diffFileEntries(files);
   const totals = diffTotals(entries);
   // A turn's files stay in its diff once they are committed; only what git still calls changed can be committed.
   const changed = new Set(git.status?.files.map((file) => file.path));
   const open = entries.filter((entry) => changed.has(entry.path));
-  const chosen = open.filter((entry) => !left.includes(entry.path));
+  const chosen = open.filter((entry) => ticked(entry.path));
   const summary = view.kind === "ready" ? `${entries.length} ${entries.length === 1 ? "file" : "files"}` : null;
 
   return (
@@ -342,7 +351,7 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
           <span className="truncate">{view.kind === "loading" ? "Loading diff…" : "Cannot read the diff"}</span>
         )}
         {commentOn !== null && entries.length > 0 && (
-          <span className="min-w-0 truncate text-subtle-foreground">Press + beside a line to comment</span>
+          <span className="min-w-0 truncate text-subtle-foreground">Click + beside a line to comment</span>
         )}
         <div className="ml-auto flex shrink-0 items-center gap-1">
           <div role="group" aria-label="Diff layout" className="mr-1 flex rounded-md bg-inset p-0.5">
@@ -412,16 +421,19 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
             </p>
           )}
           {view.kind === "ready" &&
-            view.files.map((file, index) => (
+            files.map((file, index) => (
+              <Fragment key={file.path}>
+              {shared && index === own.length && (
+                <p className="px-3 pt-3 pb-1.5 text-[12.5px] text-muted-foreground">Changed outside this session</p>
+              )}
               <DiffFile
-                key={file.path}
                 file={file}
                 entry={entries[index]!}
                 style={style}
                 mode={mode}
                 collapsed={collapsed.includes(file.path)}
                 commentOn={commentOn}
-                ticked={git.status === null || !changed.has(file.path) ? null : !left.includes(file.path)}
+                ticked={git.status === null || !changed.has(file.path) ? null : ticked(file.path)}
                 committed={git.status !== null && !changed.has(file.path)}
                 onTick={tick}
                 onRevert={cwd === null ? null : revert}
@@ -431,6 +443,7 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
                   else sections.current.set(file.path, node);
                 }}
               />
+              </Fragment>
             ))}
         </div>
       </div>

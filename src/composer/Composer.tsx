@@ -1,12 +1,14 @@
-import { interruptThread, useStopping } from "@/chat/actions";
+import { interruptThread, respondQuestion, useStopping } from "@/chat/actions";
+import { ownAnswerField } from "@/chat/dock/question.logic";
 import { PendingRequestCard } from "@/chat/dock/PendingRequests";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Editor, JSONContent } from "@tiptap/react";
-import { ArrowLeftRight, ArrowUp, Bot, Clock, CornerDownRight, Paperclip, Square, WifiOff } from "lucide-react";
+import { ArrowLeftRight, ArrowUp, Bot, Clock, CornerDownRight, GitBranch, Paperclip, Square, WifiOff } from "lucide-react";
 import { toast } from "sonner";
 
 import { HarnessLogo } from "@/components/HarnessLogo";
 import { ModelPicker, modelCatalog, type ModelChoice } from "@/components/ModelPicker";
+import { agentRoom, roomLabel } from "@/context/usage.logic";
 import { config as intelligenceConfig } from "@/intelligence/config";
 import { NEW_SESSION_DRAFT, useComposerDraft } from "@/composer/composerDraft";
 import { rememberSentImages } from "@/composer/sentImages";
@@ -21,7 +23,8 @@ import { useCheckpoint } from "@/runtime/relay";
 import { useSelection } from "@/runtime/selection";
 import { hostOffline, patchThreadOptimistic, useAppStore } from "@/runtime/store";
 import { resolveNewSessionTarget, useNewSessionTarget } from "@/sessions/newSession";
-import { followUpSetting, readSetting } from "@/settings/settings.logic";
+import { wakeTimeLabel } from "@/sessions/sessionList.logic";
+import { followUpSetting, readSetting, settingChoice } from "@/settings/settings.logic";
 import { runCommand } from "@/shell/commands/registry";
 import { Button } from "@/ui/button";
 import { Spinner } from "@/ui/spinner";
@@ -91,7 +94,7 @@ export function Composer({
   const allProjects = useAppStore((s) => s.projects);
   const allThreads = useAppStore((s) => (threadId === null ? s.threads : null));
   const allHarnesses = useAppStore((s) => s.harnesses);
-  const usage = useAppStore((s) => s.usage);
+  const primaryUsage = useAppStore((s) => s.usage);
   const environments = useAppStore((s) => s.environments);
   const threadHosts = useAppStore((s) => s.threadHosts);
   const primaryHostId = useAppStore((s) => s.primaryHostId);
@@ -109,6 +112,7 @@ export function Composer({
   const orderedEnvironments = resolvedTarget.orderedEnvironments;
   const targetHostId = threadId !== null ? (threadHosts[threadId] ?? primaryHostId) : resolvedTarget.hostId;
   const targetEnv = targetHostId !== null ? environments[targetHostId] : undefined;
+  const usage = targetEnv?.usage ?? primaryUsage;
   // A session on a desktop this client is not connected to is listed as last heard, with nowhere to send to; one on a
   // connected desktop that dropped keeps what is sent until it is back.
   const remoteHost = useAppStore((s) =>
@@ -450,6 +454,11 @@ export function Composer({
     }
   };
 
+  // Typed under a question that takes an answer of the user's own, a message is that answer.
+  const asked = state?.pending[0];
+  const answerField = ownAnswerField(asked);
+  const answers = asked !== undefined && answerField !== null ? { request: asked.id, field: answerField } : null;
+
   const submit = async (intent: "send" | "queue" | "steer") => {
     const box = editorRef.current;
     if (box === null || uploading > 0 || !canStart) return;
@@ -458,6 +467,12 @@ export function Composer({
     const ids = box.attachmentIds();
     if (!hasSendableContent(text, ids.length)) return;
     const sent = box.json();
+    if (threadId !== null && answers !== null && ids.length === 0) {
+      cleared();
+      if (!(await respondQuestion(threadId, answers.request, { [answers.field]: text.trim() })))
+        useComposerDraft.getState().insert(threadId, { kind: "text", text });
+      return;
+    }
     if (threadId === null) {
       sendingRef.current = true;
       setSending(true);
@@ -595,6 +610,21 @@ export function Composer({
           onStageHandoff: (next) => useComposerDraft.getState().setHandoff(threadId, next),
         });
 
+  // Two agents in one folder overwrite each other's work: a new session there is offered a checkout of its own.
+  const busyHere = allThreads === null || !project ? undefined : Object.values(allThreads).find((thread) =>
+    thread.cwd === project.path && (thread.status === "working" || thread.status === "needsYou") && thread.permission !== "read-only"
+    && (threadHosts[thread.id] ?? primaryHostId) === targetHostId);
+
+  const isolate = async (folder: string) => {
+    try {
+      const { suggestedName, cannotCreate } = await api.worktrees(folder, targetHostId);
+      if (cannotCreate !== null) throw new Error(cannotCreate);
+      pick({ worktree: true, worktreeName: suggestedName, worktreeBase: "main" });
+    } catch (error) {
+      toast.error("Could not make a worktree", { description: messageOf(error) });
+    }
+  };
+
   const shownNudge = auto.suggestions && nudge !== null && nudge.key.startsWith(nudgeKey + ":") && !dismissed.includes(nudge.key)
     && !working && staged === null ? nudge : null;
   const nudgeChoice = shownNudge === null ? undefined
@@ -609,18 +639,21 @@ export function Composer({
     ? { choice: nudgeChoice, key: shownNudge.key, text: shownNudge.text }
     : null;
 
+  const left = settingChoice(settings, "usage_display", ["used", "left"] as const, "used") === "left";
   const otherAgents = summary?.status !== "limited" ? [] : modelCatalog(harnesses)
     .filter((model, at, all) => model.harness !== summary.harness && all.findIndex((other) => other.harness === model.harness) === at)
     .map((model) => {
-      const shares = usage.filter((window) => window.harness === model.harness).flatMap((window) => (window.usedPct === null ? [] : [window.usedPct]));
+      const room = agentRoom(usage, model.harness, Date.now());
       return {
         name: model.harnessName,
-        left: shares.length === 0 ? null : Math.max(0, Math.round(100 - Math.max(...shares))),
+        room: room === null ? null : roomLabel(room, left, (time) => wakeTimeLabel(time, Date.now())),
         onSwitch: () => picker.onPickModel(model),
       };
     });
 
-  const sendLabel = working
+  const sendLabel = answers !== null
+    ? "Send your answer"
+    : working
     ? buttonFollowUp === "steer"
       ? "Steer message"
       : "Queue message"
@@ -628,7 +661,7 @@ export function Composer({
       ? "Start the session"
       : "Send message";
   const sendKey = narrow ? `${modLabel}Enter` : "Enter";
-  const sendTooltip = !working
+  const sendTooltip = answers !== null ? `Answer · ${sendKey}` : !working
     ? `Send · ${sendKey}`
     : !canSteer
       ? `${sendKey} queues · ${steeringReason ?? "Steering unavailable for this agent"}`
@@ -678,13 +711,13 @@ export function Composer({
             )}
 
             {threadId !== null && state?.pending.length ? (
-              <PendingRequestCard threadId={threadId} requests={state.pending} />
+              <PendingRequestCard threadId={threadId} requests={state.pending} answeredBelow={answers !== null} />
             ) : null}
             {threadId !== null && (
               <SessionStatusNotice
                 thread={summary}
                 others={otherAgents}
-                offer={limitOffer === null ? null : { name: limitOffer.choice.harnessName, reason: limitOffer.text, onSwitch: () => takeNudge(limitOffer.choice, limitOffer.key) }}
+                offer={limitOffer === null ? null : { name: limitOffer.choice.harnessName, room: otherAgents.find((agent) => agent.name === limitOffer.choice.harnessName)?.room ?? null, reason: limitOffer.text, onSwitch: () => takeNudge(limitOffer.choice, limitOffer.key) }}
               />
             )}
             {shownNudge !== null && limitOffer === null && !(state?.cacheExpired && state.coldPivot && !working && staged === null && !dismissed.includes(`cache:${threadId ?? "new"}:${summary?.lastActivity ?? 0}`)) ? (
@@ -751,6 +784,21 @@ export function Composer({
               </ComposerNotice>
             )}
 
+            {busyHere !== undefined && newSession.worktreeName === null && !newSession.worktree && !dismissed.includes(`shared:${busyHere.id}`) && (
+              <ComposerNotice
+                icon={<GitBranch />}
+                action={
+                  <Button type="button" size="xs" variant="secondary" onClick={() => void isolate(project!.path)}>
+                    Use a new worktree
+                  </Button>
+                }
+                onDismiss={() => setDismissed((d) => [...d, `shared:${busyHere.id}`])}
+                dismissLabel="Dismiss"
+              >
+                <span className="font-medium text-foreground">{busyHere.title}</span> is working in this folder.
+              </ComposerNotice>
+            )}
+
             {staged && threadId !== null && (
               <ComposerNotice
                 icon={<HarnessLogo harness={staged.harness} className="size-3" />}
@@ -773,7 +821,7 @@ export function Composer({
             <MessageEditor
               ref={editorRef}
               label={threadId === null ? "First message" : "Message the agent"}
-              placeholder={state?.pending.length ? "Or send the agent a message instead…" : "Ask anything…"}
+              placeholder={answers !== null ? "Or type your own answer…" : state?.pending.length ? "Or send the agent a message instead…" : "Ask anything…"}
               enterKeyHint={narrow ? "enter" : "send"}
               initial={initial}
               // A waiting request answers to the digits, which a focused box would take as text.
@@ -814,7 +862,7 @@ export function Composer({
               }}
               className="flex flex-wrap items-center gap-2 px-2.5 py-1.5 md:px-3 md:py-2.5"
             >
-              <ModelPicker picker={picker} appearance="composer" />
+              <ModelPicker picker={{ ...picker, usage }} appearance="composer" />
               <PermissionChip
                 value={threadId === null ? newSession.permission : (summary?.permission ?? null)}
                 allowed={activeHarnessInfo?.permissions}
@@ -868,7 +916,7 @@ export function Composer({
                       >
                         {sending ? (
                           <Spinner className="size-[15px]" />
-                        ) : working ? (
+                        ) : working && answers === null ? (
                           buttonFollowUp === "steer" ? (
                             <CornerDownRight className="size-[17px]" aria-hidden="true" />
                           ) : (

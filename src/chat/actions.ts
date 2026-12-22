@@ -328,15 +328,17 @@ export async function respondQuestion(
   threadId: string,
   requestId: string,
   answers: Record<string, string | string[] | boolean> | null,
-): Promise<void> {
+): Promise<boolean> {
   const rollback = patchThreadStateOptimistic(threadId, (state) => ({
     ...state,
     pending: state.pending.filter((item) => item.id !== requestId),
   }));
   try {
     await api.respondQuestion(threadId, requestId, answers);
+    return true;
   } catch (error) {
     rollback?.();
     notifyFailure("Could not answer the question", error);
+    return false;
   }
 }

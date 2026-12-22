@@ -46,6 +46,8 @@ export interface PaneLayoutProps {
   top?: ReactNode;
   /** Drawn over everything under the top bar, as a side pane is when the window is too narrow for it. */
   overlay?: ReactNode;
+  /** Stands in for the session list, under the top bar, while a wide pane has its room. */
+  rail?: ReactNode;
   className?: string;
 }
 
@@ -94,6 +96,7 @@ export function PaneLayout({
   bottom,
   top,
   overlay,
+  rail,
   className,
 }: PaneLayoutProps) {
   const narrow = useNarrow();
@@ -228,7 +231,9 @@ export function PaneLayout({
           {/* The session list runs the window's full height; the top bar and everything under it sit beside it. */}
           <div className="flex h-full min-h-0 flex-col">
             {top}
-            <div className="relative flex min-h-0 flex-1 flex-col">
+            <div className="flex min-h-0 flex-1">
+            {rail}
+            <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
               <ResizablePanelGroup
                 orientation="vertical"
                 id="rows"
@@ -302,6 +307,7 @@ export function PaneLayout({
                 </ResizablePanel>
               </ResizablePanelGroup>
               {overlay}
+            </div>
             </div>
           </div>
         </ResizablePanel>

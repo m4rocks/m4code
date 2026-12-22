@@ -35,6 +35,7 @@ import { Input } from "@/ui/input";
 import { Label } from "@/ui/label";
 import { Spinner } from "@/ui/spinner";
 
+import { SettingsSection } from "../rows";
 import { formatPairCode, momentLabel, remainingLabel } from "../settings.logic";
 import { DevicesMap, type SelectedMapTarget } from "./DevicesMap";
 import { QrCode } from "./QrCode";
@@ -154,18 +155,6 @@ function PairingPanel({ pairing }: { pairing: Pairing }) {
         </p>
       </div>
     </div>
-  );
-}
-
-function DeviceGroup({ title, note, children }: { title: string; note: string; children: ReactNode }) {
-  return (
-    <section className="flex flex-col gap-2">
-      <div className="flex flex-wrap items-baseline gap-x-2 px-1">
-        <h3 className="text-[13.5px] font-medium text-foreground">{title}</h3>
-        <p className="text-[12.5px] text-subtle-foreground">{note}</p>
-      </div>
-      <ul className="divide-y divide-panel-border overflow-hidden rounded-xl bg-card">{children}</ul>
-    </section>
   );
 }
 
@@ -382,6 +371,7 @@ export function DevicesSection() {
   const cardFor = (target: SelectedMapTarget | null, row: boolean) => {
     const selectedHost = target?.kind === "host" ? snapshot.hosts.find((h) => h.id === target.hostId) ?? null : null;
     const selectedClient = target?.kind === "client" ? snapshot.clients.find((c) => c.key === target.clientKey) ?? null : null;
+    const paired = snapshot.clients.filter((c) => c.pairings.some((p) => p.hostId === selectedHost?.id)).length;
     return selectedHost ? (
     <DetailCard
       row={row}
@@ -407,15 +397,13 @@ export function DevicesSection() {
                 <CopyButton value={selectedHost.address} label="Copy address" />
               </>
             )}
-            <span className="text-subtle-foreground">
-              · {snapshot.clients.filter((c) => c.pairings.some((p) => p.hostId === selectedHost.id)).length} paired clients
-            </span>
+            {paired > 0 && <span className="text-subtle-foreground">{paired} paired</span>}
           </div>
         </>
       }
       actions={
         <>
-          {selectedHost.connected && selectedHost.status === "open" ? (
+          {selectedHost.connected && selectedHost.status === "open" ? row && desktopCount === 1 ? null : (
             <Button
               type="button"
               size="sm"
@@ -711,15 +699,15 @@ export function DevicesSection() {
           </p>
         </>
       ) : (
-        <>
-          <DeviceGroup title={desktopCount === 1 ? "Desktop" : "Desktops"} note="Each one runs its own agents and sessions.">
-            {rows.filter((row) => row.target.kind === "host").map((row) => <li key={row.key} className="px-4 py-3">{cardFor(row.target, true)}</li>)}
-          </DeviceGroup>
-          <DeviceGroup title="Phones and browsers" note="Paired with a code. Revoking one signs it out at once.">
-            {rows.filter((row) => row.target.kind !== "host").map((row) => <li key={row.key} className="px-4 py-3">{cardFor(row.target, true)}</li>)}
-            {clientCount === 0 && <li className="px-4 py-3 text-[13px] text-muted-foreground">None yet. Pair a phone to follow your sessions away from the desk.</li>}
-          </DeviceGroup>
-        </>
+        <div className="-mx-4 md:-mx-6">
+          <SettingsSection title="Computers" footnote="Each one runs its own agents and sessions.">
+            {rows.filter((row) => row.target.kind === "host").map((row) => <div key={row.key} className="px-4 py-3">{cardFor(row.target, true)}</div>)}
+          </SettingsSection>
+          <SettingsSection title="Phones and browsers" footnote="Paired with a code. Revoking one signs it out at once.">
+            {rows.filter((row) => row.target.kind !== "host").map((row) => <div key={row.key} className="px-4 py-3">{cardFor(row.target, true)}</div>)}
+            {clientCount === 0 && <p className="px-4 py-3 text-[13px] text-muted-foreground">None yet. Pair a phone to follow your sessions away from the desk.</p>}
+          </SettingsSection>
+        </div>
       )}
     </div>
   );

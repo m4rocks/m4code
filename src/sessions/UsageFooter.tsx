@@ -1,4 +1,4 @@
-import { ExternalLink, Gauge, TrendingDown, TrendingUp } from "lucide-react";
+import { ChevronDown, ExternalLink, Gauge, TrendingDown, TrendingUp } from "lucide-react";
 import { Fragment, type ReactNode } from "react";
 import { toast } from "sonner";
 
@@ -7,6 +7,7 @@ import { MeterBar, type MeterBarProps } from "@/components/MeterBar";
 import { RefreshButton } from "@/components/RefreshButton";
 import { formatDuration, formatResetIn } from "@/context/format.logic";
 import {
+  agentRoom,
   usagePools,
   windowElapsedShare,
   windowFraction,
@@ -18,7 +19,7 @@ import { TOUCH_QUERY, useMediaQuery } from "@/hooks/useMediaQuery";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
 import { useNow } from "@/hooks/useNow";
 import { messageOf } from "@/lib/errors";
-import { harnessLabel } from "@/lib/harness";
+import { harnessColorClass, harnessLabel } from "@/lib/harness";
 import { cn } from "@/lib/utils";
 import type { Harness } from "@/protocol/Harness";
 import type { Pace } from "@/protocol/Pace";
@@ -28,6 +29,8 @@ import { api } from "@/runtime/api";
 import { useAppStore } from "@/runtime/store";
 import { DeviceScopeSelect } from "@/settings/rows";
 import { settingChoice } from "@/settings/settings.logic";
+import { useShellLayout } from "@/shell/layout";
+import { Button } from "@/ui/button";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/ui/hover-card";
 
 import { wakeTimeLabel } from "./sessionList.logic";
@@ -342,6 +345,35 @@ function SourceRow({
   );
 }
 
+/** Folded, an agent is one line: the window that will stop it first, and when that one is back once it runs short. */
+function BriefRow({ harness, windows, left, now, onOpen }: { harness: Harness; windows: UsageWindow[]; left: boolean; now: number; onOpen: () => void }) {
+  const room = agentRoom(windows, harness, now);
+  const short = room !== null && room.used >= 70;
+  const label = room === null ? "no reading yet" : `${left ? 100 - room.used : room.used}% ${left ? "left" : "used"}`;
+  return (
+    <button
+      type="button"
+      data-touch="off"
+      onClick={onOpen}
+      aria-label={`${harnessLabel(harness)} usage: ${label}. Show every window`}
+      title={room?.resetsAt ? `${label}, resets ${wakeTimeLabel(room.resetsAt, now)}` : label}
+      className="flex h-6 w-full min-w-0 items-center gap-2.5 rounded-md px-1 text-left text-[12.5px] outline-none transition-colors hover:bg-row-hover focus-visible:ring-1 focus-visible:ring-ring max-md:h-8"
+    >
+      <HarnessLogo harness={harness} className={cn("size-3 shrink-0", harnessColorClass(harness))} />
+      <span className="w-[68px] shrink-0 truncate text-muted-foreground">{SHORT_NAME[harness]}</span>
+      <span className="relative h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-input">
+        <span
+          className={cn("absolute inset-y-0 left-0 rounded-full", room === null ? "" : room.used >= 90 ? "bg-destructive" : short ? "bg-warning" : "bg-muted-foreground")}
+          style={{ width: `${room === null ? 0 : left ? 100 - room.used : room.used}%` }}
+        />
+      </span>
+      <span className={cn("shrink-0 text-right tabular-nums", short ? "text-foreground" : "min-w-8 text-muted-foreground")}>
+        {room === null ? "—" : room.used >= 100 && room.resetsAt !== null ? `back in ${countdown(room.resetsAt, now)}` : `${left ? 100 - room.used : room.used}%`}
+      </span>
+    </button>
+  );
+}
+
 /** A harness with no reading yet still gets its row, with two empty bars. */
 const EMPTY_POOL: UsagePool = { key: "", name: null, five: undefined, seven: undefined };
 
@@ -371,6 +403,9 @@ export function UsageFooter() {
     .filter((row) => row.bars || row.dashboard !== null)
     // Meters stay together, with the links that stand in for one under them.
     .sort((a, b) => Number(b.bars) - Number(a.bars));
+
+  const open = useShellLayout((state) => state.usageOpen);
+  const toggle = useShellLayout.getState().toggleUsage;
 
   const poolsOf = (harness: Harness): UsagePool[] => {
     const pools = usagePools(windows.filter((window) => window.harness === harness));
@@ -405,7 +440,17 @@ export function UsageFooter() {
     </>
   );
 
-  // Never folded, so on a short screen it stops at half the height and scrolls rather than squeeze the session list.
+  if (!open) {
+    return (
+      <footer aria-label="Usage" className="mx-2 mb-2 flex shrink-0 flex-col rounded-[var(--panel-radius)] bg-background px-1.5 py-1.5">
+        {rows.filter((row) => row.bars).map((row) => (
+          <BriefRow key={row.harness} harness={row.harness} windows={windows} left={left} now={now} onOpen={toggle} />
+        ))}
+      </footer>
+    );
+  }
+
+  // Unfolded on a short screen it stops at half the height and scrolls rather than squeeze the session list.
   return (
     <footer className={cn("mx-2 mb-2 flex max-h-[50dvh] shrink-0 flex-col gap-2.5 overflow-y-auto rounded-[var(--panel-radius)] bg-background px-2.5 py-2.5", touch && "gap-1")}>
       {source && devices.length > 1 && (
@@ -422,6 +467,9 @@ export function UsageFooter() {
         />
         </span>
         {columnLabels}
+        <Button type="button" variant="ghost" size="icon-xs" aria-label="Show less" title="Show less" onClick={toggle} className="-mr-1 size-6 text-subtle-foreground">
+          <ChevronDown aria-hidden className="size-[13px]" />
+        </Button>
       </div>}
 
       {rows.map((row) => (

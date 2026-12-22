@@ -68,6 +68,12 @@ export function ComponentsView({ map, root, host, add, onOpenFile }: {
   const all = index.chains;
   const counts = useMemo(() => fileCounts(map, index), [map, index]);
   const view = useMemo(() => level(map, scope, index), [map, scope, index]);
+  // Files no part claims are not a part: they are named under the map rather than drawn in it.
+  const loose = view.nodes.find((node) => node.key === UNASSIGNED && !node.ghost);
+  const drawn = useMemo(() => loose === undefined || view.nodes.length === 1 ? view : {
+    nodes: view.nodes.filter((node) => node !== loose),
+    links: view.links.filter((l) => l.from !== UNASSIGNED && l.to !== UNASSIGNED),
+  }, [view, loose]);
   const inspect = useCallback((l: LevelLink | null) => setInspected(l && linkKey(l)), []);
   const files = useCallback((node: LevelNode) => node.ghost ? null : node.index === null ? node.files.length : (counts[node.index] ?? 0), [counts]);
   const opens = useCallback((node: LevelNode) => !node.ghost && node.index !== null && hasChildren(map, node.index), [map]);
@@ -220,8 +226,13 @@ export function ComponentsView({ map, root, host, add, onOpenFile }: {
         </div>
       )}
       {view.nodes.length > 0 && (
-        <ComponentGraph level={view} files={files} opens={opens} selected={inspected} find={find.trim()}
+        <ComponentGraph level={drawn} files={files} opens={opens} selected={inspected} find={find.trim()}
           onOpen={open} onInspect={inspect} />
+      )}
+      {loose !== undefined && drawn !== view && (
+        <Button variant="ghost" size="xs" className="self-start text-muted-foreground" onClick={() => open(loose)}>
+          {loose.files.length} {loose.files.length === 1 ? "file belongs" : "files belong"} to no component
+        </Button>
       )}
       {link && <Inspector link={link} nodes={view.nodes} root={root} host={host} add={add} onClose={() => setInspected(null)} />}
       {listed && listed.files.length > 0 && (
