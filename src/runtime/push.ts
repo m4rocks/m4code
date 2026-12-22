@@ -1,3 +1,5 @@
+import { readStoredJson } from "@/lib/storage";
+
 import { call } from "./api";
 import { useAppStore } from "./store";
 
@@ -17,14 +19,7 @@ interface StoredPush {
   vapidPublic: string;
 }
 
-function read(): StoredPush | null {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    return raw ? (JSON.parse(raw) as StoredPush) : null;
-  } catch {
-    return null;
-  }
-}
+const read = () => readStoredJson(STORAGE_KEY) as StoredPush | null;
 
 function base64url(bytes: Uint8Array): string {
   let binary = "";

@@ -1,6 +1,7 @@
 import { toast } from "sonner";
 
 import { isInstalledApp, isIos } from "@/lib/pwa";
+import { writeStored } from "@/lib/storage";
 
 /**
  * Offers a phone's browser tab the installed app once: Home Screen notifications, the badge and a full screen are only
@@ -27,17 +28,12 @@ function seen(): boolean {
   try {
     return localStorage.getItem(SEEN_KEY) !== null;
   } catch {
+    // Where nothing can be kept the offer would come back every time, so it never comes.
     return true;
   }
 }
 
-function markSeen(): void {
-  try {
-    localStorage.setItem(SEEN_KEY, String(Date.now()));
-  } catch {
-    // Without storage the offer may come again; that is all.
-  }
-}
+const markSeen = () => writeStored(SEEN_KEY, String(Date.now()));
 
 /** Shows the offer if this tab is on a phone, not the installed app, and has never been offered it. */
 export function offerInstall(): void {

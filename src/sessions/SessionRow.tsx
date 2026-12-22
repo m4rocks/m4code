@@ -29,7 +29,7 @@ import { harnessLabel } from "@/lib/harness";
 import { cn } from "@/lib/utils";
 import { useSelection } from "@/runtime/selection";
 import type { HostAway } from "@/runtime/store";
-import { Button } from "@/ui/button";
+import { IconButton } from "@/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/ui/dropdown-menu";
 
 import { renameSession, setClosed, setSnoozed } from "./sessionActions";
@@ -92,21 +92,15 @@ export function StatusIndicator({ thread }: { thread: SessionThread }) {
 
 /** One of a row's hover actions: a ghost icon button, small enough for the row's second line. */
 function RowAction({
-  label,
   pressed,
   className,
   ...props
-}: ComponentProps<typeof Button> & { label: string; pressed?: boolean }) {
+}: ComponentProps<typeof IconButton> & { pressed?: boolean }) {
   return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="icon-xs"
-      aria-label={label}
+    <IconButton
       aria-pressed={pressed}
-      title={label}
       className={cn(
-        "size-6 rounded-md text-muted-foreground hover:text-foreground [&_svg:not([class*='size-'])]:size-[15px]",
+        "size-6 rounded-md [&_svg:not([class*='size-'])]:size-[15px]",
         pressed && "text-foreground",
         className,
       )}

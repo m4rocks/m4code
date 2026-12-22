@@ -1,9 +1,9 @@
 import { CircleQuestionMark, ArrowLeft, Ellipsis, Minus, PanelLeft, PanelRight, Square, SquareTerminal, X } from "lucide-react";
-import type { ReactNode } from "react";
+import type { ComponentProps } from "react";
 
 import { lastPathSegment } from "@/lib/path";
 import { cn } from "@/lib/utils";
-import { Button } from "@/ui/button";
+import { IconButton } from "@/ui/button";
 import { usePlatform } from "@/platform/usePlatform";
 import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
@@ -31,35 +31,13 @@ export interface TopBarProps {
   onClosePane: () => void;
 }
 
-function IconButton({
-  label,
-  active,
-  onClick,
-  disabled,
-  className,
-  children,
-}: {
-  label: string;
-  active?: boolean;
-  onClick: () => void;
-  disabled?: boolean;
-  className?: string;
-  children: ReactNode;
-}) {
+function BarButton({ active, className, ...props }: ComponentProps<typeof IconButton> & { active?: boolean }) {
   return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="icon-xs"
-      aria-label={label}
+    <IconButton
       aria-pressed={active}
-      title={label}
-      disabled={disabled}
-      onClick={onClick}
-      className={cn("no-drag relative size-7 text-muted-foreground hover:text-foreground", active && "bg-row-active text-foreground", className)}
-    >
-      {children}
-    </Button>
+      className={cn("no-drag relative size-7", active && "bg-row-active text-foreground", className)}
+      {...props}
+    />
   );
 }
 
@@ -76,33 +54,25 @@ export function WindowButtons() {
   if (nativeWindow === null) return null;
   return (
     <div className="no-drag ml-1 flex h-full items-stretch">
-      <button
-        type="button"
-        aria-label="Minimize"
-        title="Minimize"
-        onClick={() => void nativeWindow.minimize()}
-        className="grid h-full w-11 place-items-center text-muted-foreground transition-colors hover:bg-row-hover hover:text-foreground"
-      >
-        <Minus className="size-[15px]" />
-      </button>
-      <button
-        type="button"
-        aria-label="Maximize"
-        title="Maximize"
-        onClick={() => void nativeWindow.toggleMaximize()}
-        className="grid h-full w-11 place-items-center text-muted-foreground transition-colors hover:bg-row-hover hover:text-foreground"
-      >
-        <Square className="size-[13px]" />
-      </button>
-      <button
-        type="button"
-        aria-label="Close"
-        title="Close"
-        onClick={() => void nativeWindow.close()}
-        className="grid h-full w-11 place-items-center text-muted-foreground transition-colors hover:bg-destructive-solid hover:text-destructive-solid-foreground"
-      >
-        <X className="size-[15px]" />
-      </button>
+      {([
+        ["Minimize", Minus, "size-[15px]", nativeWindow.minimize],
+        ["Maximize", Square, "size-[13px]", nativeWindow.toggleMaximize],
+        ["Close", X, "size-[15px]", nativeWindow.close],
+      ] as const).map(([label, Icon, size, act]) => (
+        <button
+          key={label}
+          type="button"
+          aria-label={label}
+          title={label}
+          onClick={() => void act()}
+          className={cn(
+            "grid h-full w-11 place-items-center text-muted-foreground transition-colors",
+            label === "Close" ? "hover:bg-destructive-solid hover:text-destructive-solid-foreground" : "hover:bg-row-hover hover:text-foreground",
+          )}
+        >
+          <Icon className={size} />
+        </button>
+      ))}
     </div>
   );
 }
@@ -156,20 +126,20 @@ export function TopBar({ narrow, windowButtons, onOpenLeft, onOpenRight, mobileP
 
       {/* First in the bar, so it is in reach whether the session list is shown or hidden. */}
       {narrow ? (
-        <IconButton
+        <BarButton
           label={mobilePane === null ? "Back to sessions" : "Back to conversation"}
           onClick={mobilePane === null ? onOpenLeft : onClosePane}
         >
           <ArrowLeft className="size-[20px]" />
-        </IconButton>
+        </BarButton>
       ) : (
-        <IconButton
+        <BarButton
           label={waiting === 0 ? "Toggle sessions" : `Toggle sessions, ${waiting} waiting for you`}
           active={leftOpen && !leftHiddenBySplit}
           onClick={onOpenLeft}
         >
           <PanelLeft className="size-[17px]" />
-        </IconButton>
+        </BarButton>
       )}
       {/* With the list gone, this is all that says another session wants an answer. */}
       {!narrow && waiting > 0 && (
@@ -200,22 +170,22 @@ export function TopBar({ narrow, windowButtons, onOpenLeft, onOpenRight, mobileP
       <div className="no-drag flex items-center gap-1">
         {mobilePane === null ? (
           <>
-            <IconButton
+            <BarButton
               label={narrow ? "Open context" : "Toggle context"}
               active={!narrow && rightOpen && split === null}
               onClick={onOpenRight}
             >
               {narrow ? <Ellipsis className="size-[20px]" /> : <PanelRight className="size-[17px]" />}
-            </IconButton>
+            </BarButton>
             {/* On a phone the menu is last, in the corner a thumb expects it. */}
-            <IconButton
+            <BarButton
               label={narrow ? "Open terminal" : "Toggle terminal"}
               active={!narrow && terminalOpen}
               onClick={toggleTerminal}
               className={narrow ? "-order-1" : undefined}
             >
               <SquareTerminal className={narrow ? "size-[19px]" : "size-[17px]"} />
-            </IconButton>
+            </BarButton>
           </>
         ) : null}
       </div>

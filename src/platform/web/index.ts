@@ -1,3 +1,4 @@
+import { dropSearchParams } from "@/lib/url";
 import type { ConnectionInfo, Platform, PlatformKind } from "@/platform";
 
 const TOKEN_PARAM = "token";
@@ -15,12 +16,9 @@ function token(): string | null {
 }
 
 function takeToken(): string | null {
-  const url = new URL(location.href);
-  const token = url.searchParams.get(TOKEN_PARAM);
+  const token = new URLSearchParams(location.search).get(TOKEN_PARAM);
   if (!token) return null;
-  url.searchParams.delete(TOKEN_PARAM);
-  const search = url.searchParams.toString();
-  history.replaceState(null, "", `${url.pathname}${search ? `?${search}` : ""}${url.hash}`);
+  dropSearchParams([TOKEN_PARAM]);
   return token;
 }
 

@@ -1,5 +1,7 @@
 import { create } from "zustand";
 
+import { readStoredJson, writeStored } from "@/lib/storage";
+
 import { httpBase } from "./upload";
 
 /**
@@ -24,7 +26,7 @@ const STORAGE_KEY = "m4code.hosts";
 
 interface StoredHosts {
   hosts: SavedHost[];
-  dismissedPeerIds?: string[];
+  dismissedPeerIds: string[];
 }
 
 const LOOPBACK_HOST = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\]|::1)$/i;
@@ -182,58 +184,40 @@ export function readHostedPairingParams(href: string = location.href): { host: s
   }
 }
 
-function load(): { hosts: SavedHost[]; dismissedPeerIds: string[] } {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { hosts: [], dismissedPeerIds: [] };
-    const parsed = JSON.parse(raw) as Partial<StoredHosts>;
-    const hosts = Array.isArray(parsed.hosts)
+function load(): StoredHosts {
+  const parsed = readStoredJson(STORAGE_KEY) as Partial<StoredHosts> | null;
+  return {
+    hosts: Array.isArray(parsed?.hosts)
       ? parsed.hosts.filter(
-          (entry): entry is SavedHost =>
+          (entry) =>
             typeof entry?.id === "string" &&
-            typeof entry?.name === "string" &&
-            typeof entry?.url === "string" &&
-            typeof entry?.token === "string" &&
+            typeof entry.name === "string" &&
+            typeof entry.url === "string" &&
+            typeof entry.token === "string" &&
             entry.url.length > 0 &&
             entry.token.length > 0,
         )
-      : [];
-    const dismissedPeerIds = Array.isArray(parsed.dismissedPeerIds)
-      ? parsed.dismissedPeerIds.filter((id): id is string => typeof id === "string" && id.length > 0)
-      : [];
-    return { hosts, dismissedPeerIds };
-  } catch {
-    return { hosts: [], dismissedPeerIds: [] };
-  }
+      : [],
+    dismissedPeerIds: Array.isArray(parsed?.dismissedPeerIds)
+      ? parsed.dismissedPeerIds.filter((id) => typeof id === "string" && id.length > 0)
+      : [],
+  };
 }
 
-function persist(state: { hosts: SavedHost[]; dismissedPeerIds: string[] }): void {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-  } catch {
-    // Private browsing or blocked storage: keep in memory for this session.
-  }
-}
-
-export interface HostsState {
-  hosts: SavedHost[];
-  dismissedPeerIds: string[];
-
+export interface HostsState extends StoredHosts {
   addHost: (host: SavedHost) => void;
   removeHost: (id: string, dismiss?: boolean) => void;
   undismissPeer: (id: string) => void;
 }
 
 export const useHosts = create<HostsState>()((set, get) => {
-  const initial = load();
-  const update = (next: { hosts: SavedHost[]; dismissedPeerIds: string[] }) => {
+  const update = (next: StoredHosts) => {
     set(next);
-    persist(next);
+    writeStored(STORAGE_KEY, JSON.stringify(next));
   };
 
   return {
-    hosts: initial.hosts,
-    dismissedPeerIds: initial.dismissedPeerIds,
+    ...load(),
 
     addHost: (host) => {
       const rest = get().hosts.filter((entry) => entry.id !== host.id && entry.url !== host.url);

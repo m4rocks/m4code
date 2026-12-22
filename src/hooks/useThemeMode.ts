@@ -38,7 +38,8 @@ function attach(): void {
   };
 }
 
-function subscribe(onChange: () => void): () => void {
+/** Calls `onChange` whenever the painted theme may have changed: the setting, or the system behind it. */
+export function subscribeTheme(onChange: () => void): () => void {
   if (listeners.size === 0) attach();
   listeners.add(onChange);
   return () => {
@@ -48,5 +49,5 @@ function subscribe(onChange: () => void): () => void {
 }
 
 export function useThemeMode(): ThemeMode {
-  return useSyncExternalStore(subscribe, read, () => "dark");
+  return useSyncExternalStore(subscribeTheme, read, () => "dark");
 }

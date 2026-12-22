@@ -370,18 +370,16 @@ export async function connectDiscoveredPeer(
 
 function mountHost(
   platform: Platform,
-  opts: { id: string; name: string; url: string; token: string | null; isLocal: boolean },
+  { id, ...host }: { id: string; name: string; url: string; token: string | null; isLocal: boolean },
 ): void {
-  if (findMounted(opts.id)) return;
+  if (findMounted(id)) return;
 
-  const connection = new Connection({ url: opts.url, token: opts.token });
+  const { name, url, token, isLocal } = host;
+  const connection = new Connection({ url, token });
   const entry: MountedHost = {
-    slotId: opts.id,
-    realId: opts.id,
-    isLocal: opts.isLocal,
-    name: opts.name,
-    url: opts.url,
-    token: opts.token,
+    ...host,
+    slotId: id,
+    realId: id,
     platform,
     connection,
     resyncing: null,
@@ -391,14 +389,14 @@ function mountHost(
     detach: () => {},
   };
 
-  mounted.set(opts.id, entry);
-  registerConnection(opts.id, connection, { url: opts.url, token: opts.token, primary: opts.isLocal });
+  mounted.set(id, entry);
+  registerConnection(id, connection, { url, token, primary: isLocal });
   useAppStore.getState().upsertEnvironment({
-    id: opts.id,
-    name: opts.name,
-    url: opts.url,
-    address: opts.url ? displayHostAddress(opts.url) : null,
-    isLocal: opts.isLocal,
+    id,
+    name,
+    url,
+    address: url ? displayHostAddress(url) : null,
+    isLocal,
     status: connection.getStatus(),
   });
 
