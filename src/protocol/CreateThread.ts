@@ -11,8 +11,4 @@ export type CreateThread = { cwd: string, harness: Harness | null, model: string
  * An existing worktree of the project to start in (its folder name, or `main`), or the name for a new one, which
  * starts from `worktree_base`. Overrides `worktree`.
  */
-worktreeName?: string, worktreeBase?: WorktreeBase, 
-/**
- * Auto effort: the first message sets the effort, and later messages may adjust it.
- */
-autoEffort?: boolean, };
+worktreeName?: string, worktreeBase?: WorktreeBase, };

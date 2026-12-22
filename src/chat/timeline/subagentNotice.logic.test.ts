@@ -401,7 +401,7 @@ describe("context scout notices", () => {
       "parent-1": thread({ id: "parent-1", title: "Parent", parentId: null, harness: "claude" }),
       "scout-timeout": thread({
         id: "scout-timeout",
-        title: "Turn-0 Context Scout",
+        title: "Context Scout",
         harness: "claude",
         model: "claude-haiku-4-5",
         side: true,
@@ -410,7 +410,7 @@ describe("context scout notices", () => {
       }),
       "scout-done": thread({
         id: "scout-done",
-        title: "Turn-0 Context Scout",
+        title: "Context Scout",
         harness: "claude",
         model: "claude-haiku-4-5",
         side: true,

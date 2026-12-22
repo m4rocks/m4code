@@ -95,7 +95,7 @@ pub struct Settings {
     /// m4code, which picks a strong, permitted model with quota left.
     #[serde(default)]
     pub advisor_model: Option<TextGenerationModel>,
-    /// The model Context Scout uses (turn-0 scout and `scout_context`). Unset picks a fast, smaller model
+    /// The model Context Scout uses (`scout_context`). Unset picks a fast, smaller model
     /// automatically; `"none"` disables Context Scout.
     #[serde(default)]
     pub scout_model: Option<ScoutModel>,

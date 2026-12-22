@@ -191,12 +191,6 @@ export function SessionsSection() {
 
       <SettingsSection title="While a session runs">
         <SettingRow
-          label="Auto effort"
-          description="Set how much a session thinks from what you ask: less for small edits, more for planning, debugging and review, and more again after two failed or undone turns or a “Too shallow” rating. Changing effort can make the agent reread the whole conversation, so it changes only once the cache is gone or the session struggles."
-          onReset={auto.autoEffort !== INTELLIGENCE.autoEffort ? () => saveAuto({ autoEffort: INTELLIGENCE.autoEffort }) : undefined}
-          control={<Switch aria-label="Auto effort" checked={auto.autoEffort} onCheckedChange={(autoEffort) => saveAuto({ autoEffort })} />}
-        />
-        <SettingRow
           label="Messages sent while the agent works"
           description="Steer sends during the turn when supported or goes first afterward. Queue waits its turn. Cmd/Ctrl+Enter does the other one for a single message."
           onReset={followUp !== "steer" ? () => writeSetting("follow_up", "steer") : undefined}
@@ -360,7 +354,7 @@ export function SessionsSection() {
 
       <SettingsSection
         title="Background models"
-        footnote="Titles and commit messages come from the text model; Local summary keeps them on the host. The architecture model names a project's components from an outline of its source, so a mid-size model is enough. Advisor is the default for ask_advisor, and a session can set its own in the Context panel; Automatic picks a strong, permitted model with quota left. Context scout gathers a compact Context Pack before heavy tasks and for scout_context; Automatic picks a fast, smaller model, and None disables it."
+        footnote="Titles and commit messages come from the text model; Local summary keeps them on the host. The architecture model names a project's components from an outline of its source, so a mid-size model is enough. Advisor is the default for ask_advisor, and a session can set its own in the Context panel; Automatic picks a strong, permitted model with quota left. Context scout gathers a compact Context Pack for scout_context; Automatic picks a fast, smaller model, and None disables it."
       >
         <SettingRow
           label="Titles and commit messages"
