@@ -5,10 +5,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-
 use crate::harness::thread::{Entry, transcript_of};
-use crate::protocol::{CreateThread, ErrorCode, QueuedMessage, RpcError, ThreadSummary, ThreadStatus};
-use crate::store::db::now_ms;
+use crate::protocol::{CreateThread, EntryOrigin, ErrorCode, QueuedMessage, RpcError, ThreadSummary, ThreadStatus};
 
 use super::{Host, rpc::create_thread_in};
 
@@ -108,14 +106,7 @@ pub async fn continue_fresh(host: &Arc<Host>, id: &str) -> Result<ThreadSummary,
             model: source.model.clone(),
             effort: source.effort.clone(),
             permission: source.permission,
-            prompt: None,
-            attachments: vec![],
-            parent_id: None,
-            side: false,
-            worktree: false,
-            worktree_name: None,
-            worktree_base: None,
-            origin: None,
+            ..Default::default()
         },
         false,
     )
@@ -127,10 +118,9 @@ pub async fn continue_fresh(host: &Arc<Host>, id: &str) -> Result<ThreadSummary,
     host.link_sessions(&source.id, &created.id);
     host.publish_row(&created.id);
     // The seed goes in as the session's first message, so the agent starts from the summary rather than an empty prompt.
-    let message = QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text: seed_prompt(&source.title, &summary), attachments: vec![], created_at: now_ms(),
-        // The summary comes from the session this one continues, so the message says where it came from.
-        origin: Some(crate::protocol::EntryOrigin::Session { id: source.id.clone(), title: source.title.clone() }) };
-    host.deliver(&created.id, message, false);
+    // The summary comes from the session this one continues, so the message says where it came from.
+    let origin = EntryOrigin::Session { id: source.id.clone(), title: source.title.clone() };
+    host.deliver(&created.id, QueuedMessage::new(seed_prompt(&source.title, &summary), Some(origin)), false);
     let mut thread = host.db.thread(&created.id).unwrap_or(created);
     thread.title = title;
     Ok(thread)

@@ -20,7 +20,7 @@ use crate::git::{GitInfo, detect};
 use crate::harness::thread::Entry;
 use crate::platform::path_key;
 use crate::protocol::{
-    ErrorCode, Event, RpcError, StoredWorktree, ThreadStatus, ThreadSummary, WorktreeBase, WorktreeInfo, WorktreeLeftovers, WorktreeList,
+    ErrorCode, Event, RpcError, StoredWorktree, ThreadSummary, WorktreeBase, WorktreeInfo, WorktreeLeftovers, WorktreeList,
     WorktreeSession, WorktreeSwitch,
 };
 
@@ -152,10 +152,6 @@ pub fn base_of(base: WorktreeBase) -> Base {
     }
 }
 
-fn is_busy(status: ThreadStatus) -> bool {
-    matches!(status, ThreadStatus::Working | ThreadStatus::Starting | ThreadStatus::NeedsYou)
-}
-
 /// Whether `cwd` is in the working tree `folder` of the repository, not in another one nested inside it.
 fn same_folder(git: &GitInfo, cwd: &Path, folder: &Path) -> bool {
     git.folder_of(cwd).is_some_and(|f| path_key(f) == path_key(folder))
@@ -191,7 +187,7 @@ fn live_in(host: &Host, folder: &Path) -> Vec<ThreadSummary> {
 /// A session mid-turn in `folder`, which has to finish, leave or stop before the folder can go. An idle agent (say,
 /// of a closed session) does not count: removal stops it.
 fn busy_in(host: &Host, folder: &Path) -> Option<WorktreeSession> {
-    live_in(host, folder).into_iter().filter(|t| is_busy(t.status)).max_by_key(|t| t.last_activity).map(|t| session_of(&t))
+    live_in(host, folder).into_iter().filter(|t| t.status.busy()).max_by_key(|t| t.last_activity).map(|t| session_of(&t))
 }
 
 /// Make `folder` free to delete: refused while a session works there, else every idle agent in it is stopped.
@@ -323,7 +319,7 @@ pub fn start_in(cwd: &Path, wanted: &str, base: Base) -> Result<PathBuf, String>
 /// uncommitted files behind answers `Uncommitted` and nothing moves.
 pub async fn switch(host: &Arc<Host>, id: &str, wanted: &str, base: WorktreeBase, force: bool) -> Result<WorktreeSwitch, RpcError> {
     let thread = host.db.thread(id).ok_or_else(|| RpcError::new(ErrorCode::NotFound, "No such thread."))?;
-    if is_busy(thread.status) {
+    if thread.status.busy() {
         return Err(RpcError::new(ErrorCode::Conflict, BUSY));
     }
     let cwd = PathBuf::from(&thread.cwd);
@@ -349,7 +345,7 @@ pub async fn switch(host: &Arc<Host>, id: &str, wanted: &str, base: WorktreeBase
         None => true,
     };
     // A turn may have started while the checks or worktree creation ran; a busy session keeps its folder.
-    if host.db.thread(id).is_some_and(|t| is_busy(t.status)) {
+    if host.db.thread(id).is_some_and(|t| t.status.busy()) {
         return Err(RpcError::new(ErrorCode::Conflict, BUSY));
     }
     let was_running = host.running_session(id).is_some();
@@ -428,7 +424,7 @@ pub async fn switch_after_turn(host: &Arc<Host>, id: &str, wanted: &str, base: W
             // The agent ended its turn only so the move could happen; it carries on in the new folder silently.
             Some(Ok(WorktreeSwitch::Switched { folder, label })) => {
                 let text = format!("[m4code notice] This session now works in {label} ({folder}). Continue the task where you left off.");
-                let message = crate::protocol::QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text, attachments: vec![], created_at: crate::store::db::now_ms(), origin: None };
+                let message = crate::protocol::QueuedMessage::new(text, None);
                 if !host.session(&id).send(super::session::Command::Release(Some(message))) {
                     host.release_queue(&id);
                 }
@@ -675,7 +671,7 @@ mod tests {
         let root = dunce::canonicalize(dir.path()).unwrap();
         let data = tempfile::tempdir().unwrap();
         let host = Host::open(data.path().to_path_buf()).unwrap();
-        let thread = ThreadSummary { id: "t".into(), cwd: root.to_string_lossy().into_owned(), status: ThreadStatus::Working, ..Default::default() };
+        let thread = ThreadSummary { id: "t".into(), cwd: root.to_string_lossy().into_owned(), status: crate::protocol::ThreadStatus::Working, ..Default::default() };
         host.db.insert_thread(&thread).unwrap();
         let error = switch(&host, "t", "", WorktreeBase::Main, true).await.unwrap_err();
         assert_eq!(error.message, BUSY);

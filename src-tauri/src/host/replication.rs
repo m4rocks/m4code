@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::protocol::replica::{CloseChange, ConversationCheckpoint, Replica};
-use crate::protocol::{Entry, ErrorCode, Event, RpcError, ThreadStatus, ThreadSummary, PROTOCOL_VERSION, ensure_protocol_version};
+use crate::protocol::{Entry, ErrorCode, Event, RpcError, ThreadSummary, PROTOCOL_VERSION, ensure_protocol_version};
 use crate::store::db::{Db, Stamp, now_ms};
 use super::Host;
 
@@ -67,15 +67,11 @@ fn checkout(path: &str) -> (Option<String>, Option<String>, Option<bool>) {
     (branch, commit, dirty)
 }
 
-fn busy(row: &ThreadSummary) -> bool {
-    matches!(row.status, ThreadStatus::Starting | ThreadStatus::Working | ThreadStatus::NeedsYou)
-}
-
 // Capture only settled history. Recheck the revision after reading git, without holding the store lock across I/O
 // or across the full serialization of large transcripts.
 fn capture(host: &Host, id: &str, version: i64) -> Result<ConversationCheckpoint, RpcError> {
     let row = host.db.thread(id).ok_or_else(|| conflict("The source session is gone."))?;
-    if busy(&row) { return Err(conflict("Wait for the current turn to finish.")); }
+    if row.status.busy() { return Err(conflict("Wait for the current turn to finish.")); }
     let (branch, head, dirty) = checkout(&row.cwd);
     let mut data = String::from("[");
     let mut next_pos: i64 = 0;
@@ -547,7 +543,7 @@ pub(super) fn pull(host: &Arc<Host>, peer: &crate::store::db::StoredPeer) -> Res
             let row: Replica = serde_json::from_str(&data?)?;
             let versions = head(&row);
             // Ask again for a manifest if a previous transfer didn't finish.
-            if row.summary.as_ref().is_none_or(busy) || versions.1 == row.content_version {
+            if row.summary.as_ref().is_none_or(|s| s.status.busy()) || versions.1 == row.content_version {
                 known.entry(peer.host_id.clone()).or_default().insert(row.id, versions);
             }
         }
@@ -559,7 +555,7 @@ pub(super) fn pull(host: &Arc<Host>, peer: &crate::store::db::StoredPeer) -> Res
     let mut snapshots = Vec::new();
     for row in &mut batch.rows {
         let checkpoint = row.checkpoint.take();
-        if row.summary.as_ref().is_some_and(|s| !busy(s)) {
+        if row.summary.as_ref().is_some_and(|s| !s.status.busy()) {
             snapshots.push((row.clone(), checkpoint));
         }
     }
@@ -603,6 +599,7 @@ pub(super) fn pull(host: &Arc<Host>, peer: &crate::store::db::StoredPeer) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::ThreadStatus;
     use crate::store::db::StoredPeer;
 
     fn desktop() -> (tempfile::TempDir, Arc<Host>) {

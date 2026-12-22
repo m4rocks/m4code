@@ -61,7 +61,7 @@ fn windows_at(host: &Host, now: i64) -> Vec<UsageWindow> {
 /// reading taken before the first session (Claude's comes from the sessions' own reports) would never be taken again.
 pub fn start(host: Arc<Host>) {
     // The fake agent stands in for every harness, and their real CLIs must not run beside it.
-    if std::env::var("M4CODE_ACP_SERVER").is_ok_and(|server| !server.is_empty()) {
+    if super::has_fake_agent() {
         return;
     }
     tokio::spawn(async move {
@@ -310,7 +310,7 @@ impl Drop for UsageFlight {
 
 /// Refreshes one harness's usage reading in the background right after a turn finishes (when its adapter asks for it).
 pub fn refresh_after_turn(host: Arc<Host>, harness: Harness) {
-    if std::env::var("M4CODE_ACP_SERVER").is_ok_and(|server| !server.is_empty()) {
+    if super::has_fake_agent() {
         return;
     }
     if !harness.adapter().usage.as_ref().is_some_and(|usage| usage.after_turn) {

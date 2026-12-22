@@ -1176,11 +1176,7 @@ impl Actor {
                     return;
                 }
                 self.brief = Some((reply, String::new()));
-                self.queue.push_front(QueuedMessage {
-                    id: uuid::Uuid::now_v7().to_string(),
-                    text: super::fresh::LIVE_BRIEF.into(),
-                    attachments: vec![], created_at: now_ms(), origin: None,
-                });
+                self.queue.push_front(QueuedMessage::new(super::fresh::LIVE_BRIEF, None));
                 self.send_next().await;
             }
             Command::Worker { message, started, reply } => {
@@ -1280,13 +1276,7 @@ impl Actor {
                                 .as_ref()
                                 .and_then(|answers| answer_message(&waiting.shown, answers))
                             {
-                                let message = QueuedMessage {
-                                    id: uuid::Uuid::now_v7().to_string(),
-                                    text,
-                                    attachments: vec![],
-                                    created_at: now_ms(),
-                                    origin: Some(EntryOrigin::Answer),
-                                };
+                                let message = QueuedMessage::new(text, Some(EntryOrigin::Answer));
                                 Box::pin(self.on_command(Command::Send(message, true))).await;
                             }
                             return;
@@ -1804,14 +1794,7 @@ impl Actor {
 
     async fn compact(&mut self) {
         let Some(command) = self.harness.adapter().capabilities.compact_command() else { return };
-        let message = QueuedMessage {
-            id: uuid::Uuid::now_v7().to_string(),
-            text: format!("/{command}"),
-            attachments: vec![],
-            created_at: now_ms(),
-            origin: None,
-        };
-        self.queue.push_front(message);
+        self.queue.push_front(QueuedMessage::new(format!("/{command}"), None));
         self.send_next().await;
     }
 
@@ -2875,13 +2858,7 @@ impl Actor {
                 false,
             );
             self.changed(at);
-            let message = QueuedMessage {
-                id: uuid::Uuid::now_v7().to_string(),
-                text: nudge.message,
-                attachments: vec![],
-                created_at: now_ms(),
-                origin: None,
-            };
+            let message = QueuedMessage::new(nudge.message, None);
             // Don't cancel a running turn just for a usage nudge on an interrupt-restart adapter.
             let steer = self.live_steering != LiveSteering::InterruptRestart;
             self.on_command(Command::Send(message, steer)).await;
@@ -3804,7 +3781,7 @@ impl Actor {
             reason.as_deref(),
             status == ThreadStatus::Working && self.compaction.is_none(),
         );
-        if !matches!(status, ThreadStatus::Working | ThreadStatus::Starting | ThreadStatus::NeedsYou) {
+        if !status.busy() {
             self.host.set_current_step(&self.id, None);
         }
         self.host.publish_row(&self.id);

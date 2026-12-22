@@ -587,7 +587,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                 return Err(RpcError::new(ErrorCode::BadRequest, "Nothing to send."));
             }
             host.check_attachments(&p.attachments)?;
-            let busy = matches!(thread.status, ThreadStatus::Working | ThreadStatus::NeedsYou | ThreadStatus::Starting);
+            let busy = thread.status.busy();
             // A slash command is never steered into a running turn: it queues behind it for every harness.
             let steer = p.steer && !p.text.trim_start().starts_with('/');
             let origin = p.origin.filter(crate::protocol::EntryOrigin::from_client);
@@ -596,13 +596,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                     if let Some(reason) = capabilities::handoff(thread.harness, target.harness, Initiator::User).refusal() {
                         return Err(RpcError::new(ErrorCode::Unsupported, reason));
                     }
-                    let message = QueuedMessage {
-                        id: uuid::Uuid::now_v7().to_string(),
-                        text: p.text,
-                        attachments: p.attachments,
-                        created_at: now_ms(),
-                        origin: origin.clone(),
-                    };
+                    let message = QueuedMessage { attachments: p.attachments, ..QueuedMessage::new(p.text, origin) };
                     if busy && !steer {
                         // Queued handoff: let the running turn finish before stopping the old harness and moving over.
                         // It is stored first, so a host that stops before then still sends it.
@@ -632,7 +626,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                 "sent"
             };
             let queued = outcome == "queued";
-            let message = QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text: p.text, attachments: p.attachments, created_at: now_ms(), origin };
+            let message = QueuedMessage { attachments: p.attachments, ..QueuedMessage::new(p.text, origin) };
             host.deliver(&p.thread_id, message, steer);
             Ok(json!({"queued": queued, "outcome": outcome}))
         }
@@ -973,7 +967,7 @@ pub(super) async fn create_profiled_thread(
     host.publish(Event::Thread { seq: host.next_seq(), thread: thread.clone() });
     host.session(&thread.id);
     if let Some(prompt) = p.prompt.filter(|t| !t.trim().is_empty()) {
-        let message = QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text: prompt, attachments: p.attachments, created_at: now_ms(), origin: p.origin };
+        let message = QueuedMessage { attachments: p.attachments, ..QueuedMessage::new(prompt, p.origin) };
         host.deliver(&thread.id, message, false);
     }
     Ok(thread)
@@ -1022,7 +1016,7 @@ pub(super) async fn run_pending_handoff(host: Arc<Host>, thread_id: String, mess
 pub(super) async fn turn_ends(patience: Duration, poll: Duration, status: impl Fn() -> Option<ThreadStatus>) -> bool {
     let deadline = Instant::now() + patience;
     loop {
-        if !matches!(status(), Some(ThreadStatus::Working | ThreadStatus::Starting | ThreadStatus::NeedsYou)) {
+        if !status().is_some_and(ThreadStatus::busy) {
             return true;
         }
         if Instant::now() >= deadline {

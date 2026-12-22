@@ -30,7 +30,7 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
 use crate::protocol::github::{AttachedGithub, GithubState};
-use crate::protocol::{Device, ErrorCode, Event, HarnessInfo, HostDescriptor, ModelInfo, NotifyKind, RpcError, ThreadState, ThreadStatus, ThreadSummary, CAPABILITIES, PROTOCOL_VERSION};
+use crate::protocol::{Device, EntryOrigin, ErrorCode, Event, HarnessInfo, HostDescriptor, ModelInfo, NotifyKind, QueuedMessage, RpcError, ThreadState, ThreadStatus, ThreadSummary, CAPABILITIES, PROTOCOL_VERSION};
 use crate::store::db::{Db, now_ms};
 
 /// A published event and, for thread-scoped ones, the thread it belongs to so only subscribers receive it.
@@ -139,6 +139,25 @@ fn migrate_scout_setting(db: &Db) {
             db.set_setting("environment", "settings", &settings);
         }
     }
+}
+
+impl ThreadStatus {
+    /// A turn is running, waits on the user, or is about to start.
+    pub(crate) fn busy(self) -> bool {
+        matches!(self, Self::Working | Self::Starting | Self::NeedsYou)
+    }
+}
+
+impl QueuedMessage {
+    /// A message made now, with no attachments.
+    pub(crate) fn new(text: impl Into<String>, origin: Option<EntryOrigin>) -> Self {
+        Self { id: uuid::Uuid::now_v7().to_string(), text: text.into(), attachments: vec![], created_at: now_ms(), origin }
+    }
+}
+
+/// Whether a dev or test host's agent stands in for every harness, whose real CLIs must then stay out of it.
+fn has_fake_agent() -> bool {
+    std::env::var("M4CODE_ACP_SERVER").is_ok_and(|server| !server.is_empty())
 }
 
 impl Host {
@@ -844,7 +863,7 @@ impl Host {
     }
 
     /// Send a message to the thread's session.
-    pub(crate) fn deliver(self: &Arc<Self>, id: &str, message: crate::protocol::QueuedMessage, steer: bool) {
+    pub(crate) fn deliver(self: &Arc<Self>, id: &str, message: QueuedMessage, steer: bool) {
         self.tell(id, session::Command::Send(message, steer));
     }
 
@@ -869,7 +888,7 @@ impl Host {
     }
 
     pub fn running_count(&self) -> usize {
-        self.db.threads().iter().filter(|t| matches!(t.status, ThreadStatus::Working | ThreadStatus::NeedsYou | ThreadStatus::Starting)).count()
+        self.db.threads().iter().filter(|t| t.status.busy()).count()
     }
 
     pub async fn wait_for_desktop_update(&self) {
@@ -1104,7 +1123,7 @@ impl Host {
         let enabled = settings.enabled_harnesses_list();
         crate::harness::Harness::registered().map(|harness| {
             let adapter = harness.adapter();
-            let problem = if !probe_servers || std::env::var("M4CODE_ACP_SERVER").is_ok_and(|s| !s.is_empty()) {
+            let problem = if !probe_servers || has_fake_agent() {
                 self.lookup_errors.lock().unwrap().get(&harness).cloned()
             } else {
                 (adapter.server)().err().or_else(|| self.lookup_errors.lock().unwrap().get(&harness).cloned())
@@ -1160,7 +1179,7 @@ impl Host {
         if !self.probing.lock().unwrap().insert(harness) {
             return;
         }
-        let override_server = std::env::var("M4CODE_ACP_SERVER").is_ok_and(|s| !s.is_empty());
+        let override_server = has_fake_agent();
         let configured = self.settings().executable_path(harness).map(Path::to_path_buf);
         let runtime = tokio::runtime::Handle::try_current().ok();
         let host = self.clone();

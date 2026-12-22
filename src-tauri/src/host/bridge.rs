@@ -314,7 +314,7 @@ fn matches_filters(
         let ok = match sf.as_str() {
             "active" | "open" => thread.closed_at.is_none(),
             "closed" => thread.closed_at.is_some(),
-            "running" => matches!(thread.status, ThreadStatus::Working | ThreadStatus::Starting | ThreadStatus::NeedsYou | ThreadStatus::Idle),
+            "running" => thread.status.busy() || thread.status == ThreadStatus::Idle,
             other => status_label(thread.status) == other,
         };
         if !ok {
@@ -676,7 +676,7 @@ async fn set_model_local(host: &Arc<Host>, asking: &str, args: &Value) -> Result
     }
     // Another harness: if this is the calling session or a busy session, defer until the running turn ends; otherwise
     // hand off immediately so the caller gets an immediate confirmation or error.
-    let busy = matches!(thread.status, ThreadStatus::Working | ThreadStatus::Starting | ThreadStatus::NeedsYou);
+    let busy = thread.status.busy();
     if !is_self && !busy {
         super::rpc::handoff(host, target_id, model.harness, Some(model.id), effort).await.map_err(|e| e.message)?;
         return Ok(format!("Handed “{}” (id {}) over to {} ({}).", thread.title, thread.id, model.name, model.harness.name()));
@@ -880,7 +880,7 @@ async fn send_session_message_local(
     {
         return Err(refusal.into());
     }
-    let busy = matches!(target.status, ThreadStatus::Working | ThreadStatus::Starting | ThreadStatus::NeedsYou);
+    let busy = target.status.busy();
     let steer = args.get("steer").and_then(Value::as_bool).unwrap_or(false) && !text.trim_start().starts_with('/');
     if busy && steer
         && let super::session::SteerPlan::Refuse(reason) = super::session::decide_steer(target.harness.adapter(), false)
@@ -888,13 +888,7 @@ async fn send_session_message_local(
         return Err(reason.into());
     }
     let since = host.db.entries(&target.id).len();
-    let message = QueuedMessage {
-        id: uuid::Uuid::now_v7().to_string(),
-        text: text.to_string(),
-        attachments: vec![],
-        created_at: now_ms(),
-        origin,
-    };
+    let message = QueuedMessage::new(text, origin);
     let message_id = message.id.clone();
     let wait = args.get("wait").and_then(Value::as_bool).unwrap_or(false);
     // A message that waits in the queue gets the reply to its own turn, not whichever turn ends next.
@@ -970,7 +964,7 @@ async fn set_session_device(host: &Arc<Host>, asking: &str, args: &Value) -> Res
         DeviceTarget::Local => host.db.thread(target_id).map(|t| t.status),
         DeviceTarget::Peer(peer) => host.peer_threads_for(&peer.host_id).into_iter().find(|t| t.id == target_id).map(|t| t.status),
     };
-    if !moving_self && let Some(status @ (ThreadStatus::Working | ThreadStatus::Starting | ThreadStatus::NeedsYou)) = status {
+    if !moving_self && let Some(status) = status.filter(|status| status.busy()) {
         return Err(format!(
             "Session {target_id} is busy ({}). Move it once its turn ends, so nothing it is still writing is left behind.",
             status_label(status)
@@ -1169,14 +1163,7 @@ async fn receive_moved_session(host: &Arc<Host>, args: &Value, from_host: Option
     host.publish_row(&created.id);
 
     if let Some(text) = prompt {
-        let message = QueuedMessage {
-            id: uuid::Uuid::now_v7().to_string(),
-            text,
-            attachments: vec![],
-            created_at: now_ms(),
-            origin: None,
-        };
-        host.deliver(&created.id, message, false);
+        host.deliver(&created.id, QueuedMessage::new(text, None), false);
     }
 
     Ok(json!({

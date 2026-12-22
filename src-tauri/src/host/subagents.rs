@@ -305,13 +305,8 @@ fn still_pending(host: &Host, child: &str, request_id: &str) -> bool {
 /// Nothing is sent if the request has been answered, or a wait already returned it.
 pub(super) fn notify_blocked(host: &Arc<Host>, child: &ThreadSummary, request: &PendingRequest) {
     let Some(parent_id) = child.parent_id.clone() else { return };
-    let message = QueuedMessage {
-        id: notice_id(request.id()),
-        text: blocked_prompt(&child.id, request),
-        attachments: vec![],
-        created_at: now_ms(),
-        origin: Some(EntryOrigin::Session { id: child.id.clone(), title: child.title.clone() }),
-    };
+    let origin = EntryOrigin::Session { id: child.id.clone(), title: child.title.clone() };
+    let message = QueuedMessage { id: notice_id(request.id()), ..QueuedMessage::new(blocked_prompt(&child.id, request), Some(origin)) };
     if BLOCKED_GRACE.is_zero() {
         if let Some(parent) = host.running_session(&parent_id) {
             parent.send(Command::Send(message, true));
@@ -364,7 +359,6 @@ async fn send(host: &Arc<Host>, asking: &str, args: &Value, deadline: i64) -> Re
     }
     let prompt = prompt_of(args)?;
     let origin = host.db.thread(asking).map(|p| EntryOrigin::Session { id: p.id, title: p.title });
-    let message = |prompt: String| QueuedMessage { id: uuid::Uuid::now_v7().to_string(), text: prompt, attachments: vec![], created_at: now_ms(), origin: origin.clone() };
     // Models often send null or "" for an optional field. Treat both as a plain follow-up.
     let decline = args.get("decline_request_id").filter(|v| !v.is_null() && v.as_str() != Some(""));
     if let Some(request) = decline {
@@ -372,7 +366,7 @@ async fn send(host: &Arc<Host>, asking: &str, args: &Value, deadline: i64) -> Re
             return Err("Only a delegated subagent can be redirected.".into());
         }
         let request_id = request.as_str().ok_or("Pass the exact request id.")?.to_owned();
-        let message = message(prompt);
+        let message = QueuedMessage::new(prompt, origin);
         // Track the turn the guidance starts, as a plain send does, so a later wait returns its report.
         let since = host.db.entries(&target.id).len();
         let stale = "That request is no longer pending. Nothing was sent.";
@@ -398,7 +392,7 @@ async fn send(host: &Arc<Host>, asking: &str, args: &Value, deadline: i64) -> Re
     }
     let child = child(host, asking, args)?;
     let since = host.db.entries(&child.id).len();
-    if !host.session(&child.id).send(Command::Send(message(prompt), false)) {
+    if !host.session(&child.id).send(Command::Send(QueuedMessage::new(prompt, origin), false)) {
         return Err("The subagent stopped before the message could be sent.".into());
     }
     watch(host, &child.id, since);
@@ -488,7 +482,7 @@ fn watch(host: &Arc<Host>, id: &str, since: usize) {
         let Some(parent) = child.parent_id.clone() else { return };
         // The spawn notice updates in-place from the live child thread; deliver only the hidden prompt to wake the parent.
         let prompt = parent_report_prompt(&host, &child, since);
-        let message = QueuedMessage { id: format!("{REPORT}{}", uuid::Uuid::now_v7()), text: prompt, attachments: vec![], created_at: now_ms(), origin: None };
+        let message = QueuedMessage { id: format!("{REPORT}{}", uuid::Uuid::now_v7()), ..QueuedMessage::new(prompt, None) };
         let queued = message.id.clone();
         // The report joins the parent's running turn, while it is still news; kept for later it would interrupt work
         // that has moved on. A `wait_subagent` on this child returns it instead, so that one goes first.
@@ -542,10 +536,6 @@ fn parent_report_prompt(host: &Host, child: &ThreadSummary, since: usize) -> Str
     format!("[m4code notice] Subagent {} ({}, {}) reported back:\n\n{body}", child.id, child.title, child.harness.name())
 }
 
-fn busy(status: Option<ThreadStatus>) -> bool {
-    matches!(status, Some(ThreadStatus::Working | ThreadStatus::Starting | ThreadStatus::NeedsYou))
-}
-
 /// Whether the turn of `id` that began at entry `since` ended within `patience`. A message just sent may not have
 /// started its turn yet, so the turn counts as over only once it was seen running, or once the session answered.
 pub(super) async fn turn_done(host: &Host, id: &str, since: usize, patience: Duration) -> bool {
@@ -560,7 +550,7 @@ async fn wait_for_turn(host: &Host, id: &str, since: usize, patience: Duration, 
         if wake_on_request && status == Some(ThreadStatus::NeedsYou) && !host.live_state(id).pending.is_empty() {
             return false;
         }
-        let running = busy(status);
+        let running = status.is_some_and(ThreadStatus::busy);
         // Not `Starting`: a session is idle for a moment between its agent's start and its first message.
         began |= matches!(status, Some(ThreadStatus::Working | ThreadStatus::NeedsYou));
         let settled = matches!(status, Some(ThreadStatus::Limited | ThreadStatus::Failed));
@@ -587,7 +577,7 @@ pub(super) async fn reply_to(host: &Host, id: &str, message_id: &str, patience: 
                 let next = mine.and_then(|i| spans.get(i + 1)).map(|span| span.entry_index as usize);
                 let ended = match mine {
                     Some(i) => spans[i].ended_at.is_some() || next.is_some(),
-                    None => !busy(host.db.thread(id).map(|t| t.status)),
+                    None => !host.db.thread(id).is_some_and(|t| t.status.busy()),
                 };
                 if ended || host.db.thread(id).is_none() {
                     let entries = host.db.entries(id);
