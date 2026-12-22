@@ -195,7 +195,7 @@ function PageContent({
     case "devices":
       return (
         <Suspense fallback={<div className="flex flex-1 items-center justify-center py-12 text-muted-foreground"><Spinner className="size-4" /></div>}>
-          <DevicesSection />
+          <DevicesSection envs={envs} hostId={hostId} onPickHost={onPickHost} />
         </Suspense>
       );
     case "about": return <AboutSection />;
@@ -295,8 +295,7 @@ function SettingsDialogBody({
   const current = PAGES.find((c) => c.id === page) ?? PAGES[0]!;
   const currentScope = scopeOf(current);
   const [query, setQuery] = useState("");
-  const bootable = useAppStore((s) => s.welcome?.host.capabilities.includes("start-before-sign-in") ?? false);
-  const matches = useMemo(() => searchSettings(query).filter((match) => bootable || match.label !== "Start before sign-in"), [query, bootable]);
+  const matches = useMemo(() => searchSettings(query), [query]);
   const jump = (match: SettingMatch) => {
     onSelectPage(match.page);
     // The page mounts with this press; its row is there on the next frame.

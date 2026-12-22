@@ -172,6 +172,13 @@ describe("HarnessSection", () => {
     expect(screen.getByText("Usage readings")).toBeDefined();
   });
 
+  it("keeps a disabled agent to its name and enable switch", async () => {
+    setup([claude, { ...codex, enabled: false, models: [], problem: "codex is not installed" }]);
+    expect(await screen.findByRole("switch", { name: "Enable Codex" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Configure Codex" })).toBeNull();
+    expect(screen.queryByText("codex is not installed")).toBeNull();
+  });
+
   it("disables the delegation switch with the adapter's refusal", async () => {
     setup([claude, codex]);
     fireEvent.click(await screen.findByRole("button", { name: "Configure Codex" }));

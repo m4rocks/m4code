@@ -1,5 +1,5 @@
 import { ChevronDown, ExternalLink, Gauge, TrendingDown, TrendingUp } from "lucide-react";
-import { Fragment, type ReactNode } from "react";
+import { type ReactNode } from "react";
 import { toast } from "sonner";
 
 import { HarnessLogo } from "@/components/HarnessLogo";
@@ -44,15 +44,16 @@ import { wakeTimeLabel } from "./sessionList.logic";
  * Under a finger each row is one target whose details hold both of its windows.
  */
 
-const LABEL_COLUMN = "w-[60px] shrink-0";
+const LABEL_COLUMN = "w-[74px] shrink-0";
 
 /** After this long a reading is shown dim: the reset time stays true, but the share may have moved. */
 const STALE_AFTER_MS = 15 * 60_000;
 
-/** Where a provider's usage lives, for the one link the footer carries. */
+/** Agents without live readings link to the provider instead. */
 const DASHBOARDS: Partial<Record<Harness, string>> = {
   claude: "https://claude.ai/settings/usage",
   opencode: "https://opencode.ai/console",
+  vibe: "https://admin.mistral.ai/organization/usage",
   antigravity: "https://antigravity.google.com/remote?settingsOpen=true&settingsScreen=Models",
 };
 
@@ -279,6 +280,22 @@ const SHORT_NAME: Record<Harness, string> = {
   vibe: "Mistral",
 };
 
+function DashboardLink({ harness, url }: { harness: Harness; url: string }) {
+  const platform = usePlatform();
+  return (
+    <button
+      type="button"
+      aria-label={`${harnessLabel(harness)} usage dashboard`}
+      onClick={() => void platform?.openExternal(url)}
+      className="flex h-6 min-w-0 items-center gap-2.5 rounded-md text-[12.5px] text-muted-foreground outline-none hover:bg-row-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring max-md:h-8"
+    >
+      <SourceName harness={harness} poolName={null} />
+      <span className="min-w-0 flex-1 truncate text-left">Usage dashboard</span>
+      <ExternalLink aria-hidden className="size-3 shrink-0" />
+    </button>
+  );
+}
+
 function SourceName({ harness, poolName, title }: { harness: Harness; poolName: string | null; title?: string }) {
   return (
     <span className={cn(LABEL_COLUMN, "truncate text-left text-[12.5px] text-muted-foreground")} title={title}>
@@ -388,7 +405,6 @@ export function UsageFooter() {
   const settings = useAppStore((state) => state.settings);
   const left = settingChoice(settings, "usage_display", ["used", "left"] as const, "used") === "left";
   const now = useNow();
-  const platform = usePlatform();
   const touch = useMediaQuery(TOUCH_QUERY);
 
   // As the old app's foot read it: an enabled harness whose adapter can read limits gets its bars, and one that cannot
@@ -440,12 +456,22 @@ export function UsageFooter() {
     </>
   );
 
+  const usageRows = rows.map(({ harness, bars, dashboard }) => {
+    if (!bars) return dashboard && <DashboardLink key={harness} harness={harness} url={dashboard} />;
+    if (!open) return <BriefRow key={harness} harness={harness} windows={windows} left={left} now={now} onOpen={toggle} />;
+    return (
+      <div key={harness} className={cn("flex flex-col", !touch && "gap-2.5")}>
+        {poolsOf(harness).map((pool) => (
+          <SourceRow key={pool.key} harness={harness} pool={pool} left={left} now={now} touch={touch} />
+        ))}
+      </div>
+    );
+  });
+
   if (!open) {
     return (
       <footer aria-label="Usage" className="mx-2 mb-2 flex shrink-0 flex-col px-1.5 py-1">
-        {rows.filter((row) => row.bars).map((row) => (
-          <BriefRow key={row.harness} harness={row.harness} windows={windows} left={left} now={now} onOpen={toggle} />
-        ))}
+        {usageRows}
       </footer>
     );
   }
@@ -472,30 +498,7 @@ export function UsageFooter() {
         </Button>
       </div>}
 
-      {rows.map((row) => (
-        <Fragment key={row.harness}>
-          {row.bars ? (
-            <div className={cn("flex flex-col", !touch && "gap-2.5")}>
-              {poolsOf(row.harness).map((pool) => (
-                <SourceRow key={pool.key} harness={row.harness} pool={pool} left={left} now={now} touch={touch} />
-              ))}
-            </div>
-          ) : (
-            <div className="flex items-center gap-2.5">
-              <SourceName harness={row.harness} poolName={null} />
-              <button
-                type="button"
-                data-touch="off"
-                onClick={() => void platform?.openExternal(row.dashboard ?? "")}
-                className="flex h-6 min-w-0 flex-1 items-center justify-between gap-1 rounded-[3px] text-[12.5px] text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
-              >
-                <span className="min-w-0 truncate">Usage dashboard</span>
-                <ExternalLink aria-hidden className="size-[11.5px] shrink-0" />
-              </button>
-            </div>
-          )}
-        </Fragment>
-      ))}
+      {usageRows}
     </footer>
   );
 }

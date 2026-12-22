@@ -3,6 +3,7 @@ import { useMemo, useState } from "react";
 
 import { cn } from "@/lib/utils";
 import { usePlatform } from "@/platform/usePlatform";
+import { useSelection } from "@/runtime/selection";
 import { useAppStore } from "@/runtime/store";
 import { SessionList } from "@/sessions/SessionList";
 import { startNewSession } from "@/sessions/newSession";
@@ -18,6 +19,7 @@ import { UsageFooter } from "./UsageFooter";
  * and project, and usage limits at the foot.
  */
 export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } = {}) {
+  const home = useSelection((state) => state.threadId === null);
   const [filter, setFilter] = useState("");
 
   const waiting = useAppStore((state) =>
@@ -91,7 +93,13 @@ export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } 
             startNewSession(null);
             onOpenSession?.();
           }}
-          className="flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2.5 text-[14px] text-muted-foreground outline-none transition-colors hover:bg-row-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+          aria-current={home ? "page" : undefined}
+          className={cn(
+            "flex h-8 w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 text-[14px] outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring",
+            home && onOpenSession === undefined
+              ? "w-[calc(100%+var(--spacing)*2)] rounded-r-none bg-background pr-[calc(var(--spacing)*4.5)]"
+              : "text-muted-foreground hover:bg-row-hover hover:text-foreground",
+          )}
         >
           <Plus aria-hidden className="size-[15px]" />
           <span className="flex-1 text-left">New session</span>

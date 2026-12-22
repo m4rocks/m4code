@@ -136,6 +136,9 @@ fn checks(host: &Host) -> Result<Value, RpcError> {
 }
 
 fn enable_tailscale_https(host: &Host) -> Result<Value, RpcError> {
+    if !host.settings().tailscale_serve {
+        return Err(RpcError::new(ErrorCode::Failed, "Turn on Remote access in Settings > Devices and restart m4code first."));
+    }
     let ts = server::tailscale_info();
     if !ts.installed {
         return Err(RpcError::new(ErrorCode::Unsupported, "Tailscale is not installed on this machine."));

@@ -181,7 +181,12 @@ pub async fn serve(host: Arc<Host>, addr: SocketAddr, allow_any_bind: bool) -> R
     }
     let listener = tokio::net::TcpListener::bind(addr).await.map_err(|e| format!("Could not listen on {addr}: {e}"))?;
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
-    let app = router(host);
+    // A previous background Serve rule can still forward to a reused loopback port after restart.
+    let local_only = addr.ip().is_loopback() && !host.settings().tailscale_serve;
+    let mut app = router(host);
+    if local_only {
+        app = app.layer(axum::middleware::from_fn(local_requests_only));
+    }
     // A loopback host gets its tailnet address later, from `host::expose_on_tailnet`, once Tailscale is up.
     let remote_addr = if addr.ip().is_loopback() { None } else { Some(addr) };
     let task = tokio::spawn(async move {
@@ -190,6 +195,16 @@ pub async fn serve(host: Arc<Host>, addr: SocketAddr, allow_any_bind: bool) -> R
         }
     });
     Ok((Bound { addr, remote_addr }, task))
+}
+
+async fn local_requests_only(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let headers = req.headers();
+    if ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "tailscale-user-login"]
+        .iter().any(|key| headers.contains_key(*key))
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    next.run(req).await
 }
 
 pub fn is_safe_bind(addr: &SocketAddr) -> bool {
@@ -944,6 +959,22 @@ mod tests {
         let installer_lock = installing.await.unwrap().unwrap();
         assert!(crate::datadir::lock(dir.path(), Duration::ZERO).unwrap().is_none());
         drop(installer_lock);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn disabling_remote_access_rejects_forwarded_requests_but_keeps_local_access() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::open(dir.path().to_owned()).unwrap();
+        assert!(host.settings().tailscale_serve);
+        host.set_setting("tailscale_serve", json!(false)).unwrap();
+        let (bound, server) = serve(host, "127.0.0.1:0".parse().unwrap(), false).await.unwrap();
+        tokio::task::spawn_blocking(move || {
+            let url = format!("http://{}/.well-known/m4code/host", bound.addr);
+            assert!(ureq::get(&url).call().is_ok());
+            let response = ureq::get(&url).header("x-forwarded-for", "100.64.0.2").call();
+            assert!(matches!(response, Err(ureq::Error::StatusCode(403))));
+        }).await.unwrap();
         server.abort();
     }
 

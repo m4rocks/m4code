@@ -38,12 +38,7 @@ export function GeneralSection({
   const creditAgents = !settingFlag(sharedSettings, "disable_agent_attribution", false);
   const wakeLock = settingFlag(hostSettings, "wake_lock", true);
   const closeToTray = settingFlag(hostSettings, "close_to_tray", true);
-  const tailscaleServe = settingFlag(hostSettings, "tailscale_serve", true);
   const startOnLogin = settingFlag(hostSettings, "start_on_login", false);
-  const startBeforeLogin = settingFlag(hostSettings, "start_before_login", false);
-  // Only a host that can start before anyone signs in offers to.
-  const bootable = useAppStore((state) =>
-    ((hostId && state.environments[hostId]?.welcome) || state.welcome)?.host.capabilities.includes("start-before-sign-in") ?? false);
   const shell = settingText(hostSettings, "shell");
 
   const localAction = (ariaLabel: string) => (
@@ -162,32 +157,6 @@ export function GeneralSection({
               aria-label="Start at sign-in"
               checked={startOnLogin}
               onCheckedChange={(next) => writeSetting("start_on_login", next, hostId)}
-            />
-          }
-        />
-        {(bootable || startBeforeLogin) && (
-        <SettingRow
-          label="Start before sign-in"
-          description="Run sessions from the moment this computer boots."
-          onReset={startBeforeLogin ? () => writeSetting("start_before_login", false, hostId) : undefined}
-          control={
-            <Switch
-              aria-label="Start before sign-in"
-              checked={startBeforeLogin}
-              onCheckedChange={(next) => writeSetting("start_before_login", next, hostId)}
-            />
-          }
-        />
-        )}
-        <SettingRow
-          label="Expose over Tailscale HTTPS"
-          description="Let paired phones and browsers reach this computer."
-          onReset={!tailscaleServe ? () => writeSetting("tailscale_serve", true, hostId) : undefined}
-          control={
-            <Switch
-              aria-label="Expose over Tailscale HTTPS"
-              checked={tailscaleServe}
-              onCheckedChange={(next) => writeSetting("tailscale_serve", next, hostId)}
             />
           }
         />

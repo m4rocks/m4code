@@ -755,13 +755,13 @@ export function Composer({
                 tone="warning"
                 title={
                   remoteHost?.away === "needsHttps"
-                    ? `${offlineHostName} is up, but a browser can only open it over Tailscale HTTPS, which it does not serve yet.`
+                    ? `${offlineHostName} is up, but a browser can only open it over HTTPS. Check Remote access in Settings > Devices.`
                     : undefined
                 }
               >
                 <span className="font-medium text-foreground">{offlineHostName}</span>{" "}
                 {remoteHost?.away === "needsHttps"
-                  ? "needs Tailscale HTTPS to open here."
+                  ? "needs HTTPS to open here."
                   : remoteHost?.away === "notConnected"
                     ? "is not connected here yet."
                     : checkpoint !== null

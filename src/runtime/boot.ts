@@ -345,7 +345,7 @@ export async function connectDiscoveredPeer(
     const normalized = normalizeHostUrl(invite.address);
     if (!normalized) return fail(`Invalid address for ${invite.hostName}`, invite.address);
     if (!pageCanReach(normalized.wsUrl)) {
-      return fail(`Cannot reach ${invite.hostName} from this page`, "Turn on Tailscale HTTPS on that desktop to connect from a browser.");
+      return fail(`Cannot reach ${invite.hostName} from this page`, "Check Remote access in Settings > Devices on that desktop. Browser connections require HTTPS.");
     }
     const label =
       platform.kind === "desktop"

@@ -35,7 +35,10 @@ import { Input } from "@/ui/input";
 import { Label } from "@/ui/label";
 import { Spinner } from "@/ui/spinner";
 
-import { SettingsSection } from "../rows";
+import { Switch } from "@/ui/switch";
+import { DeviceScopeSelect, SettingRow, SettingsSection, type SettingsEnv } from "../rows";
+import { settingFlag } from "../settings.logic";
+import { writeSetting } from "../writer";
 import { formatPairCode, momentLabel, remainingLabel } from "../settings.logic";
 import { DevicesMap, type SelectedMapTarget } from "./DevicesMap";
 import { QrCode } from "./QrCode";
@@ -131,7 +134,7 @@ function PairingPanel({ pairing }: { pairing: Pairing }) {
           </>
         ) : (
           <div className="flex size-44 items-center rounded-lg bg-inset p-3 text-center text-[12.5px] text-muted-foreground">
-            Turn on Tailscale HTTPS for this machine to pair a phone by scanning.
+            Remote access needs HTTPS to pair a phone by scanning.
           </div>
         )}
       </div>
@@ -158,7 +161,13 @@ function PairingPanel({ pairing }: { pairing: Pairing }) {
   );
 }
 
-export function DevicesSection() {
+export function DevicesSection({ envs = [], hostId, onPickHost }: {
+  envs?: SettingsEnv[];
+  hostId?: string | null;
+  onPickHost?: (id: string) => void;
+} = {}) {
+  const settings = useAppStore((state) => hostId && state.environments[hostId] ? state.environments[hostId].settings : state.settings);
+  const remote = settingFlag(settings, "tailscale_serve", true);
   const [view, setView] = useState<"list" | "map">("list");
   const isDesktop = usePlatform()?.kind === "desktop";
   const queryClient = useQueryClient();
@@ -553,6 +562,19 @@ export function DevicesSection() {
 
   return (
     <div className="mx-4 mt-1 flex min-h-0 md:mx-6 flex-1 flex-col gap-2.5">
+      <SettingRow
+        label="Remote access"
+        description="Let other devices connect over Tailscale. Restart m4code to apply changes."
+        onReset={!remote ? () => writeSetting("tailscale_serve", true, hostId) : undefined}
+        control={
+          <>
+            {envs.length > 1 && hostId && onPickHost && (
+              <DeviceScopeSelect envs={envs} hostId={hostId} onPickHost={onPickHost} ariaLabel="Device for remote access" compact className="w-[152px]" />
+            )}
+            <Switch aria-label="Remote access" checked={remote} onCheckedChange={(next) => writeSetting("tailscale_serve", next, hostId)} />
+          </>
+        }
+      />
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div role="group" aria-label="View" className="flex rounded-md bg-inset p-0.5">
           {([["list", List, "List"], ["map", Network, "Map"]] as const).map(([value, Icon, name]) => (
@@ -619,9 +641,9 @@ export function DevicesSection() {
                 {normalizedRemote ? (
                   <>Connects to <span className="font-mono">{machineLabel(normalizedRemote.displayHost)}</span></>
                 ) : remoteHost.trim() ? (
-                  tailnet ? "Use the name Tailscale shows for that machine." : "Use its full .ts.net name or its 100.x Tailscale address."
+                  tailnet ? "Use the computer’s name." : "Use its full .ts.net name or its 100.x address."
                 ) : (
-                  "The name it has in Tailscale."
+                  "Enter the computer’s name."
                 )}
               </p>
             </div>

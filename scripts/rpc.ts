@@ -306,7 +306,7 @@ async function main() {
     throw new Error("expected one compaction after the threshold");
   }
   step("Antigravity compacted once at 1k without an idle timer");
-  await client.call("settings.set", { updates: [{ path: "auto_compact_k", value: 100 }] });
+  await client.call("settings.set", { updates: [{ path: "auto_compact_k", value: 400 }] });
 
   // Typing: every character is its own call, so the host must keep them in the order the socket had them.
   if (process.platform !== "win32") {

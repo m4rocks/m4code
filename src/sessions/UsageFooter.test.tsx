@@ -63,6 +63,18 @@ afterEach(() => {
 });
 
 describe("UsageFooter", () => {
+  it.each([true, false])("links both dashboard-only agents when usageOpen is %s", (usageOpen) => {
+    useShellLayout.setState({ usageOpen });
+    useAppStore.setState({ harnesses: [
+      { ...claudeHarness(), harness: "vibe", name: "Mistral Vibe", capabilities: [] },
+      { ...claudeHarness(), harness: "opencode", name: "OpenCode", capabilities: [] },
+    ] });
+    render(<UsageFooter />);
+    for (const name of ["Mistral Vibe", "OpenCode"]) {
+      expect(screen.getByRole("button", { name: `${name} usage dashboard` })).toBeTruthy();
+    }
+  });
+
   it("folds to each agent's tightest window, and unfolds from its line", () => {
     useShellLayout.setState({ usageOpen: false });
     useAppStore.setState({ usage: [

@@ -132,9 +132,17 @@ function HarnessRow({
       />
     );
   }
+  if (!config.enabled) {
+    return (
+      <SettingRow
+        label={<HarnessName harness={harness} name={name} enabled={false} />}
+        control={<Switch aria-label={`Enable ${name}`} checked={false} onCheckedChange={onToggle} />}
+      />
+    );
+  }
   const status = statusLine(config);
   const names = pickedNames(config);
-  const showPicked = config.enabled && config.delegation.on && names.length > 0;
+  const showPicked = config.delegation.on && names.length > 0;
   // Older paired hosts may not include `setup` on `HarnessConfig`.
   const setup = config.setup as HarnessConfig["setup"] | undefined;
   const accountSummary =
@@ -184,9 +192,9 @@ function HarnessRow({
             Configure
           </Button>
           <Switch
-            aria-label={`${config.enabled ? "Disable" : "Enable"} ${name}`}
+            aria-label={`Disable ${name}`}
             checked={config.enabled}
-            disabled={config.enabled && !canDisable}
+            disabled={!canDisable}
             onCheckedChange={onToggle}
           />
         </>

@@ -55,7 +55,7 @@ const STEPS = [
 const HIGHLIGHTS = [
   { icon: Terminal, title: "Coding agents", desc: "Detect installed CLIs and choose which to enable." },
   { icon: Wrench, title: "CLI tools", desc: "Check Git, Node.js, GitHub CLI, and editors." },
-  { icon: Shield, title: "Tailscale access", desc: "Connect from your phone or another desktop privately." },
+  { icon: Shield, title: "Remote access", desc: "Connect from your phone or another desktop privately." },
 ] as const;
 
 interface Props {
@@ -178,7 +178,7 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
       .enableTailscaleHttps(hostId)
       .then((updated) => {
         setTailscaleOverride(updated);
-        toast.success("Tailscale HTTPS enabled");
+        toast.success("HTTPS enabled");
       })
       .catch((err: unknown) => setTailscaleError(messageOf(err)))
       .finally(() => setEnablingHttps(false));
@@ -426,8 +426,8 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
           {step === 3 && (
             <div className="flex flex-1 flex-col gap-3">
               <StepHeader
-                title="Remote access via Tailscale"
-                description="Remote devices connect exclusively over your private Tailscale network — never exposed to the public internet."
+                title="Remote access"
+                description="Other devices connect over your private Tailscale network. Manage access in Settings > Devices."
                 busy={checksQuery.isFetching}
                 onRecheck={handleRecheckTools}
               />
@@ -447,7 +447,7 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
                             ? tailscale.connected
                               ? `Connected${tailscale.ipv4 ? ` · ${tailscale.ipv4}` : ""}`
                               : "Installed, but not connected to your tailnet."
-                            : "Optional — install Tailscale to access m4code from your phone or other desktops."}
+                            : "Install Tailscale to connect from another device."}
                         </span>
                       </div>
                       <StatusBadge
@@ -460,7 +460,7 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
                       <div className="flex min-w-0 flex-col gap-0.5">
                         <div className="flex items-center gap-1.5">
                           <Lock aria-hidden className="size-3.5 text-muted-foreground" />
-                          <span className="text-sm font-medium text-foreground">Tailscale HTTPS</span>
+                          <span className="text-sm font-medium text-foreground">HTTPS</span>
                         </div>
                         <span className="text-xs text-muted-foreground">
                           {tailscale.httpsUrl
@@ -479,7 +479,7 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
                   {tailscale.httpsUrl ? (
                     <div className="flex items-center gap-2 rounded-lg bg-background/60 px-3 py-2">
                       <code className="min-w-0 flex-1 truncate font-mono text-xs text-foreground">{tailscale.httpsUrl}</code>
-                      <Button type="button" size="icon-xs" variant="ghost" aria-label="Copy Tailscale HTTPS URL" onClick={() => copyHttpsUrl(tailscale.httpsUrl!)}>
+                      <Button type="button" size="icon-xs" variant="ghost" aria-label="Copy HTTPS URL" onClick={() => copyHttpsUrl(tailscale.httpsUrl!)}>
                         {copiedUrl ? <Check aria-hidden className="size-3.5 text-state-open" /> : <Copy aria-hidden className="size-3.5" />}
                       </Button>
                     </div>
@@ -507,7 +507,7 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
                   ) : !tailscale.installed ? (
                     <div className="flex items-center justify-between gap-2 rounded-lg bg-background/60 px-3 py-2.5">
                       <span className="text-xs text-muted-foreground">
-                        You can skip this for now and enable Tailscale any time in Settings → Devices.
+                        You can skip this and set up remote access later.
                       </span>
                       <Button type="button" size="sm" variant="outline" onClick={() => openLink("https://tailscale.com/download")} className="shrink-0 gap-1 text-xs">
                         Get Tailscale
