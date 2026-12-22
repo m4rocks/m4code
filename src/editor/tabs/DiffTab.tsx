@@ -543,7 +543,7 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
       )}
       {cwd !== null && open.length > 0 && (
         <CommitBar cwd={cwd} hostId={hostId} branch={git.status?.branch ?? null} paths={committedPaths(chosen)}
-          count={chosen.length} of={open.length} onDone={refresh} />
+          count={chosen.length} of={open.length} quiet={written.length > 0} onDone={refresh} />
       )}
     </div>
   );

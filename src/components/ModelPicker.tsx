@@ -323,9 +323,8 @@ export function ModelPicker({
     selectedTopIndex < 0 && favoriteSet.has(selectedKey) && modelByKey.has(selectedKey)
       ? `fav:${selectedKey}`
       : selectedKey;
-  // A spent agent goes last and reads dim: picking it only waits for its reset.
+  // A spent agent reads dim: picking it only waits for its reset.
   const spent = (harness: Harness) => picker.usage !== undefined && (agentRoom(picker.usage, harness, openedAt)?.used ?? 0) >= 100;
-  const byRoom = [...byHarness(picker.models)].sort((a, b) => Number(spent(a[0].harness)) - Number(spent(b[0].harness)));
   const hasFooter = picker.thinking !== null;
   const isComposer = appearance === "composer";
   const isDisabled = disabled || (picker.models.length === 0 && topOptions.length === 0 && picker.thinking === null);
@@ -443,7 +442,7 @@ export function ModelPicker({
                 <CommandSeparator />
               </>
             ) : null}
-            {byRoom.map((group) => (
+            {byHarness(picker.models).map((group) => (
               <CommandGroup key={group[0].harness} className={cn(spent(group[0].harness) && "[&_[cmdk-group-items]]:opacity-55")} heading={
                 <span className="flex w-full items-center gap-1.5">
                   <HarnessLogo harness={group[0].harness} className="size-3.5 shrink-0" />

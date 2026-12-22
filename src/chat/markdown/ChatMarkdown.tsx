@@ -21,6 +21,7 @@ import { stripSuggestionsFences } from "./suggestions.logic";
 import { getCachedHighlight, highlightCode } from "./highlight";
 import { githubItem, isLocalFileHref, linkTarget } from "./link.logic";
 import { markdownBlocks } from "./markdown.logic";
+import { useNarrow } from "@/hooks/useMediaQuery";
 import { useThemeMode } from "@/hooks/useThemeMode";
 
 const REMARK_PLUGINS = [remarkGfm];
@@ -50,7 +51,10 @@ function FencedCode({ language, code }: { language: string; code: string }) {
   const [highlighted, setHighlighted] = useState<{ code: string; look: string; html: string } | null>(null);
   const look = `${theme}\u0000${language}`;
   const [copied, setCopied] = useState(false);
-  const [wrap, setWrap] = useState(false);
+  // A phone has no room to scroll a line sideways beside the page itself.
+  const narrow = useNarrow();
+  const [chosen, setWrap] = useState<boolean | null>(null);
+  const wrap = chosen ?? narrow;
 
   useEffect(() => {
     if (cached !== null) return;

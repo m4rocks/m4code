@@ -39,7 +39,7 @@ const TerminalPane = lazyWarm(() => import("@/terminal/TerminalPane").then((m) =
 const CommandPalette = lazy(() => import("./commands/CommandPalette").then((m) => ({ default: m.CommandPalette })));
 
 /** The session rail's width (`SessionRail`). */
-const RAIL_WIDTH = 92;
+const RAIL_WIDTH = 112;
 
 /**
  * The window: top bar, connection state, the desktop panes, the palette, and on mobile a two-page flow (`sessions` →

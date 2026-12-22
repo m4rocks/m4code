@@ -12,7 +12,7 @@ import { Textarea } from "@/ui/textarea";
  * The foot of a review: a message, and the commit of the files ticked above it. An empty message is written by the
  * text generation model as part of the commit, as the side panel's one press does.
  */
-export function CommitBar({ cwd, hostId, branch, paths, count, of, onDone }: {
+export function CommitBar({ cwd, hostId, branch, paths, count, of, quiet, onDone }: {
   cwd: string;
   hostId: string | null;
   branch: string | null;
@@ -20,6 +20,8 @@ export function CommitBar({ cwd, hostId, branch, paths, count, of, onDone }: {
   paths: string[];
   count: number;
   of: number;
+  /** Comments wait to be sent, so committing is not the next step. */
+  quiet: boolean;
   onDone: () => void;
 }) {
   const [message, setMessage] = useState("");
@@ -78,7 +80,7 @@ export function CommitBar({ cwd, hostId, branch, paths, count, of, onDone }: {
           {busy === "push" ? <Spinner /> : <ArrowUpFromLine aria-hidden />}
           Commit &amp; Push
         </Button>
-        <Button type="submit" size="sm" disabled={!idle}>
+        <Button type="submit" size="sm" variant={quiet ? "secondary" : "default"} disabled={!idle}>
           {busy === "commit" ? <Spinner /> : <GitCommitHorizontal aria-hidden />}
           Commit
         </Button>

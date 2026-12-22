@@ -333,8 +333,8 @@ function Changes({ cwd, hostId, threadStatus }: ReturnType<typeof useTargetFolde
   if (threadId !== null && dirty && own.length === 0) {
     return (
       <Panel className="flex-row items-center gap-2 py-1.5">
-        <span className="min-w-0 flex-1 truncate px-2.5 text-[13px] text-muted-foreground">
-          {files.length} {files.length === 1 ? "file" : "files"} changed outside this session
+        <span title="Changed in this folder by you or another session" className="min-w-0 flex-1 truncate px-2.5 text-[13px] text-muted-foreground">
+          {files.length} other {files.length === 1 ? "change" : "changes"} here
         </span>
         <Button type="button" size="xs" variant="ghost" className="h-7" onClick={review}>Review</Button>
       </Panel>

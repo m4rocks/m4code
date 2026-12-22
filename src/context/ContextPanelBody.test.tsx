@@ -225,7 +225,7 @@ describe("ContextPanelBody", () => {
     useAppStore.setState({ threads: { t1: thread({ cwd: "/work/others" }) }, details: { t1: { entries: [], state: state() } } });
     host.gitStatus.mockResolvedValue({ branch: "main", upstream: "origin/main", ahead: 0, behind: 0, files: [{ path: "a.ts", status: " M", added: 1, removed: 0 }] } as never);
     draw();
-    await waitFor(() => expect(screen.getByText("1 file changed outside this session")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("1 other change here")).toBeTruthy());
     expect(screen.queryByRole("button", { name: /Commit/ })).toBeNull();
   });
 

@@ -199,7 +199,7 @@ export function SubagentPane({
 
   return (
     <SplitPaneFrame
-      className={own ? "bg-background" : undefined}
+      className={own ? "border-l-2 border-panel-border bg-background focus-within:border-info/70" : undefined}
       header={
         <SplitPaneHeader
           icon={<HarnessLogo harness={harness} size={15} className={harnessColorClass(harness)} />}

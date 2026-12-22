@@ -46,6 +46,9 @@ function chosenCount(fields: ElicitationField[], answers: Record<string, Answer>
   }, 0);
 }
 
+/** A keycap shows where its key works: in a pane's card only while that card has the focus. */
+const KEYCAP = "in-data-[pending-request=pane]:not-group-focus-within/card:hidden";
+
 /** The card's keys. One in a pane takes them only while focused, so only then does it show them. */
 function Hints({ embedded, children }: { embedded: boolean; children: React.ReactNode }) {
   return (
@@ -84,7 +87,7 @@ function OptionRow({
       )}
     >
       {/* The keycap, the title's first line and the indicator share one 20px line, so they centre on each other. */}
-      <Kbd className={cn("shrink-0", checked && "bg-primary text-primary-foreground")}>
+      <Kbd className={cn("shrink-0", KEYCAP, checked && "bg-primary text-primary-foreground")}>
         {String(index + 1)}
       </Kbd>
       <span className="flex min-w-0 flex-1 flex-col">
@@ -151,7 +154,7 @@ function ApprovalButton({ index, name, title, tone, onChoose }: {
       )}
     >
       {name}
-      <Kbd className={cn("shrink-0", tone === "primary" && "bg-primary-foreground/15 text-primary-foreground")}>{String(index + 1)}</Kbd>
+      <Kbd className={cn("shrink-0", KEYCAP, tone === "primary" && "bg-primary-foreground/15 text-primary-foreground")}>{String(index + 1)}</Kbd>
     </Button>
   );
 }

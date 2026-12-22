@@ -265,7 +265,7 @@ export function ComponentGraph({ level, files, opens, selected, find, onOpen, on
           nodeTypes={NODE_TYPES}
           edgeTypes={EDGE_TYPES}
           fitView
-          fitViewOptions={{ padding: FIT_PADDING, maxZoom: 1.1 }}
+          fitViewOptions={{ padding: FIT_PADDING, maxZoom: 0.85 }}
           minZoom={0.25}
           maxZoom={1.6}
           nodesConnectable={false}
@@ -278,7 +278,7 @@ export function ComponentGraph({ level, files, opens, selected, find, onOpen, on
           onPaneClick={() => onInspect(null)}
         >
           <Background variant={BackgroundVariant.Dots} gap={18} size={1} color="var(--border)" />
-          <FitViewOnChange signature={signature} padding={FIT_PADDING} maxZoom={1.1} />
+          <FitViewOnChange signature={signature} padding={FIT_PADDING} maxZoom={0.85} />
           <Controls
             showInteractive={false}
             position="bottom-right"

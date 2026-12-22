@@ -32,7 +32,7 @@ function RailItem({ thread }: { thread: SessionThread }) {
             <StatusIndicator thread={thread} unread={unread} />
             <HarnessLogo harness={thread.harness} className="size-3" />
           </span>
-          <span className={cn("line-clamp-2 text-[12.5px] leading-[1.3] wrap-anywhere", selected ? "text-foreground" : "text-muted-foreground")}>{thread.title}</span>
+          <span className={cn("line-clamp-3 text-[12.5px] leading-[1.3] wrap-anywhere", selected ? "text-foreground" : "text-muted-foreground")}>{thread.title}</span>
         </button>
       </TooltipTrigger>
       <TooltipContent side="right" className="max-w-72">
@@ -51,7 +51,7 @@ export function SessionRail() {
   const rows = useMemo(() => buildSessionList(list, placedAt, NOTHING_OPEN), [list, placedAt]);
   return (
     <TooltipProvider delayDuration={150}>
-      <nav aria-label="Sessions" className="scroll-thin flex w-[92px] shrink-0 flex-col gap-1 overflow-y-auto px-1.5 pb-1">
+      <nav aria-label="Sessions" className="scroll-thin flex w-[112px] shrink-0 flex-col gap-1 overflow-y-auto px-1.5 pb-1">
         {rows.flatMap((row) => (row.kind === "thread" && row.depth === 0 ? [<RailItem key={row.thread.id} thread={row.thread} />] : []))}
       </nav>
     </TooltipProvider>

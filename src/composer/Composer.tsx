@@ -826,7 +826,7 @@ export function Composer({
             <MessageEditor
               ref={editorRef}
               label={threadId === null ? "First message" : beside ? "Message the session beside" : "Message the agent"}
-              placeholder={answers !== null ? "Or type your own answer…" : state?.pending.length ? "Or send the agent a message instead…" : "Ask anything…"}
+              placeholder={answers !== null ? "Or type your own answer…" : state?.pending.length ? "Or send the agent a message instead…" : !working ? "Ask anything…" : primaryFollowUp === "steer" ? "Steer the agent while it works…" : "Queue a message for after this turn…"}
               enterKeyHint={narrow ? "enter" : "send"}
               initial={initial}
               // A waiting request answers to the digits, which a focused box would take as text.
