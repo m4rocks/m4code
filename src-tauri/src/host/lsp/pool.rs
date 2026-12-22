@@ -902,6 +902,9 @@ stdin.on("data", (chunk) => {
         )
         .unwrap();
 
+        // A CI runner's first launch of node can take most of the initialize timeout, so pay that before timing it.
+        assert!(tokio::process::Command::new(&node).args(["-e", ""]).status().await.unwrap().success());
+
         let client = PoolClient::start_with("Fake", dir.path().to_path_buf(), node, vec![script.to_string_lossy().into_owned()], Duration::from_secs(20))
             .await
             .unwrap();
