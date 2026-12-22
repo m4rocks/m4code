@@ -38,7 +38,6 @@ pub fn parse_subscription(endpoint: &str, p256dh: &str, auth: &str, vapid_privat
     };
     let subscription = PushSubscription {
         endpoint: endpoint.to_string(),
-        device_id: String::new(),
         p256dh: decode("p256dh", p256dh, 65)?,
         auth: decode("auth", auth, 16)?,
         vapid_private: decode("vapidPrivate", vapid_private, 32)?,
