@@ -30,7 +30,7 @@ import { CHAT_MIN_WIDTH, hidesLeft, loadWidth, splitMinWidth, useShellLayout } f
 import { PaneLayout } from "./PaneLayout";
 import { RightOverlay } from "./RightOverlay";
 import { SplitPaneRoot } from "./SplitPane";
-import { TopBar } from "./TopBar";
+import { TopBar, WindowButtons } from "./TopBar";
 import { useMobileNavigation, type MobilePage } from "./useMobileNavigation";
 
 const TerminalPane = lazyWarm(() => import("@/terminal/TerminalPane").then((m) => m.TerminalPane));
@@ -88,6 +88,8 @@ export function Shell() {
   const rightMinWidth = (!narrow && leftOpen ? loadWidth("left") : 0) + loadWidth("cards") + CHAT_MIN_WIDTH;
   const rightFits = useWindowMinWidth(rightMinWidth) && !narrow;
   const splitFits = useWindowMinWidth(leftWidth + splitMinWidth(split) + CHAT_MIN_WIDTH) && !narrow;
+  const rightOpen = useShellLayout((state) => state.rightOpen);
+  const rightShown = rightFits && rightOpen && split === null;
   // The code editor is hidden on mobile viewports; keep GitHub and subagent overlays available.
   const splitActive = split !== null && !(narrow && split.kind === "editor");
 
@@ -254,8 +256,8 @@ export function Shell() {
   return (
     <div
       className={cn(
-        "flex h-full min-h-0 flex-col bg-background",
-        narrow ? "fixed inset-x-0 top-0" : "relative",
+        "flex h-full min-h-0 flex-col",
+        narrow ? "fixed inset-x-0 top-0 bg-background" : "relative bg-sidebar",
       )}
       // The bottom inset is `[data-shell]` in theme.css: it gives way while the keyboard is up.
       data-shell=""
@@ -295,6 +297,7 @@ export function Shell() {
               <>
                 <TopBar
                   narrow={narrow}
+                  windowButtons={!rightShown}
                   onOpenLeft={() => {
                     if (!narrow) {
                       useShellLayout.getState().toggleLeft();
@@ -308,6 +311,9 @@ export function Shell() {
                 />
                 <ConnectionBanner />
               </>
+            }
+            rightTop={
+              <div data-tauri-drag-region className="flex min-h-[var(--panel-gap)] shrink-0 justify-end [&>div]:h-8"><WindowButtons /></div>
             }
             left={<SessionsPanel />}
             rail={railShown ? <SessionRail /> : null}

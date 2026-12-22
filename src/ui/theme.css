@@ -3,9 +3,9 @@
  * semantic set plus the roles m4code adds (panels, diffs, GitHub states, harnesses, the terminal palette).
  * Components stay stock and read these tokens; nothing outside this file invents a color.
  *
- * The dark palette began as the old app's, with its surfaces since set further apart. The shell is one flat
- * surface — top bar, conversation and sidebar share the window colour — and only the right sidebar stacks cards
- * on it. The type is Geist. `data-theme` picks one; `system` follows `prefers-color-scheme`.
+ * The dark palette began as the old app's, with its surfaces since set further apart. The shell is one
+ * ground (`--sidebar`) that carries the session list and the right sidebar, with the conversation as a darker sheet on
+ * it (`--background`); the open session's row is the sheet's colour and runs into it. The type is Geist. `data-theme` picks one; `system` follows `prefers-color-scheme`.
  */
 
 @import "tailwindcss";
@@ -203,13 +203,14 @@
   --shimmer-text-fill: currentColor;
 }
 
-/* Metrics: panels are cards in a gutter, not flush panes on one surface. Sized for comfort rather than the old
-   app's density: a 40px top bar that holds 28px buttons, an 8px gutter, 10px card corners. */
+/* Metrics. Sized for comfort rather than the old app's density: a 44px top bar that holds 28px buttons, an 8px gutter
+   around the sheet, 14px sheet corners and 10px card corners. */
 :root {
   --radius: 0.625rem;
-  --topbar-h: 40px;
+  --topbar-h: 44px;
   --panel-gap: 8px;
   --panel-radius: 10px;
+  --sheet-radius: 14px;
 }
 
 /* shadcn's neutral theme (preset bIkeymG), dark first: the app's default. */
@@ -220,7 +221,7 @@
   /* Surfaces: flat tonal steps separate regions by color rather than borders or shadows. */
   --window: #101011;
   --background: #101011;
-  --sidebar: #161617;
+  --sidebar: #1e1e21;
   --inset: #0c0c0d;
   --card: #1e1e21;
   --card-header: #27272b;
@@ -243,8 +244,8 @@
   --muted: #2b2b30;
   --accent: #2e2e33;
   --accent-foreground: #f0f0f0;
-  --row-hover: #1f1f21;
-  --row-active: #2d2d32;
+  --row-hover: oklch(1 0 0 / 5%);
+  --row-active: oklch(1 0 0 / 9%);
   --current: #2a211d;
   --input: #303034;
   --knob: #9e9e9e;
@@ -325,7 +326,7 @@
 
   --window: #ffffff;
   --background: #ffffff;
-  --sidebar: #f5f5f7;
+  --sidebar: #f1f1f4;
   --inset: #ebebef;
   --card: #f4f4f6;
   --card-header: #ececf0;
@@ -334,14 +335,14 @@
 
   --foreground: #141416;
   --muted-foreground: #55555e;
-  --subtle-foreground: #6e6e78;
+  --subtle-foreground: #686872;
 
   --primary: oklch(0.205 0 0);
   --primary-foreground: oklch(0.985 0 0);
   --primary-hover: oklch(0.3 0 0);
-  --secondary: #ebebef;
+  --secondary: #e3e3e8;
   --secondary-foreground: #141416;
-  --secondary-hover: #e2e2e7;
+  --secondary-hover: #d9d9df;
   --muted: #ededf0;
   --accent: #e6e6eb;
   --accent-foreground: #141416;
@@ -420,7 +421,7 @@
 
     --window: #ffffff;
     --background: #ffffff;
-    --sidebar: #f5f5f7;
+    --sidebar: #f1f1f4;
     --inset: #ebebef;
     --card: #f4f4f6;
     --card-header: #ececf0;
@@ -429,14 +430,14 @@
 
     --foreground: #141416;
     --muted-foreground: #55555e;
-    --subtle-foreground: #6e6e78;
+    --subtle-foreground: #686872;
 
     --primary: oklch(0.205 0 0);
     --primary-foreground: oklch(0.985 0 0);
     --primary-hover: oklch(0.3 0 0);
-    --secondary: #ebebef;
+    --secondary: #e3e3e8;
     --secondary-foreground: #141416;
-    --secondary-hover: #e2e2e7;
+    --secondary-hover: #d9d9df;
     --muted: #ededf0;
     --accent: #e6e6eb;
     --accent-foreground: #141416;
@@ -780,10 +781,17 @@
   }
 
   /* iOS paints the status bar from what lies under it, and blurs it when that is not one solid colour. The page and
-     the strip `App` pins there are the top bar's colour, not the desktop's gutter. */
+     the strip `App` pins there are the colour at the window's top: the top bar's on a phone, the ground's on a tablet. */
   html,
   body {
-    background-color: var(--background);
+    background-color: var(--sidebar);
+  }
+
+  @media (max-width: 767px) {
+    html,
+    body {
+      background-color: var(--background);
+    }
   }
 
   /* A press shows under the finger, as a native control dims while held: touch screens have no hover to show it. */

@@ -63,7 +63,8 @@ export function SwipeActions({
   };
 
   return (
-    <div className="relative overflow-hidden rounded-md">
+    // The open session's row runs on into the sheet (`SessionRow`); clipped here, it is this box that reaches for it.
+    <div className="relative overflow-hidden rounded-lg has-[[data-joined]]:-mr-2 has-[[data-joined]]:rounded-r-none [&_[data-joined]]:mr-0">
       {dx !== 0 ? (
         <div
           aria-hidden

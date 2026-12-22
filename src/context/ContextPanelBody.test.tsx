@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { HarnessInfo } from "@/protocol/HarnessInfo";
@@ -183,24 +183,6 @@ describe("ContextPanelBody", () => {
     expect(screen.queryByText("Subagents")).toBeNull();
     expect(screen.queryByText("Context")).toBeNull();
         expect(screen.queryByText("Changes")).toBeNull();
-  });
-
-  it("shows the plan with how far it is, and the step a running session is at", () => {
-    useSelection.setState({ threadId: "t1" });
-    const plan = [{ text: "Read the contract", status: "completed" }, { text: "Wire the panel", status: "in_progress" }, { text: "Test it", status: "pending" }];
-    useAppStore.setState({ threads: { t1: thread() }, details: { t1: { entries: [], state: state({ plan }) } } });
-    draw();
-    expect(screen.getByText("1 of 3 done")).toBeTruthy();
-    expect(screen.getAllByRole("listitem").map((item) => [item.querySelector("[role=img]")?.getAttribute("aria-label"), item.textContent])).toEqual([
-      ["Done", "Read the contract"], ["In progress", "Wire the panel"], ["To do", "Test it"],
-    ]);
-    act(() => useAppStore.setState({ threads: { t1: thread({ status: "needsYou", currentStep: "git push" }) } }));
-    expect(screen.getByText("Needs you")).toBeTruthy();
-    expect(screen.queryByText("git push")).toBeNull();
-    act(() => useAppStore.setState({ threads: { t1: thread({ status: "working", currentStep: "Run the tests" }) } }));
-    expect(screen.getByText("Run the tests")).toBeTruthy();
-    act(() => useAppStore.setState({ threads: { t1: thread() }, details: { t1: { entries: [], state: state() } } }));
-    expect(screen.queryByText("Plan")).toBeNull();
   });
 
   it("commits only this session's files when others changed the folder too", async () => {

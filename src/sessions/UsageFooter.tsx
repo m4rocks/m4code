@@ -442,7 +442,7 @@ export function UsageFooter() {
 
   if (!open) {
     return (
-      <footer aria-label="Usage" className="mx-2 mb-2 flex shrink-0 flex-col rounded-[var(--panel-radius)] bg-background px-1.5 py-1.5">
+      <footer aria-label="Usage" className="mx-2 mb-2 flex shrink-0 flex-col px-1.5 py-1">
         {rows.filter((row) => row.bars).map((row) => (
           <BriefRow key={row.harness} harness={row.harness} windows={windows} left={left} now={now} onOpen={toggle} />
         ))}
@@ -452,7 +452,7 @@ export function UsageFooter() {
 
   // Unfolded on a short screen it stops at half the height and scrolls rather than squeeze the session list.
   return (
-    <footer className={cn("mx-2 mb-2 flex max-h-[50dvh] shrink-0 flex-col gap-2.5 overflow-y-auto rounded-[var(--panel-radius)] bg-background px-2.5 py-2.5", touch && "gap-1")}>
+    <footer className={cn("mx-2 mb-2 flex max-h-[50dvh] shrink-0 flex-col gap-2.5 overflow-y-auto px-2.5 py-2", touch && "gap-1")}>
       {source && devices.length > 1 && (
         <DeviceScopeSelect envs={devices} hostId={source.id} onPickHost={(usageHostId) => useAppStore.setState({ usageHostId })}
           ariaLabel="Usage device" compact className="w-full" />

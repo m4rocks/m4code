@@ -2,6 +2,7 @@ import { useMemo } from "react";
 
 import { HarnessLogo } from "@/components/HarnessLogo";
 import { useSelection } from "@/runtime/selection";
+import { usePlatform } from "@/platform/usePlatform";
 import { useAppStore } from "@/runtime/store";
 import { cn } from "@/lib/utils";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/ui/tooltip";
@@ -25,7 +26,7 @@ function RailItem({ thread }: { thread: SessionThread }) {
           onClick={() => useSelection.getState().select(thread.id)}
           className={cn(
             "flex w-full shrink-0 flex-col gap-1 rounded-lg px-1.5 py-1.5 text-left outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring",
-            selected ? "bg-row-active" : "hover:bg-row-hover",
+            selected ? "w-[calc(100%+var(--spacing)*1.5)] rounded-r-none bg-background" : "hover:bg-row-hover",
           )}
         >
           <span className="flex items-center gap-1.5">
@@ -45,13 +46,15 @@ function RailItem({ thread }: { thread: SessionThread }) {
 
 /** The session list at its narrowest, while a wide pane has its room: which sessions there are, and how each is doing. */
 export function SessionRail() {
+  const mac = usePlatform()?.platformName === "macos";
   const threads = useAppStore((state) => state.threads);
   const list = useMemo(() => Object.values(threads), [threads]);
   const placedAt = useClock((now) => placementTime(list, now));
   const rows = useMemo(() => buildSessionList(list, placedAt, NOTHING_OPEN), [list, placedAt]);
   return (
     <TooltipProvider delayDuration={150}>
-      <nav aria-label="Sessions" className="scroll-thin flex w-[112px] shrink-0 flex-col gap-1 overflow-y-auto px-1.5 pb-1">
+      {/* It reaches the window's top edge, where macOS keeps its window buttons. */}
+      <nav aria-label="Sessions" className={cn("scroll-thin flex w-[112px] shrink-0 flex-col gap-1 overflow-x-hidden overflow-y-auto px-1.5 pt-2 pb-1", mac && "mt-7")}>
         {rows.flatMap((row) => (row.kind === "thread" && row.depth === 0 ? [<RailItem key={row.thread.id} thread={row.thread} />] : []))}
       </nav>
     </TooltipProvider>

@@ -88,7 +88,7 @@ describe("PaneLayout", () => {
   it("draws the same panels whatever is visible", () => {
     renderLayout();
     const before = panelCount();
-    expect(before).toBe(8);
+    expect(before).toBe(7);
 
     act(() => useShellLayout.getState().toggleLeft());
     act(() => useShellLayout.getState().toggleRight());
@@ -117,17 +117,17 @@ describe("PaneLayout", () => {
     expect(lockedSeparators()).toBe(2);
   });
 
-  it("animates only the outer columns group when the left sidebar toggles, leaving the right column untouched", () => {
+  it("animates only the outer columns group when a side column toggles, leaving the panes in the sheet untouched", () => {
     renderLayout();
     const columns = document.getElementById("columns");
-    const contentSplit = document.getElementById("content-split");
+    const chatSplit = document.getElementById("chat-split");
     expect(columns).not.toBeNull();
-    expect(contentSplit).not.toBeNull();
+    expect(chatSplit).not.toBeNull();
 
     act(() => useShellLayout.getState().toggleLeft());
 
     expect(columns?.hasAttribute("data-panes-moving")).toBe(true);
-    expect(contentSplit?.hasAttribute("data-panes-moving")).toBe(false);
+    expect(chatSplit?.hasAttribute("data-panes-moving")).toBe(false);
   });
 
   it("keeps a closed terminal and split pane collapsed on start even when saved sizes exist and initial layout is deferred", () => {

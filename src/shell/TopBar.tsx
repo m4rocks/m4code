@@ -13,12 +13,14 @@ import { hidesLeft, useShellLayout } from "./layout";
 
 /**
  * The strip above the panels: the sessions toggle and the open session's title and folder on the left, the toggles for
- * the cards column and the shell on the right, and — where the app draws its own chrome — the window buttons.
- * It is the window's own background, with no line under it; the panels below are cards in the gutter.
+ * the right column and the shell on the right, and — where the app draws its own chrome — the window buttons.
+ * It is the top of the sheet, with no line under it.
  */
 
 export interface TopBarProps {
   narrow: boolean;
+  /** The bar reaches the window's right edge, so it holds the window buttons; else the right column does. */
+  windowButtons: boolean;
   onOpenLeft: () => void;
   onOpenRight: () => void;
   onCloseOverlay?: () => void;
@@ -60,7 +62,45 @@ function shortPath(path: string): string {
   return parts.length <= 2 ? path : `…/${parts.slice(-2).join("/")}`;
 }
 
-export function TopBar({ narrow, onOpenLeft, onOpenRight, onCloseOverlay }: TopBarProps) {
+/** Minimize, maximize and close, where the app draws its own chrome: macOS keeps its traffic lights over the content. */
+export function WindowButtons() {
+  const platform = usePlatform();
+  const nativeWindow = platform?.platformName === "macos" ? null : (platform?.window ?? null);
+  if (nativeWindow === null) return null;
+  return (
+    <div className="no-drag ml-1 flex h-full items-stretch">
+      <button
+        type="button"
+        aria-label="Minimize"
+        title="Minimize"
+        onClick={() => void nativeWindow.minimize()}
+        className="grid h-full w-11 place-items-center text-muted-foreground transition-colors hover:bg-row-hover hover:text-foreground"
+      >
+        <Minus className="size-[15px]" />
+      </button>
+      <button
+        type="button"
+        aria-label="Maximize"
+        title="Maximize"
+        onClick={() => void nativeWindow.toggleMaximize()}
+        className="grid h-full w-11 place-items-center text-muted-foreground transition-colors hover:bg-row-hover hover:text-foreground"
+      >
+        <Square className="size-[13px]" />
+      </button>
+      <button
+        type="button"
+        aria-label="Close"
+        title="Close"
+        onClick={() => void nativeWindow.close()}
+        className="grid h-full w-11 place-items-center text-muted-foreground transition-colors hover:bg-destructive-solid hover:text-destructive-solid-foreground"
+      >
+        <X className="size-[15px]" />
+      </button>
+    </div>
+  );
+}
+
+export function TopBar({ narrow, windowButtons, onOpenLeft, onOpenRight, onCloseOverlay }: TopBarProps) {
   const platform = usePlatform();
   const activeThreadId = useSelection((state) => state.threadId);
   const leftOpen = useShellLayout((state) => state.leftOpen);
@@ -71,15 +111,13 @@ export function TopBar({ narrow, onOpenLeft, onOpenRight, onCloseOverlay }: TopB
 
   const thread = useAppStore((state) => (activeThreadId ? state.threads[activeThreadId] : undefined));
   const mac = platform?.platformName === "macos";
-  // macOS keeps its own traffic lights over the content, so only the other desktops draw window buttons.
-  const nativeWindow = mac ? null : (platform?.window ?? null);
-  // The bar starts right of the session list, which keeps macOS's window buttons; with the list gone, the bar does.
+  // The bar starts right of the session list or its rail, which keep macOS's window buttons; with both gone, the bar does.
   const sidebarShown = !narrow && leftOpen && !leftHiddenBySplit;
   // The rail shows each waiting session itself.
   const railShown = !narrow && leftOpen && leftHiddenBySplit;
   const waiting = useAppStore((state) => sidebarShown || railShown ? 0 : Object.values(state.threads).filter((other) =>
     other.status === "needsYou" && other.closedAt === null && other.parentId === null && other.id !== activeThreadId).length);
-  const barStart = mac && !sidebarShown ? 84 : 8;
+  const barStart = mac && !sidebarShown && !railShown ? 84 : 8;
 
   const title = thread?.title ?? "m4code";
   const cwd = thread?.cwd ?? null;
@@ -92,7 +130,7 @@ export function TopBar({ narrow, onOpenLeft, onOpenRight, onCloseOverlay }: TopB
       // The padding eases on the session list's own curve (`[data-panes-moving]` in theme.css): switched at once, the
       // bar would run under macOS's window buttons until the list had grown in.
       className="relative flex shrink-0 select-none items-center gap-1.5 transition-[padding-left] duration-[220ms] ease-[cubic-bezier(0.32,0.72,0,1)]"
-      style={{ height: "var(--topbar-h)", paddingLeft: barStart, paddingRight: nativeWindow ? 0 : 10 }}
+      style={{ height: "var(--topbar-h)", paddingLeft: barStart, paddingRight: 8 }}
     >
 
       {/* First in the bar, so it is in reach whether the session list is shown or hidden. */}
@@ -128,7 +166,7 @@ export function TopBar({ narrow, onOpenLeft, onOpenRight, onCloseOverlay }: TopB
         data-tauri-drag-region
         onClick={narrow ? () => runCommand("conversation.top") : undefined}
       >
-        <span className="min-w-0 shrink truncate text-[14px] font-medium text-foreground">{title}</span>
+        <span className="min-w-0 shrink truncate text-[15px] font-semibold text-foreground">{title}</span>
         {/* A phone has room for the title or the folder; the chips under the box name the project. */}
         {cwd === null || narrow ? null : (
           <span className="min-w-0 truncate text-[13px] text-subtle-foreground" title={cwd}>
@@ -158,37 +196,7 @@ export function TopBar({ narrow, onOpenLeft, onOpenRight, onCloseOverlay }: TopB
         )}
       </div>
 
-      {nativeWindow === null ? null : (
-        <div className="no-drag ml-1 flex h-full items-stretch">
-          <button
-            type="button"
-            aria-label="Minimize"
-            title="Minimize"
-            onClick={() => void nativeWindow.minimize()}
-            className="grid h-full w-11 place-items-center text-muted-foreground transition-colors hover:bg-row-hover hover:text-foreground"
-          >
-            <Minus className="size-[15px]" />
-          </button>
-          <button
-            type="button"
-            aria-label="Maximize"
-            title="Maximize"
-            onClick={() => void nativeWindow.toggleMaximize()}
-            className="grid h-full w-11 place-items-center text-muted-foreground transition-colors hover:bg-row-hover hover:text-foreground"
-          >
-            <Square className="size-[13px]" />
-          </button>
-          <button
-            type="button"
-            aria-label="Close"
-            title="Close"
-            onClick={() => void nativeWindow.close()}
-            className="grid h-full w-11 place-items-center text-muted-foreground transition-colors hover:bg-destructive-solid hover:text-destructive-solid-foreground"
-          >
-            <X className="size-[15px]" />
-          </button>
-        </div>
-      )}
+      {windowButtons && <WindowButtons />}
     </header>
   );
 }

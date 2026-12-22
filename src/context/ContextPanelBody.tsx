@@ -3,9 +3,7 @@ import {
   ArrowDownToLine,
   Check,
   ChevronDown,
-  Circle,
   CircleAlert,
-  CircleCheck,
   CircleDot,
   CornerDownRight,
   Ellipsis,
@@ -27,7 +25,6 @@ import { useMemo, useState, type ComponentProps } from "react";
 import { toast } from "sonner";
 
 import { continueFreshThread } from "@/chat/actions";
-import { formatDuration } from "@/chat/timeline/status.logic";
 import { useFind } from "@/chat/find/useFind";
 import { HarnessLogo } from "@/components/HarnessLogo";
 import { ModelPicker, modelCatalog, type PickerModel } from "@/components/ModelPicker";
@@ -35,13 +32,11 @@ import { MeterBar } from "@/components/MeterBar";
 import { basename } from "@/editor/editor.logic";
 import { useEditor } from "@/editor/editorStore";
 import { useNarrow } from "@/hooks/useMediaQuery";
-import { useNow } from "@/hooks/useNow";
 import { messageOf } from "@/lib/errors";
 import { harnessColorClass } from "@/lib/harness";
 import { cn } from "@/lib/utils";
 import type { AttachedGithub } from "@/protocol/AttachedGithub";
 import type { Harness } from "@/protocol/Harness";
-import type { PlanItem } from "@/protocol/PlanItem";
 import { api, callForSession } from "@/runtime/api";
 import { useSelection } from "@/runtime/selection";
 import { patchThreadStateOptimistic, useAppStore } from "@/runtime/store";
@@ -58,7 +53,6 @@ import { Panel, PanelLabel, PanelRow, PanelRows } from "@/ui/panel";
 import { Spinner } from "@/ui/spinner";
 
 import { formatTokens } from "./format.logic";
-import { latestChecks } from "./checks.logic";
 import { CreatePullRequest } from "./CreatePullRequest";
 import { editedPaths, splitChanges } from "./sessionFiles.logic";
 import { contextFraction } from "./usage.logic";
@@ -195,85 +189,6 @@ function Tools({ cwd, hostId }: { cwd: string | null; hostId: string | null }) {
   );
 }
 
-function PlanStep({ item }: { item: PlanItem }) {
-  const done = item.status === "completed";
-  const now = item.status === "in_progress";
-  return (
-    <li className={cn("flex min-w-0 items-start gap-2.5 px-2.5 py-1 text-[13.5px] leading-[1.4]", done ? "text-subtle-foreground" : now ? "font-medium text-foreground" : "text-muted-foreground")}>
-      <span aria-label={done ? "Done" : now ? "In progress" : "To do"} role="img" className="mt-[2.5px] flex size-[14px] shrink-0 items-center justify-center">
-        {done ? <CircleCheck aria-hidden className="size-[14px] text-success" /> : now ? <CircleDot aria-hidden className="size-[14px] text-info" /> : <Circle aria-hidden className="size-[14px] text-subtle-foreground" />}
-      </span>
-      <span className="min-w-0 wrap-anywhere">{item.text}</span>
-    </li>
-  );
-}
-
-/** The running turn's clock, on its own so its tick draws nothing else. */
-function Elapsed({ since }: { since: number }) {
-  return formatDuration(useNow(1000) - since);
-}
-
-/** What the session is at: the step it runs, then the plan the agent keeps. */
-function Task() {
-  const threadId = useSelection((s) => s.threadId);
-  const thread = useAppStore((s) => (threadId === null ? undefined : s.threads[threadId]));
-  const state = useAppStore((s) => (threadId === null ? undefined : s.details[threadId]?.state));
-  const plan = state?.plan ?? [];
-  const startedAt = state?.turnStartedAt ?? null;
-  const running = thread?.status === "working" || thread?.status === "starting";
-  const waits = thread?.status === "needsYou";
-  // What it waits for is asked in the conversation, so without a plan there is nothing to add here.
-  if (thread === undefined || (plan.length === 0 && !running)) return null;
-  const done = plan.filter((item) => item.status === "completed").length;
-  return (
-    <Panel>
-      <PanelLabel>
-        <span className={cn(waits && "text-info")}>{running ? "Working" : waits ? "Needs you" : "Plan"}</span>
-        <span className="tabular-nums">{(running || waits) && startedAt !== null ? <Elapsed since={startedAt} /> : `${done} of ${plan.length} done`}</span>
-      </PanelLabel>
-      {running && thread.currentStep && (
-        <p title={thread.currentStep} className={cn("line-clamp-3 px-2.5 text-[13.5px] leading-[1.4] wrap-anywhere text-foreground", plan.length > 0 && "mb-1 border-b border-panel-border pb-2")}>{thread.currentStep}</p>
-      )}
-      {plan.length > 0 && <ol aria-label="Plan" className="flex flex-col">{plan.map((item, at) => <PlanStep key={at} item={item} />)}</ol>}
-      {!running && !waits && done > 0 && done < plan.length && (
-        <Button type="button" size="xs" variant="secondary" className="mx-1 mt-1 mb-0.5 h-7" onClick={() =>
-          void attempt(() => api.sendMessage({ threadId: thread.id, text: "Carry on with the rest of the plan.", attachments: [], steer: false }), "Could not send that")}>
-          Carry on with {plan.length - done === 1 ? "the last step" : `the last ${plan.length - done} steps`}
-        </Button>
-      )}
-    </Panel>
-  );
-}
-
-/** How the checks the agent ran last came out, so a turn can be judged by more than its own summary. */
-function Checks() {
-  const threadId = useSelection((s) => s.threadId);
-  const entries = useAppStore((s) => (threadId === null ? undefined : s.details[threadId]?.entries));
-  const checks = useMemo(() => latestChecks(entries ?? [], 4), [entries]);
-  if (checks.length === 0) return null;
-  const failed = checks.filter((check) => check.state === "failed").length;
-  return (
-    <Panel>
-      <PanelLabel>
-        <span>Checks</span>
-        <span className={cn(failed > 0 && "text-destructive")}>
-          {failed > 0 ? `${failed} failed` : checks.some((check) => check.state === "running") ? "Running" : checks.length === 1 ? "Passed" : "All passed"}
-        </span>
-      </PanelLabel>
-      <ul className="flex flex-col">
-        {checks.map(({ command, state }) => (
-          <li key={command} title={command} className="flex min-w-0 items-center gap-2.5 px-2.5 py-1">
-            {state === "running" ? <Spinner className="size-[14px] shrink-0 text-muted-foreground" />
-              : state === "failed" ? <CircleAlert aria-label="Failed" className="size-[14px] shrink-0 text-destructive" />
-              : <CircleCheck aria-label="Passed" className="size-[14px] shrink-0 text-success" />}
-            <span className="min-w-0 truncate font-mono text-[13px] text-foreground">{command}</span>
-          </li>
-        ))}
-      </ul>
-    </Panel>
-  );
-}
-
 /** Past this many files the card counts the rest; the review has them all. */
 const SHOWN_FILES = 6;
 
@@ -383,7 +298,7 @@ function Changes({ cwd, hostId, threadStatus }: ReturnType<typeof useTargetFolde
             Review
           </Button>
         )}
-        <Button type="button" size="xs" variant="secondary" className="h-7 flex-1" disabled={!isRepo || busy !== null || nothing}
+        <Button type="button" size="xs" variant={isRepo && !nothing ? "default" : "secondary"} className="h-7 flex-1" disabled={!isRepo || busy !== null || nothing}
           title={shared ? `Commits the ${own.length === 1 ? "file" : `${own.length} files`} this session changed` : undefined}
           onClick={() => void run("commit", async () => !dirty ? api.push(cwd, hostId) : api.commit(cwd, await api.generateCommitMessage(cwd, hostId, paths), true, hostId, paths), dirty ? "Could not commit and push" : "Could not push")}>
           {busy === "commit" ? <Spinner /> : null}
@@ -707,7 +622,7 @@ function Status() {
     <Panel>
       <div className="flex flex-col gap-1.5 px-2.5 py-1.5">
         <div className="flex items-baseline justify-between gap-2">
-          <span className="text-[12.5px] font-medium text-subtle-foreground">Context</span>
+          <span className="text-[14px] font-medium text-foreground">Context</span>
           {mark !== null && (
             <span className="shrink-0 text-[12.5px] text-subtle-foreground tabular-nums">compacts at {threshold}k</span>
           )}
@@ -725,8 +640,8 @@ function Status() {
     {advisor !== null && (
       <Panel className="py-1">
         <div className="flex items-center justify-between gap-2 px-2.5" title="The model this session's agent asks when it wants a second opinion">
-          <span className="text-[13px] text-muted-foreground">Second opinion from</span>
-          <ModelPicker picker={advisor} side="bottom" align="end" ariaLabel="Advisor model" className="min-w-0 max-w-[60%]" />
+          <span className="shrink-0 text-[13px] text-muted-foreground">Second opinion from</span>
+          <ModelPicker picker={advisor} side="bottom" align="end" ariaLabel="Advisor model" className="min-w-0" />
         </div>
       </Panel>
     )}
@@ -738,10 +653,8 @@ export function ContextPanelBody() {
   const target = useTargetFolder();
   const { cwd } = target;
   return (
-    <div className="flex h-full min-h-0 flex-col gap-[var(--panel-gap)] overflow-y-auto pr-[var(--panel-gap)] pb-[var(--panel-gap)]">
+    <div className="flex h-full min-h-0 flex-col gap-[var(--panel-gap)] overflow-y-auto px-[var(--panel-gap)] pb-[var(--panel-gap)]">
       <Tools cwd={cwd} hostId={target.hostId} />
-      <Task />
-      <Checks />
       {cwd !== null && <Changes key={`${target.hostId}:${cwd}`} {...target} cwd={cwd} />}
       <SubagentsCard />
       <LinkedSessionsCard />
