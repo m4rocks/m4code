@@ -381,7 +381,7 @@ async fn connection(host: Arc<Host>, socket: WebSocket, identity: Identity, toke
     }
     let _connection_guard = ConnectionGuard { host: host.clone(), connection: connection.clone() };
     let scopes = identity.scopes.clone();
-    let client = Arc::new(tokio::sync::Mutex::new(Client { connection: connection.clone(), identity, subscriptions: Default::default(), appends: false }));
+    let client = Arc::new(tokio::sync::Mutex::new(Client { connection: connection.clone(), identity, subscriptions: Default::default(), appends: false, lazy_images: false }));
     let outbox = Arc::new(Waiting::default());
     let forward = tokio::spawn(forward(host.subscribe(), connection.clone(), client.clone(), outbox.clone(), event_tx));
     // The revoke count this socket's token was last checked at. Every frame used to ask the store, which for a paired
@@ -452,7 +452,7 @@ async fn connection(host: Arc<Host>, socket: WebSocket, identity: Identity, toke
                     }
                     result
                 } else {
-                    let mut snapshot = Client { connection: client.connection.clone(), identity: client.identity.clone(), subscriptions: Default::default(), appends: false };
+                    let mut snapshot = Client { connection: client.connection.clone(), identity: client.identity.clone(), subscriptions: Default::default(), appends: false, lazy_images: false };
                     drop(client);
                     rpc::dispatch(&host, &mut snapshot, &method, params).await
                 }
@@ -619,7 +619,7 @@ async fn forward(
             _ = waiting.changed.notified() => {}
             received = events.recv() => match received {
                 Ok(published) if published.native_only => {}
-                Ok(published) => {
+                Ok(mut published) => {
                     if published.socket.as_ref().is_some_and(|socket| *socket != connection) {
                         continue;
                     }
@@ -630,6 +630,9 @@ async fn forward(
                     // Held until the event is in, so leaving the conversation drops it with the rest.
                     let client = client.lock().await;
                     if client.subscriptions.contains(thread) {
+                        if client.lazy_images && let Event::Entry { entry, .. } = &mut published.event {
+                            entry.strip_images();
+                        }
                         waiting.outbox.lock().unwrap().event(published.event, client.appends);
                     }
                 }
@@ -1051,7 +1054,7 @@ mod tests {
     /// A socket following "t", with nothing read from it until the test does.
     fn forwarding(bus: &tokio::sync::broadcast::Sender<super::super::Published>) -> (Arc<Waiting>, tokio::sync::mpsc::Receiver<String>, tokio::task::JoinHandle<()>) {
         let identity = Identity { device: None, scopes: vec![] };
-        let client = Client { connection: "c".into(), identity, subscriptions: ["t".to_string()].into(), appends: true };
+        let client = Client { connection: "c".into(), identity, subscriptions: ["t".to_string()].into(), appends: true, lazy_images: true };
         let waiting = Arc::new(Waiting::default());
         let (socket, read) = tokio::sync::mpsc::channel(1);
         let task = tokio::spawn(forward(bus.subscribe(), "c".into(), Arc::new(tokio::sync::Mutex::new(client)), waiting.clone(), socket));
@@ -1102,6 +1105,18 @@ mod tests {
             messages += 1;
         }
         assert!(messages <= 2, "{messages} messages for one entry");
+    }
+
+    #[tokio::test]
+    async fn a_tool_result_goes_out_without_its_pictures() {
+        use crate::harness::thread::{ToolCall, ToolContent};
+        let (bus, _) = tokio::sync::broadcast::channel(8);
+        let (_, mut socket, _) = forwarding(&bus);
+        let call = ToolCall { content: vec![ToolContent::Image { mime: "image/png".into(), data: "AAAA".into() }], ..Default::default() };
+        let mut published = reply("");
+        published.event = Event::Entry { thread_id: "t".into(), index: 0, entry: Entry::Tool(call), origin: None };
+        bus.send(published).unwrap();
+        assert_eq!(read(&mut socket).await["params"]["entry"]["Tool"]["content"][0]["Image"]["data"], "");
     }
 
     #[tokio::test]

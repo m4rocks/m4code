@@ -316,6 +316,58 @@ describe("Connection", () => {
     vi.useRealTimers();
   });
 
+  it("lets a conversation finish downloading on a slow link before it calls the socket dead", () => {
+    vi.useFakeTimers();
+    const { connection, sockets } = connect();
+    sockets[0].open();
+    void connection.request("threads.get", { id: "a" }).catch(() => undefined);
+    const get = sockets[0].frames().at(-1);
+
+    connection.check();
+    vi.advanceTimersByTime(19_999);
+    expect(sockets).toHaveLength(1);
+    // The answer came, then the pong that waited behind it.
+    sockets[0].receive({ jsonrpc: "2.0", id: get?.id, result: {} });
+    const ping = sockets[0].sent.map((raw) => JSON.parse(raw) as { id?: unknown }).find((frame) => String(frame.id).startsWith("check-"));
+    sockets[0].receive({ jsonrpc: "2.0", id: ping?.id, result: "pong" });
+    vi.advanceTimersByTime(30_000);
+    expect(sockets).toHaveLength(1);
+
+    // Nothing is on its way now, so a dead socket is found as fast as before, whatever else was asked.
+    void connection.request("host.visibility", { visible: true }).catch(() => undefined);
+    connection.check();
+    vi.advanceTimersByTime(3_000);
+    expect(sockets).toHaveLength(2);
+
+    connection.close();
+    vi.useRealTimers();
+  });
+
+  it("still replaces a socket that never delivers the conversation", () => {
+    vi.useFakeTimers();
+    const { connection, sockets } = connect();
+    sockets[0].open();
+    void connection.request("threads.get", { id: "a" }).catch(() => undefined);
+    connection.check();
+    vi.advanceTimersByTime(20_000);
+    expect(sockets).toHaveLength(2);
+    connection.close();
+    vi.useRealTimers();
+  });
+
+  it("waits longer than the silence limit for a conversation, but not for ever", () => {
+    vi.useFakeTimers();
+    const { connection, sockets } = connect();
+    sockets[0].open();
+    void connection.request("threads.get", { id: "a" }).catch(() => undefined);
+    vi.advanceTimersByTime(120_000);
+    expect(sockets).toHaveLength(1);
+    vi.advanceTimersByTime(90_000);
+    expect(sockets.length).toBeGreaterThan(1);
+    connection.close();
+    vi.useRealTimers();
+  });
+
   it("retries at once on resume instead of waiting out the backoff", () => {
     vi.useFakeTimers();
     const { connection, sockets } = connect();

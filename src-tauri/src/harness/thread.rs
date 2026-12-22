@@ -27,6 +27,20 @@ pub enum Entry {
     WorkspaceBoundary(PathBuf),
 }
 
+impl Entry {
+    /// Takes the pictures out of a tool's result, leaving where each one was. They are most of a long conversation's
+    /// size and show only once the tool is opened, so a client that says it can asks for each then
+    /// (`threads.toolImage`).
+    pub fn strip_images(&mut self) {
+        let Entry::Tool(call) = self else { return };
+        for part in &mut call.content {
+            if let ToolContent::Image { data, .. } = part {
+                data.clear();
+            }
+        }
+    }
+}
+
 /// An operation owns one notice row from start to completion, even across session replacement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 pub enum NoticeKind {
@@ -93,6 +107,7 @@ impl ToolStatus {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 pub enum ToolContent {
     Text(String),
+    /// `data` is base64, and empty for a client that asks for pictures one at a time (`Entry::strip_images`).
     Image { mime: String, data: String },
     /// A file the tool changed: its text before (none for a new file) and after.
     Diff { path: PathBuf, old: Option<String>, new: String },

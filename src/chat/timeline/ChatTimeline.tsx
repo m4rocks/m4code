@@ -553,7 +553,8 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
                       <ActivityBlock
                         block={item.block}
                         cwd={cwd}
-                        threadId={readOnly ? undefined : threadId}
+                        threadId={threadId}
+                        readOnly={readOnly}
                         harness={thread?.harness}
                         full={expand.detail}
                         stepOpen={isStepOpen}

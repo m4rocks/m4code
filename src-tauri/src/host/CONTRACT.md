@@ -16,7 +16,7 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 
 | Method | Params | Result |
 | --- | --- | --- |
-| `host.hello` | `{ clientKind: ClientKind, clientId: string, deviceName: string, protocolVersion: 2, appends?: boolean }` | `Welcome`. With `appends`, growing messages arrive as `append` events. The paired device keeps `clientKind` and `clientId`, the id the client gives every host it pairs with. A missing or different version is rejected with `Update m4code`; clients also reject a `Welcome` whose `host.protocolVersion` differs |
+| `host.hello` | `{ clientKind: ClientKind, clientId: string, deviceName: string, protocolVersion: 2, appends?: boolean, lazyImages?: boolean }` | `Welcome`. With `appends`, growing messages arrive as `append` events. With `lazyImages`, pictures in tool results arrive with empty `data`; ask for each with `threads.toolImage`. The paired device keeps `clientKind` and `clientId`, the id the client gives every host it pairs with. A missing or different version is rejected with `Update m4code`; clients also reject a `Welcome` whose `host.protocolVersion` differs |
 | `host.visibility` | `{ visible: boolean }` | `null` |
 | `replicas.list` | `{ known: { [hostId]: { [threadId]: [version, checkpointVersion] } } }` | `{ heads, rows: Replica[], changes: CloseChange[] }`. Heads have the same shape as known. Zero means no checkpoint. A null summary records a deletion. |
 | `replicas.snapshot` | `{ id, version }` | `ConversationCheckpoint` for a settled local thread at this content revision. |
@@ -45,6 +45,7 @@ All types are in `src/protocol/*.ts` (generated from `src-tauri/src/protocol/mod
 | `threads.unlinkSession` | `{ id, targetId }` removes the link between two sessions | `null` |
 | `threads.rewind` | `{ id, ordinal, files: boolean }` cuts the conversation back to before turn `ordinal`, and restores files when `files`. Restoring files fails, changing nothing, when the session now works in a different folder from the one the checkpoint was taken in | `null` |
 | `threads.entryAttachments` | `{ id, entryIndex }` | `string[]`: the ids of the files that user message went out with |
+| `threads.toolImage` | `{ id, toolId, part }`, where `part` is the picture's place in the tool call's `content` | `string`: the picture's base64 |
 | `threads.fork` | `{ id, entryIndex }` | `ThreadSummary` |
 | `message.send` | `SendMessage` (with optional `handoff` to move to another harness on send, and optional `origin`, of which only `retry` is kept) | `{ queued: boolean }` |
 | `queue.remove` | `{ threadId, id }` | `null` |

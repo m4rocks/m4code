@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query";
 import { Brackets, Clock, FileText, Globe, PanelRightOpen, Pencil, Search, Terminal } from "lucide-react";
 import { Suspense, useState } from "react";
 
@@ -6,10 +7,13 @@ import { ImageViewer } from "@/components/ImageViewer";
 import { M4codeLogo } from "@/components/M4codeLogo";
 import { cn } from "@/lib/utils";
 import { lazyWarm } from "@/lib/warm";
+import { loadToolImage } from "@/runtime/details";
 import { useShellLayout } from "@/shell/layout";
 import type { Harness } from "@/protocol/Harness";
 import type { ToolCall } from "@/protocol/ToolCall";
 import type { ToolContent } from "@/protocol/ToolContent";
+import { Button } from "@/ui/button";
+import { Spinner } from "@/ui/spinner";
 import {
   TraceCollapsible,
   TraceCollapsibleContent,
@@ -101,16 +105,51 @@ function LocationChip({
 const DiffView = lazyWarm(() => import("../markdown/DiffView").then((m) => m.DiffView));
 
 /** A tool screenshot at its display size; clicking it opens the pane-sized lightbox the old app had. */
-function ToolImage({ part, onOpen }: { part: { mime: string; data: string }; onOpen: () => void }) {
-  if (!/^image\/(png|jpeg|webp)$/.test(part.mime)) return null;
+function ToolImage({
+  part,
+  source,
+  onOpen,
+}: {
+  part: { mime: string; data: string };
+  /** Where a picture that came without its data is asked for. */
+  source: { threadId: string; toolId: string; part: number } | null;
+  onOpen: (part: { mime: string; data: string }) => void;
+}) {
+  const shown = /^image\/(png|jpeg|webp)$/.test(part.mime);
+  const fetched = useQuery({
+    queryKey: ["tool-image", source?.threadId, source?.toolId, source?.part],
+    queryFn: () => loadToolImage(source!.threadId, source!.toolId, source!.part),
+    enabled: shown && part.data === "" && source !== null,
+    staleTime: Infinity,
+    retry: false,
+  });
+  if (!shown) return null;
+  const data = part.data || fetched.data;
+  if (!data) {
+    return (
+      <div className="flex h-[140px] w-[240px] max-w-full flex-col items-center justify-center gap-2 rounded-[6px] bg-card px-3 text-center text-xs text-muted-foreground">
+        {fetched.isError && !fetched.isFetching ? (
+          <>
+            <p>{fetched.error.message}</p>
+            <Button size="sm" variant="secondary" onClick={() => void fetched.refetch()}>
+              Try again
+            </Button>
+          </>
+        ) : (
+          <Spinner aria-label="Loading the picture" />
+        )}
+      </div>
+    );
+  }
   return (
     <button
       type="button"
-      onClick={onOpen}
+      aria-label="Open the picture"
+      onClick={() => onOpen({ mime: part.mime, data })}
       className="w-[240px] max-w-full overflow-hidden rounded-[6px] bg-card"
     >
       <img
-        src={`data:${part.mime};base64,${part.data}`}
+        src={`data:${part.mime};base64,${data}`}
         alt=""
         className="h-[140px] w-full object-contain"
       />
@@ -137,6 +176,7 @@ export function ToolCard({
   full,
   cwd,
   threadId,
+  readOnly = false,
   harness,
   onToggle,
   className,
@@ -147,6 +187,8 @@ export function ToolCard({
   full: boolean;
   cwd: string | null;
   threadId?: string;
+  /** Shown in a subagent pane, which opens no pane of its own. */
+  readOnly?: boolean;
   harness?: Harness;
   onToggle: () => void;
   className?: string;
@@ -182,7 +224,7 @@ export function ToolCard({
   const subagentTarget =
     call.child_thread_id
       ? { kind: "subagent" as const, threadId: call.child_thread_id }
-      : call.subagent !== null && threadId !== undefined
+      : call.subagent !== null && threadId !== undefined && !readOnly
         ? { kind: "subagent" as const, threadId, toolCallId: call.id }
         : null;
   const chips =
@@ -255,7 +297,8 @@ export function ToolCard({
                 <ToolImage
                   key={index}
                   part={part.Image}
-                  onOpen={() => setLightbox({ mime: part.Image.mime, data: part.Image.data })}
+                  source={threadId === undefined ? null : { threadId, toolId: call.id, part: index }}
+                  onOpen={setLightbox}
                 />
               ) : null,
             )}

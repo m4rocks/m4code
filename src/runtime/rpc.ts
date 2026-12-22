@@ -61,6 +61,7 @@ const READ_VERBS = [
   "checkpointDiff",
   "branches",
   "generateMessage",
+  "toolImage",
 ];
 
 export function isMutating(method: string): boolean {
@@ -97,6 +98,13 @@ const PING_EVERY = 20_000;
 const SILENCE_LIMIT = 45_000;
 /** How long a socket has to answer the ping `check()` sends before it is replaced. */
 const RESUME_DEADLINE = 3_000;
+/**
+ * The same, and how long a socket may be silent, while a whole conversation is on its way. It comes as one message
+ * and everything after it waits behind it, so a slow link says nothing until all of it is here. Replacing the socket
+ * would start the download over.
+ */
+const LOADING_RESUME_DEADLINE = 20_000;
+const LOADING_SILENCE_LIMIT = 180_000;
 /** How long a socket may stay in CONNECTING before it is dropped and retried. */
 const CONNECT_TIMEOUT = 15_000;
 /** Failed attempts after which the status reads `offline` instead of `reconnecting`. Still retrying. */
@@ -250,7 +258,7 @@ export class Connection {
    * takes up to `silenceLimit` to notice; so an open socket must answer a ping within `deadline`, and one that is down
    * retries now instead of waiting out its backoff.
    */
-  check(deadline = RESUME_DEADLINE): void {
+  check(deadline = this.loadingConversation() ? LOADING_RESUME_DEADLINE : RESUME_DEADLINE): void {
     if (this.closed) return;
     const socket = this.socket;
     // Already opening: replacing it would only restart the handshake.
@@ -487,7 +495,8 @@ export class Connection {
   private startPing(): void {
     this.stopPing();
     this.pingTimer = setInterval(() => {
-      if (this.now() - this.lastMessageAt > this.silenceLimit) {
+      const limit = this.loadingConversation() ? Math.max(this.silenceLimit, LOADING_SILENCE_LIMIT) : this.silenceLimit;
+      if (this.now() - this.lastMessageAt > limit) {
         const dead = this.socket;
         this.socket = null;
         dead?.close();
@@ -496,6 +505,11 @@ export class Connection {
       }
       this.send(JSON.stringify({ jsonrpc: "2.0", method: "ping" }));
     }, this.pingEvery);
+  }
+
+  /** Whether this socket still owes a conversation it was asked for. */
+  private loadingConversation(): boolean {
+    return this.sent.some((id) => this.inFlight.get(id)?.method === "threads.get");
   }
 
   private stopPing(): void {

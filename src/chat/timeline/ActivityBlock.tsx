@@ -145,6 +145,7 @@ function Step({
   streaming,
   cwd,
   threadId,
+  readOnly,
   harness,
   full,
   stepOpen,
@@ -155,6 +156,8 @@ function Step({
   streaming: boolean;
   cwd: string | null;
   threadId?: string;
+  /** Shown in a subagent pane, which opens no pane of its own. */
+  readOnly?: boolean;
   harness?: Harness;
   full: boolean;
   stepOpen: (key: string) => boolean;
@@ -169,7 +172,7 @@ function Step({
     case "thought":
       return <ThoughtStep text={step.text} open={stepOpen(key)} streaming={streaming && last} onToggle={() => onToggleStep(key)} />;
     case "tool":
-      return <ToolCard call={step.call} open={stepOpen(key)} full={full} cwd={cwd} threadId={threadId} harness={harness} onToggle={() => onToggleStep(key)} />;
+      return <ToolCard call={step.call} open={stepOpen(key)} full={full} cwd={cwd} threadId={threadId} readOnly={readOnly} harness={harness} onToggle={() => onToggleStep(key)} />;
   }
 }
 
@@ -177,6 +180,8 @@ export interface ActivityBlockProps {
   block: ActivityBlockData;
   cwd: string | null;
   threadId?: string;
+  /** Shown in a subagent pane, which opens no pane of its own. */
+  readOnly?: boolean;
   harness?: Harness;
   full: boolean;
   stepOpen: (key: string) => boolean;
@@ -190,6 +195,7 @@ export const ActivityBlock = memo(function ActivityBlock({
   block,
   cwd,
   threadId,
+  readOnly,
   harness,
   full,
   stepOpen,
@@ -273,6 +279,7 @@ export const ActivityBlock = memo(function ActivityBlock({
                           full={full}
                           cwd={cwd}
                           threadId={threadId}
+                          readOnly={readOnly}
                           harness={harness}
                           onToggle={() => onToggleStep(stepExpandKey(step))}
                         />
@@ -288,6 +295,7 @@ export const ActivityBlock = memo(function ActivityBlock({
                   streaming={streaming}
                   cwd={cwd}
                   threadId={threadId}
+                  readOnly={readOnly}
                   harness={harness}
                   full={full}
                   stepOpen={stepOpen}

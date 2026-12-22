@@ -244,7 +244,7 @@ export function registerTerminalHost(id: string, hostId?: string | null): void {
 
 export const api = {
   hello: async (identity: ClientIdentity, hostId?: string | null) => {
-    const welcome = await call<Welcome>("host.hello", { ...identity, appends: true, protocolVersion: PROTOCOL_VERSION }, hostId);
+    const welcome = await call<Welcome>("host.hello", { ...identity, appends: true, lazyImages: true, protocolVersion: PROTOCOL_VERSION }, hostId);
     if (welcome.host.protocolVersion !== PROTOCOL_VERSION) throw new ProtocolMismatchError(welcome.host.protocolVersion);
     return welcome;
   },
@@ -321,6 +321,9 @@ export const api = {
     call<ThreadSummary>("threads.fork", { id, entryIndex }, hostForThread(id)),
   continueFresh: (id: string) => call<ThreadSummary>("threads.continueFresh", { id }, hostForThread(id)),
 
+  /** The base64 of one picture in a tool's result, which conversations arrive without. */
+  toolImage: (threadId: string, toolId: string, part: number) =>
+    call<string>("threads.toolImage", { id: threadId, toolId, part }, hostForThread(threadId)),
   /** The files a sent message went out with. A host too old to know answers that it does not support this. */
   entryAttachments: (threadId: string, entryIndex: number) =>
     call<string[]>("threads.entryAttachments", { id: threadId, entryIndex }, hostForThread(threadId)).catch((error: unknown) => {

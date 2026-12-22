@@ -12,6 +12,7 @@ use tokio::time::Instant;
 
 use crate::harness::capabilities::{self, Initiator};
 use crate::harness::permission::Permission;
+use crate::harness::thread::{Entry, ToolContent};
 use crate::protocol::{CreateThread, ErrorCode, Event, Project, QueuedMessage, RpcError, SendMessage, ThreadDetail, ThreadStatus, Welcome, ensure_protocol_version};
 use crate::store::db::{Stamp, now_ms};
 
@@ -31,6 +32,8 @@ pub struct Client {
     pub subscriptions: HashSet<String>,
     /// It said at `host.hello` that it can join the end of an entry to what it has (`Event::Append`).
     pub appends: bool,
+    /// It said at `host.hello` that it asks for a tool's pictures when it shows them (`threads.toolImage`).
+    pub lazy_images: bool,
 }
 
 fn parse<T: DeserializeOwned>(params: Value) -> Result<T, RpcError> {
@@ -82,6 +85,7 @@ const READS: &[&str] = &[
     "skills.catalog",
     "threads.get",
     "threads.entryAttachments",
+    "threads.toolImage",
     "threads.unsubscribe",
     "usage.windows",
     "intelligence.session",
@@ -200,6 +204,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                 host.db.set_device_client(device_id, kind, client_id);
             }
             client.appends = params["appends"] == true;
+            client.lazy_images = params["lazyImages"] == true;
             // Read before the rows, so an event numbered past it may hold something they do not.
             let seq = host.seq();
             let welcome = Welcome {
@@ -223,6 +228,25 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
             let P { id, entry_index } = parse(params)?;
             Ok(json!(host.db.entry_attachments(&id, entry_index)))
         }
+        "threads.toolImage" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct P { id: String, tool_id: String, part: usize }
+            let P { id, tool_id, part } = parse(params)?;
+            let live = match host.running_session(&id) {
+                Some(session) => session.snapshot().await.map(|live| live.entries),
+                None => None,
+            };
+            let entries = live.unwrap_or_else(|| host.db.entries(&id));
+            let call = entries.iter().rev().find_map(|entry| match entry {
+                Entry::Tool(call) if call.id == tool_id => Some(call),
+                _ => None,
+            });
+            match call.and_then(|call| call.content.get(part)) {
+                Some(ToolContent::Image { data, .. }) => Ok(json!(data)),
+                _ => Err(not_found("picture")),
+            }
+        }
         "threads.get" => {
             #[derive(Deserialize)]
             struct P { id: String }
@@ -241,7 +265,7 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                 Some(session) => session.snapshot().await,
                 None => None,
             };
-            let detail = match live {
+            let mut detail = match live {
                 Some(live) => {
                     let mut timestamps = host.db.entry_timestamps(&id);
                     timestamps.resize(live.entries.len(), None);
@@ -255,6 +279,9 @@ async fn call(host: &Arc<Host>, client: &mut Client, method: &str, params: Value
                     summary,
                 },
             };
+            if client.lazy_images {
+                detail.entries.iter_mut().for_each(Entry::strip_images);
+            }
             Ok(serde_json::to_value(detail)?)
         }
         "threads.unsubscribe" => {
@@ -1164,7 +1191,7 @@ mod tests {
     }
 
     fn client(scopes: &[&str]) -> Client {
-        Client { connection: String::new(), identity: Identity { device: None, scopes: scopes.iter().map(|s| s.to_string()).collect() }, subscriptions: Default::default(), appends: false }
+        Client { connection: String::new(), identity: Identity { device: None, scopes: scopes.iter().map(|s| s.to_string()).collect() }, subscriptions: Default::default(), appends: false, lazy_images: false }
     }
 
     #[tokio::test]
@@ -1259,6 +1286,32 @@ mod tests {
         dispatch(&host, &mut client, "threads.get", json!({"id": "t"})).await.unwrap();
         host.clear_connection_viewing("socket-1");
         assert!(!host.thread_is_viewed("t"));
+    }
+
+    #[tokio::test]
+    async fn a_client_that_asks_for_pictures_gets_the_conversation_without_them() {
+        use crate::harness::thread::ToolCall;
+        let (host, _data) = host();
+        thread(&host, "t", None);
+        let picture = |data: &str| ToolContent::Image { mime: "image/png".into(), data: data.into() };
+        let call = ToolCall { id: "shot".into(), content: vec![ToolContent::Text("two".into()), picture("AAAA"), picture("BBBB")], ..Default::default() };
+        host.db.save_entries("t", &[(0, &Entry::Tool(call))], 1);
+        let shown = |detail: &Value| detail["entries"][0]["Tool"]["content"].clone();
+
+        let mut old = client(&["read"]);
+        let whole = dispatch(&host, &mut old, "threads.get", json!({"id": "t"})).await.unwrap();
+        assert_eq!(shown(&whole)[1]["Image"]["data"], "AAAA", "a client that cannot ask still gets them");
+
+        let mut client = client(&["read"]);
+        dispatch(&host, &mut client, "host.hello", json!({"protocolVersion": 2, "lazyImages": true})).await.unwrap();
+        let light = dispatch(&host, &mut client, "threads.get", json!({"id": "t"})).await.unwrap();
+        assert_eq!(shown(&light), json!([{"Text": "two"}, {"Image": {"mime": "image/png", "data": ""}}, {"Image": {"mime": "image/png", "data": ""}}]));
+
+        let ask = |tool: &str, part: usize| json!({"id": "t", "toolId": tool, "part": part});
+        assert_eq!(dispatch(&host, &mut client, "threads.toolImage", ask("shot", 2)).await.unwrap(), "BBBB");
+        for missing in [ask("shot", 0), ask("shot", 3), ask("other", 1)] {
+            assert_eq!(dispatch(&host, &mut client, "threads.toolImage", missing).await.unwrap_err().code, ErrorCode::NotFound);
+        }
     }
 
     #[tokio::test]

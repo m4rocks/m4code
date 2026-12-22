@@ -148,6 +148,20 @@ function checkpointDetails(owner: string, id: string): ThreadDetails | undefined
 }
 
 /**
+ * One picture of a tool's result, which conversations arrive without: from the session's host, or while that is away
+ * from the copy of the conversation saved on this device.
+ */
+export async function loadToolImage(threadId: string, toolId: string, part: number): Promise<string> {
+  const { threadHosts, environments } = useAppStore.getState();
+  const owner = threadHosts[threadId];
+  if (!owner || environments[owner]?.status === "open") return api.toolImage(threadId, toolId, part);
+  const calls = checkpointDetails(owner, threadId)?.entries.flatMap((entry) => ("Tool" in entry && entry.Tool.id === toolId ? [entry.Tool] : []));
+  const content = calls?.at(-1)?.content[part];
+  if (content !== undefined && "Image" in content && content.Image.data !== "") return content.Image.data;
+  throw new Error("This picture is on a device that is offline.");
+}
+
+/**
  * The checkpoint of a session whose host is connected, only when nothing has happened since it was taken: an older one
  * would show an old ending and then jump, and a running turn is never in one.
  */
