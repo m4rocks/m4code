@@ -15,7 +15,18 @@ fn config_root(home: &Path) -> PathBuf {
     home.join(".config").join("opencode")
 }
 
-pub fn managed_compaction_config(inherited: Option<&str>, session: Option<&str>) -> Result<String, String> {
+/// OpenCode's inline config, which wins over the user's files.
+const CONFIG_ENV: &str = "OPENCODE_CONFIG_CONTENT";
+
+/// What a read-only child gets on top of the user's own config. It pins the `build` agent and denies under it too,
+/// because an agent's own permissions in a project's or the user's opencode.json beat the top-level ones. Only reading
+/// and searching files is allowed: OpenCode has no sandbox that would let a command run without changing anything.
+fn read_only_config() -> Value {
+    let permission = json!({ "*": "deny", "read": "allow", "glob": "allow", "grep": "allow", "list": "allow", "m4code_workspace_context": "allow" });
+    json!({ "default_agent": "build", "permission": permission, "agent": { "build": { "permission": permission } } })
+}
+
+fn managed_compaction_config(inherited: Option<&str>, session: Option<&str>) -> Result<String, String> {
     let parse = |text: Option<&str>| -> Result<Map<String, Value>, String> {
         let text = text.filter(|t| !t.trim().is_empty()).unwrap_or("{}");
         serde_json::from_str(text).map_err(|e| format!("OpenCode inline config must be a JSON object: {e}"))
@@ -98,16 +109,16 @@ fn child_update(method: &str, params: &Value) -> Vec<Value> {
 
 /// A text-generation run, with every permission denied.
 fn text_generation_launch(launch: &mut super::acp::Launch, _: &Path) -> Result<Value, String> {
-    let mut config = super::text_generation::inline_config("OPENCODE_CONFIG_CONTENT")?;
+    let mut config = super::text_generation::inline_config(CONFIG_ENV)?;
     config.insert("default_agent".into(), json!("build"));
     config.insert("permission".into(), json!({"*": "deny"}));
     config.insert("agent".into(), json!({"build": {"permission": {"*": "deny"}}}));
-    launch.env.push(("OPENCODE_CONFIG_CONTENT".into(), json!(config).to_string()));
+    launch.env.push((CONFIG_ENV.into(), json!(config).to_string()));
     Ok(Value::Null)
 }
 
 
-const OPENCODE_TERMS: super::capabilities::Terms = super::capabilities::Terms::Allowed {
+const OPENCODE_TERMS: super::capabilities::Terms = super::capabilities::Terms {
     url: "https://github.com/anomalyco/opencode/blob/dev/LICENSE",
     sentence: "Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (MIT License).",
 };
@@ -116,19 +127,12 @@ const OPENCODE_CAPABILITIES: super::capabilities::Capabilities = {
     use super::capabilities::{Capabilities, Fact};
     Capabilities {
         models: Fact::supported(OPENCODE_TERMS, "opencode::models_catalog"),
-        modes: Fact::supported(OPENCODE_TERMS, "permission::each_harness_runs_the_three_permissions_in_these_modes"),
-        effort: Fact::supported(OPENCODE_TERMS, "session::effort_options"),
         mcp: Fact::supported(OPENCODE_TERMS, "opencode::configure_mcp"),
-        images: Fact::supported(OPENCODE_TERMS, "session::image_attachments"),
-        steering: Fact::supported(OPENCODE_TERMS, "session::decide_steer"),
         compaction: Fact::supported(OPENCODE_TERMS, "opencode::managed_compaction_config"),
         usage: Fact::unsupported("OpenCode does not report subscription usage limits.", OPENCODE_TERMS),
-        windowing: Fact::supported(OPENCODE_TERMS, "session::context_usage"),
-        rewind: Fact::supported(OPENCODE_TERMS, "rpc::rewind"),
-        fork: Fact::supported(OPENCODE_TERMS, "rpc::fork"),
-        subagents: Fact::supported(OPENCODE_TERMS, "capabilities::a_cross_harness_subagent_needs_the_toggle_on_both_sides"),
         text_generation: Fact::supported(OPENCODE_TERMS, "opencode::text_generation_launch"),
         plans: Fact::unsupported("OpenCode does not emit structured plan updates over ACP.", OPENCODE_TERMS),
+        ..Capabilities::shared(OPENCODE_TERMS)
     }
 };
 
@@ -157,7 +161,6 @@ pub const ADAPTER: Adapter = Adapter {
     config_root,
     global_skills: |home| config_root(home).join("skills"),
     project_skills: ".opencode/skills",
-    hidden_commands: &["models", "connect", "share", "unshare", "sessions"],
     reset_commands: &["new", "clear"],
     worktree: super::WorktreeHooks::DEFAULT,
     protocol: super::ProtocolHooks {
@@ -191,36 +194,21 @@ pub const ADAPTER: Adapter = Adapter {
     steering_accepts_attachments: false,
     steering_reason: None,
     mcp_off: &[],
-    reports: None,
-    native_sessions: None,
-    tidy: || {},
 };
 
 fn prepare_launch(input: &super::SessionInput<'_>, plan: &mut super::SessionPlan) -> Result<(), String> {
-    let inherited = std::env::var("OPENCODE_CONFIG_CONTENT").ok();
-    let child = input.child_edits.map(|edits| super::child_request(Agent::OpenCode, input, edits));
-    let env = child.as_ref().map(super::runner::opencode_env).unwrap_or_default();
-    let local = env.iter().find(|(key, _)| *key == "OPENCODE_CONFIG_CONTENT").map(|(_, value)| value.as_str());
-    plan.set_env("OPENCODE_CONFIG_CONTENT", managed_compaction_config(inherited.as_deref(), local)?);
+    let inherited = std::env::var(CONFIG_ENV).ok();
+    let child = (input.child_edits == Some(false)).then(|| read_only_config().to_string());
+    plan.set_env(CONFIG_ENV, managed_compaction_config(inherited.as_deref(), child.as_deref())?);
     Ok(())
 }
 
 /// How this agent runs as a custom subagent (`harness/subagents.rs`).
 pub const PROVIDER: Provider = Provider {
-    dashboard_url: Some("https://opencode.ai/console"),
-    task_name: "OpenCode",
-    triggers: "OpenCode",
     program: "opencode",
     args: &["acp"],
     windows_fallback: None,
-    server: "opencode",
     missing: "opencode was not found on PATH. OpenCode subagents need OpenCode installed.",
-    cross_harness_default: true,
-    task_args: super::runner::no_args,
-    environment: super::runner::opencode_env,
-    config_options: super::runner::effort_options,
-    steering: super::SteeringMode::Active,
-    deferred_tool_target: true,
     resumes_after_background: false,
 };
 
@@ -232,11 +220,13 @@ mod tests {
     fn compaction_overrides_preserve_user_config_and_child_permissions() {
         let value: Value = serde_json::from_str(&managed_compaction_config(
             Some(r#"{"model":"provider/model","compaction":{"auto":true,"keep":{"tokens":24000}},"provider":{"local":{}}}"#),
-            Some(r#"{"permission":{"*":"deny","read":"allow"}}"#),
+            Some(&read_only_config().to_string()),
         ).unwrap()).unwrap();
         assert_eq!(value["model"], "provider/model");
         assert_eq!(value["compaction"], json!({"auto":false,"background":false,"keep":{"tokens":24000}}));
-        assert_eq!(value["permission"]["*"], "deny");
+        let read_only = json!({ "*": "deny", "read": "allow", "glob": "allow", "grep": "allow", "list": "allow", "m4code_workspace_context": "allow" });
+        assert_eq!(value["agent"]["build"]["permission"], read_only);
+        assert_eq!((&value["permission"]["*"], &value["permission"]["read"]), (&json!("deny"), &json!("allow")));
         assert_eq!(value["permission"]["question"], "deny");
         assert!(value["provider"]["local"].is_object());
         assert!(managed_compaction_config(Some("[]"), None).is_err());

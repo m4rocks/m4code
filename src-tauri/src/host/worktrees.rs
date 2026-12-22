@@ -341,11 +341,10 @@ pub async fn switch(host: &Arc<Host>, id: &str, wanted: &str, base: WorktreeBase
         blocking(move || worktree::add(&main, &folder, base_of(base)).map_err(|why| format!("Couldn't make the worktree: {}", why.trim()))).await?;
     }
     // A harness that wrote a worktree of its own into its session cannot resume it elsewhere.
-    let hooks = &thread.harness.adapter().worktree;
+    let can_resume = thread.harness.adapter().worktree.can_resume;
     let session_id = host.db.session_id(id);
-    let (inspect, can_resume) = (hooks.inspect, hooks.can_resume);
     let can_resume = match session_id.clone() {
-        Some(session) => blocking(move || Ok(inspect(&session).1.is_none_or(|transcript| can_resume(&transcript).unwrap_or(false)))).await?,
+        Some(session) => blocking(move || Ok(can_resume(&session))).await?,
         None => true,
     };
     // A turn may have started while the checks or worktree creation ran; a busy session keeps its folder.

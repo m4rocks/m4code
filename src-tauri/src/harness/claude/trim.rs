@@ -6,7 +6,6 @@
 //! A bare tool name in `permissions.deny` removes that tool's definition (a scoped rule like `Bash(rm *)` would only
 //! block calls). See https://www.aihero.dev/how-to-kill-the-bloat-in-claude-codes-system-prompt.
 
-use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -312,11 +311,6 @@ pub fn apply(settings: &mut Map<String, Value>, trimmed: &[Trim], limits: &Limit
         }
     }
     owned
-}
-
-/// Where earlier versions wrote a settings file per session; only pruned now.
-pub fn settings_dir() -> PathBuf {
-    crate::datadir::data_dir().join("settings")
 }
 
 #[cfg(test)]

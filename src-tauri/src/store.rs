@@ -23,32 +23,3 @@ mod limits;
 pub use limits::{RateLimit, UsageLimits};
 mod settings;
 pub use settings::{FollowUp, ScoutDisabled, ScoutModel, Settings, StoredSettings, TextGenerationModel, UsageDisplay};
-
-/// Reads the current `Settings` from the SQLite database in `data_dir`, or returns defaults if absent.
-pub fn read_settings(data_dir: &std::path::Path) -> Settings {
-    let path = db::Db::path(data_dir);
-    if !path.is_file() {
-        return Settings::default();
-    }
-    db::Db::open(&path)
-        .ok()
-        .and_then(|db| db.setting("environment", "settings"))
-        .and_then(|v| serde_json::from_value(v).ok())
-        .unwrap_or_default()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn read_settings_reads_the_host_database() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = db::Db::open(&db::Db::path(dir.path())).unwrap();
-        let saved = Settings { chrome_default: true, auto_compact_k: 75, ..Settings::default() };
-        db.set_setting("environment", "settings", &serde_json::to_value(&saved).unwrap());
-        let loaded = read_settings(dir.path());
-        assert!(loaded.chrome_default);
-        assert_eq!(loaded.auto_compact_k, 75);
-    }
-}

@@ -15,6 +15,7 @@ use super::parse;
 use crate::harness::capabilities::Group;
 use crate::harness::claude::trim::Limits;
 use crate::harness::subagents::{Agent, AgentModel};
+use crate::harness::runner::locate_reloading as find_installer;
 use crate::harness::{Harness, Installer, SubagentAccess};
 use crate::host::Host;
 use crate::protocol::harness_config::{
@@ -95,7 +96,7 @@ fn config_of(settings: &Settings, harness: Harness, problem: Option<String>) -> 
         delegation: HarnessDelegation {
             on: access.on,
             cross_harness: access.cross_harness,
-            refusal: harness.adapter().capabilities.subagent().refusal().map(str::to_string),
+            refusal: harness.adapter().capabilities.get(Group::Subagents).refusal().map(str::to_string),
         },
         claude: (harness == Harness::Claude).then(|| ClaudeHarnessConfig {
             chrome: settings.chrome_default,
@@ -138,7 +139,8 @@ fn features(harness: Harness) -> Vec<AdapterFeature> {
                 available: declared.allowed(),
                 status: fact.status().to_string(),
                 reason: declared.refusal().map(str::to_string),
-                terms_url: fact.terms_url().map(str::to_string),
+                // No adapter offers a capability its maker's terms leave in doubt.
+                terms_url: None,
             }
         })
         .collect()
@@ -512,15 +514,7 @@ fn install_display(harness: Harness) -> String {
 }
 
 fn find_npm() -> Option<PathBuf> {
-    let candidate = if cfg!(windows) { "npm.cmd" } else { "npm" };
-    find_installer(candidate)
-}
-
-fn find_installer(candidate: &str) -> Option<PathBuf> {
-    crate::platform::find_executable(candidate).or_else(|| {
-        crate::platform::reload_path();
-        crate::platform::find_executable(candidate)
-    })
+    find_installer(if cfg!(windows) { "npm.cmd" } else { "npm" })
 }
 
 fn install_plan(harness: Harness) -> Result<(String, Vec<String>, String), RpcError> {
