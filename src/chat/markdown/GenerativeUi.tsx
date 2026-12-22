@@ -3,57 +3,30 @@ import { defineRegistry, JSONUIProvider, Renderer, schema, useBoundProp } from "
 import { shadcnComponentDefinitions, shadcnComponents } from "@json-render/shadcn";
 import { Component, memo, useMemo, useState, type ReactNode } from "react";
 import { toast } from "sonner";
-import { z } from "zod";
 
 import { cn } from "@/lib/utils";
-import { useSelection } from "@/runtime/selection";
-import { useAppStore } from "@/runtime/store";
 
-import { copyText, openFile } from "../actions";
+import { copyText, openFile, selectedCwd } from "../actions";
+import { DrawingUi } from "../parts";
+import { isFollowUpOnlySpec, parseGenerativeUiSpec, stripSendMessageButtons } from "./generativeUi.logic";
 import { linkTarget } from "./link.logic";
 
-/**
- * m4code's generative UI catalog: all stock shadcn/ui components from `@json-render/shadcn` (styled via `theme.css`)
- * plus m4code actions so generated UI can open files in the editor or copy snippets.
- */
-export const generativeUiCatalog = defineCatalog(schema, {
-  components: shadcnComponentDefinitions,
-  actions: {
-    open_file: {
-      params: z.object({
-        path: z.string(),
-      }),
-      description: "Open a workspace file (optionally with :line) in m4code's editor pane",
-    },
-    copy: {
-      params: z.object({
-        text: z.string(),
-      }),
-      description: "Copy text to the clipboard",
-    },
+/** All stock shadcn/ui components from `@json-render/shadcn`, styled via `theme.css`. */
+const catalog = defineCatalog(schema, { components: shadcnComponentDefinitions, actions: {} });
+
+/** m4code's own actions, so generated UI can open files (optionally with `:line`) in the editor or copy snippets. */
+const ACTION_HANDLERS = {
+  open_file: ({ path }: Record<string, unknown>) => {
+    if (typeof path !== "string" || path === "") return;
+    const target = linkTarget(path, selectedCwd());
+    openFile(target.kind === "file" ? target.path : path);
   },
-});
-
-function currentThreadId(): string | null {
-  return useSelection.getState().threadId;
-}
-
-function currentCwd(): string | null {
-  const threadId = currentThreadId();
-  return threadId === null ? null : (useAppStore.getState().threads[threadId]?.cwd ?? null);
-}
-
-async function handleOpenFile(params?: { path?: string }): Promise<void> {
-  if (!params?.path) return;
-  const target = linkTarget(params.path, currentCwd());
-  openFile(target.kind === "file" ? target.path : params.path);
-}
-
-async function handleCopy(params?: { text?: string }): Promise<void> {
-  if (!params?.text) return;
-  copyText(params.text);
-  toast.success("Copied");
-}
+  copy: ({ text }: Record<string, unknown>) => {
+    if (typeof text !== "string" || text === "") return;
+    copyText(text);
+    toast.success("Copied");
+  },
+};
 
 const RESPONSIVE_GRID_COLS: Record<number, string> = {
   1: "grid-cols-1",
@@ -87,25 +60,22 @@ const STACK_JUSTIFY: Record<string, string> = {
   around: "justify-around",
 };
 
-const { registry: generativeUiRegistry } = defineRegistry(generativeUiCatalog, {
+const { registry } = defineRegistry(catalog, {
   components: {
     ...shadcnComponents,
     // Stock `@json-render/shadcn` Stack defaults vertical stacks to `items-start` without `w-full`, which collapses
     // full-width children (`Progress`, `Grid`, `justify-between` rows) and lets flex children overflow on mobile.
     Stack: ({ props, children }) => {
       const isHorizontal = props.direction === "horizontal";
-      const gap = STACK_GAPS[props.gap ?? "md"] ?? "gap-3";
-      const align = STACK_ALIGN[props.align ?? (isHorizontal ? "center" : "stretch")] ?? "items-stretch";
-      const justify = STACK_JUSTIFY[props.justify ?? ""] ?? "";
       return (
         <div
           className={cn(
             "flex min-w-0",
             isHorizontal ? "flex-row flex-wrap" : "w-full flex-col",
             props.justify === "between" || props.justify === "around" ? "w-full" : "",
-            gap,
-            align,
-            justify,
+            STACK_GAPS[props.gap ?? "md"] ?? "gap-3",
+            STACK_ALIGN[props.align ?? (isHorizontal ? "center" : "stretch")] ?? "items-stretch",
+            STACK_JUSTIFY[props.justify ?? ""],
             props.className,
           )}
         >
@@ -153,57 +123,30 @@ const { registry: generativeUiRegistry } = defineRegistry(generativeUiCatalog, {
       );
     },
   },
-  actions: {
-    open_file: handleOpenFile,
-    copy: handleCopy,
-  },
 });
 
-const ACTION_HANDLERS = {
-  open_file: (params: Record<string, unknown>) =>
-    handleOpenFile({ path: typeof params.path === "string" ? params.path : undefined }),
-  copy: (params: Record<string, unknown>) =>
-    handleCopy({ text: typeof params.text === "string" ? params.text : undefined }),
-};
+class GenerativeUiBoundary extends Component<{ fallback: ReactNode; children: ReactNode }, { failed: boolean }> {
+  override state = { failed: false };
 
-interface BoundaryState {
-  failed: boolean;
-}
-
-class GenerativeUiBoundary extends Component<{ fallback: ReactNode; children: ReactNode }, BoundaryState> {
-  override state: BoundaryState = { failed: false };
-
-  static getDerivedStateFromError(): BoundaryState {
+  static getDerivedStateFromError() {
     return { failed: true };
   }
 
   override render() {
-    if (this.state.failed) return this.props.fallback;
-    return this.props.children;
+    return this.state.failed ? this.props.fallback : this.props.children;
   }
 }
 
-export function GenerativeUiStreaming() {
-  return (
-    <div
-      role="status"
-      aria-label="Rendering UI"
-      className="my-4 flex items-center gap-2 rounded-lg bg-card px-3.5 py-2.5 text-[13px] text-muted-foreground"
-    >
-      <span className="shimmer">Drawing UI…</span>
-    </div>
-  );
-}
+/** A `json-render` fence as the UI it describes, or `fallback` when it describes none. */
+export const GenerativeUi = memo(function GenerativeUi({ code, fallback }: { code: string; fallback: ReactNode }) {
+  const parsed = parseGenerativeUiSpec(code);
+  if (parsed.kind === "streaming") return <DrawingUi />;
+  if (parsed.kind === "invalid") return fallback;
+  if (isFollowUpOnlySpec(parsed.spec)) return null;
+  return <GenerativeUiBlock spec={stripSendMessageButtons(parsed.spec)} streaming={parsed.streaming} fallback={fallback} />;
+});
 
-export const GenerativeUiBlock = memo(function GenerativeUiBlock({
-  spec,
-  streaming,
-  fallback,
-}: {
-  spec: Spec;
-  streaming: boolean;
-  fallback: ReactNode;
-}) {
+function GenerativeUiBlock({ spec, streaming, fallback }: { spec: Spec; streaming: boolean; fallback: ReactNode }) {
   const initialState = useMemo(() => spec.state ?? {}, [spec.state]);
 
   return (
@@ -212,10 +155,10 @@ export const GenerativeUiBlock = memo(function GenerativeUiBlock({
         data-generative-ui
         className="@container my-4 w-full min-w-0 max-w-full text-[14px] leading-normal text-foreground [&_[data-slot=card]]:min-w-0 [&_[data-slot=card-content]]:min-w-0 [&_[data-slot=table-container]]:w-full [&_[data-slot=table-container]]:max-w-full [&_[data-slot=table-container]]:overflow-x-auto [&_[data-slot=tabs-list]]:max-w-full [&_[data-slot=tabs-list]]:overflow-x-auto"
       >
-        <JSONUIProvider registry={generativeUiRegistry} initialState={initialState} handlers={ACTION_HANDLERS}>
-          <Renderer spec={spec} registry={generativeUiRegistry} loading={streaming} />
+        <JSONUIProvider registry={registry} initialState={initialState} handlers={ACTION_HANDLERS}>
+          <Renderer spec={spec} registry={registry} loading={streaming} />
         </JSONUIProvider>
       </div>
     </GenerativeUiBoundary>
   );
-});
+}

@@ -1,5 +1,5 @@
 import { Check, Copy, FileCode, Link as LinkIcon, WrapText } from "lucide-react";
-import { Children, createContext, memo, useCallback, useContext, useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { Children, Suspense, createContext, memo, useCallback, useContext, useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
@@ -8,19 +8,22 @@ import { QuoteCard, ReferenceBadge } from "@/components/InlineBadge";
 import { referenceFromHref, referenceLinks, type InlineReference } from "@/composer/editor/references.logic";
 import { sentImage } from "@/composer/sentImages";
 import { cn } from "@/lib/utils";
+import { lazyWarm } from "@/lib/warm";
 import { getPlatform } from "@/platform";
 import { useImageFile } from "@/hooks/useImageFile";
 import { useShellLayout } from "@/shell/layout";
 
 import { openFile, selectedCwd, useCopy } from "../actions";
-import { GenerativeUiBlock, GenerativeUiStreaming } from "./GenerativeUi";
-import { isFollowUpOnlySpec, isGenerativeUiLanguage, parseGenerativeUiSpec, stripSendMessageButtons } from "./generativeUi.logic";
+import { DrawingUi } from "../parts";
 import { stripSuggestionsFences } from "./suggestions.logic";
 import { getCachedHighlight, highlightCode } from "./highlight";
 import { githubItem, isLocalFileHref, linkTarget } from "./link.logic";
-import { markdownBlocks } from "./markdown.logic";
+import { isGenerativeUiLanguage, markdownBlocks } from "./markdown.logic";
 import { useNarrow } from "@/hooks/useMediaQuery";
 import { useThemeMode } from "@/hooks/useThemeMode";
+
+// The renderer and its components outweigh the rest of the conversation, and few replies draw UI; it loads once idle.
+const GenerativeUi = lazyWarm(() => import("./GenerativeUi").then((m) => m.GenerativeUi));
 
 const REMARK_PLUGINS = [remarkGfm];
 const WEB_URL = /^https?:\/\//i;
@@ -114,21 +117,13 @@ function CodeFence({ children, allowGenerativeUi = true }: { children?: ReactNod
     const props = child.props as { className?: string; children?: ReactNode };
     const language = /language-([\w+#.-]+)/.exec(props.className ?? "")?.[1] ?? "text";
     const code = textOf(props.children).replace(/\n$/, "");
-    if (allowGenerativeUi && isGenerativeUiLanguage(language)) {
-      const parsed = parseGenerativeUiSpec(code);
-      if (parsed.kind === "streaming") return <GenerativeUiStreaming />;
-      if (parsed.kind === "spec") {
-        if (isFollowUpOnlySpec(parsed.spec)) return null;
-        return (
-          <GenerativeUiBlock
-            spec={stripSendMessageButtons(parsed.spec)}
-            streaming={parsed.streaming}
-            fallback={<FencedCode language={language} code={code} />}
-          />
-        );
-      }
-    }
-    return <FencedCode language={language} code={code} />;
+    const plain = <FencedCode language={language} code={code} />;
+    if (!allowGenerativeUi || !isGenerativeUiLanguage(language)) return plain;
+    return (
+      <Suspense fallback={<DrawingUi />}>
+        <GenerativeUi code={code} fallback={plain} />
+      </Suspense>
+    );
   }
   return (
     <pre className="my-4 overflow-x-auto rounded-lg bg-card px-3.5 py-2.5 font-mono text-[13px]">

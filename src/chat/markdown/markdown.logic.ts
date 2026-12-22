@@ -46,6 +46,13 @@ export function keepLineBreaks(text: string): string {
   return out;
 }
 
+const GENERATIVE_UI_LANGUAGES = new Set(["json-render", "spec", "jsonrender"]);
+
+/** Fence languages that `ChatMarkdown` renders with `json-render` instead of a syntax-highlighted code block. */
+export function isGenerativeUiLanguage(language: string): boolean {
+  return GENERATIVE_UI_LANGUAGES.has(language.trim().toLowerCase());
+}
+
 /** A list item's first line: a bullet or a number, then a space. */
 const LIST_ITEM = /^([-*+]|\d{1,9}[.)])(\s|$)/;
 /** A link reference definition or a footnote: either resolves across the whole document. */

@@ -1,16 +1,12 @@
 import { autoFixSpec, compileSpecStream, isNonEmptySpec, nestedToFlat, type Spec } from "@json-render/core";
 
-const GENERATIVE_UI_LANGUAGES = new Set(["json-render", "spec", "jsonrender"]);
-
-/** Fence languages that `ChatMarkdown` renders with `json-render` instead of a syntax-highlighted code block. */
-export function isGenerativeUiLanguage(language: string): boolean {
-  return GENERATIVE_UI_LANGUAGES.has(language.trim().toLowerCase());
-}
-
-export type ParsedGenerativeUi =
+type ParsedGenerativeUi =
   | { kind: "spec"; spec: Spec; streaming: boolean }
   | { kind: "streaming" }
   | { kind: "invalid" };
+
+/** A spec's elements as the model wrote them: any of them may be missing a part or be the wrong shape. */
+type LooseElements = Record<string, Record<string, unknown>>;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -25,69 +21,55 @@ function numericGap(value: unknown): string | undefined {
   return "xl";
 }
 
-function liftSingleTextChild(
-  elements: Record<string, Record<string, unknown>>,
-  el: Record<string, unknown>,
-): string | null {
-  const children = el.children;
-  if (!Array.isArray(children) || children.length !== 1 || typeof children[0] !== "string") return null;
-  const child = elements[children[0]];
-  if (!isRecord(child) || child.type !== "Text" || !isRecord(child.props)) return null;
-  const text = child.props.text;
-  return typeof text === "string" ? text : null;
+/** Moves the words of an element whose one child is a `Text` into its own `prop`, when it has none of its own. */
+function liftText(elements: LooseElements, el: Record<string, unknown>, props: Record<string, unknown>, prop: string): void {
+  if (typeof props[prop] === "string" || !Array.isArray(el.children) || el.children.length !== 1) return;
+  const child = typeof el.children[0] === "string" ? elements[el.children[0]] : undefined;
+  if (!isRecord(child) || child.type !== "Text" || !isRecord(child.props) || typeof child.props.text !== "string") return;
+  props[prop] = child.props.text;
+  el.children = [];
 }
+
+/** What models write for a prop's value, and the value `@json-render/shadcn` takes, per element type and prop. */
+const ALIASES: Record<string, { prop: string; values: ReadonlyMap<unknown, string> }> = {
+  Stack: { prop: "direction", values: new Map([["row", "horizontal"], ["column", "vertical"]]) },
+  Badge: {
+    prop: "variant",
+    values: new Map([["error", "destructive"], ["danger", "destructive"], ["success", "secondary"], ["info", "secondary"], ["warning", "secondary"]]),
+  },
+  Button: {
+    prop: "variant",
+    values: new Map([["default", "primary"], ["outline", "secondary"], ["ghost", "secondary"], ["destructive", "danger"]]),
+  },
+};
 
 /**
  * Normalises common LLM prop aliases (e.g. `direction: "row"`, numeric `gap`, `Button`/`Badge` with a child `Text`,
  * `props.onPress` instead of `on.press`) so specs from any model render cleanly with `@json-render/shadcn`.
  */
 function normalizeSpec(spec: Spec): Spec {
-  const rawElements = spec.elements as unknown as Record<string, Record<string, unknown>>;
-  const elements: Record<string, Record<string, unknown>> = {};
-  for (const [key, value] of Object.entries(rawElements)) {
-    if (!isRecord(value)) continue;
-    elements[key] = { ...value, props: isRecord(value.props) ? { ...value.props } : {} };
+  const elements: LooseElements = {};
+  for (const [key, value] of Object.entries(spec.elements as unknown as LooseElements)) {
+    if (isRecord(value)) elements[key] = { ...value, props: isRecord(value.props) ? { ...value.props } : {} };
   }
 
   for (const el of Object.values(elements)) {
-    const type = el.type;
+    const type = String(el.type);
     const props = el.props as Record<string, unknown>;
+    const alias = Object.hasOwn(ALIASES, type) ? ALIASES[type]! : undefined;
+    const meant = alias?.values.get(props[alias.prop]);
+    if (alias !== undefined && meant !== undefined) props[alias.prop] = meant;
 
-    if (type === "Stack") {
-      if (props.direction === "row") props.direction = "horizontal";
-      else if (props.direction === "column") props.direction = "vertical";
-      const mappedGap = numericGap(props.gap);
-      if (mappedGap !== undefined) props.gap = mappedGap;
-    } else if (type === "Grid") {
-      const mappedGap = numericGap(props.gap);
-      if (mappedGap !== undefined) props.gap = mappedGap === "none" ? "sm" : mappedGap;
+    if (type === "Stack" || type === "Grid") {
+      const gap = numericGap(props.gap);
+      if (gap !== undefined) props.gap = type === "Grid" && gap === "none" ? "sm" : gap;
     } else if (type === "Badge") {
-      if (props.variant === "error" || props.variant === "danger") props.variant = "destructive";
-      else if (props.variant === "success" || props.variant === "info" || props.variant === "warning") {
-        props.variant = "secondary";
-      }
-      if (typeof props.text !== "string") {
-        const lifted = liftSingleTextChild(elements, el);
-        if (lifted !== null) {
-          props.text = lifted;
-          el.children = [];
-        }
-      }
+      liftText(elements, el, props, "text");
     } else if (type === "Button") {
-      if (props.variant === "default") props.variant = "primary";
-      else if (props.variant === "outline" || props.variant === "ghost") props.variant = "secondary";
-      else if (props.variant === "destructive") props.variant = "danger";
-      if (typeof props.label !== "string") {
-        const lifted = liftSingleTextChild(elements, el);
-        if (lifted !== null) {
-          props.label = lifted;
-          el.children = [];
-        }
-      }
+      liftText(elements, el, props, "label");
       if (isRecord(props.onPress)) {
-        const existingOn = isRecord(el.on) ? { ...el.on } : {};
-        if (!existingOn.press) existingOn.press = props.onPress;
-        el.on = existingOn;
+        const on = isRecord(el.on) ? el.on : {};
+        el.on = { ...on, press: on.press || props.onPress };
         delete props.onPress;
       }
     } else if (type === "Text" && typeof props.variant !== "string") {
@@ -103,15 +85,20 @@ function normalizeSpec(spec: Spec): Spec {
 function finalizeSpec(candidate: unknown): Spec | null {
   if (!isRecord(candidate)) return null;
   let spec: Spec;
-  if (typeof candidate.root === "string" && isRecord(candidate.elements)) {
-    spec = candidate as unknown as Spec;
-  } else if (typeof candidate.type === "string") {
-    spec = nestedToFlat(candidate);
-  } else {
-    return null;
-  }
+  if (typeof candidate.root === "string" && isRecord(candidate.elements)) spec = candidate as unknown as Spec;
+  else if (typeof candidate.type === "string") spec = nestedToFlat(candidate);
+  else return null;
   const fixed = autoFixSpec(normalizeSpec(spec)).spec;
   return isNonEmptySpec(fixed) ? fixed : null;
+}
+
+function isJson(text: string): boolean {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -130,8 +117,7 @@ export function parseGenerativeUiSpec(source: string): ParsedGenerativeUi {
   // 1. Complete JSON document (flat Spec or nested element tree).
   if (trimmed.startsWith("{")) {
     try {
-      const parsed: unknown = JSON.parse(trimmed);
-      const spec = finalizeSpec(parsed);
+      const spec = finalizeSpec(JSON.parse(trimmed));
       if (spec !== null) return { kind: "spec", spec, streaming: false };
     } catch {
       // Fall through to JSONL patch stream or streaming check.
@@ -140,23 +126,12 @@ export function parseGenerativeUiSpec(source: string): ParsedGenerativeUi {
 
   // 2. JSONL RFC 6902 patch stream (progressive while streaming).
   const lines = trimmed.split(/\r?\n/);
-  const looksLikePatchStream = lines.some((line) => /^\s*\{\s*"op"\s*:/.test(line));
-  if (looksLikePatchStream) {
+  if (lines.some((line) => /^\s*\{\s*"op"\s*:/.test(line))) {
     try {
       const compiled = compileSpecStream<Record<string, unknown>>(trimmed);
-      const lastLine = lines[lines.length - 1]?.trim() ?? "";
-      let lastLineComplete = true;
-      if (lastLine.length > 0) {
-        try {
-          JSON.parse(lastLine);
-        } catch {
-          lastLineComplete = false;
-        }
-      }
+      const lastLineComplete = isJson(lines.at(-1)!);
       const spec = finalizeSpec(compiled);
-      if (spec !== null) {
-        return { kind: "spec", spec, streaming: !lastLineComplete };
-      }
+      if (spec !== null) return { kind: "spec", spec, streaming: !lastLineComplete };
       if (!lastLineComplete || typeof compiled.root === "string" || isRecord(compiled.elements)) {
         return { kind: "streaming" };
       }
@@ -166,25 +141,18 @@ export function parseGenerativeUiSpec(source: string): ParsedGenerativeUi {
   }
 
   // 3. Incomplete JSON object still being streamed.
-  if (trimmed.startsWith("{") && !trimmed.endsWith("}")) {
-    return { kind: "streaming" };
-  }
-
-  return { kind: "invalid" };
+  return { kind: trimmed.startsWith("{") && !trimmed.endsWith("}") ? "streaming" : "invalid" };
 }
 
-const FOLLOW_UP_CONTAINERS = new Set(["Stack", "Grid", "Card"]);
+const FOLLOW_UP_CONTAINERS: readonly unknown[] = ["Stack", "Grid", "Card"];
 
-function actionNamesOf(on: unknown): string[] {
-  if (!isRecord(on)) return [];
-  const names: string[] = [];
-  for (const handler of Object.values(on)) {
-    const list = Array.isArray(handler) ? handler : [handler];
-    for (const item of list) {
-      if (isRecord(item) && typeof item.action === "string") names.push(item.action);
-    }
-  }
-  return names;
+/** Whether an element is a button that only sends a message, which m4code's native suggestion chips do instead. */
+function isFollowUpButton(el: Record<string, unknown>): boolean {
+  if (el.type !== "Button" || !isRecord(el.on)) return false;
+  const actions = Object.values(el.on)
+    .flat()
+    .flatMap((handler) => (isRecord(handler) && typeof handler.action === "string" ? [handler.action] : []));
+  return actions.length > 0 && actions.every((action) => action === "send_message");
 }
 
 /**
@@ -193,40 +161,18 @@ function actionNamesOf(on: unknown): string[] {
  * for follow-ups, so follow-up-only generative UI blocks are suppressed to prevent duplication.
  */
 export function isFollowUpOnlySpec(spec: Spec): boolean {
-  const elements = spec.elements as unknown as Record<string, Record<string, unknown>>;
-  if (!isRecord(elements) || typeof spec.root !== "string" || !isRecord(elements[spec.root])) return false;
-
-  const visited = new Set<string>();
-  const queue: string[] = [spec.root];
-  let hasSendMessageButton = false;
-
-  while (queue.length > 0) {
-    const id = queue.shift()!;
-    if (visited.has(id)) continue;
-    visited.add(id);
-
-    const el = elements[id];
+  const elements = spec.elements as unknown as LooseElements;
+  // A set visits what is added to it while it is walked, and each id once.
+  const reached = new Set<unknown>([spec.root]);
+  let buttons = 0;
+  for (const id of reached) {
+    const el = elements[String(id)];
     if (!isRecord(el)) continue;
-    const type = typeof el.type === "string" ? el.type : "";
-
-    if (type === "Button") {
-      const actions = actionNamesOf(el.on);
-      if (actions.length === 0 || actions.some((action) => action !== "send_message")) return false;
-      hasSendMessageButton = true;
-    } else if (FOLLOW_UP_CONTAINERS.has(type)) {
-      // Container wrapping follow-up buttons.
-    } else {
-      return false;
-    }
-
-    if (Array.isArray(el.children)) {
-      for (const child of el.children) {
-        if (typeof child === "string") queue.push(child);
-      }
-    }
+    if (isFollowUpButton(el)) buttons += 1;
+    else if (!FOLLOW_UP_CONTAINERS.includes(el.type)) return false;
+    if (Array.isArray(el.children)) for (const child of el.children) if (typeof child === "string") reached.add(child);
   }
-
-  return hasSendMessageButton;
+  return buttons > 0;
 }
 
 /**
@@ -234,30 +180,11 @@ export function isFollowUpOnlySpec(spec: Spec): boolean {
  * follow-up button ever renders inside a card or widget.
  */
 export function stripSendMessageButtons(spec: Spec): Spec {
-  const rawElements = spec.elements as unknown as Record<string, Record<string, unknown>>;
-  if (!isRecord(rawElements)) return spec;
-
-  const removed = new Set<string>();
-  for (const [id, el] of Object.entries(rawElements)) {
-    if (!isRecord(el) || el.type !== "Button") continue;
-    const actions = actionNamesOf(el.on);
-    if (actions.length > 0 && actions.every((action) => action === "send_message")) {
-      removed.add(id);
-    }
-  }
+  const elements = Object.entries(spec.elements as unknown as LooseElements);
+  const removed = new Set<unknown>(elements.filter(([, el]) => isFollowUpButton(el)).map(([id]) => id));
   if (removed.size === 0) return spec;
-
-  const elements: Record<string, Record<string, unknown>> = {};
-  for (const [id, el] of Object.entries(rawElements)) {
-    if (removed.has(id) || !isRecord(el)) continue;
-    if (Array.isArray(el.children)) {
-      elements[id] = {
-        ...el,
-        children: el.children.filter((child) => typeof child !== "string" || !removed.has(child)),
-      };
-    } else {
-      elements[id] = el;
-    }
-  }
-  return { ...spec, elements: elements as unknown as Spec["elements"] };
+  const kept = elements
+    .filter(([id]) => !removed.has(id))
+    .map(([id, el]) => [id, Array.isArray(el.children) ? { ...el, children: el.children.filter((child) => !removed.has(child)) } : el]);
+  return { ...spec, elements: Object.fromEntries(kept) as Spec["elements"] };
 }

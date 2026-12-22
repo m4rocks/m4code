@@ -6,7 +6,8 @@ import { useEditor } from "@/editor/editorStore";
 import { useSelection } from "@/runtime/selection";
 
 import { ChatMarkdown } from "./ChatMarkdown";
-import { isFollowUpOnlySpec, isGenerativeUiLanguage, parseGenerativeUiSpec } from "./generativeUi.logic";
+import { isFollowUpOnlySpec, parseGenerativeUiSpec } from "./generativeUi.logic";
+import { isGenerativeUiLanguage } from "./markdown.logic";
 import { extractSuggestions } from "./suggestions.logic";
 
 beforeEach(() => {
@@ -15,9 +16,9 @@ beforeEach(() => {
 
 afterEach(cleanup);
 
-it("renders the agent prompt progress example and extracts native suggestions without rendering them inline", () => {
+it("renders the agent prompt progress example and extracts native suggestions without rendering them inline", async () => {
   render(<ChatMarkdown text={replies} />);
-  expect(screen.getByText("3 of 4 checks complete")).toBeTruthy();
+  expect(await screen.findByText("3 of 4 checks complete")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Explain failures" })).toBeNull();
   expect(extractSuggestions(replies)).toEqual([
     { label: "Explain failures", text: "Explain the failed checks." },
@@ -162,7 +163,7 @@ describe("ChatMarkdown generative UI", () => {
     const markdown = `Here is the summary:\n\n\`\`\`json-render\n${JSON.stringify(spec)}\n\`\`\``;
     render(<ChatMarkdown text={markdown} />);
 
-    expect(screen.getByText("Build Status")).toBeTruthy();
+    expect(await screen.findByText("Build Status")).toBeTruthy();
     expect(screen.getByText("Passing")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Run again" })).toBeNull();
 
@@ -212,7 +213,7 @@ describe("ChatMarkdown generative UI", () => {
       },
     };
     render(<ChatMarkdown text={`\`\`\`json-render\n${JSON.stringify(spec)}\n\`\`\``} />);
-    expect(screen.getByText("On track")).toBeTruthy();
+    expect(await screen.findByText("On track")).toBeTruthy();
     const openBtn = screen.getByRole("button", { name: "Open package.json" });
     const openSpy = vi.spyOn(useEditor.getState(), "open").mockImplementation(() => undefined);
     fireEvent.click(openBtn);
@@ -222,7 +223,7 @@ describe("ChatMarkdown generative UI", () => {
     openSpy.mockRestore();
   });
 
-  it("suppresses follow-up-only send_message json-render blocks so they cannot duplicate native suggestions", () => {
+  it("suppresses follow-up-only send_message json-render blocks so they cannot duplicate native suggestions", async () => {
     const spec = {
       root: "row",
       elements: {
@@ -236,6 +237,7 @@ describe("ChatMarkdown generative UI", () => {
     };
     render(<ChatMarkdown text={`Done.\n\n\`\`\`json-render\n${JSON.stringify(spec)}\n\`\`\``} />);
     expect(screen.getByText("Done.")).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole("status", { name: "Rendering UI" })).toBeNull());
     expect(screen.queryByRole("button", { name: "Commit & push" })).toBeNull();
   });
 

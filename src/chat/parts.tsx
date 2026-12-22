@@ -70,3 +70,16 @@ export function LiveElapsed({ startedAt }: { startedAt: number }) {
 export function overlayOpen(): boolean {
   return document.querySelector('[role="dialog"], [role="alertdialog"], [data-slot="backdrop"], [data-slot="dialog-overlay"]') !== null;
 }
+
+/** Stands for generated UI that is still being written, or whose renderer is still loading. */
+export function DrawingUi() {
+  return (
+    <div
+      role="status"
+      aria-label="Rendering UI"
+      className="my-4 flex items-center gap-2 rounded-lg bg-card px-3.5 py-2.5 text-[13px] text-muted-foreground"
+    >
+      <span className="shimmer">Drawing UI…</span>
+    </div>
+  );
+}
