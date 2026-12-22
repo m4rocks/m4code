@@ -73,6 +73,13 @@ const STATUS_LABEL: Record<SessionStatus, string> = {
   stopped: "stopped",
 };
 
+/** Said in the time's place, for the states where what happened matters more than when. */
+const STATE_PHRASE: Partial<Record<SessionStatus, { text: string; className: string }>> = {
+  needsYou: { text: "Needs you", className: "text-info" },
+  failed: { text: "Failed", className: "text-destructive" },
+  limited: { text: "At limit", className: "text-warning" },
+};
+
 /**
  * The one mark a row gets: a slowly turning dotted circle while it works, a filled question mark when it waits on you,
  * an alert or a clock for trouble, a green dot once it finished something you have not seen, and a faint dot otherwise.
@@ -343,7 +350,7 @@ export const SessionRow = memo(function SessionRow({
               "group-hover/session:hidden group-focus-within/session:hidden group-has-[[data-state=open]]/session:hidden",
           )}
         >
-          {timeValue}
+          {!snoozed && STATE_PHRASE[status] ? <span className={STATE_PHRASE[status].className}>{STATE_PHRASE[status].text}</span> : timeValue}
         </span>
         {onSelect === undefined && (
           <span

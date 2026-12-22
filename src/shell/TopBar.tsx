@@ -110,7 +110,7 @@ export function TopBar({ narrow, onOpenLeft, onOpenRight, onCloseOverlay }: TopB
           <PanelLeft className="size-[17px]" />
           {/* With the list gone, this is all that says another session wants an answer. */}
           {waiting > 0 && (
-            <span className="absolute -top-0.5 -right-1 grid h-3.5 min-w-3.5 place-items-center rounded-full bg-info px-1 text-[10px] leading-none font-semibold text-info-foreground tabular-nums">
+            <span className="absolute top-0 -right-1 grid h-3.5 min-w-3.5 place-items-center rounded-full bg-info px-1 text-[10px] leading-none font-semibold text-info-foreground tabular-nums">
               {waiting}
             </span>
           )}
