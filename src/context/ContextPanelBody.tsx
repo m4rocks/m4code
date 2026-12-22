@@ -476,7 +476,7 @@ function AttachedGithubCard() {
                 aria-label={`Detach ${refLabel}`}
                 title={`Detach ${refLabel}`}
                 onClick={() => detach(item)}
-                className="mr-1 grid size-5 shrink-0 cursor-pointer place-items-center rounded-sm text-subtle-foreground opacity-0 transition-opacity hover:bg-secondary hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
+                className="mr-1 grid size-5 shrink-0 cursor-pointer place-items-center rounded-sm text-subtle-foreground opacity-0 transition-opacity pointer-coarse:opacity-100 hover:bg-secondary hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
               >
                 <X aria-hidden className="size-[12.5px]" />
               </button>
@@ -538,7 +538,7 @@ function LinkedSessionsCard() {
               aria-label={`Unlink ${item.title}`}
               title={`Unlink ${item.title}`}
               onClick={() => unlink(item.id)}
-              className="mr-1 grid size-5 shrink-0 cursor-pointer place-items-center rounded-sm text-subtle-foreground opacity-0 transition-opacity hover:bg-secondary hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
+              className="mr-1 grid size-5 shrink-0 cursor-pointer place-items-center rounded-sm text-subtle-foreground opacity-0 transition-opacity pointer-coarse:opacity-100 hover:bg-secondary hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
             >
               <X aria-hidden className="size-[12.5px]" />
             </button>

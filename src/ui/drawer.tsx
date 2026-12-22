@@ -2,6 +2,7 @@ import * as React from "react"
 import { ChevronRightIcon } from "lucide-react"
 import { Dialog as DialogPrimitive } from "radix-ui"
 
+import { useBackCloses } from "@/lib/backEntries"
 import { cn } from "@/lib/utils"
 import { backdropClassName } from "@/ui/backdrop"
 
@@ -40,6 +41,8 @@ function Drawer({
     },
     [controlledOpen, onOpenChange],
   )
+
+  useBackCloses(open, () => setOpen(false))
 
   const value = React.useMemo(() => ({ open, setOpen }), [open, setOpen])
 

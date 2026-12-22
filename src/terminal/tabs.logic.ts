@@ -1,5 +1,6 @@
 import { create } from "zustand";
 
+import { NARROW_QUERY } from "@/hooks/useMediaQuery";
 import { useSelection } from "@/runtime/selection";
 
 /**
@@ -114,6 +115,8 @@ export function nextActiveKey(remaining: TerminalTab[], closedIndex: number): st
 }
 
 function readOpen(): Record<string, true> {
+  // A phone's terminal covers the conversation, so a session opens on its conversation there, never on its shell.
+  if (window.matchMedia(NARROW_QUERY).matches) return {};
   try {
     const stored: unknown = JSON.parse(localStorage.getItem(OPEN_KEY) ?? "[]");
     if (!Array.isArray(stored)) return {};
@@ -348,6 +351,12 @@ export function useTerminalOpen(): boolean {
 /** Opens or closes the terminal of the session on screen. */
 export function toggleTerminal(): void {
   useTerminals.getState().toggle(currentScope());
+}
+
+/** Hides every session's terminal, leaving the shells running. */
+export function hideTerminals(): void {
+  const { open, setOpen } = useTerminals.getState();
+  for (const scope of Object.keys(open)) setOpen(scope, false);
 }
 
 /** Opens a new shell in `cwd` for the session on screen, and shows its terminal. */

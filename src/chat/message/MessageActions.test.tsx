@@ -62,13 +62,28 @@ describe("AgentMessageActions", () => {
         threadId="t1"
         entryIndex={3}
         text="The parser is fixed."
-        prompt="Fix the parser"
-        config={[]}
       />,
     );
     fireEvent.click(screen.getByRole("button", { name: "Fork the session from here" }));
 
     await waitFor(() => expect(host.forkThread).toHaveBeenCalledWith("t1", 3));
+  });
+});
+
+describe("on a phone", () => {
+  it("folds everything but copy behind one menu that still runs each action", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("max-width"), addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    try {
+      render(<AgentMessageActions threadId="t1" entryIndex={3} text="The parser is fixed." />);
+      expect(screen.getByRole("button", { name: "Copy message" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Fork the session from here" })).toBeNull();
+
+      fireEvent.click(screen.getByRole("button", { name: "More message actions" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Fork the session from here" }));
+      await waitFor(() => expect(host.forkThread).toHaveBeenLastCalledWith("t1", 3));
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

@@ -118,7 +118,10 @@ export function PaneLayout({
   const showLeft = !narrow && leftOpen && left != null && !hidesLeft(activeSplit);
   const showRight = !narrow && rightOpen && right != null && !splitActive;
   const showSplit = !narrow && splitActive && split != null;
-  const showTerminal = terminalOpen && bottom != null;
+  // On a phone the terminal covers the conversation instead of sharing its height. Its panel stays collapsed and only
+  // its content is laid over the rows, so the conversation keeps its size and scroll, and the shells stay mounted.
+  const coverTerminal = narrow && terminalOpen && bottom != null;
+  const showTerminal = !narrow && terminalOpen && bottom != null;
   // A collapsed pane is still in the tree (see above), so it is made inert: Tab and screen readers skip what is hidden.
   // It and its separator are also `disabled`: the library offers a drag target at every edge between two panels,
   // hidden separator or not, so a hidden pane could otherwise be pulled open from the edge of the conversation.
@@ -239,7 +242,7 @@ export function PaneLayout({
                 onLayoutChanged={rememberRows}
                 className="min-h-0 flex-1"
               >
-                <ResizablePanel id="content" className="min-h-0">
+                <ResizablePanel id="content" className="min-h-0" inert={coverTerminal}>
                   <ResizablePanelGroup
                     orientation="horizontal"
                     id="chat-split"
@@ -277,7 +280,15 @@ export function PaneLayout({
                   minSize="12"
                   className="min-h-0"
                 >
-                  <div inert={!showTerminal} className="h-full min-h-0 overflow-hidden bg-background px-[var(--panel-gap)] pb-[var(--panel-gap)]">{bottom}</div>
+                  <div
+                    inert={!showTerminal && !coverTerminal}
+                    className={cn(
+                      "min-h-0 overflow-hidden bg-background",
+                      coverTerminal ? "absolute inset-0 z-20" : "h-full px-[var(--panel-gap)] pb-[var(--panel-gap)]",
+                    )}
+                  >
+                    {bottom}
+                  </div>
                 </ResizablePanel>
               </ResizablePanelGroup>
               {overlay}

@@ -25,6 +25,7 @@ import { messageOf } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 import { usePlatform } from "@/platform/usePlatform";
 import { api } from "@/runtime/api";
+import { pushHistoryEntry } from "@/lib/backEntries";
 import { useAppStore } from "@/runtime/store";
 import { registerCommands } from "@/shell/commands/registry";
 import { ignoreNextNavPop, setSettingsHistoryActive } from "@/shell/useMobileNavigation";
@@ -507,15 +508,7 @@ function readSettingsHistory(): SettingsHistoryEntry | null {
 }
 
 function pushSettingsHistory(entry: SettingsHistoryEntry): void {
-  try {
-    const base =
-      window.history.state && typeof window.history.state === "object"
-        ? (window.history.state as Record<string, unknown>)
-        : {};
-    window.history.pushState({ ...base, m4codeSettings: entry }, "");
-  } catch {
-    // Restricted history environment.
-  }
+  pushHistoryEntry({ m4codeSettings: entry });
 }
 
 export function SettingsDialog() {
@@ -629,7 +622,7 @@ export function SettingsDialog() {
   );
 
   return (
-    <Dialog
+    <Dialog ownHistory
       open={open}
       onOpenChange={(next) => {
         if (next) openSettings(page, true);

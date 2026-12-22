@@ -337,7 +337,7 @@ export function ModelPicker({
           aria-label={
             ariaLabel ?? `Model: ${picker.modelName}${picker.effortName ? `, ${picker.effortName} thinking` : ""}`
           }
-          className={cn(isComposer && "max-md:px-0", className)}
+          className={cn(isComposer && "max-md:shrink max-md:px-1.5", className)}
         >
           {picker.selected.harness ? (
             <HarnessLogo

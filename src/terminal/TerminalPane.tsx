@@ -81,7 +81,7 @@ function TabButton({ tab, active }: { tab: TerminalTab; active: boolean }) {
   return (
     <div
       className={cn(
-        "group flex h-6 max-w-48 min-w-0 items-center gap-1 rounded-md pr-0.5 pl-2 text-xs transition-colors",
+        "group flex h-6 max-md:h-8 max-w-48 min-w-0 items-center gap-1 rounded-md pr-0.5 pl-2 text-xs transition-colors",
         active ? "bg-card text-foreground" : "text-muted-foreground hover:bg-row-hover",
       )}
     >
@@ -106,7 +106,7 @@ function TabButton({ tab, active }: { tab: TerminalTab; active: boolean }) {
         variant="ghost"
         data-touch="off"
         aria-label={`Close ${tab.title}`}
-        className="size-4 opacity-60 group-hover:opacity-100"
+        className="size-4 max-md:size-7 opacity-60 group-hover:opacity-100"
         onClick={() => useTerminals.getState().close(tab.key)}
       >
         <X />
@@ -160,8 +160,8 @@ export function TerminalPane() {
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-[var(--panel-radius)] bg-card">
-      <div className="flex h-8 shrink-0 items-center gap-1 bg-card-header px-1.5">
+    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-card md:rounded-[var(--panel-radius)]">
+      <div className="flex h-8 shrink-0 items-center gap-1 bg-card-header px-1.5 max-md:h-11">
         <div
           role="tablist"
           aria-label="Terminals"
@@ -175,7 +175,7 @@ export function TerminalPane() {
           size="icon-xs"
           variant="ghost"
           data-touch="off"
-          className="shrink-0"
+          className="shrink-0 max-md:size-9"
           aria-label="New terminal"
           title={closed ? "Reopen this session to open a terminal" : cwd === null ? "No folder to open a shell in yet" : `New shell in ${cwd}`}
           disabled={cwd === null}

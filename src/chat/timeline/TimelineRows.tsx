@@ -154,15 +154,11 @@ export function AgentMessageRow({
   streaming = false,
   threadId,
   row,
-  prompt = null,
-  config = [],
   readOnly = false,
 }: {
   threadId: string;
   row: Extract<TimelineRow, { kind: "agent" }>;
   streaming?: boolean;
-  prompt?: string | null;
-  config?: ConfigOption[];
   readOnly?: boolean;
 }) {
   const visibleText = stripSuggestionsFences(row.text);
@@ -176,8 +172,6 @@ export function AgentMessageRow({
             threadId={threadId}
             entryIndex={row.index}
             text={visibleText}
-            prompt={prompt}
-            config={config}
           />
         </MessageFooter>
       )}

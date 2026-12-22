@@ -81,6 +81,7 @@ export function GitChip({
   choice,
   onChoose,
   disabled,
+  compact = false,
 }: {
   /** The folder the session runs in, or the chosen project's; null before there is one. */
   cwd: string | null;
@@ -94,6 +95,8 @@ export function GitChip({
   choice?: WorktreeChoice | null;
   onChoose?: (choice: WorktreeChoice | null) => void;
   disabled?: boolean;
+  /** In the box's own toolbar on a phone: just its mark, for the room; its list names the branch. */
+  compact?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [switching, setSwitching] = useState(false);
@@ -286,6 +289,7 @@ export function GitChip({
         <PopoverTrigger asChild disabled={disabled || cwd === null}>
           <ComposerChip
             tone="strip"
+            className={compact ? "shrink px-1.5" : undefined}
             aria-label={`Branch: ${current ?? "none"}${linked ? `, worktree ${linked}` : ""}`}
           >
             {switching ? (
@@ -293,15 +297,15 @@ export function GitChip({
             ) : (
               <GitBranch aria-hidden className="size-[13px] shrink-0" />
             )}
-            <span className="max-w-36 truncate">{current ?? (branches.isError ? "No repository" : "Branch")}</span>
-            {linked ? (
+            <span className={cn("max-w-36 truncate", compact && "hidden")}>{current ?? (branches.isError ? "No repository" : "Branch")}</span>
+            {linked && !compact ? (
               <>
                 <span className="opacity-60">·</span>
                 <FolderGit2 aria-hidden className="size-[11px] shrink-0 opacity-75" />
                 <span className="max-w-28 truncate opacity-85">{linked}</span>
               </>
             ) : null}
-            <ChevronDown aria-hidden className="size-[11px] opacity-70" />
+            {compact ? null : <ChevronDown aria-hidden className="size-[11px] opacity-70" />}
           </ComposerChip>
         </PopoverTrigger>
         <PopoverContent

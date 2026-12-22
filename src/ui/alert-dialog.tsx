@@ -2,6 +2,7 @@ import * as React from "react"
 import { AlertDialog as AlertDialogPrimitive } from "radix-ui"
 
 import { useNarrow } from "@/hooks/useMediaQuery"
+import { useBackCloses } from "@/lib/backEntries"
 import { cn } from "@/lib/utils"
 import { backdropClassName } from "@/ui/backdrop"
 import { Button } from "@/ui/button"
@@ -28,6 +29,8 @@ function AlertDialog({
   )
 
   const dismiss = React.useCallback(() => setOpen(false), [setOpen])
+  const narrow = useNarrow()
+  useBackCloses(open && narrow, dismiss)
 
   return (
     <AlertDialogDismissContext.Provider value={dismiss}>

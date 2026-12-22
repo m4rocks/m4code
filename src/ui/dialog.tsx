@@ -3,6 +3,7 @@ import { XIcon } from "lucide-react"
 import { Dialog as DialogPrimitive } from "radix-ui"
 
 import { useNarrow } from "@/hooks/useMediaQuery"
+import { useBackCloses } from "@/lib/backEntries"
 import { cn } from "@/lib/utils"
 import { backdropClassName } from "@/ui/backdrop"
 import { Button } from "@/ui/button"
@@ -14,9 +15,13 @@ function Dialog({
   open: controlledOpen,
   defaultOpen = false,
   onOpenChange,
+  ownHistory = false,
   children,
   ...props
-}: React.ComponentProps<typeof DialogPrimitive.Root>) {
+}: React.ComponentProps<typeof DialogPrimitive.Root> & {
+  /** It keeps its own history entries (Settings has pages to go back through), so back is not simply "close". */
+  ownHistory?: boolean
+}) {
   const [uncontrolledOpen, setUncontrolledOpen] = React.useState(defaultOpen)
   const open = controlledOpen ?? uncontrolledOpen
 
@@ -29,6 +34,8 @@ function Dialog({
   )
 
   const dismiss = React.useCallback(() => setOpen(false), [setOpen])
+  const narrow = useNarrow()
+  useBackCloses(open && narrow && !ownHistory, dismiss)
 
   return (
     <DialogDismissContext.Provider value={dismiss}>

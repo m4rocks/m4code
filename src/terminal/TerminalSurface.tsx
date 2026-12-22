@@ -2,8 +2,9 @@ import "@xterm/xterm/css/xterm.css";
 
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
+import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { cn } from "@/lib/utils";
 import type { Event } from "@/protocol/Event";
 import { api } from "@/runtime/api";
@@ -11,6 +12,7 @@ import { subscribeHostEvents } from "@/runtime/boot";
 import { appTakesKeyFromTerminal, isMac, keyOfCode } from "@/shell/commands/keybindings";
 
 import { linkTerminal } from "./links";
+import { TerminalKeys, withCtrl } from "./TerminalKeys";
 import { TERMINAL_FONT_FAMILY, terminalFontReady, xtermTheme } from "./theme.logic";
 
 // Loaded only when a terminal opens, so it holds that terminal back until its face is in (`terminalFontReady`).
@@ -109,7 +111,8 @@ export interface TerminalSurfaceProps {
 /**
  * Shared interactive xterm surface backed by a host PTY (`terminals.rs`). Used by both the shell `TerminalPane`
  * and `HarnessTerminalDialog` so shells, harness installers and sign-in prompts share the exact same terminal
- * implementation, theme, font, clipboard, link handling, resize sync and early-output buffering.
+ * implementation, theme, font, clipboard, link handling, resize sync and early-output buffering. On a touch screen
+ * it carries a row of the keys a soft keyboard lacks (`TerminalKeys`).
  */
 export function TerminalSurface({
   open,
@@ -132,6 +135,14 @@ export function TerminalSurface({
   const hostIdRef = useRef<string | null>(null);
   const exitedRef = useRef(false);
   const unsubRef = useRef<(() => void) | null>(null);
+  const touch = useMediaQuery("(pointer: coarse)");
+  // Read by xterm's own listener as it types, and shown on the key.
+  const ctrlRef = useRef(false);
+  const [ctrl, setCtrl] = useState(false);
+  const holdCtrl = (held: boolean) => {
+    ctrlRef.current = held;
+    setCtrl(held);
+  };
 
   const openRef = useRef(open);
   const onOpenRef = useRef(onOpen);
@@ -221,8 +232,13 @@ export function TerminalSurface({
 
     const typed = term.onData((chunk) => {
       const id = hostIdRef.current;
+      const input = ctrlRef.current ? withCtrl(chunk) : chunk;
+      if (ctrlRef.current) {
+        ctrlRef.current = false;
+        setCtrl(false);
+      }
       if (id !== null && !exitedRef.current) {
-        void api.terminalInput(id, chunk).catch(ignoreHostFailure);
+        void api.terminalInput(id, input).catch(ignoreHostFailure);
       }
     });
 
@@ -338,11 +354,19 @@ export function TerminalSurface({
   }, [connected]);
 
   return (
-    <div
-      ref={containerRef}
-      aria-label={ariaLabel}
-      aria-hidden={!active}
-      className={cn("overflow-hidden bg-card px-2 py-1", !active && "invisible", className)}
-    />
+    <div aria-hidden={!active} className={cn("flex flex-col overflow-hidden bg-card", !active && "invisible", className)}>
+      <div ref={containerRef} aria-label={ariaLabel} className="min-h-0 flex-1 overflow-hidden px-2 py-1" />
+      {touch ? (
+        <TerminalKeys
+          ctrl={ctrl}
+          onCtrl={holdCtrl}
+          onText={(text) => terminalRef.current?.input(text)}
+          onCursor={(key) => {
+            const term = terminalRef.current;
+            term?.input(`\u001b${term.modes.applicationCursorKeysMode ? "O" : "["}${key}`);
+          }}
+        />
+      ) : null}
+    </div>
   );
 }

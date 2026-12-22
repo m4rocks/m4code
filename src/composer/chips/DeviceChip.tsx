@@ -31,6 +31,7 @@ export function DeviceChip({
   onPick,
   threadId,
   working,
+  compact = false,
 }: {
   environments: readonly EnvironmentState[];
   value: string | null;
@@ -43,6 +44,8 @@ export function DeviceChip({
   threadId?: string | null;
   /** Whether the session is mid-turn, which blocks continuing it elsewhere. */
   working?: boolean;
+  /** In the box's own toolbar on a phone, where the top bar already names the device. */
+  compact?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [continuing, setContinuing] = useState<string | null>(null);
@@ -95,8 +98,12 @@ export function DeviceChip({
           <ComposerChip tone="strip" aria-label={`Device: ${name!}`} title={locked ? "Continue on another device" : `Run session on ${name!}`}>
             {continuing ? <Spinner className="size-[13px] shrink-0" /> :
               <DeviceIcon name={name!} isLocal={chosen?.isLocal ?? false} className="size-[13px] shrink-0" />}
-            <span className="max-w-36 truncate">{name!}</span>
-            <ChevronDown aria-hidden className="size-[11px] opacity-70" />
+            {compact ? null : (
+              <>
+                <span className="max-w-36 truncate">{name!}</span>
+                <ChevronDown aria-hidden className="size-[11px] opacity-70" />
+              </>
+            )}
           </ComposerChip>
         )}
       </PopoverTrigger>
