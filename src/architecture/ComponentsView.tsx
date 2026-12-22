@@ -1,10 +1,11 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, Download, FileCode, Network, Pencil, RefreshCw, X } from "lucide-react";
+import { Download, FileCode, Network, Pencil, RefreshCw, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import { ModelPicker } from "@/components/ModelPicker";
 import { basename } from "@/editor/editor.logic";
+import { messageOf } from "@/lib/errors";
 import type { ArchitectureJob } from "@/protocol/ArchitectureJob";
 import type { Event } from "@/protocol/Event";
 import { api } from "@/runtime/api";
@@ -17,7 +18,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { ComponentGraph, linkKey } from "./ComponentGraph";
 import { UNASSIGNED, fileCounts, hasChildren, indexMap, level, type LevelLink, type LevelNode } from "./components";
 import type { ComponentMap } from "./map";
-import { Evidence, Section, label, row, type Point } from "./parts";
+import { Crumbs, Inspector, Section, label, row, type Point } from "./parts";
 
 /** Below this many files a component is read as a list; above it, opening it asks the model for sub-components. */
 const SMALL = 12;
@@ -79,6 +80,7 @@ export function ComponentsView({ map, root, host, add, onOpenFile }: {
   const opens = useCallback((node: LevelNode) => !node.ghost && node.index !== null && hasChildren(map, node.index), [map]);
   const running = job?.state === "running";
   const link = view.links.find((l) => linkKey(l) === inspected) ?? null;
+  const nameOf = (key: string) => view.nodes.find((n) => n.key === key)?.name ?? key;
   const current = scope === null ? null : map.components[scope]!;
   const listed = view.nodes.find((n) => n.key === selectedKey && !n.ghost)
     ?? view.nodes.find((n) => !n.ghost && n.index === null && n.key !== UNASSIGNED);
@@ -96,7 +98,7 @@ export function ComponentsView({ map, root, host, add, onOpenFile }: {
       setRequesting(true);
       await api.mapArchitecture(root, component, host);
     } catch (error) {
-      setJob({ state: "failed", component, message: error instanceof Error ? error.message : String(error) });
+      setJob({ state: "failed", component, message: messageOf(error) });
     } finally {
       setRequesting(false);
     }
@@ -124,16 +126,16 @@ export function ComponentsView({ map, root, host, add, onOpenFile }: {
   }
 
   /** Whether the change went through; a failure is shown and leaves the form as it was. */
-  async function act(work: Promise<unknown>): Promise<boolean> {
-    try {
-      await work;
+  const act = (work: Promise<unknown>): Promise<boolean> => work.then(
+    () => {
       refresh();
       return true;
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : String(error));
+    },
+    (error: unknown) => {
+      toast.error(messageOf(error));
       return false;
-    }
-  }
+    },
+  );
 
   const picker = (
     <ModelPicker picker={model.picker} side="bottom" align="start" ariaLabel="Architecture model" className="min-w-40" />
@@ -175,20 +177,8 @@ export function ComponentsView({ map, root, host, add, onOpenFile }: {
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4 scroll-thin">
       <div className="flex flex-wrap items-center gap-2">
-        <nav aria-label="Component path" className={label + " min-w-0 flex-1 flex-wrap gap-1"}>
-          <button onClick={() => go(null)} className={"flex items-center gap-1 " + (scope === null ? "text-foreground" : "hover:text-foreground")}>
-            <Network size={14} />{basename(root)}
-          </button>
-          {(scope === null ? [] : all[scope] ?? []).map((index) => (
-            <span key={index} className="flex items-center gap-1">
-              <ChevronRight size={12} />
-              <button onClick={() => go(map.components[index]!.id)} aria-current={index === scope ? "location" : undefined}
-                className={index === scope ? "text-foreground" : "hover:text-foreground"}>
-                {map.components[index]!.name}
-              </button>
-            </span>
-          ))}
-        </nav>
+        <Crumbs name="Component path" root={root} className="min-w-0 flex-1" onGo={go}
+          steps={(scope === null ? [] : all[scope] ?? []).map((index) => map.components[index]!).map(({ id, name }) => ({ key: id, label: name }))} />
         <Input type="search" value={find} onChange={(event) => setFind(event.target.value)} aria-label="Find a component" placeholder="Find a component"
           className="h-7 w-40 border-transparent bg-inset text-[13px] shadow-none md:text-[13px]" />
         <Button variant="ghost" size="xs" disabled={running || !model.picked} title={model.picked ? undefined : "Choose an architecture model first"}
@@ -197,7 +187,7 @@ export function ComponentsView({ map, root, host, add, onOpenFile }: {
         </Button>
         <Button variant="ghost" size="xs" onClick={() => void api.exportArchitecture(root, host)
           .then(({ path }) => toast.success(`Wrote ${path}`))
-          .catch((error: unknown) => toast.error(error instanceof Error ? error.message : String(error)))}>
+          .catch((error: unknown) => toast.error(messageOf(error)))}>
           <Download />Export
         </Button>
       </div>
@@ -234,7 +224,11 @@ export function ComponentsView({ map, root, host, add, onOpenFile }: {
           {loose.files.length} {loose.files.length === 1 ? "file belongs" : "files belong"} to no component
         </Button>
       )}
-      {link && <Inspector link={link} nodes={view.nodes} root={root} host={host} add={add} onClose={() => setInspected(null)} />}
+      {link && (
+        <Inspector key={linkKey(link)} edges={link.imports} root={root} host={host} add={add}
+          title={<span className="font-medium">{nameOf(link.from)} → {nameOf(link.to)} · {link.imports.length} {link.imports.length === 1 ? "import" : "imports"}</span>}
+          closeLabel="Close imports" onClose={() => setInspected(null)} />
+      )}
       {listed && listed.files.length > 0 && (
         <div className="rounded-xl border p-3">
           <h4 className={label}>{listed.name} · {listed.files.length} files</h4>
@@ -262,28 +256,6 @@ export function ComponentsView({ map, root, host, add, onOpenFile }: {
           )} />
         </div>
       )}
-    </div>
-  );
-}
-
-function Inspector({ link, nodes, root, host, add, onClose }: {
-  link: LevelLink;
-  nodes: LevelNode[];
-  root: string;
-  host: string | null;
-  add: (point: Point) => ReactNode;
-  onClose: () => void;
-}) {
-  const name = (key: string) => nodes.find((n) => n.key === key)?.name ?? key;
-  return (
-    <div className="rounded-xl border border-info/50 p-3">
-      <div className="flex items-center justify-between gap-2">
-        <span className="min-w-0 font-medium [overflow-wrap:anywhere]">
-          {name(link.from)} → {name(link.to)} · {link.imports.length} {link.imports.length === 1 ? "import" : "imports"}
-        </span>
-        <Button size="icon-xs" variant="ghost" aria-label="Close imports" onClick={onClose}><X /></Button>
-      </div>
-      <Evidence key={linkKey(link)} expanded root={root} host={host} edges={link.imports} add={add} />
     </div>
   );
 }
