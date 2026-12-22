@@ -101,7 +101,7 @@ const SortableSessionGroup = memo(
 );
 
 /**
- * An open shelf's sessions. The Done shelf grows with every finished session, so it scrolls in a capped box and only
+ * An open shelf's sessions. The Closed shelf grows with every closed session, so it scrolls in a capped box and only
  * draws the rows in view; the cap leaves the live list most of the sidebar, on a phone too.
  */
 function ShelfSessions({ rows, draw }: { rows: SessionThreadRow[]; draw: (row: Row) => ReactNode }) {
@@ -138,7 +138,7 @@ function ShelfSessions({ rows, draw }: { rows: SessionThreadRow[]; draw: (row: R
 
 /**
  * The session list: every session in one list that keeps its order, pinned first and then newest started, each row
- * naming its project. Done, snoozed and closed sessions sit on folded shelves pinned to the foot of the list, one
+ * naming its project. Snoozed and closed sessions sit on folded shelves pinned to the foot of the list, one
  * open at a time.
  */
 export function SessionList({

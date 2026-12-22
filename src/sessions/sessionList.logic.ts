@@ -1,11 +1,11 @@
 import type { ThreadSummary } from "@/protocol/ThreadSummary";
 
 /**
- * What the session list draws, in order: the sessions, then the shelves the tucked-away sessions live on (done,
- * snoozed, closed). Pure, so ordering, nesting and the snooze clock are testable without a host.
+ * What the session list draws, in order: the sessions, then the shelves the tucked-away sessions live on
+ * (snoozed, closed). Pure, so ordering, nesting and the snooze clock are testable without a host.
  *
  * The list does not reorder itself as sessions work: a session keeps its place (pinned first, then newest started
- * first), as the old app's list did. A session marked done leaves it for the Done shelf.
+ * first), as the old app's list did. A closed session leaves it for the Closed shelf.
  */
 
 /** The fields the list reads. Narrower than `ThreadSummary` so a test can build one in three lines. */
