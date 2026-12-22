@@ -75,10 +75,7 @@ export interface ShellLayoutState {
   leftOpen: boolean;
   rightOpen: boolean;
   split: SplitPane | null;
-  /** The usage block shows both windows of every agent rather than one line each. */
-  usageOpen: boolean;
 
-  toggleUsage: () => void;
   toggleLeft: () => void;
   toggleRight: () => void;
   openSplit: (pane: SplitPane) => void;
@@ -92,7 +89,6 @@ interface StoredLayout {
   leftOpen: boolean;
   rightOpen: boolean;
   split: SplitPane | null;
-  usageOpen?: boolean;
   /** Legacy key written before `split` replaced `expanded`. */
   expanded?: string | null;
 }
@@ -157,13 +153,12 @@ function restoreSplit(stored: StoredLayout): SplitPane | null {
   return null;
 }
 
-function persisted(): Pick<ShellLayoutState, "leftOpen" | "rightOpen" | "split" | "usageOpen"> {
+function persisted(): Pick<ShellLayoutState, "leftOpen" | "rightOpen" | "split"> {
   const stored = readJson<StoredLayout>(SHELL_KEY, DEFAULT_LAYOUT);
   return {
     leftOpen: Boolean(stored.leftOpen),
     rightOpen: Boolean(stored.rightOpen),
     split: restoreSplit(stored),
-    usageOpen: Boolean(stored.usageOpen),
   };
 }
 
@@ -172,7 +167,6 @@ function saveLayout(state: ShellLayoutState): void {
     leftOpen: state.leftOpen,
     rightOpen: state.rightOpen,
     split: state.split !== null && SPLIT_PANE_CONFIG[state.split.kind].persisted ? state.split : null,
-    usageOpen: state.usageOpen,
   };
   try {
     localStorage.setItem(SHELL_KEY, JSON.stringify(stored));
@@ -189,7 +183,6 @@ export const useShellLayout = create<ShellLayoutState>()((set, get) => {
   };
   return {
     ...initial,
-    toggleUsage: () => patch({ usageOpen: !get().usageOpen }),
     // A split pane that borrows the left sidebar yields it when the user asks for sessions; other split panes leave
     // the left sidebar toggleable in place.
     toggleLeft: () =>

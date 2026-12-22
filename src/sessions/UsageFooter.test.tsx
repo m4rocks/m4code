@@ -6,9 +6,7 @@ import type { UsageWindow } from "@/protocol/UsageWindow";
 import type { Welcome } from "@/protocol/Welcome";
 import { useAppStore } from "@/runtime/store";
 
-import { useShellLayout } from "@/shell/layout";
-
-import { UsageFooter } from "./UsageFooter";
+import { UsageButton, UsageFooter } from "./UsageFooter";
 
 const MINUTE = 60_000;
 const NOW = new Date(2026, 11, 14, 12, 0, 0).getTime();
@@ -45,7 +43,6 @@ function usageWindow(overrides: Partial<UsageWindow> = {}): UsageWindow {
 }
 
 beforeEach(() => {
-  useShellLayout.setState({ usageOpen: true });
   vi.useFakeTimers();
   vi.setSystemTime(NOW);
   useAppStore.setState({
@@ -62,113 +59,88 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+const line = (name: string) => screen.getByRole("button", { name });
+const point = (element: HTMLElement, type: "pointerEnter" | "pointerLeave", pointerType = "mouse") => {
+  fireEvent[type](element, { pointerType });
+  act(() => void vi.advanceTimersByTime(300));
+};
+
 describe("UsageFooter", () => {
-  it.each([true, false])("links both dashboard-only agents when usageOpen is %s", (usageOpen) => {
-    useShellLayout.setState({ usageOpen });
-    useAppStore.setState({ harnesses: [
-      { ...claudeHarness(), harness: "vibe", name: "Mistral Vibe", capabilities: [] },
-      { ...claudeHarness(), harness: "opencode", name: "OpenCode", capabilities: [] },
-    ] });
+  it("gives an agent without readings the same line, with its mark and a link", () => {
+    useAppStore.setState({
+      harnesses: [{ ...claudeHarness(), harness: "vibe", name: "Mistral Vibe", capabilities: [] }, claudeHarness()],
+      usage: [usageWindow()],
+    });
     render(<UsageFooter />);
-    for (const name of ["Mistral Vibe", "OpenCode"]) {
-      expect(screen.getByRole("button", { name: `${name} usage dashboard` })).toBeTruthy();
-    }
+    const [first, second] = screen.getAllByRole("button");
+    // Bars first, whatever order the agents come in.
+    expect(first!.getAttribute("aria-label")).toBe("Claude Code usage: 45% used");
+    expect(second!.getAttribute("aria-label")).toBe("Mistral Vibe usage dashboard");
+    expect(second!.querySelector("svg[aria-label='Mistral Vibe']")).toBeTruthy();
+    const columns = (element: Element) => [...element.children].map((child) => child.getAttribute("class"));
+    expect(second!.className.split(" ")).toEqual(expect.arrayContaining(["px-2.5", "gap-2", "h-6"]));
+    expect(columns(second!).slice(1)).toEqual(columns(first!).slice(1));
   });
 
-  it("folds to each agent's tightest window, and unfolds from its line", () => {
-    useShellLayout.setState({ usageOpen: false });
-    useAppStore.setState({ usage: [
-      usageWindow({ id: "five_hour", usedPct: 45 }),
-      usageWindow({ id: "seven_day", label: "7-day", usedPct: 82, windowDurationMins: 10_080 }),
-    ] });
-    render(<UsageFooter />);
-    expect(screen.queryByLabelText(/5-hour/)).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /Claude Code usage: 82% used/ }));
-    expect(screen.getByLabelText(/Claude Code 5-hour: 45% used/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Show less" }));
-    expect(screen.queryByLabelText(/5-hour/)).toBeNull();
-  });
-
-  it("says when a spent window is back", () => {
-    useShellLayout.setState({ usageOpen: false });
+  it("shows the window that stops the agent first, and says when a spent one is back", () => {
+    useAppStore.setState({ usage: [usageWindow(), usageWindow({ id: "seven_day", label: "7-day", usedPct: 82, windowDurationMins: 10_080 })] });
+    const { unmount } = render(<UsageFooter />);
+    expect(line("Claude Code usage: 82% used")).toBeTruthy();
+    unmount();
     useAppStore.setState({ usage: [usageWindow({ usedPct: 100 })] });
     render(<UsageFooter />);
     expect(screen.getByText("back in 4h")).toBeTruthy();
   });
 
-  it("draws the pace line at elapsed share in used mode and remaining share in left mode", () => {
-    useAppStore.setState({
-      usage: [
-        usageWindow({ id: "five_hour", label: "5-hour", usedPct: 45, resetsAt: NOW + 240 * MINUTE, windowDurationMins: 300 }),
-      ],
-    });
-    const { container, rerender } = render(<UsageFooter />);
-
-    // 20% elapsed -> pace mark at 20% in used mode.
-    const usedMarks = container.querySelectorAll<HTMLElement>("[style*='left: 20%']");
-    expect(usedMarks).toHaveLength(1);
-
-    // Switch to remaining ("left") mode -> pace mark moves to 80%.
-    useAppStore.setState({ settings: { usage_display: "left" } });
-    rerender(<UsageFooter />);
-    const leftMarks = container.querySelectorAll<HTMLElement>("[style*='left: 80%']");
-    expect(leftMarks).toHaveLength(1);
-  });
-
-  it("opens a hover popover with pacing and reset details on focus", async () => {
-    useAppStore.setState({
-      usage: [
-        usageWindow({ id: "five_hour", label: "5-hour", usedPct: 45, resetsAt: NOW + 240 * MINUTE, windowDurationMins: 300 }),
-      ],
-    });
-    render(<UsageFooter />);
-
-    const bar = screen.getByLabelText(/Claude Code 5-hour: 45% used/);
-    act(() => {
-      fireEvent.focus(bar);
-      vi.advanceTimersByTime(200);
-    });
-
-    expect(screen.getByText("45% (55% left)")).toBeTruthy();
+  it("opens every window's details on hover and closes them again, leaving the keyboard where it was", () => {
+    useAppStore.setState({ usage: [usageWindow(), usageWindow({ id: "seven_day", label: "7-day", usedPct: 80, windowDurationMins: 10_080 })] });
+    render(<><input aria-label="message" /><UsageFooter /></>);
+    screen.getByLabelText("message").focus();
+    const claude = line("Claude Code usage: 80% used");
+    point(claude, "pointerEnter");
+    expect(screen.getByText("5-hour: 45% used")).toBeTruthy();
+    expect(screen.getByText("7-day: 80% used")).toBeTruthy();
     expect(screen.getByText("Ahead (+25%)")).toBeTruthy();
-    expect(screen.getByText("20% used by now")).toBeTruthy();
-    expect(screen.getByText(/in 4h/)).toBeTruthy();
-    expect(screen.getByText("2m ago")).toBeTruthy();
-    expect(screen.queryByText("The line marks even spending across the window.")).toBeNull();
-    const content = document.querySelector<HTMLElement>("[data-slot='hover-card-content']");
-    expect(content?.className).toContain("select-none!");
+    // 98% of the week is gone and 80% used.
+    expect(screen.getByText("Under (-18%)")).toBeTruthy();
+    expect(screen.getAllByText(/in 4h/)).toHaveLength(2);
+    expect(screen.getByText("Updated 2m ago")).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByLabelText("message"));
+    point(claude, "pointerLeave");
+    expect(screen.queryByText("5-hour: 45% used")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByLabelText("message"));
   });
 
-  it("shows every row on a touch screen, each one target showing both windows, with nothing to fold", () => {
-    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
-    useAppStore.setState({
-      usage: [
-        usageWindow(),
-        usageWindow({ id: "seven_day", label: "7-day", usedPct: 80, resetsAt: NOW + 3 * 24 * 60 * MINUTE, windowDurationMins: 7 * 24 * 60 }),
-      ],
-    });
+  it("keeps details that were pressed, and ignores a finger passing over", () => {
+    useAppStore.setState({ usage: [usageWindow()] });
     render(<UsageFooter />);
-
-    expect(screen.getByRole("button", { name: /Refresh usage limits/ })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /Show usage limits/ })).toBeNull();
-    expect(screen.queryByRole("button", { name: /Hide usage limits/ })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /Claude Code 5-hour: 45% used.*7-day: 80% used/ }));
-    expect(screen.getByText("45% (55% left)")).toBeTruthy();
-    expect(screen.getByText("80% (20% left)")).toBeTruthy();
-    expect(screen.getByText("Ahead (+25%)")).toBeTruthy();
+    const claude = line("Claude Code usage: 45% used");
+    point(claude, "pointerEnter", "touch");
+    expect(screen.queryByText("5-hour: 45% used")).toBeNull();
+    point(claude, "pointerEnter");
+    fireEvent.click(claude);
+    point(claude, "pointerLeave");
+    expect(screen.getByText("5-hour: 45% used")).toBeTruthy();
+    fireEvent.click(claude);
+    expect(screen.queryByText("5-hour: 45% used")).toBeNull();
   });
 
-  it("shows a clean popover for a window with no reading yet", () => {
-    useAppStore.setState({ usage: [] });
+  it("counts what is left when set to, with the pace mark turned around", () => {
+    useAppStore.setState({ usage: [usageWindow()], settings: { usage_display: "left" } });
     render(<UsageFooter />);
+    fireEvent.click(line("Claude Code usage: 55% left"));
+    // 20% of the window has gone by, so an even pace leaves 80%.
+    expect(document.querySelectorAll("[style*='left: 80%']")).toHaveLength(1);
+  });
 
-    const bar = screen.getByLabelText("Claude Code 7-day: no reading yet");
-    act(() => {
-      fireEvent.focus(bar);
-      vi.advanceTimersByTime(200);
-    });
-
-    expect(screen.getByText("No reading yet.")).toBeTruthy();
+  it("warns on the phone's button from 70%", () => {
+    useAppStore.setState({ usage: [usageWindow({ usedPct: 69 })] });
+    const { unmount } = render(<UsageButton />);
+    expect(line("Usage limits")).toBeTruthy();
+    unmount();
+    useAppStore.setState({ usage: [usageWindow({ usedPct: 70 })] });
+    render(<UsageButton />);
+    expect(line("Usage limits, running low")).toBeTruthy();
   });
 
   it("switches visible usage between two connected environments", () => {
@@ -199,12 +171,12 @@ describe("UsageFooter", () => {
     store.setEnvironmentStatus("env-b", "open");
 
     render(<UsageFooter />);
-    expect(screen.getByLabelText(/Claude Code 5-hour: 45% used/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Claude Code usage: 45% used" }));
 
     fireEvent.keyDown(screen.getByRole("combobox", { name: "Usage device" }), { key: "ArrowDown" });
     fireEvent.click(screen.getByRole("option", { name: /Desktop/ }));
 
-    expect(screen.getByLabelText(/Claude Code 5-hour: 70% used/)).toBeTruthy();
-    expect(screen.queryByLabelText(/Claude Code 5-hour: 45% used/)).toBeNull();
+    expect(screen.getByLabelText("Claude Code usage: 70% used")).toBeTruthy();
+    expect(screen.queryByLabelText("Claude Code usage: 45% used")).toBeNull();
   });
 });

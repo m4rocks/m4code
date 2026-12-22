@@ -19,6 +19,12 @@ export interface MeterBarProps extends Omit<ComponentPropsWithRef<"div">, "child
   mark?: number | null;
 }
 
+/** How close a share of a limit is to running out: `near` from 70%, `high` from 90%. */
+export function meterAlarm(level: number | null): "near" | "high" | null {
+  if (level === null || level < 0.7) return null;
+  return level >= 0.9 ? "high" : "near";
+}
+
 /**
  * Compact horizontal meter: its primary reading on the left, an optional detail on the right, and the bar under them,
  * so neither the fill nor the tick ever runs through the text.
@@ -38,8 +44,8 @@ export function MeterBar({
 }: MeterBarProps) {
   const clamped = fraction === null ? null : Math.min(1, Math.max(0, fraction));
   const level = severity === undefined ? clamped : severity;
-  const fillTone =
-    level !== null && level >= 0.9 ? "bg-destructive" : level !== null && level >= 0.7 ? "bg-warning" : tone;
+  const alarm = meterAlarm(level);
+  const fillTone = alarm === "high" ? "bg-destructive" : alarm === "near" ? "bg-warning" : tone;
   const label = value ?? (clamped === null ? "—" : `${Math.round(clamped * 100)}%`);
   const clampedMark = mark === null ? null : Math.min(100, Math.max(0, mark));
 
