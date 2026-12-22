@@ -35,13 +35,11 @@ export type ConnectionStatus = "connecting" | "open" | "reconnecting" | "offline
 /** A JSON-RPC failure. `code` is the host's stable string code, `message` is shown verbatim. */
 export class RpcError extends Error {
   readonly code: ErrorCode | "unknown";
-  readonly rpcCode: number;
 
-  constructor(message: string, code: ErrorCode | "unknown", rpcCode: number) {
+  constructor(message: string, code: ErrorCode | "unknown") {
     super(message);
     this.name = "RpcError";
     this.code = code;
-    this.rpcCode = rpcCode;
   }
 }
 
@@ -144,16 +142,9 @@ function backoffMs(attempt: number): number {
 
 /** A request body without its `commandId`, so the host runs the call fresh instead of replaying a receipt. */
 function withoutCommandId(body: string): string {
-  try {
-    const parsed = JSON.parse(body) as { params?: Record<string, unknown> };
-    if (parsed.params !== null && typeof parsed.params === "object") {
-      delete parsed.params.commandId;
-      return JSON.stringify(parsed);
-    }
-  } catch {
-    // A body that is not JSON goes back out as it was.
-  }
-  return body;
+  const { params, ...call } = JSON.parse(body) as { params: Record<string, unknown> };
+  const { commandId: _, ...rest } = params;
+  return JSON.stringify({ ...call, params: rest });
 }
 
 export class Connection {
@@ -181,19 +172,15 @@ export class Connection {
   private readonly inFlight = new Map<number, InFlight>();
   /** Ids sent on the current socket, in send order, so a drop can requeue them. */
   private sent: number[] = [];
-  private readonly queued: string[] = [];
+  /** Ids waiting for a socket, in the order they go out. */
+  private queued: number[] = [];
 
   private readonly statusListeners = new Set<(status: ConnectionStatus) => void>();
   private readonly eventListeners = new Set<(method: string, params: unknown) => void>();
 
   constructor(options: ConnectionOptions) {
     this.url = withConnectionParams(options.url, options.token);
-    this.createSocket =
-      options.createSocket ??
-      ((url) => {
-        const socket = new WebSocket(url);
-        return socket as unknown as SocketLike;
-      });
+    this.createSocket = options.createSocket ?? ((url) => new WebSocket(url) as unknown as SocketLike);
     this.pingEvery = options.pingEvery ?? PING_EVERY;
     this.silenceLimit = options.silenceLimit ?? SILENCE_LIMIT;
     this.connectTimeout = options.connectTimeout ?? CONNECT_TIMEOUT;
@@ -270,7 +257,7 @@ export class Connection {
     // Only the answer to this ping proves the socket alive. A phone that wakes up can still be handed frames the old
     // socket took in before it died, which say nothing about whether it is alive now.
     this.checkId = `check-${this.nextCheck++}`;
-    this.send(JSON.stringify({ jsonrpc: "2.0", id: this.checkId, method: "ping" }));
+    this.ping(this.checkId);
     if (this.checkTimer !== null) clearTimeout(this.checkTimer);
     this.checkTimer = setTimeout(() => {
       this.checkTimer = null;
@@ -287,7 +274,7 @@ export class Connection {
     // No socket will ever answer these, and what waits on them would wait forever.
     const waiting = [...this.inFlight.values()];
     this.inFlight.clear();
-    this.queued.length = 0;
+    this.queued = [];
     for (const entry of waiting) {
       // Closing is not a failure to a caller that never looks at the answer.
       entry.answer?.catch(() => undefined);
@@ -301,34 +288,36 @@ export class Connection {
   }
 
   private deliver(id: number): void {
+    if (this.socket?.readyState === OPEN && this.status === "open") this.transmit(id);
+    else this.queued.push(id);
+  }
+
+  private transmit(id: number): void {
     const entry = this.inFlight.get(id);
     if (!entry) return;
-    if (this.socket && this.socket.readyState === OPEN && this.status === "open") {
-      this.sent.push(id);
-      this.send(entry.body);
-    } else {
-      this.queued.push(entry.body);
-    }
-  }
-
-  private send(body: string): void {
+    this.sent.push(id);
     try {
-      this.socket?.send(body);
+      this.socket?.send(entry.body);
     } catch (error) {
-      this.fail(body, error);
+      this.settle(id);
+      entry.reject(error instanceof Error ? error : new Error(String(error)));
     }
   }
 
-  private fail(body: string, error: unknown): void {
-    const shift = this.queued.indexOf(body);
-    if (shift !== -1) this.queued.splice(shift, 1);
-    for (const [id, entry] of this.inFlight) {
-      if (entry.body !== body) continue;
-      this.inFlight.delete(id);
-      this.sent = this.sent.filter((sentId) => sentId !== id);
-      entry.reject(error instanceof Error ? error : new Error(String(error)));
-      return;
+  private ping(id?: string): void {
+    try {
+      this.socket?.send(JSON.stringify({ jsonrpc: "2.0", id, method: "ping" }));
+    } catch {
+      // The silence check, or the deadline of the one asking, replaces a socket that cannot send.
     }
+  }
+
+  /** Takes a request out of the books, for its caller to hear how it went. */
+  private settle(id: number): InFlight | undefined {
+    const entry = this.inFlight.get(id);
+    this.inFlight.delete(id);
+    this.sent = this.sent.filter((sentId) => sentId !== id);
+    return entry;
   }
 
   private open(): void {
@@ -341,7 +330,7 @@ export class Connection {
       return;
     }
     this.socket = socket;
-    if (this.connectTimer !== null) clearTimeout(this.connectTimer);
+    this.clearConnectTimer();
     this.connectTimer = setTimeout(() => {
       this.connectTimer = null;
       if (this.socket !== socket || socket.readyState === OPEN) return;
@@ -350,8 +339,7 @@ export class Connection {
     }, this.connectTimeout);
     socket.onopen = () => {
       if (this.socket !== socket) return;
-      if (this.connectTimer !== null) clearTimeout(this.connectTimer);
-      this.connectTimer = null;
+      this.clearConnectTimer();
       this.attempt = 0;
       this.lastMessageAt = this.now();
       this.startPing();
@@ -363,32 +351,13 @@ export class Connection {
       this.lastMessageAt = this.now();
       this.receive(event.data);
     };
-    socket.onerror = () => {
-      if (this.socket !== socket) return;
-      this.drop();
-    };
-    socket.onclose = () => {
-      if (this.socket !== socket) return;
-      this.drop();
+    socket.onerror = socket.onclose = () => {
+      if (this.socket === socket) this.drop();
     };
   }
 
   private flush(): void {
-    const bodies = this.queued.splice(0, this.queued.length);
-    for (const body of bodies) {
-      const id = this.idOf(body);
-      if (id !== null) this.sent.push(id);
-      this.send(body);
-    }
-  }
-
-  private idOf(body: string): number | null {
-    try {
-      const parsed = JSON.parse(body) as { id?: number };
-      return typeof parsed.id === "number" ? parsed.id : null;
-    } catch {
-      return null;
-    }
+    for (const id of this.queued.splice(0)) this.transmit(id);
   }
 
   private receive(raw: string): void {
@@ -403,7 +372,7 @@ export class Connection {
       id?: number | string | null;
       method?: string;
       params?: unknown;
-      error?: { code?: number; message?: string; data?: { code?: string } };
+      error?: { message?: string; data?: { code?: string } };
       result?: unknown;
     };
     if (frame.method) {
@@ -411,21 +380,15 @@ export class Connection {
       return;
     }
     if (this.checkId !== null && frame.id === this.checkId) {
-      if (this.checkTimer !== null) clearTimeout(this.checkTimer);
-      this.checkTimer = null;
-      this.checkId = null;
+      this.clearCheck();
       return;
     }
     if (typeof frame.id !== "number") return;
-    const entry = this.inFlight.get(frame.id);
+    const entry = this.settle(frame.id);
     if (!entry) return;
-    this.inFlight.delete(frame.id);
-    this.sent = this.sent.filter((id) => id !== frame.id);
     if (frame.error) {
       const code = frame.error.data?.code ?? "unknown";
-      entry.reject(
-        new RpcError(frame.error.message ?? "the host failed the request", code as ErrorCode, frame.error.code ?? 0),
-      );
+      entry.reject(new RpcError(frame.error.message ?? "the host failed the request", code as ErrorCode));
       return;
     }
     entry.resolve(frame.result);
@@ -433,8 +396,7 @@ export class Connection {
 
   /** The socket went away: keep what was in flight for the next socket, and retry. */
   private drop(): void {
-    if (this.connectTimer !== null) clearTimeout(this.connectTimer);
-    this.connectTimer = null;
+    this.clearConnectTimer();
     this.socket = null;
     this.stopPing();
     this.requeueSent();
@@ -445,8 +407,7 @@ export class Connection {
 
   /** Closes the current socket without arming a retry: `connect()` opens the next one right away. */
   private detach(): void {
-    if (this.connectTimer !== null) clearTimeout(this.connectTimer);
-    this.connectTimer = null;
+    this.clearConnectTimer();
     const socket = this.socket;
     this.socket = null;
     this.stopPing();
@@ -478,7 +439,8 @@ export class Connection {
         this.inFlight.delete(id);
         entry.reject(new Error("Device disconnected."));
       } else if (entry) {
-        this.queued.unshift(SOCKET_BOUND.has(entry.method) ? withoutCommandId(entry.body) : entry.body);
+        if (SOCKET_BOUND.has(entry.method)) entry.body = withoutCommandId(entry.body);
+        this.queued.unshift(id);
       }
     }
   }
@@ -497,13 +459,11 @@ export class Connection {
     this.pingTimer = setInterval(() => {
       const limit = this.loadingConversation() ? Math.max(this.silenceLimit, LOADING_SILENCE_LIMIT) : this.silenceLimit;
       if (this.now() - this.lastMessageAt > limit) {
-        const dead = this.socket;
-        this.socket = null;
-        dead?.close();
+        this.detach();
         this.drop();
         return;
       }
-      this.send(JSON.stringify({ jsonrpc: "2.0", method: "ping" }));
+      this.ping();
     }, this.pingEvery);
   }
 
@@ -517,13 +477,21 @@ export class Connection {
     this.pingTimer = null;
   }
 
-  private clearTimers(): void {
-    this.stopPing();
+  private clearConnectTimer(): void {
     if (this.connectTimer !== null) clearTimeout(this.connectTimer);
     this.connectTimer = null;
+  }
+
+  private clearCheck(): void {
     if (this.checkTimer !== null) clearTimeout(this.checkTimer);
     this.checkTimer = null;
     this.checkId = null;
+  }
+
+  private clearTimers(): void {
+    this.stopPing();
+    this.clearConnectTimer();
+    this.clearCheck();
     if (this.retryTimer !== null) clearTimeout(this.retryTimer);
     this.retryTimer = null;
   }

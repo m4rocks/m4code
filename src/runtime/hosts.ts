@@ -38,6 +38,11 @@ export function isTailscaleHost(hostname: string): boolean {
   return TAILSCALE_DNS.test(bare) || TAILSCALE_IPV4.test(bare) || TAILSCALE_IPV6.test(bare);
 }
 
+/** An address with or without its scheme, which counts as HTTPS when left out. Throws on what is no address. */
+function parseAddress(address: string): URL {
+  return new URL(/^[a-z][a-z\d+-]*:\/\//i.test(address) ? address : `https://${address}`);
+}
+
 /** Whether a hostname (without port) is loopback (`localhost`, `127.0.0.0/8`, `::1`). */
 export function isLoopbackHost(hostname: string): boolean {
   return LOOPBACK_HOST.test(hostname.trim().toLowerCase());
@@ -50,7 +55,7 @@ export const TAILNET_PORT = 8734;
 export function tailnetOf(address: string | null | undefined): string | null {
   if (!address) return null;
   try {
-    const hostname = new URL(/^[a-z][a-z\d+-]*:\/\//i.test(address) ? address : `https://${address}`).hostname;
+    const hostname = parseAddress(address).hostname;
     return /^[^.]+\.(.+\.ts\.net)$/i.exec(hostname)?.[1]?.toLowerCase() ?? null;
   } catch {
     return null;
@@ -155,7 +160,7 @@ export function displayHostAddress(wsUrl: string): string {
  */
 export function machineLabel(address: string): string {
   try {
-    const url = new URL(/^[a-z][a-z\d+-]*:\/\//i.test(address) ? address : `https://${address}`);
+    const url = parseAddress(address);
     if (!TAILSCALE_DNS.test(url.hostname)) return url.host;
     const port = url.port && Number(url.port) !== TAILNET_PORT ? `:${url.port}` : "";
     return `${url.hostname.split(".")[0]}${port}`;
@@ -216,7 +221,6 @@ export interface HostsState {
 
   addHost: (host: SavedHost) => void;
   removeHost: (id: string, dismiss?: boolean) => void;
-  hasHost: (id: string) => boolean;
   undismissPeer: (id: string) => void;
 }
 
@@ -244,8 +248,6 @@ export const useHosts = create<HostsState>()((set, get) => {
       const dismissedPeerIds = dismiss && !current.includes(id) ? [...current, id] : current;
       update({ hosts, dismissedPeerIds });
     },
-
-    hasHost: (id) => get().hosts.some((entry) => entry.id === id),
 
     undismissPeer: (id) => {
       const dismissedPeerIds = get().dismissedPeerIds.filter((entry) => entry !== id);

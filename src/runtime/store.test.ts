@@ -107,7 +107,7 @@ const agent: Entry = { Agent: "hi" };
 describe("workspace store", () => {
   it("applies host.hello in one go", () => {
     const store = createAppStore();
-    store.getState().applyWelcome(welcome());
+    store.getState().applyEnvironmentWelcome("env-1", welcome());
     const state = store.getState();
     expect(state.welcome?.home).toBe("/home/me");
     expect(state.projects).toHaveLength(1);
@@ -116,35 +116,35 @@ describe("workspace store", () => {
 
   it("appends an entry when the index is the length", () => {
     const store = createAppStore();
-    store.getState().applyEvent({ type: "entry", threadId: "t1", index: 0, entry: user });
-    store.getState().applyEvent({ type: "entry", threadId: "t1", index: 1, entry: agent });
+    store.getState().applyEnvironmentEvent("env-1", { type: "entry", threadId: "t1", index: 0, entry: user });
+    store.getState().applyEnvironmentEvent("env-1", { type: "entry", threadId: "t1", index: 1, entry: agent });
     expect(store.getState().details.t1?.entries).toEqual([user, agent]);
   });
 
   it("keeps how a message arrived, and drops it with a rewind", () => {
     const store = createAppStore();
-    store.getState().applyEvent({ type: "entry", threadId: "t1", index: 0, entry: user, origin: { kind: "steer" } });
-    store.getState().applyEvent({ type: "entry", threadId: "t1", index: 1, entry: agent });
+    store.getState().applyEnvironmentEvent("env-1", { type: "entry", threadId: "t1", index: 0, entry: user, origin: { kind: "steer" } });
+    store.getState().applyEnvironmentEvent("env-1", { type: "entry", threadId: "t1", index: 1, entry: agent });
     // The same entry again without an origin (a resend) keeps the one it had.
-    store.getState().applyEvent({ type: "entry", threadId: "t1", index: 0, entry: user });
+    store.getState().applyEnvironmentEvent("env-1", { type: "entry", threadId: "t1", index: 0, entry: user });
     expect(store.getState().details.t1?.entryOrigins).toEqual([{ kind: "steer" }, null]);
-    store.getState().applyEvent({ type: "truncate", threadId: "t1", len: 0 });
+    store.getState().applyEnvironmentEvent("env-1", { type: "truncate", threadId: "t1", len: 0 });
     expect(store.getState().details.t1?.entryOrigins).toEqual([]);
   });
 
   it("replaces an entry when the index is inside", () => {
     const store = createAppStore();
-    store.getState().applyEvent({ type: "entry", threadId: "t1", index: 0, entry: user });
-    store.getState().applyEvent({ type: "entry", threadId: "t1", index: 1, entry: agent });
+    store.getState().applyEnvironmentEvent("env-1", { type: "entry", threadId: "t1", index: 0, entry: user });
+    store.getState().applyEnvironmentEvent("env-1", { type: "entry", threadId: "t1", index: 1, entry: agent });
     const updated: Entry = { Agent: "hi again" };
-    store.getState().applyEvent({ type: "entry", threadId: "t1", index: 1, entry: updated });
+    store.getState().applyEnvironmentEvent("env-1", { type: "entry", threadId: "t1", index: 1, entry: updated });
     expect(store.getState().details.t1?.entries).toEqual([user, updated]);
   });
 
   it("leaves the conversation alone when an entry index skips past the end", () => {
     const store = createAppStore();
-    store.getState().applyEvent({ type: "entry", threadId: "t1", index: 0, entry: user });
-    store.getState().applyEvent({ type: "entry", threadId: "t1", index: 4, entry: agent });
+    store.getState().applyEnvironmentEvent("env-1", { type: "entry", threadId: "t1", index: 0, entry: user });
+    store.getState().applyEnvironmentEvent("env-1", { type: "entry", threadId: "t1", index: 4, entry: agent });
     expect(store.getState().details.t1?.entries).toEqual([user]);
   });
 
@@ -157,9 +157,9 @@ describe("workspace store", () => {
   it("cuts the conversation on truncate", () => {
     const store = createAppStore();
     for (const [index, entry] of [user, agent, { Agent: "third" } as Entry].entries()) {
-      store.getState().applyEvent({ type: "entry", threadId: "t1", index, entry });
+      store.getState().applyEnvironmentEvent("env-1", { type: "entry", threadId: "t1", index, entry });
     }
-    store.getState().applyEvent({ type: "truncate", threadId: "t1", len: 2 });
+    store.getState().applyEnvironmentEvent("env-1", { type: "truncate", threadId: "t1", len: 2 });
     expect(store.getState().details.t1?.entries).toEqual([user, agent]);
   });
 
@@ -167,24 +167,24 @@ describe("workspace store", () => {
     const store = createAppStore();
     const next = state();
     next.mode = "plan";
-    store.getState().applyEvent({ type: "state", threadId: "t1", state: next });
+    store.getState().applyEnvironmentEvent("env-1", { type: "state", threadId: "t1", state: next });
     expect(store.getState().details.t1?.state?.mode).toBe("plan");
   });
 
   it("upserts and removes thread summaries", () => {
     const store = createAppStore();
-    store.getState().applyEvent({ type: "thread", seq: 1, thread: thread() });
-    store.getState().applyEvent({ type: "thread", seq: 2, thread: thread({ title: "Renamed" }) });
+    store.getState().applyEnvironmentEvent("env-1", { type: "thread", seq: 1, thread: thread() });
+    store.getState().applyEnvironmentEvent("env-1", { type: "thread", seq: 2, thread: thread({ title: "Renamed" }) });
     expect(store.getState().threads.t1?.title).toBe("Renamed");
-    store.getState().applyEvent({ type: "threadRemoved", seq: 3, id: "t1" });
+    store.getState().applyEnvironmentEvent("env-1", { type: "threadRemoved", seq: 3, id: "t1" });
     expect(store.getState().threads.t1).toBeUndefined();
   });
 
   it("replaces the workspace lists", () => {
     const store = createAppStore();
-    store.getState().applyEvent({ type: "projects", seq: 1, projects: [project] });
-    store.getState().applyEvent({ type: "usage", windows: [] });
-    store.getState().applyEvent({ type: "settings", settings: { theme: "dark" } });
+    store.getState().applyEnvironmentEvent("env-1", { type: "projects", seq: 1, projects: [project] });
+    store.getState().applyEnvironmentEvent("env-1", { type: "usage", windows: [] });
+    store.getState().applyEnvironmentEvent("env-1", { type: "settings", settings: { theme: "dark" } });
     expect(store.getState().projects).toEqual([project]);
     expect(store.getState().settings).toEqual({ theme: "dark" });
   });
@@ -346,7 +346,7 @@ describe("workspace store", () => {
 
   it("preserves unrelated collection references on usage, settings, and single-thread events", () => {
     const store = createAppStore();
-    store.getState().applyWelcome(welcome());
+    store.getState().applyEnvironmentWelcome("env-1", welcome());
     const initial = store.getState();
 
     store.getState().applyEnvironmentEvent("env-1", { type: "usage", windows: [] });

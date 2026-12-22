@@ -68,13 +68,13 @@ export function clearCachedThreads(): void {
 }
 
 /** Events that arrived while that thread's `threads.get` was in flight. */
-const buffering = new Map<string, Event[]>();
+const buffering = new Map<string, { event: Event; hostId: string }[]>();
 /**
  * Threads whose summary a `thread` event updated while their `threads.get` was in flight, with the host the event
  * came from. The answer holds a snapshot from when the host handled it, so applying it would overwrite the newer
  * summary with the older one; `fetchDetails` puts the current summary back once it lands.
  */
-const summaryEvents = new Map<string, string | undefined>();
+const summaryEvents = new Map<string, string>();
 const loading = new Map<string, Promise<void>>();
 /**
  * Which fetch owns each thread. Releasing and re-selecting in quick succession leaves two answers in the air, and
@@ -197,13 +197,11 @@ async function fetchDetails(id: string, attempt: number): Promise<void> {
     if (!owns()) return;
     // A `thread` event that landed while this fetch was in flight is newer than the answer's snapshot. Capture the
     // current summary now: setDetails is about to overwrite it with the older one from the answer.
-    const newerSummary = summaryEvents.has(id) ? useAppStore.getState().threads[id] : undefined;
+    const summaryHost = summaryEvents.get(id);
+    const newerSummary = summaryHost === undefined ? undefined : useAppStore.getState().threads[id];
     useAppStore.getState().setDetails(id, detail);
-    if (newerSummary !== undefined) {
-      const event: Event = { type: "thread", seq: 0, thread: newerSummary };
-      const hostId = summaryEvents.get(id);
-      if (hostId !== undefined) useAppStore.getState().applyEnvironmentEvent(hostId, event);
-      else useAppStore.getState().applyEvent(event);
+    if (summaryHost !== undefined && newerSummary !== undefined) {
+      useAppStore.getState().applyEnvironmentEvent(summaryHost, { type: "thread", seq: 0, thread: newerSummary });
     }
     missed = replay(id);
     if (!missed) gaps.delete(id);
@@ -236,14 +234,14 @@ function skipsAhead(event: Event, held: ThreadDetails): boolean {
 /** Applies the buffered events over the fresh snapshot, in arrival order. True when one of them skipped a gap. */
 function replay(id: string): boolean {
   let missed = false;
-  for (const event of buffering.get(id) ?? []) {
+  for (const { event, hostId } of buffering.get(id) ?? []) {
     const current = useAppStore.getState().details[id];
     if (current === undefined) break;
     if (skipsAhead(event, current)) {
       missed = true;
       continue;
     }
-    useAppStore.getState().applyEvent(event);
+    useAppStore.getState().applyEnvironmentEvent(hostId, event);
   }
   return missed;
 }
@@ -270,23 +268,19 @@ function refetchAfterGap(id: string): void {
  * One host notification. Events for a thread being fetched are held back for the replay, so they land on the
  * answer rather than under it.
  */
-export function routeEvent(event: Event, hostId?: string): void {
+export function routeEvent(event: Event, hostId: string): void {
   const id = detailThreadId(event);
-  const apply = (ev: Event) => {
-    if (hostId !== undefined) useAppStore.getState().applyEnvironmentEvent(hostId, ev);
-    else useAppStore.getState().applyEvent(ev);
-  };
   if (id === null) {
     if (event.type === "threadRemoved") snapshotCache.delete(event.id);
     if (event.type === "thread" && buffering.has(event.thread.id)) {
       summaryEvents.set(event.thread.id, hostId);
     }
-    apply(event);
+    useAppStore.getState().applyEnvironmentEvent(hostId, event);
     return;
   }
   const held = buffering.get(id);
   if (held !== undefined) {
-    held.push(event);
+    held.push({ event, hostId });
     return;
   }
   const current = useAppStore.getState().details[id];
@@ -295,7 +289,7 @@ export function routeEvent(event: Event, hostId?: string): void {
     refetchAfterGap(id);
     return;
   }
-  apply(event);
+  useAppStore.getState().applyEnvironmentEvent(hostId, event);
 }
 
 /** Unsubscribes and forgets one conversation, so the next selection is the only one the socket carries. */

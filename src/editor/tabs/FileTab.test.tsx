@@ -32,7 +32,7 @@ vi.mock("@monaco-editor/react", () => ({
 vi.mock("../monacoSetup", () => ({ EDITOR_OPTIONS: {}, modelPath: (path: string) => path, monacoTheme: () => "dark" }));
 vi.mock("../languageServer", () => ({ ensureLanguageServer: () => {} }));
 vi.mock("@/runtime/boot", () => ({
-  subscribeEveryHostEvent: (listener: (method: string, params: unknown, from: string) => void) => {
+  subscribeHostEvents: (listener: (method: string, params: unknown, from: string) => void) => {
     disk.changed = () => listener("event", { type: "filesChanged", root: "/repo", paths: ["a.txt"] }, "h");
     return () => {};
   },

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { api, registerConnection, setConnection } from "./api";
+import { api, connectedHostIds, registerConnection, unregisterConnection } from "./api";
 import { ProtocolMismatchError, type Connection } from "./rpc";
 import { useAppStore } from "./store";
 
@@ -10,7 +10,7 @@ function fakeConnection() {
 }
 
 afterEach(() => {
-  setConnection(null);
+  for (const id of connectedHostIds()) unregisterConnection(id);
   useAppStore.setState({ threadHosts: {}, primaryHostId: null, activeSessionHostId: null });
 });
 
