@@ -12,7 +12,8 @@ import {
   preferredCwd,
   scopeIn,
   useCurrentScope,
-  toggleTerminal, useTerminalOpen,
+  toggleTerminal,
+  useTerminalOpen,
   useTerminals,
   type TerminalTab,
 } from "./tabs.logic";
@@ -40,31 +41,28 @@ function TerminalView({
   const { key, cwd } = tab;
   const [owner] = useState(() => (scope === HOME_SCOPE ? null : useAppStore.getState().threadHosts[scope]) ?? activeSessionHostId());
   const connected = useAppStore((s) => (owner ? s.environments[owner]?.status : s.status) === "open");
-  const surface = (
-    <TerminalSurface
-      key={`${key}:${cwd}:${scope}`}
-      open={({ cols, rows }) => {
-        // The shell runs on the host of the session it belongs to, which need not be the one on screen: a session in
-        // the background that moves into a worktree opens its shell again there.
-        return api.openTerminal(cwd, cols, rows, owner).then((opened) => opened.id);
-      }}
-      onOpen={(hostId) => useTerminals.getState().attach(key, hostId)}
-      onExit={(code, hostId) => {
-        const tabs = useTerminals.getState();
-        if (code === "disconnected") tabs.disconnect(hostId);
-        else tabs.exit(hostId);
-      }}
-      formatError={(error) => `\r\n[cannot open a shell here: ${String(error)}]\r\n`}
-      active={active}
-      shouldFocus={() => useTerminals.getState().takeFocus(key)}
-      allowAppShortcuts
-      connected={connected}
-      className="absolute inset-0"
-    />
-  );
   return (
     <>
-      {surface}
+      <TerminalSurface
+        key={`${key}:${cwd}:${scope}`}
+        open={({ cols, rows }) => {
+          // The shell runs on the host of the session it belongs to, which need not be the one on screen: a session in
+          // the background that moves into a worktree opens its shell again there.
+          return api.openTerminal(cwd, cols, rows, owner).then((opened) => opened.id);
+        }}
+        onOpen={(hostId) => useTerminals.getState().attach(key, hostId)}
+        onExit={(code, hostId) => {
+          const tabs = useTerminals.getState();
+          if (code === "disconnected") tabs.disconnect(hostId);
+          else tabs.exit(hostId);
+        }}
+        formatError={(error) => `\r\n[cannot open a shell here: ${String(error)}]\r\n`}
+        active={active}
+        shouldFocus={() => useTerminals.getState().takeFocus(key)}
+        allowAppShortcuts
+        connected={connected}
+        className="absolute inset-0"
+      />
       {tab.ended && active ? (
         <div className="absolute inset-x-0 bottom-3 flex justify-center">
           <Button size="sm" variant="secondary" disabled={!connected} onClick={() => useTerminals.getState().restart(key)}>

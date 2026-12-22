@@ -1,6 +1,7 @@
 import { create } from "zustand";
 
 import { NARROW_QUERY } from "@/hooks/useMediaQuery";
+import { readStoredJson, writeStored } from "@/lib/storage";
 import { useSelection } from "@/runtime/selection";
 
 /**
@@ -85,7 +86,7 @@ export function allTabs(state: Pick<TerminalTabsState, "scopes">): TerminalTab[]
 }
 
 /** The lowest `Terminal n` no tab is using, so closing one and opening another keeps the strip readable. */
-export function nextTitle(titles: string[]): string {
+function nextTitle(titles: string[]): string {
   for (let n = 1; ; n += 1) {
     const candidate = `Terminal ${n}`;
     if (!titles.includes(candidate)) return candidate;
@@ -108,30 +109,16 @@ export function preferredCwd(sources: {
 }
 
 /** Which tab the strip selects after the one at `closedIndex` went away: its right neighbour, else its left. */
-export function nextActiveKey(remaining: TerminalTab[], closedIndex: number): string | null {
-  if (remaining.length === 0) return null;
-  const index = Math.min(Math.max(closedIndex, 0), remaining.length - 1);
-  return remaining[index]?.key ?? null;
+function nextActiveKey(remaining: TerminalTab[], closedIndex: number): string | null {
+  return remaining[Math.min(closedIndex, remaining.length - 1)]?.key ?? null;
 }
 
 function readOpen(): Record<string, true> {
   // A phone's terminal covers the conversation, so a session opens on its conversation there, never on its shell.
   if (window.matchMedia(NARROW_QUERY).matches) return {};
-  try {
-    const stored: unknown = JSON.parse(localStorage.getItem(OPEN_KEY) ?? "[]");
-    if (!Array.isArray(stored)) return {};
-    return Object.fromEntries(stored.filter((scope) => typeof scope === "string").map((scope) => [scope, true]));
-  } catch {
-    return {};
-  }
-}
-
-function saveOpen(open: Record<string, true>): void {
-  try {
-    localStorage.setItem(OPEN_KEY, JSON.stringify(Object.keys(open)));
-  } catch {
-    // A device that refuses storage forgets which panes were open.
-  }
+  const stored = readStoredJson(OPEN_KEY);
+  if (!Array.isArray(stored)) return {};
+  return Object.fromEntries(stored.filter((scope) => typeof scope === "string").map((scope) => [scope, true]));
 }
 
 /** Applies `change` to every scope that holds a tab passing `holds`. */
@@ -156,8 +143,16 @@ export function createTerminalTabs({ persist = false }: { persist?: boolean } = 
   return create<TerminalTabsState>()((set, get) => {
     const setOpenScopes = (open: Record<string, true>) => {
       set({ open });
-      if (persist) saveOpen(open);
+      if (persist) writeStored(OPEN_KEY, JSON.stringify(Object.keys(open)));
     };
+    /** Changes every tab passing `holds`. */
+    const patchTabs = (holds: (tab: TerminalTab) => boolean, patch: Partial<TerminalTab>) =>
+      set((state) => ({
+        scopes: mapScopes(state.scopes, holds, (scope) => ({
+          ...scope,
+          tabs: scope.tabs.map((tab) => (holds(tab) ? { ...tab, ...patch } : tab)),
+        })),
+      }));
     return {
       scopes: {},
       open: persist ? readOpen() : {},
@@ -179,36 +174,17 @@ export function createTerminalTabs({ persist = false }: { persist?: boolean } = 
       },
 
       close: (key) => {
+        const found = Object.entries(get().scopes).find(([, scope]) => scope.tabs.some((tab) => tab.key === key));
+        if (found === undefined) return;
+        const [id, held] = found;
+        const tabs = held.tabs.filter((tab) => tab.key !== key);
+        const wasActive = held.activeKey === key;
+        const activeKey = wasActive ? nextActiveKey(tabs, held.tabs.findIndex((tab) => tab.key === key)) : held.activeKey;
         // Closing the active tab hands the keyboard to the tab that takes its place, as activating one
         // does — but only when that tab is on screen to take it: a background session's tab exiting, or a
         // close behind a shut pane, must not leave a stale focusKey behind to steal the caret later.
-        const found = Object.entries(get().scopes).find(([, scope]) =>
-          scope.tabs.some((tab) => tab.key === key),
-        );
-        if (
-          found !== undefined &&
-          found[1].activeKey === key &&
-          found[0] === currentScope() &&
-          get().open[found[0]] === true
-        ) {
-          const held = found[1];
-          const index = held.tabs.findIndex((tab) => tab.key === key);
-          focusKey = nextActiveKey(
-            held.tabs.filter((tab) => tab.key !== key),
-            index,
-          );
-        }
-        set((state) => ({
-          scopes: mapScopes(
-            state.scopes,
-            (tab) => tab.key === key,
-            (scope) => {
-              const index = scope.tabs.findIndex((tab) => tab.key === key);
-              const tabs = scope.tabs.filter((tab) => tab.key !== key);
-              return { tabs, activeKey: scope.activeKey === key ? nextActiveKey(tabs, index) : scope.activeKey };
-            },
-          ),
-        }));
+        if (wasActive && id === currentScope() && get().open[id]) focusKey = activeKey;
+        set((state) => ({ scopes: { ...state.scopes, [id]: { tabs, activeKey } } }));
       },
 
       activate: (key) => {
@@ -218,31 +194,14 @@ export function createTerminalTabs({ persist = false }: { persist?: boolean } = 
         }));
       },
 
-      attach: (key, hostId) =>
-        set((state) => ({
-          scopes: mapScopes(
-            state.scopes,
-            (tab) => tab.key === key,
-            (scope) => ({ ...scope, tabs: scope.tabs.map((tab) => (tab.key === key ? { ...tab, hostId } : tab)) }),
-          ),
-        })),
+      attach: (key, hostId) => patchTabs((tab) => tab.key === key, { hostId }),
 
       exit: (hostId) => {
         const tab = allTabs(get()).find((candidate) => candidate.hostId === hostId);
         if (tab !== undefined) get().close(tab.key);
       },
 
-      disconnect: (hostId) =>
-        set((state) => ({
-          scopes: mapScopes(
-            state.scopes,
-            (tab) => tab.hostId === hostId,
-            (scope) => ({
-              ...scope,
-              tabs: scope.tabs.map((tab) => (tab.hostId === hostId ? { ...tab, ended: true } : tab)),
-            }),
-          ),
-        })),
+      disconnect: (hostId) => patchTabs((tab) => tab.hostId === hostId, { ended: true }),
 
       restart: (key) => {
         counter += 1;
