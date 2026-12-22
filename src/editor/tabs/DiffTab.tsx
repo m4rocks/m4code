@@ -5,9 +5,9 @@ import { ChevronDown, ChevronRight, Columns2, MessageSquareText, RefreshCw, Rows
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
+import { notifyFailure } from "@/chat/actions";
 import { editedPaths, splitChanges } from "@/context/sessionFiles.logic";
 import { useGitStatus } from "@/context/useGitStatus";
-import { messageOf } from "@/lib/errors";
 import type { FileDiff } from "@/protocol/FileDiff";
 import { cn } from "@/lib/utils";
 import { api, hostForThread } from "@/runtime/api";
@@ -22,8 +22,6 @@ import {
   diffFileEntries,
   diffTotals,
   emptyDiffMessage,
-  expandOnly,
-  statusLetter,
   toggleCollapsed,
   type DiffFileEntry,
 } from "./diff.logic";
@@ -50,7 +48,7 @@ async function sendReview(threadId: string, comments: readonly ReviewComment[], 
     for (const comment of comments) useReviewComments.getState().remove(threadId, comment.id);
     toast.success(queued ? "Sent. The agent gets it after this turn." : "Sent to the agent");
   } catch (cause) {
-    toast.error("Could not send the comments", { description: messageOf(cause) });
+    notifyFailure("Could not send the comments", cause);
   } finally {
     for (const comment of comments) sendingComments.delete(comment.id);
   }
@@ -98,19 +96,27 @@ function diffOptions(
   };
 }
 
-function statusColor(entry: DiffFileEntry): string {
-  switch (entry.status) {
-    case "added":
-      return "text-success";
-    case "removed":
-      return "text-destructive";
-    case "renamed":
-      return "text-info";
-    case "binary":
-      return "text-subtle-foreground";
-    case "modified":
-      return "text-warning";
-  }
+/** The one-letter mark before a path, the way git status does. */
+const STATUS_MARK: Record<DiffFileEntry["status"], { letter: string; className: string }> = {
+  added: { letter: "A", className: "text-success" },
+  removed: { letter: "D", className: "text-destructive" },
+  renamed: { letter: "R", className: "text-info" },
+  binary: { letter: "B", className: "text-subtle-foreground" },
+  modified: { letter: "M", className: "text-warning" },
+};
+
+function StatusMark({ status }: { status: DiffFileEntry["status"] }) {
+  const { letter, className } = STATUS_MARK[status];
+  return <span className={cn("shrink-0 font-mono", className)} aria-hidden>{letter}</span>;
+}
+
+function LineCounts({ additions, deletions }: { additions: number; deletions: number }) {
+  return (
+    <>
+      <span className="text-success">+{additions}</span>
+      <span className="text-destructive">−{deletions}</span>
+    </>
+  );
 }
 
 /** What sits under a line of a diff: a run's way back, a comment written, or one being written. */
@@ -248,9 +254,7 @@ const DiffFile = memo(function DiffFile({
         ) : (
           <ChevronDown className="size-[13px] shrink-0 text-muted-foreground" aria-hidden />
         )}
-        <span className={cn("shrink-0 font-mono", statusColor(entry))} aria-hidden>
-          {statusLetter(entry.status)}
-        </span>
+        <StatusMark status={entry.status} />
         <span className="truncate font-mono text-foreground">{basename(entry.path)}</span>
         <span className="truncate font-mono text-subtle-foreground">{dirname(entry.path)}</span>
         {entry.status === "renamed" && entry.oldPath !== null && (
@@ -260,10 +264,7 @@ const DiffFile = memo(function DiffFile({
           {entry.binary ? (
             <span className="text-subtle-foreground">binary</span>
           ) : (
-            <>
-              <span className="text-success">+{entry.additions}</span>
-              <span className="text-destructive">−{entry.deletions}</span>
-            </>
+            <LineCounts {...entry} />
           )}
         </span>
       </button>
@@ -378,10 +379,10 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
       await put(steps);
       toast.success(`Reverted ${what}`, {
         description: file.path,
-        action: { label: "Undo", onClick: () => void put(redo(steps)).catch((cause: unknown) => toast.error("Could not undo", { description: messageOf(cause) })) },
+        action: { label: "Undo", onClick: () => void put(redo(steps)).catch((cause: unknown) => notifyFailure("Could not undo", cause)) },
       });
     } catch (cause) {
-      toast.error(`Could not revert ${what}`, { description: messageOf(cause) });
+      notifyFailure(`Could not revert ${what}`, cause);
     }
   }, [cwd, hostId, refresh]);
 
@@ -391,7 +392,7 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
   }
 
   function reveal(path: string): void {
-    setCollapsed((current) => expandOnly(current, path));
+    setCollapsed((current) => current.filter((entry) => entry !== path));
     sections.current.get(path)?.scrollIntoView({ block: "start" });
   }
 
@@ -417,8 +418,7 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
             <span className="shrink-0">{summary}</span>
             {entries.length > 0 && (
               <span className="flex shrink-0 items-center gap-2 font-mono tabular-nums">
-                <span className="text-success">+{totals.additions}</span>
-                <span className="text-destructive">−{totals.deletions}</span>
+                <LineCounts {...totals} />
               </span>
             )}
           </>
@@ -470,9 +470,7 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
                 onClick={() => reveal(entry.path)}
                 className="flex w-full items-center gap-1.5 px-2 py-1 text-left text-xs transition-colors hover:bg-row-hover"
               >
-                <span className={cn("shrink-0 font-mono", statusColor(entry))} aria-hidden>
-                  {statusLetter(entry.status)}
-                </span>
+                <StatusMark status={entry.status} />
                 <span className="truncate font-mono text-foreground">{basename(entry.path)}</span>
                 <span className="truncate text-subtle-foreground">{dirname(entry.path)}</span>
                 {!entry.binary && (

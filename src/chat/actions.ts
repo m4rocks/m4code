@@ -9,6 +9,7 @@ import { api } from "@/runtime/api";
 import { usePendingSends } from "@/runtime/pendingSends";
 import { useSelection } from "@/runtime/selection";
 import { patchThreadOptimistic, patchThreadStateOptimistic, useAppStore } from "@/runtime/store";
+import { messageOf } from "@/lib/errors";
 import { useShellLayout } from "@/shell/layout";
 
 import { clipQuote, useComposerDraft } from "@/composer/composerDraft";
@@ -17,13 +18,9 @@ import { checkpointForEntry } from "./timeline/timeline.logic";
 
 /** Every host call the timeline's buttons make, with the failures turned into a toast instead of a crash. */
 
-function describe(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 /** One place for the "it did not work" toast, so every failed host call reads the same. */
 export function notifyFailure(title: string, error: unknown): void {
-  toast.error(title, { description: describe(error) });
+  toast.error(title, { description: messageOf(error) });
 }
 
 export function openFile(path: string): void {

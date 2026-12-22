@@ -1,7 +1,6 @@
 import { registerCommands } from "@/shell/commands/registry";
-import { useShellLayout } from "@/shell/layout";
 
-import { useEditor } from "./editorStore";
+import { showEditor, useEditor } from "./editorStore";
 
 /**
  * The editor pane's commands. They register on import rather than on mount: the pane is only in the tree while the
@@ -23,7 +22,7 @@ export function closeFocusedTab(): void {
 
 /** Mod+P: the file finder, opening the editor beside the conversation if it is closed. */
 export function openFileFinder(): void {
-  if (useShellLayout.getState().split?.kind !== "editor") useShellLayout.getState().openSplit({ kind: "editor" });
+  showEditor();
   useEditor.getState().setQuickOpen(true);
 }
 
