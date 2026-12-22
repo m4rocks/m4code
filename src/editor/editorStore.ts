@@ -27,6 +27,9 @@ interface EditorState {
   closing: number | null;
   /** The Mod+P finder: in the store because its command has to work while the pane is closed. */
   quickOpen: boolean;
+  /** The file tree beside the tabs is shown. */
+  tree: boolean;
+  toggleTree: () => void;
   open: (tab: EditorTab) => void;
   activate: (index: number) => void;
   close: (index: number) => void;
@@ -71,6 +74,9 @@ export const useEditor = create<EditorState>()((set) => ({
   bases: {},
   closing: null,
   quickOpen: false,
+  tree: true,
+
+  toggleTree: () => set((state) => ({ tree: !state.tree })),
 
   open: (input) => {
     const tab = input.kind === "file" ? { ...input, hostId: input.hostId ?? activeSessionHostId() } : input;

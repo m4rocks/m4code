@@ -1,6 +1,8 @@
 import type {
   ModelInfo,
   PermissionMode,
+  PermissionUpdate,
+  PermissionUpdateDestination,
   SDKControlGetUsageResponse,
   SDKRateLimitInfo,
   SlashCommand,
@@ -118,6 +120,37 @@ function asNumber(value: unknown): number | undefined {
 function shortLine(text: string, max = 120): string {
   const line = text.replace(/\s+/g, " ").trim();
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+}
+
+const SCOPES: Record<PermissionUpdateDestination, string> = {
+  session: "for this session",
+  cliArg: "for this session",
+  localSettings: "in this project",
+  projectSettings: "in this project, for everyone",
+  userSettings: "in every project",
+};
+
+/**
+ * What "Always allow" would allow, spelled out: `Always allow Bash(git push:*) in this project`. Anything here that
+ * is not plainly an added allowance keeps the bare name rather than describe it wrongly.
+ */
+export function alwaysAllowName(suggestions: readonly PermissionUpdate[]): string {
+  const parts: string[] = [];
+  for (const update of suggestions) {
+    const scope = SCOPES[update.destination];
+    if (scope === undefined) return "Always allow";
+    if (update.type === "addRules" && update.behavior === "allow" && update.rules.length > 0) {
+      const rules = update.rules.map((rule) => rule.ruleContent ? `${rule.toolName}(${rule.ruleContent})` : rule.toolName);
+      parts.push(`${rules.join(", ")} ${scope}`);
+    } else if (update.type === "addDirectories" && update.directories.length > 0) {
+      parts.push(`access to ${update.directories.join(", ")} ${scope}`);
+    } else if (update.type === "setMode" && update.mode === "acceptEdits") {
+      parts.push(`file edits ${scope}`);
+    } else {
+      return "Always allow";
+    }
+  }
+  return parts.length === 0 ? "Always allow" : `Always allow ${parts.join(" and ")}`;
 }
 
 /** Human-readable tool title for m4code's timeline. */

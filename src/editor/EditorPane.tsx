@@ -1,6 +1,7 @@
-import { X } from "lucide-react";
+import { PanelLeft, X } from "lucide-react";
 import { lazy, Suspense } from "react";
 
+import { cn } from "@/lib/utils";
 import { useAppStore } from "@/runtime/store";
 import { useSelection } from "@/runtime/selection";
 import { resolveNewSessionTarget, useNewSessionTarget } from "@/sessions/newSession";
@@ -28,6 +29,7 @@ const FileTab = lazy(() => import("./tabs/FileTab").then((module) => ({ default:
 export function EditorPane() {
   const tabs = useEditor((store) => store.tabs);
   const active = useEditor((store) => store.active);
+  const treeShown = useEditor((store) => store.tree);
   const threadId = useSelection((state) => state.threadId);
   const thread = useAppStore((state) => (threadId === null ? undefined : state.threads[threadId]));
   const environments = useAppStore((state) => state.environments);
@@ -53,17 +55,36 @@ export function EditorPane() {
     null;
   const tab = tabs[active] ?? tabs[tabs.length - 1];
 
+  // A review takes the pane's whole width: its own files are what there is to pick from.
+  const review = tab !== undefined && tab.kind !== "file";
+  const tree = treeShown && !review;
+
   const file = tab?.kind === "file" ? <FileTab key={tabKey(tab)} tab={tab} root={root} /> : null;
 
   return (
     <div data-editor-pane className="flex h-full min-h-0 overflow-hidden bg-card">
-      {root === null ? null : (
+      {root === null || !tree ? null : (
         <div className="w-[220px] shrink-0 bg-card-header">
           <FileTree root={root} />
         </div>
       )}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <div className="flex h-9 shrink-0 items-stretch bg-card-header">
+          <div className={cn("flex shrink-0 items-center pl-1.5", review && "hidden")}>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              data-touch="off"
+              aria-label="Toggle files"
+              aria-pressed={tree}
+              title={tree ? "Hide files" : "Show files"}
+              onClick={() => useEditor.getState().toggleTree()}
+              className="size-6 rounded-[5px] text-muted-foreground hover:text-foreground"
+            >
+              <PanelLeft aria-hidden className="size-[14px]" />
+            </Button>
+          </div>
           <EditorTabs />
           <div className="flex shrink-0 items-center px-1.5">
             <Button

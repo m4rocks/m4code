@@ -248,9 +248,10 @@ export function DiffTab({ tab }: { tab: DiffKind }) {
         </div>
       </div>
 
-      <div className="flex min-h-0 flex-1">
+      {/* Beside a narrow diff the list would leave no room for the lines; each file still folds on its own header. */}
+      <div className="@container flex min-h-0 flex-1">
         {entries.length > 1 && (
-          <nav aria-label="Changed files" className="w-56 shrink-0 overflow-auto bg-card-header/60 py-1">
+          <nav aria-label="Changed files" className="hidden w-56 shrink-0 overflow-auto @2xl:block bg-card-header/60 py-1">
             {entries.map((entry) => (
               <button
                 key={entry.path}

@@ -263,7 +263,7 @@ export function ModelPicker({
   align?: "start" | "end";
   /** Pass true when rendered inside a modal Dialog so wheel scrolling inside the list isn't blocked by the dialog. */
   modal?: boolean;
-  /** `composer` renders a borderless ghost button that shrinks to icon-only on mobile; `field` keeps the outline. */
+  /** `composer` renders a borderless ghost button that drops the effort and the chevron on mobile; `field` keeps the outline. */
   appearance?: "field" | "composer";
   ariaLabel?: string;
   className?: string;
@@ -324,7 +324,7 @@ export function ModelPicker({
           ) : isComposer ? (
             <Bot className={cn(MARK_CLASS, "max-md:size-[18px]")} aria-hidden="true" />
           ) : null}
-          <span className={cn("max-w-44 truncate", isComposer && "max-md:hidden")}>{picker.modelName}</span>
+          <span className={cn("max-w-44 truncate", isComposer && "max-md:max-w-28")}>{picker.modelName}</span>
           {picker.effortName ? (
             <span
               className={cn(

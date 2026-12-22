@@ -23,6 +23,7 @@ export interface Combo {
 /** The app's own chords, in one place because the terminal has to know them: see `appTakesKeyFromTerminal`. */
 export const APP_SHORTCUTS = {
   palette: "mod+shift+p",
+  newSession: "mod+alt+n",
   sessions: "mod+shift+b",
   context: "mod+alt+b",
   editor: "mod+shift+e",

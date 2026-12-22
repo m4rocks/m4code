@@ -113,7 +113,8 @@ export function TopBar({ narrow, onOpenLeft, onOpenRight, onCloseOverlay }: TopB
         onClick={narrow ? () => runCommand("conversation.top") : undefined}
       >
         <span className="min-w-0 shrink truncate text-[14px] font-medium text-foreground">{title}</span>
-        {cwd === null ? null : (
+        {/* A phone has room for the title or the folder; the chips under the box name the project. */}
+        {cwd === null || narrow ? null : (
           <span className="min-w-0 truncate text-[12.5px] text-subtle-foreground" title={cwd}>
             {shortPath(cwd)}
           </span>

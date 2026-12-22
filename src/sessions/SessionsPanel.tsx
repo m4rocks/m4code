@@ -1,10 +1,11 @@
-import { Plus, Search, Settings2 } from "lucide-react";
+import { Plus, Search, Settings } from "lucide-react";
 import { useMemo, useState } from "react";
 
 import { cn } from "@/lib/utils";
 import { usePlatform } from "@/platform/usePlatform";
 import { SessionList } from "@/sessions/SessionList";
 import { startNewSession } from "@/sessions/newSession";
+import { APP_SHORTCUTS, formatShortcut } from "@/shell/commands/keybindings";
 import { runCommand } from "@/shell/commands/registry";
 import { Button } from "@/ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/ui/input-group";
@@ -53,7 +54,7 @@ export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } 
           onClick={() => runCommand("settings.open")}
           className="no-drag size-7 shrink-0 text-muted-foreground hover:text-foreground"
         >
-          <Settings2 aria-hidden className="size-[14px]" />
+          <Settings aria-hidden className="size-[16px]" />
         </Button>
       </div>
 
@@ -67,7 +68,10 @@ export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } 
           className="flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2.5 text-[14px] text-muted-foreground outline-none transition-colors hover:bg-row-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
         >
           <Plus aria-hidden className="size-[15px]" />
-          <span>New session</span>
+          <span className="flex-1 text-left">New session</span>
+          {onOpenSession === undefined && (
+            <span aria-hidden className="text-[12px] tracking-widest text-subtle-foreground">{formatShortcut(APP_SHORTCUTS.newSession)}</span>
+          )}
         </button>
       </div>
 

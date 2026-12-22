@@ -3,7 +3,9 @@ import {
   Background,
   BackgroundVariant,
   BaseEdge,
+  Controls,
   EdgeLabelRenderer,
+  getBezierPath,
   Handle,
   MarkerType,
   Position,
@@ -25,8 +27,8 @@ import { cn } from "@/lib/utils";
 import type { Level, LevelLink, LevelNode } from "./components";
 
 // Large type on small boxes: a whole project has to fit the pane, so the graph is mostly read zoomed out.
-const WIDTH = 232;
-const HEIGHT = 88;
+const WIDTH = 200;
+const HEIGHT = 108;
 
 interface BoxData extends Record<string, unknown> {
   node: LevelNode;
@@ -69,7 +71,7 @@ function Box({ data }: NodeProps<BoxNode>) {
         {files !== null && <span className="shrink-0 text-[14px] tabular-nums text-muted-foreground">{files}</span>}
         {opens && <span aria-hidden className="shrink-0 text-[13px] text-info">▸</span>}
       </div>
-      <span className="line-clamp-2 text-[13px] leading-snug text-muted-foreground">
+      <span className="line-clamp-3 text-[14px] leading-snug text-muted-foreground">
         {node.ghost ? "Outside · click to go there" : node.purpose}
       </span>
     </div>
@@ -79,9 +81,9 @@ function Box({ data }: NodeProps<BoxNode>) {
 const NODE_TYPES: NodeTypes = { component: Box, frame: () => null };
 
 interface RouteData extends Record<string, unknown> {
-  /** dagre's route around the boxes, and where it put the label. */
+  /** dagre's route around the boxes, and where it put the label; none for a link left out of the layout. */
   points: { x: number; y: number }[];
-  at: { x: number; y: number };
+  at: { x: number; y: number } | null;
   count: number;
   active: boolean;
   /** Another box is under the pointer, and this arrow does not touch it. */
@@ -104,19 +106,22 @@ function smooth(points: { x: number; y: number }[]) {
   return path + ` L${last.x},${last.y}`;
 }
 
-function Route({ data, markerEnd, style }: EdgeProps<RouteEdge>) {
+function Route({ data, markerEnd, style, ...ends }: EdgeProps<RouteEdge>) {
   if (!data) return null;
+  // A light link has no place in the layout; it is drawn straight across while one of its ends is pointed at.
+  const [across, x, y] = getBezierPath(ends);
+  const at = data.at ?? { x, y };
   return (
     <>
-      <BaseEdge path={smooth(data.points)} markerEnd={markerEnd} style={style} interactionWidth={18} />
+      <BaseEdge path={data.at === null ? across : smooth(data.points)} markerEnd={markerEnd} style={style} interactionWidth={18} />
       <EdgeLabelRenderer>
         <button
           data-touch="off"
           onClick={data.onPick}
           aria-label={`Show the ${data.count} imports`}
-          style={{ transform: `translate(-50%, -50%) translate(${data.at.x}px, ${data.at.y}px)` }}
+          style={{ transform: `translate(-50%, -50%) translate(${at.x}px, ${at.y}px)` }}
           className={cn(
-            "nodrag nopan pointer-events-auto absolute rounded-full border bg-card px-2 text-[13px] tabular-nums transition-opacity",
+            "nodrag nopan pointer-events-auto absolute rounded-full border bg-card px-2 text-[15px] tabular-nums transition-opacity",
             data.active ? "border-info text-info" : "text-muted-foreground hover:border-info hover:text-foreground",
             data.faded && "opacity-15",
           )}
@@ -132,17 +137,36 @@ const EDGE_TYPES: EdgeTypes = { route: Route };
 
 export const linkKey = (link: { from: string; to: string }) => link.from + "\n" + link.to;
 
+/** A link this share of the level's heaviest, or more, is always drawn. */
+const MAIN_SHARE = 0.15;
+
+/**
+ * The links worth drawing at rest: the heavy ones, and each component's heaviest, so none floats loose. A level's
+ * many links of a few imports each are what made it unreadable; they show while their component is pointed at.
+ */
+export function mainLinks(level: Level): Set<string> {
+  const most = Math.max(0, ...level.links.map((link) => link.imports.length));
+  const main = new Set(level.links.filter((link) => link.imports.length >= most * MAIN_SHARE).map(linkKey));
+  for (const node of level.nodes) {
+    const own = level.links.filter((link) => link.from === node.key || link.to === node.key);
+    if (own.length === 0 || own.some((link) => main.has(linkKey(link)))) continue;
+    main.add(linkKey(own.reduce((best, link) => link.imports.length > best.imports.length ? link : best)));
+  }
+  return main;
+}
+
 /**
  * Top to bottom, importers above what they import. Each level has a dozen boxes or so, which dagre lays out at once.
  * The layout depends on the level alone, so selecting an arrow or any other render reuses it.
  */
-function layout(level: Level) {
+function layout(level: Level, main: ReadonlySet<string>) {
   const graph = new dagre.graphlib.Graph();
-  graph.setGraph({ rankdir: "TB", nodesep: 44, ranksep: 52, marginx: 8, marginy: 8 });
+  graph.setGraph({ rankdir: "TB", nodesep: 24, ranksep: 56, marginx: 8, marginy: 8 });
   graph.setDefaultEdgeLabel(() => ({}));
   for (const node of level.nodes) graph.setNode(node.key, { width: WIDTH, height: HEIGHT });
   // The label gets room of its own, so counts never sit on a box or on each other.
-  for (const link of level.links) graph.setEdge(link.from, link.to, { width: 36, height: 22, labelpos: "c" });
+  const links = level.links.filter((link) => main.has(linkKey(link)));
+  for (const link of links) graph.setEdge(link.from, link.to, { width: 40, height: 24, labelpos: "c" });
   dagre.layout(graph);
   const { width = 0, height = 0 } = graph.graph();
   return {
@@ -151,7 +175,7 @@ function layout(level: Level) {
       const at = graph.node(node.key);
       return [node.key, { x: (at?.x ?? 0) - WIDTH / 2, y: (at?.y ?? 0) - HEIGHT / 2 }];
     })),
-    routes: new Map(level.links.map((link) => {
+    routes: new Map(links.map((link) => {
       const route = graph.edge(link.from, link.to);
       return [linkKey(link), { points: route?.points ?? [], at: { x: route?.x ?? 0, y: route?.y ?? 0 } }];
     })),
@@ -167,7 +191,8 @@ export function ComponentGraph({ level, files, opens, selected, onOpen, onInspec
   onOpen: (node: LevelNode) => void;
   onInspect: (link: LevelLink | null) => void;
 }) {
-  const { boxes, routes, size } = useMemo(() => layout(level), [level]);
+  const main = useMemo(() => mainLinks(level), [level]);
+  const { boxes, routes, size } = useMemo(() => layout(level, main), [level, main]);
   // The view fits nodes only, and arrows swing out past the boxes: an empty node the size of the whole drawing keeps
   // them in the frame.
   const frame = useMemo((): Node => ({
@@ -189,7 +214,9 @@ export function ComponentGraph({ level, files, opens, selected, onOpen, onInspec
   const [pointed, setPointed] = useState<string | null>(null);
   const edges = useMemo((): RouteEdge[] => {
     const most = Math.max(1, ...level.links.map((l) => l.imports.length));
-    return level.links.map((link) => {
+    const shown = level.links.filter((link) =>
+      main.has(linkKey(link)) || linkKey(link) === selected || link.from === pointed || link.to === pointed);
+    return shown.map((link) => {
       const key = linkKey(link);
       const active = key === selected;
       const touches = pointed !== null && (link.from === pointed || link.to === pointed);
@@ -200,12 +227,12 @@ export function ComponentGraph({ level, files, opens, selected, onOpen, onInspec
         type: "route",
         source: link.from,
         target: link.to,
-        data: { ...(routes.get(key) ?? { points: [], at: { x: 0, y: 0 } }), count: link.imports.length, active, faded, onPick: () => onInspect(link) },
+        data: { ...(routes.get(key) ?? { points: [], at: null }), count: link.imports.length, active, faded, onPick: () => onInspect(link) },
         markerEnd: { type: MarkerType.ArrowClosed, color, width: 16, height: 16 },
         style: { stroke: color, strokeWidth: 1 + 2.5 * Math.log1p(link.imports.length) / Math.log1p(most), strokeOpacity: active || touches ? 1 : faded ? 0.1 : 0.4 },
       };
     });
-  }, [level, routes, selected, pointed, onInspect]);
+  }, [level, main, routes, selected, pointed, onInspect]);
   const signature = nodes.map((n) => n.id).join("|");
   return (
     <div className="relative h-[min(68vh,760px)] min-h-[300px] w-full overflow-hidden rounded-xl border bg-card">
@@ -216,7 +243,7 @@ export function ComponentGraph({ level, files, opens, selected, onOpen, onInspec
           nodeTypes={NODE_TYPES}
           edgeTypes={EDGE_TYPES}
           fitView
-          fitViewOptions={{ padding: 0.08, maxZoom: 0.9 }}
+          fitViewOptions={{ padding: 0.05, maxZoom: 0.9 }}
           minZoom={0.25}
           maxZoom={1.6}
           nodesConnectable={false}
@@ -229,9 +256,19 @@ export function ComponentGraph({ level, files, opens, selected, onOpen, onInspec
           onPaneClick={() => onInspect(null)}
         >
           <Background variant={BackgroundVariant.Dots} gap={18} size={1} color="var(--border)" />
-          <FitViewOnChange signature={signature} padding={0.08} maxZoom={0.9} />
+          <FitViewOnChange signature={signature} padding={0.05} maxZoom={0.9} />
+          <Controls
+            showInteractive={false}
+            position="bottom-right"
+            className="overflow-hidden rounded-md !shadow-none [--xy-controls-button-background-color:var(--secondary)] [--xy-controls-button-background-color-hover:var(--secondary-hover)] [--xy-controls-button-border-color:var(--border)] [--xy-controls-button-color:var(--muted-foreground)] [--xy-controls-button-color-hover:var(--foreground)]"
+          />
         </ReactFlow>
       </ReactFlowProvider>
+      {main.size < level.links.length && (
+        <p className="pointer-events-none absolute bottom-2 left-3 text-[12px] text-subtle-foreground">
+          Point at a component for its {level.links.length - main.size === 1 ? "lighter link" : "lighter links"}
+        </p>
+      )}
     </div>
   );
 }

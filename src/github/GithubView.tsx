@@ -321,6 +321,7 @@ function RepositoryPane({ cwd, hostId, threadId, requestedRepo }: { cwd: string 
           />
           <Button
             size="sm"
+            variant="secondary"
             onClick={newItem}
             disabled={!repoQuery.data}
             title={kind === "issues" ? "New issue on GitHub" : "New pull request on GitHub"}

@@ -1,9 +1,8 @@
-import { Brain, CircleAlert, CircleCheck, CircleStop, FileText, MessageSquare, Square } from "lucide-react";
+import { Brain, CircleAlert, CircleCheck, CircleQuestionMark, CircleStop, FileText, Gauge, MessageSquare } from "lucide-react";
 import { memo, useEffect, useState } from "react";
 
 import { cn } from "@/lib/utils";
 import type { Harness } from "@/protocol/Harness";
-import { Button } from "@/ui/button";
 import { Spinner } from "@/ui/spinner";
 import {
   Trace,
@@ -16,7 +15,6 @@ import {
   TraceTitle,
 } from "@/ui/trace";
 
-import { useStopping } from "../actions";
 import { ChatMarkdown } from "../markdown/ChatMarkdown";
 import { renderedPreview } from "../markdown/markdown.logic";
 import {
@@ -184,7 +182,8 @@ export interface ActivityBlockProps {
   stepOpen: (key: string) => boolean;
   onToggleBlock: (foldKey: string) => void;
   onToggleStep: (stepKey: string) => void;
-  onStop?: () => void;
+  /** What the running turn is blocked on, when it waits for the user rather than works. */
+  waiting?: "permission" | "question" | null;
 }
 
 export const ActivityBlock = memo(function ActivityBlock({
@@ -196,25 +195,22 @@ export const ActivityBlock = memo(function ActivityBlock({
   stepOpen,
   onToggleBlock,
   onToggleStep,
-  onStop,
+  waiting = null,
 }: ActivityBlockProps) {
-  const { steps, live, expanded, stopped, failed, streaming } = block;
-  const stopping = useStopping(threadId ?? null);
+  const { steps, live, expanded, ended, streaming } = block;
   const failures = failedSteps(steps);
   const duration = block.durationMs === null ? null : formatDuration(block.durationMs);
   const title = live
-    ? streaming ? "Thinking" : "Working"
-    : stopped
-      ? duration === null ? "Stopped" : `Stopped after ${duration}`
-      : failed
-        ? duration === null ? "Failed" : `Failed after ${duration}`
-      : duration === null ? "Worked" : `Worked for ${duration}`;
+    ? waiting === "permission" ? "Waiting for your approval" : waiting === "question" ? "Waiting for your answer" : streaming ? "Thinking" : "Working"
+    : ended === "limited" ? "Stopped by the usage limit"
+    : ended !== null ? `${ended === "stopped" ? "Stopped" : "Failed"}${duration === null ? "" : ` after ${duration}`}`
+    : duration === null ? "Worked" : `Worked for ${duration}`;
   const summary = live ? null : workSummary(steps);
   const notices = noticeSummary(steps);
 
   const line = (
-    <TraceLine status={live ? "running" : undefined}>
-      <TraceIcon>{live ? <Spinner className="size-3.5" /> : stopped ? <CircleStop /> : failed ? <CircleAlert className="text-destructive" /> : <CircleCheck />}</TraceIcon>
+    <TraceLine status={live && waiting === null ? "running" : undefined}>
+      <TraceIcon>{waiting !== null ? <CircleQuestionMark className="text-info" /> : live ? <Spinner className="size-3.5" /> : ended === "failed" ? <CircleAlert className="text-destructive" /> : ended === "limited" ? <Gauge className="text-warning" /> : ended === "stopped" ? <CircleStop /> : <CircleCheck />}</TraceIcon>
       <TraceTitle>{title}</TraceTitle>
       {live ? (
         <TraceDescription>
@@ -251,12 +247,6 @@ export const ActivityBlock = memo(function ActivityBlock({
         ) : (
           <div className="flex min-w-0">{line}</div>
         )}
-        {live && onStop ? (
-          <Button variant="ghost" size="xs" onClick={onStop} className="ms-auto text-muted-foreground hover:text-destructive">
-            {stopping ? <Spinner className="size-3.5" /> : <Square className="fill-current" aria-hidden />}
-            {stopping ? "Stopping…" : "Stop"}
-          </Button>
-        ) : null}
       </div>
       {live && !expanded && steps.some((step) => step.kind !== "notice") ? <LiveTail steps={steps} cwd={cwd} harness={harness} streaming={streaming} /> : null}
       {steps.length > 0 ? (

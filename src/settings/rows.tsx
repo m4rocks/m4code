@@ -75,7 +75,7 @@ export function SettingRow({
       <div className={cn("min-w-0 flex-[1_1_14rem]", !onReset && "max-sm:col-span-full")}>
         <div className="text-[14px] leading-5 wrap-anywhere text-foreground">{label}</div>
         {description === undefined ? null : (
-          <div className="mt-0.5 text-[12.5px] leading-relaxed wrap-anywhere text-subtle-foreground">{description}</div>
+          <div className="mt-0.5 text-[12.5px] leading-relaxed wrap-anywhere text-muted-foreground">{description}</div>
         )}
         {children}
       </div>

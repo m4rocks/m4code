@@ -54,7 +54,7 @@ export function PermissionChip({
               value === null ? "text-muted-foreground" : TONES[value],
             )}
           />
-          <span className="truncate max-md:hidden">
+          <span className="truncate max-md:max-w-24">
             {value === null ? "Harness default" : permissionLabel(value)}
           </span>
           <ChevronDown aria-hidden className="size-[13px] text-subtle-foreground max-md:hidden" />

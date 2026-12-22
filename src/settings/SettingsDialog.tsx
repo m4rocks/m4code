@@ -452,7 +452,7 @@ function SettingsDialogBody({
             close
           </span>
           <span className="ms-auto">
-            {multiDevice ? "Shared settings sync across connected devices" : "Changes save as you make them"}
+            {page === "about" || page === "devices" ? null : multiDevice ? "Shared settings sync across connected devices" : "Changes save as you make them"}
           </span>
         </footer>
       </div>

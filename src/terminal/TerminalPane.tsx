@@ -12,7 +12,7 @@ import {
   preferredCwd,
   scopeIn,
   useCurrentScope,
-  useTerminalOpen,
+  toggleTerminal, useTerminalOpen,
   useTerminals,
   type TerminalTab,
 } from "./tabs.logic";
@@ -182,6 +182,17 @@ export function TerminalPane() {
           onClick={openTab}
         >
           <Plus />
+        </Button>
+        <Button
+          size="icon-xs"
+          variant="ghost"
+          data-touch="off"
+          className="shrink-0"
+          aria-label="Hide the terminal"
+          title="Hide the terminal; its shells keep running"
+          onClick={toggleTerminal}
+        >
+          <X />
         </Button>
       </div>
       <div className="relative min-h-0 flex-1">

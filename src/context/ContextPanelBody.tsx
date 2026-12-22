@@ -66,6 +66,7 @@ function ActionRow({
   busy = false,
   disabled = false,
   active = false,
+  detail = null,
   onClick,
 }: {
   icon: LucideIcon;
@@ -73,12 +74,15 @@ function ActionRow({
   busy?: boolean;
   disabled?: boolean;
   active?: boolean;
+  /** A short live fact at the end of the row, such as how many files are waiting. */
+  detail?: string | null;
   onClick: () => void;
 }) {
   return (
     <PanelRow onClick={onClick} active={active} disabled={disabled || busy}>
       {busy ? <Spinner className="size-[15px] shrink-0 text-muted-foreground" /> : <Icon aria-hidden className="size-[15px] shrink-0 text-muted-foreground" />}
       <span className={cn("min-w-0 flex-1 truncate", disabled ? "text-subtle-foreground" : "text-foreground")}>{label}</span>
+      {detail === null ? null : <span className="shrink-0 text-[12px] text-subtle-foreground tabular-nums">{detail}</span>}
     </PanelRow>
   );
 }
@@ -251,6 +255,7 @@ function Actions() {
                   )
                 }
                 busy={busy === "commit"}
+                detail={dirty ? `${git.status?.files.length} changed` : null}
                 disabled={!isRepo || busy !== null || nothing}
                 onClick={() => void commitAndPush(cwd)}
               />
@@ -258,6 +263,7 @@ function Actions() {
                 icon={ArrowDownToLine}
                 label={busy === "pull" ? "Pulling…" : "Pull"}
                 busy={busy === "pull"}
+                detail={git.status?.behind ? `${git.status.behind} behind` : null}
                 disabled={!isRepo || busy !== null}
                 onClick={() => void run("pull", () => api.pull(cwd, hostId), "Could not pull")}
               />

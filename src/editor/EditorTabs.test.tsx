@@ -20,7 +20,7 @@ describe("EditorTabs", () => {
     render(<EditorTabs />);
 
     expect(screen.getByText("a.ts").closest("[aria-current]")).toBeNull();
-    expect(screen.getByText("Checkpoint 2").closest("[aria-current]")).not.toBeNull();
+    expect(screen.getByText("Turn 2 changes").closest("[aria-current]")).not.toBeNull();
     expect(screen.getByLabelText("Unsaved changes")).toBeTruthy();
   });
 

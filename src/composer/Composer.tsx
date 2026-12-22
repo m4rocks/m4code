@@ -320,7 +320,8 @@ export function Composer({
           });
   const highlighted = clampIndex(menu?.index ?? 0, rows.length);
   const canStart = threadId !== null || (newSession.projectId !== null && newSession.harness !== null);
-  const stoppable = threadId !== null && (working || sentPending) && empty && attachmentCount === 0 && uploading === 0;
+  const stoppable = threadId !== null && (working || sentPending);
+  const nothingToSend = empty && attachmentCount === 0 && uploading === 0;
   const canSend =
     (!empty || attachmentCount > 0) && uploading === 0 && (threadId !== null || !sending) && canStart && !unreachable;
   const modLabel = modifierLabel(typeof navigator === "undefined" ? "" : navigator.userAgent);
@@ -665,7 +666,7 @@ export function Composer({
                 tone="warning"
                 title={shownNudge.text}
                 action={nudgeChoice ? (
-                  <Button size="xs" variant="ghost" onClick={() => { picker.onPickModel(nudgeChoice); setDismissed((d) => [...d, shownNudge.key]); }}>
+                  <Button size="xs" variant="secondary" onClick={() => { picker.onPickModel(nudgeChoice); setDismissed((d) => [...d, shownNudge.key]); }}>
                     Switch to {nudgeChoice.harnessName}
                   </Button>
                 ) : undefined}
@@ -809,7 +810,7 @@ export function Composer({
                   <Paperclip className="size-[18px]" aria-hidden="true" />
                 </button>
 
-                {stoppable ? (
+                {stoppable && (
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <button
@@ -823,7 +824,9 @@ export function Composer({
                     </TooltipTrigger>
                     <TooltipContent side="top">{stopping ? "Stopping…" : "Stop · Esc in the session"}</TooltipContent>
                   </Tooltip>
-                ) : (
+                )}
+                {/* A running turn can be stopped with a message half written; with nothing written there is nothing to send. */}
+                {stoppable && nothingToSend ? null : (
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <button

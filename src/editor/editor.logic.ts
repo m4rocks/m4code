@@ -131,7 +131,7 @@ export function tabTitle(tab: EditorTab): string {
     case "diff":
       return tab.path ? basename(tab.path) : "Changes";
     case "checkpoint":
-      return `Checkpoint ${tab.ordinal}`;
+      return `Turn ${tab.ordinal} changes`;
   }
 }
 

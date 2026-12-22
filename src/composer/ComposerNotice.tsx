@@ -67,19 +67,6 @@ export function ComposerNotice({
   );
 }
 
-/** A small text button for a notice's one action. */
-function NoticeAction({ onClick, children }: { onClick: () => void; children: ReactNode }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="flex h-5 shrink-0 items-center gap-1 rounded-md px-1.5 text-[12px] text-foreground transition-colors hover:bg-row-hover [&_svg]:size-3"
-    >
-      {children}
-    </button>
-  );
-}
-
 /** Dismissible notice when the host estimates the prompt cache expired, with a 1-click fresh CTA on large contexts. */
 export function CacheExpiredNotice({
   threadId,
@@ -103,7 +90,7 @@ export function CacheExpiredNotice({
       action={showFresh ? (
         <Button
           type="button"
-          variant="outline"
+          variant="secondary"
           size="xs"
           disabled={continuing}
           onClick={() => {
@@ -141,10 +128,10 @@ export function SessionStatusNotice({ thread }: { thread: ThreadSummary | undefi
   const prompt = entries && entries.length > 0 ? userPrompt(entries, entries.length - 1) : null;
   const retry =
     prompt !== null ? (
-      <NoticeAction onClick={() => void retryTurn(thread.id, prompt.index, prompt.text)}>
+      <Button type="button" size="xs" variant="secondary" onClick={() => void retryTurn(thread.id, prompt.index, prompt.text)}>
         <RefreshCw aria-hidden />
         Retry
-      </NoticeAction>
+      </Button>
     ) : undefined;
 
   if (notice.kind === "limited") {

@@ -16,7 +16,7 @@ function tool(id: string, status: ToolCall["status"] = "Done", kind = "read"): E
 function shape(items: FoldedItem[]): string[] {
   return items.map((item) => {
     if (item.kind === "activity") {
-      const state = item.block.live ? "live" : item.block.stopped ? "stopped" : item.block.failed ? "failed" : "done";
+      const state = item.block.live ? "live" : (item.block.ended ?? "done");
       const open = item.block.expanded ? "+" : "";
       const kinds = item.block.steps.map((s) => s.kind).join(",");
       return `activity:${state}${open}[${kinds}]`;
@@ -252,7 +252,7 @@ describe("foldTurns", () => {
     const turns: Entry[] = [{ User: "go" }, tool("a"), { Agent: "Done" }, { User: "again" }, tool("b")];
     const rows = buildTimeline(turns);
     expect(shape(foldTurns(rows, { ...closed, ended: "failed" }))).toEqual(["user", "activity:done[tool]", "agent:Done", "user", "activity:failed[tool]"]);
-    expect(shape(foldTurns(rows, { ...closed, ended: "limited" })).at(-1)).toBe("activity:stopped[tool]");
+    expect(shape(foldTurns(rows, { ...closed, ended: "limited" })).at(-1)).toBe("activity:limited[tool]");
     expect(shape(foldTurns(rows, { ...closed, ended: "failed", running: true, turnStartedAt: 1 })).at(-1)).toBe("activity:live[tool]");
   });
 

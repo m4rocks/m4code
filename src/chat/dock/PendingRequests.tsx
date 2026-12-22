@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 import type { ElicitationField } from "@/protocol/ElicitationField";
 import type { PendingRequest } from "@/protocol/PendingRequest";
+import { Button } from "@/ui/button";
 import { Input } from "@/ui/input";
 import { ScrollArea } from "@/ui/scroll-area";
 import { Switch } from "@/ui/switch";
@@ -54,7 +55,6 @@ function OptionRow({
   description,
   checked,
   multi,
-  quiet = false,
   onChoose,
 }: {
   index: number;
@@ -62,8 +62,6 @@ function OptionRow({
   description?: string | null;
   checked: boolean;
   multi: boolean;
-  /** Draws the option quieter than its neighbours: refusing an approval. */
-  quiet?: boolean;
   onChoose: () => void;
 }) {
   return (
@@ -84,7 +82,7 @@ function OptionRow({
         {String(index + 1)}
       </Kbd>
       <span className="flex min-w-0 flex-1 flex-col">
-        <span className={cn("text-[13.5px] leading-5 font-medium", quiet ? "text-muted-foreground" : "text-foreground")}>{title}</span>
+        <span className="text-[13.5px] leading-5 font-medium text-foreground">{title}</span>
         {description ? (
           <span className="text-[12.5px] text-muted-foreground">{description}</span>
         ) : null}
@@ -102,6 +100,33 @@ function OptionRow({
         </span>
       </span>
     </button>
+  );
+}
+
+/** One answer to an approval, with the digit that gives it. A long rule wraps rather than being cut. */
+function ApprovalButton({ index, name, tone, className, onChoose }: {
+  index: number;
+  name: string;
+  tone: "primary" | "allow" | "reject";
+  className?: string;
+  onChoose: () => void;
+}) {
+  return (
+    <Button
+      type="button"
+      size="sm"
+      data-option={index}
+      variant={tone === "primary" ? "default" : tone === "allow" ? "secondary" : "ghost"}
+      onClick={onChoose}
+      className={cn(
+        "h-auto min-h-8 max-w-full py-1.5 text-left text-[13.5px] whitespace-normal max-sm:w-full max-sm:justify-start",
+        tone === "reject" && "text-destructive hover:text-destructive",
+        className,
+      )}
+    >
+      {name}
+      <Kbd className={cn("shrink-0", tone === "primary" && "bg-primary-foreground/15 text-primary-foreground")}>{String(index + 1)}</Kbd>
+    </Button>
   );
 }
 
@@ -321,6 +346,7 @@ export function PendingRequestCard({
   if (!request) return null;
 
   const selected = chosenCount(choiceFields, response);
+  const digits = numbered.length === 1 ? "1" : `1–${Math.min(9, numbered.length)}`;
   // A command is read as code, under what the agent says it is for, or a plain question when the title only repeats it.
   const command =
     request.kind === "permission" && request.tool?.kind === "execute" ? (request.tool.details?.command ?? null) : null;
@@ -354,20 +380,18 @@ export function PendingRequestCard({
       <ScrollArea className="flex min-h-0 flex-1 flex-col" viewportClassName="overscroll-contain">
         <div className="space-y-3 px-3 pb-3">
           {choices.length > 0 ? (
-            <div className="min-w-0">
-              <div className="flex flex-col gap-[6px]">
-                {choices.map((choice, index) => (
-                  <OptionRow
-                    key={choice.id}
-                    index={index}
-                    title={choice.name}
-                    checked={false}
-                    multi={false}
-                    quiet={isReject(choice.kind)}
-                    onChoose={() => void respondApproval(threadId, request.id, choice.id)}
-                  />
-                ))}
-              </div>
+            // Side by side with the refusal set apart, so the three do not read as one list of equals.
+            <div className="flex flex-wrap gap-2 max-sm:flex-col">
+              {choices.map((choice, index) => (
+                <ApprovalButton
+                  key={choice.id}
+                  index={index}
+                  name={choice.name}
+                  tone={isReject(choice.kind) ? "reject" : index === 0 ? "primary" : "allow"}
+                  className={isReject(choice.kind) && !isReject(choices[index - 1]?.kind ?? "") ? "sm:ms-auto" : undefined}
+                  onChoose={() => void respondApproval(threadId, request.id, choice.id)}
+                />
+              ))}
             </div>
           ) : null}
 
@@ -450,7 +474,7 @@ export function PendingRequestCard({
       {request.kind === "question" ? (
         <div className="flex items-center justify-between gap-[8px] border-t border-panel-border px-3 py-2">
           <Hints>
-            {choiceFields.length > 0 && <><Kbd>1–9</Kbd> to choose</>}
+            {choiceFields.length > 0 && <><Kbd>{digits}</Kbd> to choose</>}
             <Kbd>Enter</Kbd> to submit
             <Kbd>Esc</Kbd> to decline
           </Hints>
@@ -469,7 +493,7 @@ export function PendingRequestCard({
         // Only the digits and Esc act on an approval; a row is a button, so Tab and Enter work as they would anywhere.
         <div className="flex items-center justify-between px-3 pb-3">
           <Hints>
-            {embedded && "Focused: "}<Kbd>1–9</Kbd> to choose
+            {embedded && "Focused: "}<Kbd>{digits}</Kbd> to choose
             <Kbd>Esc</Kbd> to decline
           </Hints>
           {embedded && <button type="button" className="text-[13px] text-muted-foreground hover:text-foreground" onClick={decline}>Decline</button>}

@@ -1,5 +1,6 @@
 import { compactThread } from "@/chat/actions";
 import { useSelection } from "@/runtime/selection";
+import { APP_SHORTCUTS } from "@/shell/commands/keybindings";
 import { registerCommands } from "@/shell/commands/registry";
 
 import { startNewSession } from "./newSession";
@@ -31,6 +32,7 @@ registerCommands([
     id: "threads.new",
     title: "New session",
     group: "Sessions",
+    shortcut: APP_SHORTCUTS.newSession,
     run: () => startNewSession(null),
   },
   {

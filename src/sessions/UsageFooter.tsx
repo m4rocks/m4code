@@ -157,7 +157,7 @@ function windowSummary(windowLabel: string, reading: Reading, left: boolean): st
 }
 
 function Marks({ harness, poolName }: { harness: Harness; poolName: string | null }) {
-  return marksFor(harness, poolName).map((mark) => <HarnessLogo key={mark} harness={mark} className="size-3" />);
+  return marksFor(harness, poolName).map((mark) => <HarnessLogo key={mark} harness={mark} className="size-3.5" />);
 }
 
 function DetailsHeading({ harness, poolName, aside }: { harness: Harness; poolName: string | null; aside?: string }) {
@@ -417,13 +417,13 @@ export function UsageFooter() {
           ) : (
             <div className="flex items-center gap-3">
               <span className="grid w-[22px] shrink-0 place-items-center" title={harnessLabel(row.harness)}>
-                <HarnessLogo harness={row.harness} className="size-3" />
+                <HarnessLogo harness={row.harness} className="size-3.5" />
               </span>
               <button
                 type="button"
                 data-touch="off"
                 onClick={() => void platform?.openExternal(row.dashboard ?? "")}
-                className="flex h-6 min-w-0 flex-1 items-center justify-between gap-1 rounded-[5px] bg-secondary px-2 text-[12px] text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+                className="flex h-6 min-w-0 flex-1 items-center justify-between gap-1 rounded-[3px] text-[12px] text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
               >
                 <span className="min-w-0 truncate">Usage dashboard</span>
                 <ExternalLink aria-hidden className="size-[11.5px] shrink-0" />

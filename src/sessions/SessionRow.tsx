@@ -4,7 +4,7 @@ import {
   MessageSquareReply,
   ChevronRight,
   CircleAlert,
-  CircleDashed,
+  Circle,
   CircleDotDashed,
   CircleQuestionMark,
   Clock,
@@ -74,30 +74,29 @@ const STATUS_LABEL: Record<SessionStatus, string> = {
 };
 
 /**
- * The one mark a row gets, a lucide icon for each: a slowly turning dotted circle while it works, a circled question
- * mark when it waits on you, a dashed circle with a check once done, an alert or a clock for trouble, and a faint
- * dashed circle otherwise.
+ * The one mark a row gets: a slowly turning dotted circle while it works, a filled question mark when it waits on you,
+ * an alert or a clock for trouble, a green dot once it finished something you have not seen, and a faint dot otherwise.
  */
-function statusMark(thread: SessionThread): { icon: LucideIcon; className: string } {
+function statusMark(thread: SessionThread, unread: boolean): { icon: LucideIcon; className: string } {
   const status = sessionStatus(thread);
   switch (status) {
     case "working":
       // A full turn in three seconds: the default second-long spin reads as busy rather than at work.
-      return { icon: CircleDotDashed, className: "animate-[spin_3s_linear_infinite] text-muted-foreground" };
+      return { icon: CircleDotDashed, className: "animate-[spin_3s_linear_infinite] text-foreground" };
     case "needsYou":
       // The one coloured mark that asks for the user, so a waiting session stands out from a busy list.
-      return { icon: CircleQuestionMark, className: "animate-pulse text-info" };
+      return { icon: CircleQuestionMark, className: "fill-info text-sidebar" };
     case "failed":
       return { icon: CircleAlert, className: "text-destructive" };
     case "limited":
       return { icon: Clock, className: "text-warning" };
     default:
-      return { icon: CircleDashed, className: "text-subtle-foreground/60" };
+      return { icon: Circle, className: unread ? "scale-50 fill-success text-success" : "scale-[0.35] fill-subtle-foreground text-subtle-foreground" };
   }
 }
 
-function StatusIndicator({ thread }: { thread: SessionThread }) {
-  const { icon: Icon, className } = statusMark(thread);
+function StatusIndicator({ thread, unread }: { thread: SessionThread; unread: boolean }) {
+  const { icon: Icon, className } = statusMark(thread, unread);
   return <Icon aria-hidden className={cn("size-[14px] shrink-0", className)} />;
 }
 
@@ -306,7 +305,7 @@ export const SessionRow = memo(function SessionRow({
       )}
     >
       <div className="flex min-w-0 items-center gap-1.5 ps-1">
-        <StatusIndicator thread={thread} />
+        <StatusIndicator thread={thread} unread={unread} />
         <span className="flex min-w-0 items-center gap-1 text-[12px] text-subtle-foreground">
           <HarnessLogo harness={thread.harness} className="size-2.5" />
           <span className="min-w-0 truncate">{project}</span>

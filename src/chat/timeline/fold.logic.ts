@@ -44,10 +44,8 @@ export interface ActivityBlockData {
   durationMs: number | null;
   /** The block is open, showing its flat step list. */
   expanded: boolean;
-  /** The user stopped the turn, or a usage limit did. */
-  stopped: boolean;
-  /** The turn ended in an error. */
-  failed: boolean;
+  /** How the turn ended when it did not finish: the user stopped it, a usage limit did, or an error. */
+  ended: "stopped" | "limited" | "failed" | null;
   /** The block's last step is a thought currently streaming. */
   streaming: boolean;
 }
@@ -264,8 +262,7 @@ export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
                 startedAt: null,
                 durationMs: null,
                 expanded: input.unfoldAll === true || input.isOpen(fk),
-                stopped: false,
-                failed: false,
+                ended: null,
                 streaming: false,
               },
             });
@@ -287,8 +284,7 @@ export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
           startedAt: segLive ? (input.turnStartedAt ?? (open ? timing.startedAt : null)) : singleActivity ? timing.startedAt : null,
           durationMs: segLive ? null : singleActivity ? timing.durationMs : null,
           expanded: input.unfoldAll === true || input.isOpen(fk),
-          stopped: false,
-          failed: false,
+          ended: null,
           streaming: segLive && lastStep?.kind === "thought" && body[body.length - 1]?.kind === "work",
         };
         out.push({ kind: "activity", key, block: lastTrace });
@@ -314,12 +310,9 @@ export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
       }
     });
     // A stop after unanswered steers still belongs to the work above them.
-    if (lastTrace && wasStopped(body)) lastTrace.stopped = true;
+    if (lastTrace && wasStopped(body)) lastTrace.ended = "stopped";
     // The host keeps this on the session, not in the conversation, so only the last turn can be known to have failed.
-    if (lastTrace && !live && at === turns.length - 1) {
-      if (input.ended === "failed") lastTrace.failed = true;
-      else if (input.ended === "limited") lastTrace.stopped = true;
-    }
+    if (lastTrace && !live && at === turns.length - 1 && input.ended) lastTrace.ended = input.ended;
   });
 
   // Legacy hosts deduplicated consecutive identical "Spawned subagent New session (...)" notices, leaving one notice
