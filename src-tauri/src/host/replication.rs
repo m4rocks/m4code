@@ -600,20 +600,13 @@ pub(super) fn pull(host: &Arc<Host>, peer: &crate::store::db::StoredPeer) -> Res
 mod tests {
     use super::*;
     use crate::protocol::ThreadStatus;
-    use crate::store::db::StoredPeer;
 
     fn desktop() -> (tempfile::TempDir, Arc<Host>) {
-        let dir = tempfile::tempdir().unwrap();
-        let host = Host::open(dir.path().into()).unwrap();
-        (dir, host)
+        crate::host::test_host()
     }
 
     fn link(a: &Host, b: &Host) {
-        a.db.upsert_peer(&StoredPeer {
-            host_id: b.environment_id.clone(), host_name: b.host_name.clone(),
-            address: "http://127.0.0.1:1".into(), token: "test".into(), return_device_id: None,
-            last_reached_at: None, last_error: None,
-        });
+        a.db.upsert_peer(&crate::host::peers::test_peer(&b.environment_id));
     }
 
     fn session(host: &Host) -> ThreadSummary {
