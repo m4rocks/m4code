@@ -29,10 +29,10 @@ const MOVE_SLOP_PX = 10
 
 function ContextMenu(props: React.ComponentProps<typeof ContextMenuPrimitive.Root>) {
   const narrow = useNarrow()
-  const contentCount = React.useRef(0)
+  const contentCountRef = React.useRef(0)
   return (
     <MenuContext.Provider value={narrow ? NARROW : WIDE}>
-      <ContentCountContext.Provider value={narrow ? contentCount : null}>
+      <ContentCountContext.Provider value={narrow ? contentCountRef : null}>
         {narrow ? <Drawer {...props} /> : <ContextMenuPrimitive.Root data-slot="context-menu" {...props} />}
       </ContentCountContext.Provider>
     </MenuContext.Provider>
@@ -50,12 +50,12 @@ function MobileContextMenuTrigger({
   ...props
 }: React.ComponentProps<typeof ContextMenuPrimitive.Trigger>) {
   const drawer = useDrawer()
-  const contentCount = React.useContext(ContentCountContext)
+  const contentCountRef = React.useContext(ContentCountContext)
   const timerRef = React.useRef<number | null>(null)
   const originRef = React.useRef<{ x: number; y: number } | null>(null)
 
   // Only open when a ContextMenuContent is mounted (e.g. SessionList only mounts content for an actual row).
-  const hasContent = () => (contentCount?.current ?? 0) > 0
+  const hasContent = () => (contentCountRef?.current ?? 0) > 0
 
   const cancelPress = React.useCallback(() => {
     if (timerRef.current !== null) {
@@ -118,14 +118,14 @@ function ContextMenuTrigger(props: React.ComponentProps<typeof ContextMenuPrimit
 }
 
 function ContextMenuContent(props: React.ComponentProps<typeof MenuContent>) {
-  const contentCount = React.useContext(ContentCountContext)
+  const contentCountRef = React.useContext(ContentCountContext)
   React.useLayoutEffect(() => {
-    if (contentCount === null) return
-    contentCount.current += 1
+    if (contentCountRef === null) return
+    contentCountRef.current += 1
     return () => {
-      contentCount.current -= 1
+      contentCountRef.current -= 1
     }
-  }, [contentCount])
+  }, [contentCountRef])
   return <MenuContent {...props} />
 }
 
