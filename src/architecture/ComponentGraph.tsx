@@ -17,15 +17,16 @@ import {
   type NodeTypes,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 
 import { FitViewOnChange } from "@/components/FitViewOnChange";
 import { cn } from "@/lib/utils";
 
 import type { Level, LevelLink, LevelNode } from "./components";
 
-const WIDTH = 200;
-const HEIGHT = 76;
+// Large type on small boxes: a whole project has to fit the pane, so the graph is mostly read zoomed out.
+const WIDTH = 232;
+const HEIGHT = 88;
 
 interface BoxData extends Record<string, unknown> {
   node: LevelNode;
@@ -64,18 +65,18 @@ function Box({ data }: NodeProps<BoxNode>) {
       <Handle type="target" position={Position.Top} className="!size-1.5 !border-0 !bg-transparent" />
       <Handle type="source" position={Position.Bottom} className="!size-1.5 !border-0 !bg-transparent" />
       <div className="flex items-center gap-2">
-        <span className="min-w-0 flex-1 truncate text-[13px] font-semibold">{node.name}</span>
-        {files !== null && <span className="shrink-0 text-[10.5px] tabular-nums text-muted-foreground">{files}</span>}
-        {opens && <span aria-hidden className="shrink-0 text-[10.5px] text-info">▸</span>}
+        <span className="min-w-0 flex-1 truncate text-[17px] font-semibold tracking-tight">{node.name}</span>
+        {files !== null && <span className="shrink-0 text-[14px] tabular-nums text-muted-foreground">{files}</span>}
+        {opens && <span aria-hidden className="shrink-0 text-[13px] text-info">▸</span>}
       </div>
-      <span className="line-clamp-2 text-[11px] leading-snug text-muted-foreground">
+      <span className="line-clamp-2 text-[13px] leading-snug text-muted-foreground">
         {node.ghost ? "Outside · click to go there" : node.purpose}
       </span>
     </div>
   );
 }
 
-const NODE_TYPES: NodeTypes = { component: Box };
+const NODE_TYPES: NodeTypes = { component: Box, frame: () => null };
 
 interface RouteData extends Record<string, unknown> {
   /** dagre's route around the boxes, and where it put the label. */
@@ -83,6 +84,8 @@ interface RouteData extends Record<string, unknown> {
   at: { x: number; y: number };
   count: number;
   active: boolean;
+  /** Another box is under the pointer, and this arrow does not touch it. */
+  faded: boolean;
   onPick: () => void;
 }
 
@@ -113,8 +116,9 @@ function Route({ data, markerEnd, style }: EdgeProps<RouteEdge>) {
           aria-label={`Show the ${data.count} imports`}
           style={{ transform: `translate(-50%, -50%) translate(${data.at.x}px, ${data.at.y}px)` }}
           className={cn(
-            "nodrag nopan pointer-events-auto absolute rounded-full border bg-card px-1.5 text-[10px] tabular-nums",
-            data.active ? "border-info text-info" : "text-foreground hover:border-info",
+            "nodrag nopan pointer-events-auto absolute rounded-full border bg-card px-2 text-[13px] tabular-nums transition-opacity",
+            data.active ? "border-info text-info" : "text-muted-foreground hover:border-info hover:text-foreground",
+            data.faded && "opacity-15",
           )}
         >
           {data.count}
@@ -134,13 +138,15 @@ export const linkKey = (link: { from: string; to: string }) => link.from + "\n" 
  */
 function layout(level: Level) {
   const graph = new dagre.graphlib.Graph();
-  graph.setGraph({ rankdir: "TB", nodesep: 36, ranksep: 70, marginx: 8, marginy: 8 });
+  graph.setGraph({ rankdir: "TB", nodesep: 44, ranksep: 52, marginx: 8, marginy: 8 });
   graph.setDefaultEdgeLabel(() => ({}));
   for (const node of level.nodes) graph.setNode(node.key, { width: WIDTH, height: HEIGHT });
   // The label gets room of its own, so counts never sit on a box or on each other.
-  for (const link of level.links) graph.setEdge(link.from, link.to, { width: 30, height: 18, labelpos: "c" });
+  for (const link of level.links) graph.setEdge(link.from, link.to, { width: 36, height: 22, labelpos: "c" });
   dagre.layout(graph);
+  const { width = 0, height = 0 } = graph.graph();
   return {
+    size: { width, height },
     boxes: new Map(level.nodes.map((node) => {
       const at = graph.node(node.key);
       return [node.key, { x: (at?.x ?? 0) - WIDTH / 2, y: (at?.y ?? 0) - HEIGHT / 2 }];
@@ -161,54 +167,69 @@ export function ComponentGraph({ level, files, opens, selected, onOpen, onInspec
   onOpen: (node: LevelNode) => void;
   onInspect: (link: LevelLink | null) => void;
 }) {
-  const { boxes, routes } = useMemo(() => layout(level), [level]);
+  const { boxes, routes, size } = useMemo(() => layout(level), [level]);
+  // The view fits nodes only, and arrows swing out past the boxes: an empty node the size of the whole drawing keeps
+  // them in the frame.
+  const frame = useMemo((): Node => ({
+    id: "frame", type: "frame", position: { x: 0, y: 0 }, data: {}, ...size,
+    draggable: false, selectable: false, focusable: false, zIndex: -1, style: { pointerEvents: "none" },
+  }), [size]);
   const nodes = useMemo((): BoxNode[] => level.nodes.map((node) => ({
     id: node.key,
     type: "component",
     position: boxes.get(node.key) ?? { x: 0, y: 0 },
     data: { node, files: files(node), opens: opens(node) },
+    // Sized up front: fitted before React Flow has measured them, the outer boxes would fall outside the frame.
+    width: WIDTH,
+    height: HEIGHT,
     draggable: false,
     selectable: false,
   })), [level, boxes, files, opens]);
+  // Pointing at a box leaves only its own arrows drawn strongly: a dense level is unreadable all at once.
+  const [pointed, setPointed] = useState<string | null>(null);
   const edges = useMemo((): RouteEdge[] => {
     const most = Math.max(1, ...level.links.map((l) => l.imports.length));
     return level.links.map((link) => {
       const key = linkKey(link);
       const active = key === selected;
-      const color = active ? "var(--info)" : "var(--muted-foreground)";
+      const touches = pointed !== null && (link.from === pointed || link.to === pointed);
+      const faded = pointed !== null && !touches && !active;
+      const color = active || touches ? "var(--info)" : "var(--muted-foreground)";
       return {
         id: key,
         type: "route",
         source: link.from,
         target: link.to,
-        data: { ...(routes.get(key) ?? { points: [], at: { x: 0, y: 0 } }), count: link.imports.length, active, onPick: () => onInspect(link) },
+        data: { ...(routes.get(key) ?? { points: [], at: { x: 0, y: 0 } }), count: link.imports.length, active, faded, onPick: () => onInspect(link) },
         markerEnd: { type: MarkerType.ArrowClosed, color, width: 16, height: 16 },
-        style: { stroke: color, strokeWidth: 1 + 2.5 * Math.log1p(link.imports.length) / Math.log1p(most), strokeOpacity: active ? 1 : 0.6 },
+        style: { stroke: color, strokeWidth: 1 + 2.5 * Math.log1p(link.imports.length) / Math.log1p(most), strokeOpacity: active || touches ? 1 : faded ? 0.1 : 0.4 },
       };
     });
-  }, [level, routes, selected, onInspect]);
+  }, [level, routes, selected, pointed, onInspect]);
   const signature = nodes.map((n) => n.id).join("|");
   return (
     <div className="relative h-[min(68vh,760px)] min-h-[300px] w-full overflow-hidden rounded-xl border bg-card">
       <ReactFlowProvider>
         <ReactFlow
-          nodes={nodes}
+          nodes={[frame, ...nodes]}
           edges={edges}
           nodeTypes={NODE_TYPES}
           edgeTypes={EDGE_TYPES}
           fitView
-          fitViewOptions={{ padding: 0.15, maxZoom: 1.1 }}
+          fitViewOptions={{ padding: 0.08, maxZoom: 0.9 }}
           minZoom={0.25}
           maxZoom={1.6}
           nodesConnectable={false}
           nodesDraggable={false}
           proOptions={{ hideAttribution: true }}
           onNodeClick={(_, node) => onOpen((node.data as BoxData).node)}
+          onNodeMouseEnter={(_, node) => setPointed(node.id)}
+          onNodeMouseLeave={() => setPointed(null)}
           onEdgeClick={(_, edge) => onInspect(level.links.find((link) => linkKey(link) === edge.id) ?? null)}
           onPaneClick={() => onInspect(null)}
         >
           <Background variant={BackgroundVariant.Dots} gap={18} size={1} color="var(--border)" />
-          <FitViewOnChange signature={signature} padding={0.15} maxZoom={1.1} />
+          <FitViewOnChange signature={signature} padding={0.08} maxZoom={0.9} />
         </ReactFlow>
       </ReactFlowProvider>
     </div>

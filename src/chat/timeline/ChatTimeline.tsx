@@ -237,11 +237,13 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
   const findCursor = useFind((state) => state.cursor);
   const finding = findOpen && findQuery.trim().length > 0;
 
+  const ended = thread?.status === "failed" || thread?.status === "limited" ? thread.status : null;
   const items = useMemo(() => {
     const folded: TimelineItem[] = foldTurns(rows, {
       spans,
       timestamps: entryTimestamps,
       running: busy,
+      ended,
       turnStartedAt,
       isOpen: (key) => isExpanded(expand, key),
       unfoldAll: finding,
@@ -252,7 +254,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
     const lastPending = pendingRows[pendingRows.length - 1];
     if (lastPending !== undefined && !lastPending.origin && turnStartedAt === null) folded.push({ kind: "starting", key: `turn-${lastPending.index}` });
     return folded;
-  }, [rows, pendingRows, spans, entryTimestamps, busy, turnStartedAt, expand, finding]);
+  }, [rows, pendingRows, spans, entryTimestamps, busy, ended, turnStartedAt, expand, finding]);
 
   // Matches are counted across both rows and activity blocks so Find in Session highlights and scrolls to either.
   const matchedRows = useMemo(
@@ -529,7 +531,7 @@ export function ChatTimeline({ threadId, readOnly = false }: { threadId: string;
                   onAnimationEnd={virtual.index === latestUserIndex ? (event) => {
                     if (event.animationName === "sent-message") setAnimated(turn.count);
                   } : undefined}
-                  className={`px-6 ${lastEntryRow ? "pb-8" : "pb-4"}`}
+                  className={`px-6 ${lastEntryRow ? "pb-8" : item.kind === "row" && item.row.kind === "user" ? "pb-0" : "pb-4"}`}
                 >
                   <div
                     className={

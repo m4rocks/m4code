@@ -89,7 +89,7 @@ function NativeSubagentBody({ call, cwd }: { call: ToolCall; cwd: string | null 
   return (
     <div className="scroll-thin flex h-full min-h-0 flex-col gap-4 overflow-y-auto px-5 py-5">
       <div className="flex flex-col gap-1 rounded-lg bg-background px-3.5 py-2.5">
-        <span className="text-[11px] font-semibold tracking-wide text-subtle-foreground uppercase">
+        <span className="text-[12px] font-medium text-subtle-foreground">
           {call.subagent ?? "Subagent"}
         </span>
         <span className="text-[14px] font-medium text-foreground">{titleInCwd(call, cwd)}</span>
@@ -104,7 +104,7 @@ function NativeSubagentBody({ call, cwd }: { call: ToolCall; cwd: string | null 
           ))}
           {labeled.map(([label, text]) => (
             <div key={label} className="flex flex-col gap-1.5">
-              <span className="text-[11.5px] font-semibold text-subtle-foreground uppercase">{label}</span>
+              <span className="text-[12px] font-medium text-subtle-foreground">{label}</span>
               <pre className="overflow-x-auto rounded-lg bg-inset p-3 font-mono text-[12px] leading-[1.5] whitespace-pre-wrap text-foreground">
                 {text}
               </pre>

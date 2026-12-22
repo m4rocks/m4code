@@ -44,7 +44,7 @@ import { FileTreeDialogs, pasteInto, useFileTreeUi, useTreeRefresh } from "./fil
 export function FileTree({ root }: { root: string }) {
   return (
     <nav aria-label="Files" className="flex h-full min-h-0 flex-col">
-      <div className="flex h-9 shrink-0 items-center px-3 text-[12px] font-semibold text-subtle-foreground uppercase">
+      <div className="flex h-9 shrink-0 items-center px-3 text-[13px] font-medium text-foreground">
         <span className="truncate" title={root}>
           {lastPathSegment(root)}
         </span>

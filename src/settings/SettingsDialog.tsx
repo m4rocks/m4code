@@ -386,7 +386,7 @@ function SettingsDialogBody({
   }
 
   return (
-    <div className="flex h-[min(620px,calc(100dvh-6rem))] min-h-0 min-w-0">
+    <div className="flex h-[min(720px,calc(100dvh-6rem))] min-h-0 min-w-0">
       <nav aria-label="Settings pages" className="flex w-[220px] shrink-0 flex-col bg-sidebar px-3.5 pt-4 pb-3.5">
         <p className="mb-3 flex h-8 items-center px-2.5 text-[15px] font-semibold tracking-tight text-foreground">Settings</p>
         <div className="flex flex-col gap-1">
@@ -437,7 +437,9 @@ function SettingsDialogBody({
         <div
           key={page}
           className={cn(
-            "scroll-thumb min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto pt-3 pb-5 animate-in fade-in-0 duration-150",
+            "scroll-thumb min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto pt-3 pb-8 animate-in fade-in-0 duration-150",
+            // Rows fade out at the foot rather than stop at a hard edge, so a longer page reads as one that scrolls.
+            "[mask-image:linear-gradient(to_bottom,black_calc(100%-2rem),transparent)]",
             page === "devices" && "flex flex-col pt-0",
           )}
         >
@@ -619,7 +621,7 @@ export function SettingsDialog() {
         className={
           narrow
             ? "inset-0 top-0 left-0 h-[var(--vvh,100dvh)] w-full min-w-0 max-w-none translate-x-0 translate-y-0 gap-0 overflow-hidden rounded-none border-0 bg-background p-0 sm:max-w-none data-[state=open]:zoom-in-100 data-[state=open]:slide-in-from-bottom-6"
-            : "min-w-0 max-w-[min(880px,calc(100vw-2rem))] gap-0 overflow-hidden rounded-[12px] border-panel-border bg-background p-0 sm:max-w-[min(880px,calc(100vw-2rem))]"
+            : "min-w-0 max-w-[min(960px,calc(100vw-2rem))] gap-0 overflow-hidden rounded-[12px] border-panel-border bg-background p-0 sm:max-w-[min(960px,calc(100vw-2rem))]"
         }
       >
         <DialogTitle className="sr-only">Settings</DialogTitle>

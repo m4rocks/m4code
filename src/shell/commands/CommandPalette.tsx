@@ -13,7 +13,7 @@ import {
   CommandShortcut,
 } from "@/ui/command";
 
-/** Mod+K: everything the app registered, run by name. */
+/** Mod+Shift+P: everything the app registered, run by name. */
 export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const commands = useCommands();
   const [query, setQuery] = useState("");
@@ -40,7 +40,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
       description="Run a command"
     >
       <CommandInput placeholder="Type a command…" value={query} onValueChange={setQuery} />
-      <CommandList>
+      <CommandList className="max-h-[min(420px,60dvh)]">
         <CommandEmpty>No command matches.</CommandEmpty>
         {groups.map(([group, list]) => (
           <CommandGroup key={group} heading={group}>

@@ -44,8 +44,10 @@ export interface ActivityBlockData {
   durationMs: number | null;
   /** The block is open, showing its flat step list. */
   expanded: boolean;
-  /** The user stopped the turn. */
+  /** The user stopped the turn, or a usage limit did. */
   stopped: boolean;
+  /** The turn ended in an error. */
+  failed: boolean;
   /** The block's last step is a thought currently streaming. */
   streaming: boolean;
 }
@@ -74,6 +76,8 @@ export interface FoldInput {
   timestamps?: ReadonlyArray<number | null>;
   /** The session's turn is running (the last turn is the live one). */
   running: boolean;
+  /** How the session's last turn ended, when it did not finish: an error, or a usage limit that stopped it. */
+  ended?: "failed" | "limited" | null;
   /** The host's start for the running turn. */
   turnStartedAt: number | null;
   /** Whether an activity block is open. */
@@ -261,6 +265,7 @@ export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
                 durationMs: null,
                 expanded: input.unfoldAll === true || input.isOpen(fk),
                 stopped: false,
+                failed: false,
                 streaming: false,
               },
             });
@@ -283,6 +288,7 @@ export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
           durationMs: segLive ? null : singleActivity ? timing.durationMs : null,
           expanded: input.unfoldAll === true || input.isOpen(fk),
           stopped: false,
+          failed: false,
           streaming: segLive && lastStep?.kind === "thought" && body[body.length - 1]?.kind === "work",
         };
         out.push({ kind: "activity", key, block: lastTrace });
@@ -309,6 +315,11 @@ export function foldTurns(rows: TimelineRow[], input: FoldInput): FoldedItem[] {
     });
     // A stop after unanswered steers still belongs to the work above them.
     if (lastTrace && wasStopped(body)) lastTrace.stopped = true;
+    // The host keeps this on the session, not in the conversation, so only the last turn can be known to have failed.
+    if (lastTrace && !live && at === turns.length - 1) {
+      if (input.ended === "failed") lastTrace.failed = true;
+      else if (input.ended === "limited") lastTrace.stopped = true;
+    }
   });
 
   // Legacy hosts deduplicated consecutive identical "Spawned subagent New session (...)" notices, leaving one notice

@@ -599,7 +599,7 @@ function Status() {
     <Panel>
       <div className="flex flex-col gap-1.5 px-2.5 py-1.5">
         <div className="flex items-baseline justify-between gap-2">
-          <span className="text-[11.5px] font-semibold text-subtle-foreground uppercase">Context</span>
+          <span className="text-[12px] font-medium text-subtle-foreground">Context</span>
           {mark !== null && (
             <span className="shrink-0 text-[11px] text-subtle-foreground tabular-nums">compacts at {threshold}k</span>
           )}
@@ -614,7 +614,7 @@ function Status() {
         />
         {advisor !== null && (
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[11.5px] font-semibold text-subtle-foreground uppercase">Advisor</span>
+            <span className="text-[12px] font-medium text-subtle-foreground">Advisor</span>
             <ModelPicker picker={advisor} side="bottom" align="end" ariaLabel="Advisor model" className="min-w-0 max-w-[60%]" />
           </div>
         )}

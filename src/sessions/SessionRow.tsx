@@ -54,6 +54,7 @@ export interface SessionRowProps {
   childrenOpen: boolean;
   renaming: boolean;
   projectName: string;
+  /** The device to name under the title, or null when naming it would tell nothing. */
   hostName: string | null;
   isLocalHost: boolean;
   /** Its device is down, or up but out of this client's reach: the session is listed as last heard. */
@@ -334,8 +335,17 @@ export const SessionRow = memo(function SessionRow({
             <span className="truncate">{worktree}</span>
           </span>
         )}
-        {/* Under the pointer the top line ends in the two triage actions a row is most often given. The box keeps
-            the line's height, so the row does not grow when they appear. */}
+        {/* The top line ends in the time, so the title has a line to itself; under the pointer the two triage actions a
+            row is most often given take its place. The box keeps the line's height, so the row does not grow. */}
+        <span
+          className={cn(
+            "ml-auto shrink-0 text-[12px] tabular-nums text-subtle-foreground",
+            onSelect === undefined &&
+              "group-hover/session:hidden group-focus-within/session:hidden group-has-[[data-state=open]]/session:hidden",
+          )}
+        >
+          {timeValue}
+        </span>
         {onSelect === undefined && (
           <span
             className="ml-auto hidden h-4 shrink-0 items-center gap-0.5 group-hover/session:flex group-focus-within/session:flex has-[[data-state=open]]:flex"
@@ -375,7 +385,6 @@ export const SessionRow = memo(function SessionRow({
             {thread.title}
           </span>
         )}
-        <span className="ml-auto shrink-0 text-[12px] tabular-nums text-subtle-foreground">{timeValue}</span>
       </div>
 
       {/* The device the session runs on, under its title. */}

@@ -32,7 +32,7 @@ export function PanelLabel({ children, className }: { children: ReactNode; class
   return (
     <div
       className={cn(
-        "flex shrink-0 items-center justify-between gap-2 px-2.5 pt-1 pb-0.5 text-[11.5px] font-semibold text-subtle-foreground uppercase",
+        "flex shrink-0 items-center justify-between gap-2 px-2.5 pt-1 pb-0.5 text-[12px] font-medium text-subtle-foreground",
         className,
       )}
     >

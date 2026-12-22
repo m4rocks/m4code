@@ -285,7 +285,7 @@ function MetaCard({ detail }: { detail: GithubDetail }) {
 function MetaRow({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="flex min-h-[20px] items-start gap-2.5">
-      <span className="w-[78px] shrink-0 pt-0.5 text-[11.5px] font-semibold tracking-[0.08em] text-subtle-foreground uppercase">
+      <span className="w-[78px] shrink-0 pt-0.5 text-[12px] font-medium text-subtle-foreground">
         {label}
       </span>
       <span className="min-w-0 flex-1 pt-px">{children}</span>

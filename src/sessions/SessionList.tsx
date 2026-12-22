@@ -151,7 +151,6 @@ export function SessionList({
   const projects = useAppStore((state) => state.projects);
   const threads = useAppStore((state) => state.threads);
   const threadHosts = useAppStore((state) => state.threadHosts);
-  const welcomeHostName = useAppStore((state) => state.welcome?.host.hostName ?? null);
   const loaded = useAppStore(
     (state) => state.welcome !== null || Object.keys(state.threads).length > 0 || state.projects.length > 0,
   );
@@ -345,7 +344,8 @@ export function SessionList({
         childrenOpen={row.childrenOpen}
         renaming={renamingThreadId === row.thread.id}
         projectName={projectName}
-        hostName={owner?.name ?? welcomeHostName}
+        // With one device every row would name the same one.
+        hostName={envMeta.size > 1 || owner?.away ? (owner?.name ?? null) : null}
         isLocalHost={owner?.isLocal ?? false}
         hostAway={owner?.away ?? null}
         onToggleChildren={toggleChildren}
@@ -372,7 +372,6 @@ export function SessionList({
     renamingThreadId,
     threadHosts,
     toggleChildren,
-    welcomeHostName,
   ]);
 
   return (

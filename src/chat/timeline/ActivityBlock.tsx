@@ -1,4 +1,4 @@
-import { Brain, CircleCheck, CircleStop, FileText, MessageSquare, Square } from "lucide-react";
+import { Brain, CircleAlert, CircleCheck, CircleStop, FileText, MessageSquare, Square } from "lucide-react";
 import { memo, useEffect, useState } from "react";
 
 import { cn } from "@/lib/utils";
@@ -198,7 +198,7 @@ export const ActivityBlock = memo(function ActivityBlock({
   onToggleStep,
   onStop,
 }: ActivityBlockProps) {
-  const { steps, live, expanded, stopped, streaming } = block;
+  const { steps, live, expanded, stopped, failed, streaming } = block;
   const stopping = useStopping(threadId ?? null);
   const failures = failedSteps(steps);
   const duration = block.durationMs === null ? null : formatDuration(block.durationMs);
@@ -206,13 +206,15 @@ export const ActivityBlock = memo(function ActivityBlock({
     ? streaming ? "Thinking" : "Working"
     : stopped
       ? duration === null ? "Stopped" : `Stopped after ${duration}`
+      : failed
+        ? duration === null ? "Failed" : `Failed after ${duration}`
       : duration === null ? "Worked" : `Worked for ${duration}`;
   const summary = live ? null : workSummary(steps);
   const notices = noticeSummary(steps);
 
   const line = (
     <TraceLine status={live ? "running" : undefined}>
-      <TraceIcon>{live ? <Spinner className="size-3.5" /> : stopped ? <CircleStop /> : <CircleCheck />}</TraceIcon>
+      <TraceIcon>{live ? <Spinner className="size-3.5" /> : stopped ? <CircleStop /> : failed ? <CircleAlert className="text-destructive" /> : <CircleCheck />}</TraceIcon>
       <TraceTitle>{title}</TraceTitle>
       {live ? (
         <TraceDescription>

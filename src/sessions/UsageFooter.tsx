@@ -33,9 +33,9 @@ import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/ui/hover-card";
 import { wakeTimeLabel } from "./sessionList.logic";
 
 /**
- * The foot of the sessions sidebar, as the old app drew it: a 30px label column holding the refresh control and each
- * harness's mark, then two equal columns of 20px bars for the five-hour and seven-day windows. A bar carries the
- * share on the left and the reset countdown on the right inside itself; a reading older than a quarter of an hour is
+ * The foot of the sessions sidebar, as the old app drew it: a 22px label column holding the refresh control and each
+ * harness's mark, then two equal columns of meters for the five-hour and seven-day windows. A meter reads the
+ * share on the left and the reset countdown on the right over its bar; a reading older than a quarter of an hour is
  * dimmed, and a harness with no reading yet still gets its row, with two empty bars.
  *
  * Under a finger each row is one target whose details hold both of its windows.
@@ -284,8 +284,8 @@ function SourceRow({
 
   if (!touch) {
     return (
-      <div className="flex items-center gap-1.5">
-        <span className="flex w-[30px] shrink-0 items-center justify-center gap-[3px]" title={title}>
+      <div className="flex items-center gap-3">
+        <span className="flex w-[22px] shrink-0 items-center justify-center gap-[3px]" title={title}>
           <Marks harness={harness} poolName={pool.name} />
         </span>
         <Meter harness={harness} poolName={pool.name} windowLabel="5-hour" reading={five} left={left} now={now} />
@@ -294,7 +294,7 @@ function SourceRow({
     );
   }
 
-  // A 20px bar is too small to aim a finger at, and growing each bar to a finger's size made the footer tall. The
+  // A meter is too small to aim a finger at, and growing each bar to a finger's size made the footer tall. The
   // whole row is the target instead, and its details hold both windows.
   const heading = headingOf(harness, pool.name);
   const ariaLabel = `${heading} ${windowSummary("5-hour", five, left)}; ${windowSummary("7-day", seven, left)}`;
@@ -305,9 +305,9 @@ function SourceRow({
           type="button"
           data-touch="off"
           aria-label={ariaLabel}
-          className="-mx-1 flex h-8 items-center gap-1.5 rounded-md px-1 outline-none focus-visible:ring-1 focus-visible:ring-ring active:bg-row-hover"
+          className="-mx-1 flex h-8 items-center gap-3 rounded-md px-1 outline-none focus-visible:ring-1 focus-visible:ring-ring active:bg-row-hover"
         >
-          <span className="flex w-[30px] shrink-0 items-center justify-center gap-[3px]">
+          <span className="flex w-[22px] shrink-0 items-center justify-center gap-[3px]">
             <Marks harness={harness} poolName={pool.name} />
           </span>
           <ReadingBar harness={harness} reading={five} aria-hidden />
@@ -318,7 +318,7 @@ function SourceRow({
         <DetailsHeading harness={harness} poolName={pool.name} />
         {([["5-hour", five], ["7-day", seven]] as const).map(([label, reading]) => (
           <div key={label} className="mt-3">
-            <div className="text-[11px] font-semibold text-subtle-foreground uppercase">{label}</div>
+            <div className="text-[12px] font-medium text-subtle-foreground">{label}</div>
             <WindowDetails reading={reading} left={left} now={now} />
           </div>
         ))}
@@ -379,10 +379,10 @@ export function UsageFooter() {
 
   const columnLabels = (
     <>
-      <span className="min-w-0 flex-1 truncate text-left text-[11.5px] font-semibold text-subtle-foreground uppercase">
+      <span className="min-w-0 flex-1 truncate text-left text-[12px] font-medium text-subtle-foreground">
         {left ? "5h left" : "5 hour"}
       </span>
-      <span className="min-w-0 flex-1 truncate text-left text-[11.5px] font-semibold text-subtle-foreground uppercase">
+      <span className="min-w-0 flex-1 truncate text-left text-[12px] font-medium text-subtle-foreground">
         {left ? "7d left" : "7 day"}
       </span>
     </>
@@ -390,18 +390,18 @@ export function UsageFooter() {
 
   // Never folded, so on a short screen it stops at half the height and scrolls rather than squeeze the session list.
   return (
-    <footer className={cn("mx-2 mb-2 flex max-h-[50dvh] shrink-0 flex-col gap-2 overflow-y-auto rounded-[var(--panel-radius)] bg-background px-2.5 py-2.5", touch && "gap-1")}>
+    <footer className={cn("mx-2 mb-2 flex max-h-[50dvh] shrink-0 flex-col gap-2.5 overflow-y-auto rounded-[var(--panel-radius)] bg-background px-2.5 py-2.5", touch && "gap-1")}>
       {source && devices.length > 1 && (
         <DeviceScopeSelect envs={devices} hostId={source.id} onPickHost={(usageHostId) => useAppStore.setState({ usageHostId })}
           ariaLabel="Usage device" compact className="w-full" />
       )}
       {rows.length === 0 ? <p className="text-xs text-muted-foreground">No usage available on this device.</p> :
-      <div className="flex items-center gap-1.5">
+      <div className="flex items-center gap-3">
         <RefreshButton
           label="Refresh usage limits"
           onRefresh={refresh}
-          // Grown to a finger's width, it still takes only the 30px label column, so the column names sit over their bars.
-          className={cn("h-6 w-[30px] shrink-0 rounded-[5px] text-subtle-foreground [&_svg:not([class*='size-'])]:size-[13px]", touch && "-mx-[5px]")}
+          // Grown to a finger's width, it still takes only the 22px label column, so the column names sit over their bars.
+          className={cn("h-6 w-[22px] shrink-0 rounded-[5px] text-subtle-foreground [&_svg:not([class*='size-'])]:size-[13px]", touch && "-mx-[9px]")}
         />
         {columnLabels}
       </div>}
@@ -409,14 +409,14 @@ export function UsageFooter() {
       {rows.map((row) => (
         <Fragment key={row.harness}>
           {row.bars ? (
-            <div className={cn("flex flex-col", !touch && "gap-1.5")}>
+            <div className={cn("flex flex-col", !touch && "gap-2.5")}>
               {poolsOf(row.harness).map((pool) => (
                 <SourceRow key={pool.key} harness={row.harness} pool={pool} left={left} now={now} touch={touch} />
               ))}
             </div>
           ) : (
-            <div className="flex items-center gap-1.5">
-              <span className="grid w-[30px] shrink-0 place-items-center" title={harnessLabel(row.harness)}>
+            <div className="flex items-center gap-3">
+              <span className="grid w-[22px] shrink-0 place-items-center" title={harnessLabel(row.harness)}>
                 <HarnessLogo harness={row.harness} className="size-3" />
               </span>
               <button

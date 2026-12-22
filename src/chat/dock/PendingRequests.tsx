@@ -54,6 +54,7 @@ function OptionRow({
   description,
   checked,
   multi,
+  quiet = false,
   onChoose,
 }: {
   index: number;
@@ -61,6 +62,8 @@ function OptionRow({
   description?: string | null;
   checked: boolean;
   multi: boolean;
+  /** Draws the option quieter than its neighbours: refusing an approval. */
+  quiet?: boolean;
   onChoose: () => void;
 }) {
   return (
@@ -81,7 +84,7 @@ function OptionRow({
         {String(index + 1)}
       </Kbd>
       <span className="flex min-w-0 flex-1 flex-col">
-        <span className="text-[13.5px] leading-5 font-medium text-foreground">{title}</span>
+        <span className={cn("text-[13.5px] leading-5 font-medium", quiet ? "text-muted-foreground" : "text-foreground")}>{title}</span>
         {description ? (
           <span className="text-[12.5px] text-muted-foreground">{description}</span>
         ) : null}
@@ -318,6 +321,9 @@ export function PendingRequestCard({
   if (!request) return null;
 
   const selected = chosenCount(choiceFields, response);
+  // A command is read as code, under what the agent says it is for, or a plain question when the title only repeats it.
+  const command =
+    request.kind === "permission" && request.tool?.kind === "execute" ? (request.tool.details?.command ?? null) : null;
 
   // A one-question form often names its field with the question itself (m4code's own ask tools always do); the card's
   // title already says it.
@@ -329,13 +335,20 @@ export function PendingRequestCard({
     <div data-pending-request={embedded ? "pane" : "chat"} ref={cardRef} className="flex max-h-[45dvh] flex-col rounded-t-[14px] border-b border-panel-border break-words">
       <ScrollArea className="max-h-[15dvh] shrink-0" viewportClassName="overscroll-contain">
         <div className="flex items-baseline gap-[8px] px-3 pt-3 pb-2">
-          <p className="min-w-0 flex-1 text-[14px] font-semibold text-foreground">{request.title}</p>
+          <p className="min-w-0 flex-1 text-[14px] font-semibold text-foreground">
+            {request.title === command ? "Run this command?" : request.title}
+          </p>
           {requests.length > 1 ? (
             <p className="shrink-0 text-[12.5px] text-muted-foreground">
               {`${requests.length - 1} more ${requests.length === 2 ? "request" : "requests"}`}
             </p>
           ) : null}
         </div>
+        {command === null ? null : (
+          <pre className="mx-3 mb-3 rounded-[8px] bg-inset px-[10px] py-[8px] font-mono text-[12.5px] leading-5 whitespace-pre-wrap text-foreground select-text">
+            {command}
+          </pre>
+        )}
       </ScrollArea>
 
       <ScrollArea className="flex min-h-0 flex-1 flex-col" viewportClassName="overscroll-contain">
@@ -350,6 +363,7 @@ export function PendingRequestCard({
                     title={choice.name}
                     checked={false}
                     multi={false}
+                    quiet={isReject(choice.kind)}
                     onChoose={() => void respondApproval(threadId, request.id, choice.id)}
                   />
                 ))}

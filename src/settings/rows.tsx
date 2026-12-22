@@ -14,8 +14,8 @@ import {
 } from "@/ui/select";
 
 /**
- * The controls every settings page is built from, at the old app's density: a section whose label is a 10.5px
- * uppercase heading, rows divided by hairlines, and a picker row.
+ * The controls every settings page is built from, at the old app's density: a section under a small heading,
+ * rows divided by hairlines, and a picker row.
  */
 
 export function SettingsSection({
@@ -32,7 +32,7 @@ export function SettingsSection({
   return (
     <section className="mt-5 first:mt-1">
       <div className="flex items-center justify-between gap-2 px-4 pb-2 md:px-6">
-        <h3 className="min-w-0 truncate text-[11.5px] font-semibold tracking-[0.08em] text-subtle-foreground uppercase">
+        <h3 className="min-w-0 truncate text-[13px] font-medium text-muted-foreground">
           {title}
         </h3>
         {action === undefined ? null : <div className="flex shrink-0 items-center gap-1.5">{action}</div>}
