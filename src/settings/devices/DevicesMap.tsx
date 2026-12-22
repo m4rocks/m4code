@@ -104,12 +104,12 @@ function DeviceBadgeNode({ data }: NodeProps<DeviceBadgeFlowNode>) {
         <div className="flex items-center gap-1.5">
           <span className="block max-w-[130px] truncate text-[13px] font-medium">{data.label}</span>
           {data.badge ? (
-            <span className="shrink-0 rounded-full bg-muted px-1.5 py-px text-[10.5px] font-medium text-muted-foreground">
+            <span className="shrink-0 rounded-full bg-muted px-1.5 py-px text-[11.5px] font-medium text-muted-foreground">
               {data.badge}
             </span>
           ) : null}
         </div>
-        <span className="block max-w-[150px] truncate text-[11px] text-subtle-foreground">{data.subtitle}</span>
+        <span className="block max-w-[150px] truncate text-[12px] text-subtle-foreground">{data.subtitle}</span>
       </div>
     </div>
   );

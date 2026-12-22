@@ -66,11 +66,11 @@ export function NoticeCard({
       </span>
       {stacked ? (
         <span className="flex min-w-0 flex-1 flex-col text-left">
-          <span className={cn("min-w-0 truncate text-[12px] font-medium leading-[1.35]", titleColor)}>{title}</span>
-          <span className="min-w-0 truncate text-[11.5px] leading-[1.35] text-muted-foreground">{description}</span>
+          <span className={cn("min-w-0 truncate text-[12.5px] font-medium leading-[1.35]", titleColor)}>{title}</span>
+          <span className="min-w-0 truncate text-[12px] leading-[1.35] text-muted-foreground">{description}</span>
         </span>
       ) : (
-        <span className={cn("min-w-0 flex-1 text-left text-[12px] leading-[1.35]", wrapDescription ? "whitespace-normal break-words" : "truncate", title !== undefined && title !== null ? titleColor : descriptionColor)}>
+        <span className={cn("min-w-0 flex-1 text-left text-[12.5px] leading-[1.35]", wrapDescription ? "whitespace-normal break-words" : "truncate", title !== undefined && title !== null ? titleColor : descriptionColor)}>
           {description ?? title}
         </span>
       )}

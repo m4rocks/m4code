@@ -281,7 +281,7 @@ export function PairingScreen({ url = null, savedHosts = [], onSelectSaved, onPa
                 <Monitor aria-hidden className="size-[15px] text-muted-foreground" />
                 <span className="truncate">{host.name}</span>
                 {machineLabel(host.url) === host.name ? null : (
-                  <span className="ml-auto truncate font-mono text-[12px] text-subtle-foreground">
+                  <span className="ml-auto truncate font-mono text-[12.5px] text-subtle-foreground">
                     {machineLabel(host.url)}
                   </span>
                 )}

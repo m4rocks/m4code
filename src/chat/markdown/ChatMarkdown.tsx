@@ -1,4 +1,4 @@
-import { Check, Copy, FileCode, Link as LinkIcon } from "lucide-react";
+import { Check, Copy, FileCode, Link as LinkIcon, WrapText } from "lucide-react";
 import { Children, createContext, memo, useCallback, useContext, useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -50,6 +50,7 @@ function FencedCode({ language, code }: { language: string; code: string }) {
   const [highlighted, setHighlighted] = useState<{ code: string; look: string; html: string } | null>(null);
   const look = `${theme}\u0000${language}`;
   const [copied, setCopied] = useState(false);
+  const [wrap, setWrap] = useState(false);
 
   useEffect(() => {
     if (cached !== null) return;
@@ -69,7 +70,17 @@ function FencedCode({ language, code }: { language: string; code: string }) {
   return (
     <div className="my-4 flex flex-col overflow-hidden rounded-lg bg-card">
       <div className="flex items-center justify-between gap-2 bg-card-header px-3.5 py-1.5">
-        <span className="truncate font-mono text-[12px] text-muted-foreground">{language}</span>
+        <span className="min-w-0 flex-1 truncate font-mono text-[12.5px] text-muted-foreground">{language}</span>
+        <button
+          type="button"
+          aria-label="Wrap long lines"
+          title="Wrap long lines"
+          aria-pressed={wrap}
+          onClick={() => setWrap(!wrap)}
+          className={cn("flex size-7 shrink-0 items-center justify-center rounded-md transition-colors hover:text-foreground focus-visible:text-foreground", wrap ? "text-foreground" : "text-subtle-foreground")}
+        >
+          <WrapText className="size-[13.5px]" aria-hidden />
+        </button>
         <button
           type="button"
           aria-label={copied ? "Copied" : "Copy code"}
@@ -90,11 +101,11 @@ function FencedCode({ language, code }: { language: string; code: string }) {
       </div>
       {html ? (
         <div
-          className="overflow-x-auto py-2.5 pr-3.5 [mask-image:linear-gradient(to_right,black_calc(100%-1.25rem),transparent)] font-mono text-[13px] leading-[1.55] [&_code]:bg-transparent! [&_pre]:m-0 [&_pre]:bg-transparent! [&_pre]:px-3.5"
+          className={cn("overflow-x-auto py-2.5 pr-3.5 font-mono text-[13px] leading-[1.55] [&_code]:bg-transparent! [&_pre]:m-0 [&_pre]:bg-transparent! [&_pre]:px-3.5", wrap ? "[&_pre]:whitespace-pre-wrap [&_pre]:wrap-anywhere" : "[mask-image:linear-gradient(to_right,black_calc(100%-1.25rem),transparent)]")}
           dangerouslySetInnerHTML={{ __html: html }}
         />
       ) : (
-        <pre className="overflow-x-auto px-3.5 py-2.5 font-mono text-[13px] leading-[1.55]">
+        <pre className={cn("overflow-x-auto px-3.5 py-2.5 font-mono text-[13px] leading-[1.55]", wrap && "whitespace-pre-wrap wrap-anywhere")}>
           {code}
         </pre>
       )}

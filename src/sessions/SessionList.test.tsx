@@ -341,6 +341,7 @@ describe("the session list", () => {
       "close",
       "snooze",
       "---",
+      "beside",
       "rename",
       "regenerateTitle",
       "---",

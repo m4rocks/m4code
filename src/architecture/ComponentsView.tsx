@@ -190,7 +190,7 @@ export function ComponentsView({ map, root, host, add, onOpenFile }: {
           ))}
         </nav>
         <Input type="search" value={find} onChange={(event) => setFind(event.target.value)} aria-label="Find a component" placeholder="Find a component"
-          className="h-7 w-40 border-transparent bg-inset text-[12.5px] shadow-none md:text-[12.5px]" />
+          className="h-7 w-40 border-transparent bg-inset text-[13px] shadow-none md:text-[13px]" />
         <Button variant="ghost" size="xs" disabled={running || !model.picked} title={model.picked ? undefined : "Choose an architecture model first"}
           onClick={() => void startMapping(current?.id ?? null)}>
           <RefreshCw className={running ? "animate-spin" : ""} />{current ? "Break down again" : "Map again"}
@@ -217,7 +217,7 @@ export function ComponentsView({ map, root, host, add, onOpenFile }: {
             <div className="min-w-0 flex-1">
               <h3 className="flex items-center gap-1 text-sm font-semibold">
                 {current.name}
-                {current.pinned && <span className="rounded-full bg-muted px-1.5 text-[10.5px] font-normal text-muted-foreground">named by you</span>}
+                {current.pinned && <span className="rounded-full bg-muted px-1.5 text-[11.5px] font-normal text-muted-foreground">named by you</span>}
                 <Button variant="ghost" size="icon-xs" aria-label="Rename component" onClick={() => setRenaming(current.name)}><Pencil /></Button>
               </h3>
               <p className="text-muted-foreground">{current.purpose}</p>

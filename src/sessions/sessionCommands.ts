@@ -1,11 +1,12 @@
 import { compactThread } from "@/chat/actions";
 import { useSelection } from "@/runtime/selection";
+import { useAppStore } from "@/runtime/store";
 import { APP_SHORTCUTS } from "@/shell/commands/keybindings";
 import { registerCommands } from "@/shell/commands/registry";
 
 import { startNewSession } from "./newSession";
 import { orderedSessionIds, regenerateSessionTitle, setClosed, setSnoozed } from "./sessionActions";
-import { stepSessionId } from "./sessionList.logic";
+import { nextWaiting, stepSessionId } from "./sessionList.logic";
 
 /**
  * The session commands, registered on import rather than on mount.
@@ -48,6 +49,16 @@ registerCommands([
     group: "Sessions",
     shortcut: "mod+alt+arrowup",
     run: () => stepSession(-1),
+  },
+  {
+    id: "threads.nextWaiting",
+    title: "Next session that needs you",
+    group: "Sessions",
+    shortcut: APP_SHORTCUTS.nextWaiting,
+    run: () => {
+      const next = nextWaiting(Object.values(useAppStore.getState().threads), useSelection.getState().threadId);
+      if (next !== null) useSelection.getState().select(next);
+    },
   },
   {
     id: "threads.close",

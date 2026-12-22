@@ -49,7 +49,7 @@ function chosenCount(fields: ElicitationField[], answers: Record<string, Answer>
 /** The card's keys. One in a pane takes them only while focused, so only then does it show them. */
 function Hints({ embedded, children }: { embedded: boolean; children: React.ReactNode }) {
   return (
-    <div className={cn("hidden flex-wrap items-center gap-[6px] text-[12.5px] text-subtle-foreground", embedded ? "md:group-focus-within/card:flex" : "md:flex")}>
+    <div className={cn("hidden flex-wrap items-center gap-[6px] text-[13px] text-subtle-foreground", embedded ? "md:group-focus-within/card:flex" : "md:flex")}>
       {children}
     </div>
   );
@@ -90,7 +90,7 @@ function OptionRow({
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="text-[13.5px] leading-5 font-medium text-foreground">{title}</span>
         {description ? (
-          <span className="text-[12.5px] text-muted-foreground">{description}</span>
+          <span className="text-[13px] text-muted-foreground">{description}</span>
         ) : null}
       </span>
       {/* A square that fills for a multi-select; a single choice shows only its check. */}
@@ -116,7 +116,7 @@ function CommandContext({ threadId, command }: { threadId: string; command: stri
   const effects = commandEffects(command);
   if (cwd === null && effects.length === 0) return null;
   return (
-    <div className="mx-3 mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px] text-muted-foreground">
+    <div className="mx-3 mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-muted-foreground">
       {effects.map((effect) => (
         <span key={effect} className="flex items-center gap-1.5 font-medium text-warning">
           <TriangleAlert aria-hidden className="size-[13px]" />
@@ -412,13 +412,13 @@ export function PendingRequestCard({
             {request.title === command ? "Run this command?" : request.title}
           </p>
           {requests.length > 1 ? (
-            <p className="shrink-0 text-[12.5px] text-muted-foreground">
+            <p className="shrink-0 text-[13px] text-muted-foreground">
               {`${requests.length - 1} more ${requests.length === 2 ? "request" : "requests"}`}
             </p>
           ) : null}
         </div>
         {command === null ? null : (
-          <pre className="mx-3 mb-3 rounded-[8px] bg-inset px-[10px] py-[8px] font-mono text-[12.5px] leading-5 whitespace-pre-wrap text-foreground select-text">
+          <pre className="mx-3 mb-3 rounded-[8px] bg-inset px-[10px] py-[8px] font-mono text-[13px] leading-5 whitespace-pre-wrap text-foreground select-text">
             {command}
           </pre>
         )}
@@ -431,7 +431,7 @@ export function PendingRequestCard({
             <div role="group" aria-label="Confirm a lasting permission" className="flex flex-wrap items-center gap-2 rounded-[8px] bg-inset px-3 py-2.5">
               <p className="min-w-[16rem] flex-1 text-[13.5px] leading-5 text-foreground">
                 {lasting.name.replace(/[.?]$/, "")}?
-                <span className="block text-[12.5px] text-muted-foreground">The agent will not ask again for these.</span>
+                <span className="block text-[13px] text-muted-foreground">The agent will not ask again for these.</span>
               </p>
               <Button type="button" size="sm" variant="ghost" onClick={() => setGranting(null)}>Back</Button>
               <Button type="button" size="sm" autoFocus onClick={() => void respondApproval(threadId, request.id, lasting.id)}>Always allow</Button>
@@ -463,7 +463,7 @@ export function PendingRequestCard({
                   return (
                     <div key={field.field} className="flex flex-col gap-[6px]">
                       {repeatsTitle(field.title) ? null : (
-                        <span className="text-[12.5px] font-medium text-muted-foreground">{field.title}</span>
+                        <span className="text-[13px] font-medium text-muted-foreground">{field.title}</span>
                       )}
                       {field.options.map((option, index) => (
                         <OptionRow
@@ -514,7 +514,7 @@ export function PendingRequestCard({
               {plainFields.map((field) => (
                 <div key={field.field} className="flex flex-col gap-[4px]">
                   {repeatsTitle(field.title) ? null : (
-                    <span className="text-[12.5px] font-medium text-muted-foreground">{field.title}</span>
+                    <span className="text-[13px] font-medium text-muted-foreground">{field.title}</span>
                   )}
                   <FieldControl
                     field={field}

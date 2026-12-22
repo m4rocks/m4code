@@ -29,7 +29,7 @@ export function ProjectChip({
       <span
         aria-label={`Project: ${chosen.name}`}
         title={`Project: ${chosen.name}`}
-        className="inline-flex h-6 max-w-44 items-center gap-1 rounded-md px-1.5 text-[12.5px] text-subtle-foreground"
+        className="inline-flex h-6 max-w-44 items-center gap-1 rounded-md px-1.5 text-[13px] text-subtle-foreground"
       >
         <FolderOpen aria-hidden className="size-[13px] shrink-0" />
         <span className="truncate">{chosen.name}</span>

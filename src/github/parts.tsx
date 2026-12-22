@@ -61,7 +61,7 @@ export function StatePill({ style }: { style: StateStyle }) {
   return (
     <span
       className={cn(
-        "inline-flex h-[22px] shrink-0 items-center gap-1 rounded-full border px-2 text-[12.5px] font-medium",
+        "inline-flex h-[22px] shrink-0 items-center gap-1 rounded-full border px-2 text-[13px] font-medium",
         TONE_TEXT[style.tone],
       )}
       style={{

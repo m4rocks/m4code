@@ -49,7 +49,7 @@ export function ComposerNotice({
   return (
     <div
       role="status"
-      className="flex items-center gap-2 rounded-t-[14px] bg-card-header/70 px-3.5 py-2 text-[12.5px] text-muted-foreground"
+      className="flex items-center gap-2 rounded-t-[14px] bg-card-header/70 px-3.5 py-2 text-[13px] text-muted-foreground"
     >
       <span aria-hidden className={cn("flex shrink-0 items-center [&_svg]:size-3.5", TONE_ICON[tone])}>
         {icon}
@@ -177,11 +177,11 @@ export function SessionStatusNotice({ thread, offer = null, others = [] }: {
                       Retry now
                     </DropdownMenuItem>
                   )}
-                  {others.length > 0 && <p className="px-2 pt-1.5 pb-1 text-[12px] text-subtle-foreground">Switch to</p>}
+                  {others.length > 0 && <p className="px-2 pt-1.5 pb-1 text-[12.5px] text-subtle-foreground">Switch to</p>}
                   {others.map((other) => (
                     <DropdownMenuItem key={other.name} onSelect={other.onSwitch}>
                       <span className="flex-1">{other.name}</span>
-                      {other.room !== null && <span className="text-[12px] text-subtle-foreground tabular-nums">{other.room}</span>}
+                      {other.room !== null && <span className="text-[12.5px] text-subtle-foreground tabular-nums">{other.room}</span>}
                     </DropdownMenuItem>
                   ))}
                 </DropdownMenuContent>

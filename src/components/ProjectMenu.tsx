@@ -90,7 +90,7 @@ export function ProjectMenu({
                 >
                   <div className="flex min-w-0 flex-1 flex-col">
                     <span className="truncate">{project.name}</span>
-                    <span className="truncate text-[12px] text-subtle-foreground">{project.path}</span>
+                    <span className="truncate text-[12.5px] text-subtle-foreground">{project.path}</span>
                   </div>
                   {project.id === value ? <Check aria-hidden className="size-[15px] shrink-0" /> : null}
                 </CommandItem>

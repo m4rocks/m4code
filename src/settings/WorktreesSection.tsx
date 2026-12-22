@@ -143,7 +143,7 @@ export function WorktreesSection({ hostId }: { hostId?: string | null }) {
                       .join(" · ")}
                   </span>
                 ) : null}
-                <span title={row.folder} className="block truncate font-mono text-[11.5px] [direction:rtl] text-left">
+                <span title={row.folder} className="block truncate font-mono text-[12px] [direction:rtl] text-left">
                   {/* Truncates from the start, so the worktree's own folder name stays visible. */}
                   <bdi>{row.folder}</bdi>
                 </span>

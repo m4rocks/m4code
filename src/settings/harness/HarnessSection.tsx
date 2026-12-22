@@ -284,7 +284,7 @@ function FeatureRow({ feature }: { feature: HarnessConfig["features"][number] })
           </>
         ) : undefined
       }
-      control={<span className="text-[12.5px] text-subtle-foreground">{feature.status}</span>}
+      control={<span className="text-[13px] text-subtle-foreground">{feature.status}</span>}
     />
   );
 }
@@ -359,7 +359,7 @@ function HarnessDetail({
             size="xs"
             aria-label="Back to Agents"
             onClick={onBack}
-            className="gap-1 px-2 text-[12.5px] font-medium text-subtle-foreground"
+            className="gap-1 px-2 text-[13px] font-medium text-subtle-foreground"
           >
             <ArrowLeft aria-hidden />
             Harnesses
@@ -406,7 +406,7 @@ function HarnessDetail({
                 <>
                   <span className="block">Not installed globally on this machine.</span>
                   {setup.installCommand !== null ? (
-                    <span className="block truncate font-mono text-[11.5px]">{setup.installCommand}</span>
+                    <span className="block truncate font-mono text-[12px]">{setup.installCommand}</span>
                   ) : null}
                 </>
               )
@@ -747,11 +747,11 @@ export function HarnessSection({ hostId }: { hostId?: string | null } = {}) {
             ))}
           </SettingsSection>
           {!targetReady ? (
-            <p className="mt-1.5 px-6 text-[12.5px] text-warning">
+            <p className="mt-1.5 px-6 text-[13px] text-warning">
               {env?.name ?? "This device"} is currently {env?.status === "offline" ? "offline" : "connecting"}. Connect to it to configure its harnesses.
             </p>
           ) : failure === null ? null : (
-            <p className="mt-1.5 px-6 text-[12.5px] text-warning">Couldn't read the harness settings: {String(failure)}</p>
+            <p className="mt-1.5 px-6 text-[13px] text-warning">Couldn't read the harness settings: {String(failure)}</p>
           )}
         </div>
       )}

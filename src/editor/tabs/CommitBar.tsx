@@ -67,7 +67,7 @@ export function CommitBar({ cwd, hostId, branch, paths, count, of, onDone }: {
         className="max-h-40 min-h-9 resize-none py-2 text-[13.5px] md:text-[13.5px]"
       />
       <div className="flex flex-wrap items-center gap-2">
-        <span className="min-w-0 flex-1 truncate text-[12.5px] text-muted-foreground">
+        <span className="min-w-0 flex-1 truncate text-[13px] text-muted-foreground">
           {count === 0 ? "Tick a file to commit it" : `${count === of ? (of === 1 ? "1 file" : `All ${of} files`) : `${count} of ${of} files`}${branch === null ? "" : ` to ${branch}`}`}
         </span>
         <Button type="button" size="sm" variant="ghost" disabled={!idle} className="text-muted-foreground" onClick={() => void run("write")}>

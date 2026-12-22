@@ -230,6 +230,16 @@ export function threadRowIds(rows: readonly SessionRow[]): string[] {
   return ids;
 }
 
+/** The session to answer next: the longest waiting, or the one after the open session when that one waits too. */
+export function nextWaiting(threads: readonly SessionThread[], current: string | null): string | null {
+  const waiting = threads
+    .filter((thread) => thread.status === "needsYou" && thread.closedAt === null && thread.parentId === null)
+    .sort((a, b) => a.lastActivity - b.lastActivity || a.id.localeCompare(b.id))
+    .map((thread) => thread.id);
+  if (waiting.length === 0) return null;
+  return waiting[(waiting.indexOf(current ?? "") + 1) % waiting.length]!;
+}
+
 /** The next id in `order`, wrapping at either end; null when nothing is listed. */
 export function stepSessionId(order: readonly string[], currentId: string | null, delta: number): string | null {
   if (order.length === 0) return null;

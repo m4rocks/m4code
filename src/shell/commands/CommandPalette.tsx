@@ -59,10 +59,9 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
               >
                 <HarnessLogo harness={thread.harness} className="size-3.5 shrink-0" />
                 <span className="truncate">{thread.title}</span>
-                <span className="ml-auto shrink-0 text-xs text-muted-foreground">
-                  {thread.status === "needsYou"
-                    ? <span className="text-info">Needs you</span>
-                    : projects.find((project) => project.id === thread.projectId)?.name}
+                <span className="ml-auto flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
+                  {thread.status === "needsYou" ? <span className="text-info">Needs you</span> : thread.status === "limited" ? <span className="text-warning">At limit</span> : null}
+                  {projects.find((project) => project.id === thread.projectId)?.name}
                 </span>
               </CommandItem>
             ))}

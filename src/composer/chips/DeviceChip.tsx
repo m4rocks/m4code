@@ -140,7 +140,7 @@ export function DeviceChip({
                         <span className="truncate">{env.name}</span>
                         <span className={cn("size-1.5 shrink-0 rounded-full", statusTone)} aria-hidden />
                       </div>
-                      <span className="truncate font-mono text-[11.5px] text-subtle-foreground">
+                      <span className="truncate font-mono text-[12px] text-subtle-foreground">
                         {unavailable ?? (env.isLocal ? "This computer" : (env.address ?? "Remote"))}
                       </span>
                     </div>

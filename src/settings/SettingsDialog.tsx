@@ -295,7 +295,8 @@ function SettingsDialogBody({
   const current = PAGES.find((c) => c.id === page) ?? PAGES[0]!;
   const currentScope = scopeOf(current);
   const [query, setQuery] = useState("");
-  const matches = useMemo(() => searchSettings(query), [query]);
+  const bootable = useAppStore((s) => s.welcome?.host.capabilities.includes("start-before-sign-in") ?? false);
+  const matches = useMemo(() => searchSettings(query).filter((match) => bootable || match.label !== "Start before sign-in"), [query, bootable]);
   const jump = (match: SettingMatch) => {
     onSelectPage(match.page);
     // The page mounts with this press; its row is there on the next frame.
@@ -353,7 +354,7 @@ function SettingsDialogBody({
                     <span className="min-w-0 flex-1">
                       <span className="block text-[15px] font-medium leading-snug text-foreground">{entry.label}</span>
                       {pageScopeLabel(scopeOf(entry), multiDevice) !== null && (
-                        <span className="mt-0.5 block text-[12.5px] leading-snug text-subtle-foreground">
+                        <span className="mt-0.5 block text-[13px] leading-snug text-subtle-foreground">
                           {pageScopeLabel(scopeOf(entry), multiDevice)}
                         </span>
                       )}
@@ -362,7 +363,7 @@ function SettingsDialogBody({
                   </button>
                 ))}
               </div>
-              <p className="mt-4 text-center text-[12px] text-subtle-foreground">m4code {hostVersion}</p>
+              <p className="mt-4 text-center text-[12.5px] text-subtle-foreground">m4code {hostVersion}</p>
             </nav>
           ) : (
             <>
@@ -404,7 +405,7 @@ function SettingsDialogBody({
               <button key={`${match.page}:${match.label}`} type="button" onClick={() => jump(match)}
                 className="flex cursor-pointer flex-col rounded-md px-3 py-1.5 text-left outline-none transition-colors hover:bg-row-hover focus-visible:ring-1 focus-visible:ring-ring">
                 <span className="text-[13.5px] leading-snug text-foreground">{match.label}</span>
-                <span className="text-[12px] text-subtle-foreground">{PAGES.find((entry) => entry.id === match.page)?.label}</span>
+                <span className="text-[12.5px] text-subtle-foreground">{PAGES.find((entry) => entry.id === match.page)?.label}</span>
               </button>
             ))}
             {matches.length === 0 && <p className="px-3 py-1.5 text-[13px] text-muted-foreground">No setting matches.</p>}
@@ -429,7 +430,7 @@ function SettingsDialogBody({
             );
           })}
         </div>}
-        <div className="mt-auto px-2.5 pt-2 text-[12px] font-medium text-subtle-foreground">
+        <div className="mt-auto px-2.5 pt-2 text-[12.5px] font-medium text-subtle-foreground">
           m4code {hostVersion}
         </div>
       </nav>
@@ -453,7 +454,7 @@ function SettingsDialogBody({
               </Button>
             </div>
           </div>
-          <p className="text-[12.5px] text-muted-foreground">{current.blurb}</p>
+          <p className="text-[13px] text-muted-foreground">{current.blurb}</p>
         </header>
 
         <div
@@ -468,9 +469,9 @@ function SettingsDialogBody({
           {content}
         </div>
 
-        <footer className="flex shrink-0 items-center gap-3 px-6 py-3 text-[12px] text-subtle-foreground">
+        <footer className="flex shrink-0 items-center gap-3 px-6 py-3 text-[12.5px] text-subtle-foreground">
           <span className="inline-flex items-center gap-1">
-            <kbd className="rounded bg-muted px-1 py-px font-mono text-[11px]">Esc</kbd>
+            <kbd className="rounded bg-muted px-1 py-px font-mono text-[12px]">Esc</kbd>
             close
           </span>
           <span className="ms-auto">

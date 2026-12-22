@@ -222,9 +222,9 @@
   --background: #101011;
   --sidebar: #161617;
   --inset: #0c0c0d;
-  --card: #1b1b1d;
-  --card-header: #232326;
-  --popover: #212124;
+  --card: #1e1e21;
+  --card-header: #27272b;
+  --popover: #26262a;
   --backdrop: #000000b0;
 
   /* Text. Every tier, subtle included, clears WCAG AA (4.5:1) on every surface; only disabled controls fade below
@@ -237,14 +237,14 @@
   --primary: #ffffff;
   --primary-foreground: #121212;
   --primary-hover: #dcdcdc;
-  --secondary: #2a2a2e;
+  --secondary: #303035;
   --secondary-foreground: #f0f0f0;
-  --secondary-hover: #34343a;
-  --muted: #26262a;
-  --accent: #2a2a2e;
+  --secondary-hover: #3a3a41;
+  --muted: #2b2b30;
+  --accent: #2e2e33;
   --accent-foreground: #f0f0f0;
   --row-hover: #1f1f21;
-  --row-active: #2a2a2e;
+  --row-active: #2d2d32;
   --current: #2a211d;
   --input: #303034;
   --knob: #9e9e9e;

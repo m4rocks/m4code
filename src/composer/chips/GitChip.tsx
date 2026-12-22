@@ -341,7 +341,7 @@ export function GitChip({
                       <GitBranch aria-hidden className="size-[13px]" />
                     )}
                     {label}
-                    {count !== null ? <span className="text-[11px] tabular-nums opacity-60">{count}</span> : null}
+                    {count !== null ? <span className="text-[12px] tabular-nums opacity-60">{count}</span> : null}
                   </button>
                 ))}
               </div>
@@ -428,14 +428,14 @@ export function GitChip({
                             {row.sessions.length > 0 ? (
                               <span
                                 title={row.sessions.map((session) => session.title).join("\n")}
-                                className="inline-flex shrink-0 items-center gap-1 rounded-full bg-muted px-1.5 text-[10.5px] text-muted-foreground"
+                                className="inline-flex shrink-0 items-center gap-1 rounded-full bg-muted px-1.5 text-[11.5px] text-muted-foreground"
                               >
                                 <MessageSquare aria-hidden className="size-[10px] text-current" />
                                 {row.sessions.length}
                               </span>
                             ) : null}
                           </span>
-                          <span className="flex min-w-0 items-center gap-1 text-[11px] text-subtle-foreground">
+                          <span className="flex min-w-0 items-center gap-1 text-[12px] text-subtle-foreground">
                             {row.missing ? (
                               <span className="text-destructive">Folder missing</span>
                             ) : (
@@ -482,13 +482,13 @@ export function GitChip({
                         onSelect={() => (other ? pickWorktree(other) : void switchTo(name))}
                       >
                         <GitBranch aria-hidden className="size-[14px]" />
-                        <span className={cn("min-w-0 flex-1 truncate font-mono text-[12.5px]", name === current && "font-medium")}>
+                        <span className={cn("min-w-0 flex-1 truncate font-mono text-[13px]", name === current && "font-medium")}>
                           {name}
                         </span>
                         {other ? (
                           <span
                             title={`Checked out in ${other.main ? "the main checkout" : other.label}; picking it opens that worktree`}
-                            className="inline-flex max-w-32 shrink-0 items-center gap-1 rounded-full bg-muted px-1.5 text-[10.5px] text-muted-foreground"
+                            className="inline-flex max-w-32 shrink-0 items-center gap-1 rounded-full bg-muted px-1.5 text-[11.5px] text-muted-foreground"
                           >
                             <FolderGit2 aria-hidden className="size-[10px] text-current" />
                             <span className="truncate">{other.main ? "main checkout" : other.label}</span>
@@ -504,7 +504,7 @@ export function GitChip({
           </Command>
 
           {showing === "branches" && repo ? (
-            <p className="border-t px-3 py-2 text-[11px] text-subtle-foreground">
+            <p className="border-t px-3 py-2 text-[12px] text-subtle-foreground">
               Picking a branch checks it out in {hereLabel}.
             </p>
           ) : null}
@@ -516,7 +516,7 @@ export function GitChip({
                 New worktree
               </div>
               {worktrees.data.cannotCreate !== null ? (
-                <p className="text-[11px] text-subtle-foreground">{worktrees.data.cannotCreate}</p>
+                <p className="text-[12px] text-subtle-foreground">{worktrees.data.cannotCreate}</p>
               ) : (
                 <>
                   <form
@@ -534,13 +534,13 @@ export function GitChip({
                       aria-invalid={typedProblem !== null || undefined}
                       spellCheck={false}
                       autoComplete="off"
-                      className="h-7 flex-1 px-2 font-mono text-[12.5px] md:text-[12.5px]"
+                      className="h-7 flex-1 px-2 font-mono text-[13px] md:text-[13px]"
                     />
                     <Button type="submit" size="sm" disabled={!canCreate} className="h-7 px-2.5 text-xs">
                       {threadId === null ? "Use" : "Move here"}
                     </Button>
                   </form>
-                  <div className="flex items-center gap-1.5 text-[11px] text-subtle-foreground">
+                  <div className="flex items-center gap-1.5 text-[12px] text-subtle-foreground">
                     <span className="me-auto">
                       {typedProblem !== null ? (
                         <span className="text-destructive">{typedProblem}</span>

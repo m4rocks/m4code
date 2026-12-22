@@ -158,7 +158,7 @@ export function GithubDetailColumn({
           <span className="text-[13px] text-muted-foreground">{openedLine(item, now)}</span>
           {pr && (
             <>
-              <span className="inline-flex h-[22px] max-w-full items-center gap-1 rounded-[6px] bg-inset px-[7px] font-mono text-[12.5px] text-muted-foreground">
+              <span className="inline-flex h-[22px] max-w-full items-center gap-1 rounded-[6px] bg-inset px-[7px] font-mono text-[13px] text-muted-foreground">
                 <GitBranch aria-hidden size={12} className="shrink-0" />
                 <span className="truncate">
                   {pr.crossRepo && pr.headRepo.includes("/") ? `${pr.headRepo.split("/")[0]}:` : ""}
@@ -285,7 +285,7 @@ function MetaCard({ detail }: { detail: GithubDetail }) {
 function MetaRow({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="flex min-h-[20px] items-start gap-2.5">
-      <span className="w-[78px] shrink-0 pt-0.5 text-[12px] font-medium text-subtle-foreground">
+      <span className="w-[78px] shrink-0 pt-0.5 text-[12.5px] font-medium text-subtle-foreground">
         {label}
       </span>
       <span className="min-w-0 flex-1 pt-px">{children}</span>
@@ -317,7 +317,7 @@ function CommentCard({
         <span className="text-[14px] font-semibold text-foreground">{author}</span>
         <span className="text-[13px] text-muted-foreground">{meta}</span>
         {badge && (
-          <span className="rounded-full bg-secondary px-[7px] py-px text-[12px] font-medium text-muted-foreground">
+          <span className="rounded-full bg-secondary px-[7px] py-px text-[12.5px] font-medium text-muted-foreground">
             {badge}
           </span>
         )}
@@ -362,9 +362,9 @@ function CommitRow({
   return (
     <div className={cn("flex items-center gap-2", padded && "px-1")}>
       <GitCommitHorizontal aria-hidden size={14} className="shrink-0 text-subtle-foreground" />
-      <span className="shrink-0 font-mono text-[12.5px] text-primary">{commit.short}</span>
+      <span className="shrink-0 font-mono text-[13px] text-primary">{commit.short}</span>
       <span className="min-w-0 flex-1 truncate text-[14px] text-foreground">{commit.headline}</span>
-      <span className="shrink-0 text-[12.5px] text-subtle-foreground">
+      <span className="shrink-0 text-[13px] text-subtle-foreground">
         {commit.author} · {ago(commit.created, now)}
       </span>
     </div>
@@ -460,7 +460,7 @@ function TimelineEntry({ entry, now }: { entry: GithubEntry; now: number }) {
               <StateGlyph icon={verdict.icon} tone={verdict.tone} size={13} />
               {verdict.verb}
             </span>
-            <span className="ml-auto text-[12.5px] text-subtle-foreground">{ago(review.created, now)}</span>
+            <span className="ml-auto text-[13px] text-subtle-foreground">{ago(review.created, now)}</span>
           </CardHeader>
           {review.body.trim() !== "" && (
             <div className="p-3">
@@ -470,12 +470,12 @@ function TimelineEntry({ entry, now }: { entry: GithubEntry; now: number }) {
           {review.comments.map((comment, i) => (
             <div key={`${comment.path}-${i}`} className="flex flex-col">
               <div className="flex flex-wrap items-center gap-2 bg-card-header/40 px-3 py-1.5">
-                <span className="font-mono text-[12.5px] text-muted-foreground">
+                <span className="font-mono text-[13px] text-muted-foreground">
                   {comment.path}
                   {comment.line === null ? "" : `:${comment.line}`}
                 </span>
                 {comment.outdated && (
-                  <span className="rounded-full bg-secondary px-1.5 py-px text-[11.5px] text-muted-foreground">
+                  <span className="rounded-full bg-secondary px-1.5 py-px text-[12px] text-muted-foreground">
                     Outdated
                   </span>
                 )}
@@ -510,7 +510,7 @@ function Hunk({ hunk }: { hunk: string }) {
   const lines = hunk.split("\n").slice(-6).filter(Boolean);
   if (lines.length === 0) return null;
   return (
-    <div className="overflow-hidden bg-inset py-1 font-mono text-[12.5px]">
+    <div className="overflow-hidden bg-inset py-1 font-mono text-[13px]">
       {lines.map((line, i) => (
         <div
           key={i}
@@ -641,10 +641,10 @@ function FileCard({ file, open, onToggle, url }: { file: GithubFile; open: boole
         )}
         <span className="min-w-0 flex-1 truncate font-mono text-[13px] text-foreground">{file.path}</span>
         {file.status && file.status !== "modified" && (
-          <span className="rounded-full bg-secondary px-1.5 py-px text-[11.5px] text-muted-foreground">{file.status}</span>
+          <span className="rounded-full bg-secondary px-1.5 py-px text-[12px] text-muted-foreground">{file.status}</span>
         )}
-        <span className="text-[12.5px] text-state-open">+{file.additions}</span>
-        <span className="text-[12.5px] text-state-closed">−{file.deletions}</span>
+        <span className="text-[13px] text-state-open">+{file.additions}</span>
+        <span className="text-[13px] text-state-closed">−{file.deletions}</span>
       </button>
       {open &&
         (file.noPatch ? (
@@ -658,7 +658,7 @@ function FileCard({ file, open, onToggle, url }: { file: GithubFile; open: boole
             .
           </p>
         ) : (
-          <div className="overflow-x-auto py-1 font-mono text-[12.5px]">
+          <div className="overflow-x-auto py-1 font-mono text-[13px]">
             {shown.map((line, i) => (
               <div
                 key={i}

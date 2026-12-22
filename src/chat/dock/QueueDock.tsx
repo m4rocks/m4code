@@ -118,7 +118,7 @@ function QueueRow({
 
   return (
     <div className="flex items-center gap-2 rounded-lg px-2 py-1.5 transition-colors hover:bg-row-hover/70 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-1">
-      <span className="flex size-5 rounded-md bg-secondary shrink-0 items-center justify-center text-[11.5px] font-medium text-subtle-foreground tabular-nums">
+      <span className="flex size-5 rounded-md bg-secondary shrink-0 items-center justify-center text-[12px] font-medium text-subtle-foreground tabular-nums">
         {order}
       </span>
 
@@ -137,7 +137,7 @@ function QueueRow({
         {attachmentCount > 0 ? (
           <Badge
             variant="secondary"
-            className="h-5 w-fit gap-1 rounded-md bg-secondary px-1.5 text-[11px] font-normal text-muted-foreground"
+            className="h-5 w-fit gap-1 rounded-md bg-secondary px-1.5 text-[12px] font-normal text-muted-foreground"
           >
             <Paperclip className="size-2.5" aria-hidden />
             {`${attachmentCount} ${attachmentCount === 1 ? "attachment" : "attachments"}`}
@@ -153,7 +153,7 @@ function QueueRow({
           disabled={busy || !canSteer}
           onClick={() => void sendQueuedNow(threadId, message)}
           className={cn(
-            "inline-flex h-6 shrink-0 cursor-pointer items-center justify-center gap-1 rounded-md bg-secondary px-2 text-[12px] text-muted-foreground transition-colors outline-none",
+            "inline-flex h-6 shrink-0 cursor-pointer items-center justify-center gap-1 rounded-md bg-secondary px-2 text-[12.5px] text-muted-foreground transition-colors outline-none",
             "hover:border-ring hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring",
             "disabled:pointer-events-none disabled:opacity-40",
           )}
@@ -224,7 +224,7 @@ export function QueueDock({
       <CollapsibleTrigger asChild>
         <button
           type="button"
-          className="flex h-9 w-full min-w-0 cursor-pointer items-center gap-2 px-3 text-left text-[12.5px] text-muted-foreground transition-colors hover:bg-row-hover/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          className="flex h-9 w-full min-w-0 cursor-pointer items-center gap-2 px-3 text-left text-[13px] text-muted-foreground transition-colors hover:bg-row-hover/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
         >
           <ListOrdered className="size-3.5 shrink-0 text-subtle-foreground" aria-hidden />
           <span className="shrink-0 font-medium text-foreground/90 tabular-nums">Up next</span>

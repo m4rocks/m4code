@@ -17,7 +17,7 @@ export function SessionShelfRow({ row, onToggle }: { row: ShelfRow; onToggle: (s
       aria-expanded={row.expanded}
       data-shelf={row.shelf}
       onClick={() => onToggle(row.shelf)}
-      className="flex h-8 w-full items-center gap-2 rounded-md px-2.5 text-[12px] font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+      className="flex h-8 w-full items-center gap-2 rounded-md px-2.5 text-[12.5px] font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
     >
       <span className="shrink-0">{SHELF_LABEL[row.shelf]}</span>
       <span data-shelf-count className="ms-auto shrink-0 tabular-nums">{row.count}</span>

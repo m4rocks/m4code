@@ -12,7 +12,7 @@ const SHOWN = 5;
 
 function Counts({ additions, deletions }: { additions: number; deletions: number }) {
   return (
-    <span className="flex shrink-0 items-center gap-2 font-mono text-[12px] tabular-nums">
+    <span className="flex shrink-0 items-center gap-2 font-mono text-[12.5px] tabular-nums">
       {additions > 0 && <span className="text-success">+{additions}</span>}
       {deletions > 0 && <span className="text-destructive">−{deletions}</span>}
     </span>
@@ -31,7 +31,7 @@ function FileLine({ entry, onOpen }: { entry: DiffFileEntry; onOpen: () => void 
     >
       <span className="shrink-0 text-foreground">{basename(entry.path)}</span>
       <span className="min-w-0 flex-1 truncate text-subtle-foreground">{folder}</span>
-      {entry.binary ? <span className="text-[12px] text-subtle-foreground">binary</span> : <Counts {...entry} />}
+      {entry.binary ? <span className="text-[12.5px] text-subtle-foreground">binary</span> : <Counts {...entry} />}
     </button>
   );
 }
@@ -66,7 +66,7 @@ export function TurnChanges({ threadId, ordinal }: { threadId: string; ordinal: 
       {entries.slice(0, SHOWN).map((entry) => (
         <FileLine key={entry.path} entry={entry} onOpen={review} />
       ))}
-      {rest > 0 && <p className="px-2.5 py-1 text-[12px] text-subtle-foreground">and {rest} more</p>}
+      {rest > 0 && <p className="px-2.5 py-1 text-[12.5px] text-subtle-foreground">and {rest} more</p>}
     </section>
   );
 }

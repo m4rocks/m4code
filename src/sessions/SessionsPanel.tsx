@@ -61,7 +61,7 @@ export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } 
                 title={filtering ? "Show every session" : "Show only the sessions waiting for you"}
                 onClick={() => setFiltering(!filtering)}
                 className={cn(
-                  "flex h-6 items-center gap-1 rounded-[5px] px-1.5 text-[12px] font-medium tabular-nums outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring",
+                  "flex h-6 items-center gap-1 rounded-[5px] px-1.5 text-[12.5px] font-medium tabular-nums outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring",
                   filtering ? "bg-info text-sidebar" : "text-info hover:bg-accent",
                 )}
               >
@@ -96,7 +96,7 @@ export function SessionsPanel({ onOpenSession }: { onOpenSession?: () => void } 
           <Plus aria-hidden className="size-[15px]" />
           <span className="flex-1 text-left">New session</span>
           {onOpenSession === undefined && (
-            <span aria-hidden className="text-[12px] tracking-widest text-subtle-foreground">{formatShortcut(APP_SHORTCUTS.newSession)}</span>
+            <span aria-hidden className="text-[12.5px] tracking-widest text-subtle-foreground">{formatShortcut(APP_SHORTCUTS.newSession)}</span>
           )}
         </button>
       </div>

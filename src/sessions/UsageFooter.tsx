@@ -174,7 +174,7 @@ function DetailsHeading({ harness, poolName, aside }: { harness: Harness; poolNa
         </span>
         <span className="truncate">{headingOf(harness, poolName)}</span>
       </span>
-      {aside === undefined ? null : <span className="shrink-0 text-[11px] text-subtle-foreground">{aside}</span>}
+      {aside === undefined ? null : <span className="shrink-0 text-[12px] text-subtle-foreground">{aside}</span>}
     </div>
   );
 }
@@ -281,7 +281,7 @@ const SHORT_NAME: Record<Harness, string> = {
 
 function SourceName({ harness, poolName, title }: { harness: Harness; poolName: string | null; title?: string }) {
   return (
-    <span className={cn(LABEL_COLUMN, "truncate text-left text-[12px] text-muted-foreground")} title={title}>
+    <span className={cn(LABEL_COLUMN, "truncate text-left text-[12.5px] text-muted-foreground")} title={title}>
       {poolName === null ? SHORT_NAME[harness] : marksFor(harness, poolName).map((mark) => mark === harness ? "Gemini" : mark === "codex" ? "GPT" : SHORT_NAME[mark]).join(", ")}
     </span>
   );
@@ -336,7 +336,7 @@ function SourceRow({
         <DetailsHeading harness={harness} poolName={pool.name} />
         {([["5-hour", five], ["7-day", seven]] as const).map(([label, reading]) => (
           <div key={label} className="mt-3">
-            <div className="text-[12px] font-medium text-subtle-foreground">{label}</div>
+            <div className="text-[12.5px] font-medium text-subtle-foreground">{label}</div>
             <WindowDetails reading={reading} left={left} now={now} />
           </div>
         ))}
@@ -357,7 +357,7 @@ function BriefRow({ harness, windows, left, now, onOpen }: { harness: Harness; w
       onClick={onOpen}
       aria-label={`${harnessLabel(harness)} usage: ${label}. Show every window`}
       title={room?.resetsAt ? `${label}, resets ${wakeTimeLabel(room.resetsAt, now)}` : label}
-      className="flex h-6 w-full min-w-0 items-center gap-2.5 rounded-md px-1 text-left text-[12.5px] outline-none transition-colors hover:bg-row-hover focus-visible:ring-1 focus-visible:ring-ring max-md:h-8"
+      className="flex h-6 w-full min-w-0 items-center gap-2.5 rounded-md px-1 text-left text-[13px] outline-none transition-colors hover:bg-row-hover focus-visible:ring-1 focus-visible:ring-ring max-md:h-8"
     >
       <HarnessLogo harness={harness} className={cn("size-3 shrink-0", harnessColorClass(harness))} />
       <span className="w-[68px] shrink-0 truncate text-muted-foreground">{SHORT_NAME[harness]}</span>
@@ -431,10 +431,10 @@ export function UsageFooter() {
 
   const columnLabels = (
     <>
-      <span className="min-w-0 flex-1 truncate text-left text-[12px] font-medium text-subtle-foreground">
+      <span className="min-w-0 flex-1 truncate text-left text-[12.5px] font-medium text-subtle-foreground">
         {left ? "5h left" : "5 hour"}
       </span>
-      <span className="min-w-0 flex-1 truncate text-left text-[12px] font-medium text-subtle-foreground">
+      <span className="min-w-0 flex-1 truncate text-left text-[12.5px] font-medium text-subtle-foreground">
         {left ? "7d left" : "7 day"}
       </span>
     </>
@@ -487,7 +487,7 @@ export function UsageFooter() {
                 type="button"
                 data-touch="off"
                 onClick={() => void platform?.openExternal(row.dashboard ?? "")}
-                className="flex h-6 min-w-0 flex-1 items-center justify-between gap-1 rounded-[3px] text-[12px] text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+                className="flex h-6 min-w-0 flex-1 items-center justify-between gap-1 rounded-[3px] text-[12.5px] text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
               >
                 <span className="min-w-0 truncate">Usage dashboard</span>
                 <ExternalLink aria-hidden className="size-[11.5px] shrink-0" />

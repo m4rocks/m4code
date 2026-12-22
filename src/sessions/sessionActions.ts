@@ -2,6 +2,7 @@ import { toast } from "sonner";
 
 import { compactThread } from "@/chat/actions";
 import { api } from "@/runtime/api";
+import { useShellLayout } from "@/shell/layout";
 import { evictCachedThread } from "@/runtime/details";
 import { useSelection } from "@/runtime/selection";
 import { queueClose } from "@/runtime/sessionCache";
@@ -174,6 +175,8 @@ export function runSessionMenuAction(thread: SessionThread, entryId: string): vo
     return;
   }
   switch (entryId) {
+    case "beside":
+      return useShellLayout.getState().openSplit({ kind: "subagent", threadId: thread.id });
     case "regenerateTitle":
       return regenerateSessionTitle(thread.id);
     case "pin":

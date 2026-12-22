@@ -115,7 +115,7 @@ export function TopBar({ narrow, onOpenLeft, onOpenRight, onCloseOverlay }: TopB
       {/* With the list gone, this is all that says another session wants an answer. */}
       {!narrow && waiting > 0 && (
         <button type="button" tabIndex={-1} aria-hidden onClick={onOpenLeft}
-          className="no-drag flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[12.5px] font-medium text-info tabular-nums transition-colors hover:bg-row-hover">
+          className="no-drag flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[13px] font-medium text-info tabular-nums transition-colors hover:bg-row-hover">
           <CircleQuestionMark className="size-[13px]" />
           {waiting}
         </button>
@@ -131,7 +131,7 @@ export function TopBar({ narrow, onOpenLeft, onOpenRight, onCloseOverlay }: TopB
         <span className="min-w-0 shrink truncate text-[14px] font-medium text-foreground">{title}</span>
         {/* A phone has room for the title or the folder; the chips under the box name the project. */}
         {cwd === null || narrow ? null : (
-          <span className="min-w-0 truncate text-[12.5px] text-subtle-foreground" title={cwd}>
+          <span className="min-w-0 truncate text-[13px] text-subtle-foreground" title={cwd}>
             {shortPath(cwd)}
           </span>
         )}

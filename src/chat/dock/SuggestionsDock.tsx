@@ -64,7 +64,7 @@ export function SuggestionsDock({
           disabled={sending}
           title={suggestion.text !== suggestion.label ? suggestion.text : undefined}
           onClick={() => void send(suggestion)}
-          className="group inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-border/70 bg-card px-3 py-1 text-left text-[12.5px] font-medium whitespace-nowrap text-muted-foreground transition-colors outline-none hover:border-ring/60 hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
+          className="group inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-border/70 bg-card px-3 py-1 text-left text-[13px] font-medium whitespace-nowrap text-muted-foreground transition-colors outline-none hover:border-ring/60 hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
         >
           <CornerDownRight
             aria-hidden

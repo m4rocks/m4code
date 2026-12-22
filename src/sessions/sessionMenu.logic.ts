@@ -12,6 +12,7 @@ import {
  */
 
 export type SessionMenuIcon =
+  | "beside"
   | "rename"
   | "regenerateTitle"
   | "pin"
@@ -85,6 +86,7 @@ export function buildSessionMenu(thread: SessionThread, now: number): SessionMen
       : { kind: "action", id: "close", label: "Close", icon: "close" },
     snooze,
     { kind: "separator" },
+    { kind: "action", id: "beside", label: "Open beside", icon: "beside" },
     { kind: "action", id: "rename", label: "Rename", icon: "rename" },
     { kind: "action", id: "regenerateTitle", label: "Regenerate title", icon: "regenerateTitle" },
     { kind: "separator" },

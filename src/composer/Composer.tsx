@@ -85,9 +85,12 @@ interface OpenMenu extends EditorTrigger {
 
 export function Composer({
   threadId,
+  beside = false,
   onCreated,
 }: {
   threadId: string | null;
+  /** In a pane beside the main conversation, which keeps the page's focus and the keys that answer a request. */
+  beside?: boolean;
   onCreated?: (id: string) => void;
 }) {
   const summary = useAppStore((s) => (threadId === null ? undefined : s.threads[threadId]));
@@ -713,7 +716,7 @@ export function Composer({
             )}
 
             {threadId !== null && state?.pending.length ? (
-              <PendingRequestCard threadId={threadId} requests={state.pending} answeredBelow={answers !== null} />
+              <PendingRequestCard threadId={threadId} requests={state.pending} answeredBelow={answers !== null} embedded={beside} />
             ) : null}
             {threadId !== null && (
               <SessionStatusNotice
@@ -822,12 +825,12 @@ export function Composer({
 
             <MessageEditor
               ref={editorRef}
-              label={threadId === null ? "First message" : "Message the agent"}
+              label={threadId === null ? "First message" : beside ? "Message the session beside" : "Message the agent"}
               placeholder={answers !== null ? "Or type your own answer…" : state?.pending.length ? "Or send the agent a message instead…" : "Ask anything…"}
               enterKeyHint={narrow ? "enter" : "send"}
               initial={initial}
               // A waiting request answers to the digits, which a focused box would take as text.
-              autoFocus={summary?.status !== "needsYou"}
+              autoFocus={!beside && summary?.status !== "needsYou"}
               onChange={(isEmpty, attachments) => {
                 setEmpty(isEmpty);
                 setAttachmentCount(attachments);
@@ -889,7 +892,7 @@ export function Composer({
                   <Paperclip className="size-[18px]" aria-hidden="true" />
                 </button>
 
-                {stoppable && (
+                {stoppable && answers === null && (
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <button
@@ -905,7 +908,7 @@ export function Composer({
                   </Tooltip>
                 )}
                 {/* A running turn can be stopped with a message half written; with nothing written there is nothing to send. */}
-                {stoppable && nothingToSend ? null : (
+                {stoppable && nothingToSend && answers === null ? null : (
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <button

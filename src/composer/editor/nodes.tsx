@@ -139,8 +139,8 @@ function Cited({ text: quote }: { text: string }) {
   if (code === null) return quote;
   return (
     <>
-      <span className="block text-[12.5px] text-muted-foreground">{code[1]}</span>
-      <code className="!bg-transparent !p-0 font-mono text-[12.5px] whitespace-pre-wrap">{code[2]}</code>
+      <span className="block text-[13px] text-muted-foreground">{code[1]}</span>
+      <code className="!bg-transparent !p-0 font-mono text-[13px] whitespace-pre-wrap">{code[2]}</code>
     </>
   );
 }

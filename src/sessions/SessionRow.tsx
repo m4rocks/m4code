@@ -317,7 +317,7 @@ export const SessionRow = memo(function SessionRow({
     >
       <div className="flex min-w-0 items-center gap-1.5 ps-1">
         <StatusIndicator thread={thread} unread={unread} />
-        <span className="flex min-w-0 items-center gap-1 text-[12px] text-subtle-foreground">
+        <span className="flex min-w-0 items-center gap-1 text-[12.5px] text-subtle-foreground">
           <HarnessLogo harness={thread.harness} className="size-2.5" />
           <span className="min-w-0 truncate">{project}</span>
         </span>
@@ -330,7 +330,7 @@ export const SessionRow = memo(function SessionRow({
               event.stopPropagation();
               onToggleChildren(thread.id);
             }}
-            className="flex shrink-0 items-center gap-0.5 rounded-sm text-[12px] text-subtle-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            className="flex shrink-0 items-center gap-0.5 rounded-sm text-[12.5px] text-subtle-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           >
             <ChevronRight
               aria-hidden
@@ -340,7 +340,7 @@ export const SessionRow = memo(function SessionRow({
           </button>
         )}
         {worktree && (
-          <span title={thread.worktree ?? undefined} className="flex min-w-0 items-center gap-1 truncate text-[12px] text-subtle-foreground">
+          <span title={thread.worktree ?? undefined} className="flex min-w-0 items-center gap-1 truncate text-[12.5px] text-subtle-foreground">
             <GitBranch aria-hidden className="size-[11px] shrink-0" />
             <span className="truncate">{worktree}</span>
           </span>
@@ -349,7 +349,7 @@ export const SessionRow = memo(function SessionRow({
             row is most often given take its place. The box keeps the line's height, so the row does not grow. */}
         <span
           className={cn(
-            "ml-auto shrink-0 text-[12px] tabular-nums text-subtle-foreground",
+            "ml-auto shrink-0 text-[12.5px] tabular-nums text-subtle-foreground",
             onSelect === undefined &&
               "group-hover/session:hidden group-focus-within/session:hidden group-has-[[data-state=open]]/session:hidden",
           )}
@@ -398,14 +398,14 @@ export const SessionRow = memo(function SessionRow({
       </div>
 
       {step !== null && !renaming && (
-        <div title={step} className="truncate ps-[calc(14px+var(--spacing)*2.5)] text-[12.5px] leading-4 text-muted-foreground">{step}</div>
+        <div title={step} className="truncate ps-[calc(14px+var(--spacing)*2.5)] text-[13px] leading-4 text-muted-foreground">{step}</div>
       )}
 
       {/* The device the session runs on, under its title. */}
       {hostName && (
         <div
           title={hostName}
-          className="flex min-w-0 items-center gap-1 ps-[calc(14px+var(--spacing)*2.5)] text-[12px] text-subtle-foreground"
+          className="flex min-w-0 items-center gap-1 ps-[calc(14px+var(--spacing)*2.5)] text-[12.5px] text-subtle-foreground"
         >
           <DeviceIcon name={hostName} isLocal={isLocalHost} className="size-[11px] shrink-0" />
           <span className="truncate">{hostName}</span>

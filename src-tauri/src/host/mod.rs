@@ -478,7 +478,8 @@ impl Host {
             address: self.pair_address(),
             protocol_version: PROTOCOL_VERSION,
             version: env!("CARGO_PKG_VERSION").into(),
-            capabilities: CAPABILITIES.iter().map(|c| c.to_string()).collect(),
+            // Agent sign-ins stay locked until the user signs in on macOS and Windows, so starting at boot is Linux's alone.
+            capabilities: CAPABILITIES.iter().copied().chain(cfg!(target_os = "linux").then_some("start-before-sign-in")).map(str::to_string).collect(),
             pairing_open: self.auth.pairing_open(),
         }
     }

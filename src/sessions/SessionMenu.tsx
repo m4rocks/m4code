@@ -3,6 +3,7 @@ import {
   MessageSquareReply,
   AlarmClock,
   AlarmClockOff,
+  Columns2,
   GitFork,
   Pin,
   PinOff,
@@ -61,6 +62,7 @@ export const contextMenuPrimitives: MenuPrimitives = {
 };
 
 const ICONS: Record<SessionMenuIcon, ComponentType<{ className?: string }>> = {
+  beside: Columns2,
   rename: SquarePen,
   regenerateTitle: Sparkles,
   pin: Pin,

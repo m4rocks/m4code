@@ -123,14 +123,14 @@ function PairingPanel({ pairing }: { pairing: Pairing }) {
         {phoneLink ? (
           <>
             <QrCode value={phoneLink} label="Pairing QR code" className="size-44 rounded-lg" />
-            <span className="flex items-center gap-1 text-[12px] text-muted-foreground">
+            <span className="flex items-center gap-1 text-[12.5px] text-muted-foreground">
               <Smartphone aria-hidden className="size-[13px]" />
               Scan with your phone
               <CopyButton value={phoneLink} label="Copy pairing link" />
             </span>
           </>
         ) : (
-          <div className="flex size-44 items-center rounded-lg bg-inset p-3 text-center text-[12px] text-muted-foreground">
+          <div className="flex size-44 items-center rounded-lg bg-inset p-3 text-center text-[12.5px] text-muted-foreground">
             Turn on Tailscale HTTPS for this machine to pair a phone by scanning.
           </div>
         )}
@@ -142,7 +142,7 @@ function PairingPanel({ pairing }: { pairing: Pairing }) {
           </span>
           <CopyButton value={pairing.code} label="Copy pairing code" />
         </div>
-        <p className="text-[12.5px] leading-relaxed text-muted-foreground">
+        <p className="text-[13px] leading-relaxed text-muted-foreground">
           <Monitor aria-hidden className="mr-1 inline size-[13px] align-[-2px]" />
           On another desktop, choose <span className="text-foreground">Link a desktop</span>
           {machine ? (
@@ -387,13 +387,13 @@ export function DevicesSection() {
         <>
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="truncate text-[14px] font-medium text-foreground">{selectedHost.name}</span>
-            {selectedHost.isLocal && <Badge variant="secondary" className="h-4 px-1.5 text-[11px]">this computer</Badge>}
-            <span className="text-[12px] text-subtle-foreground">{hostStatusText(selectedHost)}</span>
+            {selectedHost.isLocal && <Badge variant="secondary" className="h-4 px-1.5 text-[12px]">this computer</Badge>}
+            <span className="text-[12.5px] text-subtle-foreground">{hostStatusText(selectedHost)}</span>
           </div>
-          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[12.5px] text-muted-foreground">
+          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[13px] text-muted-foreground">
             {selectedHost.address && (
               <>
-                <code className="truncate font-mono text-[12px]">{selectedHost.address}</code>
+                <code className="truncate font-mono text-[12.5px]">{selectedHost.address}</code>
                 <CopyButton value={selectedHost.address} label="Copy address" />
               </>
             )}
@@ -479,13 +479,13 @@ export function DevicesSection() {
         <>
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="truncate text-[14px] font-medium text-foreground">{selectedClient.name}</span>
-            <Badge variant="secondary" className="h-4 px-1.5 text-[11px]">
+            <Badge variant="secondary" className="h-4 px-1.5 text-[12px]">
               {selectedClient.kind === "browser" ? "web client" : selectedClient.kind === "mobile" ? "mobile" : "client"}
             </Badge>
-            {selectedClient.current && <Badge variant="secondary" className="h-4 px-1.5 text-[11px]">this client</Badge>}
-            <span className="text-[12px] text-subtle-foreground">{selectedClient.online ? "Online" : "Offline"}</span>
+            {selectedClient.current && <Badge variant="secondary" className="h-4 px-1.5 text-[12px]">this client</Badge>}
+            <span className="text-[12.5px] text-subtle-foreground">{selectedClient.online ? "Online" : "Offline"}</span>
           </div>
-          <p className="mt-0.5 text-[12.5px] text-muted-foreground">
+          <p className="mt-0.5 text-[13px] text-muted-foreground">
             Paired on <span className="font-medium text-foreground">{selectedClient.pairings.map((p) => p.hostName).join(", ")}</span> · Paired{" "}
             {momentLabel(selectedClient.pairedAt)}
             {selectedClient.lastSeenAt !== null && ` · last seen ${momentLabel(selectedClient.lastSeenAt)}`}
@@ -506,7 +506,7 @@ export function DevicesSection() {
             Revoke
           </Button>
         ) : (
-          <span className="text-[12px] text-subtle-foreground">Connect to {selectedClient.hostName} to revoke</span>
+          <span className="text-[12.5px] text-subtle-foreground">Connect to {selectedClient.hostName} to revoke</span>
         )
       }
     />
@@ -519,9 +519,9 @@ export function DevicesSection() {
         <>
           <div className="flex items-center gap-1.5">
             <span className="truncate text-[14px] font-medium text-foreground">{selfLabel}</span>
-            <Badge variant="secondary" className="h-4 px-1.5 text-[11px]">this browser</Badge>
+            <Badge variant="secondary" className="h-4 px-1.5 text-[12px]">this browser</Badge>
           </div>
-          <p className="mt-0.5 text-[12.5px] text-muted-foreground">
+          <p className="mt-0.5 text-[13px] text-muted-foreground">
             Connected to {connectedHostsCount} {connectedHostsCount === 1 ? "desktop" : "desktops"}
           </p>
         </>
@@ -558,7 +558,7 @@ export function DevicesSection() {
           {([["list", List, "List"], ["map", Network, "Map"]] as const).map(([value, Icon, name]) => (
             <button key={value} type="button" data-touch="off" aria-pressed={view === value} onClick={() => setView(value)}
               className={cn(
-                "flex h-7 items-center gap-1.5 rounded-[5px] px-2.5 text-[12.5px] outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring",
+                "flex h-7 items-center gap-1.5 rounded-[5px] px-2.5 text-[13px] outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring",
                 view === value ? "bg-secondary font-medium text-foreground" : "text-muted-foreground hover:text-foreground",
               )}>
               <Icon aria-hidden className="size-[14px]" />
@@ -615,7 +615,7 @@ export function DevicesSection() {
                 autoFocus
                 spellCheck={false}
               />
-              <p className="min-h-4 truncate text-[12px] text-subtle-foreground">
+              <p className="min-h-4 truncate text-[12.5px] text-subtle-foreground">
                 {normalizedRemote ? (
                   <>Connects to <span className="font-mono">{machineLabel(normalizedRemote.displayHost)}</span></>
                 ) : remoteHost.trim() ? (
@@ -694,7 +694,7 @@ export function DevicesSection() {
             onSelect={setSelected}
             details={cardFor(selected, false)}
           />
-          <p className="text-[12.5px] text-subtle-foreground">
+          <p className="text-[13px] text-subtle-foreground">
             Click a device to see its details, pair, connect or revoke access.
           </p>
         </>

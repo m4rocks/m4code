@@ -1,3 +1,5 @@
+import { lastPathSegment } from "@/lib/path";
+import { Composer } from "@/composer/Composer";
 import { Check, CircleAlert, Eye, Gauge, PauseCircle } from "lucide-react";
 import { useEffect } from "react";
 
@@ -26,41 +28,41 @@ function StatusPill({ phase }: { phase: SubagentPhase }) {
   switch (phase) {
     case "running":
       return (
-        <span className="inline-flex h-5 items-center gap-1 rounded-full bg-info/15 px-2 text-[11.5px] font-medium text-info">
+        <span className="inline-flex h-5 items-center gap-1 rounded-full bg-info/15 px-2 text-[12px] font-medium text-info">
           <Spinner className="size-[11px]" />
           Running
         </span>
       );
     case "waiting":
       return (
-        <span className="inline-flex h-5 items-center gap-1 rounded-full bg-warning/15 px-2 text-[11.5px] font-medium text-warning">
+        <span className="inline-flex h-5 items-center gap-1 rounded-full bg-warning/15 px-2 text-[12px] font-medium text-warning">
           Needs input
         </span>
       );
     case "done":
       return (
-        <span className="inline-flex h-5 items-center gap-1 rounded-full bg-success/15 px-2 text-[11.5px] font-medium text-success">
+        <span className="inline-flex h-5 items-center gap-1 rounded-full bg-success/15 px-2 text-[12px] font-medium text-success">
           <Check aria-hidden className="size-[11px]" />
           Done
         </span>
       );
     case "limited":
       return (
-        <span className="inline-flex h-5 items-center gap-1 rounded-full bg-warning/15 px-2 text-[11.5px] font-medium text-warning">
+        <span className="inline-flex h-5 items-center gap-1 rounded-full bg-warning/15 px-2 text-[12px] font-medium text-warning">
           <Gauge aria-hidden className="size-[11px]" />
           Usage limit
         </span>
       );
     case "failed":
       return (
-        <span className="inline-flex h-5 items-center gap-1 rounded-full bg-destructive/15 px-2 text-[11.5px] font-medium text-destructive">
+        <span className="inline-flex h-5 items-center gap-1 rounded-full bg-destructive/15 px-2 text-[12px] font-medium text-destructive">
           <CircleAlert aria-hidden className="size-[11px]" />
           Failed
         </span>
       );
     case "stopped":
       return (
-        <span className="inline-flex h-5 items-center gap-1 rounded-full bg-muted px-2 text-[11.5px] font-medium text-muted-foreground">
+        <span className="inline-flex h-5 items-center gap-1 rounded-full bg-muted px-2 text-[12px] font-medium text-muted-foreground">
           <PauseCircle aria-hidden className="size-[11px]" />
           Stopped
         </span>
@@ -72,7 +74,7 @@ function ReadOnlyBadge() {
   return (
     <span
       title="Subagent pane is read-only"
-      className="inline-flex h-5 items-center gap-1 rounded-full bg-card px-2 text-[11px] font-medium text-subtle-foreground"
+      className="inline-flex h-5 items-center gap-1 rounded-full bg-card px-2 text-[12px] font-medium text-subtle-foreground"
     >
       <Eye aria-hidden className="size-[11px]" />
       Read-only
@@ -89,7 +91,7 @@ function NativeSubagentBody({ call, cwd }: { call: ToolCall; cwd: string | null 
   return (
     <div className="scroll-thin flex h-full min-h-0 flex-col gap-4 overflow-y-auto px-5 py-5">
       <div className="flex flex-col gap-1 rounded-lg bg-background px-3.5 py-2.5">
-        <span className="text-[12px] font-medium text-subtle-foreground">
+        <span className="text-[12.5px] font-medium text-subtle-foreground">
           {call.subagent ?? "Subagent"}
         </span>
         <span className="text-[14px] font-medium text-foreground">{titleInCwd(call, cwd)}</span>
@@ -104,8 +106,8 @@ function NativeSubagentBody({ call, cwd }: { call: ToolCall; cwd: string | null 
           ))}
           {labeled.map(([label, text]) => (
             <div key={label} className="flex flex-col gap-1.5">
-              <span className="text-[12px] font-medium text-subtle-foreground">{label}</span>
-              <pre className="overflow-x-auto rounded-lg bg-inset p-3 font-mono text-[12px] leading-[1.5] whitespace-pre-wrap text-foreground">
+              <span className="text-[12.5px] font-medium text-subtle-foreground">{label}</span>
+              <pre className="overflow-x-auto rounded-lg bg-inset p-3 font-mono text-[12.5px] leading-[1.5] whitespace-pre-wrap text-foreground">
                 {text}
               </pre>
             </div>
@@ -187,26 +189,29 @@ export function SubagentPane({
     );
   }
 
+  // A session of the user's own, opened beside another: it is talked to here as it is in the main pane.
+  const own = thread !== undefined && thread.parentId === null;
   const harness = thread?.harness ?? "claude";
   const phase = thread ? subagentPhaseOfStatus(thread.status, thread.statusReason) : "stopped";
   const step = thread ? subagentCurrentStep(thread, detail) : null;
   const hasEntries = (detail?.entries.length ?? 0) > 0;
-  const pending = selected ? [] : detail?.state?.pending ?? [];
+  const pending = selected || own ? [] : detail?.state?.pending ?? [];
 
   return (
     <SplitPaneFrame
+      className={own ? "bg-background" : undefined}
       header={
         <SplitPaneHeader
           icon={<HarnessLogo harness={harness} size={15} className={harnessColorClass(harness)} />}
           title={thread?.title ?? "Subagent"}
-          subtitle={thread?.model ?? undefined}
+          subtitle={own ? lastPathSegment(thread.cwd) : (thread?.model ?? undefined)}
           badge={
             <span className="flex items-center gap-1.5">
               <StatusPill phase={phase} />
-              {pending.length === 0 && <ReadOnlyBadge />}
+              {pending.length === 0 && !own && <ReadOnlyBadge />}
             </span>
           }
-          closeLabel="Close subagent pane"
+          closeLabel={own ? "Close this pane" : "Close subagent pane"}
         />
       }
     >
@@ -230,11 +235,12 @@ export function SubagentPane({
             <PendingRequestCard key={threadId} threadId={threadId} requests={pending} embedded />
           </div>
         ) : null}
-        {phase === "limited" ? (
+        {own && !selected ? <div className="shrink-0 bg-background pt-2"><Composer key={threadId} threadId={threadId} beside /></div> : null}
+        {phase === "limited" && !own ? (
           <div className="shrink-0 bg-card px-4 py-2.5">
             <div
               role="status"
-              className="flex items-start gap-2.5 rounded-lg bg-warning/12 px-3 py-2 text-[12.5px] leading-[1.4]"
+              className="flex items-start gap-2.5 rounded-lg bg-warning/12 px-3 py-2 text-[13px] leading-[1.4]"
             >
               <Gauge aria-hidden className="mt-0.5 size-3.5 shrink-0 text-warning" />
               <div className="min-w-0 flex-1">

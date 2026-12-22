@@ -220,9 +220,27 @@ describe("ContextPanelBody", () => {
     expect(host.generateCommitMessage).toHaveBeenCalledWith("/work/shared", null, ["src/mine.ts"]);
   });
 
+  it("offers no commit of files only others changed", async () => {
+    useSelection.setState({ threadId: "t1" });
+    useAppStore.setState({ threads: { t1: thread({ cwd: "/work/others" }) }, details: { t1: { entries: [], state: state() } } });
+    host.gitStatus.mockResolvedValue({ branch: "main", upstream: "origin/main", ahead: 0, behind: 0, files: [{ path: "a.ts", status: " M", added: 1, removed: 0 }] } as never);
+    draw();
+    await waitFor(() => expect(screen.getByText("1 file changed outside this session")).toBeTruthy());
+    expect(screen.queryByRole("button", { name: /Commit/ })).toBeNull();
+  });
+
+  it.each([["feature", true], ["main", false]])("offers a pull request for %s once it is pushed: %s", async (branch, offered) => {
+    useSelection.setState({ threadId: "t1" });
+    useAppStore.setState({ threads: { t1: thread({ cwd: `/work/${branch}-pushed` }) }, details: { t1: { entries: [], state: state() } } });
+    host.gitStatus.mockResolvedValue({ branch, upstream: `origin/${branch}`, ahead: 0, behind: 0, files: [] });
+    draw();
+    await waitFor(() => expect(screen.getByText(offered ? "Everything is pushed" : "Nothing to commit or push")).toBeTruthy());
+    expect(screen.queryByRole("button", { name: "Create pull request" }) !== null).toBe(offered);
+  });
+
   it("lists the first changed files and counts the rest", async () => {
     useSelection.setState({ threadId: "t1" });
-    useAppStore.setState({ threads: { t1: thread({ cwd: "/work/changed" }) }, details: { t1: { entries: [], state: state() } } });
+    useAppStore.setState({ threads: { t1: thread({ cwd: "/work/changed" }) }, details: { t1: { entries: Array.from({ length: 8 }, (_, at) => ({ Tool: { id: `${at}`, title: "", kind: "edit", status: "Done", content: [], locations: [[`src/f${at}.ts`, null]], subagent: null } })) as never, state: state() } } });
     const files = Array.from({ length: 8 }, (_, at) => ({ path: `src/f${at}.ts`, status: " M", added: at, removed: 0 }));
     host.gitStatus.mockResolvedValue({ branch: "main", upstream: "origin/main", ahead: 0, behind: 2, files } as never);
     draw();

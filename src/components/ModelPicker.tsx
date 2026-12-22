@@ -100,7 +100,7 @@ const DEFAULT_VALUE = "__model_default__";
  */
 
 function SectionLabel({ children }: { children: string }) {
-  return <div className="text-[12px] font-medium text-subtle-foreground">{children}</div>;
+  return <div className="text-[12.5px] font-medium text-subtle-foreground">{children}</div>;
 }
 
 /** A harness's mark in the list or on the chip, at the size the picker draws it. */
@@ -130,7 +130,7 @@ function ThinkingSlider({ row }: { row: ChoiceRow }) {
     <div className="flex flex-col gap-2 px-1">
       <div className="flex items-center justify-between">
         <SectionLabel>{row.label}</SectionLabel>
-        <span className="text-[12px] text-subtle-foreground">{count === 0 ? "Not supported" : "←/→ or drag"}</span>
+        <span className="text-[12.5px] text-subtle-foreground">{count === 0 ? "Not supported" : "←/→ or drag"}</span>
       </div>
       <Slider
         aria-label={row.label}
@@ -145,7 +145,7 @@ function ThinkingSlider({ row }: { row: ChoiceRow }) {
           if (choice && choice.value !== row.value) row.onPick(choice.value);
         }}
       />
-      <div className="relative h-4 text-[12px] leading-4 text-subtle-foreground">
+      <div className="relative h-4 text-[12.5px] leading-4 text-subtle-foreground">
         {row.choices.map((choice, at) => {
           const position =
             at === 0
@@ -292,6 +292,7 @@ export function ModelPicker({
   onToggleFavorite?: (key: string) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const openedAt = useNow();
   const settings = useAppStore((state) => state.settings);
   const favorites = favoritesProp ?? favoriteModelsSetting(settings);
   const favoriteSet = new Set(favorites);
@@ -322,6 +323,9 @@ export function ModelPicker({
     selectedTopIndex < 0 && favoriteSet.has(selectedKey) && modelByKey.has(selectedKey)
       ? `fav:${selectedKey}`
       : selectedKey;
+  // A spent agent goes last and reads dim: picking it only waits for its reset.
+  const spent = (harness: Harness) => picker.usage !== undefined && (agentRoom(picker.usage, harness, openedAt)?.used ?? 0) >= 100;
+  const byRoom = [...byHarness(picker.models)].sort((a, b) => Number(spent(a[0].harness)) - Number(spent(b[0].harness)));
   const hasFooter = picker.thinking !== null;
   const isComposer = appearance === "composer";
   const isDisabled = disabled || (picker.models.length === 0 && topOptions.length === 0 && picker.thinking === null);
@@ -348,7 +352,7 @@ export function ModelPicker({
           {picker.effortName ? (
             <span
               className={cn(
-                "shrink-0 rounded-sm bg-muted px-1 text-[11px] text-muted-foreground",
+                "shrink-0 rounded-sm bg-muted px-1 text-[12px] text-muted-foreground",
               )}
             >
               {picker.effortName}
@@ -366,7 +370,7 @@ export function ModelPicker({
         collisionPadding={8}
         // Never taller than the room the popover has, so the slider under the list stays on screen; the list gives way.
         className={cn(
-          "flex max-h-[min(78vh,520px,var(--radix-popover-content-available-height))] w-[340px] max-w-[calc(100vw-1rem)] flex-col gap-3 p-0",
+          "shadow-xl ring-1 ring-border flex max-h-[min(78vh,520px,var(--radix-popover-content-available-height))] w-[340px] max-w-[calc(100vw-1rem)] flex-col gap-3 p-0",
           hasFooter && "pb-3",
         )}
       >
@@ -409,7 +413,7 @@ export function ModelPicker({
                       ) : null}
                       <span className="min-w-0 flex-1 truncate">{option.label}</span>
                       {option.model ? (
-                        <span className="shrink-0 text-[12px] text-subtle-foreground">{option.model.name}</span>
+                        <span className="shrink-0 text-[12.5px] text-subtle-foreground">{option.model.name}</span>
                       ) : null}
                       {option.selected ? <Check className="size-[15px]" aria-hidden="true" /> : null}
                     </CommandItem>
@@ -439,8 +443,8 @@ export function ModelPicker({
                 <CommandSeparator />
               </>
             ) : null}
-            {byHarness(picker.models).map((group) => (
-              <CommandGroup key={group[0].harness} heading={
+            {byRoom.map((group) => (
+              <CommandGroup key={group[0].harness} className={cn(spent(group[0].harness) && "[&_[cmdk-group-items]]:opacity-55")} heading={
                 <span className="flex w-full items-center gap-1.5">
                   <HarnessLogo harness={group[0].harness} className="size-3.5 shrink-0" />
                   {group[0].harnessName}
@@ -469,7 +473,7 @@ export function ModelPicker({
         {picker.thinking ? (
           // A rule ends the scrolling list above, so its last heading never runs into the slider.
           <div className="flex flex-col gap-3 border-t border-border px-3 pt-3">
-            <ThinkingSlider row={picker.thinking} />
+            <ThinkingSlider row={{ ...picker.thinking, label: picker.selected.model === null ? picker.thinking.label : `${picker.thinking.label} for ${picker.modelName}` }} />
           </div>
         ) : null}
       </PopoverContent>

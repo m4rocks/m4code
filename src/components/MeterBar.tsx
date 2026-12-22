@@ -50,11 +50,11 @@ export function MeterBar({
       title={title}
     >
       <div className="flex min-w-0 items-baseline justify-between gap-1 leading-4 tabular-nums">
-        <span className={cn("shrink-0 text-[12px]", clamped === null || dimmed ? "text-subtle-foreground" : "text-foreground")}>
+        <span className={cn("shrink-0 text-[12.5px]", clamped === null || dimmed ? "text-subtle-foreground" : "text-foreground")}>
           {label}
         </span>
         {detail === null || detail === undefined ? null : (
-          <span className="truncate text-[11.5px] tracking-tight text-muted-foreground">{detail}</span>
+          <span className="truncate text-[12px] tracking-tight text-muted-foreground">{detail}</span>
         )}
       </div>
       {/* The tick stands a pixel proud of the track on both sides, so it reads over the fill and off it. */}

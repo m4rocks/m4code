@@ -58,7 +58,7 @@ export function SplitPaneHeader({
       {icon ? <span className="flex shrink-0 items-center text-muted-foreground">{icon}</span> : null}
       <div className="flex min-w-0 flex-1 items-center gap-2">
         <span className="min-w-0 truncate text-[13.5px] font-medium text-foreground">{title}</span>
-        {subtitle ? <span className="min-w-0 truncate text-[12px] text-subtle-foreground">{subtitle}</span> : null}
+        {subtitle ? <span className="min-w-0 truncate text-[12.5px] text-subtle-foreground">{subtitle}</span> : null}
         {badge ? <span className="shrink-0">{badge}</span> : null}
       </div>
       {actions ? <div className="flex shrink-0 items-center gap-1">{actions}</div> : null}

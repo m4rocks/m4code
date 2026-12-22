@@ -137,9 +137,15 @@ function Route({ data, markerEnd, style, ...ends }: EdgeProps<RouteEdge>) {
   );
 }
 
+/** The foot is the caption's and the zoom buttons', so no box ends up under them. */
+const FIT_PADDING = { top: 0.04, left: 0.04, right: 0.04, bottom: "52px" } as const;
+
 const EDGE_TYPES: EdgeTypes = { route: Route };
 
 export const linkKey = (link: { from: string; to: string }) => link.from + "\n" + link.to;
+
+/** Under this share of the level's heaviest link, a link waits to be pointed at. */
+const LIGHT = 0.02;
 
 /**
  * The links worth drawing at rest: each component's heaviest, so the map reads as a tree of what leans on what most.
@@ -147,10 +153,13 @@ export const linkKey = (link: { from: string; to: string }) => link.from + "\n" 
  */
 export function mainLinks(level: Level): Set<string> {
   const main = new Set<string>();
+  const most = Math.max(0, ...level.links.map((link) => link.imports.length));
   for (const node of level.nodes) {
     const own = level.links.filter((link) => link.from === node.key || link.to === node.key);
     if (own.length === 0) continue;
-    main.add(linkKey(own.reduce((best, link) => link.imports.length > best.imports.length ? link : best)));
+    const heaviest = own.reduce((best, link) => link.imports.length > best.imports.length ? link : best);
+    // Next to the rest a handful of imports is noise, and its line only crosses the ones that matter.
+    if (heaviest.imports.length >= most * LIGHT) main.add(linkKey(heaviest));
   }
   return main;
 }
@@ -256,7 +265,7 @@ export function ComponentGraph({ level, files, opens, selected, find, onOpen, on
           nodeTypes={NODE_TYPES}
           edgeTypes={EDGE_TYPES}
           fitView
-          fitViewOptions={{ padding: 0.05, maxZoom: 1.1 }}
+          fitViewOptions={{ padding: FIT_PADDING, maxZoom: 1.1 }}
           minZoom={0.25}
           maxZoom={1.6}
           nodesConnectable={false}
@@ -269,15 +278,17 @@ export function ComponentGraph({ level, files, opens, selected, find, onOpen, on
           onPaneClick={() => onInspect(null)}
         >
           <Background variant={BackgroundVariant.Dots} gap={18} size={1} color="var(--border)" />
-          <FitViewOnChange signature={signature} padding={0.05} maxZoom={1.1} />
+          <FitViewOnChange signature={signature} padding={FIT_PADDING} maxZoom={1.1} />
           <Controls
             showInteractive={false}
             position="bottom-right"
+            orientation="horizontal"
+            style={{ margin: 6 }}
             className="overflow-hidden rounded-md !shadow-none [--xy-controls-button-background-color:var(--secondary)] [--xy-controls-button-background-color-hover:var(--secondary-hover)] [--xy-controls-button-border-color:var(--border)] [--xy-controls-button-color:var(--muted-foreground)] [--xy-controls-button-color-hover:var(--foreground)]"
           />
         </ReactFlow>
       </ReactFlowProvider>
-      <p className="pointer-events-none absolute right-14 bottom-0 left-0 truncate bg-card/90 px-3 py-2 text-[12.5px] text-muted-foreground">
+      <p className="pointer-events-none absolute right-24 bottom-0 left-0 truncate bg-card/90 px-3 py-2 text-[13px] text-muted-foreground">
         {described !== null ? (
           <><span className="font-medium text-foreground">{described.name}</span> {described.purpose}</>
         ) : main.size < level.links.length ? "Point at a component for what it does and its lighter links" : "Point at a component for what it does"}

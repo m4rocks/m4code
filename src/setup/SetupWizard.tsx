@@ -400,7 +400,7 @@ export function SetupWizard({ onComplete, hostId = null }: Props) {
                               />
                             </div>
                             {(tool.version || tool.detail) && (
-                              <span className="truncate font-mono text-[11px] text-muted-foreground">{tool.detail ?? tool.version}</span>
+                              <span className="truncate font-mono text-[12px] text-muted-foreground">{tool.detail ?? tool.version}</span>
                             )}
                           </div>
                         </div>

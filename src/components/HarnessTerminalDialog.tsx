@@ -111,9 +111,9 @@ function HarnessTerminalSession({
             {titleOf(action)}
           </h2>
         </div>
-        <p className="text-[12.5px] text-muted-foreground">{descriptionOf(action)}</p>
+        <p className="text-[13px] text-muted-foreground">{descriptionOf(action)}</p>
         {command !== null ? (
-          <code className="mt-1 inline-block w-fit max-w-full truncate rounded bg-muted px-2 py-0.5 font-mono text-[11.5px] text-muted-foreground">
+          <code className="mt-1 inline-block w-fit max-w-full truncate rounded bg-muted px-2 py-0.5 font-mono text-[12px] text-muted-foreground">
             $ {command}
           </code>
         ) : null}
@@ -163,7 +163,7 @@ function HarnessTerminalSession({
           narrow ? "px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))]" : "px-5",
         )}
       >
-        <div className="flex min-w-0 items-center gap-2 text-[12.5px]">
+        <div className="flex min-w-0 items-center gap-2 text-[13px]">
           {disconnected ? (
             <>
               <CircleAlert aria-hidden className="size-4 shrink-0 text-destructive" />

@@ -2,7 +2,7 @@ import { Markdown } from "@tiptap/markdown";
 import { EditorContent, useEditor, type Editor, type JSONContent } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import Placeholder from "@tiptap/extension-placeholder";
-import { useEffect, useImperativeHandle, useRef, type Ref } from "react";
+import { useEffect, useImperativeHandle, useRef, type Ref, type CSSProperties } from "react";
 
 import type { ComposerInsert } from "@/composer/composerDraft";
 import { NARROW_QUERY } from "@/hooks/useMediaQuery";
@@ -241,13 +241,12 @@ export function MessageEditor({
     editorRef.current = editor;
   }, [editor]);
   useEffect(() => {
-    editor.view.dom.setAttribute("enterkeyhint", enterKeyHint);
+    const apply = () => editor.view.dom.setAttribute("enterkeyhint", enterKeyHint);
+    // In a pane still loading the box can be taken off the page and put back, with no view until it is.
+    if (!editor.isDestroyed) apply();
+    editor.on("mount", apply);
+    return () => void editor.off("mount", apply);
   }, [editor, enterKeyHint]);
-
-  // The placeholder option is read once, with the editor; the stylesheet prefers this one, which follows the session.
-  useEffect(() => {
-    editor.view.dom.style.setProperty("--placeholder", JSON.stringify(placeholder));
-  }, [editor, placeholder]);
 
   useImperativeHandle(
     ref,
@@ -318,5 +317,12 @@ export function MessageEditor({
     [editor],
   );
 
-  return <EditorContent editor={editor} className="scroll-thin max-h-52 overflow-y-auto px-3.5 pt-3 pb-2 md:px-4 md:pt-3.5 md:pb-2.5" />;
+  return (
+    <EditorContent
+      editor={editor}
+      // The placeholder option is read once, with the editor; the stylesheet prefers this one, which follows the session.
+      style={{ "--placeholder": JSON.stringify(placeholder) } as CSSProperties}
+      className="scroll-thin max-h-52 overflow-y-auto px-3.5 pt-3 pb-2 md:px-4 md:pt-3.5 md:pb-2.5"
+    />
+  );
 }

@@ -41,6 +41,9 @@ export function GeneralSection({
   const tailscaleServe = settingFlag(hostSettings, "tailscale_serve", true);
   const startOnLogin = settingFlag(hostSettings, "start_on_login", false);
   const startBeforeLogin = settingFlag(hostSettings, "start_before_login", false);
+  // Only a host that can start before anyone signs in offers to.
+  const bootable = useAppStore((state) =>
+    ((hostId && state.environments[hostId]?.welcome) || state.welcome)?.host.capabilities.includes("start-before-sign-in") ?? false);
   const shell = settingText(hostSettings, "shell");
 
   const localAction = (ariaLabel: string) => (
@@ -162,9 +165,10 @@ export function GeneralSection({
             />
           }
         />
+        {(bootable || startBeforeLogin) && (
         <SettingRow
           label="Start before sign-in"
-          description="Run sessions from the moment this computer boots. Linux only."
+          description="Run sessions from the moment this computer boots."
           onReset={startBeforeLogin ? () => writeSetting("start_before_login", false, hostId) : undefined}
           control={
             <Switch
@@ -174,6 +178,7 @@ export function GeneralSection({
             />
           }
         />
+        )}
         <SettingRow
           label="Expose over Tailscale HTTPS"
           description="Let paired phones and browsers reach this computer."
